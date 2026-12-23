@@ -1,24 +1,29 @@
-cmake_minimum_required(VERSION 3.10)
-project(rp)
+cmake_minimum_required(VERSION 3.16)
+project(rp LANGUAGES CXX)
 
-# 设置C++标准
-set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-
-# 设置输出目录
+set(CMAKE_CXX_EXTENSIONS OFF)
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release)
+endif()
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
-set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
-set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
 
-# 设置包含路径变量
-set(RP_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/Source)
-
-# 添加子目录
-add_subdirectory(Source)
-add_subdirectory(Example)
-
-# 设置示例程序的输出目录
-set_target_properties(
-    PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/example/bin"
+add_library(rp STATIC
+    Source/Interpreter.cpp
+    Source/Lexer.cpp
+    Source/Parser.cpp
+    Source/Value.cpp
 )
+target_include_directories(rp PUBLIC Source)
+if(NOT MSVC)
+    target_compile_options(rp PRIVATE -Wall -Wextra)
+endif()
+
+add_executable(rpc Source/main.cpp)
+target_link_libraries(rpc PRIVATE rp)
+
+enable_testing()
+add_executable(RpTests Tests/RpTests.cpp)
+target_link_libraries(RpTests PRIVATE rp)
+add_test(NAME RpTests COMMAND RpTests)

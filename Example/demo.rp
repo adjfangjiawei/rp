@@ -1,0 +1,9 @@
+// 循环内的变量在循环结束后仍可使用
+while b<1{b↑a↑} print a
+
+a=10 b=20 c=30
+print a↑b↑        // 11,21
+a↑(b↑c↑) print a  // 22,31
+
+a="hello";json a{a:1,list:[1,2.5,null]}
+print a

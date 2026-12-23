@@ -4,8 +4,8 @@
             "type": "lldb",
             "request": "launch",
             "name": "Launch",
-            "program": "${workspaceFolder}/Build/example/bin/string_literal_example",
-            "args": [],
+            "program": "${workspaceFolder}/Build/bin/rpc",
+            "args": ["${workspaceFolder}/Example/demo.rp"],
             "cwd": "${workspaceFolder}",
         }
     ]

@@ -1,29 +1,46 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
-#include <memory>
+#include <sstream>
 #include <string>
 
-#include "Backend/Interpreter/Interpreter.h"
-#include "Frontend/Parser/Parser.h"
+#include "Interpreter.h"
+#include "Parser.h"
+
+namespace {
+
+    void report(const std::string& filename, const std::string& source, const rp::Error& error) {
+        std::cerr << filename << ':' << error.location.line << ':' << error.location.column << ": 错误: " << error.what()
+                  << '\n';
+        std::istringstream lines(source);
+        std::string line;
+        for (int i = 0; i < error.location.line; ++i) {
+            line.clear();
+            std::getline(lines, line);
+        }
+        std::cerr << "  " << line << '\n';
+    }
+
+}  // namespace
 
 int main(int argc, char* argv[]) {
     if (argc != 2) {
-        std::cerr << "Usage: " << argv[0] << " <source_file>" << std::endl;
+        std::cerr << "用法: " << argv[0] << " <源文件>\n";
         return 1;
     }
-
     std::ifstream file(argv[1], std::ios::binary);
     if (!file) {
-        std::cerr << "Error: 无法打开文件 " << argv[1] << std::endl;
+        std::cerr << "错误: 无法打开文件 " << argv[1] << '\n';
         return 1;
     }
     std::string source(std::istreambuf_iterator<char>(file), {});
 
-    auto diagnostics = std::make_shared<rp::frontend::DiagnosticEngine>();
-    auto program = rp::frontend::Parser(source, argv[1], diagnostics).parse();
-    if (!program) {
+    try {
+        rp::Interpreter(std::cout).run(rp::parse(source));
+    } catch (const rp::Error& error) {
+        std::cout.flush();
+        report(argv[1], source, error);
         return 1;
     }
-    return rp::backend::Interpreter(std::cout, diagnostics).run(*program) ? 0 : 1;
+    return 0;
 }
