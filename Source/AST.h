@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <variant>
@@ -148,9 +149,17 @@ namespace rp {
         ExprPtr value;
     };
 
+    // 范围循环 a:x→y←z。连续同向的箭头合为一段，每段从箭尾到箭头，不含箭头一端
+    struct Range {
+        std::optional<Path> name;
+        std::vector<ExprPtr> bounds;
+        std::vector<bool> forward;  // 相邻两个边界之间是 → 还是 ←，比 bounds 少一项
+    };
+
     // 循环体不引入新的作用域
     struct WhileStmt {
-        ExprPtr condition;
+        ExprPtr condition;  // 范围循环没有条件
+        Range range;
         Program body;
     };
 

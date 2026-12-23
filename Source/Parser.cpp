@@ -74,6 +74,7 @@ namespace rp {
             std::vector<Token> tokens;
             size_t index = 0;
             int depth = 0;
+            bool inHeader = false;  // 在循环头中，'=' 是比较，单个的 → ← 是范围的分隔
 
             const Token& peek(size_t offset = 0) const { return tokens[std::min(index + offset, tokens.size() - 1)]; }
 
@@ -117,11 +118,12 @@ namespace rp {
                 if (peek().isWord("while")) {
                     next();
                     DepthGuard guard(*this);
-                    ExprPtr condition = parseExpression();
+                    WhileStmt loop;
+                    parseLoopHeader(loop);
                     expect("{");
-                    Program body = parseStatements();
+                    loop.body = parseStatements();
                     expect("}");
-                    return {WhileStmt{std::move(condition), std::move(body)}};
+                    return {std::move(loop)};
                 }
                 if (!isVariable(peek())) {
                     // 5→a 这样的语句以值开头，此外只写一个值没有意义
@@ -145,6 +147,55 @@ namespace rp {
                 // 只写一个变量没有任何作用，多半是写漏了
                 if (std::holds_alternative<Path>(value->node)) fail("此处应为 '='、'↑'、'↓' 或其他运算符");
                 return {ExprStmt{std::move(value)}};
+            }
+
+            // 括号包住了整个循环头，如 while(a=1){...}；outer 为外面已有的层数
+            bool isWrappedHeader(size_t outer) const {
+                int open = 0;
+                for (size_t i = 0; peek(i).kind != TokenKind::End; ++i) {
+                    if (peek(i).is("(")) ++open;
+                    if (peek(i).is(")")) --open;
+                    if (open > 0) continue;
+                    if (i == 0) return false;
+                    for (; outer > 0; --outer) {
+                        if (!peek(++i).is(")")) return false;
+                    }
+                    return peek(i + 1).is("{");
+                }
+                return false;
+            }
+
+            void parseLoopHeader(WhileStmt& loop) {
+                size_t wrapped = 0;
+                for (; isWrappedHeader(wrapped); ++wrapped) next();
+
+                Range& range = loop.range;
+                if (isVariable(peek()) && !isWrapped()) {
+                    Name name = scanName();
+                    if (peek(pathLength(name.length)).is(":")) {
+                        if (!name.error.empty()) fail(name.error);
+                        range.name = parseLeft(name);
+                        next();
+                    }
+                }
+
+                inHeader = true;
+                ExprPtr first = parseExpression();
+                if (isFlow(peek())) {
+                    range.bounds.push_back(std::move(first));
+                    while (isFlow(peek())) {
+                        Token arrow = next();
+                        if (peek().is("{") || peek().is(")")) throw Error(arrow.location, "循环范围的 '" + arrow.text + "' 缺少右侧");
+                        range.forward.push_back(arrow.is("→"));
+                        range.bounds.push_back(parseExpression());
+                    }
+                } else if (range.name) {
+                    fail("循环变量的 ':' 后应为范围，如 a:0→10");
+                } else {
+                    loop.condition = std::move(first);
+                }
+                inHeader = false;
+                for (; wrapped > 0; --wrapped) expect(")");
             }
 
             Stmt parseAssignment(Path target) {
@@ -212,7 +263,7 @@ namespace rp {
 
             // 当前位置是赋值或 bind 语句的左侧时返回它的名字
             std::optional<Name> leftName() const {
-                if (!isVariable(peek())) return std::nullopt;
+                if (inHeader || !isVariable(peek())) return std::nullopt;
                 Name name = scanName();
                 if (isWrapped()) name.length = wordLength();
                 const Token& after = peek(pathLength(name.length));
@@ -413,6 +464,20 @@ namespace rp {
                 int open = 0;
                 while (run.length == 0 || !peek(offset + run.length).spaced) {
                     const Token& token = peek(offset + run.length);
+                    if (inHeader && open == 0 && isFlow(token)) {
+                        const Token& pair = peek(offset + run.length + 1);
+                        if (!isFlow(pair) || pair.spaced) break;
+                        run.symbols.push_back(token.text);
+                        ++run.length;
+                        run.symbols.push_back(pair.text);
+                        ++run.length;
+                        // →→→ 仍按连续三个报错，而不是移位后再接范围
+                        const Token& third = peek(offset + run.length);
+                        if (!third.is(token.text.c_str()) || pair.text != token.text || third.spaced) continue;
+                        run.symbols.push_back(third.text);
+                        ++run.length;
+                        continue;
+                    }
                     if (isArrow(token) || isFlow(token)) {
                         run.symbols.push_back(token.text);
                     } else if (token.is("(") && isArrowGroup(offset + run.length)) {
@@ -473,6 +538,7 @@ namespace rp {
                             ops.push_back(right ? arrow::join : arrow::swap);
                             count = 2;
                         } else {
+                            if (inHeader) fail("循环条件中的 '→'、'←' 表示范围，不能放在箭头串的括号里");
                             ops.push_back(right ? arrow::right : arrow::left);
                         }
                     }
@@ -512,7 +578,7 @@ namespace rp {
                     }
 
                     const Token& after = peek(length);
-                    if (path && !after.is("=") && !after.isWord("bind")) {
+                    if (path && (inHeader || (!after.is("=") && !after.isWord("bind")))) {
                         // 箭头优先于点号，因此只取变量本身，后面的 .x 作用于整个结果；
                         // 以 → 或 ← 结尾时与单独的 a→b.x 一致，右侧是完整的路径
                         Location location = peek().location;
@@ -563,6 +629,7 @@ namespace rp {
                 Location start = peek().location;
                 FlowExpr flow{nullptr, false, {}};
                 if (isFlow(peek())) {
+                    if (inHeader) fail("循环范围的 '" + peek().text + "' 缺少左侧");
                     if (isArrow(peek(1)) || isFlow(peek(1))) failUndefined();
                     flow.clear = next().is("→");
                     if (!isVariable(peek())) fail("前置的 '→'、'←' 后应为变量");
@@ -612,7 +679,7 @@ namespace rp {
             ExprPtr parseBinary(int minPrecedence) {
                 ExprPtr lhs = parseUnary();
                 while (true) {
-                    const OperatorInfo* info = findOperator(peek());
+                    const OperatorInfo* info = inHeader && peek().is("=") ? &operators[0] : findOperator(peek());
                     if (!info || info->precedence < minPrecedence) return lhs;
                     Location location = next().location;
                     BinaryOp op = info->op;

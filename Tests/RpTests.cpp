@@ -214,7 +214,7 @@ namespace {
         // 不跨行；有空格的赋值是下一条语句
         check(init + "a→ b=9" + dump, "1,9,3\n");
         check("b=1\n→b\nprint b\na=5 a→\nb→a\nprint a", "0\n0\n");
-        check("while a→{} while a<2{a↑;a→b} print b", "2\n");
+        check("while a<2{a↑;a→b} print b", "2\n");
 
         // 元素、绑定与复制
         check("a=[1,2,3] a[0]←→a[2] print a a[0]→a[1]→b print a print b", "[3,2,1]\n[3,3,1]\n3\n");
@@ -600,6 +600,59 @@ namespace {
         }
     }
 
+    void testLoops() {
+        // 循环条件中的 '=' 是比较
+        check("a=1 while(a=1){a=2} print a", "2\n");
+        check("while a=0{a=5} print a", "5\n");
+        check("while(a=0)=1{a↑} print a", "1\n");
+        check("while i↑=1{} print i", "2\n");
+        check("b=3 while a↑b=3{n↑} print @a,n@", "6,1\n");
+        check("a=1 while a==1{a=2 b=3} print @a,b@", "2,3\n");
+        check("while i=0{i↑ while j=0{j=1 k=1} m=7} print @i,j,k,m@", "1,1,1,7\n");
+
+        // 范围不含终点，自动判断方向
+        check("b=13 while 10→b{n↑} print @n,b@", "3,13\n");
+        check("b=13 while a:10→b{print a} print @a,b@", "10\n11\n12\n12,13\n");
+        check("while a:3→0{print a}", "3\n2\n1\n");
+        check("while a:3←0{print a}", "0\n1\n2\n");
+        check("while(a:-1→-3){print a}", "-1\n-2\n");
+        check("while((a : 0 → 2)){print a}", "0\n1\n");
+        check("a=7 while a:3→3{n↑} print @a,n@", "7,0\n");
+        check("while (1+1)→(2*3){n↑} print n", "4\n");
+        check("while (1)→3{n↑} print n", "2\n");
+        check("while i:0→2{while j:0→2{print @i,j@}}", "0,0\n0,1\n1,0\n1,1\n");
+        check("while i:9223372036854775806→9223372036854775807{print i}", "9223372036854775806\n");
+        check("while i:-9223372036854775807→-9223372036854775808{print i}", "-9223372036854775807\n");
+        // 循环体改变循环变量或边界，不影响次数
+        check("b=2 while i:0→b{b↑ i=100 n↑} print @i,b,n@", "100,4,2\n");
+        // 循环变量可以是形式名字、元素
+        check("while a↑b:0→2{} print variable(a↑b)", "1\n");
+        check("a=[] while a[1]:5→7{} print a", "[0,6]\n");
+
+        // 多段：同向合并，反向分成两段
+        const std::string init = "a=1 b=2 c=6 d=4 ";
+        check(init + "while i:a↑b→c→d{print i} print a", "3\n3\n");
+        check(init + "while i:a↑b←c→d{print i} print @a,b,c,d@", "6\n5\n4\n6\n5\n3,2,6,4\n");
+        check(init + "while i:a→b←d{print i}", "1\n4\n3\n");
+        check(init + "while i:a←b←d{print i}", "4\n3\n2\n");
+        // 其他箭头照旧
+        check("a=1 while i:a↑→4{print i} print a", "2\n3\n2\n");
+        check("a=1 b=2 while i:a←←→b↓{n↑} print @a,b,n@", "10,1,9\n");
+        check("a=1 while i:a←←1→12{print i}", "10\n11\n");
+        check("a=0 b=1 while (a←→b)=@1,0@{n↑} print @a,b,n@", "0,1,1\n");
+
+        checkError("while a→{}", "缺少右侧");
+        checkError("while (a→){}", "缺少右侧");
+        checkError("while →a{}", "缺少左侧");
+        checkError("while a:5{}", "后应为范围");
+        checkError("while 0→1.5{}", "循环范围必须是整数");
+        checkError("while 0→4/2{}", "循环范围必须是整数");
+        checkError("while a→→→b{}", "没有意义");
+        checkError("while a←(→↑)b{}", "");
+        checkError("while a(→)b{}", "表示范围");
+        checkError("while (0→2)+1{}", "");
+    }
+
     void testSyntaxErrors() {
         for (const char* source : {"a", "print", "a= )", "a= b=1", "↓a", "↑a", "while a<1{a↑", "}", "print (a", "a b", "print=1", "a.", "a.x", "a.x bind", "a=1:",
                                    "json=1", "a @ b", "a=1；", "/* x", "print 0x10"}) {
@@ -631,6 +684,7 @@ int main(int argc, char* argv[]) {
     testKeys();
     testBind();
     testBindInside();
+    testLoops();
     testSyntaxErrors();
     if (argc > 1) testDocument(argv[1]);
     std::cout << total - failures << "/" << total << " 通过\n";

@@ -357,10 +357,40 @@ namespace rp {
                     evaluate(*expression->value);
                 }
             } else if (auto* loop = std::get_if<WhileStmt>(&stmt.node)) {
+                if (!loop->condition) {
+                    runRange(*loop);
+                    continue;
+                }
                 while (isTrue(evaluate(*loop->condition), loop->condition->location)) {
                     run(loop->body);
                 }
             }
+        }
+    }
+
+    void Interpreter::runRange(const WhileStmt& loop) {
+        const Range& range = loop.range;
+        // 边界只在开始时求值一次
+        std::vector<long long> bounds;
+        for (const ExprPtr& bound : range.bounds) {
+            Value value = evaluate(*bound);
+            auto* integer = std::get_if<long long>(&value.data);
+            if (!integer) throw Error(bound->location, std::string("循环范围必须是整数，不能是") + value.typeName());
+            bounds.push_back(*integer);
+        }
+        std::optional<Path> storage;
+        const Path* name = range.name ? &resolve(*range.name, storage) : nullptr;
+
+        for (size_t begin = 0; begin < range.forward.size();) {
+            size_t end = begin + 1;
+            while (end < range.forward.size() && range.forward[end] == range.forward[begin]) ++end;
+            long long i = bounds[range.forward[begin] ? begin : end];
+            const long long stop = bounds[range.forward[begin] ? end : begin];
+            for (const long long step = i < stop ? 1 : -1; i != stop; i += step) {
+                if (name) write(*name, Value{i}, false);
+                run(loop.body);
+            }
+            begin = end;
         }
     }
 
