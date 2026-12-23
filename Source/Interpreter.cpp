@@ -280,7 +280,7 @@ namespace rp {
             if (auto* boolean = std::get_if<bool>(&value.data)) return *boolean;
             if (auto* number = std::get_if<double>(&value.data)) return *number != 0;
             if (value.isNone()) return false;
-            throw Error(location, std::string("循环条件不能是") + value.typeName());
+            throw Error(location, std::string("条件不能是") + value.typeName());
         }
 
         // JSON 中没有元组，放入时转换为数组。各项的单元直接移交给数组，因此 value 不能再被别处使用
@@ -357,19 +357,56 @@ namespace rp {
                     evaluate(*expression->value);
                 }
             } else if (auto* loop = std::get_if<WhileStmt>(&stmt.node)) {
-                if (!loop->condition) {
+                Locals saved = initialize(loop->header.init);
+                if (const ExprPtr& condition = loop->header.condition) {
+                    while (isTrue(evaluate(*condition), condition->location)) run(loop->body);
+                } else {
                     runRange(*loop);
-                    continue;
                 }
-                while (isTrue(evaluate(*loop->condition), loop->condition->location)) {
-                    run(loop->body);
-                }
+                restore(saved);
+            } else if (auto* branch = std::get_if<IfStmt>(&stmt.node)) {
+                Locals saved = initialize(branch->header.init);
+                const Expr& condition = *branch->header.condition;
+                if (isTrue(evaluate(condition), condition.location)) run(branch->body);
+                restore(saved);
             }
         }
     }
 
+    Interpreter::Locals Interpreter::initialize(const Program& init) {
+        Locals saved;
+        if (init.empty()) return saved;
+        locals = &saved;
+        run(init);
+        locals = nullptr;
+        return saved;
+    }
+
+    void Interpreter::restore(Locals& saved) {
+        for (auto& [name, cell] : saved) {
+            if (cell) {
+                variables[name] = std::move(cell);
+            } else {
+                variables.erase(name);
+            }
+        }
+    }
+
+    void Interpreter::localize(const std::string& name) {
+        if (!locals || name.back() == '#') return;  // 临时变量不必保存
+        for (const auto& local : *locals) {
+            if (local.first == name) return;
+        }
+        auto it = variables.find(name);
+        locals->emplace_back(name, it == variables.end() ? nullptr : it->second);
+        if (it == variables.end()) return;
+        Ref copy = makeCell();
+        copyInto(copy, it->second, tracker, {});
+        it->second = std::move(copy);
+    }
+
     void Interpreter::runRange(const WhileStmt& loop) {
-        const Range& range = loop.range;
+        const Range& range = loop.header.range;
         // 边界只在开始时求值一次
         std::vector<long long> bounds;
         for (const ExprPtr& bound : range.bounds) {
@@ -468,6 +505,9 @@ namespace rp {
                 useScratch(evaluate(*step.base));
             } else {
                 target = &resolve(step.target, targetStorage);
+                // 组成元组之后的各步不修改变量
+                auto end = std::find(step.ops.begin(), step.ops.end(), arrow::join);
+                if (std::any_of(step.ops.begin(), end, [](int op) { return op != arrow::right; })) localize(target->name);
             }
             Value result = read(*target);
 
@@ -715,6 +755,7 @@ namespace rp {
         auto it = variables.find(entry.key);
         if (it == variables.end()) {
             // 变量未定义时是匿名键，变量也随之成为 ""
+            localize(entry.key);
             Ref key = makeCell({std::string()});
             tracker.track(key);
             variables[entry.key] = key;
@@ -781,6 +822,7 @@ namespace rp {
     }
 
     Interpreter::Place Interpreter::locate(const Path& path, bool create, bool toValue) {
+        if (create) localize(path.name);
         auto it = variables.find(path.name);
         bool created = it == variables.end();
         if (created) {
@@ -885,6 +927,7 @@ namespace rp {
     }
 
     void Interpreter::assignPath(const Path& target, const Path& source, bool toValue) {
+        localize(target.name);
         Place origin = locate(source, false);
         if (!origin.ref || !(*origin.ref)->value.isContainer()) {
             write(target, valueAt(origin, source), toValue);

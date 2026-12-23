@@ -156,15 +156,26 @@ namespace rp {
         std::vector<bool> forward;  // 相邻两个边界之间是 → 还是 ←，比 bounds 少一项
     };
 
-    // 循环体不引入新的作用域
-    struct WhileStmt {
+    // while、if 与 '{' 之间的部分：[初始化;] 条件。初始化改动的变量只在这条语句内有效
+    struct Header {
+        Program init;
         ExprPtr condition;  // 范围循环没有条件
         Range range;
+    };
+
+    // 循环体不引入新的作用域
+    struct WhileStmt {
+        Header header;
+        Program body;
+    };
+
+    struct IfStmt {
+        Header header;
         Program body;
     };
 
     struct Stmt {
-        std::variant<PrintStmt, AssignStmt, BindStmt, ExprStmt, WhileStmt> node;
+        std::variant<PrintStmt, AssignStmt, BindStmt, ExprStmt, WhileStmt, IfStmt> node;
     };
 
 }  // namespace rp

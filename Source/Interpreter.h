@@ -5,6 +5,8 @@
 #include <ostream>
 #include <string>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 #include "AST.h"
 
@@ -30,6 +32,14 @@ namespace rp {
         int scratchCount = 0;  // 正在使用的临时变量个数，见 evaluateArrow
 
         void runRange(const WhileStmt& loop);
+
+        // 被初始化改动的变量及其原来的单元，原来没有时为空
+        using Locals = std::vector<std::pair<std::string, Ref>>;
+        Locals* locals = nullptr;  // 只在执行初始化时有值
+
+        Locals initialize(const Program& init);
+        void restore(Locals& saved);
+        void localize(const std::string& name);  // 初始化改动变量之前，先换成一份副本
 
         // evaluate 的结果与变量无关；view 对路径不作复制，只能在变量被修改之前使用
         Value evaluate(const Expr& expr);

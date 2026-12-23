@@ -36,7 +36,7 @@ namespace rp {
 
         bool isVariable(const Token& token) {
             if (token.kind != TokenKind::Word) return false;
-            for (const char* reserved : {"print", "json", "while", "bind", "true", "false", "null", "none"}) {
+            for (const char* reserved : {"print", "json", "while", "if", "bind", "true", "false", "null", "none"}) {
                 if (token.text == reserved) return false;
             }
             return true;
@@ -74,7 +74,12 @@ namespace rp {
             std::vector<Token> tokens;
             size_t index = 0;
             int depth = 0;
-            bool inHeader = false;  // 在循环头中，'=' 是比较，单个的 → ← 是范围的分隔
+
+            // 在 while、if 的条件中，'=' 是比较；单个的 → ← 在 while 中分隔范围，在 if 中即 > <
+            enum class Mode { Normal, Loop, Branch };
+            Mode mode = Mode::Normal;
+
+            bool inHeader() const { return mode != Mode::Normal; }
 
             const Token& peek(size_t offset = 0) const { return tokens[std::min(index + offset, tokens.size() - 1)]; }
 
@@ -117,13 +122,11 @@ namespace rp {
                 }
                 if (peek().isWord("while")) {
                     next();
-                    DepthGuard guard(*this);
-                    WhileStmt loop;
-                    parseLoopHeader(loop);
-                    expect("{");
-                    loop.body = parseStatements();
-                    expect("}");
-                    return {std::move(loop)};
+                    return {parseBlock<WhileStmt>(Mode::Loop)};
+                }
+                if (peek().isWord("if")) {
+                    next();
+                    return {parseBlock<IfStmt>(Mode::Branch)};
                 }
                 if (!isVariable(peek())) {
                     // 5→a 这样的语句以值开头，此外只写一个值没有意义
@@ -149,6 +152,17 @@ namespace rp {
                 return {ExprStmt{std::move(value)}};
             }
 
+            template <typename Block>
+            Block parseBlock(Mode mode) {
+                DepthGuard guard(*this);
+                Block block;
+                parseHeader(block.header, mode);
+                expect("{");
+                block.body = parseStatements();
+                expect("}");
+                return block;
+            }
+
             // 括号包住了整个循环头，如 while(a=1){...}；outer 为外面已有的层数
             bool isWrappedHeader(size_t outer) const {
                 int open = 0;
@@ -165,12 +179,33 @@ namespace rp {
                 return false;
             }
 
-            void parseLoopHeader(WhileStmt& loop) {
+            // 尝试解析 "初始化;"，不是初始化时退回原处。返回其中的语法错误，确定有初始化时才需要报告
+            std::optional<Error> parseInit(Program& init) {
+                const size_t start = index;
+                std::optional<Error> error;
+                try {
+                    while (!peek().is("{") && !peek().is(")") && !peek().isWord("while") && !peek().isWord("if") &&
+                           peek().kind != TokenKind::End) {
+                        if (accept(";")) return std::nullopt;
+                        if (!accept(",")) init.push_back(parseStatement());
+                    }
+                } catch (const Error& caught) {
+                    error = caught;
+                }
+                index = start;
+                init.clear();
+                return error;
+            }
+
+            void parseHeader(Header& header, Mode mode) {
                 size_t wrapped = 0;
                 for (; isWrappedHeader(wrapped); ++wrapped) next();
+                std::optional<Error> initError = parseInit(header.init);
+                for (; isWrappedHeader(wrapped); ++wrapped) next();
+                if (peek().is("{") || peek().is(")")) fail("缺少条件");
 
-                Range& range = loop.range;
-                if (isVariable(peek()) && !isWrapped()) {
+                Range& range = header.range;
+                if (mode == Mode::Loop && isVariable(peek()) && !isWrapped()) {
                     Name name = scanName();
                     if (peek(pathLength(name.length)).is(":")) {
                         if (!name.error.empty()) fail(name.error);
@@ -179,23 +214,30 @@ namespace rp {
                     }
                 }
 
-                inHeader = true;
+                this->mode = mode;
                 ExprPtr first = parseExpression();
-                if (isFlow(peek())) {
+                if (mode == Mode::Loop && isFlow(peek())) {
                     range.bounds.push_back(std::move(first));
                     while (isFlow(peek())) {
-                        Token arrow = next();
-                        if (peek().is("{") || peek().is(")")) throw Error(arrow.location, "循环范围的 '" + arrow.text + "' 缺少右侧");
-                        range.forward.push_back(arrow.is("→"));
+                        next();
+                        requireRightSide();
+                        range.forward.push_back(tokens[index - 1].is("→"));
                         range.bounds.push_back(parseExpression());
                     }
                 } else if (range.name) {
                     fail("循环变量的 ':' 后应为范围，如 a:0→10");
                 } else {
-                    loop.condition = std::move(first);
+                    header.condition = std::move(first);
                 }
-                inHeader = false;
+                this->mode = Mode::Normal;
+                if (initError && peek().is(";")) throw *initError;
                 for (; wrapped > 0; --wrapped) expect(")");
+            }
+
+            // 刚读过条件中的 → 或 ←
+            void requireRightSide() const {
+                const Token& arrow = tokens[index - 1];
+                if (peek().is("{") || peek().is(")")) throw Error(arrow.location, "条件中的 '" + arrow.text + "' 缺少右侧");
             }
 
             Stmt parseAssignment(Path target) {
@@ -203,7 +245,8 @@ namespace rp {
                 ExprPtr value;
                 bool reset = peek().location.line != equals.location.line || peek().kind == TokenKind::End ||
                              peek().is(";") || peek().is(",") || peek().is("}") || peek().is(":") ||
-                             peek().isWord("print") || peek().isWord("json") || peek().isWord("while");
+                             peek().isWord("print") || peek().isWord("json") || peek().isWord("while") ||
+                             peek().isWord("if");
                 if (!reset) value = parseExpression();
                 bool toValue = !target.segments.empty() && accept(":");
                 return {AssignStmt{std::move(target), std::move(value), toValue}};
@@ -263,7 +306,7 @@ namespace rp {
 
             // 当前位置是赋值或 bind 语句的左侧时返回它的名字
             std::optional<Name> leftName() const {
-                if (inHeader || !isVariable(peek())) return std::nullopt;
+                if (inHeader() || !isVariable(peek())) return std::nullopt;
                 Name name = scanName();
                 if (isWrapped()) name.length = wordLength();
                 const Token& after = peek(pathLength(name.length));
@@ -464,7 +507,7 @@ namespace rp {
                 int open = 0;
                 while (run.length == 0 || !peek(offset + run.length).spaced) {
                     const Token& token = peek(offset + run.length);
-                    if (inHeader && open == 0 && isFlow(token)) {
+                    if (inHeader() && open == 0 && isFlow(token)) {
                         const Token& pair = peek(offset + run.length + 1);
                         if (!isFlow(pair) || pair.spaced) break;
                         run.symbols.push_back(token.text);
@@ -538,7 +581,7 @@ namespace rp {
                             ops.push_back(right ? arrow::join : arrow::swap);
                             count = 2;
                         } else {
-                            if (inHeader) fail("循环条件中的 '→'、'←' 表示范围，不能放在箭头串的括号里");
+                            if (inHeader()) fail("条件中单个的 '→'、'←' 不能放在箭头串的括号里");
                             ops.push_back(right ? arrow::right : arrow::left);
                         }
                     }
@@ -578,7 +621,7 @@ namespace rp {
                     }
 
                     const Token& after = peek(length);
-                    if (path && (inHeader || (!after.is("=") && !after.isWord("bind")))) {
+                    if (path && (inHeader() || (!after.is("=") && !after.isWord("bind")))) {
                         // 箭头优先于点号，因此只取变量本身，后面的 .x 作用于整个结果；
                         // 以 → 或 ← 结尾时与单独的 a→b.x 一致，右侧是完整的路径
                         Location location = peek().location;
@@ -629,7 +672,7 @@ namespace rp {
                 Location start = peek().location;
                 FlowExpr flow{nullptr, false, {}};
                 if (isFlow(peek())) {
-                    if (inHeader) fail("循环范围的 '" + peek().text + "' 缺少左侧");
+                    if (inHeader()) fail("条件中的 '" + peek().text + "' 缺少左侧");
                     if (isArrow(peek(1)) || isFlow(peek(1))) failUndefined();
                     flow.clear = next().is("→");
                     if (!isVariable(peek())) fail("前置的 '→'、'←' 后应为变量");
@@ -676,13 +719,23 @@ namespace rp {
                 return makeExpr(start, std::move(flow));
             }
 
+            const OperatorInfo* operatorHere() const {
+                const Token& token = peek();
+                if (inHeader() && token.is("=")) return findOperator(Token{TokenKind::Symbol, "==", token.location, false});
+                if (mode == Mode::Branch && isFlow(token) && (!isFlow(peek(1)) || peek(1).spaced)) {
+                    return findOperator(Token{TokenKind::Symbol, token.is("→") ? ">" : "<", token.location, false});
+                }
+                return findOperator(token);
+            }
+
             ExprPtr parseBinary(int minPrecedence) {
                 ExprPtr lhs = parseUnary();
                 while (true) {
-                    const OperatorInfo* info = inHeader && peek().is("=") ? &operators[0] : findOperator(peek());
+                    const OperatorInfo* info = operatorHere();
                     if (!info || info->precedence < minPrecedence) return lhs;
                     Location location = next().location;
                     BinaryOp op = info->op;
+                    if (isFlow(tokens[index - 1])) requireRightSide();
                     // a/↑b：↑ 把 '/' 再重复一次，即 a//b
                     if (op == BinaryOp::Div && accept("↑")) op = BinaryOp::IntDiv;
                     ExprPtr rhs = parseBinary(info->precedence + 1);

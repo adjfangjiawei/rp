@@ -379,7 +379,7 @@ namespace {
         check(init + "x=(b↑c↑) json j{\"x\":x} print j", "{\"x\":[21,31]}\n");
         check("a=1 a+1 a-1 a+b<3 print a", "1\n");
         checkError("x=(a↑b↑) y=(a↑b↑c↑) print x+y", "个数不同");
-        checkError("x=(a↑b↑) while x{}", "循环条件不能是元组");
+        checkError("x=(a↑b↑) while x{}", "条件不能是元组");
         checkError("a↑(b)↑", "必须是变量");
     }
 
@@ -649,8 +649,62 @@ namespace {
         checkError("while 0→4/2{}", "循环范围必须是整数");
         checkError("while a→→→b{}", "没有意义");
         checkError("while a←(→↑)b{}", "");
-        checkError("while a(→)b{}", "表示范围");
+        checkError("while a(→)b{}", "不能放在");
         checkError("while (0→2)+1{}", "");
+    }
+
+    void testHeaders() {
+        // 初始化只在循环内有效
+        check("a=9 while a=0;a<3{print a a↑} print a", "0\n1\n2\n9\n");
+        check("while a=0;a<3{a↑ n↑} print @a,n@ a=;print a", "0,3\nnone\n");
+        check("a=9 while(a=0;a<2){a↑ n↑} print @a,n@", "9,2\n");
+        check("a=9 while a=0,b=5 c=1;a<b{a↑c} print @a,b,c@", "9,0,0\n");
+        check("while ;a<3{a↑} print a", "3\n");
+        check("a=5 while a=a+1;a<8{a↑ n↑} print @a,n@", "5,2\n");
+        check("a=5 while a=;a<2{a↑ n↑} print @a,n@", "5,2\n");
+        check("a=5 b=2 while a→b;b<7{b↑ n↑} print @a,b,n@", "5,2,2\n");
+        check("a=5 b=2 while a←→b;b=5{b=1 print @a,b@} print @a,b@", "2,1\n5,2\n");
+        check("a=5 b=2 while a→;a=5{a=1} print a", "1\n");
+        check("a=5 b=2 while a↑b;a<9{a↑ n↑} print @a,n@", "5,2\n");
+        check("a=5 while b=3;a:0→b{n↑} print @a,b,n@", "2,0,3\n");
+        check("a=5 while a=1;(a:a→3){n↑} print @a,n@", "5,2\n");
+        check("i=7 while i=0;i<2{while i=5;i<7{print i i↑} i↑} print i", "5\n6\n5\n6\n7\n");
+        // 容器、绑定都不影响外部
+        check("a=[1,2] while a[0]=5;a[0]<7{a[0]↑} print a", "[1,2]\n");
+        check("a=[1,2,3] while a→→;n<1{n↑ a[0]=9 print a} print a", "[9,2]\n[1,2,3]\n");
+        check("c=[1] a=2 while a=c;n<1{n↑ a[0]=9} print @a,c@", "2,[1]\n");
+        check("a=[0] c=[1] while a=c;n<1{n↑ a[0]=9} print @a,c@", "[0],[1]\n");
+        check("a={\"x\":1} a.x bind b while b=5;n<1{n↑ b↑ print a} print a print b", "{\"x\":1}\n{\"x\":1}\n1\n");
+        check("a=1 b=2 while a bind b;n<1{n↑ a=9 print b} print @a,b@ a=5 print b", "9\n1,2\n2\n");
+        check("while a={k:1};n<1{n↑ k=\"z\" print a} print @a,k@", "{\"z\":1}\n0,0\n");
+        check("while json a{\"x\":1};a.x<3{a.x↑} print a", "0\n");
+        check("a=5 while 7→a;a<9{a↑ n↑} print @a,n@", "5,2\n");
+        check("a=1 b=[2] while @a,b@→c;n<1{n↑ c[1]=3} print @b,c@", "[2],0\n");
+
+        // if
+        check("if 1{print 5} if 0{print 6}", "5\n");
+        check("a=1 if a=1{a=2} if(a=1){a=3} print a", "2\n");
+        check("if 1←2{print 1} if 1→2{print 2} if 2→1{print 3} if 2←2{print 4}", "1\n3\n");
+        check("a=5 if a←1;a<3{print a} print a", "1\n5\n");
+        check("if a←1;a←3{print a a=2 print a} print a", "1\n2\n0\n");
+        check("a=2 b=5 if a↑b→6{print a}", "7\n");
+        check("a=2 if a+1←-1{print 1} if(-1←a+1){print 2} if (a→1)=1{print 3}", "2\n3\n");
+        check("a=2 if a←←→19{print a} if a→→1←3{print a}", "20\n2\n");
+        check("if ;1{print 1} if (a=3;a=3){print a}", "1\n3\n");
+        check("while i:0→4{if i%2=1{print i}}", "1\n3\n");
+        check("a=if 1{print a}", "none\n");
+
+        checkError("if a→{}", "缺少右侧");
+        checkError("if ←a{}", "缺少左侧");
+        checkError("if{}", "缺少条件");
+        checkError("while a=1;{}", "缺少条件");
+        checkError("while a=1;a→{}", "缺少右侧");
+        checkError("while 1<2;a<3{}", "1:7 此处应为语句");
+        checkError("while a=1;a<3;a↑{}", "此处应为 '{'");
+        checkError("if @1,2@{}", "条件不能是元组");
+        checkError("if a:0→3{}", "");
+        checkError("if=1", "");
+        checkError("while if 1{};a{}", "");
     }
 
     void testSyntaxErrors() {
@@ -685,6 +739,7 @@ int main(int argc, char* argv[]) {
     testBind();
     testBindInside();
     testLoops();
+    testHeaders();
     testSyntaxErrors();
     if (argc > 1) testDocument(argv[1]);
     std::cout << total - failures << "/" << total << " 通过\n";
