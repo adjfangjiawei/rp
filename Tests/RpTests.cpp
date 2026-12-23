@@ -157,7 +157,7 @@ namespace {
         check("a=1.5 print a↑↑2 print a↑↑↑2 b=2 c=-1 print b↑↑↑c", "3.0\n9.0\n0.5\n");
         check(init + "print a↑↑b↑2 print a print b", "3,6\n3\n6\n");
         check(init + "a↑↑(a↑b↑) print a", "12,15\n");
-        check("a=[1] b=a↑↑ b[0]=2 print a a=\"x\" print a↑↑", "[1]\nx\n");
+        check("a=[1] b=a↑↑ b[0]=2 print a", "[1]\n");
         checkError("a=10 a↑↑↑19", "整数溢出");
         checkError("a=10 a↑↑↑↑3", "整数溢出");
         checkError("a=-2 a↑↑↑↑3", "非负整数");
@@ -165,10 +165,13 @@ namespace {
 
         // 字符串
         check("b=\"hello \" b↑\"world\" print b print b↑\"!\"", "hello world\nhello world!\n");
-        check("b=\"ab\" b↑↑3 print b", "ababab\n");
-        checkError("b=\"x\" b↑↑\"world\"", "无法对字符串和字符串");
-        checkError("b=\"x\" b↑↑↑2", "乘方运算");
-        checkError("b=\"x\" b↑↑9000000000000000000", "过长");
+        check("print \"a\"↑ print \"\"↑+\"|\" print \"a\"↑\"b\" a=\"ab\" a↑ print a a=;a↑ print a==\" \"", "aa\n |\nab\nabab\n1\n");
+        check("a=\"x\" b=1 print a↑b↑ print @\"a\",1@↑ print \"a\"↑↓\"\"", "\"xx\",2\n\"aa\",2\na\n");
+        check("a=\"x\";→a↑;print a==\" \" a=\"x\" a↑→b print b", "1\nxx\n");
+        for (const char* source : {"print \"a\"↑↑", "print \"a\"↑↑2", "a=\"a\" a↑↑", "print @1,\"a\"@↑↑2"}) checkError(source, "不支持连续的");
+        checkError("a=\"x\" while 1{a↑}", "过长");
+        checkError("b=\"x\" b↑↑\"world\"", "不支持连续的");
+        checkError("b=\"x\" b↑↑↑2", "不支持连续的");
 
         // 右侧的 ↑ 优先于点号
         check("a=1 l=[3,4] a↑(l.1) print a a↑(l[0]) print a", "5\n8\n");
@@ -711,11 +714,24 @@ namespace {
         const std::string init = "a=2 b=5 ";
         const std::string dump = " print @a,b@";
         // ←→ →← 优先级最高
-        check(init + "print a←→b↑" + dump, "6,3\n5,2\n");
-        check(init + "print (a←→b)↑" + dump, "6,3\n5,2\n");
-        check(init + "a←→b↑" + dump + " (a←→b)↑" + dump, "5,2\n2,5\n");
-        check(init + "print a→←b↑" + dump, "3,6\n2,5\n");
-        check(init + "print a→←b↑↑3 print a→←b→←1↑a", "6,15\n4,7,3\n");
+        check(init + "print a←→b↑" + dump, "6,3\n6,3\n");
+        check(init + "print (a←→b)↑" + dump, "6,3\n6,3\n");
+        check(init + "a←→b↑" + dump + " (a←→b)↑" + dump, "6,3\n4,7\n");
+        check(init + "print a→←b↑" + dump, "3,6\n3,6\n");
+        // 元组与变量绑定
+        check(init + "a→←b↑3" + dump + " a→←b↑↑2" + dump + " a→←b←←" + dump + " a→←b↓↑a" + dump, "5,8\n10,16\n100,160\n0,60\n");
+        check(init + "print a→←3↑" + dump + " print 3→←a↑", "3,4\n3,5\n4,4\n");
+        check(init + "a→←b↑→c" + dump + " print c c↑" + dump, "3,6\n3,6\n3,6\n");
+        check(init + "c=a→←b↑c c[0]=9" + dump + " print c", "2,5\n9,5\n");
+        check(init + "c=@7,8@ a→←c↑" + dump + " print c", "3,5\n8,9\n");
+        check("a=[1,2,3] b=[4,5] x=0 a[1] bind x a→←b←← x=9 print a print b", "[9,3]\n[5]\n");
+        check("a=[1,2] b=5 while a→←b←;n<1{n↑ a[0]=9} print @a,b@", "[1,2],5\n");
+        check("a=[1,2,3] b=[4,5] while a→←b→→;n<1{n↑ a[0]=9 b[0]=8 print a} print @a,b@", "[9,2]\n[1,2,3],[4,5]\n");
+        check("a=\"x\" b=1 a→←b↑" + dump, "\"xx\",2\n");
+        // 分组与 a→b↑ 一样
+        check(init + "c=7 c→a←→b↑" + dump + " print c c↑a→←b↑" + dump + " print c", "6,3\n7\n7,4\n8\n");
+        check(init + "a←→b→c↑" + dump + " print c", "5,2\n1\n");
+        check(init + "print a→←b↑↑3 print a→←b→←1↑a", "6,15\n12,21,7\n");
         check(init + "print 1+a→←b*2 print 10-a←→b" + dump, "5,11\n5,8\n5,2\n");
         check(init + "print -1→←3 print 1→←-3 print 1→←-a print 2**a→←b", "-1,-3\n1,-3\n1,-2\n4,32\n");
         check(init + "c=1 c↑a→←b print c", "3,6\n");
@@ -723,7 +739,18 @@ namespace {
         check(init + "c←a→←b print c a→←b→c print c", "2,5\n2,5\n");
         check(init + "if a→←b=@2,5@{print 1}", "1\n");
         check(init + "print a↑ →←b" + dump, "3,5\n3,5\n");
-        checkError(init + "a→b←→c", "优先于");
+        // 赋给多个变量：单个值广播，元组逐项
+        check(init + "a→b←→c" + dump + " print c", "2,2\n2\n");
+        check(init + "7→a←→b" + dump + " 8→a→←b" + dump + " 9→(a→←b)" + dump + " 1→@a,b@" + dump, "7,7\n8,8\n9,9\n1,1\n");
+        check(init + "@8,9@→a→←b" + dump + " @a,b@←3" + dump + " a→←b←@4,5@" + dump + " a←→b←6" + dump, "8,9\n3,3\n4,5\n6,6\n");
+        check(init + "c=@8,9@ c→a→←b" + dump + " print 1→a→←b print 1→a→←b→c print c", "8,9\n1,1\n1,1\n1,1\n");
+        check("[1]→@a,b@ a[0]=2" + dump, "[2],[1]\n");
+        check(init + "a↑→b→←c print @a,b,c@ a↓→@b,c@ print @a,b,c@", "3,3,3\n2,2,2\n");
+        check(init + "a→←b←" + dump + " a=2 b=5;→a←→b" + dump + " a=2;→a→←b↑" + dump, "0,0\n0,0\n1,1\n");
+        check(init + "@a,b@←" + dump, "0,0\n");
+        check(init + "2→(a)" + dump, "2,5\n");
+        checkError("@1,2,3@→a→←b", "个数不同");
+        checkError("1→a→←3", "必须是变量");
         checkError("a→←b←→c", "左侧必须是变量");
         checkError("a↑ ←→b", "左侧必须是变量");
         checkError("a→←", "缺少右侧");
@@ -735,7 +762,7 @@ namespace {
         check(init + "print (→a↑)+1" + dump, "2\n1,5\n");
         check("a=[1,7] i=0;→a[i↑]↑;print a print i", "[1,1]\n1\n");
         check("a=9 while →a↑;a<3{n↑ a↑} print @a,n@", "9,2\n");
-        checkError("→a←→b", "不能连用");
+        checkError("→a→←3", "后应为变量");
 
         // 逐项赋值
         check("@1,2@→@a,b@" + dump, "1,2\n");
@@ -750,7 +777,6 @@ namespace {
         check("a=9 while @0,2@→@a,b@;a<b{a↑ n↑} print @a,b,n@", "9,0,2\n");
         check("c=[1] @c,c@→@a,b@ a[0]=2 print @a,b,c@", "[2],[1],[1]\n");
         checkError("@1,2,3@→@a,b@", "个数不同");
-        checkError("1→@a,b@", "来源必须是元组");
         checkError("@1,2@→@a,3@", "各项都是变量");
         checkError("@1,a@←@a,b@", "左侧必须是变量");
         checkError("a+↑b", "");

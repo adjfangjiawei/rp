@@ -48,7 +48,17 @@ namespace rp {
         Value evaluateCompare(const CompareExpr& compare);
         Value evaluateArrow(const ArrowExpr& chain);
         Value evaluateFlow(const FlowExpr& flow, bool needResult);
-        void spread(const Value& value, const std::vector<Path>& targets, Location location);  // 逐项赋值
+
+        // 元组中的一项：变量，或者一个值
+        struct Slot {
+            std::optional<Path> path;
+            Value value;
+        };
+        std::vector<Slot> evaluatePair(const PairExpr& pair);  // 执行其中的交换
+        std::vector<Slot> slotsOf(const Expr& expr);           // 元组或配对的各项
+        Value tupleOf(const std::vector<Slot>& slots);
+        // 逐项赋值，单个值赋给每一项。sizes 为各项占用的个数，默认都是1
+        void spread(const Value& value, const std::vector<Slot>& targets, Location location, const std::vector<size_t>& sizes = {});
         Value evaluateAccess(const AccessExpr& access);
 
         // 字面量及其元素。linking 为真时处于 bind 之内，变量按引用放入

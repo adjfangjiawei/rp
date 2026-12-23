@@ -16,7 +16,7 @@ namespace rp {
         constexpr long long maxArrayGap = 1000000;
 
         // 重复字符串所得结果的最大字节数
-        constexpr long long maxTextSize = 100000000;
+        constexpr size_t maxTextSize = 100000000;
 
         long long integerArithmetic(BinaryOp op, long long lhs, long long rhs, Location location) {
             long long result = 0;
@@ -177,14 +177,26 @@ namespace rp {
             return result;
         }
 
-        std::string repeat(const std::string& text, long long count, Location location) {
-            if (count < 0) throw Error(location, "字符串的重复次数不能是负数");
-            if (text.empty()) return text;
-            if (count > maxTextSize / static_cast<long long>(text.size())) throw Error(location, "字符串过长");
-            std::string result;
-            result.reserve(text.size() * static_cast<size_t>(count));
-            for (long long i = 0; i < count; ++i) result += text;
-            return result;
+        bool hasText(const Value& value) {
+            if (std::holds_alternative<std::string>(value.data)) return true;
+            Tuple* tuple = value.tuple();
+            return tuple && std::any_of(tuple->items.begin(), tuple->items.end(), [](const Ref& item) { return hasText(item->value); });
+        }
+
+        // 没有右侧的 ↑：数字加1，字符串再重复一次，空字符串成为一个空格
+        Value increase(const Value& value, Location location) {
+            if (auto* number = std::get_if<long long>(&value.data)) {
+                return {integerArithmetic(BinaryOp::Add, *number, 1, location)};
+            }
+            const Value unit{1LL};
+            if (value.tuple()) {
+                return elementwise(value, unit, location, [&](const Value& item, const Value&) { return increase(item, location); });
+            }
+            auto* text = std::get_if<std::string>(&value.data);
+            if (!text) return binary(BinaryOp::Add, value, unit, location);
+            if (text->empty()) return {std::string(" ")};
+            if (text->size() > maxTextSize / 2) throw Error(location, "字符串过长");
+            return {*text + *text};
         }
 
         // 连续 level 个 ↑ 的运算：1 加、2 乘（即累加 rhs 次）、3 乘方……
@@ -196,11 +208,8 @@ namespace rp {
             }
             auto* li = std::get_if<long long>(&lhs.data);
             auto* ri = std::get_if<long long>(&rhs.data);
-            if (level == 2) {
-                auto* text = std::get_if<std::string>(&lhs.data);
-                if (text && ri) return {repeat(*text, *ri, location)};
-                return binary(BinaryOp::Mul, lhs, rhs, location);
-            }
+            if (hasText(lhs)) throw Error(location, "字符串不支持连续的 '↑'");
+            if (level == 2) return binary(BinaryOp::Mul, lhs, rhs, location);
             if (level == 3) {
                 if (li && ri && *ri >= 0) return {integerPower(*li, *ri, location)};
                 auto* ld = std::get_if<double>(&lhs.data);
@@ -353,6 +362,8 @@ namespace rp {
                 auto* flow = std::get_if<FlowExpr>(&expression->value->node);
                 if (flow) {
                     evaluateFlow(*flow, false);
+                } else if (auto* pair = std::get_if<PairExpr>(&expression->value->node)) {
+                    evaluatePair(*pair);  // 与自己的内部交换后，右侧可能已不在原处，因此不去读取
                 } else {
                     evaluate(*expression->value);
                 }
@@ -462,6 +473,7 @@ namespace rp {
         if (auto* chain = std::get_if<ArrowExpr>(&expr.node)) {
             return evaluateArrow(*chain);
         }
+        if (auto* pair = std::get_if<PairExpr>(&expr.node)) return tupleOf(evaluatePair(*pair));
         if (auto* flow = std::get_if<FlowExpr>(&expr.node)) {
             return evaluateFlow(*flow, true);
         }
@@ -509,11 +521,59 @@ namespace rp {
         return {static_cast<long long>(result)};
     }
 
-    void Interpreter::spread(const Value& value, const std::vector<Path>& targets, Location location) {
+    std::vector<Interpreter::Slot> Interpreter::slotsOf(const Expr& expr) {
+        if (auto* pair = std::get_if<PairExpr>(&expr.node)) return evaluatePair(*pair);
+        std::vector<Slot> slots;
+        if (auto* tuple = std::get_if<TupleExpr>(&expr.node)) {
+            for (const ExprPtr& item : tuple->items) {
+                std::vector<Slot> inner = slotsOf(*item);
+                slots.insert(slots.end(), inner.begin(), inner.end());
+            }
+        } else if (auto* path = std::get_if<Path>(&expr.node)) {
+            std::optional<Path> storage;
+            slots.push_back({resolve(*path, storage), {}});
+        } else {
+            slots.push_back({std::nullopt, evaluate(expr)});
+        }
+        return slots;
+    }
+
+    std::vector<Interpreter::Slot> Interpreter::evaluatePair(const PairExpr& pair) {
+        std::vector<Slot> slots = slotsOf(*pair.first);
+        for (const PairExpr::Step& step : pair.steps) {
+            std::vector<Slot> operand = slotsOf(*step.operand);
+            if (step.swap) swap(*slots.back().path, *operand[0].path);
+            slots.insert(slots.end(), operand.begin(), operand.end());
+        }
+        return slots;
+    }
+
+    Value Interpreter::tupleOf(const std::vector<Slot>& slots) {
+        Tuple tuple;
+        for (const Slot& slot : slots) append(tuple, slot.path ? copyOf(*slot.path) : detach(slot.value, {}));
+        return {std::make_shared<Tuple>(std::move(tuple))};
+    }
+
+    void Interpreter::spread(const Value& value, const std::vector<Slot>& targets, Location location, const std::vector<size_t>& sizes) {
         const Tuple* tuple = value.tuple();
-        if (!tuple) throw Error(location, std::string("逐项赋值的来源必须是元组，不能是") + value.typeName());
-        if (tuple->items.size() != targets.size()) throw Error(location, "两个元组的个数不同，无法逐项赋值");
-        for (size_t i = 0; i < targets.size(); ++i) write(targets[i], tuple->items[i]->value, false);
+        size_t total = 0;
+        for (size_t size : sizes) total += size;
+        const bool sliced = tuple && tuple->items.size() == total;
+        if (tuple && !sliced && tuple->items.size() != targets.size()) {
+            throw Error(location, "两个元组的个数不同，无法逐项赋值");
+        }
+        size_t offset = 0;
+        for (size_t i = 0; i < targets.size(); ++i) {
+            const size_t size = sliced ? sizes[i] : 1;
+            Value item = tuple ? tuple->items[offset]->value : value.isContainer() ? detach(value, location) : value;
+            if (size > 1) {
+                Tuple part;
+                for (size_t k = 0; k < size; ++k) part.items.push_back(makeCell(tuple->items[offset + k]->value));
+                item = {std::make_shared<Tuple>(std::move(part))};
+            }
+            offset += size;
+            if (targets[i].path) write(*targets[i].path, std::move(item), false);
+        }
     }
 
     Value Interpreter::evaluateArrow(const ArrowExpr& chain) {
@@ -528,7 +588,23 @@ namespace rp {
                 variables[targetStorage->name] = makeCell(std::move(value));
                 target = &*targetStorage;
             };
-            if (step.base) {
+            // 左侧是 a←→b、a→←b 时，元组的各项与变量绑定，每次修改元组后写回
+            std::vector<Slot> bound;
+            std::vector<size_t> sizes;
+            auto writeBack = [&] {
+                if (!bound.empty()) spread(read(*target), bound, step.location, sizes);
+            };
+            if (auto* pair = step.base ? std::get_if<PairExpr>(&step.base->node) : nullptr) {
+                bound = evaluatePair(*pair);
+                Tuple tuple;
+                for (const Slot& slot : bound) {
+                    if (slot.path) localize(slot.path->name);
+                    Value item = slot.path ? read(*slot.path) : slot.value;
+                    sizes.push_back(item.tuple() ? item.tuple()->items.size() : 1);
+                    append(tuple, item);
+                }
+                useScratch({std::make_shared<Tuple>(std::move(tuple))});
+            } else if (step.base) {
                 useScratch(evaluate(*step.base));
             } else {
                 target = &resolve(step.target, targetStorage);
@@ -541,7 +617,16 @@ namespace rp {
             // 每一步都重新读取右侧的变量；括号中的表达式只求值一次
             const Path* source = step.amount ? std::get_if<Path>(&step.amount->node) : nullptr;
             if (source) source = &resolve(*source, amountStorage);
-            Value amount = source ? read(*source) : step.amount ? evaluate(*step.amount) : Value{1LL};
+            std::vector<Slot> amounts;  // 右侧是多个变量，可用 → 逐项赋值
+            if (step.amount && std::holds_alternative<PairExpr>(step.amount->node)) amounts = slotsOf(*step.amount);
+            if (step.amount && std::holds_alternative<TupleExpr>(step.amount->node)) amounts = slotsOf(*step.amount);
+            auto readAmount = [&] { return source ? read(*source) : tupleOf(amounts); };
+            Value amount{1LL};
+            if (source || !amounts.empty()) {
+                amount = readAmount();
+            } else if (step.amount) {
+                amount = evaluate(*step.amount);
+            }
 
             // 右侧只作用于末尾的一段竖直箭头，或末尾的移位
             size_t tail = step.ops.size();
@@ -553,18 +638,22 @@ namespace rp {
                 int op = step.ops[i];
                 if (op == arrow::right) {
                     if (source) assignPath(*source, *target, false);
+                    if (!amounts.empty()) spread(copyOf(*target), amounts, step.location);
                     continue;
                 }
                 if (op == arrow::clear) {
                     reset(*target, false);
+                    writeBack();
                     continue;
                 }
                 if (op == arrow::swap) {
                     swap(*target, *source);
+                    writeBack();
                     continue;
                 }
                 if (op == arrow::join) {
                     Tuple tuple;
+                    bound.clear();
                     append(tuple, copyOf(*target));
                     append(tuple, source ? copyOf(*source) : detach(amount, step.location));
                     useScratch({std::make_shared<Tuple>(std::move(tuple))});
@@ -578,24 +667,31 @@ namespace rp {
                     } else {
                         write(*target, amount.isContainer() ? detach(amount, step.location) : amount, false);
                     }
+                    writeBack();
                     continue;
                 }
                 if (i > 0) {
                     result = read(*target);
-                    if (source) amount = read(*source);
+                    if (source || !amounts.empty()) amount = readAmount();
                 }
                 bool tailing = i >= tail;
-                if (op >= 2 && !tailing) continue;  // a↑↑ 就是 a
+                if (op >= 2 && !tailing) {  // a↑↑ 就是 a
+                    if (hasText(result)) throw Error(step.location, "字符串不支持连续的 '↑'");
+                    continue;
+                }
                 const Value unit{1LL};
                 const Value& operand = tailing ? amount : unit;
                 if (op == arrow::down) {
                     result = binary(BinaryOp::Sub, result, operand, step.location);
+                } else if (op == 1 && !tailing) {
+                    result = increase(result, step.location);
                 } else if (op > 0) {
                     result = raise(op, result, operand, step.location);
                 } else {
                     result = shift(op == arrow::shiftLeft, result, operand, step.location);
                 }
                 write(*target, result, false);
+                writeBack();
             }
             result = read(*target);
             if (step.ops.back() == arrow::swap) {
@@ -620,69 +716,62 @@ namespace rp {
     }
 
     Value Interpreter::evaluateFlow(const FlowExpr& flow, bool needResult) {
-        // 当前的左侧：变量，或者一个值。刚交换过或逐项赋值的几个变量记在 places 中，一起组成元组
+        // 当前的左侧：一个变量，多个变量（组成元组），或者一个值
         std::optional<Path> place;
-        std::vector<Path> places;
+        std::vector<Slot> slots;
         Value value;
         auto pathOf = [&](const Expr& expr) {
             std::optional<Path> storage;
             return resolve(std::get<Path>(expr.node), storage);
         };
-        auto pathsOf = [&](const TupleExpr& tuple) {
-            std::vector<Path> paths;
-            for (const ExprPtr& item : tuple.items) paths.push_back(pathOf(*item));
-            return paths;
-        };
         auto current = [&]() -> Value {
-            if (!places.empty()) {
-                Tuple tuple;
-                for (const Path& path : places) append(tuple, copyOf(path));
-                return {std::make_shared<Tuple>(std::move(tuple))};
-            }
+            if (!slots.empty()) return tupleOf(slots);
             return place ? copyOf(*place) : value;
         };
+        auto clear = [&] {
+            if (place) reset(*place, false);
+            for (const Slot& slot : slots) reset(*slot.path, false);
+        };
 
+        const bool modified = !flow.steps.empty() && (flow.steps[0].kind == FlowStep::Take || flow.steps[0].kind == FlowStep::Clear);
         if (std::holds_alternative<Path>(flow.first->node)) {
             place = pathOf(*flow.first);
-            if (flow.clear) reset(*place, false);
-        } else if (!flow.steps.empty() && flow.steps[0].kind == FlowStep::Take) {
-            places = pathsOf(std::get<TupleExpr>(flow.first->node));
+        } else if (modified || std::holds_alternative<PairExpr>(flow.first->node)) {
+            slots = slotsOf(*flow.first);
         } else {
             value = evaluate(*flow.first);
         }
+        if (flow.clear) clear();
+
         for (const FlowStep& step : flow.steps) {
             switch (step.kind) {
                 case FlowStep::Nothing:
                     break;
                 case FlowStep::Assign: {
-                    if (auto* tuple = std::get_if<TupleExpr>(&step.operand->node)) {
-                        Value source = current();
-                        std::vector<Path> targets = pathsOf(*tuple);
-                        spread(source, targets, step.operand->location);
-                        places = std::move(targets);
+                    if (!std::holds_alternative<Path>(step.operand->node)) {
+                        std::vector<Slot> targets = slotsOf(*step.operand);
+                        spread(current(), targets, step.operand->location);
+                        slots = std::move(targets);
                         place.reset();
                         break;
                     }
                     Path target = pathOf(*step.operand);
-                    if (place && places.empty()) {
+                    if (place) {
                         assignPath(target, *place, false);
                     } else {
                         write(target, current(), false);
                     }
                     place = std::move(target);
-                    places.clear();
+                    slots.clear();
                     break;
                 }
                 case FlowStep::Clear:
-                    reset(*place, false);
-                    places.clear();
+                    clear();
                     break;
                 case FlowStep::Take:
-                    if (!places.empty()) {
-                        spread(evaluate(*step.operand), places, step.operand->location);
-                        break;
-                    }
-                    if (std::holds_alternative<Path>(step.operand->node)) {
+                    if (!slots.empty()) {
+                        spread(evaluate(*step.operand), slots, step.operand->location);
+                    } else if (std::holds_alternative<Path>(step.operand->node)) {
                         Path source = pathOf(*step.operand);
                         assignPath(*place, source, false);
                         place = std::move(source);
@@ -690,26 +779,9 @@ namespace rp {
                         write(*place, evaluate(*step.operand), false);
                     }
                     break;
-                case FlowStep::Swap: {
-                    Path target = pathOf(*step.operand);
-                    swap(*place, target);
-                    if (places.empty()) places.push_back(*place);
-                    places.push_back(target);
-                    place = std::move(target);
-                    break;
-                }
-                case FlowStep::Join: {
-                    Tuple tuple;
-                    append(tuple, current());
-                    append(tuple, evaluate(*step.operand));
-                    value.data = std::make_shared<Tuple>(std::move(tuple));
-                    place.reset();
-                    places.clear();
-                    break;
-                }
             }
         }
-        // 与自己的内部交换后，右侧可能已不在原处，因此不需要结果时不去读取
+        // 清空或赋值后，右侧可能已不在原处，因此不需要结果时不去读取
         return needResult ? current() : Value{};
     }
 

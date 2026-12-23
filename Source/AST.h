@@ -69,7 +69,7 @@ namespace rp {
     // amount 只用于末尾的一段竖直箭头或移位，其余的加减1、移1位，两个以上的 ↑ 则保持原值
     struct ArrowStep {
         Path target;
-        ExprPtr base;  // 左侧是值而不是变量时使用，此时没有 target
+        ExprPtr base;  // 左侧是值或配对而不是变量时使用，此时没有 target
         std::vector<int> ops;
         ExprPtr amount;
         Location location;
@@ -86,16 +86,23 @@ namespace rp {
         Path path;  // 只使用 segments
     };
 
-    // 水平箭头从左到右依次执行，每一步以右侧的变量（或元组）作为下一步的左侧。
-    // ←→ →← 优先级最高，→ ← 最低，因此不会出现在同一个 FlowExpr 中
+    // a←→b 交换，a→←b 不变，优先级最高。两者组成元组，其中的变量与元组的各项绑定，修改元组就会修改它们
+    struct PairExpr {
+        struct Step {
+            bool swap;
+            ExprPtr operand;
+        };
+        ExprPtr first;
+        std::vector<Step> steps;
+    };
+
+    // 单独的 → ← 从左到右依次执行，每一步以右侧的变量（或元组）作为下一步的左侧
     struct FlowStep {
         enum Kind {
             Nothing,  // a→    空操作
-            Assign,   // a→b   b=a，右侧为元组时逐项赋值
-            Take,     // a←b   a=b，左侧为元组时逐项赋值
-            Clear,    // a←    清空 a
-            Swap,     // a←→b  交换，结果是两者组成的元组
-            Join      // a→←b  组成元组
+            Assign,   // a→b   b=a，右侧有多个变量时逐项赋值
+            Take,     // a←b   a=b，左侧有多个变量时逐项赋值
+            Clear     // a←    清空 a
         } kind;
         ExprPtr operand;
     };
@@ -133,7 +140,7 @@ namespace rp {
 
     struct Expr {
         Location location;
-        std::variant<LiteralExpr, Path, NegateExpr, BinaryExpr, CompareExpr, ArrowExpr, AccessExpr, FlowExpr, TupleExpr, ArrayExpr, ObjectExpr, BindExpr> node;
+        std::variant<LiteralExpr, Path, NegateExpr, BinaryExpr, CompareExpr, ArrowExpr, AccessExpr, PairExpr, FlowExpr, TupleExpr, ArrayExpr, ObjectExpr, BindExpr> node;
     };
 
     struct PrintStmt {
