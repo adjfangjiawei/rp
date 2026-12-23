@@ -2,8 +2,13 @@
 while b<1{b↑a↑} print a
 
 a=10 b=20 c=30
-print a↑b↑        // 11,21
-a↑(b↑c↑) print a  // 22,31
+print a↑b↑            // 11,21
+a=a+b↑c↑ print a      // 33,42
 
-a="hello";json a{a:1,list:[1,2.5,null]}
-print a
+a="hello";json a{a:1,"list":[1,2.5,null]}
+print a               // {"hello":1,"list":[1,2.5,null]}
+
+a={"hello":5}
+a."hello" bind k k="dog"
+a.dog bind v v↑
+print a               // {"dog":6}

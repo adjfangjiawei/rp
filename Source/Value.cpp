@@ -61,20 +61,20 @@ namespace rp {
                 out += *boolean ? "true" : "false";
             } else if (auto* text = std::get_if<std::string>(&value.data)) {
                 writeString(out, *text);
-            } else if (auto* array = std::get_if<std::shared_ptr<const Array>>(&value.data)) {
+            } else if (auto* array = std::get_if<Box<Array>>(&value.data)) {
                 out += '[';
                 for (const Value& item : (*array)->items) {
                     if (&item != &(*array)->items.front()) out += ',';
                     writeJson(out, item);
                 }
                 out += ']';
-            } else if (auto* object = std::get_if<std::shared_ptr<const Object>>(&value.data)) {
+            } else if (auto* object = std::get_if<Box<Object>>(&value.data)) {
                 out += '{';
                 for (const auto& member : (*object)->members) {
                     if (&member != &(*object)->members.front()) out += ',';
-                    writeString(out, member.first);
+                    writeString(out, member->key);
                     out += ':';
-                    writeJson(out, member.second);
+                    writeJson(out, member->value);
                 }
                 out += '}';
             } else {
@@ -90,29 +90,56 @@ namespace rp {
             if (lhs.members.size() != rhs.members.size()) {
                 return false;
             }
-            std::unordered_map<std::string, const Value*> index;
-            for (const auto& [key, value] : rhs.members) {
-                index.emplace(key, &value);
+            // 匿名键可能有多个，因此逐个配对
+            std::unordered_multimap<std::string, const Value*> remaining;
+            for (const Member& member : rhs.members) {
+                remaining.emplace(member->key, &member->value);
             }
-            return std::all_of(lhs.members.begin(), lhs.members.end(), [&](const auto& member) {
-                auto it = index.find(member.first);
-                return it != index.end() && equal(member.second, *it->second);
-            });
+            for (const Member& member : lhs.members) {
+                auto [it, end] = remaining.equal_range(member->key);
+                while (it != end && !equal(member->value, *it->second)) ++it;
+                if (it == end) return false;
+                remaining.erase(it);
+            }
+            return true;
         }
 
     }  // namespace
 
     const Multi* Value::multi() const {
-        auto* pointer = std::get_if<std::shared_ptr<const Multi>>(&data);
-        return pointer ? pointer->get() : nullptr;
+        auto* box = std::get_if<Box<Multi>>(&data);
+        return box ? &**box : nullptr;
+    }
+
+    Array* Value::array() {
+        auto* box = std::get_if<Box<Array>>(&data);
+        return box ? &**box : nullptr;
+    }
+
+    Object* Value::object() {
+        auto* box = std::get_if<Box<Object>>(&data);
+        return box ? &**box : nullptr;
+    }
+
+    Member* Object::findVariable(const std::string& name) {
+        auto it = std::find_if(members.begin(), members.end(), [&](const Member& m) { return m->variable == name; });
+        return it == members.end() ? nullptr : &*it;
+    }
+
+    Member* Object::findKey(const std::string& text) {
+        auto it = std::find_if(members.begin(), members.end(), [&](const Member& m) { return m->key == text; });
+        return it == members.end() ? nullptr : &*it;
     }
 
     int Value::depth() const {
-        if (auto* array = std::get_if<std::shared_ptr<const Array>>(&data)) {
-            return (*array)->depth;
+        int inner = 0;
+        if (auto* array = std::get_if<Box<Array>>(&data)) {
+            for (const Value& item : (*array)->items) inner = std::max(inner, item.depth());
+            return inner + 1;
         }
-        if (auto* object = std::get_if<std::shared_ptr<const Object>>(&data)) {
-            return (*object)->depth;
+        if (auto* object = std::get_if<Box<Object>>(&data)) {
+            for (const Member& member : (*object)->members) inner = std::max(inner, member->value.depth());
+            return inner + 1;
         }
         return 0;
     }
@@ -146,16 +173,28 @@ namespace rp {
             auto* rd = std::get_if<double>(&rhs.data);
             return (li && rd && static_cast<double>(*li) == *rd) || (ld && ri && *ld == static_cast<double>(*ri));
         }
-        if (auto* array = std::get_if<std::shared_ptr<const Array>>(&lhs.data)) {
-            return equalItems((*array)->items, std::get<std::shared_ptr<const Array>>(rhs.data)->items);
+        if (auto* array = std::get_if<Box<Array>>(&lhs.data)) {
+            return equalItems((*array)->items, std::get<Box<Array>>(rhs.data)->items);
         }
-        if (auto* object = std::get_if<std::shared_ptr<const Object>>(&lhs.data)) {
-            return equalObjects(**object, *std::get<std::shared_ptr<const Object>>(rhs.data));
+        if (auto* object = std::get_if<Box<Object>>(&lhs.data)) {
+            return equalObjects(**object, *std::get<Box<Object>>(rhs.data));
         }
         if (const Multi* multi = lhs.multi()) {
             return equalItems(multi->items, rhs.multi()->items);
         }
-        return lhs.data == rhs.data;
+        if (auto* text = std::get_if<std::string>(&lhs.data)) {
+            return *text == std::get<std::string>(rhs.data);
+        }
+        if (auto* integer = std::get_if<long long>(&lhs.data)) {
+            return *integer == std::get<long long>(rhs.data);
+        }
+        if (auto* number = std::get_if<double>(&lhs.data)) {
+            return *number == std::get<double>(rhs.data);
+        }
+        if (auto* boolean = std::get_if<bool>(&lhs.data)) {
+            return *boolean == std::get<bool>(rhs.data);
+        }
+        return true;  // null
     }
 
 }  // namespace rp

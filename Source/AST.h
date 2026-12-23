@@ -22,8 +22,17 @@ namespace rp {
         Value value;
     };
 
-    struct VariableExpr {
+    // 点号后的一段：单词 .hello、带引号的键名 ."hello"、下标 .0
+    struct Segment {
+        enum Kind { Word, Quoted, Index } kind;
+        std::string text;
+    };
+
+    // 变量或其内部元素：a、a.b.0，可读可写
+    struct Path {
         std::string name;
+        std::vector<Segment> segments;
+        Location location;
     };
 
     struct NegateExpr {
@@ -36,9 +45,9 @@ namespace rp {
         ExprPtr rhs;
     };
 
-    // ↑ 链中的一项：修改一个变量并产生它的新值；amount 为空表示自增1
+    // ↑ 链中的一项：修改目标并产生它的新值；amount 为空表示自增1
     struct ArrowStep {
-        std::string name;
+        Path target;
         ExprPtr amount;
         Location location;
     };
@@ -53,12 +62,18 @@ namespace rp {
     };
 
     struct ObjectExpr {
-        std::vector<std::pair<std::string, ExprPtr>> members;
+        struct Entry {
+            std::string key;
+            bool quoted;  // 不加引号的键取同名变量的值作为键名
+            Location location;
+            ExprPtr value;
+        };
+        std::vector<Entry> entries;
     };
 
     struct Expr {
         Location location;
-        std::variant<LiteralExpr, VariableExpr, NegateExpr, BinaryExpr, ArrowExpr, ArrayExpr, ObjectExpr> node;
+        std::variant<LiteralExpr, Path, NegateExpr, BinaryExpr, ArrowExpr, ArrayExpr, ObjectExpr> node;
     };
 
     struct PrintStmt {
@@ -66,12 +81,19 @@ namespace rp {
     };
 
     struct AssignStmt {
-        std::string name;
+        Path target;
         ExprPtr value;
+        bool toValue = false;  // 以 ':' 结尾：即使目标是键名，也改为修改它的值
     };
 
-    // 单独成句的 ↑ 链，只取其副作用
-    struct ArrowStmt {
+    // 键名或值 bind 变量
+    struct BindStmt {
+        Path target;
+        std::string name;
+    };
+
+    // 单独成句的表达式，只取其中 ↑ 的副作用
+    struct ExprStmt {
         ExprPtr value;
     };
 
@@ -82,7 +104,7 @@ namespace rp {
     };
 
     struct Stmt {
-        std::variant<PrintStmt, AssignStmt, ArrowStmt, WhileStmt> node;
+        std::variant<PrintStmt, AssignStmt, BindStmt, ExprStmt, WhileStmt> node;
     };
 
 }  // namespace rp

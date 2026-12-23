@@ -16,12 +16,10 @@ namespace rp {
             int precedence;
         };
 
-        constexpr int additive = 3;
-
         constexpr OperatorInfo operators[] = {
             {"==", BinaryOp::Equal, 1},     {"!=", BinaryOp::NotEqual, 1}, {"<", BinaryOp::Less, 2},
             {"<=", BinaryOp::LessEqual, 2}, {">", BinaryOp::Greater, 2},   {">=", BinaryOp::GreaterEqual, 2},
-            {"+", BinaryOp::Add, additive}, {"-", BinaryOp::Sub, additive}, {"*", BinaryOp::Mul, 4},
+            {"+", BinaryOp::Add, 3}, {"-", BinaryOp::Sub, 3}, {"*", BinaryOp::Mul, 4},
             {"/", BinaryOp::Div, 4},        {"%", BinaryOp::Mod, 4},
         };
 
@@ -34,7 +32,7 @@ namespace rp {
 
         bool isVariable(const Token& token) {
             if (token.kind != TokenKind::Word) return false;
-            for (const char* reserved : {"print", "json", "while", "true", "false", "null"}) {
+            for (const char* reserved : {"print", "json", "while", "bind", "true", "false", "null"}) {
                 if (token.text == reserved) return false;
             }
             return true;
@@ -94,7 +92,7 @@ namespace rp {
             Program parseStatements() {
                 Program statements;
                 while (true) {
-                    if (accept(";")) continue;
+                    if (accept(";") || accept(",")) continue;
                     if (peek().kind == TokenKind::End || peek().is("}")) return statements;
                     statements.push_back(parseStatement());
                 }
@@ -120,30 +118,65 @@ namespace rp {
                 }
                 if (!isVariable(peek())) fail("此处应为语句");
 
-                if (peek(1).is("↑")) return {ArrowStmt{parseArrowChain()}};
+                const Token& after = peek(pathLength());
+                if (after.is("=")) {
+                    Path target = parsePath();
+                    next();
+                    ExprPtr value = parseExpression();
+                    bool toValue = !target.segments.empty() && accept(":");
+                    return {AssignStmt{std::move(target), std::move(value), toValue}};
+                }
+                if (after.isWord("bind")) {
+                    Path target = parsePath();
+                    next();
+                    if (!isVariable(peek())) fail("bind 后应为变量名");
+                    return {BindStmt{std::move(target), next().text}};
+                }
 
-                std::string name = peek().text;
-                // a+x 单独成句时把结果存回 a
-                if (peek(1).is("+")) return {AssignStmt{std::move(name), parseBinary(additive)}};
+                ExprPtr value = parseExpression();
+                // 只写一个变量没有任何作用，多半是写漏了
+                if (std::holds_alternative<Path>(value->node)) fail("此处应为 '='、'↑' 或其他运算符");
+                return {ExprStmt{std::move(value)}};
+            }
 
+            // 从当前变量开始的路径占用的 token 数
+            size_t pathLength() const {
+                size_t length = 1;
+                while (peek(length).is(".")) length += 2;
+                return length;
+            }
+
+            Path parsePath() {
+                Path path{peek().text, {}, peek().location};
                 next();
-                if (!accept("=")) fail("变量 '" + name + "' 后应为 '='、'↑' 或 '+'");
-                return {AssignStmt{std::move(name), parseExpression()}};
+                while (accept(".")) {
+                    Segment::Kind kind = Segment::Word;
+                    if (peek().kind == TokenKind::String) {
+                        kind = Segment::Quoted;
+                    } else if (peek().kind == TokenKind::Number) {
+                        kind = Segment::Index;
+                    } else if (peek().kind != TokenKind::Word) {
+                        fail("'.' 后应为键名或下标");
+                    }
+                    path.segments.push_back({kind, next().text});
+                }
+                return path;
             }
 
             // json a{"k":1}、json a[1,2]，以及用 {} 包住其他任意 JSON 的 json a{[1,2]}
             Stmt parseJson() {
                 if (!isVariable(peek())) fail("json 后应为变量名");
-                std::string name = next().text;
+                Path target{peek().text, {}, peek().location};
+                next();
                 if (!peek().is("{") && !peek().is("[")) fail("此处应为 '{' 或 '['");
 
                 bool object = peek(1).is("}") || peek(2).is(":");
-                if (peek().is("[") || object) return {AssignStmt{std::move(name), parsePrimary()}};
+                if (peek().is("[") || object) return {AssignStmt{std::move(target), parsePrimary()}};
 
                 expect("{");
                 ExprPtr value = parseExpression();
                 expect("}");
-                return {AssignStmt{std::move(name), std::move(value)}};
+                return {AssignStmt{std::move(target), std::move(value)}};
             }
 
             // 除最后两项外，每一项都自增；最后两项之间是累加，除非链以 ↑ 结尾：
@@ -154,24 +187,25 @@ namespace rp {
                 Location start = peek().location;
                 ArrowExpr chain;
                 while (true) {
-                    std::string name = next().text;
+                    Path target = parsePath();
                     Token arrow = next();
-                    const Token& operand = peek();
 
                     // 链不跨行；"b↑ a=1" 中的 a 是下一条语句的开头
-                    bool sameLine = operand.location.line == arrow.location.line;
-                    if (sameLine && isVariable(operand) && peek(1).is("↑")) {
-                        chain.steps.push_back({std::move(name), nullptr, arrow.location});
+                    bool sameLine = peek().location.line == arrow.location.line;
+                    bool path = sameLine && isVariable(peek());
+                    const Token& after = peek(path ? pathLength() : 1);
+                    if (path && after.is("↑")) {
+                        chain.steps.push_back({std::move(target), nullptr, arrow.location});
                         continue;
                     }
 
                     ExprPtr amount;
-                    if (sameLine && ((isVariable(operand) && !peek(1).is("=")) || operand.kind == TokenKind::Number ||
-                                     operand.is("("))) {
+                    if ((path && !after.is("=") && !after.isWord("bind")) ||
+                        (sameLine && (peek().kind == TokenKind::Number || peek().is("(")))) {
                         amount = parsePrimary();
                         if (peek().is("↑")) fail("'↑' 的左侧必须是变量");
                     }
-                    chain.steps.push_back({std::move(name), std::move(amount), arrow.location});
+                    chain.steps.push_back({std::move(target), std::move(amount), arrow.location});
                     return makeExpr(start, std::move(chain));
                 }
             }
@@ -203,9 +237,8 @@ namespace rp {
                 const Token& token = peek();
                 if (token.kind == TokenKind::Number) return parseNumber("");
                 if (isVariable(token)) {
-                    if (peek(1).is("↑")) return parseArrowChain();
-                    next();
-                    return makeExpr(token.location, VariableExpr{token.text});
+                    if (peek(pathLength()).is("↑")) return parseArrowChain();
+                    return makeExpr(token.location, parsePath());
                 }
                 if (token.is("{")) return parseObject();
                 if (token.is("[")) return parseArray();
@@ -255,16 +288,18 @@ namespace rp {
                 return makeExpr(start, std::move(array));
             }
 
-            // 键可以不加引号，此时键就是这个单词本身，而不是同名变量的值
             ExprPtr parseObject() {
                 Location start = next().location;
                 ObjectExpr object;
                 if (!accept("}")) {
                     do {
-                        if (peek().kind != TokenKind::String && peek().kind != TokenKind::Word) fail("此处应为键名");
-                        std::string key = next().text;
+                        bool quoted = peek().kind == TokenKind::String;
+                        if (!quoted && !isVariable(peek())) {
+                            fail(peek().kind == TokenKind::Word ? "保留字作键名时必须加引号" : "此处应为键名");
+                        }
+                        const Token& key = next();
                         expect(":");
-                        object.members.emplace_back(std::move(key), parseExpression());
+                        object.entries.push_back({key.text, quoted, key.location, parseExpression()});
                     } while (accept(","));
                     expect("}");
                 }

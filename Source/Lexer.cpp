@@ -56,7 +56,9 @@ namespace rp {
                         return tokens;
                     }
                     if (isDigit(peek())) {
-                        tokens.push_back({TokenKind::Number, scanNumber(), start});
+                        // 点号后是下标，a.0.1 不能把 0.1 当成小数
+                        bool isIndex = !tokens.empty() && tokens.back().is(".");
+                        tokens.push_back({TokenKind::Number, isIndex ? scanDigits() : scanNumber(), start});
                     } else if (peek() == '"') {
                         tokens.push_back({TokenKind::String, scanString(), start});
                     } else if (isWordChar(decode().codepoint)) {
@@ -147,11 +149,16 @@ namespace rp {
                 }
             }
 
+            std::string scanDigits() {
+                std::string text;
+                takeDigits(text);
+                return text;
+            }
+
             // 与 JSON 的数字格式一致：不允许前导0，小数点两侧必须有数字
             std::string scanNumber() {
                 Location start = location;
-                std::string text;
-                takeDigits(text);
+                std::string text = scanDigits();
                 if (text.size() > 1 && text[0] == '0') {
                     throw Error(start, "数字不能以 0 开头");
                 }
@@ -244,7 +251,7 @@ namespace rp {
             std::string scanSymbol() {
                 // 较长的符号在前
                 for (const char* symbol : {"==", "!=", "<=", ">=", "↑", "=", "<", ">", "+", "-", "*", "/", "%",
-                                           "(",  ")",  "{",  "}",  "[", "]", ",", ":", ";"}) {
+                                           "(",  ")",  "{",  "}",  "[", "]", ",", ":", ";", "."}) {
                     std::string text = symbol;
                     if (source.compare(pos, text.size(), text) == 0) {
                         size_t end = pos + text.size();
