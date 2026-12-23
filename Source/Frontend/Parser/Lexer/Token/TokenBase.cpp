@@ -24,7 +24,7 @@ namespace rp {
         Token::Token(const Token& other)
             : kind(other.kind),
               textStorage(other.textStorage),
-              text(other.textStorage),
+              text(textStorage),
               line(other.line),
               column(other.column),
               filename(other.filename),

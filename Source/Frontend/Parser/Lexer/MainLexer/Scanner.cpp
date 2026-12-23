@@ -492,8 +492,8 @@ namespace rp {
                     i++;
                     line++;
                     column = 1;
-                } else {
-                    column++;
+                } else if ((static_cast<unsigned char>(c) & 0xC0) != 0x80) {
+                    column++;  // UTF-8 后续字节不占列
                 }
             }
 

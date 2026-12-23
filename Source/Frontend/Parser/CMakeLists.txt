@@ -18,3 +18,24 @@ add_subdirectory(Lexer)
 # add_subdirectory(VarDecl)
 
 target_link_libraries(Parser INTERFACE Lexer)
+
+# rp 语言的语法分析器
+# 不链接 Lexer 聚合目标：其中的 LexerTrace 会替换全局 operator delete，导致程序中止
+add_library(RpParser STATIC
+    Parser.cpp
+)
+
+target_include_directories(RpParser
+    PUBLIC
+    ${RP_INCLUDE_DIR}
+)
+
+target_link_libraries(RpParser
+    PUBLIC
+    MainLexer
+    LexerLiterals
+    LexerToken
+    LexerUnicode
+    Diagnostic
+)
+

@@ -25,11 +25,14 @@ endif()
 # 添加子目录
 add_subdirectory(Frontend)
 # add_subdirectory(Backend)
+add_subdirectory(Backend/Interpreter)
 
-# # 主程序
-# add_executable(rpc main.cpp)
-# target_link_libraries(rpc
-#     PRIVATE
-#     frontend
-#     backend
-# )
+# 主程序
+add_executable(rpc main.cpp)
+target_link_libraries(rpc
+    PRIVATE
+    RpParser
+    Interpreter
+)
+
+add_subdirectory(Tests)

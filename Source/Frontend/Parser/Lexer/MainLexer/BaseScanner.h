@@ -69,6 +69,14 @@ namespace rp {
             void reportWarning(const std::string& message);
 
           private:
+            // 最近一次行列计算的结果
+            struct Location {
+                size_t pos{0};
+                size_t line{1};
+                size_t column{1};
+            };
+            mutable Location lastLocation;
+
             // 禁用拷贝和赋值
             BaseScanner(const BaseScanner&) = delete;
             BaseScanner& operator=(const BaseScanner&) = delete;

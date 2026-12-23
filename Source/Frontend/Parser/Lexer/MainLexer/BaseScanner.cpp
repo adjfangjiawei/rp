@@ -61,6 +61,7 @@ namespace rp {
             }
 
             this->filename = filename;
+            lastLocation = {};
             currentPos = 0;
             currentLine = 1;
             currentColumn = 1;
@@ -85,9 +86,13 @@ namespace rp {
         }
 
         void BaseScanner::calculateLineAndColumn(size_t pos, size_t& line, size_t& column) const {
-            line = 1;
-            column = 1;
-            size_t i = 0;
+            // 从上次计算的位置继续，避免每个token都从文件开头重新扫描
+            if (pos < lastLocation.pos) {
+                lastLocation = {};
+            }
+            size_t i = lastLocation.pos;
+            line = lastLocation.line;
+            column = lastLocation.column;
 
             while (i < pos && i < sourceLength) {
                 if (source[i] == '\n') {
@@ -100,8 +105,9 @@ namespace rp {
                     i += 2;
                 } else {
                     size_t bytesConsumed;
+                    // 单个UTF-8字符最多4字节，避免每个字符都复制剩余的全部源码
                     if (unicode::UnicodeProcessing::validateUtf8Sequence(
-                            std::string(source + i, sourceLength - i), 0, bytesConsumed)) {
+                            std::string(source + i, std::min<size_t>(4, sourceLength - i)), 0, bytesConsumed)) {
                         uint32_t codepoint;
                         std::string_view sv(source + i, bytesConsumed);
                         codepoint = unicode::UnicodeEncoding::utf8ToCodePoint(sv, bytesConsumed);
@@ -113,6 +119,8 @@ namespace rp {
                     }
                 }
             }
+
+            lastLocation = {i, line, column};
         }
 
         std::pair<size_t, size_t> BaseScanner::getLineAndColumn(size_t pos) const {

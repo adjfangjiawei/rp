@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <future>
 #include <iomanip>
 #include <iostream>

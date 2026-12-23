@@ -52,6 +52,14 @@ namespace rp {
             size_t startPos = currentPos;
             size_t startColumn = currentColumn;
 
+            // ↑ (U+2191)：UTF-8 编码占3个字节，但只占1列
+            static constexpr std::string_view arrowUp = "\xE2\x86\x91";
+            if (getOperatorText(currentPos, arrowUp.size()) == arrowUp) {
+                currentPos += arrowUp.size();
+                currentColumn++;
+                return createToken(TokenKind::ArrowUp, std::string(arrowUp), startPos);
+            }
+
             // 尝试匹配三字符运算符
             if (currentPos + 2 < sourceLength) {
                 std::string_view tripleOp = getOperatorText(currentPos, 3);

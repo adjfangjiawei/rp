@@ -1,5 +1,6 @@
 #include "LexerMemoryTracker.h"
 
+#include <algorithm>
 #include <cxxabi.h>
 #include <execinfo.h>
 
