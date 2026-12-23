@@ -18,3 +18,7 @@ print a               // {"y":{"x":"y"}}
 
 a={"n":1} a.hello bind [a,b]
 print a               // {"n":1,"hello":[{...},"y"]}
+
+a=[1,2] a[-2]=10
+print a               // [10,0,1,2]
+print a[0]            // 1

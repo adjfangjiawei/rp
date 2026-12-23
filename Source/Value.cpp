@@ -186,7 +186,7 @@ namespace rp {
                 if (Array* array = value.array()) {
                     checkDepth(depth + 1, location);
                     auto result = std::make_shared<Array>();
-                    result->items.reserve(array->items.size());
+                    result->first = array->first;
                     for (const Ref& item : array->items) result->items.push_back(copyCell(item, depth + 1));
                     return {std::move(result)};
                 }
@@ -196,7 +196,8 @@ namespace rp {
                     result->members.reserve(object->members.size());
                     for (const Member& member : object->members) {
                         Ref key = copyCell(member.key, depth + 1);
-                        result->add({std::move(key), member.variable, copyCell(member.value, depth + 1)});
+                        result->add({std::move(key), member.variable, copyCell(member.value, depth + 1),
+                                     member.linked});
                     }
                     return {std::move(result)};
                 }

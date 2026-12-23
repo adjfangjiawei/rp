@@ -154,14 +154,39 @@ namespace rp {
             // 从当前变量开始的路径占用的 token 数
             size_t pathLength() const {
                 size_t length = 1;
-                while (peek(length).is(".")) length += 2;
-                return length;
+                while (true) {
+                    if (peek(length).is(".")) {
+                        length += peek(length + 1).is("-") ? 3 : 2;
+                    } else if (peek(length).is("[")) {
+                        int open = 0;
+                        do {
+                            if (peek(length).kind == TokenKind::End) return length;
+                            if (peek(length).is("[")) ++open;
+                            if (peek(length).is("]")) --open;
+                            ++length;
+                        } while (open > 0);
+                    } else {
+                        return length;
+                    }
+                }
             }
 
             Path parsePath() {
                 Path path{peek().text, {}, peek().location};
                 next();
-                while (accept(".")) {
+                while (true) {
+                    if (accept("[")) {
+                        path.segments.push_back(parseIndex());
+                        continue;
+                    }
+                    if (!accept(".")) return path;
+                    if (accept("-")) {
+                        if (peek().kind != TokenKind::Number || peek().text.find_first_of(".eE") != std::string::npos) {
+                            fail("'.-' 后应为整数下标");
+                        }
+                        path.segments.push_back({Segment::Index, "-" + next().text});
+                        continue;
+                    }
                     Segment::Kind kind = Segment::Word;
                     if (peek().kind == TokenKind::String) {
                         kind = Segment::Quoted;
@@ -172,7 +197,18 @@ namespace rp {
                     }
                     path.segments.push_back({kind, next().text});
                 }
-                return path;
+            }
+
+            // '[' 之后的下标，整数字面量直接转为文本
+            Segment parseIndex() {
+                ExprPtr index = parseExpression();
+                expect("]");
+                if (auto* literal = std::get_if<LiteralExpr>(&index->node)) {
+                    if (auto* number = std::get_if<long long>(&literal->value.data)) {
+                        return {Segment::Index, std::to_string(*number)};
+                    }
+                }
+                return {Segment::Index, "", std::move(index)};
             }
 
             // json a{"k":1}、json a[1,2]，以及用 {} 包住其他任意 JSON 的 json a{[1,2]}

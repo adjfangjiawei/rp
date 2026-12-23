@@ -162,10 +162,19 @@ namespace {
         check(variable + "a.hello=\"world\" print a print a.hello print a.world", "{\"world\":5}\nworld\n5\n");
         check(variable + "a.hello=\"world\": print a", "{\"\":\"world\"}\n");
         check(variable + "a.hello=\"world\":,a.hello=\"kkkk\" print a", "{\"kkkk\":\"world\"}\n");
-        check("hello=\"k\" a={hello:5} hello=\"z\" print a print a.hello print a.k", "{\"k\":5}\nk\n5\n");
+        check("hello=\"k\" a={hello:5} hello=\"z\" print a print a.hello print a.k", "{\"k\":5}\n5\n5\n");
         check("a={x:1,y:2} a.x=\"p\" a.y=\"q\" print a", "{\"p\":1,\"q\":2}\n");
         check("a={x:1,\"x\":2} a.x=\"k\" print a", "{\"k\":1,\"x\":2}\n");
         check("print {x:1,y:2}=={y:2,x:1} print {x:1,y:2}=={x:1,y:1}", "1\n0\n");
+
+        // 第一次出现的变量由键声明并绑定；早已存在的没有绑定，a.hello 指值，写 bind 才指键名
+        check(variable + "a.hello=\"world\" print hello hello=\"x\" print a", "world\n{\"x\":5}\n");
+        check("hello=\"k\" a={hello:5} a.hello=\"world\" print a print hello", "{\"k\":\"world\"}\nk\n");
+        check("hello=\"k\" a={bind hello:5} a.hello=\"world\" print a print hello", "{\"world\":5}\nworld\n");
+        check("hello=\"k\" a={hello:5} a.hello bind b b=6 print a", "{\"k\":6}\n");
+        check("a={x:1} b={x:2} a.x=\"p\" b.x=\"q\" print a print b", "{\"p\":1}\n{\"\":\"q\"}\n");
+        check("a={a:1} print a a.a=\"k\" print a", "{\"\":1}\n{\"k\":1}\n");
+        check("a={x:1} c=a c.x=\"q\" print a print c", "{\"\":1}\n{\"q\":1}\n");
 
         // 加引号的键：a.hello 指值，a."hello" 指键名
         check(quoted + "print a.hello print a.\"hello\"", "5\nhello\n");
@@ -192,8 +201,25 @@ namespace {
         check("a=[1] print a.1 print a.99999999999999999999 print a", "0\n0\n[1]\n");
         check("a=[1] a.1=2 a.4=5 a.5.x=6 print a", "[1,2,0,0,5,{\"x\":6}]\n");
         check("a=[] while i<3{a.i=i i↑} print a", "[0,1,2]\n");
-        checkError("a=[1] a.99999999999999999999=1", "过大");
-        checkError("a=[1] i=0-1 print a.i", "负数");
+        checkError("a=[1] a.99999999999999999999=1", "太远");
+        // 负数下标向前补齐，已有元素的下标不变
+        check("a=[1,2] print a[0] print a[1] a[-8]=10 print a print a[0] print a[-8]",
+              "1\n2\n[10,0,0,0,0,0,0,0,1,2]\n1\n10\n");
+        check("a=[1] i=-1 print a.i print a[-1] a.-2=7 print a print a.-2 a.i=8 print a a[1]=9 print a",
+              "0\n0\n[7,0,1]\n7\n[7,8,1]\n[7,8,1,9]\n");
+        check("a=[1] a[-1]=0 b=a b[-1]=5 print b print a b[1]=2 print b[1]", "[5,1]\n[0,1]\n2\n");
+        check("a=[1] a[-1] bind b b=3 print a", "[3,1]\n");
+        check("a=[1] while i<3{i↑a[0-i]=i} print a print a[-3]", "[3,2,1,1]\n3\n");
+        check("a[-2]=1 print a b.0=1 print b c.x[1]=2 print c", "[1,0]\n[1]\n{\"x\":[0,2]}\n");
+        checkError("a=[1] a[-9223372036854775808]=1", "太远");
+        // 下标可以是表达式，只求值一次
+        check("a=[[1,2],[3,4]] i=1 print a[i][i-1] print a[a[0][0]].0 print a.1[0]", "3\n3\n3\n");
+        check("a=[1,1,1] a[i↑]↑ print a print i a[i↑]=5 print a b=a[i↑] print i", "[1,2,1]\n1\n[1,2,5]\n3\n");
+        check("a=[1,1,1] b=[a[i↑],a[i↑]] a[i↑]=[a] print i print b", "3\n[1,1]\n");
+        check("a=[1,1] a[0]↑a[1]↑ print a print a[0]==a[1]", "[2,2]\n1\n");
+        checkError("a=[1] print a[1.5]", "不能是浮点数");
+        checkError("a=[1] print a[\"x\"]", "不能是字符串");
+        checkError("a=[1] print a[0", "应为 ']'");
         checkError("a=1 print a.x", "无法从整数中取");
         checkError("while 1{a.x=a}", "嵌套过深");
     }

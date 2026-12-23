@@ -1,6 +1,7 @@
 #include "Interpreter.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <limits>
 #include <utility>
@@ -11,8 +12,8 @@ namespace rp {
 
     namespace {
 
-        // 一次写入最多可在数组末尾补上的元素个数，防止写错下标耗尽内存
-        constexpr size_t maxArrayGap = 1000000;
+        // 一次写入最多可在数组首尾补上的元素个数，防止写错下标耗尽内存
+        constexpr long long maxArrayGap = 1000000;
 
         long long integerArithmetic(BinaryOp op, long long lhs, long long rhs, Location location) {
             long long result = 0;
@@ -159,10 +160,14 @@ namespace rp {
             return object.findKey(segment.text);
         }
 
-        // 路径以 ."hello" 结尾，或以匹配到变量键的 .hello 结尾时，指的是键名本身
+        // 路径以 ."hello" 结尾，或以匹配到已绑定的变量键的 .hello 结尾时，指的是键名本身
         bool refersToKey(const Segment& segment, const Member& member) {
             return segment.kind == Segment::Quoted ||
-                   (segment.kind == Segment::Word && member.variable == segment.text);
+                   (segment.kind == Segment::Word && member.linked && member.variable == segment.text);
+        }
+
+        bool hasComputedIndex(const Path& path) {
+            return std::any_of(path.segments.begin(), path.segments.end(), [](const Segment& s) { return s.index; });
         }
 
     }  // namespace
@@ -190,8 +195,10 @@ namespace rp {
             return literal->value;
         }
         if (auto* path = std::get_if<Path>(&expr.node)) {
-            Place place = locate(*path, false);
-            if (!place.ref || !(*place.ref)->value.isContainer()) return read(*path);
+            std::optional<Path> storage;
+            const Path& resolved = resolve(*path, storage);
+            Place place = locate(resolved, false);
+            if (!place.ref || !(*place.ref)->value.isContainer()) return valueAt(place, resolved);
             Ref copy = makeCell();
             copyInto(copy, *place.ref, tracker, expr.location);
             return copy->value;
@@ -205,7 +212,8 @@ namespace rp {
         if (auto* operation = std::get_if<BinaryExpr>(&expr.node)) {
             // 右侧可能用 ↑ 修改左侧的变量，只有确定不会时才免去复制
             const Expr& right = *operation->rhs;
-            bool pure = std::holds_alternative<Path>(right.node) || std::holds_alternative<LiteralExpr>(right.node);
+            auto* path = std::get_if<Path>(&right.node);
+            bool pure = path ? !hasComputedIndex(*path) : std::holds_alternative<LiteralExpr>(right.node);
             Value lhs = pure ? view(*operation->lhs) : evaluate(*operation->lhs);
             Value rhs = view(right);
             return binary(operation->op, lhs, rhs, expr.location);
@@ -221,16 +229,20 @@ namespace rp {
 
     Value Interpreter::view(const Expr& expr) {
         auto* path = std::get_if<Path>(&expr.node);
-        return path ? read(*path) : evaluate(expr);
+        if (!path) return evaluate(expr);
+        std::optional<Path> storage;
+        return read(resolve(*path, storage));
     }
 
     Value Interpreter::evaluateArrow(const ArrowExpr& chain) {
         Multi results;
         for (const ArrowStep& step : chain.steps) {
-            Value current = read(step.target);
+            std::optional<Path> storage;
+            const Path& target = resolve(step.target, storage);
+            Value current = read(target);
             Value amount = step.amount ? view(*step.amount) : Value{1LL};
             Value result = binary(BinaryOp::Add, current, amount, step.location);
-            write(step.target, result, false);
+            write(target, result, false);
 
             if (chain.steps.size() == 1) return result;
             if (const Multi* multi = result.multi()) {
@@ -256,9 +268,11 @@ namespace rp {
         std::unordered_map<std::string, size_t> index;
         bool stable = true;  // 含有绑定的键时，键名在求值过程中可能变化，不能使用 index
         for (const ObjectExpr::Entry& entry : object.entries) {
-            Member member{evaluateKey(entry), entry.quoted ? "" : entry.key, nullptr};
+            // 变量在这里第一次出现时，由这个键声明它，等同于写了 bind
+            bool linked = entry.bound || (!entry.quoted && !variables.count(entry.key));
+            Member member{evaluateKey(entry, linked), entry.quoted ? "" : entry.key, nullptr, linked};
             member.value = evaluateItem(*entry.value, linking);
-            if (entry.bound) stable = false;
+            if (linked) stable = false;
 
             // 重复的键以最后一次为准，匿名键除外
             std::string text = keyText(member.key->value, entry.location);
@@ -285,31 +299,31 @@ namespace rp {
         if (auto* array = std::get_if<ArrayExpr>(&expr.node)) return makeCell(evaluateArray(*array, linking));
         if (auto* object = std::get_if<ObjectExpr>(&expr.node)) return makeCell(evaluateObject(*object, linking));
         if (auto* path = std::get_if<Path>(&expr.node)) {
-            if (linking) return link(*path);
+            std::optional<Path> storage;
+            const Path& resolved = resolve(*path, storage);
+            if (linking) return link(resolved);
+            Place place = locate(resolved, false);
+            if (!place.ref) return makeCell(valueAt(place, resolved));
             Ref cell = makeCell();
-            Place place = locate(*path, false);
-            if (place.ref && (*place.ref)->value.isContainer()) {
-                copyInto(cell, *place.ref, tracker, expr.location);
-                return cell;
-            }
+            copyInto(cell, *place.ref, tracker, expr.location);
+            cell->value = toJsonItem(cell->value);
+            return cell;
         }
         return makeCell(toJsonItem(evaluate(expr)));
     }
 
-    Ref Interpreter::evaluateKey(const ObjectExpr::Entry& entry) {
+    Ref Interpreter::evaluateKey(const ObjectExpr::Entry& entry, bool link) {
         if (entry.quoted) return makeCell({entry.key});
         auto it = variables.find(entry.key);
         if (it == variables.end()) {
-            // 变量未定义时是匿名键；bind 则使变量也成为 ""
+            // 变量未定义时是匿名键，变量也随之成为 ""
             Ref key = makeCell({std::string()});
-            if (entry.bound) {
-                tracker.track(key);
-                variables[entry.key] = key;
-            }
+            tracker.track(key);
+            variables[entry.key] = key;
             return key;
         }
         keyText(it->second->value, entry.location);
-        if (!entry.bound) return makeCell(it->second->value);
+        if (!link) return makeCell(it->second->value);
         tracker.track(it->second);
         return it->second;
     }
@@ -321,23 +335,31 @@ namespace rp {
             if (segment.kind == Segment::Word) {
                 index = read(Path{segment.text, {}, location});
             } else if (segment.kind == Segment::Index) {
-                bool fits = segment.text.size() <= 18;
-                index.data = fits ? std::stoll(segment.text) : std::numeric_limits<long long>::max();
+                const std::string& text = segment.text;
+                long long number = 0;
+                if (std::from_chars(text.data(), text.data() + text.size(), number).ec != std::errc{}) {
+                    using Limits = std::numeric_limits<long long>;
+                    number = text[0] == '-' ? Limits::min() : Limits::max();
+                }
+                index.data = number;
             } else {
                 index.data = nullptr;
             }
             auto* position = std::get_if<long long>(&index.data);
             if (!position) throw Error(location, "数组下标 '" + segment.text + "' 不是整数");
-            if (*position < 0) throw Error(location, "数组下标 '" + segment.text + "' 是负数");
 
-            auto offset = static_cast<size_t>(*position);
-            size_t size = array->items.size();
-            if (offset >= size) {
+            auto size = static_cast<long long>(array->items.size());
+            long long offset = 0;
+            bool overflow = __builtin_sub_overflow(*position, array->first, &offset);
+            if (overflow || offset < 0 || offset >= size) {
                 if (!create) return {};
-                if (offset - size > maxArrayGap) throw Error(location, "数组下标 '" + segment.text + "' 过大");
-                while (array->items.size() <= offset) array->items.push_back(makeCell());
+                if (overflow || offset < -maxArrayGap || offset - size > maxArrayGap) {
+                    throw Error(location, "数组下标 '" + segment.text + "' 离已有元素太远");
+                }
+                for (; offset < 0; ++offset, --array->first) array->items.push_front(makeCell());
+                while (static_cast<long long>(array->items.size()) <= offset) array->items.push_back(makeCell());
             }
-            return {&array->items[offset]};
+            return {&array->items[static_cast<size_t>(offset)]};
         }
         Object* object = container.object();
         if (!object) {
@@ -360,8 +382,15 @@ namespace rp {
         }
         Place place{&it->second};
         for (const Segment& segment : path.segments) {
-            // 刚补上的变量、键或元素，还要继续进入时成为对象
-            if (created) (*place.ref)->value.data = std::make_shared<Object>();
+            // 刚补上的变量、键或元素，还要继续进入时按下一段成为数组或对象
+            if (created) {
+                Value& value = (*place.ref)->value;
+                if (segment.kind == Segment::Index) {
+                    value.data = std::make_shared<Array>();
+                } else {
+                    value.data = std::make_shared<Object>();
+                }
+            }
 
             Value container = (*place.ref)->value;  // 持有容器
             Place next = descend(container, segment, path.location, false);
@@ -387,8 +416,25 @@ namespace rp {
         return cell;
     }
 
-    Value Interpreter::read(const Path& path) {
-        Place place = locate(path, false);
+    const Path& Interpreter::resolve(const Path& path, std::optional<Path>& storage) {
+        if (!hasComputedIndex(path)) return path;
+        storage = path;
+        for (Segment& segment : storage->segments) {
+            if (!segment.index) continue;
+            Value index = view(*segment.index);
+            auto* number = std::get_if<long long>(&index.data);
+            if (!number) {
+                throw Error(segment.index->location, std::string("数组下标不能是") + index.typeName());
+            }
+            segment.text = std::to_string(*number);
+            segment.index = nullptr;
+        }
+        return *storage;
+    }
+
+    Value Interpreter::read(const Path& path) { return valueAt(locate(path, false), path); }
+
+    Value Interpreter::valueAt(const Place& place, const Path& path) {
         if (place.ref) return (*place.ref)->value;
         bool key = !path.segments.empty() && path.segments.back().kind == Segment::Quoted;
         return key ? Value{std::string()} : Value{};
@@ -402,43 +448,57 @@ namespace rp {
     }
 
     void Interpreter::assign(const AssignStmt& stmt) {
-        auto* path = std::get_if<Path>(&stmt.value->node);
+        std::optional<Path> sourceStorage, targetStorage;
+        const Path* path = std::get_if<Path>(&stmt.value->node);
+        if (path) path = &resolve(*path, sourceStorage);
         Place source = path ? locate(*path, false) : Place{};
         if (!source.ref || !(*source.ref)->value.isContainer()) {
-            write(stmt.target, evaluate(*stmt.value), stmt.toValue);
+            bool whole = stmt.target.segments.empty();
+            bool fresh = whole && !variables.count(stmt.target.name);
+            Value value = path ? valueAt(source, *path) : evaluate(*stmt.value);
+            // a={a:1} 中的键刚声明了 a，随即被整个对象取代，不再与键名绑定
+            if (fresh && value.isContainer()) {
+                auto it = variables.find(stmt.target.name);
+                if (it != variables.end() && !it->second->owners.empty()) variables.erase(it);
+            }
+            write(resolve(stmt.target, targetStorage), std::move(value), stmt.toValue);
             return;
         }
 
         // 直接复制到目标单元，使副本中指向自身的引用指向目标。先复制再补上目标，否则 a.x=a 会多出 x
         Ref from = *source.ref;
-        Place target = locate(stmt.target, false, stmt.toValue);
+        const Path& to = resolve(stmt.target, targetStorage);
+        Place target = locate(to, false, stmt.toValue);
         if (target.ref) {
             Ref cell = *target.ref;
-            checkKey(*cell, from->value, stmt.target.location);
+            checkKey(*cell, from->value, to.location);
             copyInto(cell, from, tracker, stmt.value->location);
             return;
         }
         Ref copy = makeCell();
         copyInto(copy, from, tracker, stmt.value->location);
-        target = locate(stmt.target, true, stmt.toValue);
-        checkKey(**target.ref, copy->value, stmt.target.location);
+        target = locate(to, true, stmt.toValue);
+        checkKey(**target.ref, copy->value, to.location);
         *target.ref = std::move(copy);
     }
 
     void Interpreter::bind(const BindStmt& stmt) {
-        auto* source = std::get_if<Path>(&stmt.source->node);
-        if (!source) {
+        std::optional<Path> leftStorage, rightStorage;
+        const Path& left = resolve(stmt.target, leftStorage);
+        const Path* right = std::get_if<Path>(&stmt.source->node);
+        if (!right) {
             // 先补上左侧，右侧的字面量才能引用到它
-            Ref cell = link(stmt.target);
-            store(*cell, evaluateItem(*stmt.source, true)->value, stmt.target.location);
+            Ref cell = link(left);
+            store(*cell, evaluateItem(*stmt.source, true)->value, left.location);
             return;
         }
+        right = &resolve(*right, rightStorage);
 
         // 左侧已存在时右侧跟随左侧；左侧的值还不存在时取右侧的
-        bool key = !stmt.target.segments.empty() && stmt.target.segments.back().kind == Segment::Quoted;
-        bool forward = key || locate(stmt.target, false).ref;
-        Ref cell = link(forward ? stmt.target : *source);
-        const Path& follower = forward ? *source : stmt.target;
+        bool key = !left.segments.empty() && left.segments.back().kind == Segment::Quoted;
+        bool forward = key || locate(left, false).ref;
+        Ref cell = link(forward ? left : *right);
+        const Path& follower = forward ? *right : left;
         Place place = locate(follower, true);
         if (place.key) throw Error(follower.location, "bind 的右侧不能是键名");
         std::swap(*place.ref, cell);

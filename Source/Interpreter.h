@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <optional>
 #include <ostream>
 #include <string>
 #include <unordered_map>
@@ -36,10 +37,14 @@ namespace rp {
         Value evaluateArray(const ArrayExpr& array, bool linking);
         Value evaluateObject(const ObjectExpr& object, bool linking);
         Ref evaluateItem(const Expr& expr, bool linking);
-        Ref evaluateKey(const ObjectExpr::Entry& entry);
+        Ref evaluateKey(const ObjectExpr::Entry& entry, bool link);
 
-        // 不存在的位置读到缺省值：值为0，键名为 ""
+        // 求出 [表达式] 形式的下标，使每个下标只求值一次。没有时返回 path 本身，否则结果存于 storage
+        const Path& resolve(const Path& path, std::optional<Path>& storage);
+
+        // 以下的路径须先经 resolve 处理。不存在的位置读到缺省值：值为0，键名为 ""
         Value read(const Path& path);
+        static Value valueAt(const Place& place, const Path& path);
         void write(const Path& path, Value value, bool toValue);
         void assign(const AssignStmt& stmt);
         void bind(const BindStmt& stmt);

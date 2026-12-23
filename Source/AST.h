@@ -22,10 +22,11 @@ namespace rp {
         Value value;
     };
 
-    // 点号后的一段：单词 .hello、带引号的键名 ."hello"、下标 .0
+    // 点号后的一段：单词 .hello、带引号的键名 ."hello"、下标 .0 或 [表达式]
     struct Segment {
         enum Kind { Word, Quoted, Index } kind;
         std::string text;
+        std::shared_ptr<const Expr> index = nullptr;  // 需要求值的下标，此时 text 为空
     };
 
     // 变量或其内部元素：a、a.b.0，可读可写

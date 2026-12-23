@@ -1,5 +1,6 @@
 #pragma once
 
+#include <deque>
 #include <memory>
 #include <string>
 #include <variant>
@@ -39,8 +40,10 @@ namespace rp {
 
     Ref makeCell(Value value = {});
 
+    // 下标从 first 到 first+个数-1 连续。在前面补元素时 first 减小，已有元素的下标不变
     struct Array {
-        std::vector<Ref> items;
+        std::deque<Ref> items;
+        long long first = 0;
         bool visiting = false;  // 正在打印，用于识别循环引用
 
         Array() = default;
@@ -52,6 +55,7 @@ namespace rp {
         Ref key;
         std::string variable;  // 不加引号的键所用的变量名，加引号的键为空
         Ref value;
+        bool linked = false;  // 键名绑定到 variable，此时 a.hello 指键名而不是值
     };
 
     // 保持键的书写顺序。除匿名键 "" 外，键名不重复
