@@ -3,6 +3,7 @@
 #include <deque>
 #include <memory>
 #include <string>
+#include <unordered_set>
 #include <variant>
 #include <vector>
 
@@ -16,6 +17,7 @@ namespace rp {
     struct Array;
     struct Object;
     struct Tuple;
+    struct Set;
 
     // 对从未有过的变量作缺省赋值 a= 得到的空值
     struct None {
@@ -25,14 +27,15 @@ namespace rp {
     // rp 的值，未赋值的变量为整数0。C++ 层面的复制只共享数组和对象，深拷贝用 copyInto
     struct Value {
         std::variant<long long, double, bool, std::nullptr_t, std::string, std::shared_ptr<Array>,
-                     std::shared_ptr<Object>, std::shared_ptr<Tuple>, None>
+                     std::shared_ptr<Object>, std::shared_ptr<Tuple>, None, std::shared_ptr<Set>>
             data = 0LL;
 
         Array* array() const;
         Object* object() const;
         Tuple* tuple() const;
+        Set* set() const;
         bool isNone() const { return std::holds_alternative<None>(data); }
-        bool isContainer() const { return array() || object() || tuple(); }
+        bool isContainer() const { return array() || object() || tuple() || set(); }
         const char* typeName() const;
     };
 
@@ -75,6 +78,7 @@ namespace rp {
 
         Member& add(Member member);
         void replace(Member& old, Member member);
+        void remove(Member& member);
         Member* findVariable(const std::string& name);
         Member* findKey(const std::string& text);
     };
@@ -82,6 +86,19 @@ namespace rp {
     // 元组 @1,3@，也由 a→←b 和 (b↑c↑) 产生。至少两项，项数固定，各项不会再是元组；放入 JSON 时成为数组
     struct Tuple {
         std::vector<Ref> items;
+    };
+
+    // 集合 {1,2}，空集 {,}。元素不重复，保持加入的顺序；元素不能单独修改或绑定，因此副本之间可以共享
+    struct Set {
+        std::vector<Value> items;
+
+        bool add(Value value, Location location);  // 已有相等的元素时返回 false
+        bool remove(const Value& value, Location location);
+        void removeLast(Location location);
+        bool contains(const Set& other) const;
+
+      private:
+        std::unordered_set<std::string> identities;  // 每个元素的 identityOf
     };
 
     // 登记可能构成循环引用的单元，析构时断开它们，否则引用计数无法释放

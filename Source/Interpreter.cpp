@@ -16,6 +16,7 @@ namespace rp {
         constexpr long long maxArrayGap = 1000000;
 
         // 重复字符串所得结果的最大字节数
+        constexpr size_t maxPowerSetSize = 16;
         constexpr size_t maxTextSize = 100000000;
 
         long long integerArithmetic(BinaryOp op, long long lhs, long long rhs, Location location) {
@@ -89,6 +90,7 @@ namespace rp {
             if (std::holds_alternative<std::string>(value.data)) return {std::string()};
             if (value.array()) return {std::make_shared<Array>()};
             if (value.object()) return {std::make_shared<Object>()};
+            if (value.set()) return {std::make_shared<Set>()};
             if (Tuple* tuple = value.tuple()) {
                 Tuple result;
                 for (const Ref& item : tuple->items) result.items.push_back(makeCell(emptyOf(item->value)));
@@ -181,6 +183,33 @@ namespace rp {
             if (std::holds_alternative<std::string>(value.data)) return true;
             Tuple* tuple = value.tuple();
             return tuple && std::any_of(tuple->items.begin(), tuple->items.end(), [](const Ref& item) { return hasText(item->value); });
+        }
+
+        // 幂集，按二进制计数的顺序列出：{,}、{1}、{2}、{1,2}……
+        Value powerSet(const Set& set, Location location) {
+            if (set.items.size() > maxPowerSetSize) {
+                throw Error(location, "集合超过 " + std::to_string(maxPowerSetSize) + " 个元素，幂集过大");
+            }
+            auto result = std::make_shared<Set>();
+            for (size_t mask = 0; mask < size_t{1} << set.items.size(); ++mask) {
+                auto subset = std::make_shared<Set>();
+                for (size_t i = 0; i < set.items.size(); ++i) {
+                    if (mask >> i & 1) subset->add(set.items[i], location);
+                }
+                result->add({std::move(subset)}, location);
+            }
+            return {std::move(result)};
+        }
+
+        // 没有右侧的连续 level 个 ↑：集合的 ↑↑ 是幂集，其余的值不变
+        Value climb(int level, const Value& value, Location location) {
+            if (hasText(value)) throw Error(location, "字符串不支持连续的 '↑'");
+            if (value.tuple()) {
+                return elementwise(value, Value{}, location, [&](const Value& item, const Value&) { return climb(level, item, location); });
+            }
+            if (!value.set()) return value;
+            if (level > 2) throw Error(location, "集合只支持 '↑↑'，即幂集");
+            return powerSet(*value.set(), location);
         }
 
         // 没有右侧的 ↑：数字加1，字符串再重复一次，空字符串成为一个空格
@@ -364,6 +393,8 @@ namespace rp {
                     evaluateFlow(*flow, false);
                 } else if (auto* pair = std::get_if<PairExpr>(&expression->value->node)) {
                     evaluatePair(*pair);  // 与自己的内部交换后，右侧可能已不在原处，因此不去读取
+                } else if (auto* chain = std::get_if<ArrowExpr>(&expression->value->node)) {
+                    evaluateArrow(*chain, false);
                 } else {
                     evaluate(*expression->value);
                 }
@@ -474,6 +505,11 @@ namespace rp {
             return evaluateArrow(*chain);
         }
         if (auto* pair = std::get_if<PairExpr>(&expr.node)) return tupleOf(evaluatePair(*pair));
+        if (auto* literal = std::get_if<SetExpr>(&expr.node)) {
+            Value set{std::make_shared<Set>()};
+            for (const ExprPtr& item : literal->items) insert(set, evaluate(*item), item->location);
+            return set;
+        }
         if (auto* flow = std::get_if<FlowExpr>(&expr.node)) {
             return evaluateFlow(*flow, true);
         }
@@ -576,7 +612,7 @@ namespace rp {
         }
     }
 
-    Value Interpreter::evaluateArrow(const ArrowExpr& chain) {
+    Value Interpreter::evaluateArrow(const ArrowExpr& chain, bool needResult) {
         Tuple results;
         for (const ArrowStep& step : chain.steps) {
             // 左侧是值时借用一个临时变量，源码中不可能写出它的名字
@@ -594,6 +630,11 @@ namespace rp {
             auto writeBack = [&] {
                 if (!bound.empty()) spread(read(*target), bound, step.location, sizes);
             };
+            // 从第 begin 步起还会修改左侧
+            auto modifies = [&](size_t begin) {
+                return std::any_of(step.ops.begin() + static_cast<std::ptrdiff_t>(begin), step.ops.end(),
+                                   [](int op) { return op != arrow::right && op != arrow::join; });
+            };
             if (auto* pair = step.base ? std::get_if<PairExpr>(&step.base->node) : nullptr) {
                 bound = evaluatePair(*pair);
                 Tuple tuple;
@@ -608,9 +649,7 @@ namespace rp {
                 useScratch(evaluate(*step.base));
             } else {
                 target = &resolve(step.target, targetStorage);
-                // 组成元组之后的各步不修改变量
-                auto end = std::find(step.ops.begin(), step.ops.end(), arrow::join);
-                if (std::any_of(step.ops.begin(), end, [](int op) { return op != arrow::right; })) localize(target->name);
+                if (modifies(0)) localize(target->name);
             }
             Value result = read(*target);
 
@@ -653,9 +692,24 @@ namespace rp {
                 }
                 if (op == arrow::join) {
                     Tuple tuple;
-                    bound.clear();
-                    append(tuple, copyOf(*target));
-                    append(tuple, source ? copyOf(*source) : detach(amount, step.location));
+                    auto join = [&](const Value& item) {
+                        sizes.push_back(item.tuple() ? item.tuple()->items.size() : 1);
+                        append(tuple, item);
+                    };
+                    if (bound.empty()) {
+                        bound.push_back({step.base ? std::nullopt : std::optional<Path>(*target), {}});
+                        join(read(*target));
+                    } else {
+                        append(tuple, read(*target));
+                    }
+                    std::vector<Slot> others = amounts;
+                    if (source) others.push_back({*source, {}});
+                    if (others.empty()) others.push_back({std::nullopt, detach(amount, step.location)});
+                    for (const Slot& slot : others) {
+                        if (slot.path && modifies(i + 1)) localize(slot.path->name);
+                        join(slot.path ? read(*slot.path) : slot.value);
+                        bound.push_back(slot);
+                    }
                     useScratch({std::make_shared<Tuple>(std::move(tuple))});
                     continue;
                 }
@@ -675,16 +729,27 @@ namespace rp {
                     if (source || !amounts.empty()) amount = readAmount();
                 }
                 bool tailing = i >= tail;
-                if (op >= 2 && !tailing) {  // a↑↑ 就是 a
-                    if (hasText(result)) throw Error(step.location, "字符串不支持连续的 '↑'");
-                    continue;
-                }
+                if (op >= 2 && !tailing && std::holds_alternative<long long>(result.data)) continue;  // a↑↑ 就是 a
                 const Value unit{1LL};
                 const Value& operand = tailing ? amount : unit;
                 if (op == arrow::down) {
                     result = binary(BinaryOp::Sub, result, operand, step.location);
                 } else if (op == 1 && !tailing) {
                     result = increase(result, step.location);
+                } else if (op >= 2 && !tailing) {
+                    result = climb(op, result, step.location);
+                } else if (op == arrow::insert || op == arrow::remove) {
+                    if (!locate(*target, false).ref) result = {None{}};
+                    auto change = [&](const Value& container) {
+                        if (op == arrow::insert) return insert(container, operand, step.location);
+                        return remove(container, step.amount && tailing ? &operand : nullptr, step.location);
+                    };
+                    // 与变量绑定的元组，分别作用于每个变量；其他元组本身就是容器
+                    if (bound.empty()) {
+                        result = change(result);
+                    } else {
+                        result = elementwise(result, Value{}, step.location, [&](const Value& item, const Value&) { return change(item); });
+                    }
                 } else if (op > 0) {
                     result = raise(op, result, operand, step.location);
                 } else {
@@ -693,8 +758,8 @@ namespace rp {
                 write(*target, result, false);
                 writeBack();
             }
-            result = read(*target);
-            if (step.ops.back() == arrow::swap) {
+            result = needResult ? read(*target) : Value{};
+            if (needResult && step.ops.back() == arrow::swap) {
                 Tuple tuple;
                 append(tuple, copyOf(*target));
                 append(tuple, copyOf(*source));
@@ -702,11 +767,99 @@ namespace rp {
             }
             for (; scratchCount > scratchBegin; --scratchCount) variables.erase(scratchName(scratchCount));
 
+            if (!needResult) continue;
             if (result.isContainer()) result = detach(result, step.location);
             if (chain.steps.size() == 1) return result;
             append(results, std::move(result));
         }
         return {std::make_shared<Tuple>(std::move(results))};
+    }
+
+    Value Interpreter::insert(const Value& container, const Value& element, Location location) {
+        // 元组就是多个值，逐个加入。加入的是副本，且可能就是 container 自身，因此先复制
+        const Value copy = element.isContainer() ? detach(element, location) : element;
+        std::vector<Value> values;
+        if (Tuple* tuple = copy.tuple()) {
+            for (const Ref& item : tuple->items) values.push_back(item->value);
+        } else {
+            values.push_back(copy);
+        }
+
+        // 数组、集合和对象原地修改，使其余元素的绑定不变，也免去复制
+        const Value result = container.isNone() ? Value{std::make_shared<Array>()} : container;
+        if (Tuple* tuple = result.tuple()) {
+            Tuple longer = *tuple;
+            for (Value& value : values) longer.items.push_back(makeCell(std::move(value)));
+            return {std::make_shared<Tuple>(std::move(longer))};
+        }
+        for (Value& value : values) {
+            if (Array* array = result.array()) {
+                array->items.push_back(makeCell(std::move(value)));
+            } else if (Set* set = result.set()) {
+                set->add(std::move(value), location);
+            } else if (Object* object = result.object()) {
+                if (!value.object()) throw Error(location, std::string("向对象中加入的必须是对象，不能是") + value.typeName());
+                for (const Member& member : value.object()->members) {
+                    std::string key = toText(member.key->value);
+                    if (Member* existing = key.empty() ? nullptr : object->findKey(key)) {
+                        store(*existing->value, member.value->value, location);
+                    } else {
+                        object->add({makeCell(member.key->value), "", member.value});
+                    }
+                }
+            } else {
+                throw Error(location, std::string("无法向") + result.typeName() + "中加入元素");
+            }
+        }
+        return result;
+    }
+
+    Value Interpreter::remove(const Value& container, const Value* element, Location location) {
+        std::vector<Value> values;
+        if (element && element->tuple()) {
+            for (const Ref& item : element->tuple()->items) values.push_back(item->value);
+        } else if (element) {
+            values.push_back(element->isContainer() ? detach(*element, location) : *element);
+        }
+        // 移除第一个相等的元素，没有则不变
+        auto removeFrom = [&](auto& items) {
+            if (!element && !items.empty()) items.pop_back();
+            for (const Value& value : values) {
+                auto it = std::find_if(items.begin(), items.end(), [&](const Ref& item) { return equal(item->value, value, location); });
+                if (it != items.end()) items.erase(it);
+            }
+        };
+
+        if (container.isNone()) return container;
+        if (Array* array = container.array()) {
+            removeFrom(array->items);
+            if (array->items.empty()) array->first = 0;
+        } else if (Tuple* tuple = container.tuple()) {
+            Tuple shorter = *tuple;
+            removeFrom(shorter.items);
+            if (shorter.items.empty()) return {None{}};
+            if (shorter.items.size() == 1) return shorter.items[0]->value;  // 元组至少两项
+            return {std::make_shared<Tuple>(std::move(shorter))};
+        } else if (Set* set = container.set()) {
+            if (!element) set->removeLast(location);
+            for (const Value& value : values) set->remove(value, location);
+        } else if (Object* object = container.object()) {
+            if (!element && !object->members.empty()) object->remove(object->members.back());
+            for (const Value& value : values) {
+                std::vector<std::string> keys;
+                if (value.object()) {
+                    for (const Member& member : value.object()->members) keys.push_back(toText(member.key->value));
+                } else {
+                    keys.push_back(keyText(value, location));
+                }
+                for (const std::string& key : keys) {
+                    if (Member* member = object->findKey(key)) object->remove(*member);
+                }
+            }
+        } else {
+            throw Error(location, std::string("无法从") + container.typeName() + "中移除元素");
+        }
+        return container;
     }
 
     Value Interpreter::detach(const Value& value, Location location) {

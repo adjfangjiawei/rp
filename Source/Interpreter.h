@@ -46,7 +46,9 @@ namespace rp {
         Value view(const Expr& expr);
         Value copyOf(const Path& path);
         Value evaluateCompare(const CompareExpr& compare);
-        Value evaluateArrow(const ArrowExpr& chain);
+        Value evaluateArrow(const ArrowExpr& chain, bool needResult = true);
+        Value insert(const Value& container, const Value& element, Location location);        // a→→→x
+        Value remove(const Value& container, const Value* element, Location location);  // a←←←x，没有 x 时移除最后一个
         Value evaluateFlow(const FlowExpr& flow, bool needResult);
 
         // 元组中的一项：变量，或者一个值

@@ -486,11 +486,16 @@ namespace rp {
                 index += name.length;
                 if (!peek().is("{") && !peek().is("[")) fail("此处应为 '{' 或 '['");
 
-                bool object = peek(1).is("}") || peek(peek(1).isWord("bind") ? 3 : 2).is(":");
-                if (peek().is("[") || object) return {AssignStmt{std::move(target), parsePrimary()}};
+                if (peek().is("[") || isObject() || peek(1).is(",")) return {AssignStmt{std::move(target), parsePrimary()}};
 
+                // 只有一项时 {} 是包装，有多项时是集合
+                const size_t start = index;
                 expect("{");
                 ExprPtr value = parseExpression();
+                if (peek().is(",")) {
+                    index = start;
+                    return {AssignStmt{std::move(target), parsePrimary()}};
+                }
                 expect("}");
                 return {AssignStmt{std::move(target), std::move(value)}};
             }
@@ -542,7 +547,7 @@ namespace rp {
                         ++run.length;
                         run.symbols.push_back(pair.text);
                         ++run.length;
-                        // →→→ 仍按连续三个报错，而不是移位后再接范围
+                        // →→→ 是一个整体，而不是移位后再接范围
                         const Token& third = peek(offset + run.length);
                         if (!third.is(token.text.c_str()) || pair.text != token.text || third.spaced) continue;
                         run.symbols.push_back(third.text);
@@ -689,8 +694,10 @@ namespace rp {
                     } else if (symbol != "|") {
                         bool right = symbol == "→";
                         bool paired = i + 1 < symbols.size() && symbols[i + 1] == (right ? "←" : "→");
-                        if (count > 2) fail("连续三个以上的 '" + symbol + "' 没有意义");
-                        if (count == 2) {
+                        if (count > 3) fail("连续四个以上的 '" + symbol + "' 没有意义");
+                        if (count == 3) {
+                            ops.push_back(right ? arrow::insert : arrow::remove);
+                        } else if (count == 2) {
                             ops.push_back(right ? arrow::shiftRight : arrow::shiftLeft);
                         } else if (paired) {
                             ops.push_back(right ? arrow::join : arrow::swap);
@@ -738,12 +745,13 @@ namespace rp {
                     }
 
                     const bool horizontal = step.ops.back() == arrow::right || step.ops.back() == arrow::left;
+                    const bool element = step.ops.back() == arrow::insert || step.ops.back() == arrow::remove;
                     const Token& after = peek(length);
                     if (path && (inHeader() || (!after.is("=") && !after.isWord("bind")))) {
                         // 箭头优先于点号，因此只取变量本身，后面的 .x 作用于整个结果；
                         // 以 → 或 ← 结尾时与单独的 a→b.x 一致，右侧是完整的路径
                         Location location = peek().location;
-                        bool whole = horizontal || step.ops.back() == arrow::swap;
+                        bool whole = horizontal || element || step.ops.back() == arrow::swap;
                         if (isPair(pathLength())) {
                             step.amount = parsePairs(makeExpr(location, parsePath()));
                         } else {
@@ -754,6 +762,9 @@ namespace rp {
                                             (peek().is("@") && !peek().spaced && !inTuple && horizontal))) {
                         step.amount = parsePairs(parseAtom());
                         if (isTightRun(0, false)) fail("箭头链中间的各项必须是变量");
+                    } else if (sameLine && element && !peek().spaced && startsOperand() && !isVariable(peek()) &&
+                               !(inHeader() && peek().is("{"))) {
+                        step.amount = parsePairs(parseSigned());  // 加入或移除的元素可以是任意值
                     }
                     requireOperand(step);
                     chain.steps.push_back(std::move(step));
@@ -768,7 +779,11 @@ namespace rp {
 
             void requireOperand(const ArrowStep& step) const {
                 bool path = step.amount && std::holds_alternative<Path>(step.amount->node);
-                for (int op : step.ops) {
+                for (size_t i = 0; i < step.ops.size(); ++i) {
+                    const int op = step.ops[i];
+                    if (op == arrow::insert && (!step.amount || i + 1 < step.ops.size())) {
+                        throw Error(step.location, "'→→→' 后应为要加入的元素");
+                    }
                     if ((op == arrow::swap || op == arrow::join) && !step.amount) {
                         throw Error(step.location, "'←→' 和 '→←' 缺少右侧");
                     }
@@ -939,7 +954,7 @@ namespace rp {
                 const Token& token = peek();
                 if (token.kind == TokenKind::Number) return parseNumber("");
                 if (isVariable(token)) return makeExpr(token.location, parsePath());
-                if (token.is("{")) return parseObject();
+                if (token.is("{")) return isObject() ? parseObject() : parseSet();
                 if (token.is("[")) return parseArray();
                 if (token.is("@")) return parseTuple();
                 if (isArrow(token)) fail("'" + token.text + "' 不能写在变量前面");
@@ -1004,6 +1019,21 @@ namespace rp {
                     expect("]");
                 }
                 return makeExpr(start, std::move(array));
+            }
+
+            // '{' 开头的是对象而不是集合
+            bool isObject() const { return peek(1).is("}") || peek(1).isWord("bind") || peek(2).is(":"); }
+
+            ExprPtr parseSet() {
+                Location start = next().location;
+                SetExpr set;
+                if (!accept(",")) {
+                    do {
+                        set.items.push_back(parseExpression());
+                    } while (accept(","));
+                }
+                expect("}");
+                return makeExpr(start, std::move(set));
             }
 
             ExprPtr parseObject() {

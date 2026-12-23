@@ -61,7 +61,9 @@ namespace rp {
         constexpr int shiftRight = -3;  // →→   右移
         constexpr int shiftLeft = -4;   // ←←   左移
         constexpr int swap = -5;        // ←→   交换
-        constexpr int join = -6;        // →←   组成元组，以后的各步作用于元组而不是 a
+        constexpr int join = -6;        // →←   组成元组，以后的各步作用于元组，其中的变量随之改变
+        constexpr int insert = -8;      // →→→  加入元素
+        constexpr int remove = -9;      // ←←←  移除元素，没有右侧时移除最后一个
         constexpr int clear = -7;       // 链首的 →a  先清空 a
     }  // namespace arrow
 
@@ -122,6 +124,11 @@ namespace rp {
         std::vector<ExprPtr> items;
     };
 
+    // 集合 {1,2}
+    struct SetExpr {
+        std::vector<ExprPtr> items;
+    };
+
     struct ObjectExpr {
         struct Entry {
             std::string key;
@@ -140,7 +147,7 @@ namespace rp {
 
     struct Expr {
         Location location;
-        std::variant<LiteralExpr, Path, NegateExpr, BinaryExpr, CompareExpr, ArrowExpr, AccessExpr, PairExpr, FlowExpr, TupleExpr, ArrayExpr, ObjectExpr, BindExpr> node;
+        std::variant<LiteralExpr, Path, NegateExpr, BinaryExpr, CompareExpr, ArrowExpr, AccessExpr, PairExpr, FlowExpr, TupleExpr, ArrayExpr, SetExpr, ObjectExpr, BindExpr> node;
     };
 
     struct PrintStmt {

@@ -101,11 +101,67 @@ namespace rp {
                     writeJson(out, member.value->value, depth + 1, location);
                 }
                 out += '}';
+            } else if (Set* set = value.set()) {
+                checkDepth(depth + 1, location);
+                out += '{';
+                if (set->items.empty()) out += ',';  // {} 是空对象
+                for (const Value& item : set->items) {
+                    if (&item != &set->items.front()) out += ',';
+                    writeJson(out, item, depth + 1, location);
+                }
+                out += '}';
             } else if (value.isNone()) {
                 out += "none";
             } else {
                 out += "null";
             }
+        }
+
+        // 相等的值得到相同的文本，用于判断集合的元素是否重复
+        std::string identityOf(const Value& value, int depth, Location location) {
+            checkDepth(depth, location);
+            auto join = [](char open, std::vector<std::string> parts, char close, bool sorted) {
+                if (sorted) std::sort(parts.begin(), parts.end());
+                std::string text(1, open);
+                for (const std::string& part : parts) {
+                    text += part;
+                    text += ',';
+                }
+                text += close;
+                return text;
+            };
+            auto enter = [&](bool visiting) {
+                if (visiting) throw Error(location, "集合的元素不能循环引用");
+            };
+            std::vector<std::string> parts;
+            if (auto* number = std::get_if<double>(&value.data)) {
+                // 1.0 与 1 相等
+                if (*number >= -9e18 && *number <= 9e18 && *number == static_cast<double>(static_cast<long long>(*number))) {
+                    return std::to_string(static_cast<long long>(*number));
+                }
+            } else if (Array* array = value.array()) {
+                enter(array->visiting);
+                VisitGuard guard(array->visiting);
+                for (const Ref& item : array->items) parts.push_back(identityOf(item->value, depth + 1, location));
+                return join('[', std::move(parts), ']', false);
+            } else if (Object* object = value.object()) {
+                enter(object->visiting);
+                VisitGuard guard(object->visiting);
+                for (const Member& member : object->members) {
+                    std::string part;
+                    writeString(part, toText(member.key->value));
+                    part += ':';
+                    part += identityOf(member.value->value, depth + 1, location);
+                    parts.push_back(std::move(part));
+                }
+                return join('{', std::move(parts), '}', true);
+            } else if (Set* set = value.set()) {
+                for (const Value& item : set->items) parts.push_back(identityOf(item, depth + 1, location));
+                return join('<', std::move(parts), '>', true);
+            }
+            std::string text;
+            writeJson(text, value, depth, location);
+            return text;
         }
 
         class Comparer {
@@ -125,6 +181,9 @@ namespace rp {
                     const std::vector<Ref>& other = rhs.tuple()->items;
                     return std::equal(tuple->items.begin(), tuple->items.end(), other.begin(), other.end(),
                                       [&](const Ref& l, const Ref& r) { return equal(l->value, r->value); });
+                }
+                if (Set* set = lhs.set()) {
+                    return set->items.size() == rhs.set()->items.size() && set->contains(*rhs.set());
                 }
                 if (!lhs.isContainer()) return lhs.data == rhs.data;
                 if (lhs.data == rhs.data) return true;  // 同一个容器
@@ -208,6 +267,7 @@ namespace rp {
                     }
                     return {std::move(result)};
                 }
+                if (Set* set = value.set()) return {std::make_shared<Set>(*set)};
                 return value;
             }
 
@@ -218,7 +278,7 @@ namespace rp {
                     return it->second;
                 }
                 Ref target = makeCell();
-                if (source.use_count() > 1) {
+                if (source.use_count() > 1 || source->tracked) {  // 循环引用的单元可能只被引用一次
                     copyContent(target, source, depth);
                 } else {
                     target->value = copyValue(source->value, depth);
@@ -284,6 +344,34 @@ namespace rp {
         old = std::move(member);
     }
 
+    void Object::remove(Member& member) {
+        removeOwner(*member.key, this);
+        members.erase(members.begin() + (&member - members.data()));
+    }
+
+    bool Set::add(Value value, Location location) {
+        if (!identities.insert(identityOf(value, 0, location)).second) return false;
+        items.push_back(std::move(value));
+        return true;
+    }
+
+    bool Set::remove(const Value& value, Location location) {
+        if (identities.erase(identityOf(value, 0, location)) == 0) return false;
+        items.erase(std::find_if(items.begin(), items.end(), [&](const Value& item) { return equal(item, value, location); }));
+        return true;
+    }
+
+    void Set::removeLast(Location location) {
+        if (items.empty()) return;
+        identities.erase(identityOf(items.back(), 0, location));
+        items.pop_back();
+    }
+
+    bool Set::contains(const Set& other) const {
+        return std::all_of(other.identities.begin(), other.identities.end(),
+                           [&](const std::string& identity) { return identities.count(identity) > 0; });
+    }
+
     CellTracker::~CellTracker() {
         for (const std::weak_ptr<Cell>& weak : cells) {
             if (Ref cell = weak.lock()) cell->value = Value{};
@@ -316,6 +404,11 @@ namespace rp {
         return pointer ? pointer->get() : nullptr;
     }
 
+    Set* Value::set() const {
+        auto* pointer = std::get_if<std::shared_ptr<Set>>(&data);
+        return pointer ? pointer->get() : nullptr;
+    }
+
     Member* Object::findVariable(const std::string& name) {
         auto it = std::find_if(members.begin(), members.end(), [&](const Member& m) { return m.variable == name; });
         return it == members.end() ? nullptr : &*it;
@@ -330,7 +423,7 @@ namespace rp {
     }
 
     const char* Value::typeName() const {
-        static const char* names[] = {"整数", "浮点数", "布尔值", "null", "字符串", "数组", "对象", "元组", "none"};
+        static const char* names[] = {"整数", "浮点数", "布尔值", "null", "字符串", "数组", "对象", "元组", "none", "集合"};
         return names[data.index()];
     }
 
