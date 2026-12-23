@@ -30,3 +30,9 @@
 *.exe
 *.out
 *.app
+
+# Project
+.qodo
+Build
+out.txt
+deprecate
