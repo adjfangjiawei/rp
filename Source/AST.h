@@ -47,6 +47,12 @@ namespace rp {
         ExprPtr rhs;
     };
 
+    // 连续的大小比较 a>b>c，即 a>b 且 b>c，每个操作数只求值一次
+    struct CompareExpr {
+        std::vector<ExprPtr> operands;
+        std::vector<BinaryOp> ops;  // 比 operands 少一项
+    };
+
     // 箭头串中的一步。正数 n 为连续 n 个 ↑：1 加、2 乘、3 乘方、4 以上为逐层迭代
     namespace arrow {
         constexpr int down = 0;         // ↓    a=a-b
@@ -56,6 +62,7 @@ namespace rp {
         constexpr int shiftLeft = -4;   // ←←   左移
         constexpr int swap = -5;        // ←→   交换
         constexpr int join = -6;        // →←   组成元组，以后的各步作用于元组而不是 a
+        constexpr int clear = -7;       // 链首的 →a  先清空 a
     }  // namespace arrow
 
     // 箭头链中的一项：依次执行 ops 修改目标，产生它的新值。
@@ -79,12 +86,13 @@ namespace rp {
         Path path;  // 只使用 segments
     };
 
-    // 水平箭头从左到右依次执行，每一步以右侧的变量（或元组）作为下一步的左侧
+    // 水平箭头从左到右依次执行，每一步以右侧的变量（或元组）作为下一步的左侧。
+    // ←→ →← 优先级最高，→ ← 最低，因此不会出现在同一个 FlowExpr 中
     struct FlowStep {
         enum Kind {
             Nothing,  // a→    空操作
-            Assign,   // a→b   b=a
-            Take,     // a←b   a=b
+            Assign,   // a→b   b=a，右侧为元组时逐项赋值
+            Take,     // a←b   a=b，左侧为元组时逐项赋值
             Clear,    // a←    清空 a
             Swap,     // a←→b  交换，结果是两者组成的元组
             Join      // a→←b  组成元组
@@ -125,7 +133,7 @@ namespace rp {
 
     struct Expr {
         Location location;
-        std::variant<LiteralExpr, Path, NegateExpr, BinaryExpr, ArrowExpr, AccessExpr, FlowExpr, TupleExpr, ArrayExpr, ObjectExpr, BindExpr> node;
+        std::variant<LiteralExpr, Path, NegateExpr, BinaryExpr, CompareExpr, ArrowExpr, AccessExpr, FlowExpr, TupleExpr, ArrayExpr, ObjectExpr, BindExpr> node;
     };
 
     struct PrintStmt {
@@ -170,8 +178,12 @@ namespace rp {
     };
 
     struct IfStmt {
-        Header header;
-        Program body;
+        // 执行第一个条件成立的分支；不带条件的 else 没有 header.condition，只能在最后
+        struct Branch {
+            Header header;
+            Program body;
+        };
+        std::vector<Branch> branches;
     };
 
     struct Stmt {

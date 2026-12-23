@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <charconv>
 #include <optional>
+#include <utility>
 
 #include "Lexer.h"
 
@@ -23,6 +24,8 @@ namespace rp {
             {"/", BinaryOp::Div, 4},        {"//", BinaryOp::IntDiv, 4},   {"%", BinaryOp::Mod, 4},
         };
 
+        constexpr int comparison = 2;  // < <= > >= 的优先级
+
         const OperatorInfo* findOperator(const Token& token) {
             for (const OperatorInfo& info : operators) {
                 if (token.is(info.symbol)) return &info;
@@ -36,7 +39,7 @@ namespace rp {
 
         bool isVariable(const Token& token) {
             if (token.kind != TokenKind::Word) return false;
-            for (const char* reserved : {"print", "json", "while", "if", "bind", "true", "false", "null", "none"}) {
+            for (const char* reserved : {"print", "json", "while", "if", "else", "bind", "true", "false", "null", "none"}) {
                 if (token.text == reserved) return false;
             }
             return true;
@@ -78,6 +81,7 @@ namespace rp {
             // 在 while、if 的条件中，'=' 是比较；单个的 → ← 在 while 中分隔范围，在 if 中即 > <
             enum class Mode { Normal, Loop, Branch };
             Mode mode = Mode::Normal;
+            bool inTuple = false;  // 正在解析元组的一项，且不在其中的括号内
 
             bool inHeader() const { return mode != Mode::Normal; }
 
@@ -122,12 +126,27 @@ namespace rp {
                 }
                 if (peek().isWord("while")) {
                     next();
-                    return {parseBlock<WhileStmt>(Mode::Loop)};
+                    DepthGuard guard(*this);
+                    WhileStmt loop;
+                    parseHeader(loop.header, Mode::Loop);
+                    loop.body = parseBody();
+                    return {std::move(loop)};
                 }
                 if (peek().isWord("if")) {
                     next();
-                    return {parseBlock<IfStmt>(Mode::Branch)};
+                    IfStmt branches;
+                    parseBranch(branches, true);
+                    bool last = false;
+                    while (peek().isWord("else")) {
+                        if (last) fail("前面的 else 没有条件，其后不能再有 else");
+                        next();
+                        if (peek().isWord("if")) next();  // else if 与 else 相同
+                        last = tokens[index - 1].isWord("else") && peek().is("{");
+                        parseBranch(branches, !last);
+                    }
+                    return {std::move(branches)};
                 }
+                if (peek().isWord("else")) fail("else 前面没有对应的 if");
                 if (!isVariable(peek())) {
                     // 5→a 这样的语句以值开头，此外只写一个值没有意义
                     const Token& first = peek();
@@ -135,7 +154,12 @@ namespace rp {
                     for (const char* symbol : {"(", "[", "{", "@", "-"}) value = value || first.is(symbol);
                     if (!value) fail("此处应为语句");
                     ExprPtr flow = parseExpression();
-                    if (!std::holds_alternative<FlowExpr>(flow->node)) throw Error(first.location, "此处应为语句");
+                    // →a↑ 和 (a←→b)↑ 会修改变量
+                    bool arrows = (isFlow(first) || first.is("(")) && (std::holds_alternative<ArrowExpr>(flow->node) ||
+                                                                       std::holds_alternative<AccessExpr>(flow->node));
+                    if (!arrows && !std::holds_alternative<FlowExpr>(flow->node)) {
+                        throw Error(first.location, "此处应为语句");
+                    }
                     return {ExprStmt{std::move(flow)}};
                 }
 
@@ -152,15 +176,19 @@ namespace rp {
                 return {ExprStmt{std::move(value)}};
             }
 
-            template <typename Block>
-            Block parseBlock(Mode mode) {
-                DepthGuard guard(*this);
-                Block block;
-                parseHeader(block.header, mode);
+            Program parseBody() {
                 expect("{");
-                block.body = parseStatements();
+                Program body = parseStatements();
                 expect("}");
-                return block;
+                return body;
+            }
+
+            void parseBranch(IfStmt& stmt, bool conditional) {
+                DepthGuard guard(*this);
+                IfStmt::Branch branch;
+                if (conditional) parseHeader(branch.header, Mode::Branch);
+                branch.body = parseBody();
+                stmt.branches.push_back(std::move(branch));
             }
 
             // 括号包住了整个循环头，如 while(a=1){...}；outer 为外面已有的层数
@@ -553,8 +581,55 @@ namespace rp {
                 return tight;
             }
 
+            // offset 处是单独的 ←→ 或 →←
+            bool isPair(size_t offset) const {
+                std::string run = runAt(offset).text();
+                return run == "←→" || run == "→←";
+            }
+
+            // ←→ 和 →← 优先于其他一切运算：a+b→←c 即 a+(b→←c)，a←→b↑ 即 (a←→b)↑
+            ExprPtr parsePairs(ExprPtr first) {
+                if (!isPair(0)) return first;
+                Location start = first->location;
+                bool path = std::holds_alternative<Path>(first->node);
+                FlowExpr flow{std::move(first), false, {}};
+                while (isPair(0)) {
+                    Run run = runAt(0);
+                    Location location = peek().location;
+                    index += run.length;
+                    bool sameLine = peek().location.line == location.line;
+                    if (run.text() == "→←") {
+                        if (!sameLine || !startsOperand()) throw Error(location, "'→←' 缺少右侧");
+                        flow.steps.push_back({FlowStep::Join, parseSigned()});
+                        path = false;
+                        continue;
+                    }
+                    if (!path) throw Error(location, "'←→' 的左侧必须是变量");
+                    // 与 ↑ 链一样不跨行，另起一句的赋值也不是右侧
+                    if (!sameLine || !isVariable(peek()) || (peek().spaced && leftName())) fail("'←→' 的右侧必须是变量");
+                    flow.steps.push_back({FlowStep::Swap, makeExpr(peek().location, parsePath())});
+                }
+                return makeExpr(start, std::move(flow));
+            }
+
+            // 可带负号的单个操作数
+            ExprPtr parseSigned() {
+                if (!peek().is("-")) return parseAtom();
+                Location location = next().location;
+                if (peek().kind == TokenKind::Number) return parseNumber("-");
+                return makeExpr(location, NegateExpr{parseAtom()});
+            }
+
+            // 元组的各项都是变量，可以逐项赋值
+            static bool isTargets(const Expr& expr) {
+                auto* tuple = std::get_if<TupleExpr>(&expr.node);
+                return tuple && std::all_of(tuple->items.begin(), tuple->items.end(), [](const ExprPtr& item) {
+                    return std::holds_alternative<Path>(item->node);
+                });
+            }
+
             [[noreturn]] void failUndefined() const {
-                fail("这种箭头写法的含义尚未定义，见 docs/箭头组合.md；可用空格或括号拆开");
+                fail("这里的箭头无法组合，见 docs/箭头组合.md；可用空格或括号拆开");
             }
 
             // 从左到右把箭头串分成若干步，能合并的都合并：连续的 ↑、→→、←←、←→、→←
@@ -595,8 +670,8 @@ namespace rp {
             //   a↑b     => a=a+b
             //   a↑b↑    => a=a+1  b=b+1
             //   a↓↑b↑c  => a=a-1  a=a+1  b=b+c
-            // first 是已经解析的左侧
-            ExprPtr parseArrowChain(ExprPtr first) {
+            // first 是已经解析的左侧；clear 为真时先清空它，即 →a↑
+            ExprPtr parseArrowChain(ExprPtr first, bool clear = false) {
                 Location start = first->location;
                 ArrowExpr chain;
                 while (true) {
@@ -607,6 +682,8 @@ namespace rp {
                         step.base = std::move(first);
                     }
                     step.ops = parseSteps();
+                    if (clear) step.ops.insert(step.ops.begin(), arrow::clear);
+                    clear = false;
 
                     // 链不跨行；"b↑ a=1" 中的 a 是下一条语句的开头
                     bool sameLine = peek().location.line == step.location.line;
@@ -627,10 +704,14 @@ namespace rp {
                         Location location = peek().location;
                         bool whole = step.ops.back() == arrow::right || step.ops.back() == arrow::left ||
                                      step.ops.back() == arrow::swap;
-                        step.amount = makeExpr(location, whole ? parsePath() : parseWord());
+                        if (isPair(length)) {
+                            step.amount = parsePairs(makeExpr(location, parsePath()));
+                        } else {
+                            step.amount = makeExpr(location, whole ? parsePath() : parseWord());
+                        }
                     } else if (sameLine && (peek().kind == TokenKind::Number || peek().kind == TokenKind::String ||
                                             peek().is("("))) {
-                        step.amount = parseAtom();
+                        step.amount = parsePairs(parseAtom());
                         if (isTightRun(0, false)) fail("箭头链中间的各项必须是变量");
                     }
                     requireOperand(step);
@@ -661,62 +742,84 @@ namespace rp {
                 const Token& token = peek();
                 if (isVariable(token)) return !(token.spaced && leftName());
                 if (token.kind == TokenKind::Number || token.kind == TokenKind::String) return true;
-                for (const char* symbol : {"(", "[", "{", "@", "-"}) {
+                if (token.is("@")) return !inTuple;  // 元组中的 @ 是它的结尾
+                for (const char* symbol : {"(", "[", "{", "-"}) {
                     if (token.is(symbol)) return true;
                 }
                 return token.isWord("true") || token.isWord("false") || token.isWord("null") || token.isWord("none");
             }
 
-            // 单独的 → ← ←→ →← 优先级最低：a+1→b 即 b=a+1
+            // 单独的 → ← 优先级最低：a+1→b 即 b=a+1
             ExprPtr parseExpression() {
                 Location start = peek().location;
                 FlowExpr flow{nullptr, false, {}};
                 if (isFlow(peek())) {
-                    if (inHeader()) fail("条件中的 '" + peek().text + "' 缺少左侧");
-                    if (isArrow(peek(1)) || isFlow(peek(1))) failUndefined();
-                    flow.clear = next().is("→");
-                    if (!isVariable(peek())) fail("前置的 '→'、'←' 后应为变量");
-                    flow.first = makeExpr(peek().location, parsePath());
-                    if (!flow.clear) flow.steps.push_back({FlowStep::Nothing, nullptr});  // ←a 没有任何效果
-                    if (isTightRun(0, true)) failUndefined();
+                    parsePrefix(flow);
                 } else {
                     flow.first = parseBinary(1);
                 }
                 bool path = std::holds_alternative<Path>(flow.first->node);
+                bool targets = isTargets(*flow.first);
                 while (true) {
                     std::string run = runAt(0).text();
-                    if (run.empty() || isTightRun(0, false)) break;
+                    if (run != "→" && run != "←") break;
                     Location location = peek().location;
                     index += runAt(0).length;
-                    if ((run == "←→" || run == "←") && !path) {
-                        throw Error(location, "'" + run + "' 的左侧必须是变量");
-                    }
                     bool sameLine = peek().location.line == location.line;
-                    if (run == "←" && !(sameLine && startsOperand())) {
-                        flow.steps.push_back({FlowStep::Clear, nullptr});
-                        continue;
-                    }
-                    if (run == "→←" || run == "←") {
-                        if (!sameLine) throw Error(location, "'" + run + "' 缺少右侧");
-                        ExprPtr operand = parseBinary(1);
-                        path = run == "←";
-                        flow.steps.push_back({path ? FlowStep::Take : FlowStep::Join, std::move(operand)});
+                    if (run == "←") {
+                        bool operand = sameLine && startsOperand();
+                        if (!path && !(targets && operand)) throw Error(location, "'←' 的左侧必须是变量");
+                        if (operand) {
+                            flow.steps.push_back({FlowStep::Take, parseBinary(1)});
+                            path = std::holds_alternative<Path>(flow.steps.back().operand->node);
+                            targets = false;
+                        } else {
+                            flow.steps.push_back({FlowStep::Clear, nullptr});
+                        }
                         continue;
                     }
 
-                    // 与 ↑ 链一样不跨行，"a→ b=1" 中的 b 是下一条语句的开头
-                    if (sameLine && isVariable(peek()) && !(peek().spaced && leftName())) {
-                        ExprPtr operand = makeExpr(peek().location, parsePath());
-                        if (isTightRun(0, false)) failUndefined();
-                        flow.steps.push_back({run == "→" ? FlowStep::Assign : FlowStep::Swap, std::move(operand)});
-                        path = true;
+                    if (!sameLine || !startsOperand() || peek().is("{")) {
+                        flow.steps.push_back({FlowStep::Nothing, nullptr});
+                        targets = false;
                         continue;
                     }
-                    if (run == "←→" || (sameLine && startsOperand() && !peek().is("{"))) fail("'" + run + "' 的右侧必须是变量");
-                    flow.steps.push_back({FlowStep::Nothing, nullptr});
+                    ExprPtr operand;
+                    if (isVariable(peek())) {
+                        operand = makeExpr(peek().location, parsePath());
+                    } else if (peek().is("@")) {
+                        operand = parseTuple();
+                    }
+                    if (!operand || !(std::holds_alternative<Path>(operand->node) || isTargets(*operand))) {
+                        throw Error(location, "'→' 的右侧必须是变量，或各项都是变量的元组");
+                    }
+                    if (isPair(0)) fail("'←→' 和 '→←' 优先于 '→'，右侧因此不是变量；请分成两句");
+                    if (isTightRun(0, false)) failUndefined();
+                    path = std::holds_alternative<Path>(operand->node);
+                    targets = false;
+                    flow.steps.push_back({FlowStep::Assign, std::move(operand)});
                 }
                 if (!flow.clear && flow.steps.empty()) return std::move(flow.first);
                 return makeExpr(start, std::move(flow));
+            }
+
+            // →a 清空 a，←a 没有任何效果；后面还有箭头时接着执行，→a↑ 即 →a;a↑
+            void parsePrefix(FlowExpr& flow) {
+                if (inHeader()) fail("条件中的 '" + peek().text + "' 缺少左侧");
+                if (isArrow(peek(1)) || isFlow(peek(1))) {
+                    fail("变量前面只能有一个 '→' 或 '←'；移位写在变量后面，如 a→→、a←←");
+                }
+                bool clear = next().is("→");
+                if (!isVariable(peek())) fail("前置的 '→'、'←' 后应为变量");
+                flow.first = makeExpr(peek().location, parsePath());
+                if (isPair(0)) fail("'←→' 和 '→←' 优先于前置的 '→'、'←'，两者不能连用");
+                if (isTightRun(0, true)) {
+                    flow.first = parseArrowChain(std::move(flow.first), clear);
+                } else if (clear) {
+                    flow.clear = true;
+                } else {
+                    flow.steps.push_back({FlowStep::Nothing, nullptr});
+                }
             }
 
             const OperatorInfo* operatorHere() const {
@@ -739,6 +842,21 @@ namespace rp {
                     // a/↑b：↑ 把 '/' 再重复一次，即 a//b
                     if (op == BinaryOp::Div && accept("↑")) op = BinaryOp::IntDiv;
                     ExprPtr rhs = parseBinary(info->precedence + 1);
+                    // 连续的大小比较
+                    const OperatorInfo* following = operatorHere();
+                    if (info->precedence == comparison && following && following->precedence == comparison) {
+                        CompareExpr compare;
+                        compare.operands.push_back(std::move(lhs));
+                        compare.operands.push_back(std::move(rhs));
+                        compare.ops.push_back(op);
+                        for (; following && following->precedence == comparison; following = operatorHere()) {
+                            compare.ops.push_back(following->op);
+                            if (isFlow(next())) requireRightSide();
+                            compare.operands.push_back(parseBinary(comparison + 1));
+                        }
+                        lhs = makeExpr(location, std::move(compare));
+                        continue;
+                    }
                     lhs = makeExpr(location, BinaryExpr{op, std::move(lhs), std::move(rhs)});
                 }
             }
@@ -748,7 +866,7 @@ namespace rp {
                 DepthGuard guard(*this);
                 Location location = next().location;
                 // 负数直接解析，否则无法表示最小的64位整数
-                bool alone = !isTightRun(1, false) && !isPower(1);
+                bool alone = !isTightRun(1, false) && !isPair(1) && !isPower(1);
                 if (peek().kind == TokenKind::Number && alone) return parseNumber("-");
                 return makeExpr(location, NegateExpr{parseUnary()});
             }
@@ -771,8 +889,11 @@ namespace rp {
             ExprPtr parsePrimary() {
                 DepthGuard guard(*this);
                 ExprPtr atom = parseAtom();
-                bool path = std::holds_alternative<Path>(atom->node);
-                return isTightRun(0, path) ? parseArrowChain(std::move(atom)) : std::move(atom);
+                while (true) {
+                    atom = parsePairs(std::move(atom));
+                    if (!isTightRun(0, std::holds_alternative<Path>(atom->node))) return atom;
+                    atom = parseArrowChain(std::move(atom));
+                }
             }
 
             ExprPtr parseAtom() {
@@ -783,9 +904,11 @@ namespace rp {
                 if (token.is("[")) return parseArray();
                 if (token.is("@")) return parseTuple();
                 if (isArrow(token)) fail("'" + token.text + "' 不能写在变量前面");
-                if (isFlow(token)) failUndefined();
+                if (isFlow(token)) fail("'" + token.text + "' 不能写在这里");
                 if (accept("(")) {
+                    const bool outer = std::exchange(inTuple, false);
                     ExprPtr inner = parseExpression();
+                    inTuple = outer;
                     expect(")");
                     return inner;
                 }
@@ -822,9 +945,11 @@ namespace rp {
             ExprPtr parseTuple() {
                 Location start = next().location;
                 TupleExpr tuple;
+                const bool outer = std::exchange(inTuple, true);
                 do {
                     tuple.items.push_back(parseExpression());
                 } while (accept(","));
+                inTuple = outer;
                 if (tuple.items.size() < 2) fail("元组至少要有两项");
                 expect("@");
                 return makeExpr(start, std::move(tuple));

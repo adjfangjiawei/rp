@@ -45,8 +45,10 @@ namespace rp {
         Value evaluate(const Expr& expr);
         Value view(const Expr& expr);
         Value copyOf(const Path& path);
+        Value evaluateCompare(const CompareExpr& compare);
         Value evaluateArrow(const ArrowExpr& chain);
         Value evaluateFlow(const FlowExpr& flow, bool needResult);
+        void spread(const Value& value, const std::vector<Path>& targets, Location location);  // 逐项赋值
         Value evaluateAccess(const AccessExpr& access);
 
         // 字面量及其元素。linking 为真时处于 bind 之内，变量按引用放入

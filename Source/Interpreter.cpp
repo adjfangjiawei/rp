@@ -365,10 +365,16 @@ namespace rp {
                 }
                 restore(saved);
             } else if (auto* branch = std::get_if<IfStmt>(&stmt.node)) {
-                Locals saved = initialize(branch->header.init);
-                const Expr& condition = *branch->header.condition;
-                if (isTrue(evaluate(condition), condition.location)) run(branch->body);
-                restore(saved);
+                // 前面条件中的初始化在后面的分支中仍有效
+                std::vector<Locals> saved;
+                for (const IfStmt::Branch& candidate : branch->branches) {
+                    saved.push_back(initialize(candidate.header.init));
+                    const ExprPtr& condition = candidate.header.condition;
+                    if (condition && !isTrue(evaluate(*condition), condition->location)) continue;
+                    run(candidate.body);
+                    break;
+                }
+                for (; !saved.empty(); saved.pop_back()) restore(saved.back());
             }
         }
     }
@@ -442,6 +448,7 @@ namespace rp {
             if (auto* number = std::get_if<double>(&operand.data)) return {-*number};
             return binary(BinaryOp::Sub, Value{}, operand, expr.location);
         }
+        if (auto* compare = std::get_if<CompareExpr>(&expr.node)) return evaluateCompare(*compare);
         if (auto* operation = std::get_if<BinaryExpr>(&expr.node)) {
             // 右侧可能用 ↑ 修改左侧的变量，只有确定不会时才免去复制
             const Expr& right = *operation->rhs;
@@ -489,6 +496,26 @@ namespace rp {
         return copy->value;
     }
 
+    Value Interpreter::evaluateCompare(const CompareExpr& compare) {
+        bool result = true;
+        Value lhs = evaluate(*compare.operands[0]);
+        for (size_t i = 0; i < compare.ops.size(); ++i) {
+            const Expr& operand = *compare.operands[i + 1];
+            Value rhs = evaluate(operand);
+            // 已不成立时仍求值，使其中的箭头总会执行
+            if (!isTrue(binary(compare.ops[i], lhs, rhs, operand.location), operand.location)) result = false;
+            lhs = std::move(rhs);
+        }
+        return {static_cast<long long>(result)};
+    }
+
+    void Interpreter::spread(const Value& value, const std::vector<Path>& targets, Location location) {
+        const Tuple* tuple = value.tuple();
+        if (!tuple) throw Error(location, std::string("逐项赋值的来源必须是元组，不能是") + value.typeName());
+        if (tuple->items.size() != targets.size()) throw Error(location, "两个元组的个数不同，无法逐项赋值");
+        for (size_t i = 0; i < targets.size(); ++i) write(targets[i], tuple->items[i]->value, false);
+    }
+
     Value Interpreter::evaluateArrow(const ArrowExpr& chain) {
         Tuple results;
         for (const ArrowStep& step : chain.steps) {
@@ -526,6 +553,10 @@ namespace rp {
                 int op = step.ops[i];
                 if (op == arrow::right) {
                     if (source) assignPath(*source, *target, false);
+                    continue;
+                }
+                if (op == arrow::clear) {
+                    reset(*target, false);
                     continue;
                 }
                 if (op == arrow::swap) {
@@ -589,18 +620,23 @@ namespace rp {
     }
 
     Value Interpreter::evaluateFlow(const FlowExpr& flow, bool needResult) {
-        // 当前的左侧：变量，或者一个值。刚交换过的几个变量记在 swapped 中，它们一起组成结果
+        // 当前的左侧：变量，或者一个值。刚交换过或逐项赋值的几个变量记在 places 中，一起组成元组
         std::optional<Path> place;
-        std::vector<Path> swapped;
+        std::vector<Path> places;
         Value value;
         auto pathOf = [&](const Expr& expr) {
             std::optional<Path> storage;
             return resolve(std::get<Path>(expr.node), storage);
         };
+        auto pathsOf = [&](const TupleExpr& tuple) {
+            std::vector<Path> paths;
+            for (const ExprPtr& item : tuple.items) paths.push_back(pathOf(*item));
+            return paths;
+        };
         auto current = [&]() -> Value {
-            if (!swapped.empty()) {
+            if (!places.empty()) {
                 Tuple tuple;
-                for (const Path& path : swapped) append(tuple, copyOf(path));
+                for (const Path& path : places) append(tuple, copyOf(path));
                 return {std::make_shared<Tuple>(std::move(tuple))};
             }
             return place ? copyOf(*place) : value;
@@ -609,6 +645,8 @@ namespace rp {
         if (std::holds_alternative<Path>(flow.first->node)) {
             place = pathOf(*flow.first);
             if (flow.clear) reset(*place, false);
+        } else if (!flow.steps.empty() && flow.steps[0].kind == FlowStep::Take) {
+            places = pathsOf(std::get<TupleExpr>(flow.first->node));
         } else {
             value = evaluate(*flow.first);
         }
@@ -617,22 +655,33 @@ namespace rp {
                 case FlowStep::Nothing:
                     break;
                 case FlowStep::Assign: {
+                    if (auto* tuple = std::get_if<TupleExpr>(&step.operand->node)) {
+                        Value source = current();
+                        std::vector<Path> targets = pathsOf(*tuple);
+                        spread(source, targets, step.operand->location);
+                        places = std::move(targets);
+                        place.reset();
+                        break;
+                    }
                     Path target = pathOf(*step.operand);
-                    if (place && swapped.empty()) {
+                    if (place && places.empty()) {
                         assignPath(target, *place, false);
                     } else {
                         write(target, current(), false);
                     }
                     place = std::move(target);
-                    swapped.clear();
+                    places.clear();
                     break;
                 }
                 case FlowStep::Clear:
                     reset(*place, false);
-                    swapped.clear();
+                    places.clear();
                     break;
                 case FlowStep::Take:
-                    swapped.clear();
+                    if (!places.empty()) {
+                        spread(evaluate(*step.operand), places, step.operand->location);
+                        break;
+                    }
                     if (std::holds_alternative<Path>(step.operand->node)) {
                         Path source = pathOf(*step.operand);
                         assignPath(*place, source, false);
@@ -644,8 +693,8 @@ namespace rp {
                 case FlowStep::Swap: {
                     Path target = pathOf(*step.operand);
                     swap(*place, target);
-                    if (swapped.empty()) swapped.push_back(*place);
-                    swapped.push_back(target);
+                    if (places.empty()) places.push_back(*place);
+                    places.push_back(target);
                     place = std::move(target);
                     break;
                 }
@@ -655,7 +704,7 @@ namespace rp {
                     append(tuple, evaluate(*step.operand));
                     value.data = std::make_shared<Tuple>(std::move(tuple));
                     place.reset();
-                    swapped.clear();
+                    places.clear();
                     break;
                 }
             }

@@ -233,7 +233,7 @@ namespace {
         check(init + "print a←→b print a==2 x=a←→b print x a←→b→c print c print (a←→b)*2", "2,1\n1\n1,2\n2,1\n2,4\n");
         check("a=1 b=2 c=3 print a←→b←→c", "2,3,1\n");
 
-        for (const char* source : {"→→a", "→↑a", "→a↑", "a←→b↑"}) checkError(source, "尚未定义");
+        for (const char* source : {"→→a", "←←a", "→↑a", "←→a"}) checkError(source, "变量前面只能有一个");
         checkError("↑a", "不能写在变量前面");
         checkError("print ↓a", "不能写在变量前面");
         checkError("a↑←→", "缺少右侧");
@@ -707,6 +707,84 @@ namespace {
         checkError("while if 1{};a{}", "");
     }
 
+    void testPriority() {
+        const std::string init = "a=2 b=5 ";
+        const std::string dump = " print @a,b@";
+        // ←→ →← 优先级最高
+        check(init + "print a←→b↑" + dump, "6,3\n5,2\n");
+        check(init + "print (a←→b)↑" + dump, "6,3\n5,2\n");
+        check(init + "a←→b↑" + dump + " (a←→b)↑" + dump, "5,2\n2,5\n");
+        check(init + "print a→←b↑" + dump, "3,6\n2,5\n");
+        check(init + "print a→←b↑↑3 print a→←b→←1↑a", "6,15\n4,7,3\n");
+        check(init + "print 1+a→←b*2 print 10-a←→b" + dump, "5,11\n5,8\n5,2\n");
+        check(init + "print -1→←3 print 1→←-3 print 1→←-a print 2**a→←b", "-1,-3\n1,-3\n1,-2\n4,32\n");
+        check(init + "c=1 c↑a→←b print c", "3,6\n");
+        check("a={\"x\":3} b=5 c=1 c↑a.x→←b print c", "4,6\n");
+        check(init + "c←a→←b print c a→←b→c print c", "2,5\n2,5\n");
+        check(init + "if a→←b=@2,5@{print 1}", "1\n");
+        check(init + "print a↑ →←b" + dump, "3,5\n3,5\n");
+        checkError(init + "a→b←→c", "优先于");
+        checkError("a→←b←→c", "左侧必须是变量");
+        checkError("a↑ ←→b", "左侧必须是变量");
+        checkError("a→←", "缺少右侧");
+
+        // 前置的 → ← 后面接着执行
+        check(init + ";→a↑" + dump, "1,5\n");
+        check(init + ";→a↑b" + dump + " ;→a↑b↑" + dump, "5,5\n1,6\n");
+        check(init + ";←a↑" + dump + " ;→a↓→b" + dump + " ;→a→b↑" + dump, "3,5\n-1,-1\n0,0\n");
+        check(init + "print (→a↑)+1" + dump, "2\n1,5\n");
+        check("a=[1,7] i=0;→a[i↑]↑;print a print i", "[1,1]\n1\n");
+        check("a=9 while →a↑;a<3{n↑ a↑} print @a,n@", "9,2\n");
+        checkError("→a←→b", "不能连用");
+
+        // 逐项赋值
+        check("@1,2@→@a,b@" + dump, "1,2\n");
+        check("@a,b@←@1,2@" + dump, "1,2\n");
+        check(init + "@a,b@→@b,a@" + dump + " @a,b@←@b,a@" + dump, "5,2\n2,5\n");
+        check(init + "@a,b@↑ →@a,b@" + dump, "3,6\n");
+        check("c=@1,2@ c→@a,b@" + dump + " @a,b@←c↑3" + dump + " print c", "1,2\n4,5\n4,5\n");
+        check("a=[] @1,[2]@→@a[1],c.x@ print a print c", "[0,1]\n{\"x\":[2]}\n");
+        check("print @1,2@→@a,b@→c print c print @1,(@3,4@→@a,b@)@", "1,2\n1,2\n1,3,4\n");
+        check("i=0 a=[] @7,8@→@a[i↑],a[i↑]@ @a[i↑],i@←@9,0@ print a print i", "[0,7,8,9]\n0\n");
+        check(init + "print @b,a→@ print @1,a←@ print @1,2→a@" + dump, "5,2\n1,0\n1,2\n2,5\n");
+        check("a=9 while @0,2@→@a,b@;a<b{a↑ n↑} print @a,b,n@", "9,0,2\n");
+        check("c=[1] @c,c@→@a,b@ a[0]=2 print @a,b,c@", "[2],[1],[1]\n");
+        checkError("@1,2,3@→@a,b@", "个数不同");
+        checkError("1→@a,b@", "来源必须是元组");
+        checkError("@1,2@→@a,3@", "各项都是变量");
+        checkError("@1,a@←@a,b@", "左侧必须是变量");
+        checkError("a+↑b", "");
+        checkError("a++b", "");
+        checkError("a++", "");
+
+        // 连续比较
+        check("print 3>2>1 print 3>2>2 print 1<2<=2<3 print 1<5>2 print 1<2==1", "1\n0\n1\n1\n1\n");
+        check("if 3→2→1{print 1} if 3→1→2{print 2} if 1←3→2{print 3} if (3→2)→1{print 4}", "1\n3\n");
+        check("print 5<1<b↑ print b", "0\n1\n");
+        check("i=0 if 0←i↑←2{print i}", "1\n");
+        checkError("if a→b→{}", "缺少右侧");
+        checkError("print 1<2<\"x\"", "");
+    }
+
+    void testElse() {
+        const std::string grade = "if a→2{print 3} else a→1{print 2} else a=1{print 1} else{print 0}";
+        check("a=3 " + grade, "3\n");
+        check("a=2 " + grade, "2\n");
+        check("a=1 " + grade, "1\n");
+        check("a=0 " + grade, "0\n");
+        check("if 0{print 1}else if 1{print 2}else{print 3}", "2\n");
+        check("if 0{print 1}\nelse(a=0){print 2}\nprint 3", "2\n3\n");
+        check("if 0{} else 0{print 1} print 2", "2\n");
+        // 后面的分支能用前面的初始化，条件成立后不再求值
+        check("a=9 b=8 if a=1;a→2{} else b=a+1;b→5{} else{print @a,b@ c=b} print @a,b,c@", "1,2\n9,8,2\n");
+        check("if 1{} else a↑{} print a if 0{} else a↑{} print a", "0\n1\n");
+        check("if 1{if 0{print 1} else{print 2}} else{print 3}", "2\n");
+        checkError("else{}", "没有对应的 if");
+        checkError("if 1{} else{} else{}", "没有条件");
+        checkError("if 1{} else if{}", "缺少条件");
+        checkError("else=1", "");
+    }
+
     void testSyntaxErrors() {
         for (const char* source : {"a", "print", "a= )", "a= b=1", "↓a", "↑a", "while a<1{a↑", "}", "print (a", "a b", "print=1", "a.", "a.x", "a.x bind", "a=1:",
                                    "json=1", "a @ b", "a=1；", "/* x", "print 0x10"}) {
@@ -740,6 +818,8 @@ int main(int argc, char* argv[]) {
     testBindInside();
     testLoops();
     testHeaders();
+    testPriority();
+    testElse();
     testSyntaxErrors();
     if (argc > 1) testDocument(argv[1]);
     std::cout << total - failures << "/" << total << " 通过\n";
