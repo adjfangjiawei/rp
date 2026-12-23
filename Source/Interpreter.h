@@ -33,6 +33,7 @@ namespace rp {
         Value view(const Expr& expr);
         Value copyOf(const Path& path);
         Value evaluateArrow(const ArrowExpr& chain);
+        Value evaluateFlow(const FlowExpr& flow, bool needResult);
         Value evaluateAccess(const AccessExpr& access);
 
         // 字面量及其元素。linking 为真时处于 bind 之内，变量按引用放入
@@ -49,13 +50,17 @@ namespace rp {
         static Value valueAt(const Place& place, const Path& path);
         void write(const Path& path, Value value, bool toValue);
         void assign(const AssignStmt& stmt);
-        void reset(const AssignStmt& stmt);
+        void assignPath(const Path& target, const Path& source, bool toValue);  // target=source，保留内部的绑定关系
+        void reset(const Path& path, bool toValue);                             // path=
+        void swap(const Path& left, const Path& right);
+        Value detach(const Value& value, Location location);  // 与原值不共用单元的副本
         void bind(const BindStmt& stmt);
 
         // create 为真时补上缺少的变量、键和数组元素；toValue 为真时总是指向值
         Place locate(const Path& path, bool create, bool toValue = false);
         // 从 place 开始逐段进入；created 表示 place 是刚补上的
         Place walk(Place place, bool created, const Path& path, bool create, bool toValue);
+        long long indexOf(const Segment& segment, Location location);
         Place descend(Value& container, const Segment& segment, Location location, bool create);
         Ref link(const Path& path);
     };

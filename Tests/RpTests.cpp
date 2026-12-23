@@ -159,7 +159,7 @@ namespace {
         checkError("a=10 a↑↑↑19", "整数溢出");
         checkError("a=10 a↑↑↑↑3", "整数溢出");
         checkError("a=-2 a↑↑↑↑3", "非负整数");
-        checkError("a=[1] a↑↑b↑", "多值中不能有数组");
+        check("a=[1] c=(a↑↑b↑) c[0][0]=2 print c print a", "[2],1\n[1]\n");
 
         // 字符串
         check("b=\"hello \" b↑\"world\" print b print b↑\"!\"", "hello world\nhello world!\n");
@@ -174,6 +174,83 @@ namespace {
         checkError("a=1 l=[3,4] a↑l.1", "无法对整数和数组");
         checkError("a=1 b=2 print a↑b.x", "请写成 a↑(b.x)");
         check("a={\"x\":1} c=1 c↑a.x↑ print c print a", "2\n{\"x\":2}\n");
+    }
+
+    void testVariable() {
+        const std::string init = "a=2 a↑a=5 ";
+        check(init + "print variable(a↑a) print variable(a↑↑2) print variable(a) print variable(b↑b)", "5\n5\n2\n0\n");
+        check(init + "print variable(a↑a)+1 b=variable(a↑a)*2 print b print a", "6\n10\n2\n");
+        check(init + "a↑variable(a↑a) print a variable(a↑a)↑ print variable(a↑a)↑a", "7\n13\n");
+        check("a↑b.x=1 a↑b.l=[1,2] print variable(a↑b.x) print variable(a↑b).l[1] print variable(a↑b)", "1\n2\n{\"x\":1,\"l\":[1,2]}\n");
+        check("a↑↑b=7 c bind variable(a↑↑b) c↑ print variable(a↑↑b) print [bind variable(a↑↑b)]", "8\n[8]\n");
+        check(init + "variable(a↑a)→b print b", "5\n");
+        check("variable=3 print variable print variable+1", "3\n4\n");
+        checkError("variable(a↑a)=1", "只能用在右侧");
+        checkError("variable(a↑a) bind b", "只能用在右侧");
+        checkError("print variable(1)", "应为变量名");
+        checkError("print variable(a", "应为 ')'");
+        checkError("print variable(", "应为变量名");
+        checkError("variable(a)", "");
+    }
+
+    void testFlow() {
+        const std::string init = "a=1 b=2 c=3 ";
+        const std::string dump = " print @a,b,c@";
+        check(init + "a→" + dump, "1,2,3\n");
+        check(init + "a→b" + dump, "1,1,3\n");
+        check(init + "a→b→c" + dump, "1,1,1\n");
+        check(init + ";→a" + dump, "0,2,3\n");
+        check(init + ";→a→b" + dump, "0,0,3\n");
+        check("a=\"x\";→a;print a==\"\";→z;print z", "1\nnone\n");
+        check(init + "a←→b" + dump, "2,1,3\n");
+        check(init + "a←→b←→c" + dump, "2,3,1\n");
+        check(init + "a→←b" + dump, "1,2,3\n");
+        // 优先级最低；结果是右侧的变量
+        check(init + "a+b→c" + dump + " x=a→b print x print a→ print (→a)", "1,2,3\n1\n1\n0\n");
+        check(init + "5→a \"s\"→b [1]→c" + dump, "5,\"s\",[1]\n");
+        check(init + "a↑b→c" + dump + " (a↑)→b" + dump + " a↑ →c" + dump, "3,2,3\n4,4,3\n5,4,5\n");
+        // 不跨行；有空格的赋值是下一条语句
+        check(init + "a→ b=9" + dump, "1,9,3\n");
+        check("b=1\n→b\nprint b\na=5 a→\nb→a\nprint a", "0\n0\n");
+        check("while a→{} while a<2{a↑;a→b} print b", "2\n");
+
+        // 元素、绑定与复制
+        check("a=[1,2,3] a[0]←→a[2] print a a[0]→a[1]→b print a print b", "[3,2,1]\n[3,3,1]\n3\n");
+        check("a=[1] a→b b[0]=2 print a print b", "[1]\n[2]\n");
+        check("a={\"x\":1} a→a.y print a", "{\"x\":1,\"y\":{\"x\":1}}\n");
+        check("a={\"x\":1} b=5 a.x bind c c←→b print a print b", "{\"x\":5}\n1\n");
+        check("a={\"x\":1} a←→a.x print a", "1\n");
+        check("a={\"n\":1} a.s bind [a] a←→b print a print b", "0\n{\"n\":1,\"s\":[0]}\n");
+        check("a={\"x\":1,\"y\":2} \"z\"→a.\"x\" print a", "{\"z\":1,\"y\":2}\n");
+        check("i=0 a=[1,2] a[i↑]→b print b print i a[i]←→a[i-1] print a", "2\n1\n[2,1]\n");
+        check("a←→a print a a←→b print b", "0\n0\n");
+
+        for (const char* source : {"a→↑↓←↑b", "a→→", "a→→b", "a←b", "a←", "←a", "a↑→b", "a→↑b", "↑a", "a→b↑", "a→↓", "→→a"}) {
+            checkError(source, "尚未定义");
+        }
+        checkError("a→b=1", "尚未定义");
+        checkError("a→5", "右侧必须是变量");
+        checkError("5←→a", "左侧必须是变量");
+        checkError("a←→5", "右侧必须是变量");
+        checkError("5", "应为语句");
+        checkError("(a)", "应为语句");
+    }
+
+    void testTuple() {
+        check("c=1→←3 print c print c==@1,3@ d=@1,3@ print d+1 print c*d", "1,3\n1\n2,4\n1,9\n");
+        check("c=1→←2→←3 print c print @c,(4→←5)@", "1,2,3\n1,2,3,4,5\n");
+        check("c=1→←3 print c[0] print c[1] print c[9] c[0]=7 print c c.1↑ print c", "1\n3\n0\n7,3\n7,4\n");
+        check("c=1→←3 d=c c→e d[0]=8 e[1]=9 print c print d print e", "1,3\n8,3\n1,9\n");
+        check("a=[1] c=a→←{\"x\":a} a[0]=2 c[1].x[0]=5 print c print a", "[1],{\"x\":[5]}\n[2]\n");
+        check("c=1→←2 a=[c] c→a[1] c[0]=9 print a print c c←→a print a", "[[1,2],[1,2]]\n9,2\n9,2\n");
+        check("c=1→←2 d=c c↑d e=c↑d e[0]=0 print c print e", "3,6\n0,6\n");
+        check("c=1→←2 c[0] bind x x=5 print c a.k bind c print a", "5,2\n{\"k\":[5,2]}\n");
+        check("c=\"x\"→←1.5 c=;print c", "\"\",0.0\n");
+        checkError("c=1→←2 c[2]=1", "项数固定");
+        checkError("c=1→←2 a={c:1}", "键名不能是元组");
+        checkError("c=@1@", "至少要有两项");
+        checkError("c=@1,2", "应为 '@'");
+        checkError("c=(1→←2)+@1,2,3@", "个数不同");
     }
 
     void testNames() {
@@ -220,7 +297,7 @@ namespace {
         check(init + "x=(b↑c↑) json j{\"x\":x} print j", "{\"x\":[21,31]}\n");
         check("a=1 a+1 a-1 a+b<3 print a", "1\n");
         checkError("x=(a↑b↑) y=(a↑b↑c↑) print x+y", "个数不同");
-        checkError("x=(a↑b↑) while x{}", "循环条件不能是多值");
+        checkError("x=(a↑b↑) while x{}", "循环条件不能是元组");
         checkError("a↑(b)↑", "左侧必须是变量");
     }
 
@@ -464,6 +541,9 @@ int main(int argc, char* argv[]) {
     testDownArrow();
     testPowers();
     testNames();
+    testVariable();
+    testFlow();
+    testTuple();
     testJson();
     testKeys();
     testBind();

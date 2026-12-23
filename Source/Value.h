@@ -15,7 +15,7 @@ namespace rp {
 
     struct Array;
     struct Object;
-    struct Multi;
+    struct Tuple;
 
     // 对从未有过的变量作缺省赋值 a= 得到的空值
     struct None {
@@ -25,14 +25,14 @@ namespace rp {
     // rp 的值，未赋值的变量为整数0。C++ 层面的复制只共享数组和对象，深拷贝用 copyInto
     struct Value {
         std::variant<long long, double, bool, std::nullptr_t, std::string, std::shared_ptr<Array>,
-                     std::shared_ptr<Object>, std::shared_ptr<const Multi>, None>
+                     std::shared_ptr<Object>, std::shared_ptr<Tuple>, None>
             data = 0LL;
 
         Array* array() const;
         Object* object() const;
-        const Multi* multi() const;
+        Tuple* tuple() const;
         bool isNone() const { return std::holds_alternative<None>(data); }
-        bool isContainer() const { return array() || object(); }
+        bool isContainer() const { return array() || object() || tuple(); }
         const char* typeName() const;
     };
 
@@ -79,9 +79,9 @@ namespace rp {
         Member* findKey(const std::string& text);
     };
 
-    // 多值，由 (b↑c↑) 这样的 ↑ 链产生；至少两个元素，元素都是数字
-    struct Multi {
-        std::vector<Value> items;
+    // 元组 @1,3@，也由 a→←b 和 (b↑c↑) 产生。至少两项，项数固定，各项不会再是元组；放入 JSON 时成为数组
+    struct Tuple {
+        std::vector<Ref> items;
     };
 
     // 登记可能构成循环引用的单元，析构时断开它们，否则引用计数无法释放
@@ -100,7 +100,7 @@ namespace rp {
     // 把 source 的值深拷贝到 target。内部共用的单元在副本中仍共用，指向 source 自身的引用改为指向 target
     void copyInto(const Ref& target, const Ref& source, CellTracker& tracker, Location location);
 
-    // print 的文本：顶层字符串原样输出，多值以逗号分隔，其余为紧凑 JSON；
+    // print 的文本：顶层字符串原样输出，元组以逗号分隔，其余为紧凑 JSON；
     // 循环引用回到外层时写作 {...} 或 [...]
     std::string toText(const Value& value, Location location = {});
 

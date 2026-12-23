@@ -54,7 +54,7 @@ namespace rp {
         Location location;
     };
 
-    // 只有一项时结果是单个值，多项时结果是多值
+    // 只有一项时结果是单个值，多项时结果是元组
     struct ArrowExpr {
         std::vector<ArrowStep> steps;
     };
@@ -63,6 +63,28 @@ namespace rp {
     struct AccessExpr {
         ExprPtr base;
         Path path;  // 只使用 segments
+    };
+
+    // 水平箭头从左到右依次执行，每一步以右侧的变量（或元组）作为下一步的左侧
+    struct FlowStep {
+        enum Kind {
+            Nothing,  // a→    空操作
+            Assign,   // a→b   b=a
+            Swap,     // a←→b  交换
+            Join      // a→←b  组成元组
+        } kind;
+        ExprPtr operand;
+    };
+
+    struct FlowExpr {
+        ExprPtr first;
+        bool clear;  // →a：先清空 a
+        std::vector<FlowStep> steps;
+    };
+
+    // 元组 @1,3@
+    struct TupleExpr {
+        std::vector<ExprPtr> items;
     };
 
     struct ArrayExpr {
@@ -87,7 +109,7 @@ namespace rp {
 
     struct Expr {
         Location location;
-        std::variant<LiteralExpr, Path, NegateExpr, BinaryExpr, ArrowExpr, AccessExpr, ArrayExpr, ObjectExpr, BindExpr> node;
+        std::variant<LiteralExpr, Path, NegateExpr, BinaryExpr, ArrowExpr, AccessExpr, FlowExpr, TupleExpr, ArrayExpr, ObjectExpr, BindExpr> node;
     };
 
     struct PrintStmt {

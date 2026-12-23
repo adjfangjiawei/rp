@@ -121,10 +121,10 @@ namespace rp {
                     return (li && rd && static_cast<double>(*li) == *rd) ||
                            (ld && ri && *ld == static_cast<double>(*ri));
                 }
-                if (const Multi* multi = lhs.multi()) {
-                    const std::vector<Value>& other = rhs.multi()->items;
-                    return std::equal(multi->items.begin(), multi->items.end(), other.begin(), other.end(),
-                                      [&](const Value& l, const Value& r) { return equal(l, r); });
+                if (Tuple* tuple = lhs.tuple()) {
+                    const std::vector<Ref>& other = rhs.tuple()->items;
+                    return std::equal(tuple->items.begin(), tuple->items.end(), other.begin(), other.end(),
+                                      [&](const Ref& l, const Ref& r) { return equal(l->value, r->value); });
                 }
                 if (!lhs.isContainer()) return lhs.data == rhs.data;
                 if (lhs.data == rhs.data) return true;  // 同一个容器
@@ -185,6 +185,11 @@ namespace rp {
             std::unordered_map<const Cell*, Ref> copies;  // 只记录可能被多处共用的单元
 
             Value copyValue(const Value& value, int depth) {
+                if (Tuple* tuple = value.tuple()) {
+                    auto result = std::make_shared<Tuple>();
+                    for (const Ref& item : tuple->items) result->items.push_back(copyCell(item, depth));
+                    return {std::move(result)};
+                }
                 if (Array* array = value.array()) {
                     checkDepth(depth + 1, location);
                     auto result = std::make_shared<Array>();
@@ -306,8 +311,8 @@ namespace rp {
         return pointer ? pointer->get() : nullptr;
     }
 
-    const Multi* Value::multi() const {
-        auto* pointer = std::get_if<std::shared_ptr<const Multi>>(&data);
+    Tuple* Value::tuple() const {
+        auto* pointer = std::get_if<std::shared_ptr<Tuple>>(&data);
         return pointer ? pointer->get() : nullptr;
     }
 
@@ -325,7 +330,7 @@ namespace rp {
     }
 
     const char* Value::typeName() const {
-        static const char* names[] = {"整数", "浮点数", "布尔值", "null", "字符串", "数组", "对象", "多值", "none"};
+        static const char* names[] = {"整数", "浮点数", "布尔值", "null", "字符串", "数组", "对象", "元组", "none"};
         return names[data.index()];
     }
 
@@ -342,10 +347,10 @@ namespace rp {
             return *text;
         }
         std::string out;
-        if (const Multi* multi = value.multi()) {
-            for (const Value& item : multi->items) {
-                if (&item != &multi->items.front()) out += ',';
-                writeJson(out, item, 0, location);
+        if (Tuple* tuple = value.tuple()) {
+            for (const Ref& item : tuple->items) {
+                if (&item != &tuple->items.front()) out += ',';
+                writeJson(out, item->value, 0, location);
             }
         } else {
             writeJson(out, value, 0, location);

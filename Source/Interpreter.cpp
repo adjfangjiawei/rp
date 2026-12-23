@@ -89,29 +89,29 @@ namespace rp {
             if (std::holds_alternative<std::string>(value.data)) return {std::string()};
             if (value.array()) return {std::make_shared<Array>()};
             if (value.object()) return {std::make_shared<Object>()};
-            if (const Multi* multi = value.multi()) {
-                Multi result;
-                for (const Value& item : multi->items) result.items.push_back(emptyOf(item));
-                return {std::make_shared<const Multi>(std::move(result))};
+            if (Tuple* tuple = value.tuple()) {
+                Tuple result;
+                for (const Ref& item : tuple->items) result.items.push_back(makeCell(emptyOf(item->value)));
+                return {std::make_shared<Tuple>(std::move(result))};
             }
             if (std::holds_alternative<long long>(value.data)) return {};
             return value;  // null、none
         }
 
-        // 多值逐项运算：与单个值运算时该值作用于每一项
+        // 元组逐项运算：与单个值运算时该值作用于每一项
         template <typename Operation>
         Value elementwise(const Value& lhs, const Value& rhs, Location location, Operation operation) {
-            const Multi* lm = lhs.multi();
-            const Multi* rm = rhs.multi();
+            Tuple* lm = lhs.tuple();
+            Tuple* rm = rhs.tuple();
             if (lm && rm && lm->items.size() != rm->items.size()) {
-                throw Error(location, "两个多值的个数不同，无法运算");
+                throw Error(location, "两个元组的个数不同，无法运算");
             }
-            Multi result;
+            Tuple result;
             size_t count = (lm ? lm : rm)->items.size();
             for (size_t i = 0; i < count; ++i) {
-                result.items.push_back(operation(lm ? lm->items[i] : lhs, rm ? rm->items[i] : rhs));
+                result.items.push_back(makeCell(operation(lm ? lm->items[i]->value : lhs, rm ? rm->items[i]->value : rhs)));
             }
-            return {std::make_shared<const Multi>(std::move(result))};
+            return {std::make_shared<Tuple>(std::move(result))};
         }
 
         Value binary(BinaryOp op, const Value& lhs, const Value& rhs, Location location) {
@@ -146,7 +146,7 @@ namespace rp {
                 }
             }
 
-            if (arithmetic && (lhs.multi() || rhs.multi())) {
+            if (arithmetic && (lhs.tuple() || rhs.tuple())) {
                 return elementwise(lhs, rhs, location,
                                    [&](const Value& l, const Value& r) { return binary(op, l, r, location); });
             }
@@ -190,7 +190,7 @@ namespace rp {
         // 连续 level 个 ↑ 的运算：1 加、2 乘（即累加 rhs 次）、3 乘方……
         Value raise(int level, const Value& lhs, const Value& rhs, Location location) {
             if (level == 1) return binary(BinaryOp::Add, lhs, rhs, location);
-            if (lhs.multi() || rhs.multi()) {
+            if (lhs.tuple() || rhs.tuple()) {
                 return elementwise(lhs, rhs, location,
                                    [&](const Value& l, const Value& r) { return raise(level, l, r, location); });
             }
@@ -217,6 +217,15 @@ namespace rp {
             throw Error(location, std::string("无法对") + lhs.typeName() + "和" + rhs.typeName() + "进行乘方运算");
         }
 
+        // 元组的各项不会再是元组，因此加入元组时展开。value 不能与别处共用单元
+        void append(Tuple& tuple, const Value& value) {
+            if (Tuple* inner = value.tuple()) {
+                tuple.items.insert(tuple.items.end(), inner->items.begin(), inner->items.end());
+            } else {
+                tuple.items.push_back(makeCell(value));
+            }
+        }
+
         bool isTrue(const Value& value, Location location) {
             if (auto* integer = std::get_if<long long>(&value.data)) return *integer != 0;
             if (auto* boolean = std::get_if<bool>(&value.data)) return *boolean;
@@ -225,17 +234,17 @@ namespace rp {
             throw Error(location, std::string("循环条件不能是") + value.typeName());
         }
 
-        // JSON 中没有多值，放入时转换为数组
+        // JSON 中没有元组，放入时转换为数组。各项的单元直接移交给数组，因此 value 不能再被别处使用
         Value toJsonItem(Value value) {
-            const Multi* multi = value.multi();
-            if (!multi) return value;
+            Tuple* tuple = value.tuple();
+            if (!tuple) return value;
             auto array = std::make_shared<Array>();
-            for (const Value& item : multi->items) array->items.push_back(makeCell(item));
+            array->items.assign(tuple->items.begin(), tuple->items.end());
             return {std::move(array)};
         }
 
         std::string keyText(const Value& value, Location location) {
-            if (value.isContainer() || value.multi() || std::holds_alternative<std::nullptr_t>(value.data)) {
+            if (value.isContainer() || std::holds_alternative<std::nullptr_t>(value.data)) {
                 throw Error(location, std::string("键名不能是") + value.typeName());
             }
             return toText(value);
@@ -286,7 +295,12 @@ namespace rp {
             } else if (auto* binding = std::get_if<BindStmt>(&stmt.node)) {
                 bind(*binding);
             } else if (auto* expression = std::get_if<ExprStmt>(&stmt.node)) {
-                evaluate(*expression->value);
+                auto* flow = std::get_if<FlowExpr>(&expression->value->node);
+                if (flow) {
+                    evaluateFlow(*flow, false);
+                } else {
+                    evaluate(*expression->value);
+                }
             } else if (auto* loop = std::get_if<WhileStmt>(&stmt.node)) {
                 while (isTrue(evaluate(*loop->condition), loop->condition->location)) {
                     run(loop->body);
@@ -318,6 +332,14 @@ namespace rp {
         if (auto* chain = std::get_if<ArrowExpr>(&expr.node)) {
             return evaluateArrow(*chain);
         }
+        if (auto* flow = std::get_if<FlowExpr>(&expr.node)) {
+            return evaluateFlow(*flow, true);
+        }
+        if (auto* literal = std::get_if<TupleExpr>(&expr.node)) {
+            Tuple tuple;
+            for (const ExprPtr& item : literal->items) append(tuple, evaluate(*item));
+            return {std::make_shared<Tuple>(std::move(tuple))};
+        }
         if (auto* access = std::get_if<AccessExpr>(&expr.node)) {
             return evaluateAccess(*access);
         }
@@ -345,7 +367,7 @@ namespace rp {
     }
 
     Value Interpreter::evaluateArrow(const ArrowExpr& chain) {
-        Multi results;
+        Tuple results;
         for (const ArrowStep& step : chain.steps) {
             std::optional<Path> targetStorage, amountStorage;
             const Path& target = resolve(step.target, targetStorage);
@@ -362,28 +384,84 @@ namespace rp {
                 }
                 int op = step.ops[i];
                 if (op >= 2 && !step.amount) {
-                    result = copyOf(target);  // a↑↑ 就是 a
-                    continue;
+                    continue;  // a↑↑ 就是 a
                 }
                 result = op == 0 ? binary(BinaryOp::Sub, result, amount, step.location)
                                  : raise(op, result, amount, step.location);
                 write(target, result, false);
             }
 
+            if (result.isContainer()) result = detach(result, step.location);
             if (chain.steps.size() == 1) return result;
-            if (const Multi* multi = result.multi()) {
-                results.items.insert(results.items.end(), multi->items.begin(), multi->items.end());
-            } else if (result.isContainer()) {
-                throw Error(step.location, std::string("多值中不能有") + result.typeName());
-            } else {
-                results.items.push_back(std::move(result));
-            }
+            append(results, std::move(result));
         }
-        return {std::make_shared<const Multi>(std::move(results))};
+        return {std::make_shared<Tuple>(std::move(results))};
+    }
+
+    Value Interpreter::detach(const Value& value, Location location) {
+        Ref copy = makeCell();
+        copyInto(copy, makeCell(value), tracker, location);
+        return copy->value;
+    }
+
+    Value Interpreter::evaluateFlow(const FlowExpr& flow, bool needResult) {
+        // 当前的左侧：变量，或者一个值
+        std::optional<Path> place;
+        Value value;
+        auto pathOf = [&](const Expr& expr) {
+            std::optional<Path> storage;
+            return resolve(std::get<Path>(expr.node), storage);
+        };
+        auto current = [&] { return place ? copyOf(*place) : value; };
+
+        if (std::holds_alternative<Path>(flow.first->node)) {
+            place = pathOf(*flow.first);
+            if (flow.clear) reset(*place, false);
+        } else {
+            value = evaluate(*flow.first);
+        }
+        for (const FlowStep& step : flow.steps) {
+            if (step.kind == FlowStep::Nothing) continue;
+            if (step.kind == FlowStep::Join) {
+                Tuple tuple;
+                append(tuple, current());
+                append(tuple, evaluate(*step.operand));
+                value.data = std::make_shared<Tuple>(std::move(tuple));
+                place.reset();
+                continue;
+            }
+            Path target = pathOf(*step.operand);
+            if (step.kind == FlowStep::Swap) {
+                swap(*place, target);
+            } else if (place) {
+                assignPath(target, *place, false);
+            } else {
+                write(target, value, false);
+            }
+            place = std::move(target);
+        }
+        // 与自己的内部交换后，右侧可能已不在原处，因此不需要结果时不去读取
+        return needResult ? current() : Value{};
+    }
+
+    void Interpreter::swap(const Path& left, const Path& right) {
+        // 交换单元的内容而不是单元本身，绑定到两处的变量随之看到新内容
+        Ref l = *locate(left, true).ref;
+        Ref r = *locate(right, true).ref;
+        if (l == r) return;
+        checkKey(*l, r->value, left.location);
+        checkKey(*r, l->value, right.location);
+        std::swap(l->value, r->value);
+        // 除 l、r 自身外只有变量表持有时，才是可以存放元组的普通变量
+        if (!left.segments.empty() || l.use_count() > 2) l->value = toJsonItem(l->value);
+        if (!right.segments.empty() || r.use_count() > 2) r->value = toJsonItem(r->value);
+        // 与自己的内部交换会形成循环
+        tracker.track(l);
+        tracker.track(r);
     }
 
     Value Interpreter::evaluateAccess(const AccessExpr& access) {
-        // 多值按数组取其中一项
+        // 元组按数组取其中一项
         Ref root = makeCell(toJsonItem(evaluate(*access.base)));
         std::optional<Path> storage;
         const Path& path = resolve(access.path, storage);
@@ -468,29 +546,38 @@ namespace rp {
         return it->second;
     }
 
+    long long Interpreter::indexOf(const Segment& segment, Location location) {
+        const std::string& text = segment.text;
+        if (segment.kind == Segment::Index) {
+            long long number = 0;
+            if (std::from_chars(text.data(), text.data() + text.size(), number).ec != std::errc{}) {
+                using Limits = std::numeric_limits<long long>;
+                number = text[0] == '-' ? Limits::min() : Limits::max();
+            }
+            return number;
+        }
+        Value index{nullptr};
+        if (segment.kind == Segment::Word) index = read(Path{text, {}, location});
+        auto* number = std::get_if<long long>(&index.data);
+        if (!number) throw Error(location, "下标 '" + text + "' 不是整数");
+        return *number;
+    }
+
     Interpreter::Place Interpreter::descend(Value& container, const Segment& segment, Location location,
                                             bool create) {
-        if (Array* array = container.array()) {
-            Value index;
-            if (segment.kind == Segment::Word) {
-                index = read(Path{segment.text, {}, location});
-            } else if (segment.kind == Segment::Index) {
-                const std::string& text = segment.text;
-                long long number = 0;
-                if (std::from_chars(text.data(), text.data() + text.size(), number).ec != std::errc{}) {
-                    using Limits = std::numeric_limits<long long>;
-                    number = text[0] == '-' ? Limits::min() : Limits::max();
-                }
-                index.data = number;
-            } else {
-                index.data = nullptr;
+        if (Tuple* tuple = container.tuple()) {
+            long long position = indexOf(segment, location);
+            if (position >= 0 && position < static_cast<long long>(tuple->items.size())) {
+                return {&tuple->items[static_cast<size_t>(position)]};
             }
-            auto* position = std::get_if<long long>(&index.data);
-            if (!position) throw Error(location, "数组下标 '" + segment.text + "' 不是整数");
-
+            if (create) throw Error(location, "元组的项数固定，没有下标 '" + segment.text + "'");
+            return {};
+        }
+        if (Array* array = container.array()) {
+            long long position = indexOf(segment, location);
             auto size = static_cast<long long>(array->items.size());
             long long offset = 0;
-            bool overflow = __builtin_sub_overflow(*position, array->first, &offset);
+            bool overflow = __builtin_sub_overflow(position, array->first, &offset);
             if (overflow || offset < 0 || offset >= size) {
                 if (!create) return {};
                 if (overflow || offset < -maxArrayGap || offset - size > maxArrayGap) {
@@ -591,50 +678,57 @@ namespace rp {
         store(*cell, std::move(value), path.location);
     }
 
-    void Interpreter::reset(const AssignStmt& stmt) {
-        std::optional<Path> storage;
-        const Path& target = resolve(stmt.target, storage);
-        bool existing = locate(target, false, stmt.toValue).ref;
-        Place place = locate(target, true, stmt.toValue);
+    void Interpreter::reset(const Path& path, bool toValue) {
+        bool existing = locate(path, false, toValue).ref;
+        Place place = locate(path, true, toValue);
         Cell& cell = **place.ref;
         Value value = place.key ? Value{std::string()} : existing ? emptyOf(cell.value) : Value{None{}};
-        store(cell, std::move(value), target.location);
+        store(cell, std::move(value), path.location);
     }
 
     void Interpreter::assign(const AssignStmt& stmt) {
-        if (!stmt.value) return reset(stmt);
         std::optional<Path> sourceStorage, targetStorage;
-        const Path* path = std::get_if<Path>(&stmt.value->node);
-        if (path) path = &resolve(*path, sourceStorage);
-        Place source = path ? locate(*path, false) : Place{};
-        if (!source.ref || !(*source.ref)->value.isContainer()) {
-            bool whole = stmt.target.segments.empty();
-            bool fresh = whole && !variables.count(stmt.target.name);
-            Value value = path ? valueAt(source, *path) : evaluate(*stmt.value);
-            // a={a:1} 中的键刚声明了 a，随即被整个对象取代，不再与键名绑定
-            if (fresh && value.isContainer()) {
-                auto it = variables.find(stmt.target.name);
-                if (it != variables.end() && !it->second->owners.empty()) variables.erase(it);
-            }
-            write(resolve(stmt.target, targetStorage), std::move(value), stmt.toValue);
+        if (!stmt.value) return reset(resolve(stmt.target, targetStorage), stmt.toValue);
+        if (auto* path = std::get_if<Path>(&stmt.value->node)) {
+            const Path& source = resolve(*path, sourceStorage);
+            return assignPath(resolve(stmt.target, targetStorage), source, stmt.toValue);
+        }
+
+        bool fresh = stmt.target.segments.empty() && !variables.count(stmt.target.name);
+        Value value = evaluate(*stmt.value);
+        // a={a:1} 中的键刚声明了 a，随即被整个对象取代，不再与键名绑定
+        if (fresh && value.isContainer()) {
+            auto it = variables.find(stmt.target.name);
+            if (it != variables.end() && !it->second->owners.empty()) variables.erase(it);
+        }
+        write(resolve(stmt.target, targetStorage), std::move(value), stmt.toValue);
+    }
+
+    void Interpreter::assignPath(const Path& target, const Path& source, bool toValue) {
+        Place origin = locate(source, false);
+        if (!origin.ref || !(*origin.ref)->value.isContainer()) {
+            write(target, valueAt(origin, source), toValue);
+            return;
+        }
+        if ((*origin.ref)->value.tuple()) {
+            write(target, copyOf(source), toValue);
             return;
         }
 
         // 直接复制到目标单元，使副本中指向自身的引用指向目标。先复制再补上目标，否则 a.x=a 会多出 x
-        Ref from = *source.ref;
-        const Path& to = resolve(stmt.target, targetStorage);
-        Place target = locate(to, false, stmt.toValue);
-        if (target.ref) {
-            Ref cell = *target.ref;
-            checkKey(*cell, from->value, to.location);
-            copyInto(cell, from, tracker, stmt.value->location);
+        Ref from = *origin.ref;
+        Place place = locate(target, false, toValue);
+        if (place.ref) {
+            Ref cell = *place.ref;
+            checkKey(*cell, from->value, target.location);
+            copyInto(cell, from, tracker, source.location);
             return;
         }
         Ref copy = makeCell();
-        copyInto(copy, from, tracker, stmt.value->location);
-        target = locate(to, true, stmt.toValue);
-        checkKey(**target.ref, copy->value, to.location);
-        *target.ref = std::move(copy);
+        copyInto(copy, from, tracker, source.location);
+        place = locate(target, true, toValue);
+        checkKey(**place.ref, copy->value, target.location);
+        *place.ref = std::move(copy);
     }
 
     void Interpreter::bind(const BindStmt& stmt) {
