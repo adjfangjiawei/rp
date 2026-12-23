@@ -25,6 +25,8 @@ print a[0]            // 1
 
 a=7 b=2 print a/b     // 3.5
 print a/↑b            // 3
-a↓↑↑b print a         // 9
-a↑a=5 print a↑a       // 5
+a↓↑b print a          // 7
+a↑↑b print a          // 14
+a↑a=5 a↑a bind c      // 左侧的 a↑a 是形式名字
+print c               // 5
 a=;print a            // 0

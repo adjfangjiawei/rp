@@ -27,13 +27,13 @@ namespace rp {
         std::ostream& output;
         CellTracker tracker;
         std::unordered_map<std::string, Ref> variables;
-        bool hasSuperscripts = false;  // 定义过 a↑b 这样的变量
 
         // evaluate 的结果与变量无关；view 对路径不作复制，只能在变量被修改之前使用
         Value evaluate(const Expr& expr);
         Value view(const Expr& expr);
         Value copyOf(const Path& path);
         Value evaluateArrow(const ArrowExpr& chain);
+        Value evaluateAccess(const AccessExpr& access);
 
         // 字面量及其元素。linking 为真时处于 bind 之内，变量按引用放入
         Value evaluateArray(const ArrayExpr& array, bool linking);
@@ -54,6 +54,8 @@ namespace rp {
 
         // create 为真时补上缺少的变量、键和数组元素；toValue 为真时总是指向值
         Place locate(const Path& path, bool create, bool toValue = false);
+        // 从 place 开始逐段进入；created 表示 place 是刚补上的
+        Place walk(Place place, bool created, const Path& path, bool create, bool toValue);
         Place descend(Value& container, const Segment& segment, Location location, bool create);
         Ref link(const Path& path);
     };

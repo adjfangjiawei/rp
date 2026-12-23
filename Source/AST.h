@@ -46,10 +46,10 @@ namespace rp {
         ExprPtr rhs;
     };
 
-    // 箭头链中的一项：依次以每个箭头修改目标，产生它的新值；amount 为空表示1
+    // 箭头链中的一项：依次以每个箭头修改目标，产生它的新值；没有 amount 时加减1，两个以上的 ↑ 则保持原值
     struct ArrowStep {
         Path target;
-        std::vector<BinaryOp> ops;  // ↑ 为 Add，↓ 为 Sub
+        std::vector<int> ops;  // 0 为 ↓，n 为连续 n 个 ↑：1 加、2 乘、3 乘方、4 以上为逐层迭代
         ExprPtr amount;
         Location location;
     };
@@ -57,8 +57,12 @@ namespace rp {
     // 只有一项时结果是单个值，多项时结果是多值
     struct ArrowExpr {
         std::vector<ArrowStep> steps;
-        // 紧凑写出的 a↑b 也可能是名为 "a↑b" 的变量，已定义时优先取它；name 为空表示不可能
-        Path superscript;
+    };
+
+    // 箭头优先于点号：a↑b.x 是从 a↑b 的结果中取 x
+    struct AccessExpr {
+        ExprPtr base;
+        Path path;  // 只使用 segments
     };
 
     struct ArrayExpr {
@@ -83,7 +87,7 @@ namespace rp {
 
     struct Expr {
         Location location;
-        std::variant<LiteralExpr, Path, NegateExpr, BinaryExpr, ArrowExpr, ArrayExpr, ObjectExpr, BindExpr> node;
+        std::variant<LiteralExpr, Path, NegateExpr, BinaryExpr, ArrowExpr, AccessExpr, ArrayExpr, ObjectExpr, BindExpr> node;
     };
 
     struct PrintStmt {
@@ -94,7 +98,6 @@ namespace rp {
         Path target;
         ExprPtr value;  // 为空表示缺省赋值 a=
         bool toValue = false;  // 以 ':' 结尾：即使目标是键名，也改为修改它的值
-        bool superscript = false;  // 目标是 a↑b 这样的整体名字
     };
 
     // 路径 bind 路径，或 路径 bind 字面量

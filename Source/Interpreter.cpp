@@ -15,6 +15,9 @@ namespace rp {
         // 一次写入最多可在数组首尾补上的元素个数，防止写错下标耗尽内存
         constexpr long long maxArrayGap = 1000000;
 
+        // 重复字符串所得结果的最大字节数
+        constexpr long long maxTextSize = 100000000;
+
         long long integerArithmetic(BinaryOp op, long long lhs, long long rhs, Location location) {
             long long result = 0;
             bool overflow = false;
@@ -95,6 +98,22 @@ namespace rp {
             return value;  // null、none
         }
 
+        // 多值逐项运算：与单个值运算时该值作用于每一项
+        template <typename Operation>
+        Value elementwise(const Value& lhs, const Value& rhs, Location location, Operation operation) {
+            const Multi* lm = lhs.multi();
+            const Multi* rm = rhs.multi();
+            if (lm && rm && lm->items.size() != rm->items.size()) {
+                throw Error(location, "两个多值的个数不同，无法运算");
+            }
+            Multi result;
+            size_t count = (lm ? lm : rm)->items.size();
+            for (size_t i = 0; i < count; ++i) {
+                result.items.push_back(operation(lm ? lm->items[i] : lhs, rm ? rm->items[i] : rhs));
+            }
+            return {std::make_shared<const Multi>(std::move(result))};
+        }
+
         Value binary(BinaryOp op, const Value& lhs, const Value& rhs, Location location) {
             if (op == BinaryOp::Equal) return {static_cast<long long>(equal(lhs, rhs, location))};
             if (op == BinaryOp::NotEqual) return {static_cast<long long>(!equal(lhs, rhs, location))};
@@ -127,24 +146,75 @@ namespace rp {
                 }
             }
 
-            // 多值逐项运算：与单个值运算时该值作用于每一项
-            const Multi* lm = lhs.multi();
-            const Multi* rm = rhs.multi();
-            if (arithmetic && (lm || rm)) {
-                if (lm && rm && lm->items.size() != rm->items.size()) {
-                    throw Error(location, "两个多值的个数不同，无法运算");
-                }
-                Multi result;
-                size_t count = (lm ? lm : rm)->items.size();
-                for (size_t i = 0; i < count; ++i) {
-                    result.items.push_back(binary(op, lm ? lm->items[i] : lhs, rm ? rm->items[i] : rhs, location));
-                }
-                return {std::make_shared<const Multi>(std::move(result))};
+            if (arithmetic && (lhs.multi() || rhs.multi())) {
+                return elementwise(lhs, rhs, location,
+                                   [&](const Value& l, const Value& r) { return binary(op, l, r, location); });
             }
 
             throw Error(location,
                         std::string("无法对") + lhs.typeName() + "和" + rhs.typeName() +
                             (arithmetic ? "进行算术运算" : "比较大小"));
+        }
+
+        long long integerPower(long long base, long long exponent, Location location) {
+            long long result = 1;
+            while (true) {
+                if (exponent & 1) result = integerArithmetic(BinaryOp::Mul, result, base, location);
+                exponent >>= 1;
+                if (exponent == 0) return result;
+                base = integerArithmetic(BinaryOp::Mul, base, base, location);
+            }
+        }
+
+        // 高德纳箭头：level 3 为乘方，每高一级就是把低一级从右向左迭代 height 次
+        long long hyperPower(int level, long long base, long long height, Location location) {
+            if (level == 3) return integerPower(base, height, location);
+            // 0 和 1 不会增长，直接得出结果，否则迭代次数没有上限
+            if (base == 0) return height % 2 == 0 ? 1 : 0;
+            if (base == 1 || height == 0) return 1;
+            long long result = base;
+            for (long long i = 1; i < height; ++i) result = hyperPower(level - 1, base, result, location);
+            return result;
+        }
+
+        std::string repeat(const std::string& text, long long count, Location location) {
+            if (count < 0) throw Error(location, "字符串的重复次数不能是负数");
+            if (text.empty()) return text;
+            if (count > maxTextSize / static_cast<long long>(text.size())) throw Error(location, "字符串过长");
+            std::string result;
+            result.reserve(text.size() * static_cast<size_t>(count));
+            for (long long i = 0; i < count; ++i) result += text;
+            return result;
+        }
+
+        // 连续 level 个 ↑ 的运算：1 加、2 乘（即累加 rhs 次）、3 乘方……
+        Value raise(int level, const Value& lhs, const Value& rhs, Location location) {
+            if (level == 1) return binary(BinaryOp::Add, lhs, rhs, location);
+            if (lhs.multi() || rhs.multi()) {
+                return elementwise(lhs, rhs, location,
+                                   [&](const Value& l, const Value& r) { return raise(level, l, r, location); });
+            }
+            auto* li = std::get_if<long long>(&lhs.data);
+            auto* ri = std::get_if<long long>(&rhs.data);
+            if (level == 2) {
+                auto* text = std::get_if<std::string>(&lhs.data);
+                if (text && ri) return {repeat(*text, *ri, location)};
+                return binary(BinaryOp::Mul, lhs, rhs, location);
+            }
+            if (level == 3) {
+                if (li && ri && *ri >= 0) return {integerPower(*li, *ri, location)};
+                auto* ld = std::get_if<double>(&lhs.data);
+                auto* rd = std::get_if<double>(&rhs.data);
+                if ((li || ld) && (ri || rd)) {
+                    double result = std::pow(ld ? *ld : static_cast<double>(*li), rd ? *rd : static_cast<double>(*ri));
+                    if (!std::isfinite(result)) throw Error(location, "乘方的结果不是有限的实数");
+                    return {result};
+                }
+            } else if (li && ri) {
+                if (*li < 0 || *ri < 0) throw Error(location, "四个以上的 '↑' 只能用于非负整数");
+                return {hyperPower(level, *li, *ri, location)};
+            }
+            throw Error(location, std::string("无法对") + lhs.typeName() + "和" + rhs.typeName() + "进行乘方运算");
         }
 
         bool isTrue(const Value& value, Location location) {
@@ -248,6 +318,9 @@ namespace rp {
         if (auto* chain = std::get_if<ArrowExpr>(&expr.node)) {
             return evaluateArrow(*chain);
         }
+        if (auto* access = std::get_if<AccessExpr>(&expr.node)) {
+            return evaluateAccess(*access);
+        }
         if (auto* array = std::get_if<ArrayExpr>(&expr.node)) {
             return evaluateArray(*array, false);
         }
@@ -272,8 +345,6 @@ namespace rp {
     }
 
     Value Interpreter::evaluateArrow(const ArrowExpr& chain) {
-        if (hasSuperscripts && variables.count(chain.superscript.name)) return copyOf(chain.superscript);
-
         Multi results;
         for (const ArrowStep& step : chain.steps) {
             std::optional<Path> targetStorage, amountStorage;
@@ -289,18 +360,38 @@ namespace rp {
                     result = read(target);
                     if (source) amount = read(*source);
                 }
-                result = binary(step.ops[i], result, amount, step.location);
+                int op = step.ops[i];
+                if (op >= 2 && !step.amount) {
+                    result = copyOf(target);  // a↑↑ 就是 a
+                    continue;
+                }
+                result = op == 0 ? binary(BinaryOp::Sub, result, amount, step.location)
+                                 : raise(op, result, amount, step.location);
                 write(target, result, false);
             }
 
             if (chain.steps.size() == 1) return result;
             if (const Multi* multi = result.multi()) {
                 results.items.insert(results.items.end(), multi->items.begin(), multi->items.end());
+            } else if (result.isContainer()) {
+                throw Error(step.location, std::string("多值中不能有") + result.typeName());
             } else {
                 results.items.push_back(std::move(result));
             }
         }
         return {std::make_shared<const Multi>(std::move(results))};
+    }
+
+    Value Interpreter::evaluateAccess(const AccessExpr& access) {
+        // 多值按数组取其中一项
+        Ref root = makeCell(toJsonItem(evaluate(*access.base)));
+        std::optional<Path> storage;
+        const Path& path = resolve(access.path, storage);
+        if (!root->value.isContainer()) {
+            throw Error(path.location, std::string("无法从") + root->value.typeName() +
+                                           "中取元素。'↑' 优先于 '.'，要加上元素请写成 a↑(b.x)");
+        }
+        return valueAt(walk({&root}, false, path, false, false), path);
     }
 
     Value Interpreter::evaluateArray(const ArrayExpr& array, bool linking) {
@@ -429,7 +520,10 @@ namespace rp {
             if (!create) return {};
             it = variables.emplace(path.name, makeCell()).first;
         }
-        Place place{&it->second};
+        return walk({&it->second}, created, path, create, toValue);
+    }
+
+    Interpreter::Place Interpreter::walk(Place place, bool created, const Path& path, bool create, bool toValue) {
         for (const Segment& segment : path.segments) {
             // 刚补上的变量、键或元素以及 none，还要继续进入时按下一段成为数组或对象
             if (created || (*place.ref)->value.isNone()) {
@@ -508,7 +602,6 @@ namespace rp {
     }
 
     void Interpreter::assign(const AssignStmt& stmt) {
-        if (stmt.superscript) hasSuperscripts = true;
         if (!stmt.value) return reset(stmt);
         std::optional<Path> sourceStorage, targetStorage;
         const Path* path = std::get_if<Path>(&stmt.value->node);

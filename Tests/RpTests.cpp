@@ -85,7 +85,7 @@ namespace {
         check("b↑\na=7\nprint b", "1\n");
         check("a=5\nb↑\na↑\nprint b", "1\n");
         checkError("a↑5↑", "左侧必须是变量");
-        check("a↑↑ print a", "2\n");
+        check("a=3 a↑↑ print a", "3\n");
     }
 
     void testArrowExpression() {
@@ -133,32 +133,76 @@ namespace {
     void testDownArrow() {
         const std::string init = "a=10 b=3 c=4 ";
         check(init + "a↓ print a a↓b print a a↓5 print a print b↓c↓", "9\n6\n1\n2,3\n");
-        check(init + "a↓↑b print a a↑↑b print a a↓↓↑b print a", "10\n16\n13\n");
+        check(init + "a↓↑b print a a↓↑↓b print a a↓↑↑b print a", "10\n7\n12\n");
         check(init + "a↓↑b↑c print a print b print c", "10\n7\n4\n");
-        check(init + "a↓↓b↓c print a print b", "8\n-1\n");
         check(init + "a↓↑a print a", "0\n");
-        check(init + "a↑↑a print a", "40\n");
-        check(init + "a↓↓(b↑c) print a print b", "-4\n7\n");
+        check(init + "a↓↑↓(b↑c) print a print b", "3\n7\n");
         check(init + "print a↓(b↓c) print b a↑↓ print a a↓c=1 print a print c", "11\n-1\n11\n10\n1\n");
-        check("a=[5,6] a[i↑]↓↓2 print a print i", "[5,2]\n1\n");
+        check("a=[5,6] a[i↑]↓↑↑2 print a print i", "[5,8]\n1\n");
         checkError("a↓↑5↓", "左侧必须是变量");
+        checkError("a↓↓", "暂不支持");
+        checkError("a↑↓↓b", "暂不支持");
     }
 
-    void testPowerNames() {
+    void testPowers() {
+        const std::string init = "a=3 b=4 ";
+        // 1 加、2 乘、3 乘方、4 以上逐层迭代；没有右侧时就是 a
+        check(init + "print a↑↑ print a↑↑↑ print a", "3\n3\n3\n");
+        check(init + "print a↑↑2 a=3 print a↑↑3 a=3 print a↑↑a a=3 print a↑↑b print a", "6\n9\n9\n12\n12\n");
+        check(init + "print a↑↑↑2 a=3 print a↑↑↑a a=3 print a↑↑↑0 a=2 print a↑↑↑(-1)", "9\n27\n1\n0.5\n");
+        check("a=2 print a↑↑↑↑3 a=2 print a↑↑↑↑4 a=2 print a↑↑↑↑↑3 a=2 print a↑↑↑↑↑2", "16\n65536\n65536\n4\n");
+        check("a=1 print a↑↑↑↑9000000000000000000 a=0 print a↑↑↑↑9000000000000000001 a=5 print a↑↑↑↑0", "1\n0\n1\n");
+        check("a=1.5 print a↑↑2 print a↑↑↑2 b=2 c=-1 print b↑↑↑c", "3.0\n9.0\n0.5\n");
+        check(init + "print a↑↑b↑2 print a print b", "3,6\n3\n6\n");
+        check(init + "a↑↑(a↑b↑) print a", "12,15\n");
+        check("a=[1] b=a↑↑ b[0]=2 print a a=\"x\" print a↑↑", "[1]\nx\n");
+        checkError("a=10 a↑↑↑19", "整数溢出");
+        checkError("a=10 a↑↑↑↑3", "整数溢出");
+        checkError("a=-2 a↑↑↑↑3", "非负整数");
+        checkError("a=[1] a↑↑b↑", "多值中不能有数组");
+
+        // 字符串
+        check("b=\"hello \" b↑\"world\" print b print b↑\"!\"", "hello world\nhello world!\n");
+        check("b=\"ab\" b↑↑3 print b", "ababab\n");
+        checkError("b=\"x\" b↑↑\"world\"", "无法对字符串和字符串");
+        checkError("b=\"x\" b↑↑↑2", "乘方运算");
+        checkError("b=\"x\" b↑↑9000000000000000000", "过长");
+
+        // 右侧的 ↑ 优先于点号
+        check("a=1 l=[3,4] a↑(l.1) print a a↑(l[0]) print a", "5\n8\n");
+        check("a=1 b=2 print a↑b↑[1] print a↑b↑.0 print a", "3\n3\n3\n");
+        checkError("a=1 l=[3,4] a↑l.1", "无法对整数和数组");
+        checkError("a=1 b=2 print a↑b.x", "请写成 a↑(b.x)");
+        check("a={\"x\":1} c=1 c↑a.x↑ print c print a", "2\n{\"x\":2}\n");
+    }
+
+    void testNames() {
         check("a↑5=5 print aaaaaa print a", "5\n0\n");
-        check("a↑=1 b↑↑=2 ab↑1=3 a↑0=4 print aa print bbb print abab print a", "1\n2\n3\n4\n");
-        // a↑a 整体是一个名字，定义后紧凑写出即取它；加空格或括号仍是运算
-        check("a=2 a↑a=5 print a↑a print a a↑ a print a a↑(a) print a print a↑a+1", "5\n2\n4\n8\n6\n");
-        check("a=2 print a↑a a↑a=a↑a print a↑a", "4\n8\n");
-        check("a↑b↑c=5 print a↑b↑c print a↑b print a", "5\n0\n0\n");
-        check("a↑b=[1] c=a↑b c[0]=2 print a↑b print c", "[1]\n[2]\n");
-        check("a↑b↑2=7 print a↑bbb", "7\n");
-        check("a↑b= print a↑b", "none\n");
+        check("a↑=1 ab↑1=3 a↑0=4 print aa print abab print a", "1\n3\n4\n");
+        check("a↑↑=1 b↑↑1=2 c↑↑↑=3 print a print b print c", "1\n2\n3\n");
+        // 左侧是形式名字，右侧总是运算；用 bind 取出形式变量
+        const std::string init = "a=2 a↑a=5 ";
+        check(init + "print a print a↑a print a", "2\n4\n4\n");
+        check(init + "a↑a bind c print c c=6 a↑a bind d print d print a", "5\n6\n2\n");
+        check(init + "a↑↑2 bind c print c", "5\n");
+        check("a↑↑3=7 a↑a↑a bind c print c", "7\n");
+        check("a↑↑↑3=7 a↑↑a↑↑a bind c print c", "7\n");
+        check("a↑↑b=7 a↑↑b bind c a↑↑↑a=8 a↑↑↑a bind d a↑b bind e print [a,b,c,d,e]", "[0,0,7,8,0]\n");
+        check("a↑b↑2=7 a↑bbb bind c print c", "7\n");
+        check("a↑b=;a↑b bind c print c", "none\n");
+        check("a=2 b=3 a↑b=a↑b a↑b bind c print c print a", "5\n5\n");
+        // 点号作用于整个名字
+        check("a↑b.x=1 a↑b.y.z=2 a↑b bind c print c a↑b.x bind d d=9 print c", "{\"x\":1,\"y\":{\"z\":2}}\n{\"x\":9,\"y\":{\"z\":2}}\n");
+        check("a↑b[1]=2 json a↑c{\"k\":1} a↑b bind d a↑c bind e print d print e", "[0,2]\n{\"k\":1}\n");
         // 有空格时是两条语句
-        check("b↑ a=7 print a print b c↑ a↑b=3 print c print a↑b", "7\n1\n1\n3\n");
+        check("b↑ a=7 print a print b c↑ a↑b=3 a↑b bind d print c print d", "7\n1\n1\n3\n");
+        check("b↑ a.x=7 print a print b", "{\"x\":7}\n1\n");
         checkError("a↑99999999999999999999999=1", "名字不能过长");
         checkError("a↑9999999=1", "名字不能过长");
+        checkError("a↑↑9999999=1", "名字不能过长");
         checkError("a↑1.5=1", "必须是整数");
+        checkError("a↑↑0=1", "至少要叠1层");
+        checkError("a↑\"x\"=1", "");
     }
 
     void testMultiValue() {
@@ -252,7 +296,7 @@ namespace {
         check("print a.x a.n↑ a.n↑5 print a", "0\n{\"n\":6}\n");
         check("a.x.y=1 a.x.z=[1,2] a.x.z.1=9 print a print a.x.z.1", "{\"x\":{\"y\":1,\"z\":[1,9]}}\n9\n");
         check("a={\"l\":[[1,2],[3,4]]} print a.l.1.0", "3\n");
-        check("l=[3,4,5] while i<3{s↑l.i i↑} print s", "12\n");
+        check("l=[3,4,5] while i<3{s↑(l.i) i↑} print s", "12\n");
         check("a={\"x\":1} b=a a.x=2 print a print b", "{\"x\":2}\n{\"x\":1}\n");
         check("a={\"x\":1} a.x=a print a", "{\"x\":{\"x\":1}}\n");
         check("a={\"x\":1,\"y\":2} print a.x↑a.y↑ print a", "2,3\n{\"x\":2,\"y\":3}\n");
@@ -269,7 +313,7 @@ namespace {
               "0\n0\n[7,0,1]\n7\n[7,8,1]\n[7,8,1,9]\n");
         check("a=[1] a[-1]=0 b=a b[-1]=5 print b print a b[1]=2 print b[1]", "[5,1]\n[0,1]\n2\n");
         check("a=[1] a[-1] bind b b=3 print a", "[3,1]\n");
-        check("a=[1] while i<3{i↑a[0-i]=i} print a print a[-3]", "[3,2,1,1]\n3\n");
+        check("a=[1] while i<3{i↑ a[0-i]=i} print a print a[-3]", "[3,2,1,1]\n3\n");
         check("a[-2]=1 print a b.0=1 print b c.x[1]=2 print c", "[1,0]\n[1]\n{\"x\":[0,2]}\n");
         checkError("a=[1] a[-9223372036854775808]=1", "太远");
         // 下标可以是表达式，只求值一次
@@ -418,7 +462,8 @@ int main(int argc, char* argv[]) {
     testDivision();
     testReset();
     testDownArrow();
-    testPowerNames();
+    testPowers();
+    testNames();
     testJson();
     testKeys();
     testBind();
