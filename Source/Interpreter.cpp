@@ -32,7 +32,7 @@ namespace rp {
                     if (rhs == 0) throw Error(location, "除数为0");
                     // 最小值除以 -1 是除法唯一的溢出情形
                     overflow = lhs == std::numeric_limits<long long>::min() && rhs == -1;
-                    if (!overflow) result = op == BinaryOp::Div ? lhs / rhs : lhs % rhs;
+                    if (!overflow) result = op == BinaryOp::IntDiv ? lhs / rhs : lhs % rhs;
             }
             if (overflow) throw Error(location, "整数溢出");
             return result;
@@ -52,7 +52,8 @@ namespace rp {
                     break;
                 default:
                     if (rhs == 0) throw Error(location, "除数为0");
-                    result = op == BinaryOp::Div ? lhs / rhs : std::fmod(lhs, rhs);
+                    result = op == BinaryOp::Mod ? std::fmod(lhs, rhs) : lhs / rhs;
+                    if (op == BinaryOp::IntDiv) result = std::trunc(result);
             }
             if (!std::isfinite(result)) throw Error(location, "浮点数溢出");
             return result;
@@ -72,6 +73,28 @@ namespace rp {
             }
         }
 
+        // none 和空字符串不影响加减的另一方。数组和对象除外，它们不能参与加减
+        bool isNeutral(const Value& value) {
+            auto* text = std::get_if<std::string>(&value.data);
+            return value.isNone() || (text && text->empty());
+        }
+
+        // 缺省赋值的结果：保留类型，内容清空
+        Value emptyOf(const Value& value) {
+            if (std::holds_alternative<double>(value.data)) return {0.0};
+            if (std::holds_alternative<bool>(value.data)) return {false};
+            if (std::holds_alternative<std::string>(value.data)) return {std::string()};
+            if (value.array()) return {std::make_shared<Array>()};
+            if (value.object()) return {std::make_shared<Object>()};
+            if (const Multi* multi = value.multi()) {
+                Multi result;
+                for (const Value& item : multi->items) result.items.push_back(emptyOf(item));
+                return {std::make_shared<const Multi>(std::move(result))};
+            }
+            if (std::holds_alternative<long long>(value.data)) return {};
+            return value;  // null、none
+        }
+
         Value binary(BinaryOp op, const Value& lhs, const Value& rhs, Location location) {
             if (op == BinaryOp::Equal) return {static_cast<long long>(equal(lhs, rhs, location))};
             if (op == BinaryOp::NotEqual) return {static_cast<long long>(!equal(lhs, rhs, location))};
@@ -79,7 +102,7 @@ namespace rp {
             bool arithmetic = op <= BinaryOp::Mod;
             auto* li = std::get_if<long long>(&lhs.data);
             auto* ri = std::get_if<long long>(&rhs.data);
-            if (li && ri) {
+            if (li && ri && op != BinaryOp::Div) {
                 if (arithmetic) return {integerArithmetic(op, *li, *ri, location)};
                 return {static_cast<long long>(compare(op, *li, *ri))};
             }
@@ -91,6 +114,17 @@ namespace rp {
                 double r = rd ? *rd : static_cast<double>(*ri);
                 if (arithmetic) return {floatArithmetic(op, l, r, location)};
                 return {static_cast<long long>(compare(op, l, r))};
+            }
+
+            if (op == BinaryOp::Add || op == BinaryOp::Sub) {
+                auto* ls = std::get_if<std::string>(&lhs.data);
+                auto* rs = std::get_if<std::string>(&rhs.data);
+                if (op == BinaryOp::Add && ls && rs) return {*ls + *rs};
+                if (isNeutral(rhs) && !lhs.isContainer()) return lhs;
+                if (isNeutral(lhs) && !rhs.isContainer()) {
+                    if (op == BinaryOp::Add) return rhs;
+                    return binary(op, Value{}, rhs, location);
+                }
             }
 
             // 多值逐项运算：与单个值运算时该值作用于每一项
@@ -117,6 +151,7 @@ namespace rp {
             if (auto* integer = std::get_if<long long>(&value.data)) return *integer != 0;
             if (auto* boolean = std::get_if<bool>(&value.data)) return *boolean;
             if (auto* number = std::get_if<double>(&value.data)) return *number != 0;
+            if (value.isNone()) return false;
             throw Error(location, std::string("循环条件不能是") + value.typeName());
         }
 
@@ -194,15 +229,7 @@ namespace rp {
         if (auto* literal = std::get_if<LiteralExpr>(&expr.node)) {
             return literal->value;
         }
-        if (auto* path = std::get_if<Path>(&expr.node)) {
-            std::optional<Path> storage;
-            const Path& resolved = resolve(*path, storage);
-            Place place = locate(resolved, false);
-            if (!place.ref || !(*place.ref)->value.isContainer()) return valueAt(place, resolved);
-            Ref copy = makeCell();
-            copyInto(copy, *place.ref, tracker, expr.location);
-            return copy->value;
-        }
+        if (auto* path = std::get_if<Path>(&expr.node)) return copyOf(*path);
         if (auto* negate = std::get_if<NegateExpr>(&expr.node)) {
             Value operand = evaluate(*negate->operand);
             // 0-x 无法得到 -0.0，浮点数单独处理
@@ -234,15 +261,37 @@ namespace rp {
         return read(resolve(*path, storage));
     }
 
+    Value Interpreter::copyOf(const Path& path) {
+        std::optional<Path> storage;
+        const Path& resolved = resolve(path, storage);
+        Place place = locate(resolved, false);
+        if (!place.ref || !(*place.ref)->value.isContainer()) return valueAt(place, resolved);
+        Ref copy = makeCell();
+        copyInto(copy, *place.ref, tracker, path.location);
+        return copy->value;
+    }
+
     Value Interpreter::evaluateArrow(const ArrowExpr& chain) {
+        if (hasSuperscripts && variables.count(chain.superscript.name)) return copyOf(chain.superscript);
+
         Multi results;
         for (const ArrowStep& step : chain.steps) {
-            std::optional<Path> storage;
-            const Path& target = resolve(step.target, storage);
-            Value current = read(target);
-            Value amount = step.amount ? view(*step.amount) : Value{1LL};
-            Value result = binary(BinaryOp::Add, current, amount, step.location);
-            write(target, result, false);
+            std::optional<Path> targetStorage, amountStorage;
+            const Path& target = resolve(step.target, targetStorage);
+            Value result = read(target);
+
+            // a↓↑b 即 a=a-b;a=a+b，每次都重新读取 b；括号中的表达式只求值一次
+            const Path* source = step.amount ? std::get_if<Path>(&step.amount->node) : nullptr;
+            if (source) source = &resolve(*source, amountStorage);
+            Value amount = source ? read(*source) : step.amount ? evaluate(*step.amount) : Value{1LL};
+            for (size_t i = 0; i < step.ops.size(); ++i) {
+                if (i > 0) {
+                    result = read(target);
+                    if (source) amount = read(*source);
+                }
+                result = binary(step.ops[i], result, amount, step.location);
+                write(target, result, false);
+            }
 
             if (chain.steps.size() == 1) return result;
             if (const Multi* multi = result.multi()) {
@@ -382,8 +431,9 @@ namespace rp {
         }
         Place place{&it->second};
         for (const Segment& segment : path.segments) {
-            // 刚补上的变量、键或元素，还要继续进入时按下一段成为数组或对象
-            if (created) {
+            // 刚补上的变量、键或元素以及 none，还要继续进入时按下一段成为数组或对象
+            if (created || (*place.ref)->value.isNone()) {
+                if (!create) return {};
                 Value& value = (*place.ref)->value;
                 if (segment.kind == Segment::Index) {
                     value.data = std::make_shared<Array>();
@@ -447,7 +497,19 @@ namespace rp {
         store(*cell, std::move(value), path.location);
     }
 
+    void Interpreter::reset(const AssignStmt& stmt) {
+        std::optional<Path> storage;
+        const Path& target = resolve(stmt.target, storage);
+        bool existing = locate(target, false, stmt.toValue).ref;
+        Place place = locate(target, true, stmt.toValue);
+        Cell& cell = **place.ref;
+        Value value = place.key ? Value{std::string()} : existing ? emptyOf(cell.value) : Value{None{}};
+        store(cell, std::move(value), target.location);
+    }
+
     void Interpreter::assign(const AssignStmt& stmt) {
+        if (stmt.superscript) hasSuperscripts = true;
+        if (!stmt.value) return reset(stmt);
         std::optional<Path> sourceStorage, targetStorage;
         const Path* path = std::get_if<Path>(&stmt.value->node);
         if (path) path = &resolve(*path, sourceStorage);

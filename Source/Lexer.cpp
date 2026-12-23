@@ -44,31 +44,32 @@ namespace rp {
             explicit Lexer(const std::string& source) : source(source) {}
 
             std::vector<Token> run() {
-                std::vector<Token> tokens;
                 if (peek() == '\xEF' && peek(1) == '\xBB' && peek(2) == '\xBF') {
                     pos = 3;  // 跳过 BOM
                 }
                 while (true) {
+                    size_t end = pos;
                     skipBlanks();
+                    bool spaced = pos != end;
                     Location start = location;
                     if (atEnd()) {
-                        tokens.push_back({TokenKind::End, "", start});
+                        tokens.push_back({TokenKind::End, "", start, spaced});
                         return tokens;
                     }
                     if (isDigit(peek())) {
                         // 点号后是下标，a.0.1 不能把 0.1 当成小数
                         bool isIndex = !tokens.empty() && tokens.back().is(".");
-                        tokens.push_back({TokenKind::Number, isIndex ? scanDigits() : scanNumber(), start});
+                        tokens.push_back({TokenKind::Number, isIndex ? scanDigits() : scanNumber(), start, spaced});
                     } else if (peek() == '"') {
-                        tokens.push_back({TokenKind::String, scanString(), start});
+                        tokens.push_back({TokenKind::String, scanString(), start, spaced});
                     } else if (isWordChar(decode().codepoint)) {
                         size_t begin = pos;
                         while (!atEnd() && isWordChar(decode().codepoint)) {
                             advance();
                         }
-                        tokens.push_back({TokenKind::Word, source.substr(begin, pos - begin), start});
+                        tokens.push_back({TokenKind::Word, source.substr(begin, pos - begin), start, spaced});
                     } else {
-                        tokens.push_back({TokenKind::Symbol, scanSymbol(), start});
+                        tokens.push_back({TokenKind::Symbol, scanSymbol(), start, spaced});
                     }
                 }
             }
@@ -80,6 +81,7 @@ namespace rp {
             };
 
             const std::string& source;
+            std::vector<Token> tokens;
             size_t pos = 0;
             Location location;
 
@@ -119,12 +121,27 @@ namespace rp {
                 }
             }
 
+            // "//" 紧跟在操作数之后，且后面紧接另一个操作数时是整除，否则是注释。begin 为空白的起点
+            bool isIntegerDivision(size_t begin) {
+                if (pos != begin || tokens.empty()) return false;
+                const Token& last = tokens.back();
+                bool operand = last.kind == TokenKind::Word || last.kind == TokenKind::Number || last.is(")") ||
+                               last.is("]");
+                if (!operand || pos + 2 >= source.size()) return false;
+                pos += 2;
+                bool result = peek() == '(' || peek() == '-' || isWordChar(decode().codepoint);
+                pos -= 2;
+                return result;
+            }
+
             void skipBlanks() {
+                size_t begin = pos;
                 while (!atEnd()) {
                     char c = peek();
                     if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
                         advance();
                     } else if (c == '/' && peek(1) == '/') {
+                        if (isIntegerDivision(begin)) return;
                         while (!atEnd() && peek() != '\n') advance();
                     } else if (c == '/' && peek(1) == '*') {
                         Location start = location;
@@ -250,7 +267,7 @@ namespace rp {
 
             std::string scanSymbol() {
                 // 较长的符号在前
-                for (const char* symbol : {"==", "!=", "<=", ">=", "↑", "=", "<", ">", "+", "-", "*", "/", "%",
+                for (const char* symbol : {"==", "!=", "<=", ">=", "//", "↑", "↓", "=", "<", ">", "+", "-", "*", "/", "%",
                                            "(",  ")",  "{",  "}",  "[", "]", ",", ":", ";", "."}) {
                     std::string text = symbol;
                     if (source.compare(pos, text.size(), text) == 0) {

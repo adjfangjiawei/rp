@@ -16,7 +16,7 @@ namespace rp {
     using ExprPtr = std::unique_ptr<Expr>;
     using Program = std::vector<Stmt>;
 
-    enum class BinaryOp { Add, Sub, Mul, Div, Mod, Equal, NotEqual, Less, LessEqual, Greater, GreaterEqual };
+    enum class BinaryOp { Add, Sub, Mul, Div, IntDiv, Mod, Equal, NotEqual, Less, LessEqual, Greater, GreaterEqual };
 
     struct LiteralExpr {
         Value value;
@@ -46,9 +46,10 @@ namespace rp {
         ExprPtr rhs;
     };
 
-    // ↑ 链中的一项：修改目标并产生它的新值；amount 为空表示自增1
+    // 箭头链中的一项：依次以每个箭头修改目标，产生它的新值；amount 为空表示1
     struct ArrowStep {
         Path target;
+        std::vector<BinaryOp> ops;  // ↑ 为 Add，↓ 为 Sub
         ExprPtr amount;
         Location location;
     };
@@ -56,6 +57,8 @@ namespace rp {
     // 只有一项时结果是单个值，多项时结果是多值
     struct ArrowExpr {
         std::vector<ArrowStep> steps;
+        // 紧凑写出的 a↑b 也可能是名为 "a↑b" 的变量，已定义时优先取它；name 为空表示不可能
+        Path superscript;
     };
 
     struct ArrayExpr {
@@ -89,8 +92,9 @@ namespace rp {
 
     struct AssignStmt {
         Path target;
-        ExprPtr value;
+        ExprPtr value;  // 为空表示缺省赋值 a=
         bool toValue = false;  // 以 ':' 结尾：即使目标是键名，也改为修改它的值
+        bool superscript = false;  // 目标是 a↑b 这样的整体名字
     };
 
     // 路径 bind 路径，或 路径 bind 字面量

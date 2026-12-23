@@ -20,7 +20,7 @@ namespace rp {
             {"==", BinaryOp::Equal, 1},     {"!=", BinaryOp::NotEqual, 1}, {"<", BinaryOp::Less, 2},
             {"<=", BinaryOp::LessEqual, 2}, {">", BinaryOp::Greater, 2},   {">=", BinaryOp::GreaterEqual, 2},
             {"+", BinaryOp::Add, 3}, {"-", BinaryOp::Sub, 3}, {"*", BinaryOp::Mul, 4},
-            {"/", BinaryOp::Div, 4},        {"%", BinaryOp::Mod, 4},
+            {"/", BinaryOp::Div, 4},        {"//", BinaryOp::IntDiv, 4},   {"%", BinaryOp::Mod, 4},
         };
 
         const OperatorInfo* findOperator(const Token& token) {
@@ -30,9 +30,11 @@ namespace rp {
             return nullptr;
         }
 
+        bool isArrow(const Token& token) { return token.is("↑") || token.is("↓"); }
+
         bool isVariable(const Token& token) {
             if (token.kind != TokenKind::Word) return false;
-            for (const char* reserved : {"print", "json", "while", "bind", "true", "false", "null"}) {
+            for (const char* reserved : {"print", "json", "while", "bind", "true", "false", "null", "none"}) {
                 if (token.text == reserved) return false;
             }
             return true;
@@ -42,6 +44,8 @@ namespace rp {
         ExprPtr makeExpr(Location location, Node node) {
             return std::make_unique<Expr>(Expr{location, std::move(node)});
         }
+
+        constexpr size_t maxNameSize = 10000;
 
         class Parser {
           public:
@@ -118,14 +122,13 @@ namespace rp {
                 }
                 if (!isVariable(peek())) fail("此处应为语句");
 
-                const Token& after = peek(pathLength());
-                if (after.is("=")) {
-                    Path target = parsePath();
-                    next();
-                    ExprPtr value = parseExpression();
-                    bool toValue = !target.segments.empty() && accept(":");
-                    return {AssignStmt{std::move(target), std::move(value), toValue}};
+                if (std::optional<PowerName> power = powerName()) {
+                    Path target{std::move(power->name), {}, peek().location};
+                    index += power->length;
+                    return parseAssignment(std::move(target), power->superscript);
                 }
+                const Token& after = peek(pathLength());
+                if (after.is("=")) return parseAssignment(parsePath(), false);
                 if (after.isWord("bind")) {
                     Path target = parsePath();
                     next();
@@ -134,8 +137,61 @@ namespace rp {
 
                 ExprPtr value = parseExpression();
                 // 只写一个变量没有任何作用，多半是写漏了
-                if (std::holds_alternative<Path>(value->node)) fail("此处应为 '='、'↑' 或其他运算符");
+                if (std::holds_alternative<Path>(value->node)) fail("此处应为 '='、'↑'、'↓' 或其他运算符");
                 return {ExprStmt{std::move(value)}};
+            }
+
+            Stmt parseAssignment(Path target, bool superscript) {
+                Token equals = next();
+                ExprPtr value;
+                bool reset = peek().location.line != equals.location.line || peek().kind == TokenKind::End ||
+                             peek().is(";") || peek().is(",") || peek().is("}") || peek().is(":") ||
+                             peek().isWord("print") || peek().isWord("json") || peek().isWord("while");
+                if (!reset) value = parseExpression();
+                bool toValue = !target.segments.empty() && accept(":");
+                return {AssignStmt{std::move(target), std::move(value), toValue, superscript}};
+            }
+
+            struct PowerName {
+                std::string name;
+                size_t length;     // 占用的 token 数，不含 '='
+                bool superscript;  // 名字中含有上标
+            };
+
+            // 赋值左侧的 ↑ 组成名字而不是运算，各部分必须紧挨着，否则 "b↑ a=1" 无法写成两条语句：
+            //   a↑=、a↑5=  => 再重复1次、5次，即 aa、aaaaaa
+            //   a↑b=       => b 是上标，"a↑b" 整体是一个名字
+            std::optional<PowerName> powerName() const {
+                if (!isVariable(peek())) return std::nullopt;
+                std::string prefix;
+                std::string unit = peek().text;  // 每次重复的单词
+                std::string base = unit;
+                std::string error;
+                size_t length = 1;
+                while (peek(length).is("↑") && !peek(length).spaced) {
+                    const Token& after = peek(++length);
+                    if (!after.spaced && isVariable(after)) {
+                        prefix += base + "↑";
+                        unit = base = after.text;
+                        ++length;
+                        continue;
+                    }
+                    size_t count = 1;
+                    if (!after.spaced && after.kind == TokenKind::Number) {
+                        const char* end = after.text.data() + after.text.size();
+                        auto result = std::from_chars(after.text.data(), end, count);
+                        if (result.ec != std::errc{} || result.ptr != end) count = maxNameSize;
+                        ++length;
+                    }
+                    if (count >= maxNameSize || base.size() + unit.size() * count > maxNameSize) {
+                        error = "变量名的重复次数必须是整数，且名字不能过长";
+                        count = 0;
+                    }
+                    for (size_t i = 0; i < count; ++i) base += unit;
+                }
+                if (length == 1 || !peek(length).is("=")) return std::nullopt;
+                if (!error.empty()) fail(error);
+                return PowerName{prefix + base, length, !prefix.empty()};
             }
 
             ExprPtr parseBindSource() {
@@ -227,23 +283,33 @@ namespace rp {
                 return {AssignStmt{std::move(target), std::move(value)}};
             }
 
-            // 除最后两项外，每一项都自增；最后两项之间是累加，除非链以 ↑ 结尾：
+            // 除最后两项外，每一项都以1运算；最后两项结合，除非链以箭头结尾：
             //   a↑b     => a=a+b
             //   a↑b↑    => a=a+1  b=b+1
-            //   a↑b↑c   => a=a+1  b=b+c
+            //   a↓↑b↑c  => a=a-1  a=a+1  b=b+c
             ExprPtr parseArrowChain() {
                 Location start = peek().location;
                 ArrowExpr chain;
+                std::string name;
+                bool compact = true;  // 可以看作 a↑b 这样的整体名字
                 while (true) {
                     Path target = parsePath();
-                    Token arrow = next();
+                    Location location = peek().location;
+                    compact = compact && target.segments.empty() && !peek().spaced;
+                    std::vector<BinaryOp> ops;
+                    int line = location.line;
+                    while (isArrow(peek()) && peek().location.line == line) {
+                        ops.push_back(next().is("↑") ? BinaryOp::Add : BinaryOp::Sub);
+                    }
+                    compact = compact && ops.size() == 1 && ops[0] == BinaryOp::Add && !peek().spaced;
+                    if (compact) name += target.name + "↑";
 
                     // 链不跨行；"b↑ a=1" 中的 a 是下一条语句的开头
-                    bool sameLine = peek().location.line == arrow.location.line;
-                    bool path = sameLine && isVariable(peek());
+                    bool sameLine = peek().location.line == line;
+                    bool path = sameLine && isVariable(peek()) && !(peek().spaced && powerName());
                     const Token& after = peek(path ? pathLength() : 1);
-                    if (path && after.is("↑")) {
-                        chain.steps.push_back({std::move(target), nullptr, arrow.location});
+                    if (path && isArrow(after)) {
+                        chain.steps.push_back({std::move(target), std::move(ops), nullptr, location});
                         continue;
                     }
 
@@ -251,9 +317,13 @@ namespace rp {
                     if ((path && !after.is("=") && !after.isWord("bind")) ||
                         (sameLine && (peek().kind == TokenKind::Number || peek().is("(")))) {
                         amount = parsePrimary();
-                        if (peek().is("↑")) fail("'↑' 的左侧必须是变量");
+                        if (isArrow(peek())) fail("'↑'、'↓' 的左侧必须是变量");
+                        auto* last = std::get_if<Path>(&amount->node);
+                        if (compact && path && last->segments.empty()) {
+                            chain.superscript = Path{name + last->name, {}, start};
+                        }
                     }
-                    chain.steps.push_back({std::move(target), std::move(amount), arrow.location});
+                    chain.steps.push_back({std::move(target), std::move(ops), std::move(amount), location});
                     return makeExpr(start, std::move(chain));
                 }
             }
@@ -266,8 +336,11 @@ namespace rp {
                     const OperatorInfo* info = findOperator(peek());
                     if (!info || info->precedence < minPrecedence) return lhs;
                     Location location = next().location;
+                    BinaryOp op = info->op;
+                    // a/↑b：↑ 把 '/' 再重复一次，即 a//b
+                    if (op == BinaryOp::Div && accept("↑")) op = BinaryOp::IntDiv;
                     ExprPtr rhs = parseBinary(info->precedence + 1);
-                    lhs = makeExpr(location, BinaryExpr{info->op, std::move(lhs), std::move(rhs)});
+                    lhs = makeExpr(location, BinaryExpr{op, std::move(lhs), std::move(rhs)});
                 }
             }
 
@@ -285,7 +358,7 @@ namespace rp {
                 const Token& token = peek();
                 if (token.kind == TokenKind::Number) return parseNumber("");
                 if (isVariable(token)) {
-                    if (peek(pathLength()).is("↑")) return parseArrowChain();
+                    if (isArrow(peek(pathLength()))) return parseArrowChain();
                     return makeExpr(token.location, parsePath());
                 }
                 if (token.is("{")) return parseObject();
@@ -301,6 +374,7 @@ namespace rp {
                 if (token.isWord("true")) literal = Value{true};
                 if (token.isWord("false")) literal = Value{false};
                 if (token.isWord("null")) literal = Value{nullptr};
+                if (token.isWord("none")) literal = Value{None{}};
                 if (!literal) fail("此处应为表达式");
                 next();
                 return makeExpr(token.location, LiteralExpr{std::move(*literal)});

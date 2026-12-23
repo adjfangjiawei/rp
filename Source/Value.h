@@ -17,15 +17,21 @@ namespace rp {
     struct Object;
     struct Multi;
 
+    // 对从未有过的变量作缺省赋值 a= 得到的空值
+    struct None {
+        bool operator==(const None&) const = default;
+    };
+
     // rp 的值，未赋值的变量为整数0。C++ 层面的复制只共享数组和对象，深拷贝用 copyInto
     struct Value {
         std::variant<long long, double, bool, std::nullptr_t, std::string, std::shared_ptr<Array>,
-                     std::shared_ptr<Object>, std::shared_ptr<const Multi>>
+                     std::shared_ptr<Object>, std::shared_ptr<const Multi>, None>
             data = 0LL;
 
         Array* array() const;
         Object* object() const;
         const Multi* multi() const;
+        bool isNone() const { return std::holds_alternative<None>(data); }
         bool isContainer() const { return array() || object(); }
         const char* typeName() const;
     };

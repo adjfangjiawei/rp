@@ -27,10 +27,12 @@ namespace rp {
         std::ostream& output;
         CellTracker tracker;
         std::unordered_map<std::string, Ref> variables;
+        bool hasSuperscripts = false;  // 定义过 a↑b 这样的变量
 
         // evaluate 的结果与变量无关；view 对路径不作复制，只能在变量被修改之前使用
         Value evaluate(const Expr& expr);
         Value view(const Expr& expr);
+        Value copyOf(const Path& path);
         Value evaluateArrow(const ArrowExpr& chain);
 
         // 字面量及其元素。linking 为真时处于 bind 之内，变量按引用放入
@@ -47,6 +49,7 @@ namespace rp {
         static Value valueAt(const Place& place, const Path& path);
         void write(const Path& path, Value value, bool toValue);
         void assign(const AssignStmt& stmt);
+        void reset(const AssignStmt& stmt);
         void bind(const BindStmt& stmt);
 
         // create 为真时补上缺少的变量、键和数组元素；toValue 为真时总是指向值

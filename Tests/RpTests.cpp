@@ -46,7 +46,7 @@ namespace {
         check("a=5\nb=a*2+1\na=b-a\nprint a print b", "6\n11\n");
         check("a=1;a=a+1;print(a)", "2\n");
         check("while b<1{b↑a↑} print a", "1\n");
-        check("while i<3{i↑x=i*i}print x print i", "9\n3\n");
+        check("while i<3{i↑ x=i*i}print x print i", "9\n3\n");
         check("while i<3{ j=0 while j<4{j↑n↑} i↑ } print n", "12\n");
         check("while 0{a↑} print a", "0\n");
         check("while(b<3){b↑}print b", "3\n");
@@ -57,7 +57,7 @@ namespace {
 
     void testExpressions() {
         check("print 1+2*3 print (1+2)*3 print 10-3-2", "7\n9\n5\n");
-        check("print -7/2 print 7%3", "-3\n1\n");
+        check("print -7//2 print 7%3", "-3\n1\n");
         check("print 1+1==2 print 3!=3 print 2>=3 print 1==1.0", "1\n0\n0\n1\n");
         check("print 1.5+1 print 3.0 print 1e3 print 7.0/2", "2.5\n3.0\n1000.0\n3.5\n");
         check("print 9223372036854775807 print -9223372036854775808", "9223372036854775807\n-9223372036854775808\n");
@@ -85,7 +85,7 @@ namespace {
         check("b↑\na=7\nprint b", "1\n");
         check("a=5\nb↑\na↑\nprint b", "1\n");
         checkError("a↑5↑", "左侧必须是变量");
-        checkError("a↑↑", "1:3");
+        check("a↑↑ print a", "2\n");
     }
 
     void testArrowExpression() {
@@ -99,6 +99,66 @@ namespace {
         check(init + "print a↑*2 print -b↑", "22\n-21\n");
         check("while i↑<3{} print i", "3\n");
         check("a=1 a↑(a↑) print a", "3\n");
+    }
+
+    void testDivision() {
+        check("a=7 b=2 print a/b print a/↑b print a//b print 6/2", "3.5\n3\n3\n3.0\n");
+        check("a=-7 print a//2 print 7.5//2 print (a+1)//(2) print a//-2 print 8//2//2", "-3\n3.0\n-3\n3\n2\n");
+        // 前后留有空白，或后面不是操作数时是注释
+        check("a=7 print a // 2\nprint a //2\nprint a// 2\nprint a//\nprint \"s\"//2\nb↑//2\nprint b//", "7\n7\n7\n7\ns\n1\n");
+        check("a=[9] print a[0]//2 print a.0//2", "4\n4\n");
+        checkError("print 1//0", "除数为0");
+        checkError("print 1/↑0", "除数为0");
+        checkError("print -9223372036854775808//-1", "整数溢出");
+        checkError("print 1*↑2", "");
+    }
+
+    void testReset() {
+        const std::string all = "a=5 b=1.5 c=\"x\" d=true e=[1] f={\"x\":1} g=null h=e i=x↑y↑ ";
+        check(all + "a=;b=,c= print c d=\ne=;f=;g=;h=;i=;j= print [a,b,c,d,e,f,g,h,j] print i",
+              "\n[0,0.0,\"\",false,[],{},null,[],none]\n0,0\n");
+        check("while i<1{i↑ a=}print a", "none\n");
+        check("a=;b↑a print b b=5 b↑a print b a↑ print a", "0\n5\n1\n");
+        check("a=\"x\" a=;b↑a print b b=\"y\" b↑a print b print \"p\"+\"q\"", "0\ny\npq\n");
+        check("a= print a==none print 3-a print a-3 print a+a", "1\n3\n-3\nnone\n");
+        check("a=;a.x=1 print a b= print b[2] b[1]=1 print b", "{\"x\":1}\n0\n[0,1]\n");
+        check("a={\"x\":5} a.x=;a.y=;print a a.\"x\"=;print a", "{\"x\":0,\"y\":none}\n{\"\":0,\"y\":none}\n");
+        check("a={x:5} a.x=\"k\" a.x=:,print a a.x=;print a", "{\"k\":0}\n{\"\":0}\n");
+        check("a={\"x\":[1]} a.x bind b b= print a", "{\"x\":[]}\n");
+        checkError("a=[1] a=;b↑a", "无法对整数和数组");
+        checkError("a={} b= print a+b", "无法对对象和none");
+        checkError("none=1", "");
+    }
+
+    void testDownArrow() {
+        const std::string init = "a=10 b=3 c=4 ";
+        check(init + "a↓ print a a↓b print a a↓5 print a print b↓c↓", "9\n6\n1\n2,3\n");
+        check(init + "a↓↑b print a a↑↑b print a a↓↓↑b print a", "10\n16\n13\n");
+        check(init + "a↓↑b↑c print a print b print c", "10\n7\n4\n");
+        check(init + "a↓↓b↓c print a print b", "8\n-1\n");
+        check(init + "a↓↑a print a", "0\n");
+        check(init + "a↑↑a print a", "40\n");
+        check(init + "a↓↓(b↑c) print a print b", "-4\n7\n");
+        check(init + "print a↓(b↓c) print b a↑↓ print a a↓c=1 print a print c", "11\n-1\n11\n10\n1\n");
+        check("a=[5,6] a[i↑]↓↓2 print a print i", "[5,2]\n1\n");
+        checkError("a↓↑5↓", "左侧必须是变量");
+    }
+
+    void testPowerNames() {
+        check("a↑5=5 print aaaaaa print a", "5\n0\n");
+        check("a↑=1 b↑↑=2 ab↑1=3 a↑0=4 print aa print bbb print abab print a", "1\n2\n3\n4\n");
+        // a↑a 整体是一个名字，定义后紧凑写出即取它；加空格或括号仍是运算
+        check("a=2 a↑a=5 print a↑a print a a↑ a print a a↑(a) print a print a↑a+1", "5\n2\n4\n8\n6\n");
+        check("a=2 print a↑a a↑a=a↑a print a↑a", "4\n8\n");
+        check("a↑b↑c=5 print a↑b↑c print a↑b print a", "5\n0\n0\n");
+        check("a↑b=[1] c=a↑b c[0]=2 print a↑b print c", "[1]\n[2]\n");
+        check("a↑b↑2=7 print a↑bbb", "7\n");
+        check("a↑b= print a↑b", "none\n");
+        // 有空格时是两条语句
+        check("b↑ a=7 print a print b c↑ a↑b=3 print c print a↑b", "7\n1\n1\n3\n");
+        checkError("a↑99999999999999999999999=1", "名字不能过长");
+        checkError("a↑9999999=1", "名字不能过长");
+        checkError("a↑1.5=1", "必须是整数");
     }
 
     void testMultiValue() {
@@ -338,7 +398,7 @@ namespace {
     }
 
     void testSyntaxErrors() {
-        for (const char* source : {"a", "print", "a=", "↑a", "while a<1{a↑", "}", "print (a", "a b", "print=1", "a.", "a.x", "a.x bind", "a=1:",
+        for (const char* source : {"a", "print", "a= )", "a= b=1", "↓a", "↑a", "while a<1{a↑", "}", "print (a", "a b", "print=1", "a.", "a.x", "a.x bind", "a=1:",
                                    "json=1", "a @ b", "a=1；", "/* x", "print 0x10"}) {
             checkError(source, "");
         }
@@ -355,6 +415,10 @@ int main(int argc, char* argv[]) {
     testArrowStatement();
     testArrowExpression();
     testMultiValue();
+    testDivision();
+    testReset();
+    testDownArrow();
+    testPowerNames();
     testJson();
     testKeys();
     testBind();

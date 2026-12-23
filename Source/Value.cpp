@@ -101,6 +101,8 @@ namespace rp {
                     writeJson(out, member.value->value, depth + 1, location);
                 }
                 out += '}';
+            } else if (value.isNone()) {
+                out += "none";
             } else {
                 out += "null";
             }
@@ -323,7 +325,7 @@ namespace rp {
     }
 
     const char* Value::typeName() const {
-        static const char* names[] = {"整数", "浮点数", "布尔值", "null", "字符串", "数组", "对象", "多值"};
+        static const char* names[] = {"整数", "浮点数", "布尔值", "null", "字符串", "数组", "对象", "多值", "none"};
         return names[data.index()];
     }
 
