@@ -27,6 +27,7 @@ namespace rp {
         std::ostream& output;
         CellTracker tracker;
         std::unordered_map<std::string, Ref> variables;
+        int scratchCount = 0;  // 正在使用的临时变量个数，见 evaluateArrow
 
         // evaluate 的结果与变量无关；view 对路径不作复制，只能在变量被修改之前使用
         Value evaluate(const Expr& expr);

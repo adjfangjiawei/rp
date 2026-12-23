@@ -84,7 +84,7 @@ namespace {
         check("b↑ a=7 print a print b", "7\n1\n");
         check("b↑\na=7\nprint b", "1\n");
         check("a=5\nb↑\na↑\nprint b", "1\n");
-        checkError("a↑5↑", "左侧必须是变量");
+        checkError("a↑5↑", "必须是变量");
         check("a=3 a↑↑ print a", "3\n");
     }
 
@@ -137,11 +137,11 @@ namespace {
         check(init + "a↓↑b↑c print a print b print c", "10\n7\n4\n");
         check(init + "a↓↑a print a", "0\n");
         check(init + "a↓↑↓(b↑c) print a print b", "3\n7\n");
-        check(init + "print a↓(b↓c) print b a↑↓ print a a↓c=1 print a print c", "11\n-1\n11\n10\n1\n");
+        check(init + "print a↓(b↓c) print b a↑↓ print a a↓ c=1 print a print c", "11\n-1\n11\n10\n1\n");
         check("a=[5,6] a[i↑]↓↑↑2 print a print i", "[5,8]\n1\n");
-        checkError("a↓↑5↓", "左侧必须是变量");
-        checkError("a↓↓", "暂不支持");
-        checkError("a↑↓↓b", "暂不支持");
+        checkError("a↓↑5↓", "必须是变量");
+        check("a=9 b=2 a↓↓ print a a↓↓b print a a↑↓↓b print a", "7\n3\n1\n");
+        checkError("a↓c=1", "只能有 '↑'");
     }
 
     void testPowers() {
@@ -225,15 +225,66 @@ namespace {
         check("i=0 a=[1,2] a[i↑]→b print b print i a[i]←→a[i-1] print a", "2\n1\n[2,1]\n");
         check("a←→a print a a←→b print b", "0\n0\n");
 
-        for (const char* source : {"a→↑↓←↑b", "a→→", "a→→b", "a←b", "a←", "←a", "a↑→b", "a→↑b", "↑a", "a→b↑", "a→↓", "→→a"}) {
-            checkError(source, "尚未定义");
-        }
-        checkError("a→b=1", "尚未定义");
+        // a←b 与 a→b 对称；交换的结果是元组
+        check(init + "a←b print @a,b@ a←b+5 print a a←b←c" + dump, "2,2\n7\n2,3,3\n");
+        check("a=[1] a←a[0] print a b←[2] c←b c[0]=3 print b", "1\n[2]\n");
+        check(init + "print a←→b print a==2 x=a←→b print x a←→b→c print c print (a←→b)*2", "2,1\n1\n1,2\n2,1\n2,4\n");
+        check("a=1 b=2 c=3 print a←→b←→c", "2,3,1\n");
+
+        for (const char* source : {"←a", "↑a", "↑↓a", "→→a", "→↑a", "a→b↑", "a←→b↑"}) checkError(source, "尚未定义");
+        checkError("a←", "");
+        checkError("a↑←", "缺少右侧");
+        checkError("5←a", "左侧必须是变量");
+        for (const char* source : {"a→b=1", "a→b bind c", "a↓b=1", "a↓=1", "a↑→b.x=1", "a←2=1"}) checkError(source, "只能有 '↑'");
         checkError("a→5", "右侧必须是变量");
-        checkError("5←→a", "左侧必须是变量");
+        checkError("5←→a", "必须是变量");
         checkError("a←→5", "右侧必须是变量");
         checkError("5", "应为语句");
         checkError("(a)", "应为语句");
+    }
+
+    void testCombinedArrows() {
+        const std::string init = "a=2 b=5 ";
+        const std::string dump = " print @a,b@";
+        // 依次执行：右侧只作用于末尾一段，中间的 ↑ ↓ 加减1
+        check(init + "a→↑↓←↑b" + dump, "4,2\n");
+        check(init + "print a→↑b" + dump, "4\n4,2\n");
+        check(init + "a↑→b" + dump, "3,3\n");
+        check(init + "a↑↑↑→↓b" + dump, "0,2\n");
+        check(init + "a←↑b" + dump, "10,5\n");
+        check(init + "a↓←b" + dump, "5,5\n");
+        check(init + "a→↓↑b" + dump, "2,2\n");
+        check(init + "a↑→↑↑b" + dump, "9,3\n");
+        check(init + "a←→←b" + dump, "5,5\n");
+        check(init + "a→←↑b" + dump, "4,2\n");
+        check(init + "a→↑ print a a↑→;print a" + dump, "3\n4\n4,5\n");
+        check(init + "a↑→b↑" + dump, "3,6\n");
+        check(init + "a←↑(b) print a a→b" + dump, "10\n10,10\n");
+        check("a=[1,2] i=0 a[0]↑→a[1] print a", "[2,2]\n");
+        checkError("a=2 a→↑5", "右侧必须是变量");
+        checkError("a→→→b", "没有意义");
+        checkError("a←←←", "没有意义");
+        checkError("a↑←←←2", "没有意义");
+
+        // 移位
+        check("print 20←← print 20→→ print 25→→ print 20←←2 print 1234→→2 print 7→→9", "200\n2\n2\n2000\n12\n0\n");
+        check("print 1.5←← print 15.0→→2 print -25→→ print 0←←99", "15.0\n0.15\n-2\n0\n");
+        check("a=20 a←← print a a→→2 print a n=3 print a←←n", "200\n2\n2000\n");
+        check("a=\"hello\"←←1 print a+\"|\" print (\"hello\"→→2)+\"|\" print (\"ab\"←←9)+\"|\"", "ello |\n  hel|\n  |\n");
+        check("print (\"你好吗\"←←)+\"|\" print (\"你好吗\"→→)+\"|\"", "好吗 |\n 你好|\n");
+        check("a=2 b=3 a↑→→b print a a=2 a←←↑b print a print (1→←2)←←", "0\n23\n10,20\n");
+        checkError("print \"hello\"←←\"h\"", "位数必须是非负整数");
+        checkError("a=[1] a←←", "无法移动数组");
+        checkError("a=1 a←←99", "整数溢出");
+
+        // 左侧可以是值，结果不影响任何变量
+        check("print 2↑↑↑4 print 5↑ print 2↑3 print (1+2)↑↑2 print -2↑↑↑2 a=\"x\"↑\"y\" print a", "16\n6\n5\n6\n-4\nxy\n");
+        check("b=1 print 2↑b↑ print b print 5↑→b print b print 2↑(3↑(4↑))", "3,2\n2\n6\n6\n10\n");
+        checkError("2↑3", "应为语句");
+        checkError("print 6/↓2", "");
+        checkError("print 6/→2", "");
+        checkError("a.", "");
+        checkError("a↑b.", "");
     }
 
     void testTuple() {
@@ -298,7 +349,7 @@ namespace {
         check("a=1 a+1 a-1 a+b<3 print a", "1\n");
         checkError("x=(a↑b↑) y=(a↑b↑c↑) print x+y", "个数不同");
         checkError("x=(a↑b↑) while x{}", "循环条件不能是元组");
-        checkError("a↑(b)↑", "左侧必须是变量");
+        checkError("a↑(b)↑", "必须是变量");
     }
 
     void testJson() {
@@ -544,6 +595,7 @@ int main(int argc, char* argv[]) {
     testVariable();
     testFlow();
     testTuple();
+    testCombinedArrows();
     testJson();
     testKeys();
     testBind();

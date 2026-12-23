@@ -46,10 +46,21 @@ namespace rp {
         ExprPtr rhs;
     };
 
-    // 箭头链中的一项：依次以每个箭头修改目标，产生它的新值；没有 amount 时加减1，两个以上的 ↑ 则保持原值
+    // 箭头串中的一步。正数 n 为连续 n 个 ↑：1 加、2 乘、3 乘方、4 以上为逐层迭代
+    namespace arrow {
+        constexpr int down = 0;         // ↓    a=a-b
+        constexpr int right = -1;       // →    b=a
+        constexpr int left = -2;        // ←    a=b
+        constexpr int shiftRight = -3;  // →→   右移
+        constexpr int shiftLeft = -4;   // ←←   左移
+    }  // namespace arrow
+
+    // 箭头链中的一项：依次执行 ops 修改目标，产生它的新值。
+    // amount 只用于末尾的一段竖直箭头或移位，其余的加减1、移1位，两个以上的 ↑ 则保持原值
     struct ArrowStep {
         Path target;
-        std::vector<int> ops;  // 0 为 ↓，n 为连续 n 个 ↑：1 加、2 乘、3 乘方、4 以上为逐层迭代
+        ExprPtr base;  // 左侧是值而不是变量时使用，此时没有 target
+        std::vector<int> ops;
         ExprPtr amount;
         Location location;
     };
@@ -70,7 +81,8 @@ namespace rp {
         enum Kind {
             Nothing,  // a→    空操作
             Assign,   // a→b   b=a
-            Swap,     // a←→b  交换
+            Take,     // a←b   a=b
+            Swap,     // a←→b  交换，结果是两者组成的元组
             Join      // a→←b  组成元组
         } kind;
         ExprPtr operand;
