@@ -1,9 +1,20 @@
-// 端到端测试：执行源码并比较输出
+// 端到端测试：执行源码并比较输出。给出编译命令时，再把所有用例编译为 LLVM IR 执行，与解释执行的结果比较
+#include <algorithm>
+#include <atomic>
+#include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
+#include <mutex>
+#include <random>
+#include <set>
 #include <sstream>
 #include <string>
+#include <thread>
+#include <vector>
 
+#include "CodeGenerator.h"
 #include "Interpreter.h"
 #include "Parser.h"
 
@@ -11,8 +22,10 @@ namespace {
 
     int total = 0;
     int failures = 0;
+    std::set<std::string> sources;  // 执行过的所有源码
 
     std::string run(const std::string& source) {
+        sources.insert(source);
         std::ostringstream output;
         try {
             rp::Interpreter(output).run(rp::parse(source));
@@ -865,6 +878,25 @@ namespace {
         check(init + "while a→←↑b;n<1{n↑ print @a,b@} print @a,b@", "7,10\n2,5\n");
     }
 
+    // 编译时整数运算直接内联，变量不是整数、溢出或除数为0时改由运行时计算
+    void testIntegers() {
+        check("a=1.5 b=2 c=a*b+1 a=a+1 if a>b{print c} if a<b{} else{print a}", "4.0\n2.5\n");
+        check("a=\"x\" a↑\"y\" b=3 b↑b b↓1 print a print b c↓b print c print c%3 print c//-2", "xy\n5\n-5\n-2\n2\n");
+        check("a=9223372036854775806 a↑ print a print a>5>=5>-1 print a!=a print -1*a", "9223372036854775807\n1\n0\n-9223372036854775807\n");
+        check("k=1 a={bind k:2} k↑ k=k+1 print a k=\"n\" print a if k=\"n\"{print 1}", "{\"3\":2}\n{\"n\":2}\n1\n");
+        check("a=1 b=[0] b[0] bind a a↑ a=a*5 print b while a=a+1;a<13{a↑ print a} print a", "[5]\n7\n8\n9\n10\n11\n12\n13\n5\n");
+        check("a=1 if a=7,b=a↑2,c=a+b;c>20{} else if a<5{} else{print @a,b,c@} print a print b a↑ print a", "9,9,18\n1\n0\n2\n");
+        check("while i:0→3←1→3{while j:i→2{print i*10+j} if i%2=0{print i}}", "0\n1\n0\n11\n2\n11\n2\n11\n2\n");
+        check("a=1 while a→3←0→2{s=s*10+1} print s", "1111111\n");
+        check("a=5 b=a>3 c=(a>3)+(a<=5)*2-(a==5) print @b,c,a↑b,a↓3@", "1,2,6,3\n");
+        check("n=1 while n<200000{n↑ a={n} t=\"s\"} print a print t", "{200000}\ns\n");
+        checkError("a=9223372036854775807\na↑", "2:2 整数溢出");
+        checkError("a=9223372036854775807 if a+1>0{}", "整数溢出");
+        checkError("a=-9223372036854775808 b=a//-1", "整数溢出");
+        checkError("print 1 a=5%b", "除数为0");
+        checkError("a=[1] if a>0{}", "比较大小");
+    }
+
     void testSyntaxErrors() {
         for (const char* source : {"a", "print", "a= )", "a= b=1", "↓a", "↑a", "while a<1{a↑", "}", "print (a", "a b", "print=1", "a.", "a.x", "a.x bind", "a=1:",
                                    "json=1", "a @ b", "a=1；", "/* x", "print 0x10"}) {
@@ -873,6 +905,63 @@ namespace {
         checkError("a↑b↑ )", "1:6 ");
         checkError("a=1\n变量 )", "2:4 ");
         checkError("a=\"\xff\"", "UTF-8");
+    }
+
+    std::string readFile(const std::filesystem::path& path) {
+        std::ifstream file(path, std::ios::binary);
+        return {std::istreambuf_iterator<char>(file), {}};
+    }
+
+    // command 把 .ll 与运行时库 library 编译并链接为可执行文件。比较标准输出、标准错误和退出码
+    void testCompiled(const std::string& command, const std::string& library) {
+        const auto directory = std::filesystem::temp_directory_path() / ("rp-llvm-" + std::to_string(std::random_device{}()));
+        std::filesystem::create_directory(directory);
+        const std::vector<std::string> cases(sources.begin(), sources.end());
+        std::atomic<size_t> next = 0;
+        std::mutex mutex;
+
+        auto work = [&] {
+            for (size_t i = next++; i < cases.size(); i = next++) {
+                const std::string& source = cases[i];
+                const std::string base = (directory / std::to_string(i)).string();
+                std::string code;
+                std::ostringstream output;
+                std::ostringstream errors;
+                std::string status = "0";
+                {
+                    std::lock_guard lock(mutex);  // Runtime 不支持多线程
+                    try {
+                        rp::Program program = rp::parse(source);
+                        code = rp::generateIR(program, "测试.rp", source);
+                        rp::Interpreter(output).run(program);
+                    } catch (const rp::Error& error) {
+                        if (code.empty()) continue;  // 语法错误，没有可执行的程序
+                        rp::report(errors, "测试.rp", source, error);
+                        status = "1";
+                    }
+                }
+                std::ofstream(base + ".ll", std::ios::binary) << code;
+                const std::string compile = command + " \"" + base + ".ll\" \"" + library + "\" -o \"" + base + "\" 2>\"" + base + ".log\"";
+                std::string failure;
+                if (std::system(compile.c_str()) != 0) {
+                    failure = "编译失败: " + readFile(base + ".log");
+                } else {
+                    const std::string execute = "\"" + base + "\" >\"" + base + ".out\" 2>\"" + base + ".err\"; echo $? >\"" + base + ".status\"";
+                    if (std::system(execute.c_str()) != 0) failure = "无法执行";
+                    std::string actual = readFile(base + ".out") + readFile(base + ".err") + readFile(base + ".status");
+                    if (actual != output.str() + errors.str() + status + "\n") failure = "编译后的结果: " + actual;
+                }
+                std::lock_guard lock(mutex);
+                ++total;
+                if (failure.empty()) continue;
+                ++failures;
+                std::cerr << "失败: " << source.substr(0, 200) << "\n  解释执行: " << output.str() << errors.str() << "\n  " << failure << '\n';
+            }
+        };
+        std::vector<std::thread> threads;
+        for (unsigned i = 0; i < std::max(1u, std::thread::hardware_concurrency()); ++i) threads.emplace_back(work);
+        for (std::thread& thread : threads) thread.join();
+        std::filesystem::remove_all(directory);
     }
 
 }  // namespace
@@ -902,8 +991,10 @@ int main(int argc, char* argv[]) {
     testElse();
     testSets();
     testElements();
+    testIntegers();
     testSyntaxErrors();
     if (argc > 1) testDocument(argv[1]);
+    if (argc > 3) testCompiled(argv[2], argv[3]);
     std::cout << total - failures << "/" << total << " 通过\n";
     return failures == 0 ? 0 : 1;
 }

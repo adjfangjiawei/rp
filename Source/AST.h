@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <memory>
 #include <optional>
 #include <string>
@@ -35,6 +36,14 @@ namespace rp {
         std::string name;
         std::vector<Segment> segments;
         Location location;
+
+        // 运行时查到的变量，epoch 相符时有效，免去再次按名字查找
+        mutable Ref* cached = nullptr;
+        mutable unsigned long long epoch = 0;
+
+        bool hasComputedIndex() const {
+            return std::any_of(segments.begin(), segments.end(), [](const Segment& s) { return s.index != nullptr; });
+        }
     };
 
     struct NegateExpr {
@@ -45,6 +54,9 @@ namespace rp {
         BinaryOp op;
         ExprPtr lhs;
         ExprPtr rhs;
+
+        // 右侧可能用箭头修改左侧的变量，只有确定不会时，左侧才免去复制
+        inline bool canViewLeft() const;
     };
 
     // 连续的大小比较 a>b>c，即 a>b 且 b>c，每个操作数只求值一次
@@ -113,6 +125,9 @@ namespace rp {
         ExprPtr first;
         bool clear;  // →a：先清空 a
         std::vector<FlowStep> steps;
+
+        // 左侧的元组或配对是一组变量，而不只是一个值
+        inline bool startsWithTargets() const;
     };
 
     // 元组 @1,3@
@@ -150,6 +165,16 @@ namespace rp {
         std::variant<LiteralExpr, Path, NegateExpr, BinaryExpr, CompareExpr, ArrowExpr, AccessExpr, PairExpr, FlowExpr, TupleExpr, ArrayExpr, SetExpr, ObjectExpr, BindExpr> node;
     };
 
+    inline bool BinaryExpr::canViewLeft() const {
+        auto* path = std::get_if<Path>(&rhs->node);
+        return path ? !path->hasComputedIndex() : std::holds_alternative<LiteralExpr>(rhs->node);
+    }
+
+    inline bool FlowExpr::startsWithTargets() const {
+        bool modified = !steps.empty() && (steps[0].kind == FlowStep::Take || steps[0].kind == FlowStep::Clear);
+        return modified || std::holds_alternative<PairExpr>(first->node);
+    }
+
     struct PrintStmt {
         ExprPtr value;
     };
@@ -176,6 +201,21 @@ namespace rp {
         std::optional<Path> name;
         std::vector<ExprPtr> bounds;
         std::vector<bool> forward;  // 相邻两个边界之间是 → 还是 ←，比 bounds 少一项
+
+        struct Segment {
+            size_t from, to;  // bounds 的下标
+        };
+
+        std::vector<Segment> segments() const {
+            std::vector<Segment> result;
+            for (size_t begin = 0; begin < forward.size();) {
+                size_t end = begin + 1;
+                while (end < forward.size() && forward[end] == forward[begin]) ++end;
+                result.push_back(forward[begin] ? Segment{begin, end} : Segment{end, begin});
+                begin = end;
+            }
+            return result;
+        }
     };
 
     // while、if 与 '{' 之间的部分：[初始化;] 条件。初始化改动的变量只在这条语句内有效

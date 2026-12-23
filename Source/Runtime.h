@@ -1,0 +1,161 @@
+#pragma once
+
+#include <memory>
+#include <optional>
+#include <ostream>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#include "AST.h"
+
+namespace rp {
+
+    // 变量和各种运算的语义，由解释器和编译出的程序共用。所有变量共用一个作用域，运行时错误抛出 Error。
+    // 传入的路径都已求出下标，不再含有表达式。不存在的位置读到缺省值：值为0，键名为 ""
+    class Runtime {
+      public:
+        explicit Runtime(std::ostream& output) : output(output) { renewEpoch(); }
+
+        // 元组中的一项：变量，或者一个值
+        struct Slot {
+            std::optional<Path> path;
+            Value value;
+        };
+
+        // 求值得到的操作数：变量、与元组各项绑定的多个变量，或者一个值
+        struct Operand {
+            const Path* path = nullptr;  // 指向语法树或常量中的路径，免去复制
+            std::optional<Path> storage;
+            std::vector<Slot> slots;
+            Value value;
+
+            Operand() = default;
+            Operand(Value value) : value(std::move(value)) {}
+            Operand(const Path* path) : path(path) {}
+            Operand(Path path) : storage(std::move(path)) {}
+
+            bool isPath() const { return path || storage; }
+            const Path& ref() const { return storage ? *storage : *path; }
+        };
+
+        // 正在执行的箭头串：左侧已求值，右侧还没有
+        struct Arrow {
+            const int* ops = nullptr;
+            size_t count = 0;
+            Location location;
+            Operand target;
+            bool variable = false;     // 左侧是变量
+            std::vector<Slot> bound;   // 左侧是元组时，与各项绑定的变量
+            std::vector<size_t> sizes;  // 各项占用的个数
+            Value initial;              // 求右侧之前的值
+            int scratchBegin = 0;
+
+            bool modifies(size_t begin) const;
+        };
+
+        // 正在构造的对象字面量
+        struct ObjectBuilder {
+            std::shared_ptr<Object> object = std::make_shared<Object>();
+            std::unordered_map<std::string, size_t> index;
+            bool stable = true;  // 含有绑定的键时，键名在求值过程中可能变化，不能使用 index
+            Member pending;      // 已确定键名，等待它的值
+            Location location;
+        };
+
+        void print(const Value& value, Location location);
+
+        // 运算
+        static Value arithmetic(BinaryOp op, const Value& lhs, const Value& rhs, Location location);
+        static Value negate(const Value& value, Location location);
+        static bool truth(const Value& value, Location location);
+        static long long rangeBound(const Value& value, Location location);
+
+        // 初始化改动的变量在 endLocals 之前换成副本，restoreLocals 时恢复
+        void beginLocals();
+        void endLocals();
+        void restoreLocals();
+
+        // load 的结果与变量无关；view 对变量不作复制，只能在变量被修改之前使用
+        Value load(const Operand& operand);
+        Value view(const Operand& operand);
+        Value copyOf(const Path& path);
+        Value read(const Path& path);
+
+        // 不含下标的变量是整数时，返回它的地址，否则为空。writable 表示要修改它，此时也不能有其他需要处理的事情
+        long long* integerCell(const Path& path, bool writable);
+
+        // a←→b、a→←b 与元组
+        void appendSlots(std::vector<Slot>& slots, const Operand& operand);
+        void appendSwapped(std::vector<Slot>& slots, const Operand& operand);
+        static void appendValue(Value& tuple, const Value& value);
+
+        // 箭头串。ops 须在 finishArrow 之前保持有效；没有右侧时 amount 为空
+        Arrow beginArrow(Operand left, const int* ops, size_t count, Location location);
+        Value finishArrow(Arrow& arrow, const Operand* amount, bool needResult);
+        Value insert(const Value& container, const Value& element, Location location);  // a→→→x
+        Value remove(const Value& container, const Value* element, Location location);  // a←←←x，没有 x 时移除最后一个
+
+        // 单独的 → ←。state 是当前的左侧，每一步之后变为下一步的左侧
+        void flowClear(const Operand& state);
+        void flowAssign(Operand& state, Operand target, Location location);
+        void flowTake(Operand& state, Operand source, Location location);
+
+        // JSON 字面量
+        Ref itemOf(const Operand& operand, Location location);  // 作为数组元素或对象的值
+        void objectKey(ObjectBuilder& builder, const std::string& name, bool quoted, bool bound, Location location);
+        void objectValue(ObjectBuilder& builder, Ref value);
+
+        Value access(Value base, const Path& path);
+        static void setIndex(Segment& segment, const Value& index, Location location);
+
+        // 赋值与绑定。toValue 为真时总是指向值而不是键名
+        void write(const Path& path, Value value, bool toValue);
+        void reset(const Path& path, bool toValue);                             // path=
+        void assignPath(const Path& target, const Path& source, bool toValue);  // target=source，保留内部的绑定关系
+        bool isFresh(const Path& target) const;  // 求右侧之前调用，结果传给 assign
+        void assign(const Path& target, Value value, bool toValue, bool fresh);
+        Ref link(const Path& path);  // 取得单元本身以供共用，不存在则补上
+        void bindCell(const Path& target, const Ref& cell, const Value& value);
+        void bind(const Path& left, const Path& right);
+
+      private:
+        // 路径所指的单元；ref 为空表示不存在。key 表示指向的是键名而不是值
+        struct Place {
+            Ref* ref = nullptr;
+            bool key = false;
+        };
+
+        std::ostream& output;
+        CellTracker tracker;
+        std::unordered_map<std::string, Ref> variables;
+        unsigned long long epoch;  // 每次移除变量后更换，使各路径中的缓存失效
+        int scratchCount = 0;  // 正在使用的临时变量个数
+
+        // 各层初始化改动的变量及其原来的单元，原来没有时为空
+        std::vector<std::vector<std::pair<std::string, Ref>>> saved;
+        bool localizing = false;
+
+        void renewEpoch();
+        Ref* findVariable(const Path& path);  // 只看变量名，不存在时为空
+        void localize(const std::string& name);
+        void useScratch(Arrow& arrow, Value value);
+        void writeBack(const Arrow& arrow);
+        Value tupleOf(const std::vector<Slot>& slots);
+        // 逐项赋值，单个值赋给每一项。sizes 为各项占用的个数，默认都是1
+        void spread(const Value& value, const std::vector<Slot>& targets, Location location, const std::vector<size_t>& sizes = {});
+        void swap(const Path& left, const Path& right);
+        Value detach(const Value& value, Location location);  // 与原值不共用单元的副本
+        Ref keyOf(const std::string& name, bool quoted, bool link, Location location);
+
+        // create 为真时补上缺少的变量、键和数组元素
+        Place locate(const Path& path, bool create, bool toValue = false);
+        // 从 place 开始逐段进入；created 表示 place 是刚补上的
+        Place walk(Place place, bool created, const Path& path, bool create, bool toValue);
+        long long indexOf(const Segment& segment, Location location);
+        Place descend(Value& container, const Segment& segment, Location location, bool create);
+        static Value valueAt(const Place& place, const Path& path);
+    };
+
+}  // namespace rp

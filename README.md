@@ -1,7 +1,7 @@
 # rp
 A rp language compiler
 
-写法紧凑的小语言，目前由 `rpc` 直接解释执行。
+写法紧凑的小语言，可由 `rpc` 直接执行，也可编译为 LLVM IR。
 
 ```
 while b<1{b↑a↑} print a      // 1
@@ -19,3 +19,19 @@ cmake -S . -B Build && cmake --build Build
 ./Build/bin/rpc Example/demo.rp
 ctest --test-dir Build
 ```
+
+## 编译为 LLVM IR
+
+`rpc` 自己生成文本形式的 IR，不依赖 LLVM。编译 IR 需要 LLVM 15 或更高版本的 `clang++`，并链接运行时库 `librpruntime.a`：
+
+```bash
+./Build/bin/rpc --emit-llvm Example/demo.rp -o demo.ll   # 不写 -o 时输出到标准输出
+clang++ -O2 demo.ll Build/librpruntime.a -o demo
+./demo
+```
+
+编译后的输出、错误信息和退出码与直接执行相同；语法错误在生成 IR 时报告，运行时错误在执行时报告。
+
+循环、分支和 64 位整数运算直接用 IR 表示，其余的值（实数、字符串、JSON、元组、集合等）和变量存取调用运行时库。整数运算溢出或变量不是整数时也转到运行时库。
+
+CMake 找到 `clang++` 时，`ctest` 还会把所有用例编译执行，与解释执行的结果逐个比较；可用 `-DRP_CLANG=路径` 指定。

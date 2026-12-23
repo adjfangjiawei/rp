@@ -1,45 +1,68 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
-#include <sstream>
 #include <string>
 
+#include "CodeGenerator.h"
 #include "Interpreter.h"
 #include "Parser.h"
 
 namespace {
 
-    void report(const std::string& filename, const std::string& source, const rp::Error& error) {
-        std::cerr << filename << ':' << error.location.line << ':' << error.location.column << ": 错误: " << error.what()
-                  << '\n';
-        std::istringstream lines(source);
-        std::string line;
-        for (int i = 0; i < error.location.line; ++i) {
-            line.clear();
-            std::getline(lines, line);
-        }
-        std::cerr << "  " << line << '\n';
+    int usage(const char* program) {
+        std::cerr << "用法: " << program << " <源文件>                          直接执行\n"
+                  << "      " << program << " --emit-llvm <源文件> [-o <输出>]  编译为 LLVM IR，默认写到标准输出\n";
+        return 1;
     }
 
 }  // namespace
 
 int main(int argc, char* argv[]) {
-    if (argc != 2) {
-        std::cerr << "用法: " << argv[0] << " <源文件>\n";
-        return 1;
+    std::string input;
+    std::string output;
+    bool compile = false;
+    for (int i = 1; i < argc; ++i) {
+        std::string argument = argv[i];
+        if (argument == "--emit-llvm") {
+            compile = true;
+        } else if (argument == "-o" && output.empty() && i + 1 < argc) {
+            output = argv[++i];
+        } else if (input.empty() && !argument.starts_with("-")) {
+            input = argument;
+        } else {
+            return usage(argv[0]);
+        }
     }
-    std::ifstream file(argv[1], std::ios::binary);
+    if (input.empty() || (!output.empty() && !compile)) return usage(argv[0]);
+
+    std::ifstream file(input, std::ios::binary);
     if (!file) {
-        std::cerr << "错误: 无法打开文件 " << argv[1] << '\n';
+        std::cerr << "错误: 无法打开文件 " << input << '\n';
         return 1;
     }
     std::string source(std::istreambuf_iterator<char>(file), {});
 
     try {
-        rp::Interpreter(std::cout).run(rp::parse(source));
+        rp::Program program = rp::parse(source);
+        if (!compile) {
+            rp::Interpreter(std::cout).run(program);
+            return 0;
+        }
+        std::string code = rp::generateIR(program, input, source);
+        if (output.empty()) {
+            std::cout << code;
+            return 0;
+        }
+        std::ofstream target(output, std::ios::binary);
+        target << code;
+        target.close();
+        if (!target) {
+            std::cerr << "错误: 无法写入文件 " << output << '\n';
+            return 1;
+        }
     } catch (const rp::Error& error) {
         std::cout.flush();
-        report(argv[1], source, error);
+        rp::report(std::cerr, input, source, error);
         return 1;
     }
     return 0;

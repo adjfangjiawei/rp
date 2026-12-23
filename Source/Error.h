@@ -1,7 +1,9 @@
 #pragma once
 
+#include <ostream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 namespace rp {
 
@@ -17,5 +19,8 @@ namespace rp {
 
         Error(Location loc, const std::string& message) : std::runtime_error(message), location(loc) {}
     };
+
+    // 输出“文件:行:列: 错误: 信息”和所在的源码行
+    void report(std::ostream& output, std::string_view filename, std::string_view source, const Error& error);
 
 }  // namespace rp

@@ -1,0 +1,264 @@
+// 供编译出的 LLVM IR 调用的 C 接口，与 CodeGenerator.cpp 中的 signatures 一一对应。
+// 临时值 Operand 在程序开始时分配，IR 只传递指针；每个函数取走参数中的值，另有说明的除外。
+// 错误仍以 C++ 异常抛出，穿过生成的函数，由 rp_run 报告
+#include <deque>
+#include <iostream>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "Runtime.h"
+
+using rp::Location;
+using rp::Path;
+using rp::Ref;
+using rp::Runtime;
+using rp::Segment;
+using rp::Value;
+using Operand = rp::Runtime::Operand;
+
+namespace {
+
+    struct Program {
+        Runtime runtime{std::cout};
+        std::deque<Path> paths;  // 地址不变
+        std::deque<Operand> operands;
+
+        // 可以嵌套的求值过程，最内层在末尾
+        std::vector<Runtime::Arrow> arrows;
+        std::vector<Runtime::ObjectBuilder> objects;
+        std::vector<Ref> cells;  // 已求值、尚未放入数组或对象的元素
+    };
+
+    std::unique_ptr<Program> program;
+
+    void clear(Operand& operand) {
+        operand.path = nullptr;
+        operand.storage.reset();
+        operand.slots.clear();
+        operand.value.data = 0LL;
+    }
+
+    void set(Operand& operand, Value value) {
+        clear(operand);
+        operand.value = std::move(value);
+    }
+
+    Operand take(Operand& operand) {
+        Operand result = std::move(operand);
+        clear(operand);
+        return result;
+    }
+
+    Value takeView(Operand& operand) {
+        Value result = operand.isPath() ? program->runtime.read(operand.ref()) : std::move(operand.value);
+        clear(operand);
+        return result;
+    }
+
+    Ref takeCell() {
+        Ref cell = std::move(program->cells.back());
+        program->cells.pop_back();
+        return cell;
+    }
+
+}  // namespace
+
+extern "C" {
+
+// 执行 main 函数，返回进程的退出码
+int rp_run(void (*main)(), const char* filename, const char* source, long long size) {
+    int status = 0;
+    program = std::make_unique<Program>();
+    try {
+        main();
+        std::cout.flush();
+    } catch (const rp::Error& error) {
+        std::cout.flush();
+        rp::report(std::cerr, filename, {source, static_cast<size_t>(size)}, error);
+        status = 1;
+    }
+    program.reset();
+    return status;
+}
+
+// 临时值和路径，都在程序开始时建立
+Operand* rp_operand() { return &program->operands.emplace_back(); }
+
+Path* rp_path(const char* name, long long size, int line, int column) {
+    return &program->paths.emplace_back(Path{{name, static_cast<size_t>(size)}, {}, {line, column}});
+}
+
+void rp_segment(Path* path, int kind, const char* text, long long size) {
+    path->segments.push_back({static_cast<Segment::Kind>(kind), {text, static_cast<size_t>(size)}});
+}
+
+// 操作数
+void rp_integer(Operand* out, long long value) { set(*out, {value}); }
+void rp_double(Operand* out, double value) { set(*out, {value}); }
+void rp_boolean(Operand* out, int value) { set(*out, {value != 0}); }
+void rp_null(Operand* out) { set(*out, {nullptr}); }
+void rp_none(Operand* out) { set(*out, {rp::None{}}); }
+void rp_string(Operand* out, const char* text, long long size) {
+    set(*out, {std::string(text, static_cast<size_t>(size))});
+}
+
+void rp_variable(Operand* out, const Path* path) {
+    clear(*out);
+    out->path = path;
+}
+
+// 含有 [表达式] 的路径：先复制，再逐个填入求出的下标
+void rp_variable_copy(Operand* out, const Path* path) {
+    clear(*out);
+    out->storage = *path;
+}
+
+void rp_index(Operand* variable, long long position, Operand* index, int line, int column) {
+    Runtime::setIndex(variable->storage->segments[static_cast<size_t>(position)], takeView(*index), {line, column});
+}
+
+// 整数变量的地址，不是整数时为空；writable 见 Runtime::integerCell
+long long* rp_integer_cell(const Path* path, int writable) { return program->runtime.integerCell(*path, writable != 0); }
+
+void rp_load(Operand* operand) { set(*operand, program->runtime.load(*operand)); }
+
+// 运算
+void rp_print(Operand* value, int line, int column) { program->runtime.print(takeView(*value), {line, column}); }
+
+void rp_negate(Operand* value, int line, int column) {
+    set(*value, Runtime::negate(takeView(*value), {line, column}));
+}
+
+void rp_arithmetic(Operand* lhs, int op, Operand* rhs, int line, int column) {
+    Value left = takeView(*lhs);
+    lhs->value = Runtime::arithmetic(static_cast<rp::BinaryOp>(op), left, takeView(*rhs), {line, column});
+}
+
+// 结果不写入操作数；rhs 移到 lhs，用于连续比较
+int rp_compare(Operand* lhs, int op, Operand* rhs, int line, int column) {
+    Value left = takeView(*lhs);
+    lhs->value = takeView(*rhs);
+    return Runtime::truth(Runtime::arithmetic(static_cast<rp::BinaryOp>(op), left, lhs->value, {line, column}), {line, column});
+}
+
+int rp_truth(Operand* value, int line, int column) { return Runtime::truth(takeView(*value), {line, column}); }
+
+long long rp_range_bound(Operand* value, int line, int column) {
+    return Runtime::rangeBound(takeView(*value), {line, column});
+}
+
+// 初始化中的局部变量
+void rp_begin_locals() { program->runtime.beginLocals(); }
+void rp_end_locals() { program->runtime.endLocals(); }
+void rp_restore_locals() { program->runtime.restoreLocals(); }
+
+// 元组、集合与配对
+void rp_append_slots(Operand* out, Operand* operand) { program->runtime.appendSlots(out->slots, take(*operand)); }
+void rp_append_swapped(Operand* out, Operand* operand) { program->runtime.appendSwapped(out->slots, take(*operand)); }
+void rp_tuple(Operand* out) { set(*out, {std::make_shared<rp::Tuple>()}); }
+void rp_append_value(Operand* tuple, Operand* value) { Runtime::appendValue(tuple->value, takeView(*value)); }
+void rp_set(Operand* out) { set(*out, {std::make_shared<rp::Set>()}); }
+void rp_set_add(Operand* set, Operand* value, int line, int column) {
+    program->runtime.insert(set->value, takeView(*value), {line, column});
+}
+
+// 箭头串：在 begin 与 end 之间求右侧的值，没有右侧时 amount 为空
+void rp_arrow_begin(Operand* left, const int* ops, long long count, int line, int column) {
+    program->arrows.push_back(program->runtime.beginArrow(take(*left), ops, static_cast<size_t>(count), {line, column}));
+}
+
+void rp_arrow_end(Operand* out, Operand* amount, int needResult) {
+    Value result = program->runtime.finishArrow(program->arrows.back(), amount, needResult != 0);
+    program->arrows.pop_back();
+    if (amount) clear(*amount);
+    set(*out, std::move(result));
+}
+
+// 单独的 → ←，state 保留
+void rp_flow_clear(Operand* state) { program->runtime.flowClear(*state); }
+void rp_flow_assign(Operand* state, Operand* target, int line, int column) {
+    program->runtime.flowAssign(*state, take(*target), {line, column});
+}
+void rp_flow_take(Operand* state, Operand* source, int line, int column) {
+    program->runtime.flowTake(*state, take(*source), {line, column});
+}
+
+void rp_access(Operand* base, Operand* path) {
+    Value value = program->runtime.access(std::move(base->value), path->ref());
+    clear(*path);
+    set(*base, std::move(value));
+}
+
+// JSON：每个元素先放入 cells，再组成数组或对象
+void rp_item(Operand* operand, int line, int column) {
+    program->cells.push_back(program->runtime.itemOf(*operand, {line, column}));
+    clear(*operand);
+}
+
+void rp_link(Operand* variable) { program->cells.push_back(program->runtime.link(variable->ref())); }  // variable 保留
+
+void rp_cell(Operand* value) {
+    program->cells.push_back(rp::makeCell(std::move(value->value)));
+    clear(*value);
+}
+
+void rp_array(Operand* out, long long count) {
+    auto array = std::make_shared<rp::Array>();
+    auto begin = program->cells.end() - static_cast<std::ptrdiff_t>(count);
+    array->items.assign(begin, program->cells.end());
+    program->cells.erase(begin, program->cells.end());
+    set(*out, {std::move(array)});
+}
+
+void rp_object_begin() { program->objects.emplace_back(); }
+
+void rp_object_key(const char* name, long long size, int quoted, int bound, int line, int column) {
+    program->runtime.objectKey(program->objects.back(), {name, static_cast<size_t>(size)}, quoted != 0, bound != 0, {line, column});
+}
+
+void rp_object_value() { program->runtime.objectValue(program->objects.back(), takeCell()); }
+
+void rp_object_end(Operand* out) {
+    set(*out, {std::move(program->objects.back().object)});
+    program->objects.pop_back();
+}
+
+// 赋值与绑定
+void rp_write_integer(Operand* target, long long value) {  // target 保留
+    program->runtime.write(target->ref(), {value}, false);
+}
+
+void rp_reset(Operand* target, int toValue) {
+    program->runtime.reset(target->ref(), toValue != 0);
+    clear(*target);
+}
+
+void rp_assign_path(Operand* target, Operand* source, int toValue) {
+    program->runtime.assignPath(target->ref(), source->ref(), toValue != 0);
+    clear(*source);
+    clear(*target);
+}
+
+int rp_is_fresh(const Path* target) { return program->runtime.isFresh(*target); }
+
+void rp_assign(Operand* target, Operand* value, int toValue, int fresh) {
+    program->runtime.assign(target->ref(), std::move(value->value), toValue != 0, fresh != 0);
+    clear(*value);
+    clear(*target);
+}
+
+void rp_bind(Operand* left, Operand* right) {
+    program->runtime.bind(left->ref(), right->ref());
+    clear(*right);
+    clear(*left);
+}
+
+// 把 cells 末尾的值写入它前面由 rp_link 取得的单元
+void rp_bind_cell(Operand* target) {
+    Ref value = takeCell();
+    program->runtime.bindCell(target->ref(), takeCell(), value->value);
+    clear(*target);
+}
+
+}  // extern "C"
