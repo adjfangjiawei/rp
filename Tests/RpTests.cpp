@@ -110,7 +110,9 @@ namespace {
         checkError("print 1//0", "除数为0");
         checkError("print 1/↑0", "除数为0");
         checkError("print -9223372036854775808//-1", "整数溢出");
-        checkError("print 1*↑2", "");
+        check("print 2*↑10 print 2**10 print 2**3**2 print -2**2 print 2**-1 print 2*3**2 print 1.5**2", "1024\n1024\n512\n-4\n0.5\n18\n2.25\n");
+        check("a=2 print a*↑(1→←2) print -a*↑2 print a*↑b↑ print b print a", "2,4\n-4\n2\n1\n2\n");
+        checkError("print 1+↑2", "");
     }
 
     void testReset() {
@@ -231,9 +233,21 @@ namespace {
         check(init + "print a←→b print a==2 x=a←→b print x a←→b→c print c print (a←→b)*2", "2,1\n1\n1,2\n2,1\n2,4\n");
         check("a=1 b=2 c=3 print a←→b←→c", "2,3,1\n");
 
-        for (const char* source : {"←a", "↑a", "↑↓a", "→→a", "→↑a", "a→b↑", "a←→b↑"}) checkError(source, "尚未定义");
-        checkError("a←", "");
-        checkError("a↑←", "缺少右侧");
+        for (const char* source : {"→→a", "→↑a", "→a↑", "a←→b↑"}) checkError(source, "尚未定义");
+        checkError("↑a", "不能写在变量前面");
+        checkError("print ↓a", "不能写在变量前面");
+        checkError("a↑←→", "缺少右侧");
+        checkError("a→←↑", "缺少右侧");
+        // a← 清空，←a 没有效果
+        check(init + "a←;print a a=\"x\" a←\nprint a==\"\" b← c=9" + dump + " print b←", "0\n1\n\"\",0,9\n0\n");
+        check("z←;print z a=5 a↑← print a a←↑ print a", "none\n0\n1\n");
+        check(init + ";←a" + dump + " print ←a x=←a→b print x", "1,2,3\n1\n1\n");
+        // b 已有自己的箭头，所以 a→ 单独成项
+        check(init + "a→b↑" + dump, "1,3,3\n");
+        check(init + "a→b↑c" + dump, "1,5,3\n");
+        check(init + "a→b→c↑" + dump, "1,2,4\n");
+        check(init + "a←b↑" + dump, "0,3,3\n");
+        check(init + "print a→b↑", "1,3\n");
         checkError("5←a", "左侧必须是变量");
         for (const char* source : {"a→b=1", "a→b bind c", "a↓b=1", "a↓=1", "a↑→b.x=1", "a←2=1"}) checkError(source, "只能有 '↑'");
         checkError("a→5", "右侧必须是变量");
@@ -255,8 +269,22 @@ namespace {
         check(init + "a↓←b" + dump, "5,5\n");
         check(init + "a→↓↑b" + dump, "2,2\n");
         check(init + "a↑→↑↑b" + dump, "9,3\n");
-        check(init + "a←→←b" + dump, "5,5\n");
-        check(init + "a→←↑b" + dump, "4,2\n");
+        // 从左到右能合并的都合并，括号断开
+        check(init + "print a←→↑b" + dump, "7\n7,2\n");
+        check(init + "print a↑←→b" + dump, "5,3\n5,3\n");
+        check(init + "a←→←b" + dump, "2,2\n");
+        check(init + "print a→←↑b" + dump, "7,10\n2,5\n");
+        check(init + "a→←→b" + dump, "2,2,5\n");
+        check(init + "print a↑→←b" + dump, "3,5\n3,5\n");
+        check(init + "a←(→↑)b" + dump, "10,5\n");
+        check(init + "a→(←↑)b" + dump, "4,2\n");
+        check(init + "a↑(↑)b" + dump, "12,5\n");
+        check(init + "a←→→b" + dump, "5,5\n");
+        check(init + "a(←→)b" + dump + " a→(→)b" + dump, "5,2\n5,5\n");
+        check(init + "a((←)(→)↑)↓b" + dump, "5,5\n");
+        check(init + "a↑(→b) print a a↑(b) print a", "2\n2\n");
+        checkError("a←(→↑", "");
+        checkError("a↑()b", "");
         check(init + "a→↑ print a a↑→;print a" + dump, "3\n4\n4,5\n");
         check(init + "a↑→b↑" + dump, "3,6\n");
         check(init + "a←↑(b) print a a→b" + dump, "10\n10,10\n");
@@ -274,7 +302,10 @@ namespace {
         check("print (\"你好吗\"←←)+\"|\" print (\"你好吗\"→→)+\"|\"", "好吗 |\n 你好|\n");
         check("a=2 b=3 a↑→→b print a a=2 a←←↑b print a print (1→←2)←←", "0\n23\n10,20\n");
         checkError("print \"hello\"←←\"h\"", "位数必须是非负整数");
-        checkError("a=[1] a←←", "无法移动数组");
+        check("print [1,2]→→ print [1,2]←← print [1,2,3]←←2 print [1]→→5", "[1]\n[2]\n[3]\n[]\n");
+        check("a=[1,2,3] a[-1]=0 a[1] bind b a←← b=9 print a print a[-1] a→→ print a", "[1,9,3]\n1\n[1,9]\n");
+        check("a=[1,2] b=a←← a[0]=7 print b a←←5 a[0]=1 print a", "[2]\n[1]\n");
+        checkError("a={} a←←", "无法移动对象");
         checkError("a=1 a←←99", "整数溢出");
 
         // 左侧可以是值，结果不影响任何变量

@@ -16,7 +16,7 @@ namespace rp {
     using ExprPtr = std::unique_ptr<Expr>;
     using Program = std::vector<Stmt>;
 
-    enum class BinaryOp { Add, Sub, Mul, Div, IntDiv, Mod, Equal, NotEqual, Less, LessEqual, Greater, GreaterEqual };
+    enum class BinaryOp { Add, Sub, Mul, Div, IntDiv, Mod, Pow, Equal, NotEqual, Less, LessEqual, Greater, GreaterEqual };
 
     struct LiteralExpr {
         Value value;
@@ -50,9 +50,11 @@ namespace rp {
     namespace arrow {
         constexpr int down = 0;         // ↓    a=a-b
         constexpr int right = -1;       // →    b=a
-        constexpr int left = -2;        // ←    a=b
+        constexpr int left = -2;        // ←    a=b，没有右侧时清空 a
         constexpr int shiftRight = -3;  // →→   右移
         constexpr int shiftLeft = -4;   // ←←   左移
+        constexpr int swap = -5;        // ←→   交换
+        constexpr int join = -6;        // →←   组成元组，以后的各步作用于元组而不是 a
     }  // namespace arrow
 
     // 箭头链中的一项：依次执行 ops 修改目标，产生它的新值。
@@ -82,6 +84,7 @@ namespace rp {
             Nothing,  // a→    空操作
             Assign,   // a→b   b=a
             Take,     // a←b   a=b
+            Clear,    // a←    清空 a
             Swap,     // a←→b  交换，结果是两者组成的元组
             Join      // a→←b  组成元组
         } kind;

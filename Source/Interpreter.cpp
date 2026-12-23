@@ -253,6 +253,16 @@ namespace rp {
                 }
                 return {result};
             }
+            if (Array* array = value.array()) {
+                // 移出的元素被去掉，其余元素的单元移到新数组，绑定关系不变
+                auto size = static_cast<long long>(array->items.size());
+                auto moved = static_cast<std::ptrdiff_t>(std::min(*count, size));
+                auto result = std::make_shared<Array>();
+                result->items.assign(array->items.begin() + (left ? moved : 0),
+                                     array->items.end() - (left ? 0 : moved));
+                if (!result->items.empty()) result->first = array->first;
+                return {std::move(result)};
+            }
             throw Error(location, std::string("无法移动") + value.typeName());
         }
 
@@ -319,6 +329,12 @@ namespace rp {
                    (segment.kind == Segment::Word && member.linked && member.variable == segment.text);
         }
 
+        std::string scratchName(int number) {
+            std::string name = std::to_string(number);
+            name.push_back('#');
+            return name;
+        }
+
         bool hasComputedIndex(const Path& path) {
             return std::any_of(path.segments.begin(), path.segments.end(), [](const Segment& s) { return s.index; });
         }
@@ -366,6 +382,7 @@ namespace rp {
             bool pure = path ? !hasComputedIndex(*path) : std::holds_alternative<LiteralExpr>(right.node);
             Value lhs = pure ? view(*operation->lhs) : evaluate(*operation->lhs);
             Value rhs = view(right);
+            if (operation->op == BinaryOp::Pow) return raise(3, lhs, rhs, expr.location);
             return binary(operation->op, lhs, rhs, expr.location);
         }
         if (auto* chain = std::get_if<ArrowExpr>(&expr.node)) {
@@ -409,15 +426,20 @@ namespace rp {
         Tuple results;
         for (const ArrowStep& step : chain.steps) {
             // 左侧是值时借用一个临时变量，源码中不可能写出它的名字
+            int scratchBegin = scratchCount;
             std::optional<Path> targetStorage, amountStorage;
+            const Path* target = nullptr;
+            auto useScratch = [&](Value value) {
+                targetStorage = Path{scratchName(++scratchCount), {}, step.location};
+                variables[targetStorage->name] = makeCell(std::move(value));
+                target = &*targetStorage;
+            };
             if (step.base) {
-                std::string name = "#";
-                name += std::to_string(++scratchCount);
-                targetStorage = Path{std::move(name), {}, step.location};
-                variables[targetStorage->name] = makeCell(evaluate(*step.base));
+                useScratch(evaluate(*step.base));
+            } else {
+                target = &resolve(step.target, targetStorage);
             }
-            const Path& target = step.base ? *targetStorage : resolve(step.target, targetStorage);
-            Value result = read(target);
+            Value result = read(*target);
 
             // 每一步都重新读取右侧的变量；括号中的表达式只求值一次
             const Path* source = step.amount ? std::get_if<Path>(&step.amount->node) : nullptr;
@@ -433,19 +455,32 @@ namespace rp {
             for (size_t i = 0; i < step.ops.size(); ++i) {
                 int op = step.ops[i];
                 if (op == arrow::right) {
-                    if (source) assignPath(*source, target, false);
+                    if (source) assignPath(*source, *target, false);
+                    continue;
+                }
+                if (op == arrow::swap) {
+                    swap(*target, *source);
+                    continue;
+                }
+                if (op == arrow::join) {
+                    Tuple tuple;
+                    append(tuple, copyOf(*target));
+                    append(tuple, source ? copyOf(*source) : detach(amount, step.location));
+                    useScratch({std::make_shared<Tuple>(std::move(tuple))});
                     continue;
                 }
                 if (op == arrow::left) {
-                    if (source) {
-                        assignPath(target, *source, false);
+                    if (!step.amount) {
+                        reset(*target, false);
+                    } else if (source) {
+                        assignPath(*target, *source, false);
                     } else {
-                        write(target, amount.isContainer() ? detach(amount, step.location) : amount, false);
+                        write(*target, amount.isContainer() ? detach(amount, step.location) : amount, false);
                     }
                     continue;
                 }
                 if (i > 0) {
-                    result = read(target);
+                    result = read(*target);
                     if (source) amount = read(*source);
                 }
                 bool tailing = i >= tail;
@@ -459,13 +494,16 @@ namespace rp {
                 } else {
                     result = shift(op == arrow::shiftLeft, result, operand, step.location);
                 }
-                write(target, result, false);
+                write(*target, result, false);
             }
-            result = read(target);
-            if (step.base) {
-                variables.erase(target.name);
-                --scratchCount;
+            result = read(*target);
+            if (step.ops.back() == arrow::swap) {
+                Tuple tuple;
+                append(tuple, copyOf(*target));
+                append(tuple, copyOf(*source));
+                result.data = std::make_shared<Tuple>(std::move(tuple));
             }
+            for (; scratchCount > scratchBegin; --scratchCount) variables.erase(scratchName(scratchCount));
 
             if (result.isContainer()) result = detach(result, step.location);
             if (chain.steps.size() == 1) return result;
@@ -519,6 +557,10 @@ namespace rp {
                     swapped.clear();
                     break;
                 }
+                case FlowStep::Clear:
+                    reset(*place, false);
+                    swapped.clear();
+                    break;
                 case FlowStep::Take:
                     swapped.clear();
                     if (std::holds_alternative<Path>(step.operand->node)) {
