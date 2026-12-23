@@ -129,14 +129,26 @@ namespace rp {
                 if (after.isWord("bind")) {
                     Path target = parsePath();
                     next();
-                    if (!isVariable(peek())) fail("bind 后应为变量名");
-                    return {BindStmt{std::move(target), next().text}};
+                    return {BindStmt{std::move(target), parseBindSource()}};
                 }
 
                 ExprPtr value = parseExpression();
                 // 只写一个变量没有任何作用，多半是写漏了
                 if (std::holds_alternative<Path>(value->node)) fail("此处应为 '='、'↑' 或其他运算符");
                 return {ExprStmt{std::move(value)}};
+            }
+
+            ExprPtr parseBindSource() {
+                if (isVariable(peek())) return makeExpr(peek().location, parsePath());
+                if (!peek().is("{") && !peek().is("[")) fail("bind 后应为变量、数组或对象");
+                return parsePrimary();
+            }
+
+            // 数组元素或对象的值
+            ExprPtr parseItem() {
+                if (!peek().isWord("bind")) return parseExpression();
+                Location location = next().location;
+                return makeExpr(location, BindExpr{parseBindSource()});
             }
 
             // 从当前变量开始的路径占用的 token 数
@@ -170,7 +182,7 @@ namespace rp {
                 next();
                 if (!peek().is("{") && !peek().is("[")) fail("此处应为 '{' 或 '['");
 
-                bool object = peek(1).is("}") || peek(2).is(":");
+                bool object = peek(1).is("}") || peek(peek(1).isWord("bind") ? 3 : 2).is(":");
                 if (peek().is("[") || object) return {AssignStmt{std::move(target), parsePrimary()}};
 
                 expect("{");
@@ -281,7 +293,7 @@ namespace rp {
                 ArrayExpr array;
                 if (!accept("]")) {
                     do {
-                        array.items.push_back(parseExpression());
+                        array.items.push_back(parseItem());
                     } while (accept(","));
                     expect("]");
                 }
@@ -293,13 +305,15 @@ namespace rp {
                 ObjectExpr object;
                 if (!accept("}")) {
                     do {
+                        bool bound = peek().isWord("bind") && peek(1).kind == TokenKind::Word;
+                        if (bound) next();
                         bool quoted = peek().kind == TokenKind::String;
                         if (!quoted && !isVariable(peek())) {
                             fail(peek().kind == TokenKind::Word ? "保留字作键名时必须加引号" : "此处应为键名");
                         }
                         const Token& key = next();
                         expect(":");
-                        object.entries.push_back({key.text, quoted, key.location, parseExpression()});
+                        object.entries.push_back({key.text, quoted, bound, key.location, parseItem()});
                     } while (accept(","));
                     expect("}");
                 }

@@ -17,33 +17,37 @@ namespace rp {
         void run(const Program& program);
 
       private:
-        std::ostream& output;
-        struct Variable {
-            Value value;
-            // 由 bind 绑定的键值对，绑定期间 value 不使用
-            std::shared_ptr<Slot> slot = nullptr;
-            bool toKey = false;  // 绑定到键名还是值
-            int level = 0;       // 绑定处在 JSON 中的嵌套层数
+        // 路径所指的单元；ref 为空表示不存在。key 表示指向的是键名而不是值
+        struct Place {
+            Ref* ref = nullptr;
+            bool key = false;
         };
-        std::unordered_map<std::string, Variable> variables;
 
+        std::ostream& output;
+        CellTracker tracker;
+        std::unordered_map<std::string, Ref> variables;
+
+        // evaluate 的结果与变量无关；view 对路径不作复制，只能在变量被修改之前使用
         Value evaluate(const Expr& expr);
+        Value view(const Expr& expr);
         Value evaluateArrow(const ArrowExpr& chain);
-        Value evaluateArray(const ArrayExpr& array, Location location);
-        Value evaluateObject(const ObjectExpr& object, Location location);
 
-        // 变量整体的读写；未定义时读到整数0
-        Variable* findVariable(const std::string& name);
-        Value readVariable(const std::string& name);
-        void writeVariable(const std::string& name, Value value, Location location);
+        // 字面量及其元素。linking 为真时处于 bind 之内，变量按引用放入
+        Value evaluateArray(const ArrayExpr& array, bool linking);
+        Value evaluateObject(const ObjectExpr& object, bool linking);
+        Ref evaluateItem(const Expr& expr, bool linking);
+        Ref evaluateKey(const ObjectExpr::Entry& entry);
 
-        // 路径的读写。最后一段可能指向键名而不是值，见 refersToKey
+        // 不存在的位置读到缺省值：值为0，键名为 ""
         Value read(const Path& path);
         void write(const Path& path, Value value, bool toValue);
+        void assign(const AssignStmt& stmt);
         void bind(const BindStmt& stmt);
 
-        // 进入容器的一段。对象中没有这个键时，create 为真则新建，否则返回空指针
-        Value* descend(Value& container, const Segment& segment, Location location, bool create);
+        // create 为真时补上缺少的变量、键和数组元素；toValue 为真时总是指向值
+        Place locate(const Path& path, bool create, bool toValue = false);
+        Place descend(Value& container, const Segment& segment, Location location, bool create);
+        Ref link(const Path& path);
     };
 
 }  // namespace rp

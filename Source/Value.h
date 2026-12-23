@@ -2,100 +2,99 @@
 
 #include <memory>
 #include <string>
-#include <utility>
 #include <variant>
 #include <vector>
 
+#include "Error.h"
+
 namespace rp {
+
+    // JSON、括号和代码块的最大嵌套层数，防止递归耗尽栈空间
+    constexpr int maxDepth = 1000;
 
     struct Array;
     struct Object;
     struct Multi;
 
-    // 独占的堆对象，复制时深拷贝，因此 b=a 之后修改 a 不会影响 b
-    template <typename T>
-    class Box {
-      public:
-        explicit Box(T value) : pointer(std::make_unique<T>(std::move(value))) {}
-        Box(const Box& other) : pointer(std::make_unique<T>(*other)) {}
-        Box(Box&&) noexcept = default;
-        Box& operator=(const Box& other) { return *this = Box(other); }
-        Box& operator=(Box&&) noexcept = default;
-
-        T& operator*() { return *pointer; }
-        const T& operator*() const { return *pointer; }
-        T* operator->() { return pointer.get(); }
-        const T* operator->() const { return pointer.get(); }
-
-      private:
-        std::unique_ptr<T> pointer;
-    };
-
-    // rp 的值，未赋值的变量为整数0
+    // rp 的值，未赋值的变量为整数0。C++ 层面的复制只共享数组和对象，深拷贝用 copyInto
     struct Value {
-        std::variant<long long, double, bool, std::nullptr_t, std::string, Box<Array>, Box<Object>, Box<Multi>> data =
-            0LL;
+        std::variant<long long, double, bool, std::nullptr_t, std::string, std::shared_ptr<Array>,
+                     std::shared_ptr<Object>, std::shared_ptr<const Multi>>
+            data = 0LL;
 
+        Array* array() const;
+        Object* object() const;
         const Multi* multi() const;
-        Array* array();
-        Object* object();
-        int depth() const;  // JSON 嵌套层数，标量为0
+        bool isContainer() const { return array() || object(); }
         const char* typeName() const;
     };
 
-    struct Array {
-        std::vector<Value> items;
-    };
-
-    // 对象的一个键值对。被 bind 的变量与所在对象共享它，因此修改双向可见
-    struct Slot {
-        std::string key;
-        std::string variable;  // 不加引号的键所用的变量名，加引号的键为空
+    // 存放值的单元。变量、数组元素、对象的键名和值各占一个，bind 就是让多处共用同一个单元
+    struct Cell {
         Value value;
-        Object* owner = nullptr;  // bind 时设置
-        bool attached = true;     // 所在对象销毁后为 false
+        std::vector<Object*> owners;  // 把本单元用作键名的对象，每用一次记一项
+        bool tracked = false;         // 已由 CellTracker 登记
+    };
+    using Ref = std::shared_ptr<Cell>;
+
+    Ref makeCell(Value value = {});
+
+    struct Array {
+        std::vector<Ref> items;
+        bool visiting = false;  // 正在打印，用于识别循环引用
+
+        Array() = default;
+        Array(const Array&) = delete;
+        ~Array();
     };
 
-    // 对象对键值对的持有。复制得到独立的键值对，移动则保持绑定关系
-    class Member {
-      public:
-        Member(std::string key, std::string variable, Value value)
-            : slot(std::make_shared<Slot>(Slot{std::move(key), std::move(variable), std::move(value)})) {}
-        Member(const Member& other) : Member(other->key, other->variable, other->value) {}
-        Member(Member&& other) noexcept = default;
-        Member& operator=(Member other) noexcept {
-            slot.swap(other.slot);
-            return *this;
-        }
-        ~Member() {
-            if (slot) slot->attached = false;
-        }
-
-        Slot* operator->() { return slot.get(); }
-        const Slot* operator->() const { return slot.get(); }
-        const std::shared_ptr<Slot>& shared() const { return slot; }
-
-      private:
-        std::shared_ptr<Slot> slot;
+    struct Member {
+        Ref key;
+        std::string variable;  // 不加引号的键所用的变量名，加引号的键为空
+        Ref value;
     };
 
     // 保持键的书写顺序。除匿名键 "" 外，键名不重复
     struct Object {
         std::vector<Member> members;
+        bool visiting = false;
 
+        Object() = default;
+        Object(const Object&) = delete;
+        ~Object();
+
+        Member& add(Member member);
+        void replace(Member& old, Member member);
         Member* findVariable(const std::string& name);
         Member* findKey(const std::string& text);
     };
 
-    // 多值，由 (b↑c↑) 这样的 ↑ 链产生；至少两个元素，元素不会再是多值
+    // 多值，由 (b↑c↑) 这样的 ↑ 链产生；至少两个元素，元素都是数字
     struct Multi {
         std::vector<Value> items;
     };
 
-    // print 的文本：顶层字符串原样输出，多值以逗号分隔，其余为紧凑 JSON
-    std::string toText(const Value& value);
+    // 登记可能构成循环引用的单元，析构时断开它们，否则引用计数无法释放
+    class CellTracker {
+      public:
+        CellTracker() = default;
+        CellTracker(const CellTracker&) = delete;
+        ~CellTracker();
+        void track(const Ref& cell);
+
+      private:
+        std::vector<std::weak_ptr<Cell>> cells;
+        size_t limit = 1024;  // 登记数达到它时清理已释放的单元
+    };
+
+    // 把 source 的值深拷贝到 target。内部共用的单元在副本中仍共用，指向 source 自身的引用改为指向 target
+    void copyInto(const Ref& target, const Ref& source, CellTracker& tracker, Location location);
+
+    // print 的文本：顶层字符串原样输出，多值以逗号分隔，其余为紧凑 JSON；
+    // 循环引用回到外层时写作 {...} 或 [...]
+    std::string toText(const Value& value, Location location = {});
 
     // 整数与浮点数按数值比较，对象不计键的顺序
-    bool equal(const Value& lhs, const Value& rhs);
+    bool equal(const Value& lhs, const Value& rhs, Location location);
 
 }  // namespace rp

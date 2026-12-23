@@ -12,3 +12,9 @@ a={"hello":5}
 a."hello" bind k k="dog"
 a.dog bind v v↑
 print a               // {"dog":6}
+
+b="x" json a{bind b:{b:bind b}} b="y"
+print a               // {"y":{"x":"y"}}
+
+a={"n":1} a.hello bind [a,b]
+print a               // {"n":1,"hello":[{...},"y"]}

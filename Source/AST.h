@@ -65,15 +65,21 @@ namespace rp {
         struct Entry {
             std::string key;
             bool quoted;  // 不加引号的键取同名变量的值作为键名
+            bool bound;   // 写作 bind 变量，键名随变量变化
             Location location;
             ExprPtr value;
         };
         std::vector<Entry> entries;
     };
 
+    // 只出现在数组和对象字面量中：bind 后的变量、路径与字面量内的变量都按引用放入
+    struct BindExpr {
+        ExprPtr source;
+    };
+
     struct Expr {
         Location location;
-        std::variant<LiteralExpr, Path, NegateExpr, BinaryExpr, ArrowExpr, ArrayExpr, ObjectExpr> node;
+        std::variant<LiteralExpr, Path, NegateExpr, BinaryExpr, ArrowExpr, ArrayExpr, ObjectExpr, BindExpr> node;
     };
 
     struct PrintStmt {
@@ -86,10 +92,10 @@ namespace rp {
         bool toValue = false;  // 以 ':' 结尾：即使目标是键名，也改为修改它的值
     };
 
-    // 键名或值 bind 变量
+    // 路径 bind 路径，或 路径 bind 字面量
     struct BindStmt {
         Path target;
-        std::string name;
+        ExprPtr source;
     };
 
     // 单独成句的表达式，只取其中 ↑ 的副作用

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <charconv>
 #include <unordered_map>
+#include <utility>
 
 namespace rp {
 
@@ -52,7 +53,18 @@ namespace rp {
             out += text;
         }
 
-        void writeJson(std::string& out, const Value& value) {
+        void checkDepth(int depth, Location location) {
+            if (depth > maxDepth) throw Error(location, "JSON 嵌套过深");
+        }
+
+        struct VisitGuard {
+            bool& visiting;
+
+            explicit VisitGuard(bool& visiting) : visiting(visiting) { visiting = true; }
+            ~VisitGuard() { visiting = false; }
+        };
+
+        void writeJson(std::string& out, const Value& value, int depth, Location location) {
             if (auto* integer = std::get_if<long long>(&value.data)) {
                 out += std::to_string(*integer);
             } else if (auto* number = std::get_if<double>(&value.data)) {
@@ -61,20 +73,32 @@ namespace rp {
                 out += *boolean ? "true" : "false";
             } else if (auto* text = std::get_if<std::string>(&value.data)) {
                 writeString(out, *text);
-            } else if (auto* array = std::get_if<Box<Array>>(&value.data)) {
+            } else if (Array* array = value.array()) {
+                if (array->visiting) {
+                    out += "[...]";
+                    return;
+                }
+                checkDepth(depth + 1, location);
+                VisitGuard guard(array->visiting);
                 out += '[';
-                for (const Value& item : (*array)->items) {
-                    if (&item != &(*array)->items.front()) out += ',';
-                    writeJson(out, item);
+                for (const Ref& item : array->items) {
+                    if (&item != &array->items.front()) out += ',';
+                    writeJson(out, item->value, depth + 1, location);
                 }
                 out += ']';
-            } else if (auto* object = std::get_if<Box<Object>>(&value.data)) {
+            } else if (Object* object = value.object()) {
+                if (object->visiting) {
+                    out += "{...}";
+                    return;
+                }
+                checkDepth(depth + 1, location);
+                VisitGuard guard(object->visiting);
                 out += '{';
-                for (const auto& member : (*object)->members) {
-                    if (&member != &(*object)->members.front()) out += ',';
-                    writeString(out, member->key);
+                for (const Member& member : object->members) {
+                    if (&member != &object->members.front()) out += ',';
+                    writeString(out, toText(member.key->value));
                     out += ':';
-                    writeJson(out, member->value);
+                    writeJson(out, member.value->value, depth + 1, location);
                 }
                 out += '}';
             } else {
@@ -82,66 +106,219 @@ namespace rp {
             }
         }
 
-        bool equalItems(const std::vector<Value>& lhs, const std::vector<Value>& rhs) {
-            return std::equal(lhs.begin(), lhs.end(), rhs.begin(), rhs.end(), equal);
+        class Comparer {
+          public:
+            explicit Comparer(Location location) : location(location) {}
+
+            bool equal(const Value& lhs, const Value& rhs) {
+                if (lhs.data.index() != rhs.data.index()) {
+                    auto* li = std::get_if<long long>(&lhs.data);
+                    auto* ri = std::get_if<long long>(&rhs.data);
+                    auto* ld = std::get_if<double>(&lhs.data);
+                    auto* rd = std::get_if<double>(&rhs.data);
+                    return (li && rd && static_cast<double>(*li) == *rd) ||
+                           (ld && ri && *ld == static_cast<double>(*ri));
+                }
+                if (const Multi* multi = lhs.multi()) {
+                    const std::vector<Value>& other = rhs.multi()->items;
+                    return std::equal(multi->items.begin(), multi->items.end(), other.begin(), other.end(),
+                                      [&](const Value& l, const Value& r) { return equal(l, r); });
+                }
+                if (!lhs.isContainer()) return lhs.data == rhs.data;
+                if (lhs.data == rhs.data) return true;  // 同一个容器
+
+                // 循环引用：正在比较的一对再次出现时视为相等，由外层的其余部分决定结果
+                std::pair<const void*, const void*> current{address(lhs), address(rhs)};
+                if (std::find(comparing.begin(), comparing.end(), current) != comparing.end()) return true;
+                checkDepth(static_cast<int>(comparing.size()) + 1, location);
+                comparing.push_back(current);
+                bool result = lhs.array() ? equalArrays(*lhs.array(), *rhs.array())
+                                          : equalObjects(*lhs.object(), *rhs.object());
+                comparing.pop_back();
+                return result;
+            }
+
+          private:
+            Location location;
+            std::vector<std::pair<const void*, const void*>> comparing;
+
+            static const void* address(const Value& value) {
+                return value.array() ? static_cast<const void*>(value.array()) : value.object();
+            }
+
+            bool equalArrays(const Array& lhs, const Array& rhs) {
+                return std::equal(lhs.items.begin(), lhs.items.end(), rhs.items.begin(), rhs.items.end(),
+                                  [&](const Ref& l, const Ref& r) { return equal(l->value, r->value); });
+            }
+
+            bool equalObjects(const Object& lhs, const Object& rhs) {
+                if (lhs.members.size() != rhs.members.size()) return false;
+                // 匿名键可能有多个，因此逐个配对
+                std::unordered_multimap<std::string, const Value*> remaining;
+                for (const Member& member : rhs.members) {
+                    remaining.emplace(toText(member.key->value), &member.value->value);
+                }
+                for (const Member& member : lhs.members) {
+                    auto [it, end] = remaining.equal_range(toText(member.key->value));
+                    while (it != end && !equal(member.value->value, *it->second)) ++it;
+                    if (it == end) return false;
+                    remaining.erase(it);
+                }
+                return true;
+            }
+        };
+
+        class Copier {
+          public:
+            Copier(CellTracker& tracker, Location location) : tracker(tracker), location(location) {}
+
+            void copyContent(const Ref& target, const Ref& source, int depth) {
+                copies.emplace(source.get(), target);
+                target->value = copyValue(source->value, depth);
+            }
+
+          private:
+            CellTracker& tracker;
+            Location location;
+            std::unordered_map<const Cell*, Ref> copies;  // 只记录可能被多处共用的单元
+
+            Value copyValue(const Value& value, int depth) {
+                if (Array* array = value.array()) {
+                    checkDepth(depth + 1, location);
+                    auto result = std::make_shared<Array>();
+                    result->items.reserve(array->items.size());
+                    for (const Ref& item : array->items) result->items.push_back(copyCell(item, depth + 1));
+                    return {std::move(result)};
+                }
+                if (Object* object = value.object()) {
+                    checkDepth(depth + 1, location);
+                    auto result = std::make_shared<Object>();
+                    result->members.reserve(object->members.size());
+                    for (const Member& member : object->members) {
+                        Ref key = copyCell(member.key, depth + 1);
+                        result->add({std::move(key), member.variable, copyCell(member.value, depth + 1)});
+                    }
+                    return {std::move(result)};
+                }
+                return value;
+            }
+
+            Ref copyCell(const Ref& source, int depth) {
+                auto it = copies.find(source.get());
+                if (it != copies.end()) {
+                    tracker.track(it->second);
+                    return it->second;
+                }
+                Ref target = makeCell();
+                if (source.use_count() > 1) {
+                    copyContent(target, source, depth);
+                } else {
+                    target->value = copyValue(source->value, depth);
+                }
+                return target;
+            }
+        };
+
+        // 逐个释放容器单元而不是递归析构：bind 能构造出任意长的嵌套
+        void release(const Ref& cell, std::vector<Ref>& pending) {
+            if (cell.use_count() == 1 && cell->value.isContainer()) pending.push_back(cell);
         }
 
-        bool equalObjects(const Object& lhs, const Object& rhs) {
-            if (lhs.members.size() != rhs.members.size()) {
-                return false;
+        std::vector<Ref> pendingCells;
+        bool releasing = false;
+
+        void releasePending() {
+            if (releasing) return;
+            releasing = true;
+            while (!pendingCells.empty()) {
+                Ref cell = std::move(pendingCells.back());
+                pendingCells.pop_back();
             }
-            // 匿名键可能有多个，因此逐个配对
-            std::unordered_multimap<std::string, const Value*> remaining;
-            for (const Member& member : rhs.members) {
-                remaining.emplace(member->key, &member->value);
-            }
-            for (const Member& member : lhs.members) {
-                auto [it, end] = remaining.equal_range(member->key);
-                while (it != end && !equal(member->value, *it->second)) ++it;
-                if (it == end) return false;
-                remaining.erase(it);
-            }
-            return true;
+            releasing = false;
+        }
+
+        void removeOwner(Cell& key, Object* owner) {
+            key.owners.erase(std::find(key.owners.begin(), key.owners.end(), owner));
         }
 
     }  // namespace
 
+    Ref makeCell(Value value) {
+        Ref cell = std::make_shared<Cell>();
+        cell->value = std::move(value);
+        return cell;
+    }
+
+    Array::~Array() {
+        for (const Ref& item : items) release(item, pendingCells);
+        items.clear();
+        releasePending();
+    }
+
+    Object::~Object() {
+        for (const Member& member : members) {
+            removeOwner(*member.key, this);
+            release(member.value, pendingCells);
+        }
+        members.clear();
+        releasePending();
+    }
+
+    Member& Object::add(Member member) {
+        member.key->owners.push_back(this);
+        members.push_back(std::move(member));
+        return members.back();
+    }
+
+    void Object::replace(Member& old, Member member) {
+        removeOwner(*old.key, this);
+        member.key->owners.push_back(this);
+        old = std::move(member);
+    }
+
+    CellTracker::~CellTracker() {
+        for (const std::weak_ptr<Cell>& weak : cells) {
+            if (Ref cell = weak.lock()) cell->value = Value{};
+        }
+    }
+
+    void CellTracker::track(const Ref& cell) {
+        if (cell->tracked) return;
+        cell->tracked = true;
+        if (cells.size() >= limit) {
+            cells.erase(std::remove_if(cells.begin(), cells.end(), [](const auto& weak) { return weak.expired(); }),
+                        cells.end());
+            limit = std::max<size_t>(1024, cells.size() * 2);
+        }
+        cells.push_back(cell);
+    }
+
+    Array* Value::array() const {
+        auto* pointer = std::get_if<std::shared_ptr<Array>>(&data);
+        return pointer ? pointer->get() : nullptr;
+    }
+
+    Object* Value::object() const {
+        auto* pointer = std::get_if<std::shared_ptr<Object>>(&data);
+        return pointer ? pointer->get() : nullptr;
+    }
+
     const Multi* Value::multi() const {
-        auto* box = std::get_if<Box<Multi>>(&data);
-        return box ? &**box : nullptr;
-    }
-
-    Array* Value::array() {
-        auto* box = std::get_if<Box<Array>>(&data);
-        return box ? &**box : nullptr;
-    }
-
-    Object* Value::object() {
-        auto* box = std::get_if<Box<Object>>(&data);
-        return box ? &**box : nullptr;
+        auto* pointer = std::get_if<std::shared_ptr<const Multi>>(&data);
+        return pointer ? pointer->get() : nullptr;
     }
 
     Member* Object::findVariable(const std::string& name) {
-        auto it = std::find_if(members.begin(), members.end(), [&](const Member& m) { return m->variable == name; });
+        auto it = std::find_if(members.begin(), members.end(), [&](const Member& m) { return m.variable == name; });
         return it == members.end() ? nullptr : &*it;
     }
 
     Member* Object::findKey(const std::string& text) {
-        auto it = std::find_if(members.begin(), members.end(), [&](const Member& m) { return m->key == text; });
+        auto it = std::find_if(members.begin(), members.end(), [&](const Member& m) {
+            auto* key = std::get_if<std::string>(&m.key->value.data);
+            return key ? *key == text : toText(m.key->value) == text;
+        });
         return it == members.end() ? nullptr : &*it;
-    }
-
-    int Value::depth() const {
-        int inner = 0;
-        if (auto* array = std::get_if<Box<Array>>(&data)) {
-            for (const Value& item : (*array)->items) inner = std::max(inner, item.depth());
-            return inner + 1;
-        }
-        if (auto* object = std::get_if<Box<Object>>(&data)) {
-            for (const Member& member : (*object)->members) inner = std::max(inner, member->value.depth());
-            return inner + 1;
-        }
-        return 0;
     }
 
     const char* Value::typeName() const {
@@ -149,7 +326,15 @@ namespace rp {
         return names[data.index()];
     }
 
-    std::string toText(const Value& value) {
+    void copyInto(const Ref& target, const Ref& source, CellTracker& tracker, Location location) {
+        if (!source->value.isContainer()) {
+            target->value = source->value;
+        } else {
+            Copier(tracker, location).copyContent(target, source, 0);
+        }
+    }
+
+    std::string toText(const Value& value, Location location) {
         if (auto* text = std::get_if<std::string>(&value.data)) {
             return *text;
         }
@@ -157,44 +342,14 @@ namespace rp {
         if (const Multi* multi = value.multi()) {
             for (const Value& item : multi->items) {
                 if (&item != &multi->items.front()) out += ',';
-                writeJson(out, item);
+                writeJson(out, item, 0, location);
             }
         } else {
-            writeJson(out, value);
+            writeJson(out, value, 0, location);
         }
         return out;
     }
 
-    bool equal(const Value& lhs, const Value& rhs) {
-        if (lhs.data.index() != rhs.data.index()) {
-            auto* li = std::get_if<long long>(&lhs.data);
-            auto* ri = std::get_if<long long>(&rhs.data);
-            auto* ld = std::get_if<double>(&lhs.data);
-            auto* rd = std::get_if<double>(&rhs.data);
-            return (li && rd && static_cast<double>(*li) == *rd) || (ld && ri && *ld == static_cast<double>(*ri));
-        }
-        if (auto* array = std::get_if<Box<Array>>(&lhs.data)) {
-            return equalItems((*array)->items, std::get<Box<Array>>(rhs.data)->items);
-        }
-        if (auto* object = std::get_if<Box<Object>>(&lhs.data)) {
-            return equalObjects(**object, *std::get<Box<Object>>(rhs.data));
-        }
-        if (const Multi* multi = lhs.multi()) {
-            return equalItems(multi->items, rhs.multi()->items);
-        }
-        if (auto* text = std::get_if<std::string>(&lhs.data)) {
-            return *text == std::get<std::string>(rhs.data);
-        }
-        if (auto* integer = std::get_if<long long>(&lhs.data)) {
-            return *integer == std::get<long long>(rhs.data);
-        }
-        if (auto* number = std::get_if<double>(&lhs.data)) {
-            return *number == std::get<double>(rhs.data);
-        }
-        if (auto* boolean = std::get_if<bool>(&lhs.data)) {
-            return *boolean == std::get<bool>(rhs.data);
-        }
-        return true;  // null
-    }
+    bool equal(const Value& lhs, const Value& rhs, Location location) { return Comparer(location).equal(lhs, rhs); }
 
 }  // namespace rp

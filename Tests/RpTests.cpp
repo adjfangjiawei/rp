@@ -172,7 +172,10 @@ namespace {
         check(quoted + "a.hello=\"world\" print a", "{\"hello\":\"world\"}\n");
         check(quoted + "a.\"hello\"=\"dog\" print a", "{\"dog\":5}\n");
         check(quoted + "a.\"hello\"=\"dog\": print a", "{\"hello\":\"dog\"}\n");
-        checkError(quoted + "a.\"no\"=\"dog\"", "没有键");
+        // 不存在的键取缺省值，改名则新建
+        check(quoted + "print a.\"no\" print a print z.\"no\"", "\n{\"hello\":5}\n\n");
+        check(quoted + "a.\"no\"=\"dog\" print a z.\"no\"=\"q\" print z", "{\"hello\":5,\"dog\":0}\n{\"q\":0}\n");
+        check("a={} a.\"x\" bind b print b b=\"y\" print a", "x\n{\"y\":0}\n");
         checkError("a={\"x\":1,\"y\":2} a.\"x\"=\"y\"", "已存在");
         checkError(variable + "a.hello={}", "键名不能是对象");
 
@@ -185,8 +188,12 @@ namespace {
         check("a={\"x\":1} a.x=a print a", "{\"x\":{\"x\":1}}\n");
         check("a={\"x\":1,\"y\":2} print a.x↑a.y↑ print a", "2,3\n{\"x\":2,\"y\":3}\n");
         check("a={k:{\"x\":1}} print a.k.x", "1\n");
-        checkError("a=[1] print a.1", "越界");
-        checkError("a=[1] print a.99999999999999999999", "越界");
+        // 数组同样：越界读到0，写入则补齐
+        check("a=[1] print a.1 print a.99999999999999999999 print a", "0\n0\n[1]\n");
+        check("a=[1] a.1=2 a.4=5 a.5.x=6 print a", "[1,2,0,0,5,{\"x\":6}]\n");
+        check("a=[] while i<3{a.i=i i↑} print a", "[0,1,2]\n");
+        checkError("a=[1] a.99999999999999999999=1", "过大");
+        checkError("a=[1] i=0-1 print a.i", "负数");
         checkError("a=1 print a.x", "无法从整数中取");
         checkError("while 1{a.x=a}", "嵌套过深");
     }
@@ -207,7 +214,7 @@ namespace {
         check(init + "print {b:1}", "{\"hello\":1}\n");
         checkError(init + "a.p=1 b=\"p\"", "已存在");
         checkError(init + "b={}", "键名不能是对象");
-        checkError(init + "b.x=1", "无法修改字符串");
+        checkError(init + "b.x=1", "无法从字符串中取");
 
         // a.hello 匹配到普通键时绑定的是值
         const std::string value = "a={\"hello\":5} a.hello bind b ";
@@ -217,14 +224,64 @@ namespace {
         check(value + "a.\"hello\" bind k k=\"z\" b=1 print a", "{\"z\":1}\n");
         check(value + "a=1 print b b=2 print a print b", "5\n1\n2\n");
         check(value + "c=a b=1 print c", "{\"hello\":5}\n");
-        check(value + "a.hello bind a a↑ print a print b", "6\n5\n");
+        check(value + "a.hello bind a a↑ print a print b", "6\n6\n");
         check("a={\"x\":{\"y\":1}} a.x bind b b.y bind c c=2 print a a=0 c=3 print b",
               "{\"x\":{\"y\":2}}\n{\"y\":3}\n");
         checkError("a={\"x\":0} a.x bind b while 1{b=a}", "嵌套过深");
-        checkError("a={\"x\":0} a.x bind b while 1{b={\"x\":0} b.x bind b}", "嵌套过深");
-        checkError("a={} a.hello bind b", "已有的键");
-        checkError("a=[1] a.0 bind b", "已有的键");
-        checkError("a bind b", "已有的键");
+        // 绑定可以构造任意长的嵌套：打印时报错，释放时不能耗尽栈
+        const std::string chain = "a={\"x\":0} a.x bind b while i<200000{b={\"x\":0} b.x bind b i↑}";
+        check(chain + "print b", "0\n");
+        checkError(chain + "print a", "嵌套过深");
+
+        // 左侧不存在时取右侧的值；变量之间、路径之间
+        check("a={} b=5 a.hello bind b print a b↑ print a", "{\"hello\":5}\n{\"hello\":6}\n");
+        check("a.x bind b b=2 print a", "{\"x\":2}\n");
+        check("a=1 a bind b b↑ print a a=5 print b", "2\n5\n");
+        check("a={\"x\":1} b={\"y\":2} a.x bind b.y a.x↑ print b", "{\"y\":2}\n");
+        checkError("a={\"x\":1} b={\"y\":2} a.x bind b.\"y\"", "右侧不能是键名");
+    }
+
+    void testBindInside() {
+        // 数组元素
+        check("a=[1,2] a.0 bind b b=9 print a a.0↑ print b", "[9,2]\n10\n");
+        check("b=5 a.hello bind [b,1] b↑ print a a.hello.0↑ print b", "{\"hello\":[6,1]}\n7\n");
+        check("b=5 a.hello bind [b,1] a.hello.5 bind c c=3 print a", "{\"hello\":[5,1,0,0,0,3]}\n");
+        check("b=5 a.hello bind {\"x\":b,\"y\":[b,b+1]} b=7 print a", "{\"hello\":{\"x\":7,\"y\":[7,6]}}\n");
+        check("b=5 json a[b,bind b] b=7 print a", "[5,7]\n");
+        check("b=5 json a{\"x\":bind b,\"y\":b,\"z\":bind [b]} b=7 print a", "{\"x\":7,\"y\":5,\"z\":[7]}\n");
+        check("c={\"d\":1} json a{\"x\":bind c.d} c.d=2 print a", "{\"x\":2}\n");
+
+        // 逐层进入：没有 bind 的键取当时的值，之后不再变化
+        const std::string nested = "json a{bind b:{b:bind b}} ";
+        check("b=\"x\" " + nested + "print a b=\"y\" print a", "{\"x\":{\"x\":\"x\"}}\n{\"y\":{\"x\":\"y\"}}\n");
+        check(nested + "print a b=\"y\" print a", "{\"\":{\"\":\"\"}}\n{\"y\":{\"\":\"y\"}}\n");
+        check("b=\"x\" " + nested + "a.b=\"z\" print b print a", "z\n{\"z\":{\"x\":\"z\"}}\n");
+        check("b=\"x\" " + nested + "c=a b=\"y\" print c", "{\"x\":{\"x\":\"x\"}}\n");
+        check("b=5 json a{bind b:1} b↑ print a a=0 b={} print b", "{\"6\":1}\n{}\n");
+        checkError("b=\"x\" " + nested + "b=[1]", "键名不能是数组");
+        checkError("b=\"x\" json a{bind b:1,\"y\":2} b=\"y\"", "已存在");
+        checkError("json a{bind b:1,bind b:2} b=\"y\"", "已存在");
+        checkError("b=[] json a{bind b:1}", "键名不能是数组");
+        check("b=\"x\" json a{bind b:1,\"x\":2} b=\"y\" print a", "{\"x\":2}\n");
+        check("b=1 json a{bind b:b↑,\"1\":3,\"2\":4} print a", "{\"2\":4,\"1\":3}\n");
+
+        // 循环引用
+        const std::string loop = "a={\"n\":1} a.hello bind [a,a] ";
+        check(loop + "print a", "{\"n\":1,\"hello\":[{...},{...}]}\n");
+        check(loop + "a.hello.0.hello.1.n=7 print a.n print a.hello.1.hello.0.hello.0.n", "7\n7\n");
+        check(loop + "b=a b.hello.0.n=7 print a.n print b.n print a==b b.n=1 print a==b", "1\n7\n0\n1\n");
+        check(loop + "print a==(a) a=1 print a", "1\n1\n");
+        check(loop + "a=a a.n=2 print a.hello.0.n c=[a,a.hello] print c.1.0.n", "2\n2\n");
+        check("a.hello bind [a,a] print a", "{\"hello\":[{...},{...}]}\n");
+        check("json a[bind a] print a print a.0.0.0", "[[...]]\n[[...]]\n");
+        check("while i<3000{a={\"i\":i} a.x bind {\"y\":a} b=a i↑} print b.x.y.i", "2999\n");
+        check("a={\"x\":1} a.y=a print a", "{\"x\":1,\"y\":{\"x\":1}}\n");
+        // 共用的单元不会使复制成倍增长
+        check("a=[1] while i<60{c bind [a,a] a=c i↑} print i", "60\n");
+        check("m=1 n=2 json a{\"x\":bind m} m=m↑n↑ print a", "{\"x\":[2,3]}\n");
+        for (const char* source : {"a.x bind 5", "a=bind b", "json a{bind b}", "json a{bind \"x\":1}", "json a[bind 1]"}) {
+            checkError(source, "");
+        }
     }
 
     // 执行语言文档中的每个 rp 代码块，与 "// =>" 标注的输出比较
@@ -275,6 +332,7 @@ int main(int argc, char* argv[]) {
     testJson();
     testKeys();
     testBind();
+    testBindInside();
     testSyntaxErrors();
     if (argc > 1) testDocument(argv[1]);
     std::cout << total - failures << "/" << total << " 通过\n";
