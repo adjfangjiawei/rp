@@ -33,5 +33,5 @@ export HOME=$work/tmp TMPDIR=$work/tmp XDG_CACHE_HOME=$work/tmp RP_CXX=$work/gcc
 printf '#include <iostream>\nint main() { try { throw 5; } catch (int n) { std::cout << "异常 " << n << std::endl; } }\n' > "$work/a.cpp"
 "$RP_CXX" -no-canonical-prefixes -O2 "$work/a.cpp" -o "$work/a"
 $qemu -L "$work" "$work/a"
-$qemu -L "$work" "$work/apk/lib/$abi/librpc.so" "$root/Example/混编.rp" | tee "$work/result"
+$qemu -L "$work" "$work/apk/lib/$abi/librpc.so" --interpret "$root/Example/混编.rp" | tee "$work/result"
 grep -q '^合计 28.0$' "$work/result"
