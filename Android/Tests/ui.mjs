@@ -1,4 +1,4 @@
-// 用 jsdom 操作界面，执行真正的 rpc：npm install --no-save jsdom && node Android/Tests/ui.mjs <rpc>
+// 用 jsdom 操作界面，编辑器和程序都由真正的 rpc 执行：npm install --no-save jsdom && node Android/Tests/ui.mjs <rpc>
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import {createRequire} from 'node:module'
@@ -8,355 +8,641 @@ import {assets, createBridge} from './bridge.mjs'
 
 const {JSDOM} = createRequire(path.join(process.env.JSDOM ?? process.cwd(), 'x.js'))('jsdom')
 const rpc = path.resolve(process.argv[2] ?? 'Build/bin/rpc')
-const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rp-ui-'))
+const only = process.argv[3]
+let root = ''
 const file = name => fs.readFileSync(path.join(root, name), 'utf8')
+const put = (name, text) => {
+    fs.mkdirSync(path.dirname(path.join(root, name)), {recursive: true})
+    fs.writeFileSync(path.join(root, name), text)
+}
 const sleep = time => new Promise(resolve => setTimeout(resolve, time))
 async function until(condition, what) {
-    for (let i = 0; i < 200; ++i, await sleep(50)) if (condition()) return
+    for (let i = 0; i < 400; ++i, await sleep(25)) if (condition()) return
     throw new Error('等不到：' + what)
 }
 
-let previous = null
+let current = null
 
-// 打开界面；storage 为上次保存的设置
-function start(storage = {}) {
-    previous?.close()  // 不让前一个页面的自动保存影响这一个
+async function start() {
+    current?.close()
     const errors = []
     const {window} = new JSDOM(fs.readFileSync(path.join(assets, 'index.html'), 'utf8').replace(/<script[^]*<\/script>\n/, '').replace(/<link.*>/, ''),
         {url: 'https://rp.test/', runScripts: 'outside-only', pretendToBeVisual: true})
-    previous = window
     window.addEventListener('error', event => errors.push(event.error ?? event.message))
+    window.console.error = text => errors.push(text)
     window.matchMedia = () => ({matches: false, addEventListener() {}})
     window.Element.prototype.scrollIntoView = () => {}
-    for (const [key, value] of Object.entries(storage)) window.localStorage.setItem(key, value)
-    const call = createBridge({root, rpc, emit: (event, ...values) => window.ide?.[event](...values)})
-    window.android = {call(name, values) { calls.push(name); return call(name, values) }}
     const calls = []
-    const sources = ['highlight.js', 'editor.js', 'markdown.js', 'ide.js'].map(name => fs.readFileSync(path.join(assets, name), 'utf8').replace("'use strict'", ''))
-    window.eval(sources.join('\n') + '\nObject.assign(window, {editor, Highlight, Editor, Markdown, settings, open, library})')
+    let closed = false
+    const call = createBridge({root, rpc, emit: (event, ...values) => closed || window.shell?.[event](...values)})
+    // busy 为编辑器还没有回答的事件数
+    let busy = 0
+    let handled = 0
+    window.android = {call(name, values) {
+        calls.push([name, ...JSON.parse(values)])
+        if (name === 'send' && calls.at(-1)[1] === 'core') ++busy
+        return call(name, values)
+    }}
+    window.eval(fs.readFileSync(path.join(assets, 'shell.js'), 'utf8').replace("'use strict'", '').replace('function perform(items) {', '$&\n    done()\n')
+        .replace(/^/, 'const done = () => window.answered()\n') + '\nObject.assign(window, {view, area, selection, offset, tell, call, actions})')
+    window.answered = () => { --busy; ++handled }
     const $ = id => window.document.getElementById(id)
-    const {editor, settings, open, library} = window
-    return {window, $, errors, calls, editor, settings, open, library, click: id => $(id).click(),
+    const {view, area} = window
+    const page = {
+        window, $, errors, calls, view, area,
+        close() { closed = true; call.close(); window.close() },
+        // 等编辑器处理完所有事件
+        quiet: async () => { await sleep(0); for (let i = 0; i < 400 && busy > 0; ++i) await sleep(5); assert(busy <= 0, '编辑器没有回答') },
+        text: () => area.value,
+        shown: () => $('lines').textContent && view.lines.map(line => line.element.textContent).join('\n'),
+        click: async id => { (typeof id === 'string' ? $(id) : id).click(); await page.quiet() },
+        do: async (what, arg = '') => { window.tell('do', {do: what, arg, top: 0}); await page.quiet() },
+        key: async key => {
+            const parts = key.split('+')
+            window.document.activeElement.dispatchEvent(new window.KeyboardEvent('keydown', {key: parts.at(-1), ctrlKey: parts.includes('ctrl'), altKey: parts.includes('alt'), shiftKey: parts.includes('shift'), bubbles: true, cancelable: true}))
+            await page.quiet()
+        },
+        // 像键盘一样输入
+        type: async text => {
+            for (const c of text) {
+                area.setRangeText(c, area.selectionStart, area.selectionEnd, 'end')
+                area.dispatchEvent(new window.InputEvent('input', {data: c}))
+                await page.quiet()
+            }
+        },
+        fill: async text => {
+            area.value = text
+            area.setSelectionRange(text.length, text.length)
+            area.dispatchEvent(new window.InputEvent('input', {}))
+            await page.quiet()
+        },
+        select: async (from, to = from) => {
+            area.focus()
+            area.setSelectionRange(from, to)
+            window.document.dispatchEvent(new window.Event('selectionchange'))
+            await page.quiet()
+        },
         choose: async label => {
+            assert(!$('dialog').hidden, '没有对话框：' + label)
             const button = [...$('dialog').querySelectorAll('button')].find(button => button.textContent.startsWith(label))
-            assert(button, '对话框中没有 ' + label)
-            button.click()
-            await sleep(0)
+            assert(button, '对话框中没有 ' + label + '：' + $('dialog').textContent)
+            await page.click(button)
         },
         answer: async text => {
             $('dialog').querySelector('input').value = text
             $('dialog').querySelector('form').requestSubmit()
-            await sleep(0)
-        }}
-}
-
-// 像键盘一样输入
-function type(page, text) {
-    const {area} = page.editor
-    for (const c of text) {
-        area.setRangeText(c, area.selectionStart, area.selectionEnd, 'end')
-        area.dispatchEvent(new page.window.InputEvent('input', {data: c}))
+            await page.quiet()
+        },
+        open: name => page.do('open', name),
+        back: async () => { window.shell.notify('back'); await page.quiet() },
+        file: () => $('tabs').querySelector('.current')?.dataset.arg,
+        finished: () => until(() => $('prompt').hidden && $('results').textContent.includes('用时'), '程序结束'),
+        color: line => [...view.lines[line].element.childNodes].filter(node => node.className).map(node => node.className + ':' + node.textContent).join(' ')
     }
+    current = page
+    await until(() => page.file(), '编辑器打开文件')
+    await page.quiet()
+    return page
 }
 
 const tests = {
-    '着色的规则与词法分析一致'() {
-        const {Highlight} = start().window
-        const kinds = (text, state = 0) => Highlight.line(text, state).tokens.filter(token => token[0]).map(token => token.join(':')).join(' ')
-        assert.equal(kinds('while b<1{b↑} // 注释'), 'k:while n:1 a:↑ c:// 注释')
-        assert.equal(kinds('c=a//b'), '')
-        assert.equal(kinds('c=a //b'), 'c://b')
-        assert.equal(kinds('c=a// b'), 'c:// b')
-        assert.equal(kinds('(//) r ↑{'), 'a:↑')
-        assert.equal(kinds('"a\\"b"+c'), 's:"a\\"b"')
-        assert.equal(kinds('a.if len(x)'), 'f:len')
-        assert.equal(kinds('1.5e3 金额2'), 'n:1.5e3')
-        assert.equal(Highlight.line('x="一行', 0).state, 1)
-        assert.equal(Highlight.line('a /* b', 0).state, 2)
-        assert.equal(Highlight.line('x=extern "cpp"{ if (a) {', 0).state, 5)
-        assert.equal(Highlight.line("// }", 5).state, 5)
-        assert.equal(Highlight.line("'{' /* }", 5).state, 6)
-        assert.equal(kinds('} */ int b="}"; } } print 1', 6), 'c:} */ k:int s:"}" k:print n:1')
-        assert.equal(kinds('b */ 1', 2), 'c:b */ n:1')
+    async '第一次打开'() {
+        const page = await start()
+        assert.equal(page.file(), 'main.rp')
+        assert.match(page.text(), /^\/\/ 点右上角/)
+        assert.equal(page.shown(), page.text())
+        assert.equal(page.color(3), 'k:while n:0 a:→ n:3 k:print')
+        assert.equal(page.$('target').textContent, '▶ main.rp')
+        assert(fs.existsSync(path.join(root, '示例/demo.rp')) && fs.existsSync(path.join(root, '插件/常用工具.rp')))
     },
-    '显示与输入的文字始终相同'() {
-        const page = start()
-        const {editor} = page
-        const same = () => {
-            assert.equal(editor.shown.map(line => line.element.textContent).join('\n'), editor.text)
-            assert(editor.lines.children.length === editor.shown.length && editor.shown.every((line, i) => line.element === editor.lines.children[i]))
-            const colors = editor.lines.innerHTML.replace(/ class="(current)?"/g, '')
-            editor.shown.forEach(line => line.element.remove())
-            editor.shown = []
-            editor.render()
-            assert.equal(editor.lines.innerHTML.replace(/ class="(current)?"/g, ''), colors)
+    async '着色'() {
+        const page = await start()
+        const kinds = {
+            'while b<1{b↑} // 注释': 'k:while n:1 a:↑ c:// 注释', 'c=a//b': '', 'c=a //b': 'c://b', '(//) r ↑{': 'a:↑', '"a\\"b"+c': 's:"a\\"b"', 'a.if len(x)': 'f:len', '1.5e3 金额2': 'n:1.5e3'
         }
-        editor.load('')
-        // 可重复的随机修改，包括跨行的字符串和注释
-        const pieces = ['a', '\n', '"', '/*', '*/', '//', '↑', '{', '}\n', ' ', '中文', '12', 'while ', '\n\n']
+        await page.fill(Object.keys(kinds).join('\n'))
+        Object.values(kinds).forEach((kind, i) => assert.equal(page.color(i), kind))
+        await page.fill('a=1\nb=2\n*/ c=3')
+        await page.select(0)
+        await page.type('/*')
+        assert.equal(page.color(1), 'c:b=2')
+        assert.equal(page.color(2), 'c:*/ n:3')
+        await page.fill('x=extern "cpp"{\n#include <a>\nint f(){ return "}"; }\n} print 1')
+        assert.equal(page.color(1), 'k:#include <a>')
+        assert.equal(page.color(2), 'k:int k:return s:"}"')
+        assert.equal(page.color(3), 'k:print n:1')
+    },
+    async '显示与输入的文字始终相同'() {
+        const page = await start()
+        // 可重复的随机修改，包括跨行的字符串和注释；不等编辑器回答就继续输入
+        await page.fill('')
+        const pieces = ['a', '\n', '"', '/*', '*/', '//', '↑', '{', '}\n', ' ', '中文😀', '12', 'while ', '\n\n']
         let seed = 7
         const random = n => (seed = seed * 48271 % 2147483647) % n
-        for (let i = 0; i < 1500; ++i) {
-            const begin = random(editor.text.length + 1)
-            const end = Math.min(editor.text.length, begin + (random(3) ? 0 : random(12)))
-            editor.replaceRange(begin, end, pieces[random(pieces.length)])
-            if (i % 10 === 0) same()
+        const same = async () => {
+            await page.quiet()
+            assert.equal(page.shown(), page.text())
+            await page.do('comment')  // 编辑器中的内容也相同，否则这里会改变别的行
+            await page.key('ctrl+z')
+            const now = page.view.lines.map(line => String(line.tokens))
+            const before = page.text()
+            await page.fill('')
+            await page.fill(before)
+            assert.equal(page.text(), before)
+            assert.deepEqual([...page.view.lines.map(line => String(line.tokens))], [...now])
         }
-        same()
-        const final = editor.text
-        for (let i = 0; i < 40; ++i) editor.undo()
-        assert.notEqual(editor.text, final)
-        for (let i = 0; i < 40; ++i) editor.redo()
-        assert.equal(editor.text, final)
-        same()
+        for (let i = 0; i < 600; ++i) {
+            let from = random(page.text().length + 1)
+            while (/[\udc00-\udfff]/.test(page.text()[from] ?? '')) ++from
+            let to = Math.min(page.text().length, from + (random(3) ? 0 : random(12)))
+            while (/[\udc00-\udfff]/.test(page.text()[to] ?? '')) ++to
+            page.area.setRangeText(pieces[random(pieces.length)], from, to, 'end')
+            page.area.dispatchEvent(new page.window.InputEvent('input', {}))
+            if (i % 60 === 59) await same()
+        }
+        const final = page.text()
+        for (let i = 0; i < 30; ++i) await page.click('undo')
+        assert.notEqual(page.text(), final)
+        for (let i = 0; i < 30; ++i) await page.click('redo')
+        assert.equal(page.text(), final)
+        await page.do('hide')
+        await sleep(700)
+        await page.quiet()
+        assert.equal(file('main.rp'), page.text())
+        assert.deepEqual(page.errors, [])
     },
-    '缩进、撤销、包围和注释'() {
-        const page = start()
-        const {editor} = page
-        editor.load('')
-        type(page, 'while a<3{')
-        type(page, '}')
-        editor.select(10)
-        type(page, '\n')
-        assert.equal(editor.text, 'while a<3{\n    \n}')
-        assert.equal(editor.start, 15)
-        type(page, 'a↑\n')
-        assert.equal(editor.text, 'while a<3{\n    a↑\n    \n}')
-        editor.load('ab')
-        editor.select(2)
-        type(page, 'cd')
-        editor.undo()
-        assert.equal(editor.text, 'ab')
-        editor.redo()
-        assert.equal(editor.text, 'abcd')
-        editor.select(1, 3)
-        editor.insert('(')
-        assert.equal(editor.text, 'a(bc)d')
-        editor.load('a\n  b\n\nc')
-        editor.select(0, 5)
-        editor.comment()
-        assert.equal(editor.text, '// a\n  // b\n\nc')
-        editor.select(0, 9)
-        editor.comment()
-        assert.equal(editor.text, 'a\n  b\n\nc')
-        editor.select(0, 4)
-        editor.indent()
-        assert.equal(editor.text, '    a\n      b\n\nc')
-        editor.indent(true)
-        assert.equal(editor.text, 'a\n  b\n\nc')
+    async '缩进、撤销、包围和注释'() {
+        const page = await start()
+        await page.fill('')
+        await page.type('while a<3{')
+        await page.type('}')
+        await page.select(10)
+        await page.type('\n')
+        assert.equal(page.text(), 'while a<3{\n    \n}')
+        assert.equal(page.area.selectionStart, 15)
+        await page.type('a↑\n')
+        assert.equal(page.text(), 'while a<3{\n    a↑\n    \n}')
+        await page.key('ctrl+z')
+        assert.equal(page.text(), 'while a<3{\n    a↑\n}')
+        await page.fill('ab')
+        await sleep(1100)
+        await page.type('cd')
+        await page.click('undo')
+        assert.equal(page.text(), 'ab')
+        await page.click('redo')
+        assert.equal(page.text(), 'abcd')
+        await page.select(1, 3)
+        await page.click([...page.$('symbols').children].find(button => button.textContent === '('))
+        assert.equal(page.text(), 'a(bc)d')
+        await page.fill('a\n  b\n\nc')
+        await page.select(0, 5)
+        await page.key('ctrl+/')
+        assert.equal(page.text(), '// a\n  // b\n\nc')
+        await page.do('comment')
+        assert.equal(page.text(), 'a\n  b\n\nc')
+        await page.key('tab')
+        assert.equal(page.text(), '    a\n      b\n\nc')
+        await page.key('shift+tab')
+        assert.equal(page.text(), 'a\n  b\n\nc')
     },
-    '输入法组字时不加入缩进'() {
-        const page = start()
-        const {area} = page.editor
-        page.editor.load('  a')
-        area.setSelectionRange(3, 3)
-        area.setRangeText('\n', 3, 3, 'end')
-        area.dispatchEvent(new page.window.InputEvent('input', {isComposing: true}))
-        assert.equal(page.editor.text, '  a\n')
+    async '输入法组字和表情符号'() {
+        const page = await start()
+        await page.fill('  a')
+        page.area.setRangeText('\n', 3, 3, 'end')
+        page.area.dispatchEvent(new page.window.InputEvent('input', {isComposing: true}))
+        await page.quiet()
+        assert.equal(page.text(), '  a\n')
+        await page.fill('"😀😀" b')
+        await page.select(page.text().length)
+        await page.key('tab')
+        assert.equal(page.text(), '"😀😀" b    ')
+        assert.equal(page.area.selectionStart, page.text().length)
     },
-    '查找和替换'() {
-        const page = start()
-        const {editor, $} = page
-        editor.load('aXa\nxa')
+    async '查找和替换'() {
+        const page = await start()
+        const {$} = page
+        await page.fill('aXa\nxa')
+        await page.select(0)
+        await page.do('find')
         $('needle').value = 'x'
-        $('needle').oninput()
+        $('needle').dispatchEvent(new page.window.Event('input', {bubbles: true}))
+        await page.quiet()
         assert.equal($('found').textContent, '1/2')
-        assert.equal(editor.lines.querySelectorAll('.m').length, 2)
-        page.click('next')
-        assert.deepEqual([editor.start, editor.end, $('found').textContent], [4, 5, '2/2'])
-        page.click('next')
-        assert.equal(editor.start, 1)
-        page.click('previous')
-        assert.equal(editor.start, 4)
-        $('replacement').value = 'xx'
-        page.click('replace')
-        assert.equal(editor.text, 'aXa\nxxa')
-        page.click('replaceall')
-        assert.equal(editor.text, 'axxa\nxxxxa')
-        page.click('unfind')
-        assert.equal(editor.lines.querySelectorAll('.m').length, 0)
+        assert.equal($('lines').querySelectorAll('.m').length, 2)
+        await page.key('enter')
+        assert.equal($('found').textContent, '1/2')  // 键名区分大小写，enter 不是 Enter
+        $('needle').dispatchEvent(new page.window.KeyboardEvent('keydown', {key: 'Enter', bubbles: true}))
+        await page.quiet()
+        assert.deepEqual([page.area.selectionStart, page.area.selectionEnd, $('found').textContent], [4, 5, '2/2'])
+        await page.do('next')
+        assert.equal(page.area.selectionStart, 1)
+        await page.do('previous')
+        assert.equal(page.area.selectionStart, 4)
+        await page.do('replacement', 'xx')
+        await page.do('replace')
+        assert.equal(page.text(), 'aXa\nxxa')
+        await page.do('replaceall')
+        assert.equal(page.text(), 'axxa\nxxxxa')
+        await page.do('unfind')
+        assert.equal($('lines').querySelectorAll('.m').length, 0)
     },
-    '补全'() {
-        const page = start()
-        const {editor, $} = page
-        assert.equal(page.library.get('round'), 'round(x)')
-        assert.equal(page.library.get('fetch'), 'fetch(url)')
-        assert(!page.library.has('_in'))
-        editor.load('')
-        type(page, 'x=rou')
-        const button = [...$('suggestions').children].find(button => button.textContent === 'round(x)')
-        button.click()
-        assert.equal(editor.text, 'x=round(')
+    async '补全'() {
+        const page = await start()
+        const {$} = page
+        const offered = () => [...$('suggestions').children].map(button => button.textContent)
+        await until(() => page.calls.some(call => call[1] === 'core' && String(call[2]).includes('"functions"')), '标准库的函数')
+        await page.quiet()
+        await page.fill('')
+        await page.type('x=rou')
+        assert(offered().includes('round(x)'))
+        await page.click($('suggestions').children[offered().indexOf('round(x)')])
+        assert.equal(page.text(), 'x=round(')
         assert($('suggestions').hidden)
-        editor.load('金额合计=1\n')
-        editor.select(editor.text.length)
-        type(page, '金')
-        $('suggestions').firstChild.click()
-        assert.equal(editor.text, '金额合计=1\n金额合计')
+        await page.fill('金额合计=1\n')
+        await page.type('金')
+        await page.click($('suggestions').firstChild)
+        assert.equal(page.text(), '金额合计=1\n金额合计')
+        await page.fill('"')
+        await page.type('rou')
+        assert.deepEqual(offered(), [])
+        // 其他文件中的函数
+        put('补/甲.rp', '↑ 加一 x ↓,r ↑{r=x+1}')
+        put('补/乙.rp', 'import 甲\n')
+        await page.open('补/乙.rp')
+        await page.select(page.text().length)
+        await page.type('甲.加')
+        assert.deepEqual(offered(), ['加一(x)'])
+        await page.click($('suggestions').firstChild)
+        await page.type('1)')
+        await page.select(page.text().length - 4)
+        await page.key('f12')
+        assert.equal(page.file(), '补/甲.rp')
     },
     async '自动保存、检查和跳到错误'() {
-        const page = start()
-        const {editor, $} = page
-        page.open('main.rp')
-        editor.load('')
-        type(page, 'a=1\nprint )')
+        const page = await start()
+        const {$} = page
+        await page.fill('')
+        await page.type('a=1\nprint )')
         await until(() => !$('problem').hidden, '语法错误')
         assert.equal(file('main.rp'), 'a=1\nprint )')
         assert.match($('problem').textContent, /^第 2 行：/)
-        assert(editor.shown[1].element.classList.contains('wrong'))
-        $('problem').click()
-        assert.equal(editor.start, 10)
-        editor.replaceRange(10, 11, 'a')
+        assert(page.view.lines[1].element.classList.contains('wrong'))
+        await page.select(0)
+        await page.click('problem')
+        assert.equal(page.area.selectionStart, 10)
+        page.area.setRangeText('a', 10, 11, 'end')
+        page.area.dispatchEvent(new page.window.InputEvent('input', {}))
+        await page.quiet()
         assert($('problem').hidden)
         await sleep(900)
         assert($('problem').hidden)
         assert.deepEqual(page.errors, [])
     },
     async '运行、输入、停止'() {
-        const page = start()
-        const {editor, $} = page
-        page.open('main.rp')
-        editor.replaceRange(0, editor.text.length, 'x=input("名字：") print "你好 "+x y=input() print y')
-        page.click('run')
-        assert.equal(file('main.rp'), editor.text)
+        const page = await start()
+        const {$} = page
+        await page.fill('x=input("名字：") print "你好 "+x y=input() print y')
+        await page.click('run')
+        assert.equal(file('main.rp'), page.text())
         await until(() => $('output').textContent === '名字：', '提示')
         assert(!$('prompt').hidden)
         $('input').value = '世界'
         $('prompt').requestSubmit()
         await until(() => $('output').textContent.includes('你好 世界'), '输出')
-        page.click('end')
-        await until(() => $('prompt').hidden, '结束')
+        assert.equal($('input').value, '')
+        await page.do('end')
+        await page.finished()
         assert.equal($('output').textContent, '名字：世界\n你好 世界\nnone\n')
-        assert.match($('results').textContent, /程序结束，用时/)
-        editor.replaceRange(0, editor.text.length, 'while 1{print 1}')
-        page.click('hide')
-        page.click('run')
+        assert.match($('results').textContent, /^程序结束，用时/)
+        await page.fill('while 1{print 1}')
+        await page.do('hide')
+        await page.click('run')
         await until(() => $('output').textContent.length > 1000, '大量输出')
-        page.click('again')
+        await page.click('again')
         await until(() => $('results').textContent.includes('已停止'), '停止')
         assert($('output').textContent.length < 300000)
         assert.equal($('again').textContent, '▶')
     },
+    async '切换文件后运行的是正在编辑的文件'() {
+        const page = await start()
+        const {$} = page
+        await page.click('run')
+        await until(() => $('output').textContent === '你的名字：', '主程序等待输入')
+        // main.rp 还在等输入，这时切换到词频统计
+        await page.do('hide')
+        await page.open('示例/词频统计.rp')
+        assert.equal($('target').textContent, '▶ 词频统计.rp')
+        await page.click('run')
+        await page.finished()
+        assert.match($('output').textContent, /the/)
+        assert(!$('output').textContent.includes('名字'))
+        assert.equal($('state').textContent, '示例/词频统计.rp')
+        assert.match($('results').textContent, /程序结束/)
+        // 重新运行的也是它
+        await page.click('again')
+        await page.finished()
+        assert.match($('output').textContent, /the/)
+    },
+    async '标签'() {
+        const page = await start()
+        await page.open('示例/demo.rp')
+        await page.open('示例/几何.rp')
+        const tabs = () => [...page.$('tabs').querySelectorAll('[data-do=tab]')].map(tab => tab.textContent)
+        assert.deepEqual(tabs(), ['main.rp', 'demo.rp', '几何.rp'])
+        await page.type('// 改\n')
+        await page.do('tab', '示例/demo.rp')
+        assert.equal(page.file(), '示例/demo.rp')
+        await page.do('tab', '示例/几何.rp')
+        while (!page.$('undo').disabled) await page.click('undo')  // 各个文件有自己的历史
+        assert.equal(page.text(), fs.readFileSync(path.join(assets, '../../Example/几何.rp'), 'utf8'))
+        await page.do('close', '示例/几何.rp')
+        assert.deepEqual(tabs(), ['main.rp', 'demo.rp'])
+        await page.do('close', '示例/demo.rp')
+        await page.do('close', 'main.rp')
+        assert.deepEqual(tabs(), ['main.rp'])
+    },
+    async '多个文件一起编译和运行'() {
+        const page = await start()
+        const {$} = page
+        put('算/主.rp', 'print 加倍.做(4)+常数.值\n')
+        put('算/加倍.rp', '↑ 做 x ↓,r ↑{r=x*2}\n')
+        put('算/常数.rp', '↑ 值=1\n')
+        put('算/另一个.rp', 'print "另一个"\n')
+        await page.open('算/主.rp')
+        await page.click('target')
+        await page.choose('把所在目录设为项目')
+        assert.deepEqual(JSON.parse(file('算/项目.json')), {main: '主.rp', files: ['加倍.rp', '常数.rp']})
+        assert.equal($('target').textContent, '▶ 主.rp（项目，3 个文件）')
+        await page.click('run')
+        await page.finished()
+        assert.equal($('output').textContent, '9\n')
+        // 正在编辑别的文件时也运行主文件，出错时跳到那个文件
+        await page.do('hide')
+        await page.open('算/加倍.rp')
+        assert.equal($('target').textContent, '▶ 主.rp（项目，3 个文件）')
+        await page.fill('\n↑ 做 x ↓,r ↑{r=error("坏了")}\n')
+        await page.do('tab', '算/主.rp')
+        await page.click('run')
+        await page.finished()
+        await page.click($('results').querySelector('button'))
+        assert.equal(page.file(), '算/加倍.rp')
+        assert.equal(page.window.selection()[0], 1)
+        assert($('console').hidden && !$('problem').hidden)
+        // 语法错误在别的文件中也能看到
+        await page.fill('↑ 做 x ↓,r ↑{r=)}\n')
+        await page.do('tab', '算/主.rp')
+        await until(() => /^加倍.rp 第 1 行/.test($('problem').textContent) && !$('problem').hidden, '另一个文件的错误')
+        await page.click('problem')
+        assert.equal(page.file(), '算/加倍.rp')
+        await page.fill('↑ 做 x ↓,r ↑{r=x*3}\n')
+        // 不属于项目的文件单独运行
+        await page.open('算/另一个.rp')
+        assert.equal($('target').textContent, '▶ 另一个.rp')
+        await page.click('run')
+        await page.finished()
+        assert.equal($('output').textContent, '另一个\n')
+        // 选择文件、换主文件
+        await page.open('算/主.rp')
+        await page.click('target')
+        await page.choose('选择一起编译的文件')
+        await page.choose('☑ 常数.rp')
+        assert.deepEqual(JSON.parse(file('算/项目.json')).files, ['加倍.rp'])
+        await page.choose('☐ 常数.rp')
+        await page.choose('完成')
+        await page.click('target')
+        await page.choose('编译为 LLVM IR')
+        await until(() => !$('dialog').hidden, '编译')
+        assert.match(file('算/主.ll'), /define/)
+        await page.choose('完成')
+        // 新建的文件加入项目
+        await page.do('files')
+        await page.do('newfile')
+        await page.answer('新')
+        assert.deepEqual(JSON.parse(file('算/项目.json')).files, ['加倍.rp', '常数.rp', '新.rp'])
+        await page.click('target')
+        await page.choose('取消项目')
+        assert(!fs.existsSync(path.join(root, '算/项目.json')))
+        assert.equal($('target').textContent, '▶ 新.rp')
+        assert.deepEqual(page.errors, [])
+    },
     async '模块中的错误跳到模块'() {
-        const page = start()
-        const {editor, $} = page
-        fs.mkdirSync(path.join(root, '目录'))
-        fs.writeFileSync(path.join(root, '目录/甲.rp'), '\n↑ f r ↑{r=error("坏了")}')
-        fs.writeFileSync(path.join(root, '目录/乙.rp'), 'import 甲 print 甲.f()')
-        page.open('目录/乙.rp')
-        page.click('run')
-        await until(() => $('prompt').hidden, '结束')
+        const page = await start()
+        const {$} = page
+        put('目录/甲.rp', '\n↑ f r ↑{r=error("坏了")}')
+        put('目录/乙.rp', 'import 甲 print 甲.f()')
+        await page.open('目录/乙.rp')
+        await page.click('run')
+        await page.finished()
         const button = $('results').querySelector('button')
         assert.match(button.textContent, /跳到 甲\.rp 第 2 行/)
-        button.click()
-        assert.equal(page.settings.file, '目录/甲.rp')
-        assert.equal(editor.lineAt(editor.start), 2)
-        assert($('console').hidden)
-        assert(!$('problem').hidden)
+        await page.click(button)
+        assert.equal(page.file(), '目录/甲.rp')
+        assert.equal(page.window.selection()[0], 1)
     },
     async '显示程序画出的图像'() {
-        const page = start()
-        page.open('示例/图像.rp')
-        page.click('run')
-        await until(() => page.$('prompt').hidden, '结束')
-        assert.match(page.$('results').querySelector('img').src, /^data:image\/png;base64,iVBOR/)
-        assert.match(page.$('results').textContent, /写入了 图像\.png/)
+        const page = await start()
+        await page.open('示例/图像.rp')
+        await page.click('run')
+        await page.finished()
+        const image = page.$('results').querySelector('img')
+        assert.match(image.src, /^data:image\/png;base64,iVBOR/)
+        assert(!page.$('results').textContent.includes('demo.rp'))  // 只列出这次写的
     },
-    async '管理文件'() {
-        const page = start()
+    async '文件'() {
+        const page = await start()
         const {$} = page
-        page.open('main.rp')
-        page.click('files')
-        const names = () => [...$('list').querySelectorAll('.open')].map(button => button.textContent)
-        assert(names().includes('main.rp') && names()[0].startsWith('📁'))
-        page.click('newfile')
-        await page.answer('测试')
-        assert.equal(page.settings.file, '测试.rp')
-        type(page, 'print 5')
-        page.click('name')
-        await page.answer('改过.rp')
-        assert.equal(page.settings.file, '改过.rp')
-        assert.equal(file('改过.rp'), 'print 5')
-        assert(!fs.existsSync(path.join(root, '测试.rp')))
-        assert.equal(page.editor.start, 7)
-        page.click('name')
+        await page.do('files')
+        assert(!$('drawer').hidden)
+        await page.do('newfile')
+        await page.answer('../x')
+        assert.equal(page.file(), 'main.rp')
+        await page.do('newfile')
+        await page.answer('新的')
+        assert.equal(page.file(), '新的.rp')
+        await page.type('a=1')
+        await page.do('files')
+        const row = [...$('list').children].find(row => row.textContent.startsWith('新的.rp'))
+        await page.click(row.lastChild)
+        await page.choose('改名')
         await page.answer('main.rp')
         assert.match($('toast').textContent, /已经存在/)
-        page.click('name')
-        await page.answer('../x')
-        assert.equal(page.settings.file, '改过.rp')
-        page.click('files')
-        const row = [...$('list').children].find(row => row.textContent.startsWith('改过.rp'))
-        row.lastChild.click()
+        await page.do('item', '新的.rp')
+        await page.choose('改名')
+        await page.answer('改过.rp')
+        assert.equal(page.file(), '改过.rp')
+        assert.equal(file('改过.rp'), 'a=1')
+        await page.do('files')
+        await page.do('item', '改过.rp')
         await page.choose('删除')
-        await sleep(0)
         await page.choose('删除')
-        await sleep(0)
         assert(!fs.existsSync(path.join(root, '改过.rp')))
-        assert.equal(page.settings.file, 'main.rp')
-        await sleep(800)
+        assert.equal(page.file(), 'main.rp')
+        await page.do('newdirectory')
+        await page.answer('子 目录')
+        assert(fs.statSync(path.join(root, '子 目录')).isDirectory())
+        await sleep(700)
         assert(!fs.existsSync(path.join(root, '改过.rp')))
-        page.window.ide.back()
+        await page.back()
         assert($('drawer').hidden)
-        assert.equal(page.window.ide.back(), false)
+        await page.back()
+        assert.equal(page.calls.at(-1)[0], 'background')
+        // 对话框和抽屉外面点一下就关闭，点里面不会
+        await page.do('files')
+        await page.click($('drawer').firstElementChild)
+        assert(!$('drawer').hidden)
+        await page.click('drawer')
+        assert($('drawer').hidden)
+        assert.deepEqual(page.errors, [])
     },
-    '重新打开时恢复文件和光标'() {
-        const page = start()
-        page.open('示例/demo.rp')
-        page.editor.select(20)
-        page.window.ide.save()
-        const again = start({settings: page.window.localStorage.getItem('settings')})
-        assert.equal(again.settings.file, '示例/demo.rp')
-        assert.equal(again.editor.start, 20)
-        const lost = start({settings: JSON.stringify({file: '没有.rp', directory: '没有'})})
-        assert.equal(lost.settings.file, 'main.rp')
+    async '重新打开时恢复文件和光标'() {
+        const page = await start()
+        await page.open('示例/demo.rp')
+        await page.select(20)
+        page.window.shell.notify('save')
+        await page.quiet()
+        const again = await start()
+        assert.equal(again.file(), '示例/demo.rp')
+        assert.equal(again.area.selectionStart, 20)
+        fs.rmSync(path.join(root, '示例/demo.rp'))
+        put('.rp/设置.json', JSON.stringify({file: '没有.rp', tabs: ['没有.rp']}))
+        assert.equal((await start()).file(), 'main.rp')
+        put('.rp/设置.json', '坏的')
+        assert.equal((await start()).file(), 'main.rp')
+    },
+    async '编辑器意外结束时不丢失内容'() {
+        const page = await start()
+        await page.fill('没有保存')
+        page.window.call('stop', 'core')
+        await until(() => file('main.rp') === '没有保存', '恢复')
+        await until(() => page.text() === '没有保存' && page.view.version === 0, '重新显示')
+        assert(!fs.existsSync(path.join(root, '.rp/未保存.txt')))
     },
     async '文档'() {
-        const page = start()
+        const page = await start()
         const {$} = page
-        page.click('more')
+        await page.do('commands')
         await page.choose('语言特性')
-        assert($('page').querySelectorAll('h2').length >= 15)
+        await until(() => $('page').querySelectorAll('h2').length >= 16, '整篇文档')
+        await sleep(300)
+        await page.quiet()
         assert($('page').querySelectorAll('table').length > 5)
         assert(!/```/.test($('page').textContent))
-        const link = [...$('page').querySelectorAll('a')].find(link => link.getAttribute('href') === '箭头组合.md')
-        link.click()
+        await page.click([...$('page').querySelectorAll('a')].find(link => link.dataset.arg === '箭头组合.md'))
         assert.equal($('title').textContent, '箭头组合')
-        const back = $('page').querySelector('a[href*="#"]')
-        back.click()
+        await page.quiet()
+        const back = $('page').querySelector('a[data-arg*="#"]')
+        await page.click(back)
         assert.equal($('title').textContent, '语言特性')
-        assert(page.window.document.getElementById(decodeURIComponent(back.getAttribute('href')).split('#')[1]))
-        $('page').querySelector('.try').click()
-        await until(() => $('prompt').hidden, '结束')
-        assert.equal(page.settings.file, '试一试.rp')
+        await until(() => page.window.document.getElementById(back.dataset.arg.split('#')[1]), '所指的一节')
+        await page.click($('page').querySelector('.try'))
+        await page.finished()
+        assert.equal(page.file(), '试一试.rp')
         assert.match($('results').textContent, /程序结束/)
         assert.deepEqual(page.errors, [])
     },
-    async '设置'() {
-        const page = start()
-        page.click('more')
+    async '设置和代码折行'() {
+        const page = await start()
+        const {$} = page
+        assert($('editor').classList.contains('wrap') && page.area.wrap === 'soft')
+        await page.do('commands')
+        await page.choose('代码折行：开')
+        assert(!$('editor').classList.contains('wrap') && page.area.wrap === 'off')
+        await page.do('commands')
         await page.choose('设置')
-        await sleep(0)
-        await page.choose('自动换行')
-        assert(page.$('editor').classList.contains('wrap'))
-        assert.equal(page.editor.area.wrap, 'soft')
+        await page.choose('代码折行：关')
+        assert($('editor').classList.contains('wrap'))
         await page.choose('颜色')
         await page.choose('颜色：浅色')
         assert(page.window.document.documentElement.classList.contains('dark'))
         await page.choose('完成')
-        assert(page.$('dialog').hidden)
+        assert($('dialog').hidden)
+        const again = await start()
+        assert(again.window.document.documentElement.classList.contains('dark'))
+    },
+    async '插件'() {
+        const page = await start()
+        const {$} = page
+        const enable = async name => {
+            await page.do('plugins')
+            await page.choose('☐ ' + name)
+            await page.choose('完成')
+        }
+        const ready = name => until(() => page.calls.some(call => call[1] === 'core' && String(call[2]).includes('plugin:' + name) && String(call[2]).includes('title')), name)
+        await enable('常用工具')
+        await ready('常用工具')
+        await page.quiet()
+        await page.fill('b\nabc')
+        await page.select(2, 4)
+        await page.do('commands')
+        await page.choose('◆ 大写所选文字')
+        await until(() => page.text() === 'b\nABc', '命令')
+        await page.click('undo')
+        assert.equal(page.text(), 'b\nabc')
+        await page.select(0)
+        await page.do('commands')
+        await page.choose('◆ 排序各行')
+        await until(() => page.text() === 'abc\nb', '排序')
+        await page.fill('')
+        await page.key('alt+d')
+        await until(() => /^\d{4}-\d\d-\d\d$/.test(page.text()), '快捷键')
+        await page.fill('')
+        await page.type('fo')
+        await page.click([...$('suggestions').children].find(button => button.textContent === '✂ for'))
+        assert.equal(page.text(), 'while i:0→{\n    \n}')
+        assert.equal(page.area.selectionStart, 10)
+        // 给其他文件着色
+        await enable('其他文件着色')
+        await ready('其他文件着色')
+        put('a.md', '# 标题\n一 12 "x"\n```\n代码\n```\n')
+        await page.open('a.md')
+        await until(() => page.color(0) === 'k:# 标题', '着色')
+        assert.equal(page.color(1), 'n:12 s:"x"')
+        assert.equal(page.color(3), 'n:代码')
+        // 主题
+        await enable('护眼主题')
+        await until(() => page.window.document.documentElement.style.getPropertyValue('--back') === '#f5efdc', '主题')
+        await page.do('plugins')
+        await page.choose('☑ 护眼主题')
+        assert.equal(page.window.document.documentElement.style.getPropertyValue('--back'), '')
+        await page.choose('完成')
+        // 自己写一个，保存后生效；出错时说明原因
+        await page.do('newplugin')
+        await page.answer('我的')
+        assert.equal(page.file(), '插件/我的.rp')
+        await ready('我的')
+        await page.fill(page.text().replace('"你好 "+selection', '"再见"').replace('commands=', 'check lines ↓,r ↑{r=[] if len(lines)>2{r=[{"line":2,"text":"太长"}]}} commands='))
+        await page.do('files')
+        await page.do('undrawer')
+        await sleep(300)
+        await page.quiet()
+        await page.do('open', 'main.rp')
+        await page.fill('')
+        await page.do('commands')
+        await page.choose('◆ 在光标处写一句话')
+        await until(() => page.text() === '再见', '新的内容')
+        await page.fill('a=1\nb=1\nc=1')
+        await until(() => $('problem').textContent === '第 2 行：太长' && !$('problem').hidden, '插件的检查')
+        await page.open('插件/我的.rp')
+        await page.fill('struct 坏{\n')
+        await until(() => /插件 我的.rp 第 \d 行/.test($('toast').textContent), '插件的错误')
+        assert.deepEqual(page.errors, [])
     }
 }
 
 let failed = 0
 for (const [name, test] of Object.entries(tests)) {
+    if (only && !name.includes(only)) continue
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'rp-ui-'))
     try {
         await test()
         console.log('通过 ' + name)
     } catch (error) {
         ++failed
-        console.log(`失败 ${name}\n${error.stack}`)
+        console.log(`失败 ${name}\n${error.stack}\n${current?.errors.join('\n') ?? ''}\n提示：${current?.$('toast').textContent}`)
     }
+    current?.close()
+    current = null
+    await sleep(50)
+    fs.rmSync(root, {recursive: true, force: true})
 }
-fs.rmSync(root, {recursive: true})
 process.exit(failed ? 1 : 0)

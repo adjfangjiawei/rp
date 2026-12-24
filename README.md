@@ -45,15 +45,18 @@ cmake -S . -B Build && cmake --build Build
 ./Build/bin/rpc Example/图像.rp        # 在当前目录生成 图像.png
 ./Build/bin/rpc Example/界面.rp        # 在浏览器中显示
 ./Build/bin/rpc Example/网页服务.rp    # http://127.0.0.1:8080/
+./Build/bin/rpc 主.rp 甲.rp 乙.rp      # 几个文件一起编译，主.rp 直接使用 甲.函数()，不必写 import
 ./Build/bin/rpc Example/混编.rp        # 使用 C++ 的函数，需要系统中有 C++ 编译器
 ctest --test-dir Build
 ```
 
-其他程序（如编辑器）可以用 `rpc --check 文件` 只检查语法，用 `rpc --live 文件` 执行并及时读到输出。
+其他程序（如编辑器）可以用 `rpc --check 文件` 只检查语法，用 `rpc --live 文件` 执行并及时读到输出，用 `rpc --functions` 得到标准库的函数和参数。
+
+编译器的前端正在逐步改用 rp 编写。现在完成的是词法分析器 [Library/语法.rp](Library/语法.rp)，用 `rpc --rp-frontend 文件` 启用，测试逐个用例核对它与 C++ 版本的结果相同。它本身要由 C++ 版本来解析，速度也较慢，因此默认仍用 C++ 版本。语法分析和代码生成还是 C++。
 
 ## 安卓版 IDE
 
-[Android](Android) 是手机上的 rp 编辑器和解释器，写好后直接在手机上运行，不需要联网或电脑。用法和构建方法见[说明](Android/README.md)。
+[Android](Android) 是手机上的 rp 编辑器和解释器，写好后直接在手机上运行，不需要联网或电脑。可以把几个文件作为一个项目，也可以用 rp 写[插件](docs/插件.md)；编辑器本身也是 rp 程序。用法和构建方法见[说明](Android/README.md)。
 
 ## 编译为 LLVM IR
 

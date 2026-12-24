@@ -7,73 +7,72 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header>
-    <button id="files" title="文件">☰</button>
-    <button id="name" title="改名"></button>
-    <button id="undo" title="撤销">↶</button>
-    <button id="redo" title="重做">↷</button>
-    <button id="run" title="运行">▶</button>
-    <button id="more" title="更多">⋮</button>
+<header class="keep">
+    <button data-do="files" title="文件">☰</button>
+    <button id="undo" data-do="undo" title="撤销" disabled>↶</button>
+    <button id="redo" data-do="redo" title="重做" disabled>↷</button>
+    <button id="target" data-do="target" title="选择运行哪个文件"></button>
+    <button id="run" data-do="run" title="运行" disabled>▶</button>
+    <button data-do="commands" title="更多">⋮</button>
 </header>
+<div id="tabs" class="strip"></div>
 <div id="find" hidden>
-    <input id="needle" placeholder="查找" autocapitalize="off" autocomplete="off" spellcheck="false">
+    <input id="needle" data-input="needle" data-enter="next" placeholder="查找" autocapitalize="off" autocomplete="off" spellcheck="false">
     <span id="found"></span>
-    <button id="previous" title="上一个">⌃</button>
-    <button id="next" title="下一个">⌄</button>
-    <button id="unfind" title="关闭">✕</button>
-    <input id="replacement" placeholder="替换为" autocapitalize="off" autocomplete="off" spellcheck="false">
-    <button id="replace">替换</button>
-    <button id="replaceall">全部</button>
+    <button data-do="previous" title="上一个">⌃</button>
+    <button data-do="next" title="下一个">⌄</button>
+    <button data-do="unfind" title="关闭">✕</button>
+    <input id="replacement" data-input="replacement" placeholder="替换为" autocapitalize="off" autocomplete="off" spellcheck="false">
+    <button data-do="replace">替换</button>
+    <button data-do="replaceall">全部</button>
 </div>
-<main id="editor"></main>
-<button id="problem" hidden></button>
-<div id="suggestions" class="strip" hidden></div>
-<div id="symbols" class="strip"></div>
+<main id="editor"><div class="sheet"><div id="lines"></div><textarea id="typing" wrap="soft" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off"></textarea></div></main>
+<button id="problem" data-do="problem" hidden></button>
+<div id="suggestions" class="strip keep" hidden></div>
+<div id="symbols" class="strip keep"></div>
 
 <section id="console" class="panel" hidden>
     <div class="bar">
-        <button id="hide" title="返回">←</button>
-        <span id="status"></span>
-        <button id="copy">复制</button>
-        <button id="clear">清空</button>
-        <button id="again" title="停止或重新运行"></button>
+        <button data-do="hide" title="返回">←</button>
+        <span id="state">控制台</span>
+        <button data-do="copyoutput">复制</button>
+        <button data-do="clear">清空</button>
+        <button id="again" data-do="again" title="停止或重新运行">▶</button>
     </div>
     <div id="scroll"><div id="output"></div><div id="results"></div></div>
-    <form id="prompt">
+    <form id="prompt" data-do="type" data-empty="1" hidden>
         <input id="input" placeholder="输入一行" autocapitalize="off" autocomplete="off" spellcheck="false">
         <button>发送</button>
-        <button type="button" id="end" title="不再有输入，input 得到 none">结束</button>
+        <button type="button" data-do="end" title="不再有输入，input 得到 none">结束</button>
     </form>
 </section>
 
 <section id="viewer" class="panel" hidden>
     <div class="bar">
-        <button id="unview" title="返回">←</button>
+        <button data-do="unview" title="返回">←</button>
         <span id="title"></span>
-        <select id="contents" title="目录"></select>
+        <select id="contents" data-input="contents" title="目录" hidden></select>
     </div>
     <div id="page"></div>
 </section>
 
-<div id="shade" hidden></div>
-<nav id="drawer" hidden>
-    <div class="bar"><button id="up" title="上一级">上级</button><span id="directory"></span></div>
-    <div class="bar actions">
-        <button id="newfile">新建文件</button>
-        <button id="newdirectory">新建目录</button>
-        <button id="import">导入</button>
-    </div>
-    <div id="list"></div>
-</nav>
-<div id="dialog" hidden></div>
+<div id="drawer" data-do="undrawer" data-outside="1" hidden>
+    <nav>
+        <div class="bar"><button id="up" data-do="up" title="上一级">上级</button><span id="directory"></span></div>
+        <div class="bar actions">
+            <button data-do="newfile">新建文件</button>
+            <button data-do="newdirectory">新建目录</button>
+            <button data-do="import">导入</button>
+        </div>
+        <div id="list"></div>
+    </nav>
+</div>
+<div id="dialog" data-do="cancel" data-outside="1" hidden></div>
 <div id="toast" hidden></div>
-<script src="highlight.js"></script>
-<script src="editor.js"></script>
-<script src="markdown.js"></script>
-<script src="ide.js"></script>
+<script src="shell.js"></script>
 <script>
 // 过旧的 WebView 不能解析上面的文件
-if (!window.ide) document.body.textContent = '系统的 WebView 版本过低，请在应用商店更新“Android System WebView”或 Chrome 到 87 或更高版本。'
+if (!window.shell) document.body.textContent = '系统的 WebView 版本过低，请在应用商店更新“Android System WebView”或 Chrome 到 87 或更高版本。'
 </script>
 </body>
 </html>

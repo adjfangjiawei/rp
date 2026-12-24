@@ -19,32 +19,35 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Toast;
-import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import javax.net.ssl.SSLSocketFactory;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-/** 编辑器。界面是 assets 中的网页，通过 call 使用文件、执行程序等，通过全局对象 ide 得到通知。 */
+/**
+ * 编辑器的外壳。编辑器是用 rp 写的程序 ide/编辑器.rp，界面是 assets 中的网页；
+ * 网页通过 call 启动编辑器和其他程序、使用手机的功能，通过全局对象 shell 得到它们的输出和各种通知。
+ */
 public final class MainActivity extends Activity implements Runner.Listener {
     private static final int IMPORT = 1;
     private static final int EXPORT = 2;
     private static final int DATA_LIMIT = 16 << 20;
 
-    private final ExecutorService checks = Executors.newSingleThreadExecutor();
     private WebView web;
     private Files files;
+    private File resources;  // 应用自带的编辑器、插件、示例和文档
     private Runner runner;
     private Host host;
     private String pending = "";  // 正在选择文件时，导入到的目录或导出的文件
@@ -59,7 +62,7 @@ public final class MainActivity extends Activity implements Runner.Listener {
         try {
             files = new Files(new File(getFilesDir(), "程序"));
             host = new Host(this::showPage, (SSLSocketFactory) SSLSocketFactory.getDefault());
-            if (!new File(files.root, "示例").exists()) restoreExamples();
+            resources = unpack();
         } catch (IOException error) {
             Toast.makeText(this, error.getMessage(), Toast.LENGTH_LONG).show();
             finish();
@@ -70,7 +73,7 @@ public final class MainActivity extends Activity implements Runner.Listener {
         environment.put("TMPDIR", getCacheDir().getPath());
         environment.put("RP_HOST", host.address());
         // 安装时从 APK 的 lib 目录解出，安卓只允许执行这里的程序
-        runner = new Runner(getApplicationInfo().nativeLibraryDir + "/librpc.so", environment);
+        runner = new Runner(getApplicationInfo().nativeLibraryDir + "/librpc.so", environment, this);
 
         web.getSettings().setJavaScriptEnabled(true);
         web.getSettings().setDomStorageEnabled(true);
@@ -95,13 +98,12 @@ public final class MainActivity extends Activity implements Runner.Listener {
     @Override
     protected void onPause() {
         super.onPause();
-        notify("save");
+        notify("notify", "save");
     }
 
     @Override
     protected void onDestroy() {
-        if (runner != null) runner.stop();
-        checks.shutdown();
+        if (runner != null) runner.close();
         try {
             if (host != null) host.close();
         } catch (IOException error) {
@@ -113,16 +115,13 @@ public final class MainActivity extends Activity implements Runner.Listener {
 
     @Override
     public void onBackPressed() {
-        // 网页中没有可以返回的，就切到后台，程序继续运行
-        web.evaluateJavascript("ide.back()", handled -> {
-            if (!"true".equals(handled)) moveTaskToBack(true);
-        });
+        notify("notify", "back");  // 没有可以返回的，编辑器会请求 background
     }
 
     // ---- 通知网页 ----
 
     private static String script(String event, Object... arguments) {
-        StringBuilder result = new StringBuilder("ide.").append(event).append('(');
+        StringBuilder result = new StringBuilder("shell.").append(event).append('(');
         for (int i = 0; i < arguments.length; ++i) {
             if (i > 0) result.append(',');
             Object value = arguments[i];
@@ -138,11 +137,11 @@ public final class MainActivity extends Activity implements Runner.Listener {
     }
 
     @Override
-    public void output(String text) {
+    public void output(String name, String text) {
         CountDownLatch shown = new CountDownLatch(1);
         runOnUiThread(() -> {
             if (isDestroyed()) shown.countDown();
-            else web.evaluateJavascript(script("output", text), value -> shown.countDown());
+            else web.evaluateJavascript(script("output", name, text), value -> shown.countDown());
         });
         try {
             shown.await(5, TimeUnit.SECONDS);
@@ -152,8 +151,8 @@ public final class MainActivity extends Activity implements Runner.Listener {
     }
 
     @Override
-    public void exited(int code, long milliseconds) {
-        notify("exited", code, milliseconds);
+    public void exited(String name, int code, long milliseconds) {
+        notify("exited", name, code, milliseconds);
     }
 
     // ---- 网页的请求 ----
@@ -175,42 +174,28 @@ public final class MainActivity extends Activity implements Runner.Listener {
         String first = arguments.optString(0);
         String second = arguments.optString(1);
         switch (name) {
-            case "list": {
-                JSONArray result = new JSONArray();
-                for (File file : files.list(first)) {
-                    if (file.getName().startsWith(".")) continue;
-                    result.put(new JSONObject().put("name", file.getName()).put("directory", file.isDirectory())
-                            .put("size", file.length()).put("time", file.lastModified()));
+            // 名字、目录、选项和各个文件，以 @ 开头的文件是应用自带的
+            case "start": {
+                List<String> command = new ArrayList<>();
+                JSONArray options = arguments.getJSONArray(2);
+                for (int i = 0; i < options.length(); ++i) command.add(options.getString(i));
+                JSONArray sources = arguments.getJSONArray(3);
+                for (int i = 0; i < sources.length(); ++i) {
+                    String source = sources.getString(i);
+                    command.add(source.startsWith("@") ? new File(resources, source.substring(1)).getPath() : source);
                 }
-                return result;
+                runner.start(first, files.at(second), command);
+                return null;
             }
-            case "read": return files.read(first);
+            case "send": runner.send(first, second); return null;
+            case "end": runner.end(first); return null;
+            case "stop": runner.stop(first); return null;
+            case "home": return resources.getPath();
             case "write": files.write(first, second); return null;
-            case "create": files.create(first); return null;
-            case "mkdir": files.makeDirectory(first); return null;
-            case "rename": files.rename(first, second); return null;
-            case "delete": files.delete(first); return null;
             case "data": {
                 File file = files.at(first);
                 if (file.length() > DATA_LIMIT) throw new IOException("文件太大，不能显示");
-                return Base64.encodeToString(Files.bytes(file), Base64.NO_WRAP);
-            }
-            case "asset": return asset(first);
-            case "examples": restoreExamples(); return null;
-            case "run": runner.run(files.at(first), this); return null;
-            case "send": runner.send(first); return null;
-            case "end": runner.end(); return null;
-            case "stop": runner.stop(); return null;
-            case "check": {
-                File file = files.at(first);
-                checks.execute(() -> {
-                    try {
-                        notify("checked", first, runner.check(file));
-                    } catch (IOException error) {
-                        // 检查不了就不提示
-                    }
-                });
-                return null;
+                return "data:" + ShareProvider.typeOf(file.getName()) + ";base64," + Base64.encodeToString(Files.bytes(file), Base64.NO_WRAP);
             }
             case "import": {
                 pending = first;
@@ -240,6 +225,7 @@ public final class MainActivity extends Activity implements Runner.Listener {
                 });
                 return null;
             }
+            case "background": runOnUiThread(() -> moveTaskToBack(true)); return null;
             case "version": return version();
             default: throw new IOException("未知的请求 " + name);
         }
@@ -253,18 +239,31 @@ public final class MainActivity extends Activity implements Runner.Listener {
         }
     }
 
-    private String asset(String name) throws IOException {
-        try (InputStream input = getAssets().open(name)) {
-            ByteArrayOutputStream result = new ByteArrayOutputStream();
-            Files.copy(input, result);
-            return new String(result.toByteArray(), StandardCharsets.UTF_8);
+    /** 应用自带的文件要解出来，解释器才能读到。安装新版本之后重新解出 */
+    private File unpack() throws IOException {
+        File directory = new File(getFilesDir(), "资源");
+        String installed;
+        try {
+            installed = String.valueOf(getPackageManager().getPackageInfo(getPackageName(), 0).lastUpdateTime);
+        } catch (PackageManager.NameNotFoundException error) {
+            throw new IOException(error);
         }
-    }
-
-    private void restoreExamples() throws IOException {
-        String[] names = getAssets().list("示例");
-        if (!new File(files.root, "示例").exists()) files.makeDirectory("示例");
-        for (String name : names) files.write("示例/" + name, asset("示例/" + name));
+        File done = new File(directory, "完成");
+        if (done.exists() && new String(Files.bytes(done), StandardCharsets.UTF_8).equals(installed)) return directory;
+        done.delete();
+        for (String part : new String[] {"ide", "插件", "示例", "docs"}) {
+            File target = new File(directory, part);
+            target.mkdirs();
+            for (String name : getAssets().list(part)) {
+                try (InputStream input = getAssets().open(part + "/" + name); OutputStream output = new FileOutputStream(new File(target, name))) {
+                    Files.copy(input, output);
+                }
+            }
+        }
+        try (OutputStream output = new FileOutputStream(done)) {
+            output.write(installed.getBytes(StandardCharsets.UTF_8));
+        }
+        return directory;
     }
 
     // ---- 其他应用 ----
@@ -299,8 +298,8 @@ public final class MainActivity extends Activity implements Runner.Listener {
                 for (int i = 0; several != null && i < several.getItemCount(); ++i) {
                     added.put(receive(target, several.getItemAt(i).getUri()));
                 }
-                notify("imported", added);
-            } catch (IOException | RuntimeException error) {
+                notify("notify", "imported", new JSONObject().put("paths", added));
+            } catch (IOException | JSONException | RuntimeException error) {
                 notify("message", (request == EXPORT ? "无法导出：" : "无法导入：") + error.getMessage());
             }
         }).start();

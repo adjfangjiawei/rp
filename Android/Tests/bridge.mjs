@@ -1,80 +1,69 @@
-// 在电脑上代替 MainActivity，使 assets 中的界面不用手机也能运行。只实现界面用到的请求
+// 在电脑上代替 MainActivity，使编辑器不用手机也能运行。只实现界面用到的请求
 import {spawn} from 'node:child_process'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import {fileURLToPath} from 'node:url'
 
 export const project = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 export const assets = path.join(project, 'Android/assets')
 
+// 安卓安装后从 APK 中解出的内容
+const resources = fs.mkdtempSync(path.join(os.tmpdir(), 'rp-resources-'))
+for (const [name, target] of [['ide', 'Android/ide'], ['插件', 'Android/插件'], ['示例', 'Example'], ['docs', 'docs']]) {
+    fs.symlinkSync(path.join(project, target), path.join(resources, name))
+}
+process.on('exit', () => fs.rmSync(resources, {recursive: true, force: true}))
+
+const types = {png: 'png', jpg: 'jpeg', jpeg: 'jpeg', gif: 'gif', webp: 'webp', bmp: 'bmp', svg: 'svg+xml'}
+
 // root 为程序目录，rpc 为解释器，emit(事件, 参数…) 通知界面
 export function createBridge({root, rpc, emit}) {
-    let child = null
+    const running = new Map()
     const at = name => {
         const file = path.resolve(root, name)
         if (file !== root && !file.startsWith(root + path.sep)) throw new Error('路径不在程序目录中：' + name)
         return file
     }
-    const fresh = name => {
-        if (fs.existsSync(at(name))) throw new Error(`“${path.basename(name)}”已经存在`)
-        return at(name)
+    const find = name => {
+        if (!running.has(name)) throw new Error('程序已经结束')
+        return running.get(name)
     }
-    const launch = (name, option) => spawn(rpc, [option, path.basename(name)], {cwd: path.dirname(at(name)), env: {PATH: process.env.PATH, HOME: root}})
     const requests = {
-        list: name => fs.readdirSync(at(name)).filter(item => !item.startsWith('.')).map(item => {
-            const info = fs.statSync(path.join(at(name), item))
-            return {name: item, directory: info.isDirectory(), size: info.size, time: Math.floor(info.mtimeMs)}
-        }),
-        read: name => fs.readFileSync(at(name), 'utf8'),
-        write: (name, text) => fs.writeFileSync(at(name), text),
-        create: name => fs.writeFileSync(fresh(name), ''),
-        mkdir: name => fs.mkdirSync(fresh(name)),
-        rename: (from, to) => fs.renameSync(at(from), fresh(to)),
-        delete: name => fs.rmSync(at(name), {recursive: true}),
-        data: name => fs.readFileSync(at(name)).toString('base64'),
-        asset(name) {
-            const [first] = name.split('/')
-            return fs.readFileSync(path.join(first === 'docs' || first === 'Library' ? project : assets, name), 'utf8')
-        },
-        examples() {
-            fs.mkdirSync(at('示例'), {recursive: true})
-            for (const name of fs.readdirSync(path.join(project, 'Example'))) fs.copyFileSync(path.join(project, 'Example', name), at('示例/' + name))
-        },
-        run(name) {
-            if (child) throw new Error('已有程序在运行')
+        // name 用来区分各个进程；以 @ 开头的文件在应用自带的内容中
+        start(name, directory, options, files) {
+            if (running.has(name)) throw new Error(name + ' 已经在运行')
             const begin = Date.now()
-            child = launch(name, '--live')
-            for (const stream of [child.stdout, child.stderr]) stream.setEncoding('utf8').on('data', text => emit('output', text))
+            const child = spawn(rpc, [...options, ...files.map(file => file.startsWith('@') ? path.join(resources, file.slice(1)) : file)],
+                {cwd: at(directory), env: {PATH: process.env.PATH, HOME: root}})
+            running.set(name, child)
+            for (const stream of [child.stdout, child.stderr]) stream.setEncoding('utf8').on('data', text => emit('output', name, text))
             child.stdin.on('error', () => {})
             child.on('close', (code, signal) => {
-                child = null
-                emit('exited', code ?? {SIGTERM: 143, SIGKILL: 137}[signal] ?? 139, Date.now() - begin)
+                running.delete(name)
+                emit('exited', name, code ?? {SIGTERM: 143, SIGKILL: 137}[signal] ?? 139, Date.now() - begin)
             })
         },
-        send(text) {
-            if (!child) throw new Error('程序已经结束')
-            child.stdin.write(text)
-        },
-        end: () => child?.stdin.end(),
-        stop: () => child?.kill(),
-        check(name) {
-            let text = ''
-            const checking = launch(name, '--check')
-            for (const stream of [checking.stdout, checking.stderr]) stream.setEncoding('utf8').on('data', part => text += part)
-            checking.on('close', () => emit('checked', name, text))
-        },
+        send: (name, text) => { find(name).stdin.write(text) },
+        end: name => { running.get(name)?.stdin.end() },
+        stop: name => { running.get(name)?.kill() },
+        write: (name, text) => fs.writeFileSync(at(name), text),
+        data: name => `data:image/${types[name.split('.').pop().toLowerCase()]};base64,${fs.readFileSync(at(name)).toString('base64')}`,
+        home: () => resources,
         theme() {},
+        background() {},
         version: () => /versionName="(.*?)"/.exec(fs.readFileSync(path.join(project, 'Android/AndroidManifest.xml'), 'utf8'))[1]
     }
     for (const name of ['import', 'export', 'share', 'browse', 'copy']) {
         requests[name] = () => { throw new Error('只能在手机上使用') }
     }
-    if (!fs.existsSync(at('示例'))) requests.examples()
-    return (name, values) => {
+    const call = (name, values) => {
         try {
             return JSON.stringify({value: requests[name](...JSON.parse(values)) ?? null})
         } catch (error) {
             return JSON.stringify({error: error.message})
         }
     }
+    call.close = () => { for (const child of running.values()) child.kill() }
+    return call
 }

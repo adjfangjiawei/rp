@@ -47,13 +47,13 @@ for abi in $abis; do
     cp "$output/$abi/bin/rpc" "$package/lib/$abi/librpc.so"
 done
 
-echo "== 界面和文档"
+echo "== 界面、编辑器和文档"
 cp "$here"/assets/* "$package/assets"
-mkdir -p "$package/assets/示例" "$package/assets/docs" "$package/assets/Library"
+mkdir -p "$package/assets/示例" "$package/assets/docs"
+cp -r "$here/ide" "$here/插件" "$package/assets"
 cp "$root"/Example/*.rp "$package/assets/示例"
 rm "$package/assets/示例/混编.rp"  # 手机上没有 C++ 编译器
 cp "$root"/docs/*.md "$package/assets/docs"
-cp "$root"/Library/*.rp "$package/assets/Library"
 "$AAPT2" compile --dir "$here/res" -o "$package/res.zip"
 "$AAPT2" link -o "$package/rp.apk" -I "$ANDROID_JAR" --manifest "$here/AndroidManifest.xml" -A "$package/assets" "$package/res.zip"
 

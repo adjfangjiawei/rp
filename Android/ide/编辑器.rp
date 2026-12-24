@@ -1,0 +1,627 @@
+// 编辑器。从标准输入得到事件，每行一个 JSON，如 {"event":"change",…}；每个事件之后输出一行 JSON，是要让界面做的各项事情。
+// 界面 assets/shell.js 只负责显示和输入；程序、检查、插件都是单独的进程，由安卓启动
+import 着色
+import 文档
+import 页面
+import 磁盘
+
+struct 编辑器{
+    out=[]                 // 对这次事件的回答，每项为 [做什么,参数…]，见 shell.js 的 actions
+    resources=""; edition=""; night=0
+    settings={"tabs":[],"file":"","directory":"","places":{},"size":15,"wrap":1,"theme":"auto","check":1,"plugins":[]}
+    docs=[]; active=0; serial=0
+    sent={}                // 各个控件现在的样子，相同时不必再发
+    editing=[]             // 等界面确认的修改
+    trouble=none           // 显示的错误 {"path","line","column","reason"}
+    layer={"dialog":0,"drawer":0,"viewer":0,"console":0,"find":0}
+    subject=""             // 对话框针对的文件
+    needle=""; replacement=""
+    running=""; finished=""; wanted=none; former={}; program=none; runs=0
+    checking=0; recheck=0
+    book=none; wish=""     // 正在显示的文档
+    waiting=0              // 已请界面稍后再来
+    library=[]             // 标准库的函数 [[名字,写法]…]
+    symbols={}             // 其他文件中的定义
+    offered=[]             // 正在显示的补全
+    plugins={}             // 各个插件，键为文件名
+    styled=[]; painting=0
+
+    // ---- 界面 ----
+
+    say x ↓{out←←←x}
+    toast t ↓{say(["toast",t])}
+    display id ↓,values ↓{k=str(values) if sent[id]!=k{sent[id]=k say(["set",id,values])}}
+    layered name ↓,on ↓{layer[name]=on say(["set",name,{"hidden":on==0}])}
+    later{if waiting=0{waiting=1 say(["later"])}}
+    result r ↓{if r.ok=0{toast(r.error)}}
+
+    // items 是 [[命令,参数,文字]…]，点一下就执行
+    menu caption ↓,items ↓{
+        a=["<form><p>",页面.escape(caption),"</p>"] while i:0→len(items){a←←←页面.button(items[i][0],items[i][1],items[i][2],"choice")}
+        a←←←"</form>" popup(join(a))
+    }
+    question caption ↓,command ↓,value ↓,accept ↓{
+        popup("<form data-do='"+command+"'><p>"+页面.escape(caption)+"</p><input id='answer' autocapitalize='off' autocomplete='off' value='"+页面.escape(value)+"'><div class='answers'>"+页面.button("cancel","","取消","")+"<button>"+accept+"</button></div></form>")
+        say(["focus","answer"])
+    }
+    confirm caption ↓,command ↓,accept ↓{
+        popup("<form><p>"+页面.escape(caption)+"</p><div class='answers'>"+页面.button("cancel","","取消","")+页面.button(command,"",accept,"danger")+"</div></form>")
+    }
+    popup html ↓{say(["set","dialog",{"html":html}]) layered("dialog",1)}
+
+    // ---- 打开的文件 ----
+
+    file r ↑{r=docs[active].path}
+    locate id ↓,r ↑{r=0-1 while i:0→len(docs){if docs[i].id=id{r=i}}}
+    opened path ↓,r ↑{r=0-1 while i:0→len(docs){if docs[i].path=path{r=i}}}
+    remember{
+        a=[] while i:0→len(docs){a←←←(docs[i].path) settings.places[docs[i].path]=[docs[i].at[0],docs[i].at[1],docs[i].top]}
+        settings.tabs=a if len(docs){settings.file=file()}
+        磁盘.disk("put",[".rp/设置.json",str(settings)])
+    }
+    // 保存一个文件，返回是否成功
+    keep i ↓,r ↑{
+        r=1 if docs[i].dirty{
+            path=docs[i].path x=磁盘.disk("put",[path,docs[i].text()]) result(x) r=x.ok
+            if r{
+                docs[i].dirty=0 symbols[path]=none marks()
+                if 磁盘.parent(path)="插件"{if has(plugins,basename(path)){restart(basename(path))}}
+                inform("saved")
+            }
+        }
+    }
+    keepall r ↑{r=1 while i:0→len(docs){if keep(i)=0{r=0}} remember()}
+    // 切换到一个文件，没有打开时先打开
+    visit path ↓,r ↑{
+        r=0 path=磁盘.plain(path) i=opened(path)
+        if i<0{
+            x=磁盘.disk("load",[path]) if x.ok=0{toast(x.error)} else len(x.value)>2000000{toast("文件太大，不能编辑")} else{
+                d=文档.文档() serial↑ d.load(path,x.value) d.id=serial i=len(docs) docs[i]=d
+                p=settings.places[path] if type(p)="数组"{docs[i].place(p[0],p[1]) docs[i].top=p[2]}
+            }
+        }
+        if i>=0{r=1 active=i reveal()}
+    }
+    reveal{
+        d=docs[active].id docs[active].version=0 editing=[] offered=[] needle="" settings.directory=磁盘.parent(file())
+        say(["load",d,docs[active].text(),docs[active].at,docs[active].top]) display("suggestions",{"hidden":1})
+        if layer.find{layered("find",0) say(["needle",""])}
+        paint(0,len(docs[active].lines)) marks() blame(none) remember() checkup()
+    }
+    // 标签、按钮和运行的对象
+    marks{
+        a=[] while i:0→len(docs){
+            kind="tab" if i=active{kind="tab current"}
+            a←←←页面.button("tab",docs[i].path,basename(docs[i].path),kind) if i=active{a←←←页面.button("close",docs[i].path,"✕","tab current close")}
+        }
+        display("tabs",{"html":join(a)})
+        display("undo",{"disabled":len(docs[active].past)==0}) display("redo",{"disabled":len(docs[active].future)==0})
+        t=target(file()) name="不能运行" if t!=none{name="▶ "+basename(t.files[0]) if t.project{name=name+"（项目，"+str(len(t.files))+" 个文件）"}}
+        display("target",{"text":name}) display("run",{"disabled":t==none})
+    }
+    // 关闭一个标签，至少留下一个
+    shut path ↓{
+        i=opened(path) if i>=0{if keep(i){
+            remember() a=[] while j:0→len(docs){if j!=i{a←←←docs[j]}} docs=a
+            if active>i{active↓} active=min(active,max(len(docs)-1,0)) if len(docs){reveal()} else{fallback()}
+        }}
+    }
+    fallback{
+        if exists("main.rp")=0{磁盘.disk("put",["main.rp","// 点右上角的 ▶ 运行，☰ 中的“示例”有更多程序\nname=input(\"你的名字：\")\nprint \"你好，\"+name\nwhile i:0→3{print i}\n"])}
+        ok=visit("main.rp")
+    }
+
+    // ---- 编辑 ----
+
+    paint from ↓,least ↓{
+        d=docs[active].id
+        if lighter()=""{
+            rows=docs[active].color(from,least) say(["paint",d,docs[active].version,from,rows]) if docs[active].todo>=0{later()}
+        } else{colorize()}
+    }
+    repaint{paint(0,len(docs[active].lines))}
+    changed e ↓{
+        i=locate(e.file) if i>=0{
+            before=slice(docs[i].lines,0,0) enter=[] row=e.at[0]
+            grown=len(e.new)-e.old
+            if (grown==1)*(row>0)*(e.at[1]==0)*(e.kind=="")*(e.composing==false){before=docs[i].lines[row-1]}
+            docs[i].record(e.from,e.old,e.new,e.at,e.kind) docs[i].change(e.from,e.old,e.new) docs[i].at=e.at docs[i].version=e.version
+            if type(before)="字符串"{
+                rest=docs[i].lines[row] if docs[i].lines[row-1]+rest=before{enter=docs[i].newline(row-1) if enter[0]+enter[1]!=""{say(["indent",e.file,row,rest,enter[0],enter[1]])}}
+            }
+            if i=active{paint(e.from,max(len(e.new),1)) if trouble!=none{blame(none)} suggest() marks() if layer.find{recount(0)}}
+        }
+    }
+    // 请界面修改：change 是 [从第几行起,换掉几行,新的各行,位置]
+    alter change ↓,kind ↓{editing=change say(["edit",docs[active].id,docs[active].version,change[0],change[1],change[2],change[3],kind])}
+    applied e ↓{
+        i=locate(e.file) if (i>=0)*(len(editing)>0){
+            c=editing editing=[]
+            docs[i].record(c[0],c[1],c[2],c[3],e.kind) docs[i].change(c[0],c[1],c[2]) docs[i].at=c[3] docs[i].version=e.version
+            if i=active{paint(c[0],max(len(c[2]),1)) blame(none) display("suggestions",{"hidden":1}) marks() if layer.find{recount(0)}}
+        }
+    }
+    undoing{if len(docs[active].past){alter(docs[active].undo(),"undo")}}
+    redoing{if len(docs[active].future){alter(docs[active].redo(),"redo")}}
+    jump line ↓,column ↓{docs[active].place(line-1,column-1) say(["select",docs[active].at]) say(["focus","typing"])}
+
+    // ---- 补全 ----
+
+    suggest{
+        typed=docs[active].typing() prefix=typed[0] a=[] seen={} high=prefix+chr(1114111)
+        if (docs[active].isrp==1)*(prefix!="")*((len(prefix)>1)+(prefix>"~")>0){
+            if typed[2]!=""{  // 其他文件的内容
+                p=磁盘.within(磁盘.parent(file()),typed[2]+".rp") if isfile(p){
+                    s=defined(p) while i:0→len(s){if prefix<=s[i].name<=high{if seen[s[i].name]=0{seen[s[i].name]=1 a←←←[s[i].name,s[i].form]}}}
+                }
+            }
+            if typed[1]=0{
+                g=pairs(plugins) while i:0→len(g){  // 插件的片段
+                    s=pairs(get(g[i][1].info,"snippets",{})) while j:0→len(s){if prefix<=s[j][0]<=high{a←←←[s[j][0],"✂ "+s[j][0],s[j][1]]}}
+                    if has(g[i][1].info.functions,"complete"){request(g[i][0],"complete",{"what":"complete","prefix":prefix})}
+                }
+            }
+            w=keys(docs[active].words) while i:0→len(w){if prefix<w[i]<=high{if docs[active].words[w[i]]>0{if seen[w[i]]=0{seen[w[i]]=1 a←←←[w[i],w[i]]}}}}
+            if typed[1]=0{
+                w=着色.allkeywords() while i:0→len(w){if prefix<w[i]<=high{if seen[w[i]]=0{seen[w[i]]=1 a←←←[w[i],w[i]]}}}
+                while i:0→len(library){if prefix<library[i][0]<=high{if seen[library[i][0]]=0{seen[library[i][0]]=1 a←←←library[i]}}}
+            }
+        }
+        if len(a)>30{a=slice(a,0,30)} offered=a offer()
+    }
+    offer{
+        a=[] while i:0→len(offered){a←←←页面.button("complete",i,offered[i][1],"")}
+        display("suggestions",{"html":join(a),"hidden":len(a)==0})
+    }
+    complete i ↓{
+        if i<len(offered){
+            x=offered[i] typed=docs[active].typing() at=docs[active].at t=x[0]
+            if len(x)>2{
+                space=docs[active].lines[at[0]] space=slice(space,0,len(space)-len(ltrim(space))) t=replace(x[2],"\n","\n"+space)
+            } else ends(x[1],")")*(slice(docs[active].lines[at[0]],at[1],at[1]+1)!="("){t=t+"("}
+            // $0 是之后光标的位置
+            p=split(t,"$0") c=docs[active].put([at[0],at[1]-len(typed[0]),at[0],at[1]],join(p))
+            if len(p)>1{q=docs[active].put([at[0],at[1]-len(typed[0]),at[0],at[1]],p[0]) c[3]=q[3]}
+            offered=[] alter(c,"typed")
+        }
+    }
+    // 一个文件中的定义
+    defined path ↓,r ↑{
+        i=opened(path) if i>=0{r=着色.outline(docs[i].lines,docs[i].states)} else{
+            if type(symbols[path])!="数组"{
+                x=磁盘.disk("load",[path]) symbols[path]=[] if x.ok{d=文档.文档() d.load(path,x.value) d.fill() symbols[path]=着色.outline(d.lines,d.states)}
+            }
+            r=symbols[path]
+        }
+    }
+    // 光标所在的名字定义在哪里：这个文件、同一目录中的其他文件
+    definition{
+        w=docs[active].word() found=0 if w!=""{
+            here=磁盘.parent(file()) a=[file()] b=磁盘.programs(here) while i:0→len(b){p=磁盘.within(here,b[i]) if p!=file(){a←←←p}}
+            while i:0→len(a){if found=0{s=defined(a[i]) while j:0→len(s){if (s[j].name==w)*(found==0){found=1 if visit(a[i]){jump(s[j].line+1,1)}}}}}
+        }
+        if found=0{toast("没有找到“"+w+"”的定义")}
+    }
+    outline{
+        s=defined(file()) a=[] while i:0→len(s){k=s[i].form if s[i].kind!="函数"{k=s[i].kind+" "+k} a←←←["line",s[i].line+1,str(s[i].line+1)+"  "+k]}
+        if len(a){menu("定义",a)} else{toast("没有函数、结构体或枚举")}
+    }
+
+    // ---- 查找 ----
+
+    recount k ↓{
+        n=len(docs[active].search(needle)) t="" if needle!=""{t="-" if k{t=str(k)} t=t+"/"+str(n)} display("found",{"text":t})
+    }
+    searching{
+        t=docs[active].selected() if (t!="")*(has(t,"\n")==0){needle=t}
+        layered("find",1) say(["set","needle",{"value":needle}]) say(["needle",needle]) say(["focus","needle"]) recount(0)
+    }
+    seek forward ↓{
+        p=docs[active].search(needle) k=docs[active].step(p,forward)
+        if k{x=p[k-1] docs[active].at=[x[0],x[1],x[0],x[1]+len(needle)] say(["select",docs[active].at])} recount(k)
+    }
+    swap{
+        if (needle!="")*(lower(docs[active].selected())==lower(needle)){alter(docs[active].insert(replacement),"typed")} else{seek(1)}
+    }
+    swapall{
+        p=docs[active].search(needle) if len(p){alter(docs[active].substitute(needle,replacement,p),"typed")} toast("替换了 "+str(len(p))+" 处")
+    }
+
+    // ---- 检查 ----
+
+    checkup{
+        if (settings.check==1)*docs[active].isrp{if checking{recheck=1} else{
+            t=target(file()) if t!=none{checking=1 say(["call","start","check",t.directory,["--check"],t.files])}
+        }}
+    }
+    // 错误信息形如 文件:行:列: 错误: 原因，取最后一个；directory 是运行时的目录
+    failure text ↓,directory ↓,r ↑{
+        r=none a=split(text,"\n") while i:0→len(a){
+            p=split(a[i],": 错误: ") if len(p)>1{
+                q=split(p[0],":") n=len(q) if n>2{if isdigit(q[n-1])*isdigit(q[n-2]){
+                    f=join(slice(q,0,n-2),":") if starts(f,"/")=0{f=磁盘.plain(磁盘.within(directory,f))}
+                    r={"path":f,"line":number(q[n-2]),"column":number(q[n-1]),"reason":join(slice(p,1),": 错误: ")}
+                }}
+            }
+        }
+    }
+    blame x ↓{
+        trouble=x if x=none{display("problem",{"hidden":1}) say(["wrong",0])} else{
+            here=x.path==file() t="第 "+str(x.line)+" 行："+x.reason if here=0{t=basename(x.path)+" "+t}
+            display("problem",{"hidden":0,"text":t}) k=0 if here{k=x.line} say(["wrong",k])
+        }
+    }
+    goto x ↓{layered("console",0) if x.path!=file(){if visit(x.path)=0{x=none}} if x!=none{blame(x) jump(x.line,x.column)}}
+
+    // ---- 运行 ----
+
+    // 所在目录或上层目录中 项目.json 说明的项目：{"main":主文件,"files":[其他文件]}，没有 files 时为该目录中的全部程序
+    project path ↓,r ↑{
+        r=none d=磁盘.parent(path) while going=1;going{
+            f=磁盘.within(d,"项目.json") if isfile(f){
+                going=0 x=磁盘.disk("loadjson",[f]) v=x.value if x.ok{x.ok=type(v)=="对象"} if x.ok{x.ok=has(v,"main")}
+                if x.ok{
+                    a=[v.main] all=has(v,"files")==0 b=[] if all{b=磁盘.programs(d)} else{b=v.files}
+                    while i:0→len(b){if b[i]!=v.main{a←←←b[i]}} r={"directory":d,"files":a,"project":1,"all":all}
+                }
+            } else d=""{going=0} else{d=磁盘.parent(d)}
+        }
+    }
+    // 对于正在编辑的 path，应该运行什么：所在的项目，或它自己。不能运行时为 none
+    target path ↓,r ↑{
+        r=project(path) own=ends(path,".rp")
+        if (r!=none)*own{if has(r.files,relative(path,r.directory))=0{r=none}}  // 不属于项目的文件单独运行
+        if (r==none)*own{r=alone(path)}
+    }
+    alone path ↓,r ↑{r={"directory":磁盘.parent(path),"files":[basename(path)],"project":0}}
+    relative path ↓,directory ↓,r ↑{r=path if directory!=""{r=slice(path,len(directory)+1)}}
+    // 正在运行时先停止原来的，等它结束
+    run t ↓{
+        if t=none{toast("这个文件不能运行")} else keepall(){
+            layered("console",1) say(["focus",""])
+            if running!=""{wanted=t say(["call","stop",running])} else{launch(t)}
+        }
+    }
+    launch t ↓{
+        wanted=none program=t runs↑ running="run"+str(runs) say(["program",running]) say(["set","results",{"html":""}])
+        say(["call","start",running,t.directory,["--live"],t.files]) state()
+        former={} b=磁盘.entries(t.directory) while i:0→len(b){former[b[i][0]]=stat(磁盘.within(t.directory,b[i][0]))}
+    }
+    state{
+        on=running!="" t="控制台" if program!=none{t=磁盘.within(program.directory,program.files[0]) if on{t="运行中 "+t}} k="▶" if on{k="■"}
+        display("state",{"text":t}) display("again",{"text":k,"disabled":(on==0)*(program==none)}) display("prompt",{"hidden":on==0})
+    }
+    // 编译：检查各个文件并生成 LLVM IR
+    compile t ↓{
+        if t=none{toast("这个文件不能编译")} else keepall(){
+            name=slice(t.files[0],0,len(t.files[0])-3)+".ll" say(["call","start","compile:"+磁盘.within(t.directory,name),t.directory,["--emit-llvm","-o",name],t.files]) toast("正在编译…")
+        }
+    }
+    exited e ↓{
+        name=e.from if name=running{ended(e)} else name="check"{
+            checking=0 if recheck{recheck=0 checkup()} else docs[active].dirty=0{
+                t=target(file()) if t!=none{x=failure(e.text,t.directory) blame(x) if x=none{inform("check")}}
+            }
+        } else name="functions"{
+            x=磁盘.disk("decode",[e.text]) if x.ok{f=x.value while i:0→len(f){f[i]=f[i][0]+"("+join(f[i][1],",")+")"} known(f)} repaint()
+        } else starts(name,"plugin:"){dead(slice(name,7),e)} else starts(name,"compile:"){
+            f=slice(name,8) x=failure(e.text,磁盘.parent(f)) if e.code=0{
+                subject=f menu("已编译为 "+f+"（LLVM IR）。\n在电脑上用 clang++ 和 rp 的运行库 librpruntime.a 可以得到独立的程序，手机上没有 C++ 编译器。",[["export",f,"导出"],["share",f,"分享"],["cancel","","完成"]])
+            } else x!=none{goto(x)} else{toast(e.text)}
+        }
+    }
+    ended e ↓{
+        running="" stopped=(e.code==137)+(e.code==143)>0 t="程序结束" if stopped{t="已停止"} else e.code>128{t="程序崩溃（信号 "+str(e.code-128)+"）"}
+        used=str(e.time)+" 毫秒" if e.time>=1000{used=str(round(e.time/1000,1))+" 秒"} t=t+"，用时 "+used if (e.code>0)*(e.code<128){t=t+"，返回 "+str(e.code)}
+        a=["<div>",t,"</div>"] x=none if (e.code!=0)*(stopped==0){x=failure(e.text,program.directory)}
+        if x!=none{a←←←页面.button("jump",str(x),"跳到 "+basename(x.path)+" 第 "+str(x.line)+" 行","") if x.path=file(){blame(x)}}
+        // 列出程序写的文件，图像直接显示
+        b=磁盘.entries(program.directory) while i:0→len(b){
+            p=磁盘.within(program.directory,b[i][0]) if b[i][1]=0{s=stat(p) if s!=none{if (s!=former[b[i][0]])*(opened(p)<0){
+                if 磁盘.isimage(p){a←←←("<img data-file='"+页面.escape(p)+"' alt='"+页面.escape(p)+"'>")} a←←←页面.button("item",p,"写入了 "+b[i][0],"")
+            }}}
+        }
+        if wanted!=none{launch(wanted)} else{say(["set","results",{"html":join(a)}]) say(["scroll","scroll",0-1]) state()}
+    }
+    // 选择运行什么
+    choose{
+        p=project(file()) t=target(file()) name=basename(file()) a=[] if t!=none{if t.project{a←←←["run","","▶ 运行项目，主文件 "+t.files[0]]} else{a←←←["run","","▶ 运行 "+name]}}
+        if p!=none{
+            if ends(name,".rp"){if t!=none{if t.project{a←←←["alone","","只运行 "+name]}} a←←←["main","","把主文件改为 "+name]}
+            a←←←["members","","选择一起编译的文件"] a←←←["leave","","取消项目（删除 项目.json）"]
+        } else ends(name,".rp"){a←←←["main","","把所在目录设为项目，主文件为 "+name]}
+        if ends(name,".rp"){a←←←["compile","","编译为 LLVM IR"]}
+        k="没有项目时，▶ 运行正在编辑的文件，其他文件用 import 导入。" if p!=none{k="项目：目录中的各个文件一起编译，主文件不必写 import。正在编辑哪个都运行主文件。"} menu(k,a)
+    }
+    describe directory ↓,main ↓,list ↓{
+        v={"main":main} if list!=none{a=[] while i:0→len(list){if list[i]!=main{a←←←list[i]}} v["files"]=a} f=磁盘.within(directory,"项目.json") x=磁盘.disk("put",[f,pretty(v)+"\n"]) result(x)
+        i=opened(f) if i>=0{at=docs[i].id docs[i].load(f,pretty(v)+"\n") docs[i].dirty=0 if i=active{reveal()}} marks() checkup()
+    }
+    main{
+        p=project(file()) d=磁盘.parent(file()) list=none if p!=none{d=p.directory if p.all=0{list=p.files}} else{
+            list=[] b=磁盘.programs(d) while i:0→len(b){x=磁盘.disk("load",[磁盘.within(d,b[i])]) if (b[i]!=basename(file()))*x.ok{if 着色.ismodule(split(x.value,"\n")){list←←←b[i]}}}
+        }
+        describe(d,relative(file(),d),list)
+    }
+    members{
+        p=project(file()) if p!=none{
+            a=[] b=磁盘.programs(p.directory) while i:0→len(p.files){if has(b,p.files[i])=0{b←←←p.files[i]}}
+            while i:1→len(p.files){a←←←["member",p.files[i],"☑ "+p.files[i]]} while i:0→len(b){if has(p.files,b[i])=0{a←←←["member",b[i],"☐ "+b[i]]}}
+            a←←←["cancel","","完成"] menu("与 "+p.files[0]+" 一起编译的文件。没有写 import 的，只能使用排在前面的文件",a)
+        }
+    }
+    member name ↓{
+        p=project(file()) a=slice(p.files,1) if has(a,name){b=[] while i:0→len(a){if a[i]!=name{b←←←a[i]}} a=b} else{a←←←name} describe(p.directory,p.files[0],a) members()
+    }
+
+    // ---- 文件 ----
+
+    drawer{
+        d=settings.directory if d!=""{if isdir(d)=0{d="" settings.directory=""}} a=[] b=磁盘.entries(d) while i:0→len(b){
+            p=磁盘.within(d,b[i][0]) kind="open" if p=file(){kind="open current"} t=b[i][0] command="open" if b[i][1]{t="📁 "+t command="directory"}
+            a←←←("<div>"+页面.button(command,p,t,kind)+页面.button("item",p,"⋮","")+"</div>")
+        }
+        if len(b)=0{a=["<p>空目录</p>"]} t=d if t=""{t="程序"}
+        say(["set","list",{"html":join(a)}]) display("directory",{"text":t}) display("up",{"disabled":d==""}) if layer.drawer=0{layered("drawer",1) say(["focus",""])}
+    }
+    open path ↓{
+        if isdir(path){settings.directory=path drawer()} else 磁盘.isimage(path){
+            layered("drawer",0) viewer(basename(path),"<img data-file='"+页面.escape(path)+"'>")
+        } else visit(path){layered("drawer",0) layered("console",0)}
+    }
+    item path ↓{
+        subject=path a=[] if isfile(path){a=[["open",path,"打开"],["share",path,"分享"],["export",path,"导出"]]} a←←←["rename","","改名"] a←←←["delete","","删除"] menu(basename(path),a)
+    }
+    proper name ↓,r ↑{
+        r=(name!="")*(starts(name,".")==0)*(starts(name,"-")==0)*(has(name,"/")==0)*(has(name,"\\")==0) if r=0{toast("名字不能为空，不能以 . 或 - 开头，不能含有斜线")}
+    }
+    renamed name ↓{
+        if proper(name)*(name!=basename(subject)){if keepall(){
+            path=磁盘.within(磁盘.parent(subject),name) x=磁盘.disk("rename",[subject,path]) result(x) if x.ok{
+                while i:0→len(docs){p=docs[i].path if 磁盘.inside(p,subject){docs[i].path=path+slice(p,len(subject)) docs[i].isrp=ends(docs[i].path,".rp")}}
+                symbols={} reveal() if layer.drawer{drawer()}
+            }
+        }}
+    }
+    deleted{
+        x=磁盘.disk("remove",[subject]) result(x) a=[] gone=0 current=docs[active].id while i:0→len(docs){
+            if 磁盘.inside(docs[i].path,subject){gone=1} else{a←←←docs[i]}
+        } if exists(subject)=0{
+            docs=a active=locate(current) if len(docs)=0{active=0 fallback()} else active<0{active=0 reveal()} else gone{marks() remember()} if layer.drawer{drawer()}
+        }
+    }
+    newfile name ↓{if proper(name){if has(name,".")=0{name=name+".rp"} p=磁盘.within(settings.directory,name) x=磁盘.disk("create",[p,""]) result(x) if x.ok{
+        // 新建的程序加入所在的项目
+        q=project(p) if q!=none{if (q.all==0)*ends(p,".rp"){describe(q.directory,q.files[0],slice(q.files,1)←←←relative(p,q.directory))}} open(p)
+    }}}
+    newdirectory name ↓{if proper(name){x=磁盘.disk("make",[磁盘.within(settings.directory,name)]) result(x) if x.ok{drawer()}}}
+    restore{磁盘.disk("duplicate",[resources+"/示例","示例"]) 磁盘.disk("duplicate",[resources+"/插件","插件"])}
+    imported e ↓{toast("导入了 "+str(len(e.paths))+" 个文件") if len(e.paths)=1{open(e.paths[0])} else{drawer()}}
+
+    // ---- 文档 ----
+
+    viewer caption ↓,html ↓{book=none layered("viewer",1) say(["set","title",{"text":caption}]) say(["set","contents",{"hidden":1}]) say(["set","page",{"html":html}]) say(["scroll","page",0])}
+    // 较长，一次显示几节
+    reading name ↓,place ↓{
+        x=磁盘.disk("load",[resources+"/docs/"+name]) result(x) if x.ok{
+            viewer(slice(name,0,len(name)-3),"") book={"sections":页面.sections(x.value),"next":0} s=book.sections a=["<option value=''>目录</option>"]
+            while i:0→len(s){if s[i].level>1{a←←←("<option value='"+页面.escape(s[i].id)+"'>"+repeat("　",s[i].level-2)+页面.escape(s[i].title)+"</option>")}}
+            say(["set","contents",{"hidden":0,"html":join(a)}]) wish=place turn()
+        }
+    }
+    turn{
+        a=[] s=book.sections n=0 i=book.next while (i<len(s))*(n<60){a←←←页面.render(s[i].lines) n=n+len(s[i].lines) i↑}
+        done=wish=="" while j:0→i{if s[j].id=wish{done=1}} book.next=i say(["append","page",join(a)]) if done*(wish!=""){say(["goto",wish]) wish=""} if i<len(s){later()}
+    }
+    link to ↓{
+        p=split(to,"#") place="" if len(p)>1{place=p[1]} if starts(to,"http"){say(["call","browse",to])} else p[0]=""{
+            wish=place found=0 while i:0→book.next{if book.sections[i].id=place{found=1}} if found{say(["goto",place]) wish=""}
+        } else ends(p[0],".md"){reading(basename(p[0]),place)} else{say(["call","browse","https://github.com/adjfangjiawei/rp/tree/main/"+replace(p[0],"../","")])}
+    }
+    try code ↓{
+        p="试一试.rp" i=opened(p) if i>=0{docs[i].load(p,code+"\n") docs[i].dirty=1 ok=keep(i)} else{磁盘.disk("put",[p,code+"\n"])}
+        if visit(p){layered("viewer",0) run(alone(p))}
+    }
+
+    // ---- 插件，协议见 docs/插件.md ----
+
+    enable name ↓{plugins[name]={"info":{"functions":{}},"ready":0,"waiting":{},"text":""} say(["call","start","plugin:"+name,"插件",["--live"],[name]])}
+    // 结束后会再次启动
+    restart name ↓{if plugins[name].ready{plugins[name].again=1 say(["call","stop","plugin:"+name])} else{enable(name)}}
+    dead name ↓,e ↓{
+        if has(plugins,name){
+            again=get(plugins[name],"again",0) x=failure(e.text+plugins[name].text,"插件")
+            plugins[name].info={"functions":{}} plugins[name].ready=0 plugins[name].waiting={} if again{enable(name)} else has(settings.plugins,name){
+                t="已停止" if x!=none{t="第 "+str(x.line)+" 行："+x.reason} toast("插件 "+name+" "+t) if x!=none{if x.path=file(){blame(x)}}
+            } else{forget(name)}
+            refresh()
+        }
+    }
+    forget name ↓{p=pairs(plugins) a={} while i:0→len(p){if p[i][0]!=name{a[p[i][0]]=p[i][1]}} plugins=a}
+    toggle name ↓{
+        if has(settings.plugins,name){
+            a=[] while i:0→len(settings.plugins){if settings.plugins[i]!=name{a←←←settings.plugins[i]}} settings.plugins=a forget(name) say(["call","stop","plugin:"+name]) refresh()
+        } else{settings.plugins←←←name enable(name)}
+        remember() manage()
+    }
+    manage{
+        a=[] b=磁盘.programs("插件") while i:0→len(b){t="☐ " if has(settings.plugins,b[i]){t="☑ "} a←←←["plugin",b[i],t+slice(b[i],0,len(b[i])-3)]}
+        a←←←["newplugin","","新建插件"] a←←←["pluginhelp","","怎样写插件"] a←←←["cancel","","完成"]
+        menu("插件是“插件”目录中的 rp 程序，点一下启用或停用。启用的插件保存后立即生效。插件可以读写文件和联网，只启用信任的",a)
+    }
+    fresh name ↓{
+        if proper(name){if ends(name,".rp")=0{name=name+".rp"} p="插件/"+name x=磁盘.disk("load",[resources+"/ide/插件模板.txt"]) mkdir("插件") x=磁盘.disk("create",[p,x.value]) result(x) if x.ok{
+            settings.plugins←←←name enable(name) open(p)
+        }}
+    }
+    // 插件的一行输出
+    received e ↓{
+        name=slice(e.from,7) if has(plugins,name){
+            if starts(e.text,"@rp ")=0{plugins[name].text=slice(plugins[name].text+e.text+"\n",0-0) if len(plugins[name].text)>5000{plugins[name].text=""}} else{
+                x=磁盘.disk("decode",[slice(e.text,4)]) if x.ok{
+                    m=x.value m=m[0] if has(m,"id"){k=str(m.id) w=get(plugins[name].waiting,k,none) if w!=none{plugins[name].waiting[k]=none answer(name,w,m)}} else{
+                        plugins[name].info=m plugins[name].ready=1 refresh()
+                    }
+                }
+            }
+        }
+    }
+    // 插件改变之后：快捷键、颜色、着色
+    refresh{
+        k=["tab","shift+tab","ctrl+z","ctrl+shift+z","ctrl+y","ctrl+/","ctrl+f","ctrl+s","ctrl+enter","f5","f12"] g=pairs(plugins)
+        while i:0→len(g){h=keys(get(g[i][1].info,"keys",{})) while j:0→len(h){k←←←lower(h[j])}} say(["keys",k]) appearance() repaint()
+    }
+    // 把函数要的参数交给插件
+    request name ↓,call ↓,about ↓{
+        f=plugins[name].info.functions if has(f,call){
+            a=get(f[call],"inputs",[]) w={} at=docs[active].at while i:0→len(a){
+                q=a[i] v="" if q="text"{v=docs[active].text()} else q="lines"{v=docs[active].lines} else q="path"{v=file()} else q="selection"{v=docs[active].selected()} else q="line"{
+                    v=docs[active].lines[at[0]]
+                } else q="row"{v=at[0]+1} else q="column"{v=at[1]+1} else q="word"{v=docs[active].word()} else q="prefix"{v=get(about,"prefix","")} w[q]=v
+            }
+            if call="highlight"{w={"lines":docs[active].lines}}
+            serial↑ about["doc"]=docs[active].id about["version"]=docs[active].version plugins[name].waiting[str(serial)]=about
+            say(["call","send","plugin:"+name,str({"id":serial,"call":call,"with":w})+"\n"])
+        }
+    }
+    inform name ↓{g=pairs(plugins) while i:0→len(g){if has(g[i][1].info.functions,name){request(g[i][0],name,{"what":name})}}}
+    answer name ↓,w ↓,m ↓{
+        same=(w.doc==docs[active].id)*(w.version==docs[active].version) v=get(m,"value",none)
+        if w.what="highlight"{painting=0 if same*(type(v)=="数组"){
+            a=[] while i:0→len(v){r=[] while j:0→len(v[i]){r←←←v[i][j][0] r←←←v[i][j][1]} a←←←r} say(["paint",w.doc,w.version,0,a])
+        } else same=0{colorize()}}
+        if has(m,"error"){toast(get(plugins[name].info,"title",name)+"："+m.error+"（第 "+str(m.line)+" 行）")} else w.what="complete"{
+            if same*(type(v)=="数组"){while i:0→min(len(v),20){offered←←←[v[i],v[i]]} offer()}
+        } else w.what="check"{
+            if same*(type(v)=="数组"){if len(v)*(trouble==none){blame({"path":file(),"line":v[0].line,"column":1,"reason":v[0].text})}}
+        } else (w.what!="highlight")*(v!=none){act(v,same)}
+    }
+    // 命令的结果
+    act v ↓,same ↓{
+        if type(v)!="对象"{v={"message":str(v)}}
+        if has(v,"message"){toast(str(v.message))} if has(v,"show"){viewer("插件","<pre>"+页面.escape(str(v.show))+"</pre>")}
+        if has(v,"open"){open(v.open)}
+        if has(v,"insert")+has(v,"text"){if same=0{toast("内容又改过了，请再试一次")} else has(v,"text"){
+            a=split(v.text,"\n") alter([0,len(docs[active].lines),a,docs[active].at],"typed")
+        } else{alter(docs[active].insert(v.insert),"typed")}}
+        if has(v,"run"){run(target(file()))}
+    }
+    // 给正在编辑的文件着色的插件
+    lighter r ↑{
+        r="" g=pairs(plugins) while i:0→len(g){h=g[i][1].info if has(h.functions,"highlight"){
+            e=get(h,"files",[]) while j:0→len(e){if ends(file(),e[j]){r=g[i][0]}}
+        }}
+    }
+    colorize{n=lighter() if (n!="")*(painting==0){painting=1 request(n,"highlight",{"what":"highlight"})}}
+
+    // ---- 设置 ----
+
+    appearance{
+        deep=settings.theme=="dark" if settings.theme="auto"{deep=night} style={} while i:0→len(styled){style[styled[i]]=""} styled=[]
+        g=pairs(plugins) while i:0→len(g){t=get(g[i][1].info,"theme",none) if type(t)="对象"{
+            if has(t,"dark"){deep=t.dark} p=pairs(t) while j:0→len(p){if p[j][0]!="dark"{style["--"+p[j][0]]=p[j][1] styled←←←("--"+p[j][0])}}
+        }}
+        back="#f3f5f8" if deep{back="#262a31"} back=get(style,"--raised",back) if back=""{back="#f3f5f8" if deep{back="#262a31"}} style["--size"]=str(settings.size)+"px"
+        display("",{"class":{"dark":deep},"style":style}) w="off" if settings.wrap{w="soft"} display("editor",{"class":{"wrap":settings.wrap}}) display("typing",{"wrap":w}) say(["call","theme",deep==1,back])
+    }
+    onoff x ↓,r ↑{r="关" if x{r="开"}}
+    preferences{
+        names={"auto":"跟随系统","light":"浅色","dark":"深色"}
+        menu("设置",[["wrap","2","代码折行："+onoff(settings.wrap)],["larger","","放大文字（现在 "+str(settings.size)+"）"],["smaller","","缩小文字"],["theme","","颜色："+names[settings.theme]],
+            ["checks","","编辑时检查语法："+onoff(settings.check)],["examples","","恢复示例和自带的插件"],["cancel","","完成"]])
+    }
+    commands{
+        a=[["wrap","","代码折行："+onoff(settings.wrap)],["find","","查找和替换"],["outline","","跳到定义…"],["definition","","光标处名字的定义"],["go","","跳到行"],["comment","","注释或取消注释"],["indent","","增加缩进"],["outdent","","减少缩进"],
+            ["console","","显示控制台"],["target","","运行、编译和项目"],["plugins","","插件"],["guide","语言特性.md","语言特性"],["guide","箭头组合.md","箭头写法对照"],["settings","","设置"],["about","","关于"]]
+        g=pairs(plugins) while i:0→len(g){c=pairs(get(g[i][1].info,"commands",{})) while j:0→len(c){a←←←["extension",g[i][0]+"/"+c[j][0],"◆ "+c[j][1]]}} menu("",a)
+    }
+
+    // ---- 事件 ----
+
+    known forms ↓{while i:0→len(forms){name=split(forms[i],"(") library←←←[name[0],forms[i]] 着色.learn(name[0])}}
+    begin e ↓{
+        resources=e.home edition=e.version night=e.dark==true mkdir(".rp") x=磁盘.disk("loadjson",[".rp/设置.json"]) if x.ok{if type(x.value)="对象"{settings=merge(settings,x.value)}}
+        if exists("示例")=0{restore()} else exists("插件")=0{restore()}
+        known(split("sqrt(x) exp(x) ln(x) sin(x) cos(x) tan(x) asin(x) acos(x) atan(x) random() seed(n) int(x) float(x) number(s) str(x) bytes(x) type(x) array(x) set(x) chr(n) ord(s) len(x) low(x) keys(x) values(x) input(s) read(path) write(path,s) append(path,s) readbytes(path) stat(path) files(path) delete(path) move(a,b) mkdir(path) deflate(x) inflate(x) time() error(s)"))
+        say(["call","start","functions","",["--functions"],[]])  // 标准库中用 rp 写的函数
+        s=["↑","↓","←","→","{","}","(",")","[","]","\"","=",":",";",",",".","@","+","-","*","/","%","<",">","!=","_","|"] a=[页面.button("indent","","Tab","")]
+        while i:0→len(s){t=页面.escape(s[i]) a←←←("<button data-text='"+t+"' title='"+t+"'>"+t+"</button>")} say(["set","symbols",{"html":join(a)}])
+        last_=settings.file tabs=settings.tabs places=settings.places
+        while i:0→len(tabs){if isfile(tabs[i]){x=磁盘.disk("load",[tabs[i]]) if x.ok{
+            d=文档.文档() serial↑ d.load(tabs[i],x.value) d.id=serial p=places[tabs[i]] if type(p)="数组"{d.place(p[0],p[1]) d.top=p[2]} docs←←←d
+        }}}
+        while i:0→len(docs){if docs[i].path=last_{active=i}} appearance() state()
+        if len(docs)=0{fallback()} else{
+            if isfile(".rp/未保存.txt"){docs[active].load(file(),read(".rp/未保存.txt")) docs[active].dirty=1 if keep(active){delete(".rp/未保存.txt")}} reveal()
+        }
+        p=settings.plugins while i:0→len(p){if isfile("插件/"+p[i]){enable(p[i])}} refresh()
+    }
+    back{
+        if layer.dialog{layered("dialog",0)} else layer.drawer{layered("drawer",0)} else layer.viewer{layered("viewer",0)} else layer.console{layered("console",0)} else layer.find{unfind()} else{say(["call","background"])}
+    }
+    unfind{layered("find",0) needle="" say(["needle",""]) say(["focus","typing"])}
+    pressed key ↓{
+        if key="tab"{alter(docs[active].indent(0),"typed")} else key="shift+tab"{alter(docs[active].indent(1),"typed")} else key="ctrl+z"{undoing()} else (key=="ctrl+shift+z")+(key=="ctrl+y"){redoing()} else key="ctrl+/"{
+            alter(docs[active].comment(),"typed")
+        } else key="ctrl+f"{searching()} else key="ctrl+s"{ok=keepall() checkup()} else (key=="ctrl+enter")+(key=="f5"){run(target(file()))} else key="f12"{definition()} else{
+            g=pairs(plugins) while i:0→len(g){h=pairs(get(g[i][1].info,"keys",{})) while j:0→len(h){if lower(h[j][0])=key{request(g[i][0],h[j][1],{"what":"command"})}}}
+        }
+    }
+    perform c ↓,arg ↓{
+        if layer.dialog{layered("dialog",0)}  // 对话框打开时只能点其中的内容
+        if c="tab"{ok=visit(arg)} else c="close"{shut(arg)} else c="run"{run(target(file()))} else c="undo"{undoing()} else c="redo"{redoing()} else c="complete"{complete(int(arg))} else c="files"{
+            ok=keepall() drawer()
+        } else c="undrawer"{layered("drawer",0)} else c="up"{settings.directory=磁盘.parent(settings.directory) drawer()} else (c=="open")+(c=="directory"){open(arg)} else c="item"{item(arg)} else c="commands"{commands()} else{more(c,arg)}
+    }
+    more c ↓,arg ↓{
+        if c="find"{searching()} else c="unfind"{unfind()} else c="needle"{needle=arg say(["needle",arg]) seek(1)} else c="replacement"{replacement=arg} else c="next"{seek(1)} else c="previous"{seek(0)} else c="replace"{swap()} else c="replaceall"{swapall()} else c="outline"{
+            outline()
+        } else c="definition"{definition()} else c="line"{jump(int(arg),1)} else c="go"{question("跳到行（1 到 "+str(len(docs[active].lines))+"）","goline","","确定")} else c="goline"{if isdigit(arg){jump(int(arg),1)}} else c="comment"{
+            alter(docs[active].comment(),"typed")
+        } else c="indent"{alter(docs[active].indent(0),"typed")} else c="outdent"{alter(docs[active].indent(1),"typed")} else c="problem"{goto(trouble)} else c="jump"{goto(parse(arg))} else{again(c,arg)}
+    }
+    again c ↓,arg ↓{
+        if c="console"{layered("console",1)} else c="hide"{layered("console",0)} else c="again"{if running!=""{wanted=none say(["call","stop",running])} else program!=none{run(program)}} else c="clear"{
+            say(["program",running]) say(["set","results",{"html":""}])
+        } else c="copyoutput"{say(["copy"]) toast("已复制")} else c="type"{say(["print",arg+"\n","typed"]) say(["call","send",running,arg+"\n"]) say(["scroll","scroll",0-1])} else c="end"{say(["call","end",running])} else c="target"{
+            choose()
+        } else c="alone"{run(alone(file()))} else c="main"{main()} else c="members"{members()} else c="member"{member(arg)} else c="leave"{
+            p=project(file()) if p!=none{f=磁盘.within(p.directory,"项目.json") i=opened(f) if i>=0{docs[i].dirty=0 if len(docs)>1{shut(f)}} delete(f) marks() checkup()}
+        } else c="compile"{compile(target(file()))} else c="plugins"{manage()} else c="plugin"{toggle(arg)} else c="newplugin"{question("插件的名字","fresh","我的插件","新建")} else c="fresh"{fresh(arg)} else c="pluginhelp"{
+            reading("插件.md","")
+        } else c="extension"{p=split(arg,"/") request(p[0],p[1],{"what":"command"})} else{other(c,arg)}
+    }
+    other c ↓,arg ↓{
+        if c="newfile"{question("新建文件","createfile","新程序.rp","新建")} else c="createfile"{newfile(arg)} else c="newdirectory"{question("新建目录","createdirectory","新目录","新建")} else c="createdirectory"{newdirectory(arg)} else c="import"{
+            say(["call","import",settings.directory])
+        } else (c=="share")+(c=="export"){ok=keepall() say(["call",c,arg])} else c="rename"{question("改名","renamed",basename(subject),"确定")} else c="renamed"{renamed(arg)} else c="delete"{
+            t="" if isdir(subject){t="和其中的所有文件"} confirm("删除“"+basename(subject)+"”"+t+"？删除后不能恢复。","deleted","删除")
+        } else c="deleted"{deleted()} else c="unview"{book=none layered("viewer",0)} else c="contents"{say(["set","contents",{"value":""}]) link("#"+arg)} else c="link"{link(arg)} else c="try"{try(arg)} else c="guide"{reading(arg,"")} else c="settings"{
+            preferences()
+        } else c="wrap"{settings.wrap=settings.wrap==0 applysettings(arg)} else c="larger"{settings.size=min(settings.size+1,32) applysettings("2")} else c="smaller"{settings.size=max(settings.size-1,9) applysettings("2")} else c="theme"{
+            t={"auto":"light","light":"dark","dark":"auto"} settings.theme=t[settings.theme] applysettings("2")
+        } else c="checks"{settings.check=settings.check==0 if settings.check=0{blame(none)} applysettings("2")} else c="examples"{confirm("把“示例”和自带的插件恢复为原来的内容？自己新建的文件不受影响。","restore","恢复")} else c="restore"{
+            ok=keepall() restore() while i:0→len(docs){if 磁盘.inside(docs[i].path,"示例")+磁盘.inside(docs[i].path,"插件"){docs[i].load(docs[i].path,read(docs[i].path))}} reveal() toast("已恢复")
+        } else c="about"{menu("rp "+edition+"\nrp 语言的编辑器和解释器，编辑器本身也用 rp 写成。程序保存在应用内，可以导出或分享。\nhttps://github.com/adjfangjiawei/rp",[["cancel","","完成"]])}
+    }
+    applysettings arg ↓{appearance() remember() if arg="2"{preferences()} else{toast("代码折行："+onoff(settings.wrap))}}
+    ↑
+    handle e ↓{
+        n=e.event if n="change"{changed(e)} else n="move"{
+            i=locate(e.file) if i>=0{docs[i].at=e.at if i=active{suggest()}}
+        } else n="applied"{applied(e)} else n="idle"{ok=keepall() checkup()} else n="later"{
+            waiting=0 k=docs[active].todo if (k>=0)*(lighter()==""){paint(k,1)} if book!=none{if book.next<len(book.sections){turn()}}
+        } else n="do"{if e.top>0{docs[active].top=e.top} perform(e.do,str(e.arg))} else n="key"{docs[active].top=e.top pressed(e.key)} else n="exited"{exited(e)} else n="line"{received(e)} else n="back"{back()} else n="save"{
+            ok=keepall()
+        } else n="imported"{imported(e)} else n="dark"{night=e.dark==true appearance()} else n="start"{begin(e)}
+    }
+    take r ↑{r=out out=[]}
+    blunder t ↓{out←←←["toast","编辑器出错："+t]}
+    ↑
+}
+e=编辑器() m=meta{e} f=m.member("handle") take=m.member("take") blunder=m.member("blunder")
+while going=1;going{
+    line=input("") if line=none{going=0} else line!=""{
+        r=attempt(f,[parse(line)]) if r.ok=0{blunder.call("第 "+str(r.line)+" 行 "+r.error)} print str(take.call())
+    }
+}

@@ -8,9 +8,12 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import javax.net.ServerSocketFactory;
@@ -31,19 +34,9 @@ final class HostTest {
     }
 
     /** 运行到结束，得到输出和返回值 */
-    private static final class Run implements Runner.Listener {
+    private static final class Run {
         final StringBuffer output = new StringBuffer();
         final CompletableFuture<Integer> code = new CompletableFuture<>();
-
-        @Override
-        public void output(String text) {
-            output.append(text);
-        }
-
-        @Override
-        public void exited(int value, long milliseconds) {
-            code.complete(value);
-        }
 
         void until(String text) throws InterruptedException {
             for (int i = 0; i < 500 && output.indexOf(text) < 0; ++i) Thread.sleep(10);
@@ -52,6 +45,35 @@ final class HostTest {
         String finish() throws Exception {
             code.get(40, TimeUnit.SECONDS);
             return output.toString();
+        }
+    }
+
+    /** 各个进程的输出，按名字分开 */
+    private static final class Runs implements Runner.Listener {
+        final Map<String, Run> all = new ConcurrentHashMap<>();
+        private final File directory;
+        private final Runner runner;
+
+        Runs(String interpreter, String address, File directory) {
+            this.directory = directory;
+            runner = new Runner(new File(interpreter).getAbsolutePath(), Collections.singletonMap("RP_HOST", address), this);
+        }
+
+        Run start(String name, String... arguments) throws IOException {
+            Run run = new Run();
+            all.put(name, run);
+            runner.start(name, directory, Arrays.asList(arguments));
+            return run;
+        }
+
+        @Override
+        public void output(String name, String text) {
+            all.get(name).output.append(text);
+        }
+
+        @Override
+        public void exited(String name, int value, long milliseconds) {
+            all.get(name).code.complete(value);
         }
     }
 
@@ -119,78 +141,73 @@ final class HostTest {
         File directory = java.nio.file.Files.createTempDirectory("rp-host").toFile();
         Files files = new Files(new File(directory, "程序"));
         files.write("a.rp", "print 1");
-        files.makeDirectory("甲/乙");
-        check("读写", files.read("a.rp").equals("print 1") && files.list("").length == 2, files.list("").length);
-        check("不能离开目录", errorOf(() -> files.read("../x")) != null && errorOf(() -> files.write("甲/../../x", "")) != null, "可以离开");
-        check("不能删除根目录", errorOf(() -> files.delete("甲/..")) != null && files.root.exists(), "已删除");
-        check("改名不覆盖", errorOf(() -> files.rename("a.rp", "甲")) != null, "已覆盖");
-        String first = files.add("甲", "x/a.rp", new ByteArrayInputStream(new byte[] {(byte) 0xff}));
-        String second = files.add("甲", "x/a.rp", new ByteArrayInputStream(new byte[0]));
-        check("导入重名", first.equals("甲/x_a.rp") && second.equals("甲/x_a 2.rp"), first + " " + second);
-        check("不是文本", String.valueOf(errorOf(() -> files.read(first))).contains("UTF-8"), null);
-        files.delete("甲");
-        check("删除目录", files.list("").length == 1, files.list("").length);
+        check("写入", new String(Files.bytes(files.at("a.rp")), StandardCharsets.UTF_8).equals("print 1") && files.root.list().length == 1, files.root.list().length);
+        check("不能离开目录", errorOf(() -> files.at("../x")) != null && errorOf(() -> files.write("甲/../../x", "")) != null, "可以离开");
+        String first = files.add("", "x/a.rp", new ByteArrayInputStream(new byte[] {(byte) 0xff}));
+        String second = files.add("", "x/a.rp", new ByteArrayInputStream(new byte[0]));
+        check("导入重名", first.equals("x_a.rp") && second.equals("x_a 2.rp"), first + " " + second);
 
         List<String> opened = new CopyOnWriteArrayList<>();
         SSLContext context = localContext(directory);
         Host host = new Host(opened::add, context.getSocketFactory());
-        Runner runner = new Runner(new File(arguments[0]).getAbsolutePath(), Collections.singletonMap("RP_HOST", host.address()));
-        File source = files.at("a.rp");
+        Runs runs = new Runs(arguments[0], host.address(), files.root);
+        Runner runner = runs.runner;
 
         files.write("a.rp", "x=input(\"名字：\") print \"你好 \"+x while i:0→3{print i}");
-        Run run = new Run();
-        runner.run(source, run);
+        Run run = runs.start("甲", "--live", "a.rp");
         run.until("名字：");
         check("输入前看到提示", run.output.toString().equals("名字："), run.output);
-        check("不能同时运行", errorOf(() -> runner.run(source, run)) != null, "可以");
-        runner.send("世界\n");
+        check("名字不能重复", errorOf(() -> runner.start("甲", files.root, Arrays.asList("a.rp"))) != null, "可以");
+        Run other = runs.start("乙", "--live", "a.rp");
+        other.until("名字：");
+        runner.send("甲", "世界\n");
         check("输入输出", run.finish().equals("名字：你好 世界\n0\n1\n2\n") && run.code.get() == 0, run.output);
+        check("同时运行的互不影响", other.output.toString().equals("名字："), other.output);
+        runner.end("乙");
+        check("输入结束", other.finish().contains("你好"), other.output);
+
+        // 程序不读输入时也立即返回，之后仍能送到
+        files.write("a.rp", "t=time() while time()-t<1{} print len(input())");
+        Run busy = runs.start("忙", "--live", "a.rp");
+        StringBuilder large = new StringBuilder();
+        for (int i = 0; i < 300000; ++i) large.append('x');
+        long before = System.nanoTime();
+        runner.send("忙", large + "\n");
+        check("输入不必等待", System.nanoTime() - before < 500000000L, (System.nanoTime() - before) / 1000000);
+        check("较长的输入", busy.finish().equals("300000\n"), busy.output);
 
         files.write("a.rp", "print 1 while 1{} ");
-        Run endless = new Run();
-        runner.run(source, endless);
+        Run endless = runs.start("甲", "--live", "a.rp");
         endless.until("1");
-        runner.stop();
+        runner.stop("甲");
         endless.finish();
         check("及时输出并能停止", endless.output.toString().equals("1\n") && endless.code.get() == 143, endless.output + " " + endless.code.get());
-        check("停止后不能输入", errorOf(() -> runner.send("x")) != null, "可以");
-
-        files.write("a.rp", "print 1\nprint a.b.(");
-        check("检查语法", runner.check(source).startsWith("a.rp:2:"), runner.check(source));
-        files.write("a.rp", "while 1{}");
-        check("检查时不执行", runner.check(source).isEmpty(), runner.check(source));
+        check("停止后不能输入", errorOf(() -> runner.send("甲", "x")) != null, "可以");
 
         files.write("a.rp", "struct 页{↑ view r ↑{r=label(\"好\")}} w=screen(页()) show(页(),{\"stay\":0,\"title\":\"题\"})");
-        Run page = new Run();
-        runner.run(source, page);
+        Run page = runs.start("甲", "--live", "a.rp");
         for (int i = 0; i < 500 && opened.isEmpty(); ++i) Thread.sleep(10);
         page.until("http");  // 输出隔一小段时间才送出
-        runner.stop();
+        runner.stop("甲");
         page.finish();
         check("打开网页", opened.size() == 1 && page.output.toString().trim().equals(opened.get(0)), opened + " " + page.output);
 
         // 只对 localhost 有效的证书
         int port = serve(context.getServerSocketFactory());
         files.write("a.rp", "r=fetch(\"https://localhost:" + port + "/\") print r.status print len(r.body)");
-        Run fetch = new Run();
-        runner.run(source, fetch);
+        Run fetch = runs.start("甲", "--live", "a.rp");
         check("HTTPS", fetch.finish().equals("200\n300000\n"), fetch.output);
         files.write("a.rp", "r=fetch(\"https://127.0.0.1:" + port + "/\")");
-        Run wrong = new Run();
-        runner.run(source, wrong);
+        Run wrong = runs.start("甲", "--live", "a.rp");
         check("证书与主机不符时拒绝", wrong.finish().contains("No subject alternative names"), wrong.output);
         files.write("a.rp", "r=fetch(\"https://no-such-host.invalid/\")");
-        Run missing = new Run();
-        runner.run(source, missing);
+        Run missing = runs.start("甲", "--live", "a.rp");
         check("找不到主机", missing.finish().contains("找不到主机"), missing.output);
-        Runner stranger = new Runner(new File(arguments[0]).getAbsolutePath(),
-                Collections.singletonMap("RP_HOST", host.address().replaceFirst(":.*", ":0")));
+        Runs strangers = new Runs(arguments[0], host.address().replaceFirst(":.*", ":0"), files.root);
         files.write("a.rp", "r=fetch(\"https://example.com/\")");
-        Run refused = new Run();
-        stranger.run(source, refused);
+        Run refused = strangers.start("甲", "--live", "a.rp");
         check("口令不对时拒绝", refused.finish().contains("无法连接宿主应用"), refused.output);
         host.close();
-        files.delete("a.rp");
         System.exit(failed == 0 ? 0 : 1);
     }
 }

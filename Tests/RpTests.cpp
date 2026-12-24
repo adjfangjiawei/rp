@@ -2079,6 +2079,15 @@ none
         return {std::istreambuf_iterator<char>(file), {}};
     }
 
+    void testAttempt() {
+        const std::string part = "struct 甲{↑ f a ↓,r ↑{r=10/a} ↑ g{n↑} n ↑} x=甲() m=meta{x} ";
+        check(part + "r=attempt(m.member(\"f\"),[5]) print r.ok print r.value", "1\n2.0\n");
+        check(part + "r=attempt(m.member(\"f\"),[0]) print r.ok print r.error!=\"\" print r.line print 7", "0\n1\n1\n7\n");
+        check(part + "f=m.member(\"g\") r=attempt(f) r=attempt(f) print r.ok y=m.member(\"n\") print y", "1\n2\n");
+        check("r=scan(\"a/*b\",0) print r r=scan(\"c*/\\\"d\",r[1]) print r[1]", "[[[\"词\",\"a\"],[\"注\",\"/*\"],[\"注\",\"b\"]],2]\n1\n");
+        checkError("r=scan(1,0)", "参数应为字符串");
+    }
+
     void testProject() {
         writeFile("项目/主.rp", "import 甲 f r ↑{r=甲.加(1)+乙.加(1)} print f() print 甲.次数");
         writeFile("项目/甲.rp", "↑ 次数 ↑ 加 x ↓,r ↑{次数↑ r=x+1}");
@@ -2802,6 +2811,7 @@ int main(int argc, char* argv[]) {
     testCpp();
     testSyntaxErrors();
     testProject();
+    testAttempt();
     if (argc > 1) testDocument(document);
     testFrontend();
     if (argc > 3) {

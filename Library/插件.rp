@@ -1,5 +1,5 @@
 // 标准库：编辑器的插件。一个结构体就是一个插件：公有的函数是命令和各种事件，公有的变量说明它有哪些命令、快捷键等。
-// 插件是单独的进程，出错或停不下来都不影响编辑器。两者用标准输入输出通信，每行一个 JSON，写法见 Android/README.md
+// 插件是单独的进程，出错或停不下来都不影响编辑器。两者用标准输入输出通信，每行一个 JSON，写法见 docs/插件.md
 
 struct 插件{
     ↑
@@ -28,7 +28,7 @@ struct 插件{
         tell(r)
     }
     perform name ↓,given ↓,r ↑{
-        if name="highlight"{r=paint(given.lines)} else has(members,name)=0{r={"ok":0,"error":"没有函数 "+name,"line":0}} else{r=apply(name,given)}
+        if has(members,name)=0{r={"ok":0,"error":"没有函数 "+name,"line":0}} else name="highlight"{r=paint(given.lines)} else{r=apply(name,given)}
     }
     apply name ↓,given ↓,r ↑{
         f=target.member(name) p=pairs(f.form().params) args=[]

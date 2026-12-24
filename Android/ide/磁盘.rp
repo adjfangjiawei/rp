@@ -1,0 +1,37 @@
+// 路径，以及失败时不停止的文件操作
+struct 操作{
+    ↑
+    load path ↓,r ↑{r=read(path)}
+    loadjson path ↓,r ↑{r=parse(read(path))}
+    decode text ↓,r ↑{r=parse(text)}
+    // 先写到临时文件再替换，中途出错时保留原来的内容
+    put path ↓,text ↓{temporary=above(path,"."+basename(path)+".tmp") write(temporary,text) move(temporary,path)}
+    make path ↓{if exists(path){error("“"+basename(path)+"”已经存在")} mkdir(path)}
+    create path ↓,text ↓{if exists(path){error("“"+basename(path)+"”已经存在")} write(path,text)}
+    rename a ↓,b ↓{if exists(b){error("“"+basename(b)+"”已经存在")} move(a,b)}
+    remove path ↓{if isdir(path){a=files(path) while i:0→len(a){remove(path+"/"+a[i])}} delete(path)}
+    duplicate a ↓,b ↓{mkdir(b) list=files(a) while i:0→len(list){if isfile(a+"/"+list[i]){copy(a+"/"+list[i],b+"/"+list[i])}}}
+    listing path ↓,r ↑{if path=""{path="."} r=files(path)}
+    ↑
+    above path ↓,name ↓,r ↑{r=name if has(path,"/"){r=dirname(path)+"/"+name}}
+}
+x=操作() 全部=meta{x}
+// 得到 {"ok","value","error"}
+↑ disk name ↓,args ↓,r ↑{r=attempt(全部.member(name),args)}
+
+↑ within directory ↓,name ↓,r ↑{r=name if directory!=""{r=directory+"/"+name}}
+↑ parent path ↓,r ↑{r="" if has(path,"/"){r=dirname(path)}}
+// 去掉路径中的 . 和 ..
+↑ plain path ↓,r ↑{
+    p=split(path,"/") a=[] while i:0→len(p){if p[i]=".."{a→→→} else (p[i]!=".")*(p[i]!=""){a←←←p[i]}} r=join(a,"/")
+}
+↑ inside path ↓,directory ↓,r ↑{r=(path==directory)+starts(path,directory+"/")>0}
+↑ entries directory ↓,r ↑{  // 目录在前，不含隐藏的，得到 [[名字,是不是目录]…]
+    r=[] a=disk("listing",[directory]) if a.ok{
+        a=sort(array(a.value)) n=[] while i:0→len(a){
+            if starts(a[i],".")=0{if isdir(within(directory,a[i])){r←←←[a[i],1]} else{n←←←[a[i],0]}}
+        } r=concat(r,n)
+    }
+}
+↑ programs directory ↓,r ↑{a=entries(directory) r=[] while i:0→len(a){if (a[i][1]==0)*ends(a[i][0],".rp"){r←←←a[i][0]}}}
+↑ isimage path ↓,r ↑{r=has({"png":1,"jpg":1,"jpeg":1,"gif":1,"webp":1,"bmp":1,"svg":1},slice(lower(extname(path)),1))}

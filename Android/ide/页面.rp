@@ -1,0 +1,90 @@
+// 界面上的 HTML，以及文档的显示
+import 着色
+
+↑ escape s ↓,r ↑{
+    r=str(s) if has(r,"&"){r=replace(r,"&","&amp;")} if has(r,"<"){r=replace(r,"<","&lt;")} if has(r,">"){r=replace(r,">","&gt;")}
+    if has(r,"\""){r=replace(r,"\"","&quot;")} if has(r,"'"){r=replace(r,"'","&#39;")}
+}
+// 按下后执行命令 command 的按钮
+↑ button command ↓,arg ↓,text ↓,kind ↓,r ↑{
+    r="<button type='button' class='"+kind+"' data-do='"+escape(command)+"' data-arg='"+escape(arg)+"'>"+escape(text)+"</button>"
+}
+↑ colored t ↓,r ↑{
+    a=[] while i:0→len(t)/↑2{c=t[2*i] s=escape(t[2*i+1]) if c=""{a←←←s} else{a←←←("<span class='"+c+"'>"+s+"</span>")}} r=join(a)
+}
+↑ code text ↓,r ↑{
+    a=split(text,"\n") state=0 while i:0→len(a){着色.color(a[i],state,t,state,w) a[i]=colored(t)} r=join(a,"\n")
+}
+
+// ---- Markdown，只支持 docs 中用到的写法 ----
+
+↑ inline text ↓,r ↑{
+    c=array(text) n=len(c) c←←←"" c←←←"" a=[] bold=0 i=0
+    while i<n{
+        t=c[i] i↑
+        if t="`"{
+            two=c[i]=="`" if two{i↑ if c[i]=" "{i↑}} s="" going=1
+            while going*(i<n){if (c[i]=="`")*((two==0)+(c[i+1]=="`")){going=0 i=i+1+two} else{s↑(c[i]) i↑}}
+            if two{s=rtrim(s)} a←←←("<code>"+escape(s)+"</code>")
+        } else (t=="*")*(c[i]=="*"){i↑ if bold{a←←←"</b>"} else{a←←←"<b>"} bold=bold==0} else t="["{
+            j=i while (j<n)*(c[j]!="]"){j↑}
+            if c[j+1]="("{
+                k=j+2 to="" while (k<n)*(c[k]!=")"){to↑(c[k]) k↑}
+                a←←←("<a href='#' data-do='link' data-arg='"+escape(to)+"'>"+inline(join(slice(c,i,j)))+"</a>") i=k+1
+            } else{a←←←"["}
+        } else (t=="\\")*(c[i]=="|"){} else t="<"{a←←←"&lt;"} else t="&"{a←←←"&amp;"} else{a←←←t}
+    }
+    r=join(a)
+}
+// 与 GitHub 相同的标题编号
+↑ anchor title ↓,r ↑{
+    a=array(lower(title)) while i:0→len(a){
+        p=scan(a[i],0) p=p[0] c=a[i] if c=" "{a[i]="-"} else (c!="-")*(c!="_"){if _good(p)=0{a[i]=""}}
+    } r=join(a)
+}
+_good p ↓,r ↑{r=0 if len(p){r=(p[0][0]=="词")+(p[0][0]=="数")}}
+// 分成各节 [{"title","level","id","lines"}…]，代码块中的 # 不是标题
+↑ sections text ↓,r ↑{
+    a=split(text,"\n") r=[{"title":"","level":1,"id":"","lines":[]}] inside=0
+    while i:0→len(a){
+        s=a[i] if starts(s,"```"){inside=inside==0}
+        if (inside==0)*starts(s,"#"){
+            level=0 while slice(s,level,level+1)="#"{level↑} t=slice(s,level+1)
+            r←←←{"title":replace(t,"`",""),"level":level,"id":anchor(t),"lines":[s]}
+        } else{r[len(r)-1].lines←←←s}
+    }
+}
+_cells line ↓,r ↑{  // 代码中的 | 不是表格的分隔
+    c=array(trim(line)) r=[] s="" code=0
+    while i:1→len(c){t=c[i] if t="`"{code=code==0} if (t=="|")*(code==0)*(c[i-1]!="\\"){r←←←inline(trim(s)) s=""} else{s↑t}}
+}
+_item s ↓,r ↑{t=ltrim(s) r=0 if starts(t,"- ")+starts(t,"* "){r=len(s)-len(t)+2} else has("0123456789",slice(t,0,1)){k=find(t,". ") if k!=none{r=len(s)-len(t)+k+2}}}
+↑ render lines ↓,r ↑{
+    a=[] i=0 n=len(lines) lines←←←""
+    while i<n{
+        s=lines[i] t=ltrim(s)
+        if starts(s,"```"){
+            body=[] kind=split(slice(s,3)+" "," ")[0] i↑ while (i<n)*(starts(lines[i],"```")==0){body←←←lines[i] i↑} i↑
+            text=join(body,"\n") if kind="rp"{a←←←("<pre>"+code(text)+"</pre>"+button("try",text,"▶ 试一试","try"))} else{a←←←("<pre>"+escape(text)+"</pre>")}
+        } else starts(s,"#"){
+            level=0 while slice(s,level,level+1)="#"{level↑} t=slice(s,level+1) k=str(level)
+            a←←←("<h"+k+" id='"+escape(anchor(t))+"'>"+inline(t)+"</h"+k+">") i↑
+        } else starts(t,"|"){
+            row=0 a←←←"<table>" while starts(ltrim(lines[i]),"|")*(i<n){
+                if row!=1{tag="td" if row=0{tag="th"} c=_cells(lines[i]) while j:0→len(c){c[j]="<"+tag+">"+c[j]+"</"+tag+">"} a←←←("<tr>"+join(c)+"</tr>")}
+                row↑ i↑
+            } a←←←"</table>"
+        } else t=""{i↑} else _item(s){
+            a←←←"<ul>" while (i<n)*_item(lines[i]){
+                s=slice(lines[i],_item(lines[i])) i↑
+                while (i<n)*starts(lines[i]," ")*(_item(lines[i])==0)*(trim(lines[i])!=""){s=s+" "+trim(lines[i]) i↑}
+                a←←←("<li>"+inline(s)+"</li>")
+            } a←←←"</ul>"
+        } else{
+            i↑ going=1 while going*(i<n){
+                t=ltrim(lines[i]) if (t=="")+starts(t,"#")+starts(t,"```")+starts(t,"|")+(_item(lines[i])>0){going=0} else{s=s+"\n"+lines[i] i↑}
+            } a←←←("<p>"+inline(s)+"</p>")
+        }
+    }
+    r=join(a)
+}

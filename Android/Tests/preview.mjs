@@ -21,7 +21,7 @@ window.android = {call(name, values) {
     request.send(values)
     return request.responseText
 }}
-new EventSource('/events').onmessage = event => { const [name, ...values] = JSON.parse(event.data); ide[name](...values) }
+new EventSource('/events').onmessage = event => { const [name, ...values] = JSON.parse(event.data); shell[name](...values) }
 </script>`
 
 http.createServer((request, response) => {
@@ -40,6 +40,6 @@ http.createServer((request, response) => {
         if (!fs.existsSync(file)) return response.writeHead(404).end()
         const text = fs.readFileSync(file, 'utf8')
         response.writeHead(200, {'content-type': types[path.extname(file)] + '; charset=utf-8', 'cache-control': 'no-store'})
-        response.end(url === '/' ? text.replace('<script src="highlight.js">', shim + '\n$&') : text)
+        response.end(url === '/' ? text.replace('<script src="shell.js">', shim + '\n$&') : text)
     }
 }).listen(process.env.PORT ?? 8000, process.env.HOST ?? '127.0.0.1', () => console.log('程序目录 ' + root))
