@@ -7,7 +7,9 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
+#ifndef __ANDROID__
 #include <spawn.h>
+#endif
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -407,6 +409,7 @@ namespace rp::network {
             askHost("open " + url, Deadline(5), error);
             return;
         }
+#ifndef __ANDROID__  // 安卓上只能由宿主应用打开
 #ifdef __APPLE__
         const char* command = "open";
 #else
@@ -418,6 +421,7 @@ namespace rp::network {
         char* arguments[] = {name.data(), address.data(), nullptr};
         pid_t process = 0;
         ::posix_spawnp(&process, command, nullptr, nullptr, arguments, environ);
+#endif
     }
 
 }  // namespace rp::network
