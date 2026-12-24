@@ -48,6 +48,12 @@ cmake -S . -B Build && cmake --build Build
 ctest --test-dir Build
 ```
 
+其他程序（如编辑器）可以用 `rpc --check 文件` 只检查语法，用 `rpc --live 文件` 执行并及时读到输出。
+
+## 安卓版 IDE
+
+[Android](Android) 是手机上的 rp 编辑器和解释器，写好后直接在手机上运行，不需要联网或电脑。用法和构建方法见[说明](Android/README.md)。
+
 ## 编译为 LLVM IR
 
 `rpc` 自己生成文本形式的 IR，不依赖 LLVM。编译 IR 需要 LLVM 15 或更高版本的 `clang++`，并链接运行时库 `librpruntime.a`：

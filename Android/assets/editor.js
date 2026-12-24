@@ -282,7 +282,7 @@ class Editor {
     step(forward = true) {
         const places = this.places()
         if (!places.length) return 0
-        let index = forward ? places.findIndex(place => place >= this.end) : places.findLastIndex(place => place < this.start)
+        let index = forward ? places.findIndex(place => place >= this.end) : places.filter(place => place < this.start).length - 1
         if (index < 0) index = forward ? 0 : places.length - 1
         this.select(places[index], places[index] + this.needle.length)
         this.reveal()
