@@ -123,11 +123,15 @@ namespace rp {
     Value Interpreter::evaluateMethod(const Call& call) {
         Operand base;
         if (call.base) base = reference(*call.base);
-        Runtime::Invocation invocation = runtime.beginMethod(call.base ? &base : nullptr, call.name, call.args.size(),
+        const size_t count = call.names.empty() ? call.args.size() : Runtime::named;
+        Runtime::Invocation invocation = runtime.beginMethod(call.base ? &base : nullptr, call.name, count,
                                                              call.fixed ? typeOf(*call.fixed) : nullptr, !call.statement, call.location);
+        if (invocation.method) declare(*reinterpret_cast<const Function*>(invocation.method->code));
+        for (size_t i = 0; i < call.args.size(); ++i) {
+            runtime.addArgument(invocation, reference(*call.args[i]), call.args[i]->location, call.names.empty() ? "" : call.names[i]);
+        }
+        if (!invocation.method) return runtime.reflect(invocation);
         const Function& function = *reinterpret_cast<const Function*>(invocation.method->code);
-        declare(function);
-        for (const ExprPtr& argument : call.args) runtime.addArgument(invocation, reference(*argument), argument->location);
         runtime.enterMethod(invocation);
         run(function.body);
         return runtime.leave(!call.statement);
@@ -204,6 +208,7 @@ namespace rp {
             return runtime.access(std::move(base), resolve(access->path).ref());
         }
         if (auto* call = std::get_if<CallExpr>(&expr.node)) return evaluateCall(*call->call);
+        if (auto* meta = std::get_if<MetaExpr>(&expr.node)) return runtime.meta(reference(*meta->value), expr.location);
         if (auto* typed = std::get_if<TypedExpr>(&expr.node)) {
             Value value = evaluate(*typed->value);
             if (typed->structure) Runtime::checkType(value, typeOf(*typed->structure), expr.location);
@@ -368,8 +373,9 @@ namespace rp {
         if (auto* binding = std::get_if<BindExpr>(&expr.node)) return evaluateItem(*binding->source, true);
         if (auto* array = std::get_if<ArrayExpr>(&expr.node)) return makeCell(evaluateArray(*array, linking));
         if (auto* object = std::get_if<ObjectExpr>(&expr.node)) return makeCell(evaluateObject(*object, linking));
+        if (linking && isMember(expr)) return runtime.memberCell(evaluate(expr), true);
         Operand operand = reference(expr);
-        return linking && operand.isPath() ? runtime.link(operand.ref()) : runtime.itemOf(operand, expr.location);
+        return linking && operand.isPath() ? runtime.link(operand.ref(), true) : runtime.itemOf(operand, expr.location);
     }
 
     void Interpreter::assign(const AssignStmt& stmt) {
@@ -388,8 +394,9 @@ namespace rp {
         if (auto* path = std::get_if<Path>(&stmt.source->node)) {
             return runtime.bind(left.ref(), resolve(*path).ref());
         }
+        if (isMember(*stmt.source)) return runtime.bindMember(left.ref(), evaluate(*stmt.source));
         // 先补上左侧，右侧的字面量才能引用到它
-        Ref cell = runtime.link(left.ref());
+        Ref cell = runtime.link(left.ref(), false);
         runtime.bindCell(left.ref(), cell, evaluateItem(*stmt.source, true)->value);
     }
 

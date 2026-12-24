@@ -130,7 +130,10 @@ namespace rp {
         static void checkType(const Value& value, const Type* type, Location location);
         static void checkType(const Value& value, const EnumType* type, Location location);
 
-        // 调用实例的函数：begin，依次求出参数，enterMethod 之后执行函数体，再用 leave 返回
+        Value meta(const Operand& operand, Location location);  // meta{x}
+
+        // 调用实例的函数：begin，依次求出参数，enterMethod 之后执行函数体，再用 leave 返回。
+        // meta 自己的函数没有 method，求出参数后用 reflect 得到结果
         struct Invocation {
             const Method* method;
             std::shared_ptr<Struct> self;
@@ -138,11 +141,19 @@ namespace rp {
             bool omitted;     // 省略了输出参数
             size_t next = 0;  // 下一个形式参数
             std::vector<Argument> arguments;
+            bool named = false;              // 有按名字传入的参数，此时 arguments 与形式参数一一对应，未传入的没有名字
+            std::optional<Meta> meta;
+            std::string name;           // meta 的函数
+            std::vector<Value> values;  // 它的参数
         };
-        // base 为空表示当前实例；fixed 不为空时执行其中的函数，而不按实例的类型查找
+        static constexpr size_t named = static_cast<size_t>(-1);
+        // count 为 named 时表示有按名字传入的参数。base 为空表示当前实例；fixed 不为空时执行其中的函数，而不按实例的类型查找
         Invocation beginMethod(const Operand* base, const std::string& name, size_t count, const Type* fixed, bool needResult, Location location);
-        void addArgument(Invocation& invocation, const Operand& operand, Location location);
+        void addArgument(Invocation& invocation, const Operand& operand, Location location, const std::string& name = "");
         void enterMethod(Invocation& invocation);
+        Value reflect(const Invocation& invocation);
+        Ref memberCell(Value value, bool json);  // value 是刚由 member() 得到的；是变量时返回它的单元，以供绑定
+        void bindMember(const Path& target, Value value);  // target bind k.member("a")
 
         // 初始化改动的变量在 endLocals 之前换成副本，restoreLocals 时恢复；专有的变量除外。
         // scope 可以为空，在 restoreLocals 之前其中的变量可见；返回是否第一次执行
@@ -189,7 +200,7 @@ namespace rp {
         void assignPath(const Path& target, const Path& source, bool toValue);  // target=source，保留内部的绑定关系
         bool isFresh(const Path& target) const;  // 求右侧之前调用，结果传给 assign
         void assign(const Path& target, Value value, bool toValue, bool fresh);
-        Ref link(const Path& path);  // 取得单元本身以供共用，不存在则补上
+        Ref link(const Path& path, bool json);  // 取得单元本身以供共用，不存在则补上。json 表示要放入数组或对象
         void bindCell(const Path& target, const Ref& cell, const Value& value);
         void bind(const Path& left, const Path& right);
 
@@ -198,6 +209,7 @@ namespace rp {
         struct Place {
             Ref* ref = nullptr;
             bool key = false;
+            bool json = false;  // 直接在数组、对象或元组中，不能存放元组
         };
 
         std::ostream& output;
@@ -206,6 +218,8 @@ namespace rp {
         Variables globals;
         unsigned long long epoch;    // 移除变量或进出函数时更换，使各路径中的缓存失效
         unsigned long long removals = 0;  // 移除变量的次数
+
+        Ref reflected;             // 刚由 member() 取得的变量
 
         std::deque<Scope> scopes;  // 地址不变
         std::deque<Type> types;    // 同上
@@ -247,7 +261,9 @@ namespace rp {
         void erase(Variables& scope, const std::string& name);
         Ref* findVariable(const Path& path);  // 只看变量名，不存在时为空
         const StructType* currentType() const { return frames.empty() ? nullptr : frames.back().scope->type; }
-        bool isInside(const Path& path) const;  // 在 JSON 或结构体之内，不能存放元组
+        // 不能存放元组：在 JSON 中，或与 JSON 中的单元共用。extra 为调用处另外持有的次数
+        static bool isInside(const Place& place, long extra = 0);
+        static void addMethodForm(Object& members, const Method& method);
         void localize(const std::string& name);
         void useScratch(Arrow& arrow, Value value);
         void writeBack(const Arrow& arrow);

@@ -133,6 +133,15 @@ namespace rp {
                 out += '}';
             } else if (auto* item = std::get_if<Enum>(&value.data)) {
                 out += item->text();
+            } else if (auto* meta = std::get_if<Meta>(&value.data)) {
+                out += meta->text();
+            } else if (Tuple* tuple = value.tuple()) {  // 在结构体中
+                out += '@';
+                for (const Ref& item : tuple->items) {
+                    if (&item != &tuple->items.front()) out += ',';
+                    writeJson(out, item->value, depth, location);
+                }
+                out += '@';
             } else if (value.isNone()) {
                 out += "none";
             } else {
@@ -163,6 +172,16 @@ namespace rp {
                 text += std::to_string(address);
                 text += ':';
                 return text += std::to_string(item->value());
+            }
+            if (auto* meta = std::get_if<Meta>(&value.data)) {
+                std::string text = "m";
+                text += std::to_string(reinterpret_cast<std::uintptr_t>(meta->instance.get()));
+                text += ':';
+                return text += meta->method;
+            }
+            if (Tuple* tuple = value.tuple()) {
+                for (const Ref& item : tuple->items) parts.push_back(identityOf(item->value, depth, location));
+                return join('@', std::move(parts), '@', false);
             }
             if (auto* number = std::get_if<double>(&value.data)) {
                 // 1.0 与 1 相等
@@ -492,9 +511,11 @@ namespace rp {
     }
 
     const char* Value::typeName() const {
-        static const char* names[] = {"整数", "浮点数", "布尔值", "null", "字符串", "数组", "对象", "元组", "none", "集合", "结构体", "枚举"};
+        static const char* names[] = {"整数", "浮点数", "布尔值", "null", "字符串", "数组", "对象", "元组", "none", "集合", "结构体", "枚举", "meta"};
         return names[data.index()];
     }
+
+    std::string Meta::text() const { return "meta{" + instance->type->name + (method.empty() ? "" : "." + method) + "}"; }
 
     void copyInto(const Ref& target, const Ref& source, CellTracker& tracker, Location location) {
         if (!source->value.isContainer()) {

@@ -46,10 +46,19 @@ namespace rp {
         bool operator==(const Enum& other) const { return type == other.type && value() == other.value(); }
     };
 
+    // meta{x}：结构体的实例，或它的一个函数。副本指的是同一个实例
+    struct Meta {
+        std::shared_ptr<Struct> instance;
+        std::string method;  // 为空时是实例本身
+
+        std::string text() const;
+        bool operator==(const Meta&) const = default;
+    };
+
     // rp 的值，未赋值的变量为整数0。C++ 层面的复制只共享数组和对象，深拷贝用 copyInto
     struct Value {
         std::variant<long long, double, bool, std::nullptr_t, std::string, std::shared_ptr<Array>,
-                     std::shared_ptr<Object>, std::shared_ptr<Tuple>, None, std::shared_ptr<Set>, std::shared_ptr<Struct>, Enum>
+                     std::shared_ptr<Object>, std::shared_ptr<Tuple>, None, std::shared_ptr<Set>, std::shared_ptr<Struct>, Enum, Meta>
             data = 0LL;
 
         Array* array() const;
@@ -67,6 +76,7 @@ namespace rp {
         Value value;
         std::vector<Object*> owners;  // 把本单元用作键名的对象，每用一次记一项
         bool tracked = false;         // 已由 CellTracker 登记
+        bool inJson = false;          // 曾放在数组或对象中，与别处共用时不能存放元组
         int borrowed = 0;             // 作为输出参数时，函数内的引用个数。它们不算与别处共用
     };
     using Ref = std::shared_ptr<Cell>;
@@ -107,7 +117,7 @@ namespace rp {
         Member* findKey(const std::string& text);
     };
 
-    // 元组 @1,3@，也由 a→←b 和 (b↑c↑) 产生。至少两项，项数固定，各项不会再是元组；放入 JSON 时成为数组
+    // 元组 @1,3@，也由 a→←b 和 (b↑c↑) 产生。至少两项，项数固定，各项不会再是元组；放入数组或对象时成为数组，在结构体中仍是元组
     struct Tuple {
         std::vector<Ref> items;
     };

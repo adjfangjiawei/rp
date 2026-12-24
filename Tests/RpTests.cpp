@@ -417,7 +417,7 @@ namespace {
               "{\"s\":\"\\\"\\\\/\\u0008\\n\\u0001中😀\"}\n");
         check("while i<2{i↑json a{i:i}} print a", "{\"2\":2}\n");
 
-        checkError("json a", "应为 '{' 或 '['");
+        checkError("json a", "应为 '='、'{' 或 '['");
         checkError("json a{x:}", "应为表达式");
         checkError("json a{x:1,}", "应为键名");
         checkError("json a{x:1", "应为 '}'");
@@ -839,9 +839,9 @@ namespace {
         check(sets + "print a+b print a-b print a*b print b-a print a", "{1,2,3,4}\n{2}\n{1,3}\n{4}\n{1,2,3}\n");
         check(sets + "c=a d=a a↑b c↓b d↑↑b print a print c print d print b", "{1,2,3,4}\n{2}\n{1,3}\n{3,4,1.0}\n");
         check(sets + "print a↑↑b a↓a print a a↑a print a+{,} print {,}*b", "{1,3}\n{,}\n{,}\n{,}\n");
-        check(sets + "a↑{5,[1]} print a a↓{5} a↓b print a print {1,2}↑↑{2} print ({1}+{2})*{2,3}-{3}", "{1,2,3,5,[1]}\n{2,[1]}\n{2}\n{2}\n");
+        check(sets + "a↑{5,[1]} print a a ↓{5} a↓b print a print {1,2}↑↑{2} print ({1}+{2})*{2,3}-{3}", "{1,2,3,5,[1]}\n{2,[1]}\n{2}\n{2}\n");
         check(sets + "if a*b=b*a{print 1} if a↑b={4,3,2,1}{print a} if (a↓{4})={1,2,3}{print 2}", "1\n{1,2,3,4}\n2\n");
-        check(sets + "a→←b↓{1} print @a,b@ c.x=a c.x bind d d↑{9} print c print @a,b@*{2,4}", "{2,3},{3,4}\n{\"x\":{2,3,9}}\n{2},{4}\n");
+        check(sets + "a→←b↓{1} print @a,b@ c.x=a c.x bind d d ↑{9} print c print @a,b@*{2,4}", "{2,3},{3,4}\n{\"x\":{2,3,9}}\n{2},{4}\n");
         check("a={1} b={2} a↑↑b↑↑ print a print b", "{{,},{1}}\n{{,},{2}}\n");
         check("a={1} while(a↑{2}=={1,2,3}){} if (a←←←{4})={1,2,{4}}{print a}", "{1,2,{4}}\n");
         checkError("a={1} a↑{2}↑b", "必须是变量");
@@ -919,76 +919,76 @@ namespace {
         check(R"(global a dog{a↑↑} a={1,2} dog() print a dog print a==a↑↑)", R"({{,},{1},{2},{1,2}}
 0
 )");
-        check(R"(dog a↑,b↓,c↑{c↑↑;print c} c={1} dog(x,5,c) print c dog x,5,y print y)", R"({{,},{1}}
+        check(R"(dog a ↑,b ↓,c ↑{c↑↑;print c} c={1} dog(x,5,c) print c dog x,5,y print y)", R"({{,},{1}}
 {{,},{1}}
 0
 0
 )");
-        check(R"(add a↓,b↓,r↑{r=a+b} add(3,4,x) print x add 5,6,z print z print add(add(1,2),x)*2 y=add("a","b") print y)", R"(7
+        check(R"(add a ↓,b ↓,r ↑{r=a+b} add(3,4,x) print x add 5,6,z print z print add(add(1,2),x)*2 y=add("a","b") print y)", R"(7
 11
 20
 ab
 )");
-        check(R"(fib n↓,r↑{if n<2{r=n} else{r=fib(n-1)+fib(n-2)}} print fib(15))", R"(610
+        check(R"(fib n ↓,r ↑{if n<2{r=n} else{r=fib(n-1)+fib(n-2)}} print fib(15))", R"(610
 )");
-        check(R"(f a↓,b↑,c↑{a↑ b=a c=a*2} print f(3) a=10 f(a,x,y) print @a,x,y@ f(1)→@p,q@ print @p,q@)", R"(4,8
+        check(R"(f a ↓,b ↑,c ↑{a↑ b=a c=a*2} print f(3) a=10 f(a,x,y) print @a,x,y@ f(1)→@p,q@ print @p,q@)", R"(4,8
 10,11,22
 2,4
 )");
-        check(R"(sw a↑,b↑{a←→b} x=1 y=@2,3@ sw(x,y) print x print y m.k=5 sw(m.k,x) print m print x)", R"(2,3
+        check(R"(sw a ↑,b ↑{a←→b} x=1 y=@2,3@ sw(x,y) print x print y m.k=5 sw(m.k,x) print m print x)", R"(2,3
 1
 {"k":[2,3]}
 5
 )");
-        check(R"(f r↑{r=@1,2@} f(x) print x f(m.a) print m print f() print f()[1])", R"(1,2
+        check(R"(f r ↑{r=@1,2@} f(x) print x f(m.a) print m print f() print f()[1])", R"(1,2
 {"a":[1,2]}
 1,2
 2
 )");
-        check(R"(global x g{x↑} f x↑{g() g() print x x=50} x=1 y=7 f(y) print x print y)", R"(7
+        check(R"(global x g{x↑} f x ↑{g() g() print x x=50} x=1 y=7 f(y) print x print y)", R"(7
 3
 50
 )");
-        check(R"(f x↑{if x=5;x>3{print x x↑} print x} y=1 f(y) print y)", R"(5
+        check(R"(f x ↑{if x=5;x>3{print x x↑} print x} y=1 f(y) print y)", R"(5
 1
 1
 )");
-        check(R"(global g f x↑{x↑ g↑} y=1 if f(y);y>1{print @y,g@ f(y) print @y,g@} print @y,g@ f(y) print @y,g@)", R"(2,1
+        check(R"(global g f x ↑{x↑ g↑} y=1 if f(y);y>1{print @y,g@ f(y) print @y,g@} print @y,g@ f(y) print @y,g@)", R"(2,1
 3,2
 1,0
 2,1
 )");
-        check(R"(global n hi{n↑} f x↓{if hi;n>1{print n hi} print n} n=1 f(0) if f(0);1{print n})", R"(2
+        check(R"(global n hi{n↑} f x ↓{if hi;n>1{print n hi} print n} n=1 f(0) if f(0);1{print n})", R"(2
 1
 2
 1
 1
 )");
-        check(R"(push a↑,v↓{a←←←v} while i<3{push(l,i) i↑} print l push(m.k,7) push(m.k,8) print m f a↑{} f(q) print q==none q= print q==none)", R"([0,1,2]
+        check(R"(push a ↑,v ↓{a←←←v} while i<3{push(l,i) i↑} print l push(m.k,7) push(m.k,8) print m f a ↑{} f(q) print q==none q= print q==none)", R"([0,1,2]
 {"k":[7,8]}
 0
 1
 )");
-        check(R"(f a↑{a={"s":1} a.self bind a} f(x) x.s=2 print x print x.self.self.s)", R"({"s":2,"self":{...}}
+        check(R"(f a ↑{a={"s":1} a.self bind a} f(x) x.s=2 print x print x.self.self.s)", R"({"s":2,"self":{...}}
 2
 )");
-        check(R"(global b f a↑{a bind b b=9} f(x) b=8 print x global c g a↑{c bind a c=9} c=1 y=2 g(y) print y c↑ print y)", R"(8
+        check(R"(global b f a ↑{a bind b b=9} f(x) b=8 print x global c g a ↑{c bind a c=9} c=1 y=2 g(y) print y c↑ print y)", R"(8
 9
 9
 )");
-        check(R"(f x↑{x↑} b={"k":[1]} f(b.k[0]) f(b.k[3]) if f(b.new);1{print b} print b)", R"({"k":[2,0,0,1],"new":1}
+        check(R"(f x ↑{x↑} b={"k":[1]} f(b.k[0]) f(b.k[3]) if f(b.new);1{print b} print b)", R"({"k":[2,0,0,1],"new":1}
 {"k":[2,0,0,1]}
 )");
-        check(R"(f k↓,r↑{r={k:1,z:2} r.k↑} print f("key") i=1 global a=[5,6] g i↓{print a.i} g(0) print a.i)", R"({"key":2,"":2}
+        check(R"(f k ↓,r ↑{r={k:1,z:2} r.k↑} print f("key") i=1 global a=[5,6] g i ↓{print a.i} g(0) print a.i)", R"({"key":2,"":2}
 5
 6
 )");
-        check(R"(f(a↓,b↑){b=a*2} f(2,b) print b print [f(1),{"x":f(2)}] print {f(1),2} print later(3) later n↓,r↑{r=n*n})", R"(4
+        check(R"(f(a ↓,b ↑){b=a*2} f(2,b) print b print [f(1),{"x":f(2)}] print {f(1),2} print later(3) later n ↓,r ↑{r=n*n})", R"(4
 [2,{"x":4}]
 {2}
 9
 )");
-        check(R"(f a↓{print a} f 1 f 2;f(3) f -1 f [1,2] f (1+2)*2 b=5 f b f "x")", R"(1
+        check(R"(f a ↓{print a} f 1 f 2;f(3) f -1 f [1,2] f (1+2)*2 b=5 f b f "x")", R"(1
 2
 3
 -1
@@ -997,22 +997,22 @@ ab
 5
 x
 )");
-        check(R"(global n hi{n↑} while i<3{i↑ hi} b↑ hi print b print n f a↓,r↑{r=a+1} b↑f(1) print b b↑ f(1,b) print b c←f(4) print c print 1→←f(1))", R"(1
+        check(R"(global n hi{n↑} while i<3{i↑ hi} b↑ hi print b print n f a ↓,r ↑{r=a+1} b↑f(1) print b b↑ f(1,b) print b c←f(4) print c print 1→←f(1))", R"(1
 4
 3
 2
 5
 1,2
 )");
-        check(R"(f a↓,r↑{r=a+1} while f(i)<4{i↑} print i if f(i)=4{print "y"} while j:0→f(1){print j} f=3 f↑ print f+f(f))", R"(3
+        check(R"(f a ↓,r ↑{r=a+1} while f(i)<4{i↑} print i if f(i)=4{print "y"} while j:0→f(1){print j} f=3 f↑ print f+f(f))", R"(3
 y
 0
 1
 9
 )");
-        check(R"(f a↓,s↓,r↑{if a>0{f(a-1,s+a,r)} else{r=s}} f(300,0,t) print t)", R"(45150
+        check(R"(f a ↓,s ↓,r ↑{if a>0{f(a-1,s+a,r)} else{r=s}} f(300,0,t) print t)", R"(45150
 )");
-        check(R"(print f(2)[1].k f a↓,r↑{r=[0,{"k":a}]})", R"(2
+        check(R"(print f(2)[1].k f a ↓,r ↑{r=[0,{"k":a}]})", R"(2
 )");
         // global
         check(R"(dog{a↑↑ print a} a={1} dog() print a)", R"(0
@@ -1035,30 +1035,30 @@ y
 2
 100
 )");
-        check(R"(global a=5 f a↓{a↑ print a} f(1) print a)", R"(2
+        check(R"(global a=5 f a ↓{a↑ print a} f(1) print a)", R"(2
 5
 )");
-        check(R"(fact n↓,r↑{m=n if n<2{r=1} else{r=fact(n-1)*m}} print fact(10) print m)", R"(3628800
+        check(R"(fact n ↓,r ↑{m=n if n<2{r=1} else{r=fact(n-1)*m}} print fact(10) print m)", R"(3628800
 0
 )");
-        check(R"(next r↑{global s global t=5 s↑t r=s} print next() print next() print s)", R"(5
+        check(R"(next r ↑{global s global t=5 s↑t r=s} print next() print next() print s)", R"(5
 10
 0
 )");
-        check(R"(g r↑{global n=0 n↑ r=n} if g(x);x=1{print x g(x) print x} print g())", R"(1
+        check(R"(g r ↑{global n=0 n↑ r=n} if g(x);x=1{print x g(x) print x} print g())", R"(1
 2
 3
 )");
         check(R"(global a.k=1 global b bind a f{a.k↑ b.z=2} f print a print b)", R"({"k":2,"z":2}
 {"k":2,"z":2}
 )");
-        check(R"(sum n↓,r↑{while i<n{i↑ r=r+i}} print sum(10) print sum(10) print i h{sum(4,q) print q} h print q)", R"(55
+        check(R"(sum n ↓,r ↑{while i<n{i↑ r=r+i}} print sum(10) print sum(10) print i h{sum(4,q) print q} h print q)", R"(55
 55
 0
 10
 0
 )");
-        check(R"(f k↓{c↑ if k{global c↑k} print c} f(1) f(0) f(2) a=5 a= global b=2 print a f=1 print f)", R"(1
+        check(R"(f k ↓{c↑ if k{global c↑k} print c} f(1) f(0) f(2) a=5 a= global b=2 print a f=1 print f)", R"(1
 2
 3
 0
@@ -1068,7 +1068,7 @@ y
 2
 8
 )");
-        checkError(R"(f a↑{global a↑})", R"(已是参数)");
+        checkError(R"(f a ↑{global a↑})", R"(已是参数)");
         checkError(R"(global)", R"(应为变量)");
         checkError(R"(global print)", R"(应为变量)");
         checkError(R"(global f(1))", R"(应为变量)");
@@ -1102,7 +1102,7 @@ x
 3
 0
 )");
-        check(R"(f k↓{if x=k, global n=x;n<7{n↑ print @n,x@}} f(5) f(1) f(1) print n)", R"(6,5
+        check(R"(f k ↓{if x=k, global n=x;n<7{n↑ print @n,x@}} f(5) f(1) f(1) print n)", R"(6,5
 7,1
 0
 )");
@@ -1111,7 +1111,7 @@ x
 6
 1
 )");
-        check(R"(f k↓{if global n=0;1{n↑ if k>0{f(k-1)} print n}} f(3) f(0))", R"(4
+        check(R"(f k ↓{if global n=0;1{n↑ if k>0{f(k-1)} print n}} f(3) f(0))", R"(4
 4
 4
 4
@@ -1127,15 +1127,15 @@ x
 6
 7
 )");
-        check(R"(c r↑{global n=0 n↑ r=n} while k<3{k↑ if c(x);x{print x}} print c())", R"(1
+        check(R"(c r ↑{global n=0 n↑ r=n} while k<3{k↑ if c(x);x{print x}} print c())", R"(1
 2
 3
 4
 )");
-        check(R"(c r↑{if global n=5;1{n↑ r=n}} if c(x);x{print x} print c())", R"(6
+        check(R"(c r ↑{if global n=5;1{n↑ r=n}} if c(x);x{print x} print c())", R"(6
 7
 )");
-        check(R"(f k↓{if k{global a=3} print a a↑} f(0) f(0))", R"(3
+        check(R"(f k ↓{if k{global a=3} print a a↑} f(0) f(0))", R"(3
 4
 )");
         check(R"(f{global a={k:1} global b bind a a.k↑ print b} f f)", R"({" ":1}
@@ -1147,7 +1147,7 @@ x
 1
 )");
 
-        check(R"(f{global a=g() print a a↑} g r↑{global z=4 r=z z↑} f f print g())", R"(4
+        check(R"(f{global a=g() print a a↑} g r ↑{global z=4 r=z z↑} f f print g())", R"(4
 5
 5
 )");
@@ -1157,27 +1157,27 @@ x
 3
 3
 )");
-        checkError(R"(f a↓{if global a=1;a{}})", R"(已是参数)");
+        checkError(R"(f a ↓{if global a=1;a{}})", R"(已是参数)");
         checkError(R"(if global a{})", R"(须在 ';' 之前)");
         checkError(R"(while global 1;a{})", R"(应为变量)");
         checkError(R"(if b>0;global b{})", R"(语句的开头)");
         checkError(R"(print global)", R"(语句的开头)");
         checkError(R"(global=1)", R"(应为变量)");
-        checkError(R"(f n↓{f(n+1)} f(0))", R"(1:6 函数调用嵌套过深)");
+        checkError(R"(f n ↓{f(n+1)} f(0))", R"(1:7 函数调用嵌套过深)");
         checkError(R"(print f(1))", R"(1:7 没有定义函数 'f')");
-        checkError(R"(f a↓{} print f(1))", R"(没有输出参数)");
-        checkError(R"(f a↑{} f(1))", R"(必须是变量)");
-        checkError(R"(f a↓{} f(1,2))", R"(需要 1 个参数)");
-        checkError(R"(f a↓,b↑{} f(1,2,3))", R"(省略输出参数时为 1 个)");
+        checkError(R"(f a ↓{} print f(1))", R"(没有输出参数)");
+        checkError(R"(f a ↑{} f(1))", R"(必须是变量)");
+        checkError(R"(f a ↓{} f(1,2))", R"(需要 1 个参数)");
+        checkError(R"(f a ↓,b ↑{} f(1,2,3))", R"(省略输出参数时为 1 个)");
         checkError(R"(if 1{f{}})", R"(函数不能定义在 while、if)");
         checkError(R"(g{f{}} f())", R"(没有定义函数 'f')");
         checkError(R"(f a{})", R"('↓')");
-        checkError(R"(f a↓{} f b↓{})", R"(已定义)");
-        checkError(R"(f a↓,a↑{})", R"(重复)");
-        checkError(R"(f a↓{
+        checkError(R"(f a ↓{} f b ↓{})", R"(已定义)");
+        checkError(R"(f a ↓,a ↑{})", R"(重复)");
+        checkError(R"(f a ↓{
 print 1/a}
 f(0))", R"(2:8 除数为0)");
-        checkError(R"(f a↓{} f)", R"(此处应为)");
+        checkError(R"(f a ↓{} f)", R"(此处应为)");
         checkError(R"(f{a↑)", R"('}')");
     }
 
@@ -1193,9 +1193,9 @@ p{a:3}
         check(R"(struct j{
     a ↑=1
     b=5
-    inc ↑{b↑ a↑b}
-    get ↑ r↑{r=b}
-    add ↑ x↓,y↓,r↑{b=b+x+y r=b}
+    ↑ inc{b↑ a↑b}
+    ↑ get r ↑{r=b}
+    ↑ add x ↓,y ↓,r ↑{b=b+x+y r=b}
 }
 x=j() x.inc() x.inc() print x print x.get() print x.add(1,2)*2 x.add(1,2,z) print z y=x y.inc() print @x.get(),y.get()@ print x==y y=x print x==y)", R"(j{a:14}
 7
@@ -1205,24 +1205,24 @@ x=j() x.inc() x.inc() print x print x.get() print x.add(1,2)*2 x.add(1,2,z) prin
 0
 1
 )");
-        check(R"(struct animal{name ↑="?" sound ↑ r↑{r="..."} speak ↑{print name+": "+sound()}}
-struct dog↑animal{sound↑ r↑{r="wang"}}
-struct puppy↑dog{sound↑ r↑{r=dog.sound()+"!"} age ↑=1}
+        check(R"(struct animal{name ↑="?" ↑ sound r ↑{r="..."} ↑ speak{print name+": "+sound()}}
+struct dog↑animal{sound↑ r ↑{r="wang"}}
+struct puppy↑dog{sound↑ r ↑{r=dog.sound()+"!"} age ↑=1}
 for={,} a=[animal(),dog(),puppy()] a[1].name="d" a.2.name="p" while i:0→3{a[i].speak()} print a[2] print a)", R"(?: ...
 d: wang
 p: wang!
 puppy{name:"p",age:1}
 [animal{name:"?"},dog{name:"d"},puppy{name:"p",age:1}]
 )");
-        checkError(R"(struct j{b=5 m{print "m"} run ↑{m()} n ↑{m b↑ print b}} struct p↑j{m↑{print "pm"} go ↑{run()}} x=p() x.go() x.run() x.n() x.m())", R"('m' 是结构体 j 的私有函数)");
-        checkError(R"(struct j{b=5} struct p↑j{get ↑ r↑{r=b}})", R"('b' 是基结构体 j 的私有变量)");
-        checkError(R"(struct j{m{}} struct p↑j{go ↑{m()}})", R"('m' 是基结构体 j 的私有函数)");
-        checkError(R"(struct j{m ↑{}} struct p↑j{m ↑{}})", R"(基结构体中已有函数 'm'，重写时写作 'm↑{...}')");
-        checkError(R"(struct j{m ↑{}} struct p↑j{k↑{}})", R"(没有可以重写的函数 'k'；公有函数写作 'k ↑{...}')");
+        checkError(R"(struct j{b=5 m{print "m"} ↑ run{m()} ↑ n{m b↑ print b}} struct p↑j{m↑{print "pm"} ↑ go{run()}} x=p() x.go() x.run() x.n() x.m())", R"('m' 是结构体 j 的私有函数)");
+        checkError(R"(struct j{b=5} struct p↑j{↑ get r ↑{r=b}})", R"('b' 是基结构体 j 的私有变量)");
+        checkError(R"(struct j{m{}} struct p↑j{↑ go{m()}})", R"('m' 是基结构体 j 的私有函数)");
+        checkError(R"(struct j{↑ m{}} struct p↑j{↑ m{}})", R"(基结构体中已有函数 'm'，重写时写作 'm↑{...}')");
+        checkError(R"(struct j{↑ m{}} struct p↑j{k↑{}})", R"(没有可以重写的函数 'k'；公有函数写作 '↑ k{...}')");
         checkError(R"(struct j{a↑;})", R"(名字与 '↑' 之间要有空格，如 a ↑；'a↑{...}' 是重写基结构体的函数 a)");
-        checkError(R"(struct j{a↓;})", R"(名字与 '↓' 之间要有空格，如 a ↓；'a↑{...}' 是重写基结构体的函数 a)");
+        check(R"(struct j{a↓;↑ b} print j())", "j{b:0}\n");
         checkError(R"(struct j{a ↑,b ↓,c} x=j() print x x.z=1)", R"(结构体 j 没有变量 'z')");
-        check(R"(struct j{a ↑=1 set ↑ a↓{print a} same ↑ o↓,r↑{r=b==o.b} b=3 bump ↑{b↑}} x=j() y=j() x.set(9) print x.a print x.same(y) y.bump() print x.same(y))", R"(9
+        check(R"(struct j{a ↑=1 ↑ set a ↓{print a} ↑ same o ↓,r ↑{r=b==o.b} b=3 ↑ bump{b↑}} x=j() y=j() x.set(9) print x.a print x.same(y) y.bump() print x.same(y))", R"(9
 1
 1
 0
@@ -1231,18 +1231,18 @@ puppy{name:"p",age:1}
 n{v:2,next:none}
 n{v:0,next:n{v:3,next:n{v:0,next:none}}}
 )");
-        check(R"(struct c{n ↑ inc ↑{n↑}} x=c() if x.inc(), y=x.n;y=1{print x.n x.inc() print x.n} print x.n)", R"(1
+        check(R"(struct c{n ↑ ↑ inc{n↑}} x=c() if x.inc(), y=x.n;y=1{print x.n x.inc() print x.n} print x.n)", R"(1
 2
 0
 )");
-        check(R"(struct c{n ↑ inc ↑{n↑} t ↑{if inc();n=1{print n} print n while n=5;n<7{n↑ print n} print n}} x=c() x.t())", R"(1
+        check(R"(struct c{n ↑ ↑ inc{n↑} ↑ t{if inc();n=1{print n} print n while n=5;n<7{n↑ print n} print n}} x=c() x.t())", R"(1
 0
 6
 7
 0
 )");
-        checkError(R"(struct c{id ↑ r↑{global k=0 k↑ r=k} bad ↑{global z=id()}} x=c() y=c() print x.id() print y.id())", R"(global 语句在声明时执行，还没有实例，不能调用结构体的函数 'id')");
-        check(R"(struct c{id ↑ r↑{global k=10 k↑ r=k}} x=c() y=c() print x.id() print y.id() print k)", R"(11
+        checkError(R"(struct c{↑ id r ↑{global k=0 k↑ r=k} ↑ bad{global z=id()}} x=c() y=c() print x.id() print y.id())", R"(global 语句在声明时执行，还没有实例，不能调用结构体的函数 'id')");
+        check(R"(struct c{↑ id r ↑{global k=10 k↑ r=k}} x=c() y=c() print x.id() print y.id() print k)", R"(11
 12
 0
 )");
@@ -1252,10 +1252,10 @@ p{x:0,y:0}
 [p{x:0,y:0},p{x:0,y:0},p{x:0,y:0}]
 {p{x:0,y:0}}
 )");
-        check(R"(struct p{x ↑ v ↑ r↑{r=x}} a=p() a.x=4 b=1 b↑a.v() print b b↑ a.v() )", R"(5
+        check(R"(struct p{x ↑ ↑ v r ↑{r=x}} a=p() a.x=4 b=1 b↑a.v() print b b↑ a.v() )", R"(5
 )");
-        checkError(R"(struct p{x ↑ v ↑ r↑{r=x}} a=p() a.x=4 b=1 b↑a.v()↑)", R"(箭头链中间的各项必须是变量)");
-        check(R"(struct p{x ↑=2 v ↑ r↑{r=x} me ↑ o↑{o=j2()}} struct j2{q ↑=[1,2]} a=p() b=a.v()+a.v()**2 print b print a.me().q.1 if a.v()=2{print "ok"} while a.v()<4{a.x↑} print a.x print p().v())", R"(6
+        checkError(R"(struct p{x ↑ ↑ v r ↑{r=x}} a=p() a.x=4 b=1 b↑a.v()↑)", R"(箭头链中间的各项必须是变量)");
+        check(R"(struct p{x ↑=2 ↑ v r ↑{r=x} ↑ me o ↑{o=j2()}} struct j2{q ↑=[1,2]} a=p() b=a.v()+a.v()**2 print b print a.me().q.1 if a.v()=2{print "ok"} while a.v()<4{a.x↑} print a.x print p().v())", R"(6
 2
 ok
 4
@@ -1266,14 +1266,14 @@ p{x:8,y:0}
 p{x:7,y:0}
 1,8
 )");
-        check(R"(struct p{k ↑=[1,2,3] i ↑=1 g ↑ r↑{r=k.i} h ↑{k.i=9 k←←←4 {i:5}→o print o}} a=p() print a.g() a.h() print a)", R"(2
+        check(R"(struct p{k ↑=[1,2,3] i ↑=1 ↑ g r ↑{r=k.i} ↑ h{k.i=9 k←←←4 {i:5}→o print o}} a=p() print a.g() a.h() print a)", R"(2
 {"1":5}
 p{k:[1,9,3,4],i:1}
 )");
-        checkError(R"(struct p{a ↑ m ↑ r↑,q↓{r=q}} x=p() x.m(1,2))", R"(输出参数 'r' 处必须是变量)");
-        checkError(R"(struct p{a ↑ m ↑ r↑,q↓{r=q}} x=p() x.m(w,2) print w print x.m(3) x.m(1,2,3))", R"(函数 'm' 需要 2 个参数，省略输出参数时为 1 个)");
+        checkError(R"(struct p{a ↑ ↑ m r ↑,q ↓{r=q}} x=p() x.m(1,2))", R"(输出参数 'r' 处必须是变量)");
+        checkError(R"(struct p{a ↑ ↑ m r ↑,q ↓{r=q}} x=p() x.m(w,2) print w print x.m(3) x.m(1,2,3))", R"(函数 'm' 需要 2 个参数，省略输出参数时为 1 个)");
         checkError(R"(x=5 x.m())", R"(只有结构体才能调用 '.m()'，这里是整数)");
-        checkError(R"(struct p{a ↑ m ↑{}} x=p() print x.m())", R"(函数 'm' 没有输出参数，不能作为值)");
+        checkError(R"(struct p{a ↑ ↑ m{}} x=p() print x.m())", R"(函数 'm' 没有输出参数，不能作为值)");
         checkError(R"(struct p{a ↑} x=p() x.a())", R"(结构体 p 的 'a' 是变量，不是函数)");
         checkError(R"(struct p{a ↑} x=p() x.q())", R"(结构体 p 没有函数 'q')");
         checkError(R"(struct p{a ↑} x=p() x[0]=1)", R"(结构体 p 的变量应写作 '.名字')");
@@ -1282,7 +1282,7 @@ p{k:[1,9,3,4],i:1}
         checkError(R"(struct p{a ↑} x=p() if x{})", R"(条件不能是结构体)");
         checkError(R"(struct p{a ↑} p(1))", R"(建立结构体写作 p()，不带参数)");
         checkError(R"(struct p{a=p()} p())", R"(函数调用嵌套过深)");
-        check(R"(struct p{a ↑ r ↑{if a<200{a↑ r()} }} x=p() x.r() print x.a)", R"(200
+        check(R"(struct p{a ↑ ↑ r{if a<200{a↑ r()} }} x=p() x.r() print x.a)", R"(200
 )");
         checkError(R"(if 1{struct p{}})", R"(结构体不能定义在 while、if)");
         checkError(R"(struct p↑q{})", R"('↑' 后应为已定义的结构体)");
@@ -1290,64 +1290,64 @@ p{k:[1,9,3,4],i:1}
         checkError(R"(struct p{} struct p{})", R"(结构体 'p' 已定义)");
         checkError(R"(p{} struct p{})", R"('p' 已是函数的名字)");
         checkError(R"(struct=1)", R"(struct 后应为结构体的名字)");
-        check(R"(struct p{x ↑ s ↑{x bind y y=3 y↑}} a=p() a.s() a.s() print a print y)", R"(p{x:4}
+        check(R"(struct p{x ↑ ↑ s{x bind y y=3 y↑}} a=p() a.s() a.s() print a print y)", R"(p{x:4}
 0
 )");
         check(R"(struct p{x ↑ k ↑} a=p() a.k bind a print a b=a a= print b)", R"(0
 0
 )");
-        check(R"(global t t=1 struct p{t ↑ u ↑{t↑ g↑} } global g a=p() a.u() a.u() print @t,g,a.t@ )", R"(1,0,2
+        check(R"(global t t=1 struct p{t ↑ ↑ u{t↑ g↑} } global g a=p() a.u() a.u() print @t,g,a.t@ )", R"(1,0,2
 )");
-        check(R"(struct p{x ↑ k ↑{x=o.x o=0 x↑ print x}} global o o=p() struct q{r ↑{o=0 print n n↑ print n} n=5} o=q() o.r() print o)", R"(5
+        check(R"(struct p{x ↑ ↑ k{x=o.x o=0 x↑ print x}} global o o=p() struct q{↑ r{o=0 print n n↑ print n} n=5} o=q() o.r() print o)", R"(5
 6
 0
 )");
-        check(R"(struct 点{横 ↑ 纵 ↑ 移 ↑ 甲↓,乙↓{横=横+甲 纵=纵+乙}} a=点() a.移(3,4) print a)", R"(点{横:3,纵:4}
+        check(R"(struct 点{横 ↑ 纵 ↑ ↑ 移 甲 ↓,乙 ↓{横=横+甲 纵=纵+乙}} a=点() a.移(3,4) print a)", R"(点{横:3,纵:4}
 )");
         check(R"(struct p{a ↑=5;b ↑ =6;c =7
  d
- e ↑ x↓ {print x}
- f ↓{print c}
- g ↑(x↓,r↑){r=x*c f()}}
+ ↑ e x ↓ {print x}
+ ↓ f{print c}
+ ↑ g(x ↓,r ↑){r=x*c f()}}
 x=p() print x x.e(1) print x.g(2))", R"(p{a:5,b:6}
 1
 7
 14
 )");
-        check(R"(struct c{n ↑ inc ↑{n↑}} x=c() if x.inc(), y=x.n;y=1{print x.n x.inc() print x.n} print x.n)", R"(1
+        check(R"(struct c{n ↑ ↑ inc{n↑}} x=c() if x.inc(), y=x.n;y=1{print x.n x.inc() print x.n} print x.n)", R"(1
 2
 0
 )");
-        check(R"(struct c{n ↑ inc ↑{n↑} t ↑{if inc();n=1{print n} print n while n=5;n<7{n↑ print n} print n}} x=c() x.t())", R"(1
+        check(R"(struct c{n ↑ ↑ inc{n↑} ↑ t{if inc();n=1{print n} print n while n=5;n<7{n↑ print n} print n}} x=c() x.t())", R"(1
 0
 6
 7
 0
 )");
-        check(R"(struct c{k ↑=d() t ↑{if k.inc();k.n=1{print k.n k.inc() print k.n} print k.n}} struct d{n ↑ inc ↑{n↑}} x=c() x.t())", R"(1
+        check(R"(struct c{k ↑=d() ↑ t{if k.inc();k.n=1{print k.n k.inc() print k.n} print k.n}} struct d{n ↑ ↑ inc{n↑}} x=c() x.t())", R"(1
 2
 0
 )");
-        checkError(R"(struct p{a ↑ m ↑{}} x=p() print x.m())", R"(函数 'm' 没有输出参数，不能作为值)");
-        check(R"(struct p{a ↑ r ↑{if a<200{a↑ r()} }} x=p() x.r() print x.a)", R"(200
+        checkError(R"(struct p{a ↑ ↑ m{}} x=p() print x.m())", R"(函数 'm' 没有输出参数，不能作为值)");
+        check(R"(struct p{a ↑ ↑ r{if a<200{a↑ r()} }} x=p() x.r() print x.a)", R"(200
 )");
-        check(R"(struct p{x ↑ s ↑{x bind y y=3 y↑}} a=p() a.s() a.s() print a print y)", R"(p{x:4}
+        check(R"(struct p{x ↑ ↑ s{x bind y y=3 y↑}} a=p() a.s() a.s() print a print y)", R"(p{x:4}
 0
 )");
-        check(R"(global t t=1 struct p{t ↑ u ↑{t↑ g↑} } global g a=p() a.u() a.u() print @t,g,a.t@ )", R"(1,0,2
+        check(R"(global t t=1 struct p{t ↑ ↑ u{t↑ g↑} } global g a=p() a.u() a.u() print @t,g,a.t@ )", R"(1,0,2
 )");
-        check(R"(struct p{x ↑ k ↑{x=o.x o=0 x↑ print x}} global o o=p() o.k() print o)", R"(1
+        check(R"(struct p{x ↑ ↑ k{x=o.x o=0 x↑ print x}} global o o=p() o.k() print o)", R"(1
 p{x:1}
 )");
-        check(R"(global o struct p{x ↑ k ↑{x=o.x o=0 x↑ print x}} o=p() o.k() print o)", R"(1
+        check(R"(global o struct p{x ↑ ↑ k{x=o.x o=0 x↑ print x}} o=p() o.k() print o)", R"(1
 0
 )");
-        check(R"(struct p{a b ↑ c d ↑{print a b=3 a↑} e x↓{print x} f ↑ x↓{e x}} x=p() x.d() x.d() x.f(8) print x)", R"(0
+        check(R"(struct p{a b ↑ c;↑ d{print a b=3 a↑} e x ↓{print x} ↑ f x ↓{e x}} x=p() x.d() x.d() x.f(8) print x)", R"(0
 1
 8
 p{b:3}
 )");
-        check(R"(struct p{x ↑ y ↑} f o↑,s↓{o.x=o.x+s o.y↑} a=p() f(a,3) f a,4 print a b=a b.x↑ print a.x print b.x x=9 f(b,b.x) print b print b.x→←b.y)", R"(p{x:7,y:2}
+        check(R"(struct p{x ↑ y ↑} f o ↑,s ↓{o.x=o.x+s o.y↑} a=p() f(a,3) f a,4 print a b=a b.x↑ print a.x print b.x x=9 f(b,b.x) print b print b.x→←b.y)", R"(p{x:7,y:2}
 7
 8
 p{x:16,y:3}
@@ -1358,64 +1358,64 @@ p{v:0}
 {"p":p{v:6}}
 0
 )");
-        check(R"(struct p{v ↑=@1,2@ w ↑{v=@3,4@ print v}} a=p() print a a.w() print a a.v=@5,6@ print a.v)", R"(p{v:[1,2]}
-[3,4]
-p{v:[3,4]}
-[5,6]
+        check(R"(struct p{v ↑=@1,2@ ↑ w{v=@3,4@ print v}} a=p() print a a.w() print a a.v=@5,6@ print a.v)", R"(p{v:@1,2@}
+3,4
+p{v:@3,4@}
+5,6
 )");
-        check(R"(struct s{items=[] push ↑ x↓{items←←←x} pop ↑ r↑{r=items.0 items→→→r} size ↑ n↑{while i<3{i↑} n=i}} q=s() q.push(5) q.push("a") print q.pop() print q.pop() print q print q.size())", R"(5
+        check(R"(struct s{items=[] ↑ push x ↓{items←←←x} ↑ pop r ↑{r=items.0 items→→→r} ↑ size n ↑{while i<3{i↑} n=i}} q=s() q.push(5) q.push("a") print q.pop() print q.pop() print q print q.size())", R"(5
 a
 s{}
 3
 )");
-        check(R"(struct a{run ↑{print "a"} call ↑{run}} struct b↑a{run↑{a.run() print "b"}} struct c↑b{run↑{b.run() print "c"}} x=c() x.call() y=x y=a() y.run())", R"(a
+        check(R"(struct a{↑ run{print "a"} ↑ call{run}} struct b↑a{run↑{a.run() print "b"}} struct c↑b{run↑{b.run() print "c"}} x=c() x.call() y=x y=a() y.run())", R"(a
 b
 c
 a
 )");
-        check(R"(struct a{f ↑ n↓,r↑{if n<2{r=1} else{r=f(n-1)*n}}} print a().f(10) x=a() print x.f(5)+x.f(3) print [x.f(3),x.f(4)] if x.f(3)>5{print "y"})", R"(3628800
+        check(R"(struct a{↑ f n ↓,r ↑{if n<2{r=1} else{r=f(n-1)*n}}} print a().f(10) x=a() print x.f(5)+x.f(3) print [x.f(3),x.f(4)] if x.f(3)>5{print "y"})", R"(3628800
 126
 [6,24]
 y
 )");
-        check(R"(struct p{x ↑ m ↑ y↓{while x<y{x↑} print x}} a=p() while x=a;i<2{i↑ x.m(i*2)} print x print a)", R"(2
+        check(R"(struct p{x ↑ ↑ m y ↓{while x<y{x↑} print x}} a=p() while x=a;i<2{i↑ x.m(i*2)} print x print a)", R"(2
 4
 0
 p{x:0}
 )");
-        check(R"(struct p{x ↑ m ↑{global c=[] c←←←x print c x↑}} a=p() b=p() a.m() b.m() a.m())", R"([0]
+        check(R"(struct p{x ↑ ↑ m{global c=[] c←←←x print c x↑}} a=p() b=p() a.m() b.m() a.m())", R"([0]
 [0,0]
 [0,0,1]
 )");
         check(R"(struct p{a={k:1} b ↑=a} print p())", R"(p{b:{"":1}}
 )");
-        check(R"(struct p{a ↑ m ↑{a.k=5 z=a print z}} x=p() x.a={"k":1} x.m() x= print x)", R"({"k":5}
+        check(R"(struct p{a ↑ ↑ m{a.k=5 z=a print z}} x=p() x.a={"k":1} x.m() x= print x)", R"({"k":5}
 p{a:{}}
 )");
-        check(R"(struct p{a ↑ m ↑{b=1}} struct q↑p{b ↑=2 m↑{p.m() print b}} x=q() x.m())", R"(2
+        check(R"(struct p{a ↑ ↑ m{b=1}} struct q↑p{b ↑=2 m↑{p.m() print b}} x=q() x.m())", R"(2
 )");
-        checkError(R"(struct p{m{}} struct q↑p{go ↑{p.m()}})", R"('m' 是基结构体 p 的私有函数)");
-        checkError(R"(struct p{go ↑{p.zz()}})", R"(结构体 p 没有函数 'zz')");
+        checkError(R"(struct p{m{}} struct q↑p{↑ go{p.m()}})", R"('m' 是基结构体 p 的私有函数)");
+        checkError(R"(struct p{↑ go{p.zz()}})", R"(结构体 p 没有函数 'zz')");
         checkError(R"(struct p{global a=1})", R"(global 不能用于结构体的变量)");
         checkError(R"(struct p{print 1})", R"(此处应为结构体的成员)");
         checkError(R"(struct p{a ↑ 5})", R"(此处应为结构体的成员)");
         check(R"(struct p{struct q{a ↑=1}} print p.q())", "q{a:1}\n");
-        check(R"(struct p{f ↑ r↑{struct q{a ↑=1} r=q()}} x=p() print x.f())", "q{a:1}\n");
-        check(R"(struct p{a ↑ run ↑{x=5 y=a}} x=p() x.run() print @x,y@)", R"(p{a:0},0
+        check(R"(struct p{↑ f r ↑{struct q{a ↑=1} r=q()}} x=p() print x.f())", "q{a:1}\n");
+        check(R"(struct p{a ↑ ↑ run{x=5 y=a}} x=p() x.run() print @x,y@)", R"(p{a:0},0
 )");
         check(R"(struct p{a ↑=1 b ↑=a+1 c ↑=b*2} print p() )", R"(p{a:1,b:2,c:4}
 )");
-        checkError(R"(struct p{r ↑{r()}} x=p() x.r())", R"(函数调用嵌套过深)");
-        check(R"(struct p{v ↑=@1,2@ w ↑{v=@3,4@ @5,6@→@v,z@ print v v=@7,8@}} f o↑{o=@1,2@} a=p() print a a.w() print a f(a.v) print a)", R"(p{v:[1,2]}
+        checkError(R"(struct p{↑ r{r()}} x=p() x.r())", R"(函数调用嵌套过深)");
+        check(R"(struct p{v ↑=@1,2@ ↑ w{v=@3,4@ @5,6@→@v,z@ print v v=@7,8@}} f o ↑{o=@1,2@} a=p() print a a.w() print a f(a.v) print a)", R"(p{v:@1,2@}
 5
-p{v:[7,8]}
-p{v:[1,2]}
+p{v:@7,8@}
+p{v:@1,2@}
 )");
-        check(R"(struct p{x ↑ swap ↑{@1,2@→q q←→x print x f(x) print x}} f o↑{o=@3,4@} a=p() a.swap() print a)", R"([1,2]
-[3,4]
-p{x:[3,4]}
+        check(R"(struct p{x ↑ ↑ swap{@1,2@→q q←→x print x f(x) print x}} f o ↑{o=@3,4@} a=p() a.swap() print a)", R"(1,2
+3,4
+p{x:@3,4@}
 )");
-        check(R"(struct p{x ↑ m ↑ x↓{y=x print y}} a=p() a.m(5) print a)", R"(5
+        check(R"(struct p{x ↑ ↑ m x ↓{y=x print y}} a=p() a.m(5) print a)", R"(5
 p{x:0}
 )");
         check(R"(struct p{x ↑} print p() == p() a=p() a.x=1.0 b=p() b.x=1 print a==b s={a,b} print s)", R"(1
@@ -1509,7 +1509,7 @@ h.B
 h.A
 2
 )~");
-        check(R"~(enum h{A,B} f x↓,r↑{r=x==h.B} print f(h.B) a=[] a←←←h.B print a print a[h.A])~", R"~(1
+        check(R"~(enum h{A,B} f x ↓,r ↑{r=x==h.B} print f(h.B) a=[] a←←←h.B print a print a[h.A])~", R"~(1
 [h.B]
 h.B
 )~");
@@ -1517,14 +1517,14 @@ h.B
         checkError(R"~(enum h{A,A})~", R"~(1:10 枚举中的 'A' 重复)~");
         checkError(R"~(enum h{A=1.5})~", R"~(1:10 枚举的值必须是整数)~");
         checkError(R"~(enum h{A} enum h{B})~", R"~(1:16 'h' 已是枚举的名字)~");
-        checkError(R"~(enum{A} f A↓{})~", R"~(1:11 'A' 是枚举中的一项，不能作变量)~");
+        checkError(R"~(enum{A} f A ↓{})~", R"~(1:11 'A' 是枚举中的一项，不能作变量)~");
         checkError(R"~(enum h{A} struct h{})~", R"~(1:18 'h' 已是枚举的名字)~");
         check(R"~(enum h{A,B=0} print h.A==h.B)~", R"~(1
 )~");
         check(R"~(enum h{A} enum g{A} print h.A==g.A print h.A==0)~", R"~(0
 0
 )~");
-        checkError(R"~(f a↓{enum{a}})~", R"~(1:11 'a' 已是参数)~");
+        checkError(R"~(f a ↓{enum{a}})~", R"~(1:12 'a' 已是参数)~");
         checkError(R"~(enum h{A} print h)~", R"~(1:17 'h' 是枚举，应写作 h.A)~");
         checkError(R"~(enum h{A=9223372036854775807,B})~", R"~(1:30 枚举的值超出64位范围)~");
         checkError(R"~(enum h{A} h())~", R"~(1:11 'h' 是枚举，不能调用)~");
@@ -1541,8 +1541,46 @@ h.B
 )~");
     }
 
+    // 可见性写在左侧、无名结构体、结构体中的元组
+    void testMembers() {
+        check("struct l{\n↑\na\nb\nc{}\n↑\nh↓\n}\nx=l() x.a=1 x.c() print x", "l{a:1,b:0}\n");
+        checkError("struct l{\n↑\na\n↑\nh↓\n}\nx=l() x.h=1", "'h' 是结构体 l 的私有变量");
+        checkError("struct l{\n↑\na\n↑\nh{}\n}\nx=l() x.h()", "'h' 是结构体 l 的私有函数");
+        checkError(R"(struct j{↑ a h↑{}})", "没有");
+        checkError(R"(struct j{a ↑{}})", "函数的可见性写在左侧，如 ↑ a{...}");
+        checkError(R"(f x↓{})", "参数与 '↓' 之间要有空格，如 x ↓");
+        checkError(R"(f x↑{})", "参数 'xx' 后应为 '↓'（输入）或 '↑'（输出）");
+        check(R"(f x↑ ↓{print xx} f(3))", "3\n");
+        check(R"(g=struct{↑ a=1 ↑ get r ↑{r=a+b} b=2} x=g() print x print x.get() h=struct↑g{↑ c=3} print h())",
+              "g{a:1}\n3\nh{a:1,c:3}\n");
+        checkError(R"(print struct{a})", "没有名字的结构体只能写作 名字=struct{...}");
+        check(R"(struct p{t ↑} a=p() a.t=@1,2@ a.t↑ print a s={"k":a} print s b=[a.t] print b)",
+              "p{t:@2,3@}\n{\"k\":p{t:@2,3@}}\n[[2,3]]\n");
+    }
+
+    void testMeta() {
+        const std::string g = "g=struct{\n↑\na\nb\nc j ↓{a=j print \"c\"}\n↑\nh ↓\n}\nk=meta{g} ";
+        check(g + R"(z bind k.member("a") z↑↑ print z f bind k.member("c") f.call(5) print z f.call("j"=6) print k.member("a"))",
+              "0\nc\n5\nc\n6\n");
+        check(g + R"(f bind k.member("c") print(f.name()) json j=f.form() print(j) print k print f print k.name() print type(k))",
+              "c\n{\"name\":\"c\",\"public\":true,\"params\":{\"j\":\"↓\"}}\nmeta{g}\nmeta{g.c}\ng\nmeta\n");
+        check(R"(struct p{↑ a} struct q↑p{b} print meta{q}.form())",
+              "{\"name\":\"q\",\"base\":\"p\",\"members\":{\"a\":{\"public\":true},\"b\":{\"public\":false}}}\n");
+        check(R"(struct p{↑ v=1;↑ sub a ↓,b ↓,s ↑{s=a-b}} x=p() k=meta{x} v bind k.member("v") v=7 print x f=k.member("sub")
+print f.call(5,2) print f.call("b"=5,"a"=1) f.call(9,"s"=w,"b"=1) print w print x.sub("b"=1,"a"=3))",
+              "p{v:7}\n3\n-4\n8\n2\n");
+        check(R"(struct p{a=1 ↑ see{print meta{p}.member("a")}} p().see())", "1\n");
+        checkError(g + R"(k.member("h"))", "'h' 是结构体 g 的私有成员");
+        checkError(g + R"(k.member("zz"))", "结构体 g 没有成员 'zz'");
+        checkError(g + R"(k.member("c").call("x"=1))", "函数 'c' 没有参数 'x'");
+        checkError(g + R"(k.member("c").call("j"=1,"j"=2))", "参数 'j' 重复");
+        checkError(g + R"(k.member("c").call())", "'c'");
+        checkError(R"(print meta{5})", "meta{} 中应为结构体，不能是整数");
+        checkError(R"(f a ↓{} f("a"=1))", "按名字传入参数只能用于");
+    }
+
     void testNested() {
-        check(R"~(dog a↓,r↑{sq x↓,y↑{y=x*x} sq(a,r) r↑} print dog(5))~", R"~(26
+        check(R"~(dog a ↓,r ↑{sq x ↓,y ↑{y=x*x} sq(a,r) r↑} print dog(5))~", R"~(26
 )~");
         check(R"~(dog{global n=10 inc{n↑} inc inc print n} dog dog)~", R"~(12
 14
@@ -1554,13 +1592,13 @@ h.B
         check(R"~(dog{t=5 inner{print t} inner print t} dog)~", R"~(0
 5
 )~");
-        check(R"~(dog{fact n↓,r↑{if n<2{r=1}else{r=n*fact(n-1)}} print fact(5)} dog)~", R"~(120
+        check(R"~(dog{fact n ↓,r ↑{if n<2{r=1}else{r=n*fact(n-1)}} print fact(5)} dog)~", R"~(120
 )~");
         checkError(R"~(dog{inner{}} inner())~", R"~(1:14 没有定义函数 'inner')~");
-        check(R"~(dog r↑{struct p{x ↑=1 enum c{R,G} col ↑=c.G} r=p()} q=dog() print q print q.x)~", R"~(p{x:1,col:c.G}
+        check(R"~(dog r ↑{struct p{x ↑=1 enum c{R,G} col ↑=c.G} r=p()} q=dog() print q print q.x)~", R"~(p{x:1,col:c.G}
 1
 )~");
-        check(R"~(struct p{struct q{z ↑=4 get ↑ r↑{r=z}} enum c{R,G} in ↑ c k ↑=c.G q v ↑ show ↑{helper{print in print k} in=3 helper print v.get()}}
+        check(R"~(struct p{struct q{z ↑=4 ↑ get r ↑{r=z}} enum c{R,G} in ↑ c k ↑=c.G q v ↑ ↑ show{helper{print in print k} in=3 helper print v.get()}}
 a=p() a.show() print a b=p.q() print b.get() p.q d print d p.c e=p.c.G print e print p.c.R struct w↑p{t ↑=c.R} print w() struct u↑p.q{y ↑=1} print u() p.q m=u() print m)~", R"~(3
 c.G
 4
@@ -1578,7 +1616,7 @@ u{z:4,y:1}
         check(R"~(struct p{enum{Red,Blue} c ↑=Red} print p.Blue a=p() print a.c==p.Red)~", R"~(Blue
 1
 )~");
-        checkError(R"~(struct p{x ↑ m ↑{f{x↑} struct i{g ↑{f}} t=i() t.g()}} a=p() a.m())~", R"~(1:37 函数 'f' 属于结构体 p 的实例，不能在另一个结构体中调用)~");
+        checkError(R"~(struct p{x ↑ ↑ m{f{x↑} struct i{↑ g{f}} t=i() t.g()}} a=p() a.m())~", R"~(1:37 函数 'f' 属于结构体 p 的实例，不能在另一个结构体中调用)~");
         checkError(R"~(if 1{enum a{B}})~", R"~(1:6 枚举不能定义在 while、if 中)~");
         checkError(R"~(if 1{f{print 1}})~", R"~(1:6 函数不能定义在 while、if 的 '{}' 中)~");
         checkError(R"~(f{g{print 1} g{}})~", R"~(1:14 函数 'g' 已定义；若是调用，请写成 g(...))~");
@@ -1588,23 +1626,23 @@ u{z:4,y:1}
         check(R"~(f{global a=1 g{global a=5 print a} g print a} f)~", R"~(5
 1
 )~");
-        check(R"~(f a↓{global b=a g{print b} g} f(3))~", R"~(0
+        check(R"~(f a ↓{global b=a g{print b} g} f(3))~", R"~(0
 )~");
-        check(R"~(global a=7 f a↓{g{print a} g} f(3))~", R"~(0
+        check(R"~(global a=7 f a ↓{g{print a} g} f(3))~", R"~(0
 )~");
         check(R"~(f{g{h{print "deep"} h} g} f)~", R"~(deep
 )~");
         checkError(R"~(struct p{x ↑ q{} struct q{}})~", R"~(1:25 'q' 已是结构体的成员)~");
         checkError(R"~(struct p{struct q{} q ↑})~", R"~(1:21 'q' 已是结构体的名字)~");
         checkError(R"~(struct p{enum c{A} c() })~", R"~(1:20 'c' 是枚举，应写作 c.A)~");
-        check(R"~(struct p{x ↑=1 m ↑ r↑{x=9 m r↑{r=x+1} r=m()}} a=p() print a.m())~", R"~(10
+        check(R"~(struct p{x ↑=1 ↑ m r ↑{x=9 m r ↑{r=x+1} r=m()}} a=p() print a.m())~", R"~(10
 )~");
         check(R"~(struct a{struct b{struct c{v ↑=3}}} print a.b.c() a.b.c z z.v↑ print z)~", R"~(c{v:3}
 c{v:4}
 )~");
-        check(R"~(struct p{a m ↑{} })~", R"~()~");
+        check(R"~(struct p{a ↑ m{} })~", R"~()~");
         checkError(R"~(struct s{x=1} struct t{s y ↑=5} t())~", R"~(1:26 应为结构体 s，不能是整数)~");
-        check(R"~(f{struct p{x ↑=1 up ↑{global k=3 x↑k}} a=p() a.up() a.up() print a} f)~", R"~(p{x:7}
+        check(R"~(f{struct p{x ↑=1 ↑ up{global k=3 x↑k}} a=p() a.up() a.up() print a} f)~", R"~(p{x:7}
 )~");
     }
 
@@ -1654,7 +1692,7 @@ none
 浮点数
 1
 )~");
-        check(R"~(max a↓,b↓,r↑{r=0} print max(1,2))~", R"~(0
+        check(R"~(max a ↓,b ↓,r ↑{r=0} print max(1,2))~", R"~(0
 )~");
         checkError(R"~(print abs())~", R"~(1:7 函数 'abs' 需要 1 个参数)~");
         checkError(R"~(print sqrt(-1))~", R"~(1:7 结果不是有限的实数)~");
@@ -1697,7 +1735,7 @@ ab
         check(R"~(a=[{"k":1}] b=reverse(a) b[0].k=2 print a print keys({"x":1}))~", R"~([{"k":1}]
 ["x"]
 )~");
-        check(R"~(f r↑{r=len("abc")} print f())~", R"~(3
+        check(R"~(f r ↑{r=len("abc")} print f())~", R"~(3
 )~");
         check(R"~(max(1,2))~", R"~()~");
         check(R"~(print type(none) print str([1,"a"]))~", R"~(none
@@ -1805,6 +1843,8 @@ int main(int argc, char* argv[]) {
     testIntegers();
     testFunctions();
     testStructs();
+    testMembers();
+    testMeta();
     testNested();
     testEnums();
     testLowerings();

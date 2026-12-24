@@ -41,11 +41,13 @@ i=9 while i=0;i<2{if i→0{print i} i↑} print i // 1 9
 @1,2@→@a,b@ if a→b{print "大"} else a=b{print "等"} else{print "小"} // 小
 a={1,2} a←←←3 a→→→1 print a↑↑ // {{,},{2},{3},{2,3}}
 a={1,2} b={2,3} print a+b print a-b print a*b // {1,2,3} {1} {2}
-add a↓,b↓,r↑{r=a+b} add(1,2,x) print x print add(x,4) // 3 7
-global n cnt{n↑} next r↑{global n=0 n↑ r=n} cnt print n next() print next() // 1 2
-struct shape{w ↑=2;area ↑ r↑{r=w*w} show ↑{print area()}} struct cube↑shape{area↑ r↑{r=shape.area()*6}}
+add a ↓,b ↓,r ↑{r=a+b} add(1,2,x) print x print add(x,4) // 3 7
+global n cnt{n↑} next r ↑{global n=0 n↑ r=n} cnt print n next() print next() // 1 2
+struct shape{w ↑=2;↑ area r ↑{r=w*w} ↑ show{print area()}} struct cube↑shape{area↑ r ↑{r=shape.area()*6}}
 s=shape() c=cube() c.w=3 s.show() c.show() print c // 4 54 cube{w:3}
 enum h{Dog,Cat} h j=h.Cat print j print int(j) // h.Cat 1
 print 12↓↓5 print 2↓↓↓8 print 2↓↓↓↓65536 // 2.4 3.0 4
-hyp a↓,b↓,r↑{sq x↓,y↑{y=x*x} r=sqrt(sq(a)+sq(b))} print hyp(3,4) // 5.0
+hyp a ↓,b ↓,r ↑{sq x ↓,y ↑{y=x*x} r=sqrt(sq(a)+sq(b))} print hyp(3,4) // 5.0
 struct car{struct wheel{size ↑=17} front ↑=wheel()} print car() print join(sort([3,1,2]),"<") // car{front:wheel{size:17}} 1<2<3
+g=struct{↑ v;↑ set j ↓{v=j}} k=meta{g} z bind k.member("v") f bind k.member("set") f.call("j"=5) print z print f.form()
+// 5 {"name":"set","public":true,"params":{"j":"↓"}}

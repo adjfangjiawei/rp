@@ -6,7 +6,7 @@ A rp language compiler
 ```
 while b<1{b↑a↑} print a      // 1
 a={hello:5},a.hello="world"  // {"world":5}
-add a↓,b↓,r↑{r=a+b} print add(1,2)  // 3
+add a ↓,b ↓,r ↑{r=a+b} print add(1,2)  // 3
 enum h{Dog,Cat} h j=h.Dog print len(str(j))  // 5
 ```
 

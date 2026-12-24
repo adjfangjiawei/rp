@@ -247,19 +247,27 @@ void rp_method_begin(Operand* base, const char* name, long long size, long long 
     program->methods.push_back(program->runtime.beginMethod(base, {name, static_cast<size_t>(size)}, static_cast<size_t>(count), fixed,
                                                             needResult != 0, {line, column}));
     if (base) clear(*base);
-    if (std::uintptr_t declare = program->methods.back().method->declare) reinterpret_cast<void (*)()>(declare)();
+    const Runtime::Method* method = program->methods.back().method;
+    if (const std::uintptr_t declare = method ? method->declare : 0) reinterpret_cast<void (*)()>(declare)();
 }
 
-void rp_method_argument(Operand* value, int line, int column) {
-    program->runtime.addArgument(program->methods.back(), *value, {line, column});
+void rp_method_argument(Operand* value, const char* name, long long size, int line, int column) {
+    program->runtime.addArgument(program->methods.back(), *value, {line, column}, {name, static_cast<size_t>(size)});
     clear(*value);
 }
 
 void rp_method_call(Operand* out, int needResult) {
     Runtime::Invocation invocation = std::move(program->methods.back());
     program->methods.pop_back();
+    if (!invocation.method) return set(*out, program->runtime.reflect(invocation));
     program->runtime.enterMethod(invocation);
     set(*out, execute(invocation.method->code, needResult != 0));
+}
+
+void rp_meta(Operand* value, int line, int column) {
+    Value result = program->runtime.meta(*value, {line, column});
+    clear(*value);
+    set(*value, std::move(result));
 }
 
 // 枚举
@@ -340,7 +348,18 @@ void rp_item(Operand* operand, int line, int column) {
     clear(*operand);
 }
 
-void rp_link(Operand* variable) { program->cells.push_back(program->runtime.link(variable->ref())); }  // variable 保留
+void rp_link(Operand* variable, int json) { program->cells.push_back(program->runtime.link(variable->ref(), json != 0)); }  // variable 保留
+
+void rp_member_cell(Operand* value) {
+    program->cells.push_back(program->runtime.memberCell(std::move(value->value), true));
+    clear(*value);
+}
+
+void rp_bind_member(Operand* target, Operand* value) {
+    program->runtime.bindMember(target->ref(), std::move(value->value));
+    clear(*value);
+    clear(*target);
+}
 
 void rp_cell(Operand* value) {
     program->cells.push_back(rp::makeCell(std::move(value->value)));

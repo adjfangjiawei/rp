@@ -166,6 +166,11 @@ namespace rp {
 
     // h j=h.Dog 右侧的值，须属于声明的类型：枚举，或结构体及其派生的结构体
     struct StructDef;
+    // meta{x}，x 是结构体的实例；写结构体的名字时，解析为新建一个实例
+    struct MetaExpr {
+        ExprPtr value;
+    };
+
     struct TypedExpr {
         ExprPtr value;
         const StructDef* structure;
@@ -180,6 +185,7 @@ namespace rp {
         std::string name;
         Location location;
         std::vector<ExprPtr> args;
+        std::vector<std::string> names;      // f.call("j"=5) 中各参数的名字，按位置传入的为空；都没有名字时没有内容
         bool statement = false;              // 单独成句，不需要结果
         const Function* function = nullptr;  // 全部解析完后填入，因此可以先调用后定义
         const LibraryFunction* library = nullptr;  // 没有定义时使用标准库的同名函数
@@ -199,8 +205,14 @@ namespace rp {
 
     struct Expr {
         Location location;
-        std::variant<LiteralExpr, Path, NegateExpr, BinaryExpr, CompareExpr, ArrowExpr, AccessExpr, PairExpr, FlowExpr, TupleExpr, ArrayExpr, SetExpr, ObjectExpr, BindExpr, CallExpr, TypedExpr> node;
+        std::variant<LiteralExpr, Path, NegateExpr, BinaryExpr, CompareExpr, ArrowExpr, AccessExpr, PairExpr, FlowExpr, TupleExpr, ArrayExpr, SetExpr, ObjectExpr, BindExpr, CallExpr, TypedExpr, MetaExpr> node;
     };
+
+    // k.member("a")：取得的可以是变量本身，因此能用在 bind 之后
+    inline bool isMember(const Expr& expr) {
+        auto* call = std::get_if<CallExpr>(&expr.node);
+        return call && call->call->method && call->call->base && call->call->name == "member";
+    }
 
     inline bool BinaryExpr::canViewLeft() const {
         auto* path = std::get_if<Path>(&rhs->node);
@@ -279,7 +291,7 @@ namespace rp {
         std::vector<Branch> branches;
     };
 
-    // 函数定义 dog a↑,b↓{...}。参数和其他变量都只在一次调用内有效，outer 和 statics 中的除外
+    // 函数定义 dog a ↑,b ↓{...}。参数和其他变量都只在一次调用内有效，outer 和 statics 中的除外
     struct Function {
         struct Parameter {
             std::string name;
@@ -306,7 +318,7 @@ namespace rp {
         std::shared_ptr<Function> function;
     };
 
-    // 结构体 struct p↑j{a ↑;b ↓=5;get ↑ r↑{r=b}}
+    // 结构体 struct p↑j{a ↑;b ↓=5;↑ get r ↑{r=b}}
     struct StructDef {
         struct Field {
             std::string name;

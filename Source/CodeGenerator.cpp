@@ -42,7 +42,10 @@ namespace rp {
                 {"rp_type_parameter", "void", {"ptr", "ptr", "i64", "i32"}},
                 {"rp_create", "void", {"ptr", "ptr", "i32", "i32"}},
                 {"rp_method_begin", "void", {"ptr", "ptr", "i64", "i64", "ptr", "i32", "i32", "i32"}},
-                {"rp_method_argument", "void", {"ptr", "i32", "i32"}},
+                {"rp_method_argument", "void", {"ptr", "ptr", "i64", "i32", "i32"}},
+                {"rp_meta", "void", {"ptr", "i32", "i32"}},
+                {"rp_member_cell", "void", {"ptr"}},
+                {"rp_bind_member", "void", {"ptr", "ptr"}},
                 {"rp_method_call", "void", {"ptr", "i32"}},
                 {"rp_enum_type", "ptr", {"ptr", "i64"}},
                 {"rp_enum_member", "void", {"ptr", "ptr", "i64", "i64"}},
@@ -91,7 +94,7 @@ namespace rp {
                 {"rp_flow_take", "void", {"ptr", "ptr", "i32", "i32"}},
                 {"rp_access", "void", {"ptr", "ptr"}},
                 {"rp_item", "void", {"ptr", "i32", "i32"}},
-                {"rp_link", "void", {"ptr"}},
+                {"rp_link", "void", {"ptr", "i32"}},
                 {"rp_cell", "void", {"ptr"}},
                 {"rp_array", "void", {"ptr", "i64"}},
                 {"rp_object_begin", "void", {}},
@@ -512,7 +515,13 @@ namespace rp {
                     call("rp_bind", {target, source});
                     return;
                 }
-                call("rp_link", {target});
+                if (isMember(*stmt.source)) {
+                    Temporary source(*this);
+                    evaluate(*stmt.source, source);
+                    call("rp_bind_member", {target, source});
+                    return;
+                }
+                call("rp_link", {target, "0"});
                 item(*stmt.source, true);
                 call("rp_bind_cell", {target});
             }
@@ -904,6 +913,9 @@ namespace rp {
                     call("rp_access", {out, path});
                 } else if (auto* call = std::get_if<CallExpr>(&expr.node)) {
                     evaluateCall(*call->call, out);
+                } else if (auto* meta = std::get_if<MetaExpr>(&expr.node)) {
+                    reference(*meta->value, out);
+                    this->call("rp_meta", {out, line(expr.location), column(expr.location)});
                 } else if (auto* typed = std::get_if<TypedExpr>(&expr.node)) {
                     evaluate(*typed->value, out);
                     const std::string type = typed->structure ? define("load ptr, ptr " + typeName(*typed->structure))
@@ -1062,12 +1074,14 @@ namespace rp {
                     if (target.base) reference(*target.base, base);
                     const std::string fixed = target.fixed ? define("load ptr, ptr " + typeName(*target.fixed)) : "null";
                     call("rp_method_begin", {target.base ? static_cast<const std::string&>(base) : "null", constant(target.name), size(target.name),
-                                             std::to_string(target.args.size()), fixed, needResult, line(target.location), column(target.location)});
+                                             target.names.empty() ? std::to_string(target.args.size()) : "-1", fixed, needResult, line(target.location), column(target.location)});
                 }
-                for (const ExprPtr& argument : target.args) {
+                for (size_t i = 0; i < target.args.size(); ++i) {
+                    const Expr& argument = *target.args[i];
+                    const std::string name = target.names.empty() ? "" : target.names[i];
                     Temporary value(*this);
-                    reference(*argument, value);
-                    call("rp_method_argument", {value, line(argument->location), column(argument->location)});
+                    reference(argument, value);
+                    call("rp_method_argument", {value, constant(name), size(name), line(argument.location), column(argument.location)});
                 }
                 call("rp_method_call", {out, needResult});
             }
@@ -1140,10 +1154,13 @@ namespace rp {
                 } else if (auto* object = std::get_if<ObjectExpr>(&expr.node)) {
                     evaluateObject(*object, value, linking);
                     call("rp_cell", {value});
+                } else if (linking && isMember(expr)) {
+                    evaluate(expr, value);
+                    call("rp_member_cell", {value});
                 } else {
                     reference(expr, value);
                     if (linking && std::holds_alternative<Path>(expr.node)) {
-                        call("rp_link", {value});
+                        call("rp_link", {value, "1"});
                     } else {
                         call("rp_item", {value, line(expr.location), column(expr.location)});
                     }
