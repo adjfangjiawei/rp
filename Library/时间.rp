@@ -1,0 +1,39 @@
+// 标准库：日期。t 是 1970 年以来的秒数，即 time() 的结果
+
+leap y ↓,r ↑{_integer(type(y)) r=(y%4==0)*(y%100!=0)+(y%400==0)}
+// 从 1970-01-01 到这一天的天数
+_days y ↓,m ↓,d ↓,r ↑{
+    if m<=2{y=y-1 m=m+12}
+    era=floor(y/400) y=y-era*400
+    r=era*146097+y*365+y//4-y//100+(153*(m-3)+2)//5+d-1-719468
+}
+// 年、月、日、时、分、秒，另有星期（0 为星期日）
+clock t ↓,r ↑{r=clock(t,0)}
+// zone 是时区，如 8 为北京时间
+clock t ↓,zone ↓,r ↑{
+    _number(type(t)) _number(type(zone))
+    t=floor(t+zone*3600)
+    n=floor(t/86400) s=t-n*86400
+    z=n+719468 era=floor(z/146097) e=z-era*146097
+    y=(e-e//1460+e//36524-e//146096)//365
+    d=e-(y*365+y//4-y//100) p=(5*d+2)//153
+    m=p+3 if m>12{m=m-12}
+    y=y+era*400+(m<=2) d=d-(153*p+2)//5+1
+    w=(n+4)%7 if w<0{w=w+7}
+    h=s//3600 minute=s%3600//60 s=s%60
+    r={"year":y,"month":m,"day":d,"hour":h,"minute":minute,"second":s,"weekday":w}
+}
+date t ↓,r ↑{r=date(t,0)}
+date t ↓,zone ↓,r ↑{
+    c=clock(t,zone)
+    r=padl(c.year,4,"0")+"-"+padl(c.month,2,"0")+"-"+padl(c.day,2,"0")+" "
+    r=r+padl(c.hour,2,"0")+":"+padl(c.minute,2,"0")+":"+padl(c.second,2,"0")
+}
+// 某日零点，与 clock 相反
+timestamp y ↓,m ↓,d ↓,r ↑{
+    _integer(type(y)) _integer(type(m)) _integer(type(d))
+    if (m<1)+(m>12)+(d<1)+(d>31){error("日期不正确")}
+    r=_days(y,m,d)*86400
+    c=clock(r) if c.month!=m{error("日期不正确")}
+}
+timestamp y ↓,m ↓,d ↓,h ↓,minute ↓,s ↓,r ↑{r=timestamp(y,m,d)+h*3600+minute*60+s}

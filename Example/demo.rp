@@ -51,3 +51,5 @@ hyp a ↓,b ↓,r ↑{sq x ↓,y ↑{y=x*x} r=sqrt(sq(a)+sq(b))} print hyp(3,4) 
 struct car{struct wheel{size ↑=17} front ↑=wheel()} print car() print join(sort([3,1,2]),"<") // car{front:wheel{size:17}} 1<2<3
 g=struct{↑ v;↑ set j ↓{v=j}} k=meta{g} z bind k.member("v") f bind k.member("set") f.call("j"=5) print z print f.form()
 // 5 {"name":"set","public":true,"params":{"j":"↓"}}
+print sort(["b","a"]) print tally("hello") print primes(20) print date(0,8)
+// ["a","b"] {"e":1,"h":1,"l":2,"o":1} [2,3,5,7,11,13,17,19] 1970-01-01 08:00:00

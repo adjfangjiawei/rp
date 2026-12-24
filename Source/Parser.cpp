@@ -6,6 +6,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <sstream>
 #include <utility>
 
 #include "Lexer.h"
@@ -59,7 +60,10 @@ namespace rp {
 
         class Parser {
           public:
-            explicit Parser(const std::string& source) : tokens(tokenize(source)) {}
+            // 标准库的函数，先按名字、再按输入参数的个数查找
+            using Library = std::map<std::string, std::map<size_t, const Function*>>;
+
+            explicit Parser(const std::string& source, Library* library = nullptr) : tokens(tokenize(source)), library(library) {}
 
             Program run() {
                 Program program = parseStatements();
@@ -82,6 +86,7 @@ namespace rp {
             };
 
             std::vector<Token> tokens;
+            Library* library;  // 正在解析标准库时不为空
             size_t index = 0;
             int depth = 0;
 
@@ -431,10 +436,41 @@ namespace rp {
                 auto function = std::make_shared<Function>();
                 function->name = peek().text;
                 function->location = peek().location;
-                define(function->name, {function, nullptr, nullptr, {}}, function->location);
+                const bool shared = library && !current;
+                if (!shared) define(function->name, {function, nullptr, nullptr, {}}, function->location);
                 next();
+                const size_t start = index;
                 parseFunction(*function);
+                function->library = library;
+                for (Function::Parameter& parameter : function->parameters) {
+                    parameter.viewed = library && !parameter.output && isViewed(parameter.name, start);
+                }
+                if (shared) {
+                    const size_t inputs = function->parameters.size() - (function->name[0] == '_' ? 0 : function->outputs());
+                    if (!(*library)[function->name].emplace(inputs, function.get()).second) {
+                        throw Error(function->location, "标准库的函数 '" + function->name + "' 重复");
+                    }
+                }
                 return {FunctionStmt{std::move(function)}};
+            }
+
+            // 从 start 到当前位置，参数是否只直接传给函数，如 array(x)、find(x,y)。以 _ 开头的函数可能把它用作输出参数
+            bool isViewed(const std::string& name, size_t start) const {
+                std::vector<bool> open;  // 各层括号是否属于这样的函数
+                while (!tokens[start].is("{")) ++start;
+                for (size_t i = start; i < index; ++i) {
+                    const Token& token = tokens[i];
+                    if (token.is("(")) {
+                        const Token& before = tokens[i - 1];
+                        open.push_back(!token.spaced && isVariable(before) && before.text[0] != '_' && !tokens[i - 2].is("."));
+                    } else if (token.is(")") && !open.empty()) {
+                        open.pop_back();
+                    } else if (token.kind == TokenKind::Word && token.text == name) {
+                        const bool alone = (tokens[i - 1].is("(") || tokens[i - 1].is(",")) && (tokens[i + 1].is(")") || tokens[i + 1].is(","));
+                        if (open.empty() || !open.back() || !alone) return false;
+                    }
+                }
+                return true;
             }
 
             // 函数中的变量默认是局部的；外面在此之前声明过 global 的除外
@@ -466,7 +502,7 @@ namespace rp {
                         fail("参数 '" + name + "' 后应为 '↓'（输入）或 '↑'（输出）" + hint);
                     }
                     if (!peek().spaced) fail("参数与 '" + peek().text + "' 之间要有空格，如 " + name + " " + peek().text);
-                    function->parameters.push_back({std::move(name), next().is("↑")});
+                    function->parameters.push_back({std::move(name), next().is("↑"), false});
                     accept(",");
                 }
                 if (wrapped) expect(")");
@@ -897,13 +933,8 @@ namespace rp {
                 }
                 if (entity.enumeration) throw Error(call.location, "'" + call.name + "' 是" + describe(entity) + "，不能调用");
                 if (!entity.function) {
-                    call.library = findLibrary(call.name);
-                    if (!call.library) throw Error(call.location, "没有定义函数 '" + call.name + "'");
-                    const auto [name, least, most, views, code] = *call.library;
-                    if (call.args.size() >= least && call.args.size() <= most) return;
-                    std::string message = "函数 '" + call.name + "' 需要 " + std::to_string(least);
-                    if (most != least) message += " 到 " + std::to_string(most);
-                    throw Error(call.location, message + " 个参数");
+                    resolveLibrary(call);
+                    return;
                 }
                 const Function& function = *entity.function;
                 if (function.owner && function.owner != call.inside) {
@@ -924,6 +955,58 @@ namespace rp {
                         throw Error(call.args[i]->location, "输出参数 '" + function.parameters[i].name + "' 处必须是变量");
                     }
                 }
+            }
+
+            // 标准库的函数总是只传入输入参数。以 _ 开头的只在标准库内使用，全部参数都要写出，或省略全部输出参数
+            void resolveLibrary(Call& call) const {
+                const Library& functions = library ? *library : sharedLibrary();
+                const auto found = functions.find(call.name);
+                const LibraryFunction* native = findLibrary(call.name);
+                const bool known = found != functions.end() && (library || call.name[0] != '_');
+                if (!known && !native) throw Error(call.location, "没有定义函数 '" + call.name + "'");
+
+                // max(1,2,3) 即 max([1,2,3])
+                if ((call.name == "max" || call.name == "min") && call.args.size() > 1) {
+                    ArrayExpr items{std::move(call.args)};
+                    call.args.clear();
+                    call.args.push_back(makeExpr(call.location, std::move(items)));
+                }
+                const size_t count = call.args.size();
+                size_t least = native ? native->least : count + 1;
+                size_t most = native ? native->most : 0;
+                if (native && count >= least && count <= most) {
+                    call.library = native;
+                    return;
+                }
+                if (known) {
+                    if (!native) least = found->second.begin()->first;
+                    for (const auto& [inputs, function] : found->second) {
+                        least = std::min(least, inputs);
+                        most = std::max(most, inputs);
+                        if (count != inputs && !(call.name[0] == '_' && count == inputs - function->outputs())) continue;
+                        call.function = function;
+                        return;
+                    }
+                }
+                std::string message = "函数 '" + call.name + "' 需要 " + std::to_string(least);
+                if (most != least) message += " 到 " + std::to_string(most);
+                throw Error(call.location, message + " 个参数");
+            }
+
+            // 第一次用到时解析，之后各个程序共用
+            static const Library& sharedLibrary() {
+                static const auto parsed = [] {
+                    auto result = std::make_unique<std::pair<Library, Program>>();
+                    try {
+                        result->second = Parser(librarySource, &result->first).run();
+                    } catch (const Error& error) {
+                        std::ostringstream message;
+                        report(message, "标准库", librarySource, error);
+                        throw std::logic_error(message.str());
+                    }
+                    return result;
+                }();
+                return parsed->first;
             }
 
             static void create(Call& call, const StructDef& type) {

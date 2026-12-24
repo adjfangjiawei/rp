@@ -12,6 +12,8 @@ enum h{Dog,Cat} h j=h.Dog print len(str(j))  // 5
 
 完整语法见[语言特性](docs/语言特性.md)，各种箭头写法的对照表见[箭头组合](docs/箭头组合.md)。
 
+标准库用 rp 写成，在 [Library](Library) 目录中。
+
 ## 运行
 
 只需要 CMake 3.16 和支持 C++20 的 GCC 或 Clang，没有第三方依赖。

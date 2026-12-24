@@ -90,10 +90,13 @@ namespace rp {
             std::unordered_map<std::string, Scope*> captured;  // 外层函数专有的变量
             std::unordered_map<std::string, Ref> statics;  // 专有的变量，各次执行共用，还不存在的为空
             bool started = false;
+            bool library = false;  // 标准库的函数
 
             // 只有第一次返回真，此时应执行其中的 global 语句
             bool start() { return !std::exchange(started, true); }
         };
+        // 错误发生在标准库的函数中时，改为调用它的位置
+        Location locate(Location location) const;
         Scope* newScope() { return &scopes.emplace_back(); }
 
         static Argument inputArgument(std::string name, Value value);

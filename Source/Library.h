@@ -7,7 +7,10 @@
 
 namespace rp {
 
-    // 标准库的函数。参数都是输入，总有一个结果；用户可以定义同名的函数取代它
+    // 标准库用 rp 写成，在 Library 目录中，构建时嵌入程序。librarySource 是各个文件依次连接的内容
+    extern const std::string librarySource;
+
+    // 标准库中无法用 rp 写出的函数：与系统、类型和内部存储有关。参数都是输入，总有一个结果
     struct LibraryFunction {
         const char* name;
         size_t least;  // 参数的个数

@@ -95,7 +95,8 @@ int rp_run(void (*main)(), const char* filename, const char* source, long long s
         std::cout.flush();
     } catch (const rp::Error& error) {
         std::cout.flush();
-        rp::report(std::cerr, filename, {source, static_cast<size_t>(size)}, error);
+        const rp::Error located(program->runtime.locate(error.location), error.what());
+        rp::report(std::cerr, filename, {source, static_cast<size_t>(size)}, located);
         status = 1;
     }
     program.reset();
@@ -121,6 +122,7 @@ void rp_scope_outer(Runtime::Scope* scope, const char* name, long long size) {
 void rp_scope_static(Runtime::Scope* scope, const char* name, long long size) {
     scope->statics.emplace(std::string(name, static_cast<size_t>(size)), nullptr);
 }
+void rp_scope_library(Runtime::Scope* scope) { scope->library = true; }
 void rp_scope_member(Runtime::Scope* scope, const char* name, long long size) {
     scope->members.insert({name, static_cast<size_t>(size)});
 }
@@ -187,6 +189,11 @@ long long rp_range_bound(Operand* value, int line, int column) {
 
 // 函数调用：begin，依次求出参数，enter，调用函数，leave
 void rp_call_begin() { program->calls.emplace_back(); }
+
+// 标准库的函数只读取这个参数，不必复制
+void rp_view_input(Operand* value, const char* name, long long size) {
+    program->calls.back().push_back(Runtime::inputArgument({name, static_cast<size_t>(size)}, takeView(*value)));
+}
 
 void rp_input(Operand* value, const char* name, long long size) {
     program->calls.back().push_back(Runtime::inputArgument({name, static_cast<size_t>(size)}, std::move(value->value)));
@@ -286,7 +293,7 @@ void rp_check_enum(const Operand* value, const rp::EnumType* type, int line, int
     Runtime::checkType(value->value, type, {line, column});
 }
 
-// 标准库的函数：begin，依次求出参数，call
+// 标准库中不用 rp 写成的函数：begin，依次求出参数，call
 const rp::LibraryFunction* rp_library(const char* name, long long size) { return rp::findLibrary({name, static_cast<size_t>(size)}); }
 void rp_library_begin(const rp::LibraryFunction* function) { program->libraryCalls.push_back({function, {}}); }
 void rp_library_argument(Operand* value) {

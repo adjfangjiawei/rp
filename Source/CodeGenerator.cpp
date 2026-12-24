@@ -31,6 +31,7 @@ namespace rp {
                 {"rp_scope", "ptr", {}},
                 {"rp_scope_outer", "void", {"ptr", "ptr", "i64"}},
                 {"rp_scope_static", "void", {"ptr", "ptr", "i64"}},
+                {"rp_scope_library", "void", {"ptr"}},
                 {"rp_scope_member", "void", {"ptr", "ptr", "i64"}},
                 {"rp_scope_capture", "void", {"ptr", "ptr", "i64", "ptr"}},
                 {"rp_scope_type", "void", {"ptr", "ptr"}},
@@ -74,6 +75,7 @@ namespace rp {
                 {"rp_truth", "i32", {"ptr", "i32", "i32"}},
                 {"rp_range_bound", "i64", {"ptr", "i32", "i32"}},
                 {"rp_call_begin", "void", {}},
+                {"rp_view_input", "void", {"ptr", "ptr", "i64"}},
                 {"rp_input", "void", {"ptr", "ptr", "i64"}},
                 {"rp_output", "void", {"ptr", "ptr", "i64"}},
                 {"rp_enter", "void", {"ptr", "i32", "i32", "i32"}},
@@ -120,6 +122,8 @@ namespace rp {
                 std::string text = constant(source);
                 std::string functions = generateDefinitions(program);
                 functions += "\n" + generateFunction("@rp_main", program, "  call void @rp_prepare()\n");
+                // 只生成用到的标准库函数，其中又会用到别的
+                for (size_t i = 0; i < library.size(); ++i) functions += generateFunction(*library[i]);
                 functions += "\ndefine internal void @rp_prepare() uwtable {\n" + preparation + "  ret void\n}\n";
                 std::string status = call("rp_run", {"@rp_main", file, text, size(source)});
                 emit("ret i32 " + status);
@@ -157,6 +161,7 @@ namespace rp {
             std::map<std::string, std::string> globalPaths;  // 存放路径的全局变量
             std::map<std::string, std::string> paths;        // 当前函数中取出的路径
             std::map<const Function*, std::string> names;
+            std::vector<const Function*> library;  // 用到的标准库函数
             std::map<const EnumType*, std::string> enumNames;
             std::vector<std::string> freeOperands;
             bool inlining = true;  // 正在生成回退的部分时为假，避免层层重复
@@ -295,6 +300,7 @@ namespace rp {
                     emit("store ptr " + scope + ", ptr " + global);
                     for (const std::string& name : statics) call("rp_scope_static", {scope, constant(name), size(name)});
                     if (!function) return;
+                    if (function->library) call("rp_scope_library", {scope});
                     for (const std::string& name : function->outer) call("rp_scope_outer", {scope, constant(name), size(name)});
                     for (const std::string& name : function->members) call("rp_scope_member", {scope, constant(name), size(name)});
                     for (const auto& [name, owner] : function->captured) {
@@ -1104,6 +1110,8 @@ namespace rp {
                     call("rp_library_call", {out, line(target.location), column(target.location)});
                     return;
                 }
+                const Function* function = target.function;
+                if (function->library && std::find(library.begin(), library.end(), function) == library.end()) library.push_back(function);
                 if (!target.function->init.empty()) emit("call void " + functionName(*target.function) + ".declare()");
                 call("rp_call_begin", {});
                 size_t next = 0;
@@ -1115,12 +1123,12 @@ namespace rp {
                     }
                     Temporary value(*this);
                     const Expr& argument = *target.args[next++];
-                    if (parameter.output) {
+                    if (parameter.output || parameter.viewed) {
                         reference(argument, value);
                     } else {
                         evaluate(argument, value);
                     }
-                    call(parameter.output ? "rp_output" : "rp_input", {value, name, size(parameter.name)});
+                    call(parameter.output ? "rp_output" : parameter.viewed ? "rp_view_input" : "rp_input", {value, name, size(parameter.name)});
                 }
                 const std::string scope = define("load ptr, ptr " + scopeName(*target.function));
                 call("rp_enter", {scope, target.function->owner ? "1" : "0", line(target.location), column(target.location)});

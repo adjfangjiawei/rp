@@ -1646,6 +1646,238 @@ c{v:4}
 )~");
     }
 
+    // 用 rp 写成的标准库，在 Library 目录中
+    void testRpLibrary() {
+        check(R"~(print lcm(4,6) print fact(10) print perm(5,2) print comb(5,2) print comb(3,5) print comb(60,30) print powmod(2,100,1000000007) print isprime(97) print isprime(1) print isprime(2) print isprime(91) print primes(30) print factors(360) print factors(97) print fib(0) print fib(1) print fib(10) print fib(92) print pi() print sign(-3) print floor(-2.5) print ceil(2.1) print round(0.49999999999999994) print round(2.675,2) print clamp(5,1,3) print deg(pi()) print hypot(3,4) print divmod(17,5)
+print tobase(255,2) print tobase(-255,16) print hex(0) print bin(5) print frombase("ff",16) print frombase("-1010",2) print tobase(-9223372036854775807-1,2))~", R"~(12
+3628800
+20
+10
+0
+118264581564861424
+976371285
+1
+0
+1
+0
+[2,3,5,7,11,13,17,19,23,29]
+[2,2,2,3,3,5]
+[97]
+0
+1
+55
+7540113804746346429
+3.141592653589793
+-1
+-3
+3
+0
+2.68
+3
+180.0
+5.0
+3,2
+11111111
+-ff
+0
+101
+255
+-10
+-1000000000000000000000000000000000000000000000000000000000000000
+)~");
+        check(R"~(print title("hello big world") print ltrim("  a ")+"|" print rtrim(" a  ")+"|" print trim(" \t\n")+"|" print split("a,,b",",") print split("",",") print split("  ") print split("aXXbXX","XX") print lines("a\nb\r\nc\n") print starts("hello","he") print ends("hello","lo") print ends("a","aaa") print padl(7,3,"0") print padr("a",3)+"|" print center("ab",7,"*") print isdigit("123") print isdigit("") print isalpha("aZ") print isspace(" \t") print format("{} + {} = {}",[1,"x",3.5])
+print join(["a",1,[2,"b"]],",") print join([]) print join([1,2,3,4,5]) print replace("aaa","aa","b") print replace("你好你","你","我") print repeat("ab",5) print repeat("",5))~", R"~(Hello Big World
+a |
+ a|
+|
+["a","","b"]
+[""]
+[]
+["a","b",""]
+["a","b","c"]
+1
+1
+0
+007
+a  |
+**ab***
+1
+0
+1
+1
+1 + x = 3.5
+a,1,[2,"b"]
+
+12345
+ba
+我好我
+ababababab
+
+)~");
+        check(R"~(print range(5) print range(3,-1) print range(2,2) print fill(0,3) print fill([1,2],2) print slice([1,2,3,4],1,3) print slice([1,2,3],1) print slice("你好吗",1) print slice("abc",-2,2) print slice([1],5) print first([4,5]) print last([4,5]) print first([]) print concat([1],{2,3}) print reverse([1,[2],3]) print reverse("abc")
+print find([1,2,3],2) print find("hello","l") print find("hello","z") print find("abc","") print find("aab","ab") print has([1,"a"],"a") print has({1,2},3) print has("abc","bc") print has({"a":1},"b") print count("banana","an") print count([1,2,1],1)
+a=[5] a[-2]=1 print find(a,5) print slice(a,0) print find(a,1) print get(a,-2)
+print max(3,8,5) print max([1,2.5]) print min("b","a") print max({3,9}) print max(7) print min([]) print sum([1,2,3.5]) print sum(@1,2@) print prod([2,3]) print mean([1,2]) print median([3,1,2]) print median([4,1,2,3]) print stdev([2,4,4,4,5,5,7,9]) print accumulate([1,2,3]))~", R"~([0,1,2,3,4]
+[3,2,1,0]
+[]
+[0,0,0]
+[[1,2],[1,2]]
+[2,3]
+[2,3]
+好吗
+ab
+[]
+4
+5
+none
+[1,2,3]
+[3,[2],1]
+cba
+1
+2
+none
+0
+1
+1
+0
+1
+0
+2
+2
+0
+[5]
+-2
+1
+8
+2.5
+a
+9
+7
+none
+6.5
+3
+6
+1.5
+2.0
+2.5
+2.0
+[1,3,6]
+)~");
+        check(R"~(print sort([3,1,2]) print sort(["b","a","ab"]) print sort({5,4}) print sort([]) p=[{"n":"x","a":3},{"n":"y","a":1},{"n":"z","a":3}] print sort(p,"a") print pluck(p,"n") print sort([[2,"b"],[1,"c"]],0) print unique([1,2,1,"a","a"]) print flatten([1,[2,[3]],{4}]) print chunk([1,2,3,4,5],2) print chunk("abcde",2) print zip([1,2,3],"ab") print transpose([[1,2,3],[4,5,6]]) print dot([1,2],[3,4]) print matmul([[1,2],[3,4]],[[5,6],[7,8]])
+seed(1) s=shuffle(range(10)) print len(unique(s)) print sort(s) c=choice([1,2]) print c>0 r=random(5,7) print (r>=5)*(r<7)
+print get({"a":1},"a") print get({"a":1},"b") print get({"a":1},"b",9) print get([1,2],1) print get([1],5,0) print merge({"a":1,"b":2},{"b":3}) print pairs({"a":1,"b":[2]}) print object([["x",1],["y",[2]]]) print tally(["b","a","b"]) print tally("hello") print group(p,"a"))~", R"~([1,2,3]
+["a","ab","b"]
+[4,5]
+[]
+[{"n":"y","a":1},{"n":"x","a":3},{"n":"z","a":3}]
+["x","y","z"]
+[[1,"c"],[2,"b"]]
+[1,2,"a"]
+[1,2,[3],4]
+[[1,2],[3,4],[5]]
+["ab","cd","e"]
+[[1,"a"],[2,"b"]]
+[[1,4],[2,5],[3,6]]
+11
+[[19,22],[43,50]]
+10
+[0,1,2,3,4,5,6,7,8,9]
+1
+1
+1
+none
+9
+2
+0
+{"a":1,"b":3}
+[["a",1],["b",[2]]]
+{"x":1,"y":[2]}
+{"a":1,"b":2}
+{"e":1,"h":1,"l":2,"o":1}
+{"3":[{"n":"x","a":3},{"n":"z","a":3}],"1":[{"n":"y","a":1}]}
+)~");
+        check(R"~(print tally("hello") p=[{"n":"x","a":3},{"n":"y","a":1},{"n":"z","a":3}] print group(p,"a")
+struct m{↑ double x ↓,r ↑{r=x*2} ↑ odd x ↓,r ↑{r=x%2==1} ↑ add a ↓,b ↓,r ↑{r=a+b}} k=meta{m} f bind k.member("double") g bind k.member("odd") print map([1,2,3],f) print filter(range(6),g) print reduce([1,2,3],k.member("add"),0))~", R"~({"e":1,"h":1,"l":2,"o":1}
+{"3":[{"n":"x","a":3},{"n":"z","a":3}],"1":[{"n":"y","a":1}]}
+[2,4,6]
+[1,3,5]
+6
+)~");
+        check(R"~(print parse("{\"a\":[1,2.5,null,true,false,-3e2],\"b\":{},\"c\":[],\"d\":\"\\u4f60\\n\\ud83d\\ude00\\\"\"}") print parse(" 12 ") print parse("99999999999999999999") print parse("{\"a\":1,\"a\":2}") print parse("[[[]]]")
+print pretty({"a":[1,"x",{}],"b":{"c":null},"d":[]}) print pretty("s") print parse(pretty([1,{"k":[2]}])))~", R"~({"a":[1,2.5,null,true,false,-300.0],"b":{},"c":[],"d":"你\n😀\""}
+12
+1e+20
+{"a":2}
+[[[]]]
+{
+    "a": [
+        1,
+        "x",
+        {}
+    ],
+    "b": {
+        "c": null
+    },
+    "d": []
+}
+"s"
+[1,{"k":[2]}]
+)~");
+        check(R"~(print date(0) print date(1798085701) print date(1798085701,8) print date(-1) print clock(951782400) print timestamp(2026,12,23) print timestamp(2026,12,23,1,2,3) print date(timestamp(2000,2,29)) print leap(2000) print leap(1900) print date(-86400*365*2000))~", R"~(1970-01-01 00:00:00
+2026-12-24 04:15:01
+2026-12-24 12:15:01
+1969-12-31 23:59:59
+{"year":2000,"month":2,"day":29,"hour":0,"minute":0,"second":0,"weekday":2}
+1797984000
+1797987723
+2000-02-29 00:00:00
+1
+0
+0-29-05-01 00:00:00
+)~");
+        checkError(R"~(print timestamp(2026,2,30))~", R"~(1:7 日期不正确)~");
+        checkError(R"~(print parse("[1,]"))~", R"~(1:7 第 4 个字符不符合 JSON 的格式)~");
+        checkError(R"~(print parse("01"))~", R"~(1:7 第 2 个字符不符合 JSON 的格式)~");
+        checkError(R"~(print parse("\"abc"))~", R"~(1:7 第 5 个字符不符合 JSON 的格式)~");
+        checkError(R"~(print parse("[1,"))~", R"~(1:7 第 4 个字符不符合 JSON 的格式)~");
+        checkError(R"~(print parse("nul"))~", R"~(1:7 第 1 个字符不符合 JSON 的格式)~");
+        checkError(R"~(print frombase("12z",16))~", R"~(1:7 无法把 "12z" 转换为数字)~");
+        checkError(R"~(print sort([1,"a"]))~", R"~(1:7 无法对整数和字符串比较大小)~");
+        checkError(R"~(x=1 y=sum("ab"))~", R"~(1:7 参数应为数组、元组或集合，不能是字符串)~");
+        checkError(R"~(f x ↓{y=upper(x)} f(3))~", R"~(1:9 参数应为字符串，不能是整数)~");
+        checkError(R"~(error("自定义"))~", R"~(1:1 自定义)~");
+        checkError(R"~(struct m{↑ bad x ↓,r ↑{r=x+[1]}} f bind meta{m}.member("bad") print map([1],f))~", R"~(1:27 无法对整数和数组进行算术运算)~");
+        checkError(R"~(print _text("a"))~", R"~(1:7 没有定义函数 '_text')~");
+        checkError(R"~(print abs(1,2))~", R"~(1:7 函数 'abs' 需要 1 个参数)~");
+        check(R"~(split s ↓,r ↑{r=9} print split("a b") print title("a") print lines("x\ny") len x ↓,r ↑{r=0} print join([1,2]))~", R"~(9
+A
+["x","y"]
+12
+)~");
+        check(R"~(struct m{↑ two x ↓,r ↑{r=[x,x]}} f bind meta{m}.member("two") print map([1,2],f))~", R"~([[1,1],[2,2]]
+)~");
+        check("print round(rad(180),4) print low([1]) print filter([],meta{m}.member(\"f\")) struct m{↑ f x ↓,r ↑{r=x}}", "3.1416\n0\n[]\n");
+        check(R"~(print "a"<"b" print "b"<="ab" print "你">"z")~", R"~(1
+0
+1
+)~");
+        check(R"~(print max("ab","b"))~", R"~(b
+)~");
+        check(R"~(struct p{↑ a=[1,2]} x=p() print has(x.a,2) print x a=[[1],[2]] b=reverse(a) b[0]=5 print a b=first(a) b[0]=9 print a)~", R"~(1
+p{a:[1,2]}
+[[1],[2]]
+[[1],[2]]
+)~");
+        check(R"~(global n n=3 b=n t=5 s=sum([1,2]) print t print i)~", R"~(5
+0
+)~");
+        checkError(R"~(a=[1,2] print _text(a))~", R"~(1:15 没有定义函数 '_text')~");
+        checkError(R"~(print random(5,5))~", R"~(1:7 随机数的范围是空的)~");
+        check(R"~(a=@1,2@ print has(a,2) print a)~", R"~(1
+1,2
+)~");
+    }
+
     void testLibrary() {
         check(R"(write("/tmp/rp-library-test.txt","hi") append("/tmp/rp-library-test.txt",5) print read("/tmp/rp-library-test.txt"))",
               "hi5\n");
@@ -1698,7 +1930,7 @@ none
         checkError(R"~(print sqrt(-1))~", R"~(1:7 结果不是有限的实数)~");
         checkError(R"~(print int("x"))~", R"~(1:7 无法把 "x" 转换为数字)~");
         checkError(R"~(print len(5))~", R"~(1:7 参数应为字符串、数组、对象、元组或集合，不能是整数)~");
-        checkError(R"~(print parse("[1,"))~", R"~(1:7 第 4 个字节不符合 JSON 的格式)~");
+        checkError(R"~(print parse("[1,"))~", R"~(1:7 第 4 个字符不符合 JSON 的格式)~");
         check(R"~(print parse("{\"a\":1,\"a\":2}"))~", R"~({"a":2}
 )~");
         checkError(R"~(print sort([1,"a"]))~", R"~(1:7 无法对整数和字符串比较大小)~");
@@ -1849,6 +2081,7 @@ int main(int argc, char* argv[]) {
     testEnums();
     testLowerings();
     testLibrary();
+    testRpLibrary();
     testSyntaxErrors();
     if (argc > 1) testDocument(argv[1]);
     if (argc > 3) testCompiled(argv[2], argv[3]);

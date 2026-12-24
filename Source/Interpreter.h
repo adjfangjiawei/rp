@@ -20,7 +20,8 @@ namespace rp {
         Runtime runtime;
         std::unordered_map<const void*, Runtime::Scope*> scopes;  // 以 Function 或 Header 的地址为键
 
-        void run(const Stmt& stmt);
+        void execute(const Program& program);
+        void execute(const Stmt& stmt);
         std::unordered_map<const StructDef*, Runtime::Type*> types;
 
         bool initialize(const Header& header);              // 返回是否需要恢复

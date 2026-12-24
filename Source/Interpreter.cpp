@@ -7,10 +7,19 @@
 namespace rp {
 
     void Interpreter::run(const Program& program) {
-        for (const Stmt& stmt : program) run(stmt);
+        try {
+            execute(program);
+        } catch (Error& error) {
+            error.location = runtime.locate(error.location);
+            throw;
+        }
     }
 
-    void Interpreter::run(const Stmt& stmt) {
+    void Interpreter::execute(const Program& program) {
+        for (const Stmt& stmt : program) execute(stmt);
+    }
+
+    void Interpreter::execute(const Stmt& stmt) {
         if (auto* print = std::get_if<PrintStmt>(&stmt.node)) {
             runtime.print(view(*print->value), print->value->location);
         } else if (auto* assignment = std::get_if<AssignStmt>(&stmt.node)) {
@@ -31,7 +40,7 @@ namespace rp {
         } else if (auto* loop = std::get_if<WhileStmt>(&stmt.node)) {
             bool localized = initialize(loop->header);
             if (const ExprPtr& condition = loop->header.condition) {
-                while (runtime.truth(evaluate(*condition), condition->location)) run(loop->body);
+                while (runtime.truth(evaluate(*condition), condition->location)) execute(loop->body);
             } else {
                 runRange(*loop);
             }
@@ -43,7 +52,7 @@ namespace rp {
                 localized += initialize(candidate.header);
                 const ExprPtr& condition = candidate.header.condition;
                 if (condition && !runtime.truth(evaluate(*condition), condition->location)) continue;
-                run(candidate.body);
+                execute(candidate.body);
                 break;
             }
             for (; localized > 0; --localized) runtime.restoreLocals();
@@ -67,7 +76,7 @@ namespace rp {
         }
         const bool first = runtime.beginLocals(scope);
         for (size_t i = 0; i < header.init.size(); ++i) {
-            if (first || !header.once[i]) run(header.init[i]);
+            if (first || !header.once[i]) execute(header.init[i]);
         }
         runtime.endLocals();
         return true;
@@ -82,6 +91,7 @@ namespace rp {
         scope->members.insert(function.members.begin(), function.members.end());
         for (const std::string& name : function.statics) scope->statics.emplace(name, nullptr);
         for (const auto& [name, owner] : function.captured) scope->captured.emplace(name, scopeOf(*owner));
+        scope->library = function.library;
         if (function.owner) scope->type = typeOf(*function.owner);
         return scope;
     }
@@ -114,7 +124,7 @@ namespace rp {
         std::shared_ptr<Struct> instance = Runtime::create(type);
         for (const Runtime::Type* part : Runtime::initializers(type)) {
             runtime.enter(part->scope, {}, location, instance);
-            run(reinterpret_cast<const Function*>(part->code)->body);
+            execute(reinterpret_cast<const Function*>(part->code)->body);
             runtime.leave(false);
         }
         return {std::move(instance)};
@@ -133,7 +143,7 @@ namespace rp {
         if (!invocation.method) return runtime.reflect(invocation);
         const Function& function = *reinterpret_cast<const Function*>(invocation.method->code);
         runtime.enterMethod(invocation);
-        run(function.body);
+        execute(function.body);
         return runtime.leave(!call.statement);
     }
 
@@ -141,7 +151,7 @@ namespace rp {
         Runtime::Scope* scope = scopeOf(function);
         if (!function.init.empty() && scope->start()) {
             runtime.enter(scope, {}, function.location);  // 没有实例
-            run(function.init);
+            execute(function.init);
             runtime.leave(false);
         }
         return scope;
@@ -162,7 +172,7 @@ namespace rp {
             const long long stop = bounds[segment.to];
             for (const long long step = i < stop ? 1 : -1; i != stop; i += step) {
                 if (range.name) runtime.write(name.ref(), Value{i}, false);
-                run(loop.body);
+                execute(loop.body);
             }
         }
     }
@@ -325,7 +335,7 @@ namespace rp {
         size_t next = 0;
         for (const Function::Parameter& parameter : call.function->parameters) {
             if (!parameter.output) {
-                arguments.push_back(Runtime::inputArgument(parameter.name, evaluate(*call.args[next++])));
+                arguments.push_back(Runtime::inputArgument(parameter.name, parameter.viewed ? view(*call.args[next++]) : evaluate(*call.args[next++])));
             } else if (call.omitsOutputs()) {
                 arguments.push_back(runtime.outputArgument(parameter.name, nullptr));
             } else {
@@ -333,7 +343,7 @@ namespace rp {
             }
         }
         runtime.enter(scope, std::move(arguments), call.location, call.function->owner ? runtime.self() : nullptr);
-        run(call.function->body);
+        execute(call.function->body);
         return runtime.leave(!call.statement);
     }
 

@@ -20,7 +20,24 @@ add_library(rpruntime STATIC
 set_target_properties(rpruntime PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(rpruntime PUBLIC Source)
 
+# 用 rp 写成的标准库，嵌入解析器
+file(GLOB RP_LIBRARY CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/Library/*.rp)
+set(RP_LIBRARY_TEXT "")
+foreach(file ${RP_LIBRARY})
+    file(READ ${file} content)
+    # 单个字符串字面量的长度有限，分文件书写
+    string(APPEND RP_LIBRARY_TEXT "    std::string(R\"rplib(${content})rplib\") +\n")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${file})
+endforeach()
+file(CONFIGURE OUTPUT ${CMAKE_BINARY_DIR}/LibrarySource.cpp CONTENT
+"#include \"Library.h\"
+
+const std::string rp::librarySource =
+@RP_LIBRARY_TEXT@    \"\";
+" @ONLY)
+
 add_library(rp STATIC
+    ${CMAKE_BINARY_DIR}/LibrarySource.cpp
     Source/CodeGenerator.cpp
     Source/Interpreter.cpp
     Source/Lexer.cpp

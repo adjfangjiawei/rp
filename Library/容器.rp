@@ -1,0 +1,184 @@
+// 标准库：数组、集合与对象。都不修改参数，结果是新的
+
+range n ↓,r ↑{r=range(0,n)}
+range a ↓,b ↓,r ↑{
+    _integer(type(a)) _integer(type(b))
+    if abs(b-a)>100000000{error("数组过大")}
+    r=[] while i:a→b{r←←←i}
+}
+// n 个 x
+fill x ↓,n ↓,r ↑{
+    _integer(type(n))
+    if n<0{error("个数不能是负数")}
+    r=[] while i:0→n{r←←←[x] r[i]=x}
+}
+slice x ↓,a ↓,r ↑{r=slice(x,a,a+len(x)+abs(a))}
+slice x ↓,a ↓,b ↓,r ↑{
+    _integer(type(a)) _integer(type(b))
+    first=0 if type(x)=="数组"{first=low(x)}
+    c=array(x) n=len(c) a=clamp(a-first,0,n) b=clamp(b-first,a,n)
+    r=[] i=a while i<b{r←←←c[i] i=i+1}
+    if type(x)=="字符串"{r=join(r)}
+}
+first x ↓,r ↑{a=array(x) r=none if len(a)>0{r=a[0]}}
+last x ↓,r ↑{a=array(x) r=none n=len(a) if n>0{r=a[n-1]}}
+concat a ↓,b ↓,r ↑{_items(type(a)) _items(type(b)) r=array(a) b=array(b) n=len(b) while i:0→n{r←←←b[i]}}
+reverse x ↓,r ↑{
+    a=array(x) n=len(a) r=[]
+    while i:n→0{r←←←a[i-1]}
+    if type(x)=="字符串"{r=join(r)}
+}
+
+find x ↓,y ↓,r ↑{
+    r=none a=array(x) n=len(a) i=0
+    if type(x)=="字符串"{
+        _text(type(y))
+        p=array(y) m=len(p) found=m==0
+        while (found==0)*(i+m<=n){_match(a,i,p,found) i=i+(found==0)}
+        if found{r=i}
+    } else{
+        found=0
+        while (found==0)*(i<n){found=a[i]==y i=i+(found==0)}
+        if found{if type(x)=="数组"{i=i+low(x)} r=i}
+    }
+}
+has x ↓,y ↓,r ↑{
+    if type(x)=="对象"{r=find(keys(x),str(y))!=none} else{r=find(x,y)!=none}
+}
+count x ↓,y ↓,r ↑{
+    if type(x)=="字符串"{
+        if y==""{error("要查找的内容不能为空")}
+        r=len(split(x,y))-1
+    } else{
+        a=array(x) n=len(a) r=0
+        while i:0→n{r=r+(a[i]==y)}
+    }
+}
+
+// 单个值，或数组、元组、集合中最大的一项
+_sequence t ↓,r ↑{r=(t=="数组")+(t=="元组")+(t=="集合")}
+max x ↓,r ↑{
+    r=x
+    if _sequence(type(x)){
+        a=array(x) n=len(a) r=none if n>0{r=a[0]}
+        while i:0→n{if r<a[i]{r=a[i]}}
+    }
+}
+min x ↓,r ↑{
+    r=x
+    if _sequence(type(x)){
+        a=array(x) n=len(a) r=none if n>0{r=a[0]}
+        while i:0→n{if a[i]<r{r=a[i]}}
+    }
+}
+sum x ↓,r ↑{_items(type(x)) a=array(x) n=len(a) r=0 while i:0→n{r=r+a[i]}}
+prod x ↓,r ↑{_items(type(x)) a=array(x) n=len(a) r=1 while i:0→n{r=r*a[i]}}
+mean x ↓,r ↑{if len(x)==0{error("没有可以计算的数")} r=sum(x)/len(x)}
+median x ↓,r ↑{
+    a=sort(x) n=len(a) if n==0{error("没有可以计算的数")}
+    r=(a[(n-1)//2]+a[n//2])/2
+}
+// 总体的标准差
+stdev x ↓,r ↑{
+    m=mean(x) a=array(x) n=len(a) r=0
+    while i:0→n{r=r+(a[i]-m)**2}
+    r=sqrt(r/n)
+}
+accumulate x ↓,r ↑{_items(type(x)) a=array(x) n=len(a) s=0 r=[] while i:0→n{s=s+a[i] r←←←s}}
+
+// 自下而上的归并排序，得到从小到大的各个下标，相等的保持原来的次序
+_order k ↓,r ↑{
+    n=len(k) r=[] while i:0→n{if k[0]<k[i]{} r←←←i}  // 先确认各项可以互相比较
+    width=1
+    while width<n{
+        to=[] start=0
+        while start<n{
+            i=start middle=start+width j=middle end=middle+width
+            if middle>n{middle=n} if end>n{end=n}
+            while (i<middle)*(j<end){
+                if k[r[j]]<k[r[i]]{to←←←r[j] j=j+1} else{to←←←r[i] i=i+1}
+            }
+            while i<middle{to←←←r[i] i=i+1}
+            while j<end{to←←←r[j] j=j+1}
+            start=end
+        }
+        r=to width=width*2
+    }
+}
+_pick a ↓,order ↓,r ↑{n=len(order) r=[] while i:0→n{r←←←a[order[i]]}}
+sort x ↓,r ↑{_items(type(x)) a=array(x) r=_pick(a,_order(a))}
+// 按各个对象中键 k 的值排序；各项是数组时 k 为下标
+sort x ↓,k ↓,r ↑{r=_pick(array(x),_order(pluck(x,k)))}
+pluck x ↓,k ↓,r ↑{_items(type(x)) a=array(x) n=len(a) r=[] while i:0→n{v=get(a[i],k) r←←←[v] r[i]=v}}
+
+unique x ↓,r ↑{
+    a=array(x) n=len(a) seen={,} size=0 r=[]
+    while i:0→n{v=a[i] seen=seen+{v} if len(seen)>size{size=size+1 r←←←v}}
+}
+// 只展开一层
+flatten x ↓,r ↑{
+    _items(type(x)) a=array(x) n=len(a) r=[]
+    while i:0→n{if _sequence(type(a[i])){r=concat(r,a[i])} else{r←←←a[i]}}
+}
+chunk x ↓,size ↓,r ↑{
+    _integer(type(size))
+    if size<1{error("每组的个数须大于 0")}
+    c=array(x) n=len(c) r=[] i=0
+    while i<n{p=slice(c,i,i+size) if type(x)=="字符串"{p=join(p)} r←←←p i=i+size}
+}
+// 逐项配成一对，长度以较短的为准
+zip a ↓,b ↓,r ↑{a=array(a) b=array(b) n=min(len(a),len(b)) r=[] while i:0→n{r←←←[a[i],b[i]]}}
+transpose m ↓,r ↑{
+    m=array(m) n=len(m) r=[] w=0 if n>0{w=len(m[0])}
+    while j:0→w{row=[] while i:0→n{row←←←m[i][j]} r←←←row}
+}
+dot a ↓,b ↓,r ↑{
+    a=array(a) b=array(b) n=len(a) if n!=len(b){error("两个数组的长度不同")}
+    r=0 while i:0→n{r=r+a[i]*b[i]}
+}
+matmul a ↓,b ↓,r ↑{
+    b=transpose(b) n=len(a) w=len(b) r=[]
+    while i:0→n{row=[] while j:0→w{row←←←dot(a[i],b[j])} r←←←row}
+}
+
+shuffle x ↓,r ↑{
+    r=array(x) n=len(r)
+    while i:n→1{j=random(i) k=i-1 t=r[k] r[k]=r[j] r[j]=t}
+}
+choice x ↓,r ↑{a=array(x) n=len(a) if n==0{error("没有可以选择的项")} r=a[random(n)]}
+
+// ---- 以函数为参数：f 是 meta{x}.member("函数") ----
+
+_callable t ↓{if t!="meta"{error("参数应为函数的 meta，不能是"+t)}}
+map x ↓,f ↓,r ↑{_callable(type(f)) a=array(x) n=len(a) r=[] while i:0→n{v=f.call(a[i]) r←←←[v] r[i]=v}}
+filter x ↓,f ↓,r ↑{_callable(type(f)) a=array(x) n=len(a) r=[] while i:0→n{if f.call(a[i]){r←←←a[i]}}}
+reduce x ↓,f ↓,r ↓,s ↑{_callable(type(f)) a=array(x) n=len(a) s=r while i:0→n{s=f.call(s,a[i])}}
+
+// ---- 对象 ----
+
+// 键 k 的值，k 可以是变量；数组等则为下标 k 处的一项。没有时为 none 或 d
+get x ↓,k ↓,r ↑{r=get(x,k,none)}
+get x ↓,k ↓,d ↓,r ↑{
+    r=d
+    if type(x)=="对象"{
+        i=find(keys(x),str(k)) if i!=none{v=values(x) r=v[i]}
+    } else{
+        _integer(type(k))
+        i=k if type(x)=="数组"{i=i-low(x)}
+        a=array(x) if (i>=0)*(i<len(a)){r=a[i]}
+    }
+}
+merge a ↓,b ↓,r ↑{r=a r←←←b}
+// 各个键值对，与 object 相反
+pairs x ↓,r ↑{r=zip(keys(x),values(x))}
+object x ↓,r ↑{x=array(x) n=len(x) r={} while i:0→n{k=x[i][0] v=x[i][1] r←←←{k:v}}}
+// 每一项出现的次数
+tally x ↓,r ↑{
+    a=sort(array(x)) n=len(a) r={} i=0
+    while i<n{j=i+1 while (j<n)*(a[j]==a[i]){j=j+1} k=a[i] c=j-i r←←←{k:c} i=j}
+}
+// 按各个对象中键 k 的值分组
+group x ↓,k ↓,r ↑{
+    a=array(x) n=len(a) r={}
+    while i:0→n{name=str(get(a[i],k)) g=get(r,name,[]) g←←←a[i] r←←←{name:g}}
+}

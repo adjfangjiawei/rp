@@ -188,7 +188,7 @@ namespace rp {
         std::vector<std::string> names;      // f.call("j"=5) 中各参数的名字，按位置传入的为空；都没有名字时没有内容
         bool statement = false;              // 单独成句，不需要结果
         const Function* function = nullptr;  // 全部解析完后填入，因此可以先调用后定义
-        const LibraryFunction* library = nullptr;  // 没有定义时使用标准库的同名函数
+        const LibraryFunction* library = nullptr;  // 标准库中不用 rp 写成的函数
 
         const StructDef* inside = nullptr;     // 写在哪个结构体的函数中
         const StructDef* structure = nullptr;  // 要建立的结构体，同样在最后填入
@@ -296,6 +296,7 @@ namespace rp {
         struct Parameter {
             std::string name;
             bool output;  // a↑ 与调用处的变量是同一个；a↓ 是副本
+            bool viewed = false;  // 标准库的函数只读取这个输入参数，不必复制
         };
         std::string name;
         Location location;
@@ -308,6 +309,7 @@ namespace rp {
         Program init;                   // 函数内写有 global 的语句，只在声明函数时执行一次
         Program body;
         bool isPublic = false;  // 只用于结构体的函数
+        bool library = false;   // 标准库的函数，其中的错误算在调用处
 
         size_t outputs() const {
             return static_cast<size_t>(std::count_if(parameters.begin(), parameters.end(), [](const Parameter& p) { return p.output; }));

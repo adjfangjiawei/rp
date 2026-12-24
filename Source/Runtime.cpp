@@ -181,6 +181,11 @@ namespace rp {
                                    [&](const Value& l, const Value& r) { return binary(op, l, r, location); });
             }
 
+            // 字符串按编码的次序比较
+            auto* lt = std::get_if<std::string>(&lhs.data);
+            auto* rt = std::get_if<std::string>(&rhs.data);
+            if (!arithmetic && lt && rt) return {static_cast<long long>(compare(op, *lt, *rt))};
+
             auto* le = std::get_if<Enum>(&lhs.data);
             auto* re = std::get_if<Enum>(&rhs.data);
             if (!arithmetic && le && re && le->type == re->type) return {static_cast<long long>(compare(op, le->value(), re->value()))};
@@ -494,6 +499,11 @@ namespace rp {
         }
         frames.push_back(std::move(frame));
         epoch = nextEpoch();
+    }
+
+    Location Runtime::locate(Location location) const {
+        for (auto it = frames.rbegin(); it != frames.rend() && it->scope->library; ++it) location = it->location;
+        return location;
     }
 
     Value Runtime::leave(bool needResult) {

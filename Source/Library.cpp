@@ -7,11 +7,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
-#include <limits>
-#include <map>
-#include <numeric>
 #include <random>
-#include <unordered_map>
 
 #include "Runtime.h"
 
@@ -20,9 +16,6 @@ namespace rp {
     namespace {
 
         using Arguments = std::vector<Value>;
-
-        constexpr double pi = 3.14159265358979323846;
-        constexpr size_t maxItems = 100000000;
 
         // ---- 参数 ----
 
@@ -60,8 +53,6 @@ namespace rp {
             return {static_cast<long long>(value)};
         }
 
-        Value boolean(bool value) { return {static_cast<long long>(value)}; }
-
         Value arrayOf(const std::vector<Value>& items) {
             auto array = std::make_shared<Array>();
             for (const Value& item : items) array->items.push_back(makeCell(item));
@@ -93,13 +84,6 @@ namespace rp {
             return result;
         }
 
-        bool less(const Value& lhs, const Value& rhs, Location location) {
-            auto* l = std::get_if<std::string>(&lhs.data);
-            auto* r = std::get_if<std::string>(&rhs.data);
-            if (l && r) return *l < *r;
-            return Runtime::truth(Runtime::arithmetic(BinaryOp::Less, lhs, rhs, location), location);
-        }
-
         // ---- 数学 ----
 
         template <double (*function)(double)>
@@ -107,59 +91,9 @@ namespace rp {
             return real(function(number(arguments[0], location)), location);
         }
 
-        template <double (*function)(double)>
-        Value toInteger(Arguments& arguments, Location location) {
-            if (std::holds_alternative<long long>(arguments[0].data)) return arguments[0];
-            return truncated(function(number(arguments[0], location)), location);
-        }
-
-        Value absolute(Arguments& arguments, Location location) {
-            if (number(arguments[0], location) >= 0) return arguments[0];
-            return Runtime::negate(arguments[0], location);
-        }
-
-        Value roundTo(Arguments& arguments, Location location) {
-            if (arguments.size() == 1) return toInteger<std::round>(arguments, location);
-            const double value = number(arguments[0], location);
-            const long long digits = integer(arguments[1], location);
-            if (digits < 0 || digits > 15) throw Error(location, "小数位数应为 0 到 15");
-            const double scale = std::pow(10.0, static_cast<double>(digits));
-            const double scaled = value * scale;
-            return real(std::isfinite(scaled) ? std::round(scaled) / scale : value, location);
-        }
-
         Value arcTangent(Arguments& arguments, Location location) {
             const double y = number(arguments[0], location);
             return {arguments.size() == 1 ? std::atan(y) : std::atan2(y, number(arguments[1], location))};
-        }
-
-        Value greatestDivisor(Arguments& arguments, Location location) {
-            // 以无符号数计算，最小的整数取绝对值会溢出
-            auto magnitude = [](long long value) {
-                return value < 0 ? 0ULL - static_cast<unsigned long long>(value) : static_cast<unsigned long long>(value);
-            };
-            const unsigned long long result =
-                std::gcd(magnitude(integer(arguments[0], location)), magnitude(integer(arguments[1], location)));
-            if (result > static_cast<unsigned long long>(std::numeric_limits<long long>::max())) throw Error(location, "整数溢出");
-            return {static_cast<long long>(result)};
-        }
-
-        // 多个参数中，或一个数组、元组、集合中最大或最小的一项
-        template <bool largest>
-        Value extreme(Arguments& arguments, Location location) {
-            const std::vector<Value> items = arguments.size() == 1 && isSequence(arguments[0]) ? itemsOf(arguments[0], location) : arguments;
-            if (items.empty()) return {None{}};
-            const Value* best = &items[0];
-            for (const Value& item : items) {
-                if (largest ? less(*best, item, location) : less(item, *best, location)) best = &item;
-            }
-            return *best;
-        }
-
-        Value sum(Arguments& arguments, Location location) {
-            Value result;
-            for (const Value& item : itemsOf(arguments[0], location)) result = Runtime::arithmetic(BinaryOp::Add, result, item, location);
-            return result;
         }
 
         std::mt19937_64& generator() {
@@ -172,19 +106,8 @@ namespace rp {
             return {None{}};
         }
 
-        // random() 为 [0,1) 的浮点数，random(n) 为 0 到 n-1，random(a,b) 为 a 到 b-1 的整数
-        Value random(Arguments& arguments, Location location) {
-            if (arguments.empty()) return {static_cast<double>(generator()() >> 11) / 9007199254740992.0};
-            const long long low = arguments.size() == 1 ? 0 : integer(arguments[0], location);
-            const long long high = integer(arguments.back(), location);
-            if (low >= high) throw Error(location, "随机数的范围是空的");
-            const unsigned long long range = static_cast<unsigned long long>(high) - static_cast<unsigned long long>(low);
-            // 去掉末尾不足一轮的部分，使各数的概率相同
-            const unsigned long long excess = (0ULL - range) % range;
-            unsigned long long value = generator()();
-            while (value < excess) value = generator()();
-            return {static_cast<long long>(static_cast<unsigned long long>(low) + value % range)};
-        }
+        // [0,1) 的浮点数
+        Value random(Arguments&, Location) { return {static_cast<double>(generator()() >> 11) / 9007199254740992.0}; }
 
         // ---- 转换 ----
 
@@ -244,6 +167,10 @@ namespace rp {
                 std::vector<Value> items;
                 for (std::string& character : characters(*source)) items.push_back({std::move(character)});
                 return arrayOf(items);
+            }
+            if (Array* array = arguments[0].array()) {  // 已是副本
+                array->first = 0;
+                return arguments[0];
             }
             return arrayOf(itemsOf(arguments[0], location));
         }
@@ -310,140 +237,6 @@ namespace rp {
         }
 
         // 只转换 ASCII 字母
-        template <char first, char last>
-        Value changeCase(Arguments& arguments, Location location) {
-            std::string result = text(arguments[0], location);
-            for (char& c : result) {
-                if (c >= first && c <= last) c ^= 0x20;
-            }
-            return {std::move(result)};
-        }
-
-        Value trim(Arguments& arguments, Location location) { return {trimmed(text(arguments[0], location))}; }
-
-        // 没有分隔符时按空白分开；分隔符为空时分成单个字符
-        Value split(Arguments& arguments, Location location) {
-            const std::string& source = text(arguments[0], location);
-            std::vector<Value> parts;
-            if (arguments.size() == 1) {
-                const char* blank = " \t\r\n";
-                for (size_t begin = source.find_first_not_of(blank); begin != std::string::npos;) {
-                    const size_t end = std::min(source.find_first_of(blank, begin), source.size());
-                    parts.push_back({source.substr(begin, end - begin)});
-                    begin = source.find_first_not_of(blank, end);
-                }
-                return arrayOf(parts);
-            }
-            const std::string& separator = text(arguments[1], location);
-            if (separator.empty()) return toArray(arguments, location);
-            size_t begin = 0;
-            for (size_t end = source.find(separator); end != std::string::npos; end = source.find(separator, begin)) {
-                parts.push_back({source.substr(begin, end - begin)});
-                begin = end + separator.size();
-            }
-            parts.push_back({source.substr(begin)});
-            return arrayOf(parts);
-        }
-
-        Value join(Arguments& arguments, Location location) {
-            const std::string separator = arguments.size() > 1 ? text(arguments[1], location) : "";
-            std::string result;
-            bool first = true;
-            for (const Value& item : itemsOf(arguments[0], location)) {
-                if (!first) result += separator;
-                first = false;
-                result += toText(item, location);
-            }
-            return {std::move(result)};
-        }
-
-        Value replace(Arguments& arguments, Location location) {
-            const std::string& source = text(arguments[0], location);
-            const std::string& from = text(arguments[1], location);
-            const std::string& to = text(arguments[2], location);
-            if (from.empty()) throw Error(location, "要替换的内容不能为空");
-            std::string result;
-            size_t begin = 0;
-            for (size_t end = source.find(from); end != std::string::npos; end = source.find(from, begin)) {
-                result.append(source, begin, end - begin);
-                result += to;
-                begin = end + from.size();
-            }
-            return {result.append(source, begin, std::string::npos)};
-        }
-
-        Value repeat(Arguments& arguments, Location location) {
-            const long long count = integer(arguments[1], location);
-            if (count < 0) throw Error(location, "重复的次数不能是负数");
-            const std::string& source = text(arguments[0], location);
-            if (!source.empty() && static_cast<unsigned long long>(count) > maxItems / source.size()) throw Error(location, "字符串过长");
-            std::string result;
-            for (long long i = 0; !source.empty() && i < count; ++i) result += source;
-            return {std::move(result)};
-        }
-
-        // 所在的下标，字符串按字符计算；没有时为 none
-        Value find(Arguments& arguments, Location location) {
-            if (auto* source = std::get_if<std::string>(&arguments[0].data)) {
-                const size_t position = source->find(text(arguments[1], location));
-                if (position == std::string::npos) return {None{}};
-                return {static_cast<long long>(characters(source->substr(0, position)).size())};
-            }
-            long long index = arguments[0].array() ? arguments[0].array()->first : 0;
-            for (const Value& item : itemsOf(arguments[0], location)) {
-                if (equal(item, arguments[1], location)) return {index};
-                ++index;
-            }
-            return {None{}};
-        }
-
-        // 对象中是否有这个键，其余为是否含有这一项
-        Value has(Arguments& arguments, Location location) {
-            if (Object* object = arguments[0].object()) return boolean(object->findKey(toText(arguments[1], location)));
-            if (Set* set = arguments[0].set()) return boolean(set->has(arguments[1], location));
-            return boolean(!find(arguments, location).isNone());
-        }
-
-        // 从 from 到 to-1，超出的部分忽略；省略 to 时到末尾
-        Value slice(Arguments& arguments, Location location) {
-            const auto* source = std::get_if<std::string>(&arguments[0].data);
-            std::vector<Value> items;
-            if (source) {
-                for (std::string& character : characters(*source)) items.push_back({std::move(character)});
-            } else {
-                items = itemsOf(arguments[0], location);
-            }
-            const long long first = arguments[0].array() ? arguments[0].array()->first : 0;
-            const long long last = first + static_cast<long long>(items.size());
-            const long long from = std::clamp(integer(arguments[1], location), first, last);
-            const long long to = arguments.size() > 2 ? std::clamp(integer(arguments[2], location), from, last) : last;
-            const std::vector<Value> part(items.begin() + (from - first), items.begin() + (to - first));
-            if (!source) return arrayOf(part);
-            std::string result;
-            for (const Value& item : part) result += std::get<std::string>(item.data);
-            return {std::move(result)};
-        }
-
-        Value sort(Arguments& arguments, Location location) {
-            std::vector<Value> items = itemsOf(arguments[0], location);
-            // 先确认各项可以互相比较
-            for (const Value& item : items) less(items[0], item, location);
-            std::stable_sort(items.begin(), items.end(), [&](const Value& l, const Value& r) { return less(l, r, location); });
-            return arrayOf(items);
-        }
-
-        Value reverse(Arguments& arguments, Location location) {
-            if (auto* source = std::get_if<std::string>(&arguments[0].data)) {
-                std::vector<std::string> parts = characters(*source);
-                std::string result;
-                for (auto it = parts.rbegin(); it != parts.rend(); ++it) result += *it;
-                return {std::move(result)};
-            }
-            std::vector<Value> items = itemsOf(arguments[0], location);
-            std::reverse(items.begin(), items.end());
-            return arrayOf(items);
-        }
-
         template <bool key>
         Value members(Arguments& arguments, Location location) {
             Object* object = arguments[0].object();
@@ -453,142 +246,11 @@ namespace rp {
             return arrayOf(items);
         }
 
-        // range(n) 为 0 到 n-1，range(a,b) 从 a 到 b，不含 b，与 while 的范围相同
-        Value range(Arguments& arguments, Location location) {
-            long long i = arguments.size() == 1 ? 0 : integer(arguments[0], location);
-            const long long stop = integer(arguments.back(), location);
-            const unsigned long long size = i < stop ? static_cast<unsigned long long>(stop) - static_cast<unsigned long long>(i)
-                                                     : static_cast<unsigned long long>(i) - static_cast<unsigned long long>(stop);
-            if (size > maxItems) throw Error(location, "数组过大");
-            auto array = std::make_shared<Array>();
-            for (const long long step = i < stop ? 1 : -1; i != stop; i += step) array->items.push_back(makeCell({i}));
-            return {std::move(array)};
+        // 第一项的下标，用负数下标补上过元素时小于 0
+        Value lowest(Arguments& arguments, Location location) {
+            if (Array* array = arguments[0].array()) return {array->first};
+            reject("数组", arguments[0], location);
         }
-
-        // ---- JSON ----
-
-        class JsonReader {
-          public:
-            JsonReader(const std::string& source, Location location) : source(source), location(location) {}
-
-            Value run() {
-                Value value = read(0);
-                skip();
-                if (position != source.size()) fail();
-                return value;
-            }
-
-          private:
-            const std::string& source;
-            Location location;
-            size_t position = 0;
-
-            [[noreturn]] void fail() const { throw Error(location, "第 " + std::to_string(position + 1) + " 个字节不符合 JSON 的格式"); }
-
-            void skip() { position = std::min(source.find_first_not_of(" \t\r\n", position), source.size()); }
-
-            bool accept(char symbol) {
-                skip();
-                if (position == source.size() || source[position] != symbol) return false;
-                ++position;
-                return true;
-            }
-
-            void expect(char symbol) {
-                if (!accept(symbol)) fail();
-            }
-
-            Value read(int depth) {
-                if (depth > maxDepth) throw Error(location, "JSON 嵌套过深");
-                if (accept('{')) return readObject(depth);
-                if (accept('[')) {
-                    std::vector<Value> items;
-                    if (accept(']')) return arrayOf(items);
-                    do {
-                        items.push_back(read(depth + 1));
-                    } while (accept(','));
-                    expect(']');
-                    return arrayOf(items);
-                }
-                if (accept('"')) return {readString()};
-                for (const auto& [word, value] : {std::pair<std::string, Value>{"true", {true}}, {"false", {false}}, {"null", {nullptr}}}) {
-                    if (source.compare(position, word.size(), word) != 0) continue;
-                    position += word.size();
-                    return value;
-                }
-                const size_t end = std::min(source.find_first_not_of("+-.0123456789eE", position), source.size());
-                Value result;
-                if (!parseNumber(source.substr(position, end - position), result)) fail();
-                position = end;
-                return result;
-            }
-
-            // 重复的键以最后一次为准
-            Value readObject(int depth) {
-                auto object = std::make_shared<Object>();
-                std::unordered_map<std::string, size_t> index;
-                if (accept('}')) return {std::move(object)};
-                do {
-                    expect('"');
-                    std::string key = readString();
-                    expect(':');
-                    Value value = read(depth + 1);
-                    auto [it, inserted] = index.emplace(key, object->members.size());
-                    if (inserted) {
-                        object->add({makeCell({std::move(key)}), "", makeCell(std::move(value))});
-                    } else {
-                        object->members[it->second].value->value = std::move(value);
-                    }
-                } while (accept(','));
-                expect('}');
-                return {std::move(object)};
-            }
-
-            unsigned long readHex() {
-                unsigned long code = 0;
-                const char* begin = source.data() + position;
-                const char* end = source.data() + std::min(position + 4, source.size());
-                auto parsed = std::from_chars(begin, end, code, 16);
-                if (parsed.ec != std::errc{} || parsed.ptr != begin + 4) fail();
-                position += 4;
-                return code;
-            }
-
-            // 开头的引号已读过
-            std::string readString() {
-                static const std::map<char, char> escapes = {{'n', '\n'}, {'t', '\t'}, {'r', '\r'}, {'b', '\b'},
-                                                             {'f', '\f'}, {'"', '"'},  {'\\', '\\'}, {'/', '/'}};
-                std::string result;
-                while (true) {
-                    if (position == source.size()) fail();
-                    const char c = source[position++];
-                    if (c == '"') return result;
-                    if (c != '\\') {
-                        result += c;
-                        continue;
-                    }
-                    if (position == source.size()) fail();
-                    const char escaped = source[position++];
-                    if (escaped != 'u') {
-                        auto it = escapes.find(escaped);
-                        if (it == escapes.end()) fail();
-                        result += it->second;
-                        continue;
-                    }
-                    unsigned long code = readHex();
-                    if (code >= 0xD800 && code < 0xE000) {  // 用一对编码表示一个字符
-                        if (code >= 0xDC00 || source.compare(position, 2, "\\u") != 0) fail();
-                        position += 2;
-                        const unsigned long low = readHex();
-                        if (low < 0xDC00 || low >= 0xE000) fail();
-                        code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
-                    }
-                    result += encode(code);
-                }
-            }
-        };
-
-        Value parseJson(Arguments& arguments, Location location) { return JsonReader(text(arguments[0], location), location).run(); }
 
         // ---- 输入输出 ----
 
@@ -624,11 +286,9 @@ namespace rp {
             return {std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count()};
         }
 
+        [[noreturn]] Value fail(Arguments& arguments, Location location) { throw Error(location, toText(arguments[0], location)); }
+
         const LibraryFunction functions[] = {
-            {"abs", 1, 1, true, absolute},
-            {"floor", 1, 1, true, toInteger<std::floor>},
-            {"ceil", 1, 1, true, toInteger<std::ceil>},
-            {"round", 1, 2, true, roundTo},
             {"sqrt", 1, 1, true, apply<std::sqrt>},
             {"exp", 1, 1, true, apply<std::exp>},
             {"ln", 1, 1, true, apply<std::log>},
@@ -638,12 +298,7 @@ namespace rp {
             {"asin", 1, 1, true, apply<std::asin>},
             {"acos", 1, 1, true, apply<std::acos>},
             {"atan", 1, 2, true, arcTangent},
-            {"pi", 0, 0, true, [](Arguments&, Location) { return Value{pi}; }},
-            {"gcd", 2, 2, true, greatestDivisor},
-            {"max", 1, 100, false, extreme<true>},
-            {"min", 1, 100, false, extreme<false>},
-            {"sum", 1, 1, false, sum},
-            {"random", 0, 2, true, random},
+            {"random", 0, 0, true, random},
             {"seed", 1, 1, true, seed},
 
             {"int", 1, 1, true, toInt},
@@ -654,30 +309,18 @@ namespace rp {
             {"set", 1, 1, false, toSet},
             {"chr", 1, 1, true, fromCode},
             {"ord", 1, 1, true, toCode},
-            {"parse", 1, 1, true, parseJson},
 
             {"len", 1, 1, true, length},
-            {"upper", 1, 1, true, changeCase<'a', 'z'>},
-            {"lower", 1, 1, true, changeCase<'A', 'Z'>},
-            {"trim", 1, 1, true, trim},
-            {"split", 1, 2, true, split},
-            {"join", 1, 2, true, join},
-            {"replace", 3, 3, true, replace},
-            {"repeat", 2, 2, true, repeat},
-            {"find", 2, 2, true, find},
-            {"has", 2, 2, true, has},
-            {"slice", 2, 3, false, slice},
-            {"sort", 1, 1, false, sort},
-            {"reverse", 1, 1, false, reverse},
+            {"low", 1, 1, true, lowest},
             {"keys", 1, 1, false, members<true>},
             {"values", 1, 1, false, members<false>},
-            {"range", 1, 2, true, range},
 
             {"input", 0, 1, true, input},
             {"read", 1, 1, true, readFile},
             {"write", 2, 2, true, writeFile<false>},
             {"append", 2, 2, true, writeFile<true>},
             {"time", 0, 0, true, now},
+            {"error", 1, 1, true, fail},
         };
 
     }  // namespace
