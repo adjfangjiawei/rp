@@ -71,6 +71,11 @@ namespace rp {
                 for (const PendingCall& call : calls) {
                     if (auto existing = call.call.lock()) resolveCall(*existing, *call.scope);
                 }
+                for (const FunctionBody& body : bodies) {
+                    for (Function::Parameter& parameter : body.function->parameters) {
+                        parameter.viewed = !parameter.output && isViewed(parameter.name, body);
+                    }
+                }
                 return program;
             }
 
@@ -87,6 +92,11 @@ namespace rp {
 
             std::vector<Token> tokens;
             Library* library;  // 正在解析标准库时不为空
+            struct FunctionBody {
+                Function* function;
+                size_t begin, end;
+            };
+            std::vector<FunctionBody> bodies;  // 标准库的各个函数，全部解析完后确定哪些参数不必复制
             size_t index = 0;
             int depth = 0;
 
@@ -436,15 +446,13 @@ namespace rp {
                 auto function = std::make_shared<Function>();
                 function->name = peek().text;
                 function->location = peek().location;
+                function->nested = current;
                 const bool shared = library && !current;
                 if (!shared) define(function->name, {function, nullptr, nullptr, {}}, function->location);
                 next();
                 const size_t start = index;
                 parseFunction(*function);
-                function->library = library;
-                for (Function::Parameter& parameter : function->parameters) {
-                    parameter.viewed = library && !parameter.output && isViewed(parameter.name, start);
-                }
+                if (library) bodies.push_back({function.get(), start, index});
                 if (shared) {
                     const size_t inputs = function->parameters.size() - (function->name[0] == '_' ? 0 : function->outputs());
                     if (!(*library)[function->name].emplace(inputs, function.get()).second) {
@@ -454,15 +462,16 @@ namespace rp {
                 return {FunctionStmt{std::move(function)}};
             }
 
-            // 从 start 到当前位置，参数是否只直接传给函数，如 array(x)、find(x,y)。以 _ 开头的函数可能把它用作输出参数
-            bool isViewed(const std::string& name, size_t start) const {
+            // 标准库的函数中，只直接传给函数的参数不必复制，如 array(x)、find(x,y)
+            bool isViewed(const std::string& name, const FunctionBody& body) const {
                 std::vector<bool> open;  // 各层括号是否属于这样的函数
-                while (!tokens[start].is("{")) ++start;
-                for (size_t i = start; i < index; ++i) {
+                size_t i = body.begin;
+                while (!tokens[i].is("{")) ++i;
+                for (; i < body.end; ++i) {
                     const Token& token = tokens[i];
                     if (token.is("(")) {
                         const Token& before = tokens[i - 1];
-                        open.push_back(!token.spaced && isVariable(before) && before.text[0] != '_' && !tokens[i - 2].is("."));
+                        open.push_back(!token.spaced && isVariable(before) && !tokens[i - 2].is(".") && !mayWrite(before.text));
                     } else if (token.is(")") && !open.empty()) {
                         open.pop_back();
                     } else if (token.kind == TokenKind::Word && token.text == name) {
@@ -471,6 +480,14 @@ namespace rp {
                     }
                 }
                 return true;
+            }
+
+            // 标准库内部的函数可以写出输出参数，从而修改传入的变量
+            bool mayWrite(const std::string& name) const {
+                if (name[0] != '_') return false;
+                const auto found = library->find(name);
+                return found == library->end() || std::any_of(found->second.begin(), found->second.end(),
+                                                              [](const auto& entry) { return entry.second->outputs() > 0; });
             }
 
             // 函数中的变量默认是局部的；外面在此之前声明过 global 的除外
@@ -487,6 +504,7 @@ namespace rp {
             // 名字之后的参数和函数体
             void parseFunction(Function& target) {
                 Function* function = &target;
+                function->library = library;
                 const bool wrapped = accept("(");
                 while (isVariable(peek())) {
                     Name scanned = scanName();
@@ -607,6 +625,7 @@ namespace rp {
                 auto definition = std::make_shared<StructDef>();
                 definition->name = peek().text;
                 definition->init.name = peek().text;
+                definition->library = definition->init.library = library;
                 definition->init.location = peek().location;
                 define(definition->name, {nullptr, definition, nullptr, {}}, peek().location);
                 index += unnamed ? 3 : 1;

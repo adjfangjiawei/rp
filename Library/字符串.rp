@@ -1,123 +1,93 @@
-// 标准库：字符串。按字符计算，不是字节
+// 标准库：字符串。按字符计算，不是字节；处理时先变成各个字符的数组，便于移位和逐个修改
 
-_text t ↓{if t!="字符串"{error("参数应为字符串，不能是"+t)}}
-_items t ↓{if t=="字符串"{error("参数应为数组、元组或集合，不能是字符串")}}
-_blank c ↓,r ↑{r=(c==" ")+(c=="\t")+(c=="\n")+(c=="\r")}
+_text x ↓{if type(x)!="字符串"{error("参数应为字符串，不能是"+type(x))}}
+_items x ↓{if type(x)="字符串"{error("参数应为数组、元组或集合，不能是字符串")}}
+_blank c ↓,r ↑{global blanks={" ","\t","\n","\r"} r={c}-blanks=={,}}
 
+// 把 a 到 b 之间的字符的编码加上 d
 _shift s ↓,a ↓,b ↓,d ↓,r ↑{
-    _text(type(s))
-    c=array(s) n=len(c)
-    while i:0→n{k=ord(c[i]) if (k>=a)*(k<=b){c[i]=chr(k+d)}}
+    _text(s) c=array(s)
+    while i:0→len(c){if a<=c[i]<=b{c[i]=chr(ord(c[i])+d)}}
     r=join(c)
 }
-upper s ↓,r ↑{r=_shift(s,97,122,-32)}
-lower s ↓,r ↑{r=_shift(s,65,90,32)}
+upper s ↓,r ↑{r=_shift(s,"a","z",-32)}
+lower s ↓,r ↑{r=_shift(s,"A","Z",32)}
 // 每个单词的首字母大写
 title s ↓,r ↑{
-    _text(type(s))
-    c=array(s) n=len(c) start=1
-    while i:0→n{if start{c[i]=upper(c[i])} start=_blank(c[i])}
+    _text(s) c=array(s) start=1
+    while i:0→len(c){if start{c[i]=upper(c[i])} start=_blank(c[i])}
     r=join(c)
 }
 
-ltrim s ↓,r ↑{_text(type(s)) c=array(s) i=0 while _blank(c[i]){i=i+1} r=slice(s,i)}
-rtrim s ↓,r ↑{
-    _text(type(s))
-    c=array(s) n=len(c)
-    while (n>0)*_blank(c[n-1]){n=n-1}
-    r=slice(s,0,n)
-}
+// 左移去掉开头的 i 项，右移去掉末尾的 i 项
+ltrim s ↓,r ↑{_text(s) c=array(s) while _blank(c[i]){i↑} r=join(c←←i)}
+rtrim s ↓,r ↑{_text(s) c=array(s) n=len(c) while _blank(c[n-1-i]){i↑} r=join(c→→i)}
 trim s ↓,r ↑{r=rtrim(ltrim(s))}
 
-// c 从 i 开始是否为 p，两者都是字符的数组
-_match c ↑,i ↑,p ↑,r ↑{
-    r=c[i]==p[0]
-    if r{n=len(p) j=1 while r*(j<n){r=c[i+j]==p[j] j=j+1}}
-}
+// c 从 i 开始是否为 p
+_match c ↑,i ↑,p ↑,r ↑{r=c[i]==p[0] if r{while j:1→len(p){r↑↑(c[i+j]==p[j])}}}
 split s ↓,r ↑{
-    _text(type(s))
-    c=array(s) n=len(c) r=[] part=[]
-    while i:0→n{
-        if _blank(c[i])==0{part←←←c[i]} else if len(part)>0{r←←←join(part) part=[]}
-    }
-    if len(part)>0{r←←←join(part)}
+    _text(s) c=array(s+" ") r=[] part=[]
+    while i:0→len(c){if _blank(c[i])==0{part←←←c[i]} else len(part){r←←←join(part) part=;}}
 }
 split s ↓,sep ↓,r ↑{
-    _text(type(s)) _text(type(sep))
-    c=array(s) r=c
-    if sep!=""{
-        p=array(sep) n=len(c) m=len(p) r=[] part=[] i=0
-        while i<n{
-            _match(c,i,p,same)
-            if same{r←←←join(part) part=[] i=i+m} else{part←←←c[i] i=i+1}
-        }
+    _text(s) _text(sep)
+    c=array(s) p=array(sep) n=len(c) m=len(p) r=c
+    if m{
+        r=[] part=[]
+        while i=0;i<n{_match(c,i,p,hit) if hit{r←←←join(part) part=;i↑m} else{part←←←c[i] i↑}}
         r←←←join(part)
     }
 }
-lines s ↓,r ↑{r=split(replace(s,"\r\n","\n"),"\n") n=len(r) if r[n-1]==""{r→→→}}
+lines s ↓,r ↑{r=split(replace(s,"\r\n","\n"),"\n") if last(r)=""{r→→→}}
 
 join x ↓,r ↑{r=join(x,"")}
 // 每一轮把相邻的两段合并，避免反复复制很长的字符串
 join x ↓,sep ↓,r ↑{
-    _items(type(x)) _text(type(sep))
-    a=array(x) n=len(a) r="" b=[]
-    while i:0→n{if i>0{b←←←(sep+str(a[i]))} else{b←←←str(a[i])}}
-    while n>1{
-        m=n//2
-        while i:0→m{b[i]=b[2*i]+b[2*i+1]}
-        if n%2==1{b[m]=b[n-1] m=m+1}
-        n=m
-    }
-    if n==1{r=b[0]}
+    _items(x) _text(sep)
+    a=array(x) n=len(a) before=""
+    while i:0→n{a[i]=before+str(a[i]) before=sep}
+    while n>1{while i:0→n/↑2{a[i]=a[2*i]+a[2*i+1]} if n%2{a[i+1]=a[n-1]} n=(n+1)/↑2}
+    r="" if n{r=a[0]}
 }
 replace s ↓,a ↓,b ↓,r ↑{
-    _text(type(s)) _text(type(a)) _text(type(b))
-    if a==""{error("要替换的内容不能为空")}
+    _text(s) _text(a) _text(b)
+    if a=""{error("要替换的内容不能为空")}
     r=join(split(s,a),b)
 }
+// s↑ 使 s 变为两倍；空字符串的 ↑ 是空格，因此单独处理
 repeat s ↓,n ↓,r ↑{
-    _text(type(s)) _integer(type(n))
-    if n<0{error("重复的次数不能是负数")}
-    r=""
-    if s!=""{
-        if n>100000000//len(s){error("字符串过长")}
-        while n>0{if n%2==1{r=r+s} n=n//2 if n>0{s=s+s}}
-    }
+    _text(s) _integer(n)
+    if n←0{error("重复的次数不能是负数")}
+    if n*len(s)→100000000{error("字符串过长")}
+    r="" while n*(s!=""){if n%2{r↑s} n=n/↑2 if n{s↑}}
 }
 
-starts s ↓,x ↓,r ↑{_text(type(s)) _text(type(x)) r=slice(s,0,len(x))==x}
-ends s ↓,x ↓,r ↑{_text(type(s)) _text(type(x)) n=len(s) m=len(x) r=0 if n>=m{r=slice(s,n-m)==x}}
+starts s ↓,x ↓,r ↑{_text(s) _text(x) r=slice(s,0,len(x))==x}
+ends s ↓,x ↓,r ↑{_text(s) _text(x) r=reverse(slice(reverse(s),0,len(x)))==x}
 _pad s ↓,n ↓,c ↓,r ↑{
-    _integer(type(n)) _text(type(c))
+    _integer(n) _text(c)
     if len(c)!=1{error("用来补齐的应为一个字符")}
-    k=n-len(s) r="" if k>0{r=repeat(c,k)}
+    r="" if k=n-len(s);k→0{r=repeat(c,k)}
 }
 padl s ↓,n ↓,r ↑{r=padl(s,n," ")}
-padl s ↓,n ↓,c ↓,r ↑{s=str(s) r=_pad(s,n,c)+s}
 padr s ↓,n ↓,r ↑{r=padr(s,n," ")}
-padr s ↓,n ↓,c ↓,r ↑{s=str(s) r=s+_pad(s,n,c)}
 center s ↓,n ↓,r ↑{r=center(s,n," ")}
-center s ↓,n ↓,c ↓,r ↑{s=str(s) r=padr(padl(s,len(s)+(n-len(s))//2,c),n,c)}
+padl s ↓,n ↓,c ↓,r ↑{s=str(s) r=_pad(s,n,c)+s}
+padr s ↓,n ↓,c ↓,r ↑{r=str(s) r↑_pad(r,n,c)}
+center s ↓,n ↓,c ↓,r ↑{k=len(str(s)) r=padr(padl(s,k+(n-k)/↑2,c),n,c)}
 
-// 空字符串都不是
-_within s ↓,a ↓,b ↓,c ↓,d ↓,r ↑{
-    _text(type(s))
-    x=array(s) n=len(x) r=n>0
-    i=0 while r*(i<n){k=ord(x[i]) r=((k>=a)*(k<=b)+(k>=c)*(k<=d))>0 i=i+1}
-}
-isdigit s ↓,r ↑{r=_within(s,48,57,48,57)}
-isalpha s ↓,r ↑{r=_within(s,65,90,97,122)}
-isspace s ↓,r ↑{
-    _text(type(s))
-    c=array(s) n=len(c) r=n>0
-    i=0 while r*(i<n){r=_blank(c[i]) i=i+1}
-}
+// 从所有字符中去掉允许的，应当什么也不剩；空字符串都不是
+_only s ↓,allowed ↓,r ↑{_text(s) r=(s!="")*(set(s)-allowed=={,})}
+isdigit s ↓,r ↑{global digits=set("0123456789") r=_only(s,digits)}
+isalpha s ↓,r ↑{global letters=set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ") r=_only(s,letters)}
+isspace s ↓,r ↑{global blanks={" ","\t","\n","\r"} r=_only(s,blanks)}
 
 // s 中的 {} 依次换成 x 的各项
 format s ↓,x ↓,r ↑{
-    _text(type(s)) _items(type(x))
-    p=split(s,"{}") a=array(x) n=len(p)
-    if len(a)!=n-1{error("{} 有 "+str(n-1)+" 个，值有 "+str(len(a))+" 个")}
-    b=[] while i:0→n{b←←←p[i] if i<n-1{b←←←str(a[i])}}
-    r=join(b)
+    _text(s) _items(x)
+    p=split(s,"{}") a=array(x) n=len(a)
+    if n!=len(p)-1{error("{} 有 "+str(len(p)-1)+" 个，值有 "+str(n)+" 个")}
+    while i:0→n{p[i]=p[i]+str(a[i])}
+    r=join(p)
 }

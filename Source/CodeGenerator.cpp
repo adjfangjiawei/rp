@@ -123,7 +123,9 @@ namespace rp {
                 std::string functions = generateDefinitions(program);
                 functions += "\n" + generateFunction("@rp_main", program, "  call void @rp_prepare()\n");
                 // 只生成用到的标准库函数，其中又会用到别的
-                for (size_t i = 0; i < library.size(); ++i) functions += generateFunction(*library[i]);
+                for (size_t i = 0; i < library.size(); ++i) {
+                    functions += library[i].function ? generateFunction(*library[i].function) : generateStruct(*library[i].structure);
+                }
                 functions += "\ndefine internal void @rp_prepare() uwtable {\n" + preparation + "  ret void\n}\n";
                 std::string status = call("rp_run", {"@rp_main", file, text, size(source)});
                 emit("ret i32 " + status);
@@ -161,7 +163,12 @@ namespace rp {
             std::map<std::string, std::string> globalPaths;  // 存放路径的全局变量
             std::map<std::string, std::string> paths;        // 当前函数中取出的路径
             std::map<const Function*, std::string> names;
-            std::vector<const Function*> library;  // 用到的标准库函数
+            struct Definition {
+                const Function* function;
+                const StructDef* structure;
+            };
+            std::vector<Definition> library;  // 用到的标准库的函数和结构体
+            std::set<const void*> requested;
             std::map<const EnumType*, std::string> enumNames;
             std::vector<std::string> freeOperands;
             bool inlining = true;  // 正在生成回退的部分时为假，避免层层重复
@@ -1095,6 +1102,7 @@ namespace rp {
             void evaluateCall(const Call& target, const std::string& out) {
                 if (target.method) return evaluateMethod(target, out);
                 if (target.structure) {
+                    if (target.structure->library && requested.insert(target.structure).second) library.push_back({nullptr, target.structure});
                     const std::string type = define("load ptr, ptr " + typeName(*target.structure));
                     call("rp_create", {out, type, line(target.location), column(target.location)});
                     return;
@@ -1111,7 +1119,7 @@ namespace rp {
                     return;
                 }
                 const Function* function = target.function;
-                if (function->library && std::find(library.begin(), library.end(), function) == library.end()) library.push_back(function);
+                if (function->library && !function->nested && requested.insert(function).second) library.push_back({function, nullptr});
                 if (!target.function->init.empty()) emit("call void " + functionName(*target.function) + ".declare()");
                 call("rp_call_begin", {});
                 size_t next = 0;

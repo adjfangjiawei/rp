@@ -310,6 +310,7 @@ namespace rp {
         Program body;
         bool isPublic = false;  // 只用于结构体的函数
         bool library = false;   // 标准库的函数，其中的错误算在调用处
+        bool nested = false;    // 定义在另一个函数中
 
         size_t outputs() const {
             return static_cast<size_t>(std::count_if(parameters.begin(), parameters.end(), [](const Parameter& p) { return p.output; }));
@@ -333,6 +334,7 @@ namespace rp {
         std::vector<std::shared_ptr<StructDef>> structs;  // 定义在其中的结构体和枚举
         std::vector<std::shared_ptr<EnumType>> enums;
         bool complete = false;                           // 已解析完
+        bool library = false;                            // 标准库中的结构体
         Function init;                                   // 依次为 fields 赋初值，建立实例时执行
 
         const Function* findOwn(const std::string& name) const {

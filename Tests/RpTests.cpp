@@ -1876,6 +1876,15 @@ p{a:[1,2]}
         check(R"~(a=@1,2@ print has(a,2) print a)~", R"~(1
 1,2
 )~");
+        // 标准库中的结构体：递归建立实例，与用户的同名定义互不影响
+        check(R"(struct _reader{↑ value r ↑{r=5}}
+x=_reader() print x.value() y=parse("[1,{\"a\":[2,{\"b\":\"\\u4f60\\n\"}]},-1.5e2]") print y print len(pretty(y)))",
+              "5\n[1,{\"a\":[2,{\"b\":\"你\\n\"}]},-150.0]\n129\n");
+        checkError("x=_reader()", "没有定义函数");
+        checkError("print parse(\"[1,2\")", "第 5 个字符不符合 JSON 的格式");
+        checkError("print accumulate([\"b\",\"a\"])", "算术运算");
+        check("print repeat(\"\",5)==\"\" print matmul([1,2],[]) print transpose([[1,2],[3,4]]) print fib(10) a=[3,1,2] b=sort(a) print a",
+              "1\n[[],[]]\n[[1,3],[2,4]]\n55\n[3,1,2]\n");
     }
 
     void testLibrary() {

@@ -1,127 +1,76 @@
-// 标准库：JSON 文本。c 是各个字符的数组，i 是当前的位置，都以输出参数传递，避免复制
+// 标准库：JSON 文本
 
-_bad i ↓{error("第 "+str(i+1)+" 个字符不符合 JSON 的格式")}
-_skip c ↑,i ↑{while _blank(c[i]){i=i+1}}
+// 读取的位置 i 和各个字符 c 是成员，各个函数共用。末尾补一个空字符串，它不等于也不大于任何字符
+struct _reader{
+    c ↑=[]; i
+    bad{error("第 "+str(i+1)+" 个字符不符合 JSON 的格式")}
+    skip{while _blank(c[i]){i↑}}
+    expect h ↓{skip if c[i]!=h{bad} i↑}
+    word w ↓{w=array(w) while j:0→len(w){if c[i+j]!=w[j]{bad}} i↑len(w)}
 
-parse s ↓,r ↑{
-    _text(type(s))
-    c=array(s) i=0
-    _value(c,i,r) _skip(c,i)
-    if i<len(c){_bad(i)}
-}
+    // 括号之后、逗号之后是否还有一项，没有时越过结尾的括号
+    begin close ↓,r ↑{i↑ skip;r=c[i]!=close if r=0{i↑}}
+    more close ↓,r ↑{skip;r=c[i]=="," if r=0{if c[i]!=close{bad}} i↑}
 
-_value c ↑,i ↑,r ↑{
-    _skip(c,i) h=c[i]
-    if h=="{"{
-        // 重复的键以最后一次为准
-        i=i+1 r={} _skip(c,i) more=c[i]!="}"
-        while more{
-            _skip(c,i) if c[i]!="\""{_bad(i)}
-            i=i+1 _string(c,i,k)
-            _skip(c,i) if c[i]!=":"{_bad(i)}
-            i=i+1 _value(c,i,v) r←←←{k:v}
-            _skip(c,i) more=c[i]==","
-            if more{i=i+1} else if c[i]!="}"{_bad(i)}
+    digits r ↑{r="" while "0"<=c[i]<="9"{r↑(c[i]) i↑} if r=""{bad}}
+    number r ↑{
+        s="" if c[i]="-"{s="-" i↑}
+        if c[i]="0"{s↑"0" i↑} else{s=s+digits()}
+        whole=s
+        if c[i]="."{i↑ s=s+"."+digits()}
+        if _in(c[i],{"e","E"}){i↑ s↑"e" if _in(c[i],{"+","-"}){s↑(c[i]) i↑} s=s+digits()}
+        r=float(s) if (s==whole)*(abs(r)<9223372036854775000.0){r=int(s)}  // 超出 64 位的整数成为浮点数
+    }
+
+    hex4 r ↑{
+        global hexes=set("0123456789abcdefABCDEF")
+        s="" while 0→4{if _in(c[i],hexes)=0{bad} s↑(c[i]) i↑}
+        r=frombase(s,16)
+    }
+    escape r ↑{
+        global plain={"n":"\n","t":"\t","r":"\r","b":chr(8),"f":chr(12),"\"":"\"","\\":"\\","/":"/"}
+        if c[i]="u"{
+            i↑ k=hex4()
+            if 55296<=k<56320{  // 用一对编码表示一个字符
+                expect("\\") expect("u") low=hex4()
+                if 56320<=low<57344{k=65536+(k-55296)*1024+low-56320} else{i↓4 bad}
+            } else 56320<=k<57344{bad}
+            r=chr(k)
+        } else{r=get(plain,c[i],"") if r=""{bad} i↑}
+    }
+    text r ↑{
+        expect("\"") part=[]
+        while c[i]!="\""{
+            if c[i]←" "{bad}  // 控制字符，或已到末尾
+            if c[i]="\\"{i↑ part←←←escape()} else{part←←←c[i] i↑}
         }
-        i=i+1
-    } else if h=="["{
-        i=i+1 r=[] n=0 _skip(c,i) more=c[i]!="]"
-        while more{
-            _value(c,i,v) r←←←[v] r[n]=v n=n+1
-            _skip(c,i) more=c[i]==","
-            if more{i=i+1} else if c[i]!="]"{_bad(i)}
-        }
-        i=i+1
-    } else if h=="\""{
-        i=i+1 _string(c,i,r)
-    } else if h=="t"{
-        _word(c,i,"true") r=true
-    } else if h=="f"{
-        _word(c,i,"false") r=false
-    } else if h=="n"{
-        _word(c,i,"null") r=null
-    } else{
-        _numeral(c,i,r)
+        i↑ r=join(part)
     }
-}
-_word c ↑,i ↑,w ↓{
-    w=array(w) n=len(w)
-    while j:0→n{if c[i+j]!=w[j]{_bad(i)}}
-    i=i+n
-}
-// 把数字加入 s
-_digits c ↑,i ↑,s ↑{
-    start=i more=1
-    while more{
-        h=c[i] more=0
-        if type(h)=="字符串"{if (h>="0")*(h<="9"){s=s+h i=i+1 more=1}}
-    }
-    if i==start{_bad(i)}
-}
-_numeral c ↑,i ↑,r ↑{
-    s="" real=0
-    if c[i]=="-"{s="-" i=i+1}
-    zero=c[i]=="0" first=i _digits(c,i,s)
-    if zero*(i>first+1){_bad(first+1)}
-    if c[i]=="."{i=i+1 real=1 s=s+"." _digits(c,i,s)}
-    if (c[i]=="e")+(c[i]=="E"){
-        i=i+1 real=1 s=s+"e"
-        if (c[i]=="+")+(c[i]=="-"){s=s+c[i] i=i+1}
-        _digits(c,i,s)
-    }
-    r=float(s)
-    if (real==0)*(abs(r)<9223372036854775000.0){r=int(s)}  // 超出 64 位的整数成为浮点数
-}
 
-_hex c ↑,i ↑,r ↑{
-    s="" while j:0→4{if type(c[i+j])!="字符串"{_bad(i+j)} s=s+c[i+j]}
-    while j:0→4{if (isdigit(c[i+j])+isalpha(c[i+j])==0)+(lower(c[i+j])>"f"){_bad(i+j)}}
-    r=frombase(s,16) i=i+4
-}
-// 开头的引号已读过
-_string c ↑,i ↑,r ↑{
-    b=[] n=len(c)
-    while c[i]!="\""{
-        if i>=n{_bad(i)}
-        h=c[i]
-        if ord(h)<32{_bad(i)}
-        i=i+1
-        if h=="\\"{
-            h=c[i] i=i+1
-            if h=="n"{h="\n"} else if h=="t"{h="\t"} else if h=="r"{h="\r"} else if h=="b"{h=chr(8)} else if h=="f"{
-                h=chr(12)
-            } else if h=="u"{
-                _hex(c,i,k)
-                if (k>=55296)*(k<57344){  // 用一对编码表示一个字符
-                    if (k>=56320)+(c[i]!="\\")+(c[i+1]!="u"){_bad(i)}
-                    i=i+2 _hex(c,i,l)
-                    if (l<56320)+(l>=57344){_bad(i-4)}
-                    k=65536+(k-55296)*1024+l-56320
-                }
-                h=chr(k)
-            } else if (h!="\"")*(h!="\\")*(h!="/"){
-                _bad(i-1)
-            }
-        }
-        b←←←h
+    ↑ value r ↑{
+        skip;h=c[i]
+        if h="{"{r={} next=begin("}") while next{skip;k=text() expect(":") r←←←{k:value()} next=more("}")}} else h="["{
+            r=[] next=begin("]") while next{r←←←value() next=more("]")}
+        } else h="\""{r=text()} else h="t"{word("true") r=true} else h="f"{word("false") r=false} else h="n"{
+            word("null") r=null
+        } else{r=number()}
     }
-    i=i+1 r=join(b)
+    ↑ finish{skip if c[i]!=""{bad}}
 }
+parse s ↓,r ↑{_text(s) x=_reader() x.c=array(s)←←←"" r=x.value() x.finish()}
 
 // 分行、每层缩进 4 个空格的 JSON 文本
-pretty x ↓,r ↑{r=_pretty(x,"")}
-_pretty x ↓,indent ↓,r ↑{
-    t=type(x) inner=indent+"    " a=[] n=0
-    if t=="对象"{
-        k=keys(x) v=values(x) n=len(k)
-        while i:0→n{a←←←(inner+_quote(k[i])+": "+_pretty(v[i],inner))}
-        open="{" close="}"
-    } else if (t=="数组")+(t=="元组"){
-        v=array(x) n=len(v)
-        while i:0→n{a←←←(inner+_pretty(v[i],inner))}
-        open="[" close="]"
+pretty x ↓,r ↑{r=_pretty(x,"\n")}
+_pretty x ↓,newline ↓,r ↑{
+    // 单个值，字符串也带引号：放进数组打印，再左右各去掉一个括号
+    quote x ↓,r ↑{r=join(array(str([x]))→→←←)}
+    inner=newline+"    " a=[] p=["",""]
+    if type(x)="对象"{
+        a=pairs(x) p=["{","}"]
+        while i:0→len(a){a[i]=inner+quote(a[i][0])+": "+_pretty(a[i][1],inner)}
+    } else _in(type(x),{"数组","元组"}){
+        a=array(x) p=["[","]"]
+        while i:0→len(a){a[i]=inner+_pretty(a[i],inner)}
     }
-    if n>0{r=open+"\n"+join(a,",\n")+"\n"+indent+close} else{r=_quote(x)}
+    if len(a){r=p[0]+join(a,",")+newline+p[1]} else{r=quote(x)}
 }
-// 字符串也带引号
-_quote x ↓,r ↑{s=str([x]) r=slice(s,1,len(s)-1)}
