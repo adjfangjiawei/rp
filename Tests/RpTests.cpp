@@ -2232,6 +2232,15 @@ struct 点{x ↑=1;y ↑;↑ 移动 d ↓{x↑d}}
         checkError("save([1])", "应为 open 或 mmap 得到的工作簿，不能是数组");
     }
 
+    std::uint32_t crc32(const std::string& text) {
+        std::uint32_t result = ~0U;
+        for (const char c : text) {
+            result ^= static_cast<unsigned char>(c);
+            for (int i = 0; i < 8; ++i) result = result >> 1 ^ (result & 1 ? 0xEDB88320U : 0U);
+        }
+        return ~result;
+    }
+
     // 没有压缩的 ZIP
     std::string makeZip(const std::vector<std::pair<std::string, std::string>>& parts) {
         auto number = [](unsigned long value, int size) {
@@ -2242,7 +2251,7 @@ struct 点{x ↑=1;y ↑;↑ 移动 d ↓{x↑d}}
         std::string body;
         std::string list;
         for (const auto& [name, text] : parts) {
-            const std::string common = number(20, 2) + number(0, 8) + number(rp::crc32(text, 0), 4) + number(text.size(), 4) +
+            const std::string common = number(20, 2) + number(0, 8) + number(crc32(text), 4) + number(text.size(), 4) +
                                        number(text.size(), 4) + number(name.size(), 2) + number(0, 2);
             list += "PK\1\2" + number(20, 2) + common + number(0, 10) + number(body.size(), 4) + name;
             body += "PK\3\4" + common + name + text;
@@ -2376,6 +2385,86 @@ struct 点{x ↑=1;y ↑;↑ 移动 d ↓{x↑d}}
         checkError("c=cursor() c↓\"x\"", "");
     }
 
+    // rp::value 直接操作 rp 的值；以及 optional、variant、回调等
+    void testCppValues() {
+        const std::string code = R"rp(x=extern "cpp" "-DBASE=7"{
+namespace demo { int twice(int a) { return a * 2; } namespace inner { int twice(int a) { return a * 20; } } }
+enum class Color { Red, Green };
+Color flip(Color c) { return c == Color::Red ? Color::Green : Color::Red; }
+std::optional<int> parse(std::string s) { if (s.empty()) return std::nullopt; return std::stoi(s); }
+std::variant<int, std::string> pick(bool b) { if (b) return 5; return "five"; }
+int apply(std::function<int(int)> f, int n) { return f(n) + BASE; }
+std::function<int(int)> adder(int n) { return [n](int k) { return n + k; }; }
+int over(int a) { return a; }
+std::string over(std::string a) { return a + "!"; }
+int total = 3;
+rp::value edit(rp::value v) { v["n"] = v["n"].integer() + 1; v["list"].push(5); return v; }
+void put(rp::value& v) { v["z"] = 1; v["l"].push("x"); }
+rp::value call(rp::value f, rp::value a) { return f.call("run", a); }
+long long sum(rp::value v) { long long s = 0; for (auto item : v) s += item.integer(); return s; }
+int fail() { throw rp::error("自己的错误"); }
+long long outside() { return rp::global("shared")->integer(); }
+exportrp demo::twice, demo::inner::twice as more, flip, parse, pick, apply, adder, over, total, edit, put, call, sum, fail, outside;
+exportrp int direct(int a) { return a + 1; }
+} struct s{↑ run a ↓,r ↑{r=a*3} ↑} k=s() global shared=77
+)rp";
+        check(code + "print x.twice(4) print x.more(4) print x.flip(0) print x.parse(\"\") print x.parse(\"12\") print x.pick(true) print x.pick(false)",
+              "8\n80\n1\nnone\n12\n5\nfive\n");
+        check(code + "print x.apply(meta{k}.member(\"run\"),6) f=x.adder(3) print f(4) print map([1,2],f) print x.over(2) print x.over(\"a\")",
+              "25\n7\n[4,5]\n2\na!\n");
+        check(code + "print x.total() x.total(8) print x.total() o={\"n\":1,\"list\":[1]} print x.edit(o) print o z={\"l\":[1]} x.put(z) print z",
+              "3\n8\n{\"n\":2,\"list\":[1,5]}\n{\"n\":1,\"list\":[1]}\n{\"l\":[1,\"x\"],\"z\":1}\n");
+        check(code + "print x.call(k,14) print x.sum([1,2,3]) print x.sum({4,5}) print x.outside() print x.direct(1) g=x.direct print g(5) print g", "42\n6\n9\n77\n2\n6\ncpp{direct}\n");
+        checkError(code + "x.fail()", " 自己的错误");
+        checkError(code + "x.put({\"l\":[]})", "第 1 个参数可能被修改，必须是变量");
+        checkError(code + "x.total(\"a\")", "第 1 个参数应为整数，不能是字符串");
+        checkError(code + "print x.none(1)", "没有导出函数 'none'");
+        checkError("x=extern \"cpp\" \"-DA=1\" \"-DB=2\"{int f(){return 1;} exportrp f;}", "此处应为 '{'");
+    }
+
+    // C++ 的对象由 C++ 保管，各处用的是同一个
+    void testCppObjects() {
+        const std::string code = R"rp(x=extern "cpp"{
+struct Base { virtual ~Base() = default; std::string name = "base"; virtual int id() const { return 1; } };
+struct Child : Base { Child() { name = "child"; } int id() const override { return 2; } };
+struct Point { double x, y; double length() const { return std::sqrt(x * x + y * y); } void move(double dx, double dy = 1) { x += dx; y += dy; } };
+class Counter { public: explicit Counter(int start) : n(start) {} int next() { return n++; } int operator()(int k) { return n + k; } private: int n; int secret() { return 0; } };
+template <class T> class Stack { std::vector<T> v; public: void push(T a) { v.push_back(a); } T pop() { T r = v.back(); v.pop_back(); return r; } std::size_t size() const { return v.size(); } };
+std::unique_ptr<Base> make(int k) { if (k == 0) return nullptr; if (k == 1) return std::make_unique<Base>(); return std::make_unique<Child>(); }
+Child single;
+Base* borrow() { return &single; }
+int idOf(const Base& b) { return b.id(); }
+double distance(const Point& a, const Point& b) { return std::hypot(a.x - b.x, a.y - b.y); }
+exportrp Base, Child, Point, Counter, Stack, make, borrow, idOf, distance;
+} )rp";
+        check(code + "p=x.Point(3,4) print p.length() p.move(1) print p.y() p.x(10) print p.x() q=x.Point(p) print x.distance(p,q) q.x(9) print x.distance(p,q) print p print type(p)",
+              "5.0\n5.0\n10.0\n0.0\n1.0\ncpp{Point}\nPoint\n");
+        check(code + "c=x.Counter(5) d=c c.next() print d.next() print c(3) print c==d a=[c] a[0].next() print d.next()", "6\n10\n1\n8\n");
+        check(code + "b=x.make(2) print b.id() print b.name() print x.idOf(b) print x.make(0) print x.make(1).id() print x.borrow().name() print x.idOf(x.Child())",
+              "2\nchild\n2\nnone\n1\nchild\n2\n");
+        check(code + "s=x.Stack.specialize(\"T\"=int) t=s() t.push(4) t.push(5) print t.pop() print t.size()", "5\n1\n");
+        checkError(code + "c=x.Counter(1) c.secret()", "没有公有的 'secret'");
+        checkError(code + "x.idOf(3)", "第 1 个参数应为 C++ 的 Base，不能是整数");
+        checkError(code + "x.idOf(x.Point(1,2))", "第 1 个参数应为 C++ 的 Base，不能是C++ 对象");
+        checkError(code + "s=x.Stack()", "要先用 specialize 指定模板参数");
+    }
+
+    void testUnbind() {
+        check("a=1 b bind a unbind b b=2 print a print b", "1\n2\n");
+        check("c=[1,2] d bind c e bind c unbind d d.0=9 e.1=8 print c print d", "[1,8]\n[9,2]\n");
+        // 没有与别处共用时没有变化，其中的元素仍与别处绑定
+        check("x=[1] y=2 x.0 bind y unbind x y=5 print x unbind x.0 y=7 print x", "[5]\n[5]\n");
+        check("o={\"k\":1} o.k bind v unbind v v=3 print o o.k bind v unbind o.k o.k=4 print v", "{\"k\":1}\n1\n");
+        // 键名
+        check("k=\"a\" p={bind k:1} unbind p.\"a\" k=\"z\" print p p.a=2 print p", "{\"a\":1}\n{\"a\":2}\n");
+        check("k=\"a\" p={bind k:1} unbind k k=\"z\" print p", "{\"a\":1}\n");
+        check("unbind nothing print exists s=[1] s.1 bind s unbind s print s b=bytes([1]) unbind b[0] print b", "0\n[1,[...]]\nbytes([1])\n");
+        check("struct s{↑ x=1; ↑} a=s() a.x bind n unbind a.x n=5 print a.x i=0 while i<3{i bind m unbind m m=9 i↑} print i", "1\n3\n");
+        checkError("unbind 5", "1:8 unbind 后应为变量，或变量中的一项");
+        checkError("unbind a+1", "unbind 后应为变量");
+        checkError("unbind=5", "此处应为表达式");
+    }
+
     void testCpp() {
         if (std::system("c++ --version >cpp.log 2>&1") != 0) {
             std::cerr << "没有 C++ 编译器，跳过 extern \"cpp\" 的用例\n";
@@ -2428,12 +2517,12 @@ set2({"c":7}) print t j={"k":["x"]} m.push(j.k) print j p=1 q=2 m.swap2(p,q) pri
         checkError(plain + "print x(\"a\"=1)", "按次序传入");
         checkError(plain + "print x.g(1)", "没有导出函数 'g'");
         checkError(plain + "y=x.specialize(int)", "不是模板");
-        checkError(plain + "print x(x)", "不能把C++ 函数传给 C++");
+        checkError(plain + "print x(x)", "第 1 个参数应为整数，不能是C++ 函数");
         checkError(identity + "y=x.specialize(\"U\"=int)", "没有参数 'U'");
         checkError(identity + "y=x.specialize(\"T\"=t)", "'T' 应为 C++ 的类型");
         checkError(identity + "y=x.specialize(int,int)", "只有 1 个参数");
         checkError(identity + "y=x.specialize(int) y.specialize(\"T\"=int)", "已经指定");
-        checkError(identity + "print x([1,\"a\"])", "不能推断 C++ 类型");
+        check(identity + "print x([1,\"a\"])", "[1,\"a\"]\n");
         checkError(R"(x=extern "cpp"{void f(int& a){} exportrp f;} x(1))", "第 1 个参数可能被修改，必须是变量");
         checkError(R"(x=extern "cpp"{void f(int a){} exportrp f;} print x(1))", "没有返回值，不能作为值");
         checkError(R"(x=extern "cpp"{void f(){throw std::runtime_error("坏了");} exportrp f;} x())", "1:71 C++ 函数 'f' 抛出异常: 坏了");
@@ -2447,6 +2536,8 @@ set2({"c":7}) print t j={"k":["x"]} m.push(j.k) print j p=1 q=2 m.swap2(p,q) pri
         checkError(R"(x=extern "c"{})", "extern 后应为 \"cpp\"");
         checkError(R"(extern "cpp"{int f(){return 1;} exportrp f;})", "结果要放入变量");
         checkError("y=5 y(1)", "只有函数才能调用，这里是整数");
+        testCppValues();
+        testCppObjects();
     }
 
     void testSyntaxErrors() {
@@ -2809,6 +2900,7 @@ int main(int argc, char* argv[]) {
     testImages();
     testInterface();
     testCpp();
+    testUnbind();
     testSyntaxErrors();
     testProject();
     testAttempt();

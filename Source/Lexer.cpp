@@ -126,11 +126,13 @@ namespace rp {
                 }
             }
 
-            // 刚读完 extern "cpp"{
+            // 刚读完 extern "cpp"{ 或 extern "cpp" "编译选项"{
             bool startsCpp() const {
-                const size_t count = tokens.size();
-                return count >= 3 && tokens[count - 1].is("{") && tokens[count - 2].kind == TokenKind::String && tokens[count - 3].isWord("extern") &&
-                       !(count >= 4 && tokens[count - 4].is("."));
+                if (tokens.empty() || !tokens.back().is("{")) return false;
+                size_t i = tokens.size() - 1;
+                size_t strings = 0;
+                for (; i > 0 && tokens[i - 1].kind == TokenKind::String; --i) ++strings;
+                return i > 0 && strings >= 1 && strings <= 2 && tokens[i - 1].isWord("extern") && !(i > 1 && tokens[i - 2].is("."));
             }
 
             // 花括号中的 C++ 代码原样成为一个字符串

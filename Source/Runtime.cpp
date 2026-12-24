@@ -873,6 +873,24 @@ namespace rp {
         }
     }
 
+    bool Runtime::hasOutput(const Value& function) {
+        const Meta* meta = std::get_if<Meta>(&function.data);
+        if (!meta) return true;
+        for (const StructType* type = meta->instance->type; type; type = type->base) {
+            for (const Method& method : static_cast<const Type*>(type)->methods) {
+                if (method.name == meta->method) return std::any_of(method.parameters.begin(), method.parameters.end(), [](const Method::Parameter& p) { return p.output; });
+            }
+        }
+        return false;
+    }
+
+    Value Runtime::duplicate(const Value& value, Location location) { return value.isContainer() ? detach(value, location) : value; }
+
+    Value* Runtime::global(const std::string& name) {
+        const auto found = globals.find(name);
+        return found == globals.end() || !found->second ? nullptr : &found->second->value;
+    }
+
     Runtime::Type* Runtime::newType(std::string name, const Type* base) {
         Type& type = types.emplace_back();
         type.name = std::move(name);
@@ -920,7 +938,7 @@ namespace rp {
         invocation.named = count == named;
         const Value value = base ? view(*base) : Value{};
         if (const Native* native = value.native()) {
-            const bool isExport = native->find(name) != Native::whole;
+            const bool isExport = native->index == Native::whole ? native->find(name) != Native::whole : native->function().name == name;
             const bool isKnown = name == "call" || name == "specialize" || name == "member" || name == "name" || name == "form";
             if (!isExport && !isKnown) throw Error(location, native->text() + " 没有导出函数 '" + name + "'");
             const size_t expected = name == "member" ? 1 : 0;
@@ -930,6 +948,13 @@ namespace rp {
             if ((isExport || name == "call") && count == named) throw Error(location, "C++ 函数的参数要按次序传入，不能写名字");
             invocation.native = std::get<std::shared_ptr<const Native>>(isExport ? native->member({name}, location).data : value.data);
             invocation.name = isExport ? "call" : name;
+            invocation.needResult = needResult;
+            return invocation;
+        }
+        if (value.foreign()) {
+            if (count == named) throw Error(location, "C++ 函数的参数要按次序传入，不能写名字");
+            invocation.foreign = std::get<std::shared_ptr<const Foreign>>(value.data);
+            invocation.name = name;
             invocation.needResult = needResult;
             return invocation;
         }
@@ -995,9 +1020,9 @@ namespace rp {
     }
 
     void Runtime::addArgument(Invocation& invocation, const Operand& operand, Location location, const std::string& name) {
-        if (invocation.meta || invocation.native) {
+        if (invocation.meta || invocation.native || invocation.foreign) {
             invocation.values.push_back(load(operand));
-            if (invocation.native) {
+            if (!invocation.meta) {
                 invocation.names.push_back(name);
                 invocation.targets.push_back(operand);
             }
@@ -1071,27 +1096,30 @@ namespace rp {
         form.add({makeCell({std::string("params")}), "", makeCell({std::move(params)})});
     }
 
-    Value Runtime::callNative(const Invocation& invocation) {
-        const Native& native = *invocation.native;
+    Value Runtime::callNative(Invocation& invocation) {
         const Location location = invocation.location;
+        std::vector<bool> writable;
+        for (const Operand& target : invocation.targets) writable.push_back(target.isPath());
+        std::vector<Native::Update> updates;
+        const auto finish = [&](Value result) {
+            for (Native::Update& update : updates) {
+                const Path& target = invocation.targets[update.index].ref();
+                localize(target.name);
+                write(target, std::move(update.value), false);
+            }
+            return result;
+        };
+        if (invocation.foreign) return finish(invocation.foreign->call(invocation.name, invocation.values, writable, invocation.needResult, updates, location));
+        const Native& native = *invocation.native;
         if (invocation.name == "name") return native.name(location);
         if (invocation.name == "form") return native.form();
         if (invocation.name == "member") return native.member(invocation.values[0], location);
         if (invocation.name == "specialize") return native.specialize(invocation.values, invocation.names, location);
-        std::vector<bool> writable;
-        for (const Operand& target : invocation.targets) writable.push_back(target.isPath());
-        std::vector<Native::Update> updates;
-        Value result = native.call(invocation.values, writable, invocation.needResult, updates, location);
-        for (Native::Update& update : updates) {
-            const Path& target = invocation.targets[update.index].ref();
-            localize(target.name);
-            write(target, std::move(update.value), false);
-        }
-        return result;
+        return finish(native.call(invocation.values, writable, invocation.needResult, updates, location));
     }
 
-    Value Runtime::reflect(const Invocation& invocation) {
-        if (invocation.native) return callNative(invocation);
+    Value Runtime::reflect(Invocation& invocation) {
+        if (!invocation.meta) return callNative(invocation);
         const Meta& meta = *invocation.meta;
         const auto* type = static_cast<const Type*>(meta.instance->type);
         const std::string& name = meta.method.empty() ? type->name : meta.method;
@@ -1890,6 +1918,7 @@ namespace rp {
             }
             return {&instance->fields.at(segment.text)};
         }
+        if (const Native* native = container.native(); native && !create) return {&native->part(segment.text, location)};  // x.名字
         Object* object = container.object();
         if (!object) {
             throw Error(location, std::string("无法从") + container.typeName() + "中取 '" + segment.text + "'");
@@ -2094,6 +2123,28 @@ namespace rp {
         std::swap(*place.ref, cell);
         share(place);
         sync();
+    }
+
+    void Runtime::unbind(const Path& target) {
+        Place place = locate(target, false);
+        if (!place.ref || place.byte) return;  // 还不存在的变量和单个字节都没有绑定
+        if (place.key) {
+            Path parent = target;
+            const Segment segment = std::move(parent.segments.back());
+            parent.segments.pop_back();
+            const Value container = read(parent);
+            Member& member = *findMember(*container.object(), segment);
+            container.object()->replace(member, {makeCell(member.key->value), "", member.value});
+        } else if (place.ref->use_count() > 1) {
+            const Ref cell = makeCell(copyOf(target));
+            live = nullptr;
+            place = locate(target, true);
+            cell->inJson = (*place.ref)->inJson;
+            *place.ref = cell;
+            share(place);
+            sync();
+        }
+        invalidate();
     }
 
 }  // namespace rp

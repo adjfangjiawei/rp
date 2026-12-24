@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "Bridge.h"
 #include "Value.h"
 
 namespace rp {
@@ -12,15 +13,27 @@ namespace rp {
     // C++ 源码中从 begin 起第一个多余的 '}' 的位置，没有时为 npos。字符串、注释和预处理指令中的括号不算
     size_t findCppEnd(const std::string& source, size_t begin);
 
-    // exportrp 导出的一个函数
+    // exportrp 导出的一个函数、类或变量。类的构造和变量的读写也像函数一样调用
     struct CppFunction {
+        enum Kind { Function, Class, Variable } kind = Function;
+        struct Member {
+            std::string name;
+            bool isField = false;
+            bool isOverloaded = false;
+        };
         struct Parameter {
             std::string name;
             bool isType;           // class T，否则是整数等
             std::string fallback;  // 缺省的模板实参
             bool pack;             // class... T
         };
-        std::string name;
+        std::vector<std::string> inputs;  // 函数的参数的名字，用于标准库
+        size_t least = 0;                 // 其中没有缺省值的个数
+        std::string name;       // 在 rp 中的名字
+        std::string qualified;  // 在 C++ 中的名字，可以有名字空间
+        bool isOverloaded = false;
+        std::vector<Member> members;     // 类的公有成员
+        std::vector<std::string> bases;  // 公有的基类
         bool isTemplate = false;
         bool isDeduced = false;             // 只能按实参选择：参数中有 auto，或来自头文件
         std::vector<Parameter> parameters;  // 模板参数
@@ -38,14 +51,18 @@ namespace rp {
         bool includes = false;  // 用到了这样的头文件，内容可能改变，编译结果不能留到下次
         Location location;      // 内容开始处
         std::string source;     // 原文
+        std::string flags;      // 给编译器的选项
     };
 
     // 找出 exportrp 导出的函数。location 是 text 开始处的位置
-    std::shared_ptr<const CppBlock> parseCpp(const std::string& text, const std::string& directory, Location location);
+    std::shared_ptr<const CppBlock> parseCpp(const std::string& text, const std::string& flags, const std::string& directory, Location location);
+
+    // 导出的函数、类或变量的入口 rp_call_次序。suffix 是模板实参；deduced 是推断出的参数类型，isFixed 时不用
+    std::string cppEntry(const CppFunction& function, size_t position, const std::string& suffix, bool isFixed, const std::string& deduced);
 
     // rp 的值：整个 extern "cpp"{…}，其中的一个函数，或已特化的函数。只有一个函数时，前两者相同
     struct Native {
-        using Entry = const char* (*)(const char* data, size_t size, size_t* resultSize);
+        using Entry = RpEntry;
 
         std::shared_ptr<const CppBlock> block;
         size_t index = 0;  // 在 functions 中的次序，whole 表示整个块
@@ -64,6 +81,7 @@ namespace rp {
         Value name(Location location) const;
         Value form() const;
         Value member(const Value& name, Location location) const;
+        Ref& part(const std::string& name, Location location) const;  // 同上，结果保留在这里
         Value specialize(const std::vector<Value>& arguments, const std::vector<std::string>& names, Location location) const;
 
         // 执行函数。writable 表示各个参数是不是变量；C++ 改变了的参数放入 updates
@@ -71,15 +89,38 @@ namespace rp {
             size_t index;
             Value value;
         };
-        Value call(const std::vector<Value>& arguments, const std::vector<bool>& writable, bool needResult, std::vector<Update>& updates,
+        Value call(std::vector<Value>& arguments, const std::vector<bool>& writable, bool needResult, std::vector<Update>& updates,
                    Location location) const;
 
       private:
+        mutable std::map<std::string, Ref> parts;
         mutable std::map<std::string, Entry> entries;  // 已编译的函数，按实参的类型区分；类型已确定时只有一项
 
         Entry compile(const std::string& types, bool isFixed, const std::string& arguments, Location location) const;
     };
 
-    extern const char* const cppBridge;  // 放在 C++ 代码前面，在 rp 与 C++ 的值之间转换
+    // C++ 的对象，由 C++ 建立和释放；各处用的是同一个
+    struct Foreign {
+        RpObject object;
+
+        explicit Foreign(const RpObject& object) : object(object) {}
+        Foreign(const Foreign&) = delete;
+        ~Foreign() { object.destroy(object.holder); }
+
+        std::string name() const { return object.type->name ? object.type->name : isFunction() ? "C++ 函数" : "C++ 对象"; }
+        bool isFunction() const {
+            void* self = nullptr;
+            return find("call", self);
+        }
+        RpEntry find(const std::string& name, void*& self) const;  // 查找成员函数，没有时为空
+        Value call(const std::string& name, std::vector<Value>& arguments, const std::vector<bool>& writable, bool needResult,
+                   std::vector<Native::Update>& updates, Location location) const;
+    };
+
+    // Host.cpp：执行 C++ 函数，C++ 通过 RpHost 使用 rp 的值。title 用于错误信息，为空表示标准库的函数
+    Value callEntry(RpEntry entry, void* self, const std::string& title, std::vector<Value>& arguments, const std::vector<bool>& writable,
+                    bool needResult, std::vector<Native::Update>* updates, Location location);
+
+    extern const std::string cppBridge;  // Bridge.h 的内容，放在 C++ 代码前面
 
 }  // namespace rp

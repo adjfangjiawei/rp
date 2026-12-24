@@ -49,7 +49,7 @@ namespace rp {
 
         bool isVariable(const Token& token) {
             if (token.kind != TokenKind::Word) return false;
-            for (const char* reserved : {"print", "json", "while", "if", "else", "bind", "global", "struct", "enum", "import", "meta", "extern", "true", "false", "null", "none"}) {
+            for (const char* reserved : {"print", "json", "while", "if", "else", "bind", "unbind", "global", "struct", "enum", "import", "meta", "extern", "true", "false", "null", "none"}) {
                 if (token.text == reserved) return false;
             }
             return true;
@@ -446,6 +446,13 @@ namespace rp {
                     return {std::move(branches)};
                 }
                 if (peek().isWord("else")) fail("else 前面没有对应的 if");
+                if (peek().isWord("unbind")) {
+                    next();
+                    ExprPtr target = parseExpression();
+                    auto* path = std::get_if<Path>(&target->node);
+                    if (!path) throw Error(target->location, "unbind 后应为变量，或变量中的一项，如 unbind a.k");
+                    return {BindStmt{std::move(*path), nullptr}};
+                }
                 if (!isVariable(peek())) {
                     // 5→a 这样的语句以值开头，此外只写一个值没有意义
                     const Token& first = peek();
@@ -1282,7 +1289,7 @@ namespace rp {
                 }
                 const size_t count = call.args.size();
                 size_t least = native ? native->least : count + 1;
-                size_t most = native ? native->most : 0;
+                size_t most = native ? native->inputs.size() : 0;
                 if (native && count >= least && count <= most) {
                     call.library = native;
                     return;
@@ -2232,11 +2239,12 @@ namespace rp {
                 return makeExpr(token.location, LiteralExpr{std::move(*literal)});
             }
 
-            // extern "cpp"{…}：C++ 代码，得到其中用 exportrp 导出的函数
+            // extern "cpp"{…}：C++ 代码，得到其中用 exportrp 导出的函数。"cpp" 后还可以有给编译器的选项
             ExprPtr parseExtern() {
                 const Location location = next().location;
                 if (peek().kind != TokenKind::String || peek().text != "cpp") fail("extern 后应为 \"cpp\"");
                 next();
+                const std::string flags = peek().kind == TokenKind::String ? next().text : "";
                 expect("{");
                 const Token& code = next();
                 std::string directory;
@@ -2244,7 +2252,7 @@ namespace rp {
                     std::error_code error;
                     directory = std::filesystem::absolute(modules->sources[file].name, error).parent_path().string();
                 }
-                Value value = Native::create(parseCpp(code.text, directory, code.location));
+                Value value = Native::create(parseCpp(code.text, flags, directory, code.location));
                 expect("}");
                 return parseSuffix(makeExpr(location, LiteralExpr{std::move(value)}));
             }

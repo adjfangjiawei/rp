@@ -1,0 +1,81 @@
+diff --git a/gcc/config.gcc b/gcc/config.gcc
+index 039fa46..42e4613 100644
+--- a/gcc/config.gcc
++++ b/gcc/config.gcc
+@@ -1240,7 +1240,8 @@ aarch64*-*-netbsd*)
+ 	extra_options="${extra_options} netbsd.opt netbsd-elf.opt"
+ 	;;
+ aarch64*-*-linux*)
+-	tm_file="${tm_file} elfos.h gnu-user.h linux.h glibc-stdint.h"
++	tm_file="${tm_file} elfos.h gnu-user.h linux.h linux-android.h glibc-stdint.h"
++	extra_options="${extra_options} linux-android.opt"
+ 	tm_file="${tm_file} aarch64/aarch64-elf.h aarch64/aarch64-errata.h aarch64/aarch64-linux.h"
+ 	tmake_file="${tmake_file} aarch64/t-aarch64 aarch64/t-aarch64-linux"
+ 	tm_defines="${tm_defines}  TARGET_DEFAULT_ASYNC_UNWIND_TABLES=1"
+diff --git a/gcc/config/aarch64/aarch64-linux.h b/gcc/config/aarch64/aarch64-linux.h
+index 8e51c82..8be448a 100644
+--- a/gcc/config/aarch64/aarch64-linux.h
++++ b/gcc/config/aarch64/aarch64-linux.h
+@@ -75,4 +75,27 @@
+ /* Define this to be nonzero if static stack checking is supported.  */
+ #define STACK_CHECK_STATIC_BUILTIN 1
+ 
++#if ANDROID_DEFAULT
++#undef BIONIC_DYNAMIC_LINKER
++#define BIONIC_DYNAMIC_LINKER "/system/bin/linker64"
++#undef CC1_SPEC
++#define CC1_SPEC GNU_USER_TARGET_CC1_SPEC ASAN_CC1_SPEC " " ANDROID_CC1_SPEC
++#undef LINK_SPEC
++#define LINK_SPEC LINUX_TARGET_LINK_SPEC AARCH64_ERRATA_LINK_SPEC " " ANDROID_LINK_SPEC
++#undef LIB_SPEC
++#define LIB_SPEC GNU_USER_TARGET_NO_PTHREADS_LIB_SPEC " " ANDROID_LIB_SPEC
++#undef STARTFILE_SPEC
++#define STARTFILE_SPEC ANDROID_STARTFILE_SPEC
++#undef ENDFILE_SPEC
++#define ENDFILE_SPEC GNU_USER_TARGET_MATHFILE_SPEC " " ANDROID_ENDFILE_SPEC
++#undef TARGET_OS_CPP_BUILTINS
++#define TARGET_OS_CPP_BUILTINS()		\
++  do						\
++    {						\
++	GNU_USER_TARGET_OS_CPP_BUILTINS();	\
++	ANDROID_TARGET_OS_CPP_BUILTINS();	\
++    }						\
++  while (0)
++#endif
++
+ #endif  /* GCC_AARCH64_LINUX_H */
+diff --git a/gcc/config/linux-android.h b/gcc/config/linux-android.h
+index 5f5ccd4..9215c87 100644
+--- a/gcc/config/linux-android.h
++++ b/gcc/config/linux-android.h
+@@ -22,7 +22,11 @@
+ #define ANDROID_TARGET_OS_CPP_BUILTINS()			\
+     do {							\
+ 	if (TARGET_ANDROID)					\
+-	  builtin_define ("__ANDROID__");			\
++	  {							\
++	    builtin_define ("__ANDROID__");			\
++	    builtin_define ("__ANDROID_API__=24");		\
++	    builtin_define ("__ANDROID_MIN_SDK_VERSION__=24");	\
++	  }							\
+     } while (0)
+ 
+ #if ANDROID_DEFAULT
+@@ -38,15 +42,13 @@
+   "%{" NOANDROID "|tno-android-ld:" LINUX_SPEC ";:" ANDROID_SPEC "}"
+ 
+ #define ANDROID_LINK_SPEC \
+-  "%{shared: -Bsymbolic}"
++  "%{shared: -Bsymbolic} -z max-page-size=16384 -z now -z relro"
+ 
+ #define ANDROID_CC1_SPEC						\
+   "%{!mglibc:%{!muclibc:%{!mbionic: -mbionic}}} "			\
+   "%{!fno-pic:%{!fno-PIC:%{!fpic:%{!fPIC: -fPIC}}}}"
+ 
+-#define ANDROID_CC1PLUS_SPEC						\
+-  "%{!fexceptions:%{!fno-exceptions: -fno-exceptions}} "		\
+-  "%{!frtti:%{!fno-rtti: -fno-rtti}}"
++#define ANDROID_CC1PLUS_SPEC					 ""
+ 
+ #define ANDROID_LIB_SPEC \
+   "%{!static: -ldl}"

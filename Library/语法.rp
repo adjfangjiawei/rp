@@ -1,6 +1,73 @@
 // 标准库：rp 语言自己的语法。编译器前端从这里开始用 rp 写，编辑器的着色也用同一份规则。
 // 与 Source/Lexer.cpp 的结果必须完全相同，Tests/RpTests.cpp 用全部用例比较两者
 
+extern "cpp"{
+#include <cctype>
+
+namespace library {
+
+    // C++ 代码在第几个字符处遇到没有配对的 }，没有时为 none。字符串、注释和预处理指令中的括号不算
+    std::optional<std::int64_t> _cppend(const rp::value& x) {
+        const std::string_view source = x.text();
+        const std::size_t size = source.size();
+        std::size_t i = 0;
+        const auto at = [&](std::size_t k) { return k < size ? source[k] : '\0'; };
+        const auto isWord = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || static_cast<unsigned char>(c) >= 0x80; };
+        const auto skipComment = [&] {
+            if (at(i) != '/' || (at(i + 1) != '/' && at(i + 1) != '*')) return false;
+            if (at(i + 1) == '/') {
+                while (i < size && !(source[i] == '\n' && source[i - 1] != '\\')) ++i;
+            } else {
+                const std::size_t end = source.find("*/", i + 2);
+                i = end == std::string_view::npos ? size : end + 2;
+            }
+            return true;
+        };
+        std::string_view word;  // 紧挨在前面的单词
+        bool isLineStart = true;
+        for (int depth = 0; i < size;) {
+            const char c = source[i];
+            const std::string_view before = std::exchange(word, {});
+            if (c == '\n' || std::isspace(static_cast<unsigned char>(c))) {
+                isLineStart = isLineStart || c == '\n';
+                ++i;
+            } else if (skipComment()) {
+                continue;
+            } else if (c == '#' && isLineStart) {
+                while (i < size && source[i] != '\n') {
+                    if (!skipComment()) i += source[i] != '\\' ? 1 : at(i + 1) == '\r' ? 3 : 2;
+                }
+            } else {
+                isLineStart = false;
+                const std::size_t start = i;
+                if (c == '"' && (before == "R" || before == "LR" || before == "uR" || before == "UR" || before == "u8R")) {
+                    const std::size_t bracket = source.find('(', i);
+                    if (bracket == std::string_view::npos) return std::nullopt;
+                    const std::string closing = ")" + std::string(source.substr(i + 1, bracket - i - 1)) + '"';
+                    const std::size_t end = source.find(closing, bracket);
+                    i = end == std::string_view::npos ? size : end + closing.size();
+                } else if (c == '"' || c == '\'') {
+                    for (++i; i < size && source[i] != c && source[i] != '\n'; ++i) i += source[i] == '\\';
+                    ++i;
+                } else if (isWord(c)) {
+                    const bool isNumber = std::isdigit(static_cast<unsigned char>(c));
+                    while (isWord(at(i)) || (isNumber && (at(i) == '.' || (at(i) == '\'' && isWord(at(i + 1)))))) ++i;
+                    word = source.substr(start, i - start);
+                } else {
+                    if (c == '}' && depth-- == 0) return countCharacters(source.substr(0, i));
+                    depth += c == '{';
+                    ++i;
+                }
+            }
+        }
+        return std::nullopt;
+    }
+
+}  // namespace library
+
+exportrp library::_cppend;
+}
+
 // ---- 字符 ----
 
 // 1 可用于名字，2 数字，3 空白，4 箭头，5 引号，6 斜线，7 换行，其余为 0
@@ -64,7 +131,7 @@ _scan text ↓,state ↓,whole ↓,r ↑,end ↑{
                 } else q="*"{i↑ state=2 r←←←["注","/*"]} else{r←←←["符",t] tight=0 a=b b=d d=t dot=0}
             } else{
                 q=c[i] if ((q=="=")*((t=="=")+(t=="!")+(t=="<")+(t==">")))+((t=="*")*(q=="*")){t↑q i↑}
-                if (t=="{")*(d=="\"")*(b=="extern")*(a!="."){
+                if (t=="{")*(d=="\"")*((b=="extern")*(a!=".")+(b=="\"")*(a=="extern")){
                     r←←←["符",t]
                     if whole{s=c s=join(s←←i) q=_cppend(s) if q=none{q=0-1 i=n r←←←["码",none]} else{r←←←["码",slice(s,0,q)] i↑q}} else{state=3}
                 } else{r←←←["符",t]}

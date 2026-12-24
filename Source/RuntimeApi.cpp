@@ -316,10 +316,10 @@ void rp_meta(Operand* value, int line, int column) {
 }
 
 // extern "cpp"{…}，与所在的位置对应
-void rp_cpp(Operand* out, const char* text, long long size, const char* directory, long long directorySize, int line, int column) {
+void rp_cpp(Operand* out, const char* text, long long size, const char* flags, long long flagsSize, const char* directory, long long directorySize, int line, int column) {
     Value& value = program->natives[{line, column}];
     if (!value.native()) {
-        value = rp::Native::create(rp::parseCpp({text, static_cast<size_t>(size)}, {directory, static_cast<size_t>(directorySize)}, at(line, column)));
+        value = rp::Native::create(rp::parseCpp({text, static_cast<size_t>(size)}, {flags, static_cast<size_t>(flagsSize)}, {directory, static_cast<size_t>(directorySize)}, at(line, column)));
     }
     set(*out, value);
 }
@@ -345,13 +345,13 @@ const rp::LibraryFunction* rp_library(const char* name, long long size) { return
 void rp_library_begin(const rp::LibraryFunction* function) { program->libraryCalls.push_back({function, {}}); }
 void rp_library_argument(Operand* value) {
     auto& call = program->libraryCalls.back();
-    call.arguments.push_back(call.function->views ? program->runtime.view(*value) : program->runtime.load(*value));
+    call.arguments.push_back(program->runtime.view(*value));
     clear(*value);
 }
 void rp_library_call(Operand* out, int line, int column) {
     auto call = std::move(program->libraryCalls.back());
     program->libraryCalls.pop_back();
-    set(*out, call.function->call(call.arguments, at(line, column)));
+    set(*out, rp::callEntry(call.function->entry, nullptr, "", call.arguments, {}, false, nullptr, at(line, column)));
 }
 
 // 初始化中的局部变量
@@ -471,6 +471,11 @@ void rp_bind(Operand* left, Operand* right) {
     program->runtime.bind(left->ref(), right->ref());
     clear(*right);
     clear(*left);
+}
+
+void rp_unbind(Operand* target) {
+    program->runtime.unbind(target->ref());
+    clear(*target);
 }
 
 // 把 cells 末尾的值写入它前面由 rp_link 取得的单元

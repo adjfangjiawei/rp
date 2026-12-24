@@ -1,6 +1,6 @@
 // 逐行着色。切分用标准库的 scan，与编译器前端的词法分析（tokens）是同一份规则
 
-关键字=object(zip(split("print json while if else bind global struct enum import meta extern true false null none"),fill(1,16)))
+关键字=object(zip(split("print json while if else bind unbind global struct enum import meta extern true false null none"),fill(1,17)))
 代码关键字=object(zip(split("exportrp template class struct typename return if else for while do switch case default break continue const constexpr static inline auto void bool char short int long float double signed unsigned namespace using public private protected virtual override new delete this nullptr true false throw try catch enum union operator sizeof concept requires extern explicit friend mutable noexcept"),fill(1,59)))
 函数={}              // 标准库的函数
 

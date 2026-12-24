@@ -97,19 +97,19 @@ struct _screen↑网站{
             r="<"+e.tag+join(a)+">" if _in(e.tag,{"input","img","br","hr"})=0{r=r+join(part)+"</"+e.tag+">"}
         }
     }
-    attempt f ↓,args ↓,output ↓,r ↑{
-        x=_try(f,args,output) r=x[0]
+    attempt f ↓,args ↓,r ↑{
+        x=_try(f,args) r=x[0]
         if len(x)→1{problem="第 "+str(x[2])+" 行："+x[1] print "错误 "+problem}
     }
     // 重新求 view 并发给各个页面
     update{
-        x=attempt(app.member("view"),[],1) if x!=none{older=images images={} shown=html(_element(x))}
+        x=attempt(app.member("view"),[]) if x!=none{older=images images={} shown=html(_element(x))}
         s="data: "+text()+"\n\n" a=[] while i:0→len(streams){if alive(streams[i]){if _send(int(streams[i]),s,10){a←←←streams[i]}}} streams=a problem=""
     }
     text r ↑{r=str({"html":shown,"error":problem})}
     event x ↓{
         if has(x,"call"){
-            if public(x.call,1){args=[] if has(x,"arg"){args=[x.arg]} attempt(app.member(x.call),args,0)}
+            if public(x.call,1){args=[] if has(x,"arg"){args=[x.arg]} attempt(app.member(x.call),args)}
         } else public(str(get(x,"set")),0){
             v bind app.member(x.set) y=x.value
             if type(y)="布尔值"{y=int(y)} else type(v)!="字符串"{y=number(y)} if y!=none{v=y}
@@ -122,7 +122,7 @@ struct _screen↑网站{
             r=reply(200,_page(_quotehtml(title)),{"cache-control":"no-store"})
         } else q.path="/stream"{r=reply(200,"",{"content-type":"text/event-stream"})} else q.path="/event"{
             // 别的网站不能带上这个首部
-            if (q.method=="POST")*has(q.headers,"x-rp"){x=attempt(meta{q}.member("data"),[],1) if type(x)="对象"{event(x)} r=reply(204,"")} else{r=reply(403,"")}
+            if (q.method=="POST")*has(q.headers,"x-rp"){x=attempt(meta{q}.member("data"),[]) if type(x)="对象"{event(x)} r=reply(204,"")} else{r=reply(403,"")}
         } else starts(q.path,"/image/"){
             k=slice(q.path,7) x=get(images,k,get(older,k)) if x!=none{r=reply(200,x,{"cache-control":"max-age=60"})}
         }

@@ -53,7 +53,7 @@ namespace rp {
                 {"rp_enum_type", "ptr", {"ptr", "i64"}},
                 {"rp_enum_member", "void", {"ptr", "ptr", "i64", "i64"}},
                 {"rp_enum", "void", {"ptr", "ptr", "i64"}},
-                {"rp_cpp", "void", {"ptr", "ptr", "i64", "ptr", "i64", "i32", "i32"}},
+                {"rp_cpp", "void", {"ptr", "ptr", "i64", "ptr", "i64", "ptr", "i64", "i32", "i32"}},
                 {"rp_check_struct", "void", {"ptr", "ptr", "i32", "i32"}},
                 {"rp_check_enum", "void", {"ptr", "ptr", "i32", "i32"}},
                 {"rp_library", "ptr", {"ptr", "i64"}},
@@ -113,6 +113,7 @@ namespace rp {
                 {"rp_is_fresh", "i32", {"ptr"}},
                 {"rp_assign", "void", {"ptr", "ptr", "i32", "i32"}},
                 {"rp_bind", "void", {"ptr", "ptr"}},
+                {"rp_unbind", "void", {"ptr"}},
                 {"rp_bind_cell", "void", {"ptr"}},
             };
             return table;
@@ -541,6 +542,10 @@ namespace rp {
             void execute(const BindStmt& stmt) {
                 Temporary target(*this);
                 resolve(stmt.target, target);
+                if (!stmt.source) {
+                    call("rp_unbind", {target});
+                    return;
+                }
                 if (auto* path = std::get_if<Path>(&stmt.source->node)) {
                     Temporary source(*this);
                     resolve(*path, source);
@@ -974,7 +979,7 @@ namespace rp {
                     call("rp_enum", {out, enumeration(*item->type), std::to_string(item->index)});
                 } else if (const Native* native = value.native()) {
                     const CppBlock& block = *native->block;
-                    call("rp_cpp", {out, constant(block.source), size(block.source), constant(block.directory), size(block.directory),
+                    call("rp_cpp", {out, constant(block.source), size(block.source), constant(block.flags), size(block.flags), constant(block.directory), size(block.directory),
                                     line(block.location), column(block.location)});
                 } else if (auto* boolean = std::get_if<bool>(&value.data)) {
                     call("rp_boolean", {out, *boolean ? "1" : "0"});

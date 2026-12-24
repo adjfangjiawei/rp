@@ -1,5 +1,7 @@
 #include "Interpreter.h"
 
+#include "Cpp.h"
+
 #include "Library.h"
 
 #include <utility>
@@ -338,10 +340,9 @@ namespace rp {
         if (call.library) {
             std::vector<Value> values;
             for (const ExprPtr& argument : call.args) {
-                const Operand operand = reference(*argument);
-                values.push_back(call.library->views ? runtime.view(operand) : runtime.load(operand));
+                values.push_back(runtime.view(reference(*argument)));
             }
-            return call.library->call(values, call.location);
+            return callEntry(call.library->entry, nullptr, "", values, {}, false, nullptr, call.location);
         }
         Runtime::Scope* scope = declare(*call.function);
         std::vector<Runtime::Argument> arguments;
@@ -414,6 +415,7 @@ namespace rp {
 
     void Interpreter::bind(const BindStmt& stmt) {
         Operand left = resolve(stmt.target);
+        if (!stmt.source) return runtime.unbind(left.ref());
         if (auto* path = std::get_if<Path>(&stmt.source->node)) {
             return runtime.bind(left.ref(), resolve(*path).ref());
         }

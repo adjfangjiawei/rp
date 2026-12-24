@@ -235,7 +235,7 @@ namespace rp {
         bool toValue = false;  // 以 ':' 结尾：即使目标是键名，也改为修改它的值
     };
 
-    // 路径 bind 路径，或 路径 bind 字面量
+    // 路径 bind 路径，或 路径 bind 字面量；unbind 路径 没有 source
     struct BindStmt {
         Path target;
         ExprPtr source;

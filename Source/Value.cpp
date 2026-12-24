@@ -146,6 +146,8 @@ namespace rp {
                 out += meta->text();
             } else if (const Native* native = value.native()) {
                 out += native->text();
+            } else if (const Foreign* foreign = value.foreign()) {
+                out += "cpp{" + foreign->name() + "}";
             } else if (Tuple* tuple = value.tuple()) {  // 在结构体中
                 out += '@';
                 for (const Ref& item : tuple->items) {
@@ -191,6 +193,7 @@ namespace rp {
                 return text += meta->method;
             }
             if (const Native* native = value.native()) return native->identity() += 'c';
+            if (const Foreign* foreign = value.foreign()) return std::to_string(reinterpret_cast<std::uintptr_t>(foreign->object.pointer)) + 'p';
             if (Tuple* tuple = value.tuple()) {
                 for (const Ref& item : tuple->items) parts.push_back(identityOf(item->value, depth, location));
                 return join('@', std::move(parts), '@', false);
@@ -255,6 +258,7 @@ namespace rp {
                 }
                 if (Bytes* bytes = lhs.bytes()) return bytes->view() == rhs.bytes()->view();
                 if (const Native* native = lhs.native()) return native->identity() == rhs.native()->identity();
+                if (const Foreign* foreign = lhs.foreign()) return foreign->object.pointer == rhs.foreign()->object.pointer;
                 if (!lhs.isContainer()) return lhs.data == rhs.data;
                 if (lhs.data == rhs.data) return true;  // 同一个容器
 
@@ -562,8 +566,13 @@ namespace rp {
         return pointer ? pointer->get() : nullptr;
     }
 
+    const Foreign* Value::foreign() const {
+        auto* pointer = std::get_if<std::shared_ptr<const Foreign>>(&data);
+        return pointer ? pointer->get() : nullptr;
+    }
+
     const char* Value::typeName() const {
-        static const char* names[] = {"整数", "浮点数", "布尔值", "null", "字符串", "数组", "对象", "元组", "none", "集合", "结构体", "枚举", "meta", "字节", "C++ 函数"};
+        static const char* names[] = {"整数", "浮点数", "布尔值", "null", "字符串", "数组", "对象", "元组", "none", "集合", "结构体", "枚举", "meta", "字节", "C++ 函数", "C++ 对象"};
         return names[data.index()];
     }
 

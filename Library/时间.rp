@@ -1,5 +1,14 @@
 // 标准库：日期。t 是 1970 年以来的秒数，即 time() 的结果
 
+extern "cpp"{
+#include <chrono>
+
+namespace library {
+    double time() { return std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count(); }
+}
+exportrp library::time;
+}
+
 leap y ↓,r ↑{_integer(y) r=(y%4==0)-(y%100==0)+(y%400==0)}
 // 从 1970-01-01 到这一天的天数。一年从 3 月算起，闰日就在年末
 _days y ↓,m ↓,d ↓,r ↑{

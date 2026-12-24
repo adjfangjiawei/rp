@@ -9,15 +9,36 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 
+# 标准库用 rp 和 extern "cpp" 写成，由 rpembed 嵌入。后面列出的较大，另成一部分，用到时才解析；
+# 基结构体所在的文件在前，C++ 部分只能使用排在前面的
+set(RP_BASIC_LIBRARY 基础 压缩 数学 字符串 容器 JSON 时间 文件 工作簿)
+set(RP_EXTRA_LIBRARY 网络 图像 界面 语法 插件)
+list(TRANSFORM RP_BASIC_LIBRARY REPLACE "(.+)" "${CMAKE_SOURCE_DIR}/Library/\\1.rp")
+list(TRANSFORM RP_EXTRA_LIBRARY REPLACE "(.+)" "${CMAKE_SOURCE_DIR}/Library/\\1.rp")
+set(RP_EMBED_SOURCES ${CMAKE_SOURCE_DIR}/Source/Embed.cpp ${CMAKE_SOURCE_DIR}/Source/CppParser.cpp ${CMAKE_SOURCE_DIR}/Source/Error.cpp)
+if(CMAKE_CROSSCOMPILING)
+    # rpembed 在构建的机器上执行，不能用目标机器的编译器
+    find_program(RP_HOST_CXX NAMES c++ g++ clang++ DOC "本机的 C++ 编译器" NO_CMAKE_FIND_ROOT_PATH REQUIRED)
+    set(RP_EMBED ${CMAKE_BINARY_DIR}/rpembed)
+    add_custom_command(OUTPUT ${RP_EMBED} COMMAND ${RP_HOST_CXX} -std=c++20 -O1 ${RP_EMBED_SOURCES} -o ${RP_EMBED}
+        DEPENDS ${RP_EMBED_SOURCES} Source/Cpp.h Source/Value.h Source/Bridge.h VERBATIM)
+else()
+    add_executable(rpembed ${RP_EMBED_SOURCES})
+    set(RP_EMBED rpembed)
+endif()
+add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/LibrarySource.cpp ${CMAKE_BINARY_DIR}/LibraryNative.cpp
+    COMMAND ${RP_EMBED} ${CMAKE_SOURCE_DIR}/Source/Bridge.h ${CMAKE_BINARY_DIR}/LibrarySource.cpp ${CMAKE_BINARY_DIR}/LibraryNative.cpp
+        ${RP_BASIC_LIBRARY} -- ${RP_EXTRA_LIBRARY}
+    DEPENDS ${RP_EMBED} Source/Bridge.h ${RP_BASIC_LIBRARY} ${RP_EXTRA_LIBRARY} VERBATIM)
+
 # 运行时库，编译出的 LLVM IR 也与它链接，因此可用于位置无关的程序
 add_library(rpruntime STATIC
+    ${CMAKE_BINARY_DIR}/LibraryNative.cpp
     Source/Bytes.cpp
     Source/Cpp.cpp
-    Source/CppBridge.cpp
+    Source/CppParser.cpp
     Source/Error.cpp
-    Source/Library.cpp
-    Source/Network.cpp
-    Source/Pixels.cpp
+    Source/Host.cpp
     Source/Runtime.cpp
     Source/RuntimeApi.cpp
     Source/Value.cpp
@@ -25,32 +46,6 @@ add_library(rpruntime STATIC
 set_target_properties(rpruntime PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(rpruntime PUBLIC Source)
 target_link_libraries(rpruntime PUBLIC ${CMAKE_DL_LIBS})  # 使用 HTTPS 时才加载系统的 OpenSSL
-
-# 用 rp 写成的标准库，嵌入解析器。后面列出的较大，另成一部分，用到时才解析；基结构体所在的文件在前
-file(GLOB RP_BASIC_LIBRARY CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/Library/*.rp)
-set(RP_EXTRA_LIBRARY)
-foreach(name 网络 图像 界面 语法 插件)
-    list(APPEND RP_EXTRA_LIBRARY ${CMAKE_SOURCE_DIR}/Library/${name}.rp)
-endforeach()
-list(REMOVE_ITEM RP_BASIC_LIBRARY ${RP_EXTRA_LIBRARY})
-foreach(part BASIC EXTRA)
-    set(RP_${part}_TEXT "")
-    foreach(file ${RP_${part}_LIBRARY})
-        file(READ ${file} content)
-        # 单个字符串字面量的长度有限，分文件书写
-        string(APPEND RP_${part}_TEXT "    std::string(R\"rplib(${content})rplib\") +\n")
-        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${file})
-    endforeach()
-endforeach()
-file(CONFIGURE OUTPUT ${CMAKE_BINARY_DIR}/LibrarySource.cpp CONTENT
-"#include \"Library.h\"
-
-const std::string rp::librarySource =
-@RP_BASIC_TEXT@    \"\";
-
-const std::string rp::extraLibrarySource =
-@RP_EXTRA_TEXT@    \"\";
-" @ONLY)
 
 add_library(rp STATIC
     ${CMAKE_BINARY_DIR}/LibrarySource.cpp

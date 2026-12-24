@@ -1,35 +1,39 @@
 #pragma once
 
 #include <cstddef>
-#include <cstdint>
-#include <memory>
-#include <optional>
 #include <string>
 #include <string_view>
 
+#include "Bridge.h"
+
 namespace rp {
 
-    // 字节串的内容，在内存中，或者是文件的映射。映射时每次修改都直接写在文件上，长度也就是文件的长度
+    // 字节串的内容，在内存中，或由 C++ 保管，如标准库中文件的映射
     class Bytes {
       public:
-        long long first = 0;  // 第一个字节的下标，与数组相同；映射时总是 0
+        long long first = 0;  // 第一个字节的下标，与数组相同；由 C++ 保管时总是 0
 
         Bytes() = default;
         explicit Bytes(std::string content) : memory(std::move(content)) {}
+        explicit Bytes(const RpStorage& storage) : storage(storage) {}
         Bytes(const Bytes&) = delete;
         Bytes& operator=(const Bytes&) = delete;
-        ~Bytes();
+        ~Bytes() {
+            if (storage.self) storage.destroy(storage.self);
+        }
 
-        // 映射文件，没有时新建。同一个文件只映射一次。失败时返回空，原因在 errno
-        static std::shared_ptr<Bytes> map(const std::string& path);
-        static std::shared_ptr<Bytes> mapped(const std::string& path);  // 本程序正在映射的文件，没有时为空
-
-        bool isMapped() const { return file >= 0; }
-        size_t size() const { return isMapped() ? length : memory.size(); }
-        std::string_view view() const { return isMapped() ? std::string_view(base, length) : std::string_view(memory); }
+        void* external() const { return storage.self; }  // 不由 C++ 保管时为空
+        bool isMapped() const { return storage.self; }
+        std::string_view view() const {
+            if (!isMapped()) return memory;
+            size_t size = 0;
+            const char* data = storage.data(storage.self, &size);
+            return {data, size};
+        }
+        size_t size() const { return view().size(); }
+        char* data() { return const_cast<char*>(view().data()); }
         unsigned char at(size_t position) const { return static_cast<unsigned char>(view()[position]); }
-        void set(size_t position, unsigned char value);
-        char* data() { return isMapped() ? base : memory.data(); }
+        void set(size_t position, unsigned char value) { data()[position] = static_cast<char>(value); }
 
         // 把从 position 开始的 count 个字节换成 content，其后的字节随之移动。
         // content 可以是自己的一部分。文件无法变长时抛出 std::runtime_error
@@ -37,20 +41,9 @@ namespace rp {
 
       private:
         std::string memory;
-        int file = -1;
-        char* base = nullptr;
-        size_t length = 0;
-        size_t capacity = 0;  // 映射的长度，留有余地
-        std::string identity;
-
-        void reserve(size_t size);
+        RpStorage storage{};
     };
 
-    // ZIP 所用的校验和与压缩格式（DEFLATE，没有外壳）
-    std::uint32_t crc32(std::string_view content, std::uint32_t seed);
-    std::string deflate(std::string_view content);
-    std::optional<std::string> inflate(std::string_view content);  // 内容损坏时为空
-
-    std::string fileIdentity(const std::string& path);  // 同一个文件得到相同的文本，不存在时为空
+    bool isUtf8(std::string_view text);
 
 }  // namespace rp

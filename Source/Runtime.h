@@ -151,6 +151,7 @@ namespace rp {
             std::string name;           // meta 的函数
             std::vector<Value> values;  // 它的参数
             std::shared_ptr<const Native> native;  // C++ 的函数，同样用 name、values
+            std::shared_ptr<const Foreign> foreign;  // C++ 的对象，name 是它的函数
             std::vector<std::string> names;        // specialize 的参数的名字
             std::vector<Operand> targets;          // 各个参数，是变量时 C++ 可能修改它
             bool needResult = false;
@@ -173,7 +174,12 @@ namespace rp {
         Outcome attempt(const Value& function, const std::vector<Value>& arguments, bool needResult, Location location);
         std::function<std::function<void()>()> mark;
         static Runtime* current;  // 最近建立的，供标准库的底层函数使用
-        Value reflect(const Invocation& invocation);
+        Value reflect(Invocation& invocation);
+
+        // 供 C++ 使用
+        static bool hasOutput(const Value& function);  // 函数的 meta 是否有输出参数，不是 meta 时为真
+        Value duplicate(const Value& value, Location location);
+        Value* global(const std::string& name);  // 函数外的变量，没有时为空
         Ref memberCell(Value value, bool json);  // value 是刚由 member() 得到的；是变量时返回它的单元，以供绑定
         void bindMember(const Path& target, Value value);  // target bind k.member("a")
 
@@ -227,6 +233,7 @@ namespace rp {
         Ref link(const Path& path, bool json);  // 取得单元本身以供共用，不存在则补上。json 表示要放入数组或对象
         void bindCell(const Path& target, const Ref& cell, const Value& value);
         void bind(const Path& left, const Path& right);
+        void unbind(const Path& target);  // 从此有自己的一份内容，不再与别处共用
 
       private:
         // 路径所指的单元；ref 为空表示不存在。key 表示指向的是键名而不是值
@@ -289,7 +296,7 @@ namespace rp {
         const StructType* currentType() const { return frames.empty() ? nullptr : frames.back().scope->type; }
         // 不能存放元组：在 JSON 中，或与 JSON 中的单元共用。extra 为调用处另外持有的次数
         static bool isInside(const Place& place, long extra = 0);
-        Value callNative(const Invocation& invocation);
+        Value callNative(Invocation& invocation);
         static void addMethodForm(Object& members, const Method& method);
         void localize(const std::string& name);
         void unwind(size_t depth, size_t levels, int scratch);  // 出错后，放弃这之后的函数、初始化和临时变量
