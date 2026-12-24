@@ -31,5 +31,7 @@ mmap path ↓,r ↑{
 }
 save x ↓{w=_bookof(x) f=w[0] f.call(x,w[1],["save",none])}
 save x ↓,path ↓{
-    if _in(type(x),{"字节","字符串"}){write(path,x)} else{w=_bookof(x) f=w[0] f.call(x,w[1],["save",path])}
+    if type(x)="图像"{
+        if lower(extname(path))!=".png"{error("图像只能写成 .png 文件")} write(path,x.png())
+    } else _in(type(x),{"字节","字符串"}){write(path,x)} else{w=_bookof(x) f=w[0] f.call(x,w[1],["save",path])}
 }

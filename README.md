@@ -20,6 +20,16 @@ y=mmap("a.xlsx") y.表1.A1↑           // 修改立即写入文件
 s=y.表1 c=cursor("A1") c↓ c→→2 s[c]=7  // 移动到 C2 再写入
 ```
 
+还有网络、图像和界面：
+
+```
+print fetch("https://api.github.com/repos/adjfangjiawei/rp").data().name
+p=image(200,100,"white") p.pen="red" p→→50 p↓20 save(p*2,"a.png")  // 箭头画线
+struct 计数{↑ n;↑ add{n↑}
+↑ view r ↑{r=heading(n)/button("加一","add")}}
+show(计数())                         // 在浏览器中显示
+```
+
 标准库用 rp 写成，在 [Library](Library) 目录中。
 
 ## 运行
@@ -32,6 +42,9 @@ cmake -S . -B Build && cmake --build Build
 ./Build/bin/rpc Example/词频统计.rp
 ./Build/bin/rpc Example/模块.rp        # 用到 Example/几何.rp
 ./Build/bin/rpc Example/工作簿.rp      # 在当前目录生成 成绩.xlsx
+./Build/bin/rpc Example/图像.rp        # 在当前目录生成 图像.png
+./Build/bin/rpc Example/界面.rp        # 在浏览器中显示
+./Build/bin/rpc Example/网页服务.rp    # http://127.0.0.1:8080/
 ctest --test-dir Build
 ```
 

@@ -126,6 +126,7 @@ namespace rp {
 
             std::vector<Token> tokens;
             Library* library;  // 正在解析标准库时不为空
+            bool basic = false;  // 正在解析标准库中基本的部分
             struct FunctionBody {
                 Function* function;
                 size_t begin, end;
@@ -502,7 +503,7 @@ namespace rp {
                 if (library) bodies.push_back({function.get(), start, index});
                 if (shared) {
                     const size_t inputs = function->parameters.size() - (function->name[0] == '_' ? 0 : function->outputs());
-                    if (!(*library)[function->name].emplace(inputs, function.get()).second) {
+                    if (!(*library)[function->name].emplace(inputs, function.get()).second || (!basic && sharedLibrary<true>().count(function->name))) {
                         throw Error(function->location, "标准库的函数 '" + function->name + "' 重复");
                     }
                 }
@@ -545,9 +546,8 @@ namespace rp {
             // 标准库内部的函数可以写出输出参数，从而修改传入的变量；省略输出参数时不会
             bool mayWrite(const std::string& name, size_t count) const {
                 if (name[0] != '_' || findLibrary(name)) return false;
-                const auto found = library->find(name);
-                return found == library->end() || std::any_of(found->second.begin(), found->second.end(),
-                                                              [&](const auto& entry) { return entry.first == count && entry.second->outputs() > 0; });
+                const auto* found = findShared(name);
+                return !found || std::any_of(found->begin(), found->end(), [&](const auto& entry) { return entry.first == count && entry.second->outputs() > 0; });
             }
 
             // 函数中的变量默认是局部的；外面在此之前声明过 global 的除外
@@ -1172,10 +1172,9 @@ namespace rp {
 
             // 标准库的函数总是只传入输入参数。以 _ 开头的只在标准库内使用，全部参数都要写出，或省略全部输出参数
             void resolveLibrary(Call& call) const {
-                const Library& functions = library ? *library : sharedLibrary();
-                const auto found = functions.find(call.name);
+                const auto* found = findShared(call.name);
                 const LibraryFunction* native = library || call.name[0] != '_' ? findLibrary(call.name) : nullptr;
-                const bool known = found != functions.end() && (library || call.name[0] != '_');
+                const bool known = found && (library || call.name[0] != '_');
                 if (!known && !native) throw Error(call.location, "没有定义函数 '" + call.name + "'");
 
                 // max(1,2,3) 即 max([1,2,3])
@@ -1192,8 +1191,8 @@ namespace rp {
                     return;
                 }
                 if (known) {
-                    if (!native) least = found->second.begin()->first;
-                    for (const auto& [inputs, function] : found->second) {
+                    if (!native) least = found->begin()->first;
+                    for (const auto& [inputs, function] : *found) {
                         least = std::min(least, inputs);
                         most = std::max(most, inputs);
                         if (count != inputs && !(call.name[0] == '_' && count == inputs - function->outputs())) continue;
@@ -1206,15 +1205,33 @@ namespace rp {
                 throw Error(call.location, message + " 个参数");
             }
 
+            // 按输入参数个数区分的各个同名函数，没有时为空。基本的部分中没有的，才去解析其余的部分
+            const std::map<size_t, const Function*>* findShared(const std::string& name) const {
+                const auto find = [&](const Library& functions) {
+                    const auto found = functions.find(name);
+                    return found == functions.end() ? nullptr : &found->second;
+                };
+                if (library) {
+                    if (const auto* found = find(*library)) return found;
+                    if (basic) return nullptr;
+                }
+                if (const auto* found = find(sharedLibrary<true>())) return found;
+                return library ? nullptr : find(sharedLibrary<false>());
+            }
+
             // 第一次用到时解析，之后各个程序共用
+            template <bool isBasic>
             static const Library& sharedLibrary() {
                 static const auto parsed = [] {
+                    const std::string& source = isBasic ? librarySource : extraLibrarySource;
                     auto result = std::make_unique<std::pair<Library, Program>>();
                     try {
-                        result->second = Parser(librarySource, &result->first).run();
+                        Parser parser(source, &result->first);
+                        parser.basic = isBasic;
+                        result->second = parser.run();
                     } catch (const Error& error) {
                         std::ostringstream message;
-                        report(message, {{"标准库", librarySource}}, error);
+                        report(message, {{"标准库", source}}, error);
                         throw std::logic_error(message.str());
                     }
                     return result;

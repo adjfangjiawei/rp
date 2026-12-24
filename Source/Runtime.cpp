@@ -748,6 +748,7 @@ namespace rp {
     Runtime::Runtime(std::ostream& output) : output(output), epoch(nextEpoch()) {
         char here = 0;
         stack = reinterpret_cast<std::intptr_t>(&here);
+        current = this;
     }
 
     Runtime::Argument Runtime::inputArgument(std::string name, Value value) { return {std::move(name), false, makeCell(std::move(value)), {}}; }
@@ -829,6 +830,45 @@ namespace rp {
         reflected = nullptr;
         sync();
         return result;
+    }
+
+    Runtime* Runtime::current = nullptr;
+
+    void Runtime::unwind(size_t depth, size_t levels, int scratch) {
+        while (true) {
+            while (saved.size() > levels && saved.back().depth == frames.size()) {
+                if (saved.back().active) endLocals();
+                restoreLocals();
+            }
+            if (frames.size() <= depth) break;
+            for (const Argument& argument : frames.back().outputs) {
+                if (argument.cell) argument.cell->borrowed = std::max(0, argument.cell->borrowed - 2);
+            }
+            frames.pop_back();
+        }
+        for (; scratchCount > scratch; --scratchCount) globals.erase(scratchName(scratchCount));
+        reflected = nullptr;
+        live = nullptr;
+        changes.clear();
+        invalidate();
+    }
+
+    Runtime::Outcome Runtime::attempt(const Meta& function, const std::vector<Value>& arguments, bool needResult, Location location) {
+        const size_t depth = frames.size();
+        const size_t levels = saved.size();
+        const int scratch = scratchCount;
+        const std::function<void()> restore = mark ? mark() : [] {};
+        try {
+            const Operand target(Value{function});
+            Invocation invocation = beginMethod(&target, "call", arguments.size(), nullptr, needResult, location);
+            for (const Value& argument : arguments) addArgument(invocation, Operand(argument), location);
+            return {invoke(invocation, needResult), std::nullopt};
+        } catch (const Error& error) {
+            const Error located(locate(error.location), error.what());
+            unwind(depth, levels, scratch);
+            restore();
+            return {{}, located};
+        }
     }
 
     Runtime::Type* Runtime::newType(std::string name, const Type* base) {

@@ -15,6 +15,8 @@
 #include <string_view>
 #include <system_error>
 
+#include "Network.h"
+#include "Pixels.h"
 #include "Runtime.h"
 
 namespace rp {
@@ -168,6 +170,13 @@ namespace rp {
             Value result;
             if (parseNumber(trimmed(text(value, location)), result)) return result;
             throw Error(location, "无法把 \"" + text(value, location) + "\" 转换为数字");
+        }
+
+        // 不是数字的文字得到 none
+        Value parsed(Arguments& arguments, Location location) {
+            Value result;
+            if (auto* source = std::get_if<std::string>(&arguments[0].data)) return parseNumber(trimmed(*source), result) ? result : Value{None{}};
+            return toNumber(arguments[0], location);
         }
 
         Value toInt(Arguments& arguments, Location location) {
@@ -547,6 +556,205 @@ namespace rp {
             return arrayOf({{object->watch->function}, object->watch->id});
         }
 
+        // _try(f,[参数,...],has)：执行 f，has 不为 0 时取它的结果。得到 [结果]；出错时是 [none,错误信息,行]，程序继续执行
+        Value tryCall(Arguments& arguments, Location location) {
+            auto* function = std::get_if<Meta>(&arguments[0].data);
+            if (!function) reject("函数的 meta", arguments[0], location);
+            std::vector<Value> values;
+            if (!arguments[1].array()) reject("数组", arguments[1], location);
+            for (const Ref& item : arguments[1].array()->items) values.push_back(item->value);
+            const Runtime::Outcome outcome = Runtime::current->attempt(*function, values, integer(arguments[2], location) != 0, location);
+            if (!outcome.failure) return arrayOf({outcome.value});
+            std::cout.flush();
+            return arrayOf({{None{}}, {std::string(outcome.failure->what())}, {static_cast<long long>(outcome.failure->location.line)}});
+        }
+
+        // 字节变成字符串，不是 UTF-8 的部分成为 �，用于从网络来的内容
+        Value decode(Arguments& arguments, Location location) {
+            const std::string_view source = bytes(arguments[0], location).view();
+            if (isUtf8(source)) return {std::string(source)};
+            std::string result;
+            for (size_t i = 0; i < source.size();) {
+                size_t size = 1;
+                while (size <= 4 && !isUtf8(source.substr(i, size))) ++size;
+                if (size > 4 || i + size > source.size()) {
+                    result += "\xEF\xBF\xBD";
+                    ++i;
+                } else {
+                    result += source.substr(i, size);
+                    i += size;
+                }
+            }
+            return {std::move(result)};
+        }
+
+        // ---- 网络 ----
+
+        int portOf(const Value& value, Location location) {
+            const long long port = integer(value, location);
+            if (port < 0 || port > 65535) throw Error(location, "端口应为 0 到 65535 的整数，不能是 " + std::to_string(port));
+            return static_cast<int>(port);
+        }
+
+        // [编号,对方的地址,端口]，失败时为说明原因的字符串
+        Value opened(network::Opened result) {
+            if (!result.error.empty()) return {std::move(result.error)};
+            return arrayOf({{result.id}, {std::move(result.peer)}, {static_cast<long long>(result.port)}});
+        }
+
+        // _dial(host,port,secure,timeout)
+        Value dial(Arguments& arguments, Location location) {
+            return opened(network::dial(text(arguments[0], location), portOf(arguments[1], location), integer(arguments[2], location) != 0,
+                                        number(arguments[3], location)));
+        }
+
+        Value listenAt(Arguments& arguments, Location location) {
+            return opened(network::listen(text(arguments[0], location), portOf(arguments[1], location)));
+        }
+
+        // _accept(id,timeout)，没有连接时为 none
+        Value acceptFrom(Arguments& arguments, Location location) {
+            auto result = network::accept(integer(arguments[0], location), number(arguments[1], location));
+            return result.id == 0 ? Value{None{}} : opened(std::move(result));
+        }
+
+        // _receive(id,most,timeout)：已断开时为 none，超时为 0
+        Value receive(Arguments& arguments, Location location) {
+            const long long most = integer(arguments[1], location);
+            std::string data;
+            const auto status = network::receive(integer(arguments[0], location), static_cast<size_t>(std::clamp(most, 1LL, 1LL << 20)),
+                                                 number(arguments[2], location), data);
+            if (status == network::Status::Closed) return {None{}};
+            return status == network::Status::Timeout ? Value{0LL} : bytesOf(std::move(data));
+        }
+
+        Value unread(Arguments& arguments, Location location) {
+            network::unread(integer(arguments[0], location), content(arguments[1], location));
+            return {None{}};
+        }
+
+        // _send(id,x,timeout)，是否成功
+        Value send(Arguments& arguments, Location location) {
+            return {static_cast<long long>(network::send(integer(arguments[0], location), content(arguments[1], location), number(arguments[2], location)))};
+        }
+
+        // _wait(ids,timeout)，其中可以读取的
+        Value waitFor(Arguments& arguments, Location location) {
+            std::vector<long long> ids;
+            if (!arguments[0].array()) reject("数组", arguments[0], location);
+            for (const Ref& item : arguments[0].array()->items) ids.push_back(integer(item->value, location));
+            std::vector<Value> ready;
+            std::cout.flush();
+            for (long long id : network::wait(ids, number(arguments[1], location))) ready.push_back({id});
+            return arrayOf(ready);
+        }
+
+        Value closeConnection(Arguments& arguments, Location location) {
+            network::close(integer(arguments[0], location));
+            return {None{}};
+        }
+
+        Value browse(Arguments& arguments, Location location) {
+            network::browse(text(arguments[0], location));
+            return {None{}};
+        }
+
+        // ---- 像素 ----
+
+        std::vector<double> numbers(const Value& value, size_t count, Location location) {
+            const Array* array = value.array();
+            if (!array || array->items.size() != count) throw Error(location, "应为 " + std::to_string(count) + " 个数字的数组");
+            std::vector<double> result;
+            for (const Ref& item : array->items) result.push_back(number(item->value, location));
+            return result;
+        }
+
+        // 宽、高和它们的像素数，不能过大
+        std::pair<long long, long long> sizeOf(const Value& width, const Value& height, Location location) {
+            const long long w = integer(width, location);
+            const long long h = integer(height, location);
+            if (w < 1 || h < 1) throw Error(location, "图像的宽和高应为正整数");
+            if (w > 100000000 / h) throw Error(location, "图像过大");
+            return {w, h};
+        }
+
+        std::string_view pixelsOf(const Value& value, std::pair<long long, long long> size, Location location) {
+            const std::string_view source = bytes(value, location).view();
+            if (source.size() != static_cast<size_t>(4 * size.first * size.second)) throw Error(location, "像素的个数与图像的大小不符");
+            return source;
+        }
+
+        // _cover(mask,begin,end,weight)
+        Value cover(Arguments& arguments, Location location) {
+            Bytes& mask = bytes(arguments[0], location);
+            pixels::cover(mask.data(), mask.size(), number(arguments[1], location), number(arguments[2], location),
+                          static_cast<int>(std::clamp(integer(arguments[3], location), 0LL, 255LL)));
+            return {None{}};
+        }
+
+        // _ink(pixels,position,mask,[r,g,b,a])，position 是第几个像素
+        Value ink(Arguments& arguments, Location location) {
+            Bytes& target = bytes(arguments[0], location);
+            const long long start = integer(arguments[1], location);
+            const std::string_view mask = bytes(arguments[2], location).view();
+            if (start < 0 || static_cast<size_t>(start) + mask.size() > target.size() / 4) throw Error(location, "超出了图像的范围");
+            pixels::Color color{};
+            const std::vector<double> parts = numbers(arguments[3], 4, location);
+            for (size_t i = 0; i < 4; ++i) color[i] = static_cast<unsigned char>(std::clamp(parts[i], 0.0, 255.0));
+            pixels::ink(target.data() + 4 * start, mask, color);
+            return {None{}};
+        }
+
+        // _blit(pixels,w,h,source,sw,sh,x,y)
+        Value blit(Arguments& arguments, Location location) {
+            const auto size = sizeOf(arguments[1], arguments[2], location);
+            const auto sourceSize = sizeOf(arguments[4], arguments[5], location);
+            pixelsOf(arguments[0], size, location);
+            const std::string source(pixelsOf(arguments[3], sourceSize, location));  // 可能就是自己
+            pixels::blit(bytes(arguments[0], location).data(), size.first, size.second, source, sourceSize.first, sourceSize.second,
+                         integer(arguments[6], location), integer(arguments[7], location));
+            return {None{}};
+        }
+
+        // _warp(source,w,h,nw,nh,[a,b,c,d,e,f])
+        Value warp(Arguments& arguments, Location location) {
+            const auto size = sizeOf(arguments[1], arguments[2], location);
+            const auto newSize = sizeOf(arguments[3], arguments[4], location);
+            std::array<double, 6> map{};
+            const std::vector<double> parts = numbers(arguments[5], 6, location);
+            std::copy(parts.begin(), parts.end(), map.begin());
+            return bytesOf(pixels::warp(pixelsOf(arguments[0], size, location), size.first, size.second, newSize.first, newSize.second, map));
+        }
+
+        Value mix(Arguments& arguments, Location location) {
+            std::array<double, 20> matrix{};
+            const std::vector<double> parts = numbers(arguments[1], 20, location);
+            std::copy(parts.begin(), parts.end(), matrix.begin());
+            return bytesOf(pixels::mix(bytes(arguments[0], location).view(), matrix));
+        }
+
+        // _convolve(source,w,h,kernel,n)
+        Value convolve(Arguments& arguments, Location location) {
+            const auto size = sizeOf(arguments[1], arguments[2], location);
+            const long long side = integer(arguments[4], location);
+            if (side < 1 || side > 1001) throw Error(location, "范围过大");
+            const std::vector<double> kernel = numbers(arguments[3], static_cast<size_t>(side * side), location);
+            return bytesOf(pixels::convolve(pixelsOf(arguments[0], size, location), size.first, size.second, kernel, side));
+        }
+
+        // _png(data,w,h,depth,type,palette,transparency)，数据不完整时为 none
+        Value png(Arguments& arguments, Location location) {
+            const auto size = sizeOf(arguments[1], arguments[2], location);
+            auto result = pixels::decodePng(bytes(arguments[0], location).view(), static_cast<size_t>(size.first), static_cast<size_t>(size.second),
+                                            static_cast<int>(integer(arguments[3], location)), static_cast<int>(integer(arguments[4], location)),
+                                            bytes(arguments[5], location).view(), bytes(arguments[6], location).view());
+            return result ? bytesOf(std::move(*result)) : Value{None{}};
+        }
+
+        Value adler(Arguments& arguments, Location location) {
+            return {static_cast<long long>(pixels::adler32(content(arguments[0], location)))};
+        }
+
         Value now(Arguments&, Location) {
             return {std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count()};
         }
@@ -568,7 +776,7 @@ namespace rp {
 
             {"int", 1, 1, true, toInt},
             {"float", 1, 1, true, toFloat},
-            {"number", 1, 1, true, [](Arguments& arguments, Location location) { return toNumber(arguments[0], location); }},
+            {"number", 1, 1, true, parsed},
             {"str", 1, 1, true, toString},
             {"bytes", 1, 1, true, toBytes},
             {"type", 1, 1, true, typeOf},
@@ -604,6 +812,28 @@ namespace rp {
             {"inflate", 1, 1, true, decompress},
             {"_watch", 3, 3, true, watch},
             {"_watched", 1, 1, true, watched},
+
+            {"_try", 3, 3, false, tryCall},
+            {"_decode", 1, 1, true, decode},
+
+            {"_dial", 4, 4, true, dial},
+            {"_listen", 2, 2, true, listenAt},
+            {"_accept", 2, 2, true, acceptFrom},
+            {"_receive", 3, 3, true, receive},
+            {"_unread", 2, 2, true, unread},
+            {"_send", 3, 3, true, send},
+            {"_wait", 2, 2, true, waitFor},
+            {"_close", 1, 1, true, closeConnection},
+            {"_browse", 1, 1, true, browse},
+
+            {"_cover", 4, 4, true, cover},
+            {"_ink", 4, 4, true, ink},
+            {"_blit", 8, 8, true, blit},
+            {"_warp", 6, 6, true, warp},
+            {"_mix", 2, 2, true, mix},
+            {"_convolve", 5, 5, true, convolve},
+            {"_png", 7, 7, true, png},
+            {"_adler", 1, 1, true, adler},
 
             {"time", 0, 0, true, now},
             {"error", 1, 1, true, fail},

@@ -7,8 +7,10 @@
 
 namespace rp {
 
-    // 标准库用 rp 写成，在 Library 目录中，构建时嵌入程序。librarySource 是各个文件依次连接的内容
+    // 标准库用 rp 写成，在 Library 目录中，构建时嵌入程序。librarySource 是基本的各个文件依次连接的内容，
+    // extraLibrarySource 是网络、图像和界面，用到时才解析；它可以使用前者，反过来不行，两者的函数不能同名
     extern const std::string librarySource;
+    extern const std::string extraLibrarySource;
 
     // 标准库中无法用 rp 写出的函数：与系统、类型和内部存储有关。参数都是输入，总有一个结果
     struct LibraryFunction {

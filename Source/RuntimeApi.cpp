@@ -1,6 +1,7 @@
 // 供编译出的 LLVM IR 调用的 C 接口，与 CodeGenerator.cpp 中的 signatures 一一对应。
 // 临时值 Operand 在程序或函数开始时分配，函数返回时释放，IR 只传递指针；每个函数取走参数中的值，另有说明的除外。
 // 错误仍以 C++ 异常抛出，穿过生成的函数，由 rp_run 报告
+#include <array>
 #include <cstdint>
 #include <deque>
 #include <iostream>
@@ -100,6 +101,23 @@ int rp_run(void (*main)(), const char* filename, const char* source, long long s
         if (method.declare) reinterpret_cast<void (*)()>(method.declare)();
         program->runtime.enterMethod(invocation);
         return execute(method.code, needResult);
+    };
+    program->runtime.mark = []() -> std::function<void()> {
+        const std::array<size_t, 8> sizes{program->operands.size(), program->arrows.size(), program->objects.size(), program->cells.size(),
+                                          program->calls.size(), program->methods.size(), program->libraryCalls.size(), program->marks.size()};
+        return [sizes] {
+            const auto shrink = [](auto& stack, size_t size) {
+                while (stack.size() > size) stack.pop_back();
+            };
+            shrink(program->operands, sizes[0]);
+            shrink(program->arrows, sizes[1]);
+            shrink(program->objects, sizes[2]);
+            shrink(program->cells, sizes[3]);
+            shrink(program->calls, sizes[4]);
+            shrink(program->methods, sizes[5]);
+            shrink(program->libraryCalls, sizes[6]);
+            shrink(program->marks, sizes[7]);
+        };
     };
     try {
         main();

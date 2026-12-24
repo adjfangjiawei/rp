@@ -29,6 +29,7 @@ namespace rp {
         std::string_view view() const { return isMapped() ? std::string_view(base, length) : std::string_view(memory); }
         unsigned char at(size_t position) const { return static_cast<unsigned char>(view()[position]); }
         void set(size_t position, unsigned char value);
+        char* data() { return isMapped() ? base : memory.data(); }
 
         // 把从 position 开始的 count 个字节换成 content，其后的字节随之移动。
         // content 可以是自己的一部分。文件无法变长时抛出 std::runtime_error

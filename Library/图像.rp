@@ -1,0 +1,359 @@
+// 标准库：图像。像素是 RGBA，每个分量一个字节，按行排列在 data 中。
+// 图形都变成多边形，逐行求出边界，再由 C++ 把一行的像素混合起来，边缘的像素按覆盖的比例混合
+
+// ---- 颜色 ----
+
+// "red"、"#f80"、"#ff8800"、"#ff880080"、[r,g,b]、[r,g,b,a] 变成 [r,g,b,a]
+color x ↓,r ↑{
+    global names={"black":"#000","white":"#fff","red":"#f00","green":"#080","blue":"#00f","yellow":"#ff0","cyan":"#0ff","magenta":"#f0f","orange":"#ffa500","purple":"#800080","pink":"#ffc0cb","brown":"#a52a2a","gray":"#808080","silver":"#c0c0c0","gold":"#ffd700","navy":"#000080","teal":"#008080","lime":"#0f0","transparent":"#0000"}
+    r=x if type(x)="字符串"{
+        c=array(lower(get(names,lower(x),x))) n=len(c)-1
+        if (c[0]!="#")+(_in(n,{3,4,6,8})==0){error("不认识颜色 '"+x+"'")} c←←
+        if n←5{t=c while i:0→n{c[2*i]=t[i] c[2*i+1]=t[i]} n↑n}
+        if set(c)-set("0123456789abcdef")!={,}{error("不认识颜色 '"+x+"'")}
+        r=[] while i:0→n/↑2{r[i]=frombase(c[2*i]+c[2*i+1],16)}
+    } else{
+        if _in(type(x),{"数组","元组"})=0{error("颜色应为字符串或数组，不能是"+type(x))}
+        r=array(x) while i:0→len(r){_number(r[i]) if (0<=r[i]<=255)=0{error("颜色的各项应为 0 到 255")} r[i]=round(r[i])}
+    }
+    if len(r)=3{r←←←255} if len(r)!=4{error("颜色应有 3 或 4 项")}
+}
+
+// ---- 图像 ----
+
+struct 图像{
+    ↑
+    width=1
+    height=1
+    data=bytes(4)
+    pen="black"          // 线和文字的颜色，none 为不画
+    fill=none            // 图形内部的颜色
+    thick=1              // 线的粗细
+    font=""              // TrueType 字体文件，不写时在系统中寻找
+    x=0;y=0              // 画笔的位置，用箭头移动
+    ↑
+
+    // 箭头移动画笔并画线：p→→50 p↓20
+    (↑) n ↓{to(x,y-n)}
+    (↓) n ↓{to(x,y+n)}
+    (←) n ↓{to(x-n,y)}
+    (→) n ↓{to(x+n,y)}
+    ↑ to a ↓,b ↓{line(x,y,a,b) x=a y=b}
+    ↑ move a ↓,b ↓{_number(a) _number(b) x=a y=b}
+
+    // a+b 左右相接，a/b 上下相接，a*k 放大 k 倍，-a 反色
+    (+) o ↓,r ↑{r=image(width+o.width,max(height,o.height)) r.paste(self(),0,0) r.paste(o,width,0)}
+    (/) o ↓,r ↑{r=image(max(width,o.width),height+o.height) r.paste(self(),0,0) r.paste(o,0,height)}
+    (*) k ↓,r ↑{_number(k) if k<=0{error("放大的倍数须大于 0")} r=resize(max(1,round(width*k)),max(1,round(height*k)))}
+    (-) r ↑{r=matrix([-1,0,0,0,1, 0,-1,0,0,1, 0,0,-1,0,1, 0,0,0,1,0])}
+    (==) o ↓,r ↑{r=0 if type(o)="图像"{r=(width==o.width)*(height==o.height)*(data==o.data)}}
+    self r ↑{r=_image(width,height,data)}
+
+    // ---- 像素 ----
+
+    index a ↓,b ↓,r ↑{_integer(a) _integer(b) r=-1 if (0<=a<width)*(0<=b<height){r=b*width+a}}
+    ↑ at a ↓,b ↓,r ↑{r=[0,0,0,0] i=index(a,b) if i>=0{while k:0→4{r[k]=data[4*i+k]}}}
+    ↑ put a ↓,b ↓,c ↓{i=index(a,b) c=color(c) if i>=0{while k:0→4{data[4*i+k]=c[k]}}}
+
+    // ---- 图形 ----
+
+    // 把各个图形画成一种颜色，它们重叠的部分只画一次。图形由若干条闭合的边界 [x,y,x,y,...] 组成，方向相反的是其中的洞
+    paint shapes ↓,c ↓{
+        left=width top=height right=0 bottom=0
+        while i:0→len(shapes){while j:0→len(shapes[i]){a=shapes[i][j] while k=0;k<len(a){
+            if a[k]←left{left=a[k]} if a[k]→right{right=a[k]} if a[k+1]←top{top=a[k+1]} if a[k+1]→bottom{bottom=a[k+1]} k=k+2
+        }}}
+        left=clamp(floor(left),0,width) right=clamp(ceil(right),0,width) top=clamp(floor(top),0,height) bottom=clamp(ceil(bottom),0,height)
+        w=right-left h=bottom-top c=color(c)
+        if (w>0)*(h>0){
+            mask=bytes(w*h)
+            while i:0→len(shapes){
+                rows=fill(none,4*h) while j:0→len(shapes[i]){_crossings(shapes[i][j],left,top,4*h,rows)}
+                while j:0→4*h{if rows[j]!=none{
+                    s=rows[j] m=len(s) base=(j/↑4)*w
+                    if m→4{_sortpairs(s)} else m→2{if s[2]←s[0]{s[0]←→s[2]}}
+                    k=0 wind=0 while k+2<m{  // 每个交点使所在的层数加 1 或减 1，不为 0 就在图形内
+                        wind=wind+s[k+1] if m←6{wind=1}
+                        if wind!=0{if s[k]←w{if s[k+2]>0{_cover(mask,base+max(s[k],0),base+min(s[k+2],w),64)}}}
+                        k=k+2
+                    }
+                }}
+            }
+            while i:0→h{_ink(data,(top+i)*width+left,_slice(mask,i*w,(i+1)*w),c)}
+        }
+    }
+    shape inside ↓,outline ↓{if fill!=none{paint([inside],fill)} if (pen!=none)*(thick>0){paint(outline,pen)}}
+
+    // 点的坐标指像素的中心，因此横线和竖线是清晰的
+    ↑ line a ↓,b ↓,c ↓,d ↓{
+        _number(a) _number(b) _number(c) _number(d)
+        if (pen!=none)*(thick>0){paint([[_bar(a+0.5,b+0.5,c+0.5,d+0.5,thick/2,thick/2)]],pen)}
+    }
+    // 依次经过 [[x,y],...] 的折线
+    ↑ lines points ↓{if (pen!=none)*(thick>0){paint(_track(_points(points),thick/2,0),pen)}}
+    ↑ polygon points ↓{a=_points(points) shape([a],_track(a,thick/2,1))}
+    // 左上角、宽和高，边线在内侧
+    ↑ rect a ↓,b ↓,w ↓,h ↓{
+        _number(a) _number(b) _number(w) _number(h)
+        t=min(thick,w/2,h/2) out=[a,b,a+w,b,a+w,b+h,a,b+h]
+        if (w>0)*(h>0){shape([out],[[out,[a+t,b+t,a+t,b+h-t,a+w-t,b+h-t,a+w-t,b+t]]])}
+    }
+    ↑ circle a ↓,b ↓,r ↓{ellipse(a,b,r,r)}
+    ↑ ellipse a ↓,b ↓,p ↓,q ↓{
+        _number(a) _number(b) _number(p) _number(q) a=a+0.5 b=b+0.5 t=thick/2
+        if (p>0)*(q>0){ring=[_round(a,b,p+t,q+t,0,360)] if (p>t)*(q>t){ring←←←_backward(_round(a,b,p-t,q-t,0,360))} shape([_round(a,b,p,q,0,360)],[ring])}
+    }
+    // 扇形，角度从右侧开始顺时针计算
+    ↑ pie a ↓,b ↓,r ↓,from ↓,to ↓{
+        _number(a) _number(b) _number(r) _number(from) _number(to) a=a+0.5 b=b+0.5
+        if r→0{s=_round(a,b,r,r,from,to) if abs(to-from)←360{s←←←a s←←←b} shape([s],_track(s,thick/2,1))}
+    }
+    ↑ paste o ↓,a ↓,b ↓{if type(o)!="图像"{error("参数应为图像，不能是"+type(o))} _blit(data,width,height,o.data,o.width,o.height,round(a),round(b))}
+    ↑ clear c ↓{data=image(width,height,c).data}
+
+    // ---- 文字 ----
+
+    // (a,b) 是左上角，size 是字的高度
+    ↑ text a ↓,b ↓,s ↓,size ↓{
+        _number(a) _number(b) _number(size) s=split(str(s),"\n") shapes=[]
+        while i:0→len(s){_layout(s[i],font,size,wide,part) while j:0→len(part){shapes←←←_scale(part[j],1,1,a,b+i*size*1.25)}}
+        if (pen!=none)*len(shapes){paint(shapes,pen)}
+    }
+    ↑ measure s ↓,size ↓,r ↑{s=split(str(s),"\n") while i:0→len(s){_layout(s[i],font,size,w,part) if w→r{r=w}}}  // 文字的宽度
+
+    // ---- 得到新的图像 ----
+
+    ↑ resize w ↓,h ↓,r ↑{_size(w,h) r=_image(w,h,_warp(data,width,height,w,h,[width/w,0,0,0,height/h,0]))}
+    ↑ crop a ↓,b ↓,w ↓,h ↓,r ↑{_size(w,h) _integer(a) _integer(b) r=image(w,h) r.paste(self(),-a,-b)}
+    // 顺时针旋转，大小随之改变
+    ↑ rotate degrees ↓,r ↑{
+        _number(degrees) c=cos(rad(degrees)) s=sin(rad(degrees))
+        w=max(1,ceil(abs(width*c)+abs(height*s)-0.000001)) h=max(1,ceil(abs(width*s)+abs(height*c)-0.000001))
+        r=_image(w,h,_warp(data,width,height,w,h,[c,s,width/2-c*w/2-s*h/2,-s,c,height/2+s*w/2-c*h/2]))
+    }
+    ↑ mirror r ↑{r=_image(width,height,_warp(data,width,height,width,height,[-1,0,width,0,1,0]))}   // 左右翻转
+    ↑ flip r ↑{r=_image(width,height,_warp(data,width,height,width,height,[1,0,0,0,-1,height]))}    // 上下翻转
+
+    // 新的 r、g、b、a 各是 r、g、b、a、1 的加权和，m 是依次的 20 个数，或 4 行 5 列
+    ↑ matrix m ↓,r ↑{r=_image(width,height,_mix(data,flatten(m)))}
+    ↑ gray r ↑{r=saturate(0)}
+    ↑ saturate k ↓,r ↑{
+        weights=[0.299,0.587,0.114] m=[] while i:0→3{m[i]=[0,0,0,0,0] while j:0→3{m[i][j]=weights[j]*(1-k)+(i==j)*k}}
+        m←←←[0,0,0,1,0] r=matrix(m)
+    }
+    ↑ bright k ↓,r ↑{r=matrix([k,0,0,0,0, 0,k,0,0,0, 0,0,k,0,0, 0,0,0,1,0])}
+    ↑ contrast k ↓,r ↑{b=(1-k)/2 r=matrix([k,0,0,0,b, 0,k,0,0,b, 0,0,k,0,b, 0,0,0,1,0])}
+    ↑ fade k ↓,r ↑{r=matrix([1,0,0,0,0, 0,1,0,0,0, 0,0,1,0,0, 0,0,0,k,0])}
+    // 每个像素换成周围的加权和，kernel 是奇数行、列的正方形
+    ↑ convolve kernel ↓,r ↑{
+        n=len(kernel) if n%2==0{error("应有奇数行")} while i:0→n{if len(array(kernel[i]))!=n{error("行数和列数应当相同")}}
+        r=_image(width,height,_convolve(data,width,height,flatten(kernel),n))
+    }
+    ↑ blur radius ↓,r ↑{  // 高斯模糊，先横后竖
+        _number(radius) r=self()
+        if radius→0{
+            k=ceil(radius*2) n=2*k+1 if n→1001{error("模糊的范围过大")}
+            line=[] while i:0→n{line[i]=exp(-(i-k)*(i-k)/(2*radius*radius))} total=sum(line)
+            across=fill(0,n*n) down=across while i:0→n{across[k*n+i]=line[i]/total down[i*n+k]=line[i]/total}
+            r=_image(width,height,_convolve(_convolve(data,width,height,across,n),width,height,down,n))
+        }
+    }
+    ↑ sharpen r ↑{r=convolve([[0,-1,0],[-1,5,-1],[0,-1,0]])}
+
+    // PNG 文件的内容
+    ↑ png r ↑{
+        raw=bytes(0) while i:0→height{raw←←←0 raw←←←_slice(data,4*width*i,4*width*(i+1))}
+        r=bytes([137,80,78,71,13,10,26,10])
+        r←←←_chunk("IHDR",bytes(concat(concat(_big(width),_big(height)),[8,6,0,0,0])))
+        z=bytes([120,1]) z←←←deflate(raw) z←←←bytes(_big(_adler(raw))) r←←←_chunk("IDAT",z) r←←←_chunk("IEND",bytes(0))
+    }
+}
+_size w ↓,h ↓{_integer(w) _integer(h) if (w<1)+(h<1){error("图像的宽和高应为正整数")} if w→100000000/h{error("图像过大")}}
+_image w ↓,h ↓,data ↓,r ↑{r=图像() r.width=w r.height=h r.data=data}
+image w ↓,h ↓,r ↑{_size(w,h) r=_image(w,h,bytes(4*w*h))}
+image w ↓,h ↓,c ↓,r ↑{r=image(w,h) mask=bytes(w*h) _cover(mask,0,w*h,255) _ink(r.data,0,mask,color(c))}
+// PNG 文件的路径或内容
+image x ↓,r ↑{
+    if type(x)="字符串"{x=readbytes(x)} else type(x)!="字节"{error("参数应为文件的路径或字节，不能是"+type(x))}
+    if (len(x)<33)+(_find(_slice(x,0,8),bytes([137,80,78,71,13,10,26,10]))!=0){error("不是 PNG 图像")}
+    i=8 n=len(x) z=bytes(0) palette=bytes(0) clear=bytes(0)
+    while i+12<=n{
+        size=_from(x,i) name=_decode(_slice(x,i+4,i+8)) part=_slice(x,i+8,i+8+size) if i+12+size→n{error("PNG 图像不完整")}
+        if name="IHDR"{
+            w=_from(part,0) h=_from(part,4) _size(w,h) depth=part[8] kind=part[9]
+            if part[12]{error("不支持隔行存储的 PNG 图像")}
+            good=_in(depth,{8,16}) if kind=0{good=_in(depth,{1,2,4,8,16})} else kind=3{good=_in(depth,{1,2,4,8})}
+            if good*_in(kind,{0,2,3,4,6})=0{error("PNG 图像的格式不正确")}
+        } else name="PLTE"{palette=part} else name="tRNS"{clear=part} else name="IDAT"{z←←←part} else name="IEND"{i=n}
+        i=i+12+size
+    }
+    if (w==0)+(len(z)<6){error("PNG 图像不完整")}
+    data=_png(inflate(_slice(z,2,len(z)-4)),w,h,depth,kind,palette,clear) if data=none{error("PNG 图像不完整")}
+    r=_image(w,h,data)
+}
+_big n ↓,r ↑{r=[n/↑16777216%256,n/↑65536%256,n/↑256%256,n%256]}
+_from x ↓,i ↓,r ↑{r=((x[i]*256+x[i+1])*256+x[i+2])*256+x[i+3]}
+_chunk name ↓,x ↓,r ↑{r=bytes(_big(len(x))) y=bytes(name) y←←←x r←←←y r←←←bytes(_big(crc32(y)))}
+
+// ---- 边界 ----
+
+// 边界 a 与各条扫描线的交点加入 rows，每个交点是位置和方向两项
+_crossings a ↓,left ↓,top ↓,n ↓,rows ↑{
+    m=len(a) if m{x=a[m-2]-left y=(a[m-1]-top)*4-0.5}
+    while i=0;i<m{
+        u=a[i]-left v=(a[i+1]-top)*4-0.5
+        if y!=v{
+            way=1 from=ceil(y) to=ceil(v) if from→to{way=-1 from←→to}
+            step=(u-x)/(v-y) if from←0{from=0} if to→n{to=n}
+            while j=from;j<to{p=x+(j-y)*step if rows[j]=none{rows[j]=[p,way]} else{rows[j]←←←p rows[j]←←←way} j=j+1}
+        }
+        x=u y=v i=i+2
+    }
+}
+// 插入排序，每两项一组
+_sortpairs s ↑{
+    while i=2;i<len(s){
+        x=s[i] d=s[i+1] j=i-2 while going=j>=0;going{going=0 if s[j]→x{s[j+2]=s[j] s[j+3]=s[j+1] j=j-2 going=j>=0}}
+        s[j+2]=x s[j+3]=d i=i+2
+    }
+}
+// 从 (a,b) 到 (c,d)、两侧各宽 t 的矩形，两端各加长 more
+_bar a ↓,b ↓,c ↓,d ↓,t ↓,more ↓,r ↑{
+    n=hypot(c-a,d-b) u=1 v=0 if n→0{u=(c-a)/n v=(d-b)/n}
+    p=u*t q=v*t a=a-u*more b=b-v*more c=c+u*more d=d+v*more
+    r=[a+q,b-p,c+q,d-p,c-q,d+p,a-q,b+p]
+}
+_round x ↓,y ↓,a ↓,b ↓,from ↓,to ↓,r ↑{
+    n=clamp(ceil(10*sqrt(max(a,b))*abs(to-from)/360),12,400) r=[] step=rad(to-from)/n whole=abs(to-from)>=360
+    while i:0→n+1-whole{t=rad(from)+i*step r←←←(x+a*cos(t)) r←←←(y+b*sin(t))}
+}
+_backward a ↓,r ↑{r=[] n=len(a) while i:0→n/↑2{r[2*i]=a[n-2*i-2] r[2*i+1]=a[n-2*i-1]}}
+_points x ↓,r ↑{
+    r=[] x=array(x) while i:0→len(x){p=array(x[i]) if len(p)!=2{error("每个点应为 [x,y]")} _number(p[0]) _number(p[1]) r[2*i]=p[0]+0.5 r[2*i+1]=p[1]+0.5}
+}
+// 折线的各段，转角处是圆的
+_track a ↓,t ↓,closed ↓,r ↑{
+    n=len(a)/↑2 r=[] while i:0→n-1+closed{j=(i+1)%n r←←←[_bar(a[2*i],a[2*i+1],a[2*j],a[2*j+1],t,0)]}
+    if t→0.6{while i:0→n{r←←←[_round(a[2*i],a[2*i+1],t,t,0,360)]}}
+}
+_scale shape ↓,a ↓,b ↓,x ↓,y ↓,r ↑{
+    r=[] while i:0→len(shape){s=shape[i] while j=0;j<len(s){s[j]=x+a*s[j] s[j+1]=y+b*s[j+1] j=j+2} r←←←s}
+}
+
+// ---- TrueType 字体 ----
+
+struct _ttf{
+    ↑
+    problem=""
+    ascent=0;descent=0;unit=1
+    ↑
+    data=bytes(0); tables={}; long=0; wide=1; map=none; format=0; glyphs={}; many=0
+    two i ↓,r ↑{r=data[i]*256+data[i+1]}
+    signed i ↓,r ↑{r=data[i]*256+data[i+1] if r>=32768{r=r-65536}}
+    four i ↓,r ↑{r=_from(data,i)}
+    ↑ load path ↓{
+        data=readbytes(path) at=0 if _find(data,"ttcf",0,4)=0{at=four(12)}
+        n=two(at+4) if (_in(four(at),{65536,1953658213})==0)+(at+12+16*n>len(data)){problem="'"+path+"' 不是 TrueType 字体" n=0}
+        while i:0→n{e=at+12+16*i tables[_decode(_slice(data,e,e+4))]=four(e+8)}
+        if n{if has(tables,"glyf")*has(tables,"cmap")*has(tables,"head")*has(tables,"hhea"){measures()} else{problem="'"+path+"' 中没有 TrueType 的轮廓"}}
+    }
+    measures{
+        unit=two(tables.head+18) long=two(tables.head+50) ascent=signed(tables.hhea+4) descent=-signed(tables.hhea+6) wide=two(tables.hhea+34)
+        if has(tables,"maxp"){many=two(tables.maxp+4)}
+        c=tables.cmap while i:0→two(c+2){
+            t=c+four(c+8+8*i) f=two(t) if (f==12)+((f==4)*(format!=12)){map=t format=f}
+        }
+    }
+    // 字符的编号，没有时为 0。各段从小到大排列，每次排除一半
+    ↑ find code ↓,r ↑{
+        i=0 if format=12{n=four(map+12) end=map+20 size=12} else format=4{n=two(map+6)/↑2 end=map+14 size=2}
+        to=n while i<to{m=(i+to)/↑2 last=0 if size=12{last=four(end+12*m)} else{last=two(end+2*m)} if last←code{i=m+1} else{to=m}}
+        if i←n{
+            if size=12{begin=four(end-4+12*i) if begin<=code{r=four(end+4+12*i)+code-begin}} else{
+                s=end+2+2*n+2*i begin=two(s) if begin<=code{
+                    shift=two(s+4*n) if shift=0{r=(code+two(s+2*n))%65536} else{r=two(s+4*n+shift+2*(code-begin)) if r{r=(r+two(s+2*n))%65536}}
+                }
+            }
+        }
+    }
+    ↑ advance g ↓,r ↑{r=two(tables.hmtx+4*min(g,wide-1))}
+    // 轮廓是各条闭合的边界，y 向上
+    ↑ outline g ↓,r ↑{k=str(g) if has(glyphs,k)=0{glyphs[k]=trace(g,0)} r=glyphs[k]}
+    trace g ↓,level ↓,r ↑{
+        r=[] if g←many{
+            if long{at=four(tables.loca+4*g) end=four(tables.loca+4*g+4)} else{at=2*two(tables.loca+2*g) end=2*two(tables.loca+2*g+2)}
+            if at←end{at=at+tables.glyf n=signed(at) if n>=0{r=simple(at+10,n)} else level←6{r=compound(at+10,level)}}
+        }
+    }
+    compound i ↓,level ↓,r ↑{
+        r=[] while more=1;more{
+            flags=two(i) g=two(i+2) i=i+4
+            if flags%2{x=signed(i) y=signed(i+2) i=i+4} else{x=data[i] y=data[i+1] if x→127{x=x-256} if y→127{y=y-256} i=i+2}
+            if flags/↑2%2=0{x=0 y=0}
+            a=1 b=0 c=0 d=1
+            if flags/↑8%2{a=signed(i)/16384 d=a i=i+2} else flags/↑64%2{a=signed(i)/16384 d=signed(i+2)/16384 i=i+4} else flags/↑128%2{
+                a=signed(i)/16384 b=signed(i+2)/16384 c=signed(i+4)/16384 d=signed(i+6)/16384 i=i+8
+            }
+            part=trace(g,level+1) while j:0→len(part){
+                s=part[j] k=0 while k<len(s){u=s[k] v=s[k+1] s[k]=x+a*u+c*v s[k+1]=y+b*u+d*v k=k+2} r←←←s
+            }
+            more=flags/↑32%2
+        }
+    }
+    simple i ↓,n ↓,r ↑{
+        ends=[] while j:0→n{ends[j]=two(i+2*j)} count=0 if n{count=last(ends)+1} i=i+2*n i=i+2+two(i)
+        flags=[] while len(flags)<count{f=data[i] i=i+1 flags←←←f if f/↑8%2{again=data[i] i=i+1 while 0→again{flags←←←f}}}
+        axis(i,flags,count,2,16,xs,i) axis(i,flags,count,4,32,ys,i)
+        r=[] from=0 while j:0→n{r←←←curve(xs,ys,flags,from,ends[j]) from=ends[j]+1}
+    }
+    // 各个坐标与前一个的差：short 位表示一个字节，same 位是它的符号，或表示与前一个相同
+    axis i ↓,flags ↓,count ↓,short ↓,same ↓,r ↑,next ↑{
+        r=[] v=0 while j:0→count{
+            f=flags[j] if f/↑short%2{if f/↑same%2{v=v+data[i]} else{v=v-data[i]} i=i+1} else f/↑same%2==0{v=v+signed(i) i=i+2}
+            r[j]=v
+        }
+        next=i
+    }
+    // 不在曲线上的点是二次曲线的控制点，两个这样的点之间的中点在曲线上
+    curve xs ↓,ys ↓,flags ↓,from ↓,to ↓,r ↑{
+        r=[] n=to-from+1
+        if n→1{
+            x=xs[to] y=ys[to] if flags[to]%2=0{if flags[from]%2{x=xs[from] y=ys[from]} else{x=(x+xs[from])/2 y=(y+ys[from])/2}}
+            held=0 while i:0→n+1{
+                k=from+i%n u=xs[k] v=ys[k] on=flags[k]%2
+                if held{
+                    p=u q=v if on=0{p=(u+cx)/2 q=(v+cy)/2}
+                    while t:1→6{e=t/5 g=1-e r←←←(g*g*x+2*g*e*cx+e*e*p) r←←←(g*g*y+2*g*e*cy+e*e*q)}
+                    x=p y=q
+                } else on{r←←←u r←←←v x=u y=v}
+                held=1-on cx=u cy=v
+            }
+        }
+    }
+}
+_fontlist r ↑{
+    global list=none if list=none{
+        list=[] a=["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf","/usr/share/fonts/TTF/DejaVuSans.ttf","/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf","/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf","/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf","/System/Library/Fonts/Supplemental/Arial.ttf","/Library/Fonts/Arial.ttf","/System/Library/Fonts/Supplemental/Arial Unicode.ttf","/Library/Fonts/Arial Unicode.ttf","/usr/share/fonts/truetype/wqy/wqy-microhei.ttc","/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc","/usr/share/fonts/wenquanyi/wqy-microhei/wqy-microhei.ttc","/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf","/usr/share/fonts/truetype/arphic/uming.ttc"]
+        while i:0→len(a){if isfile(a[i]){list←←←a[i]}}
+    } r=list
+}
+// 一行文字的宽度和各个字的图形，左上角在 (0,0)，y 向下。依次在各个字体中寻找每个字
+_layout s ↓,font ↓,size ↓,width ↑,shapes ↑{
+    global fonts={}
+    list=_fontlist() if font!=""{list=concat([font],list)}
+    if len(list)=0{error("系统中没有找到 TrueType 字体，请把 font 设为字体文件的路径")}
+    c=array(s) width=0 shapes=[] base=none
+    while i:0→len(c){
+        k=0 g=0 use=list[0] while k<len(list){
+            f=list[k] if has(fonts,f)=0{fonts[f]=_ttf() fonts[f].load(f)}
+            if fonts[f].problem!=""{if f=font{error(fonts[f].problem)}} else{
+                if base=none{base=size*fonts[f].ascent/(fonts[f].ascent+fonts[f].descent) use=f}
+                g=fonts[f].find(ord(c[i])) if g{use=f k=len(list)}
+            }
+            k=k+1
+        }
+        if base=none{error("没有可以使用的字体")}
+        e=size/(fonts[use].ascent+fonts[use].descent)
+        o=fonts[use].outline(g) if len(o){shapes←←←_scale(o,e,-e,width,base)} width=width+e*fonts[use].advance(g)
+    }
+}

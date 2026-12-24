@@ -1,4 +1,9 @@
 // 端到端测试：执行源码并比较输出。给出编译命令时，再把所有用例编译为 LLVM IR 执行，与解释执行的结果比较
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
 #include <algorithm>
 #include <atomic>
 #include <cstdlib>
@@ -2298,6 +2303,247 @@ struct 点{x ↑=1;y ↑;↑ 移动 d ↓{x↑d}}
         return {std::istreambuf_iterator<char>(file), {}};
     }
 
+    void testNetwork() {
+        check(R"rp(print encodeurl("a b/中") print decodeurl("a%20b%2F%E4%B8%AD%zz%") print query({"a":1,"b":"x y&"}) print query("a=1&b=x+y%26&c")
+print parseurl("https://a.com:8443/x y?q=中#t") print parseurl("http://[::1]:80").host print number("x"))rp", R"rp(a%20b%2F%E4%B8%AD
+a b/中%zz%
+a=1&b=x%20y%26
+{"a":"1","b":"x y&","c":""}
+{"scheme":"https","host":"a.com","port":8443,"path":"/x%20y?q=%E4%B8%AD"}
+[::1]
+none
+)rp");
+        check(R"rp(s=listen(0) c=connect("127.0.0.1",s.port) d=s→→→;
+c←←←"第一行\r\n第二" c←←←"行\nabcde" print d.line() print d.line() print d.take(3) e=d c.close() print str(e.rest()) print d→→→;print d.line()
+s.timeout=0 print s→→→;s.close())rp", R"rp(第一行
+第二行
+bytes([97,98,99])
+de
+none
+none
+none
+)rp");
+        const std::string site = R"rp(struct app{
+    n ↑
+    ↑ index r ↑{r="<h1>你好</h1>"}
+    ↑ add a ↓,b ↓,r ↑{n↑ r={"sum":int(a)+int(b)}}
+    ↑ echo request ↓,r ↑{r=request.method+" "+request.rest+" "+request.text()}
+    ↑ bad r ↑{while i=0;i<3{i↑ if t=i;t==2{r=deep(t)}}}
+    ↑ nil r ↑{r=none}
+    ↑ quiet{n=100}
+    ↑ away r ↑{r=redirect("/a b")}
+    ↑ file request ↓,r ↑{r=sendfile(".",request.rest)}
+    deep k ↓,r ↑{x=[k,k+"x"]}
+}
+x=app() global w=website(0,meta{x})
+ask m ↓,p ↓,body ↓,r ↑{
+    c=connect("127.0.0.1",w.port) c←←←(m+" "+p+" HTTP/1.1\r\nConnection: close\r\nContent-Length: "+str(len(bytes(body)))+"\r\n\r\n"+body)
+    while w.step(1)==0{}
+    a=split(replace(str(c.rest()),"\r",""),"\n\n") r=split(a[0]," ")[1]+" "+a[1]
+}
+)rp";
+        check(site + R"rp(print ask("GET","/","") print ask("GET","/add?a=3&b=4","") print ask("POST","/add","{\"a\":1,\"b\":2}") print ask("POST","/echo/x/%E4%B8%AD?z","hi")
+print ask("GET","/bad","") print ask("GET","/bad","") print ask("GET","/nil","") print ask("GET","/quiet","") print ask("GET","/deep","") print ask("GET","/(+)","") print ask("HEAD","/","") print x)rp", R"rp(200 <h1>你好</h1>
+200 {"sum":7}
+200 {"sum":3}
+200 POST x/中 hi
+/bad 出错，第 11 行：无法对整数和字符串进行算术运算
+500 程序出错了
+/bad 出错，第 11 行：无法对整数和字符串进行算术运算
+500 程序出错了
+404 没有找到
+204 
+404 没有这个页面
+404 没有这个页面
+200 
+app{n:100}
+)rp");
+        check(site + R"rp(write("网站文件.txt","内容") print ask("GET","/file/%E7%BD%91%E7%AB%99%E6%96%87%E4%BB%B6.txt","") print ask("GET","/file/../x","") print ask("GET","/file/%2e%2e/x","") delete("网站文件.txt") print ask("GET","/away","")
+c=connect("127.0.0.1",w.port) c←←←"POST /echo HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n" w.step(1) w.step(1) c←←←"2;x\r\nde\r\n0\r\n\r\nGET /nil HTTP/1.1\r\n\r\n" print w.step(1)
+c.line() while h=c.line();h!=""{h=c.line()} print str(c.take(11))
+d=connect("127.0.0.1",w.port) d←←←"GET / HTTP/1.1\r\nContent-Length: x\r\n\r\n" w.step(1) w.step(1) print d.line())rp", R"rp(200 内容
+404 没有这个文件
+404 没有这个文件
+302 
+2
+POST  abcde
+HTTP/1.1 400 -
+)rp");
+        checkError(R"rp(s=listen(0) c=connect("127.0.0.1",s.port) c.timeout=0.05 c.line())rp", "没有收到内容");
+        checkError(R"rp(connect("127.0.0.1",1))rp", "无法连接 127.0.0.1");
+        checkError(R"rp(fetch("ftp://a"))rp", "只支持 http 和 https");
+        checkError(R"rp(fetch("http://a",{"methd":1}))rp", "不认识选项");
+        checkError(R"rp(connect("a",70000))rp", "端口应为");
+        checkError(R"rp(reply(200,1,{"a":"b\r\nc"}) x=网站() )rp", "没有定义函数");
+    }
+
+    // 对方是另一个线程中的服务端，因此不放入编译对照
+    void testFetch() {
+        const int server = ::socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        socklen_t size = sizeof(address);
+        ++total;
+        if (::bind(server, reinterpret_cast<sockaddr*>(&address), size) != 0 || ::listen(server, 8) != 0) {
+            ++failures;
+            std::cerr << "失败: 无法建立服务端\n";
+            return;
+        }
+        ::getsockname(server, reinterpret_cast<sockaddr*>(&address), &size);
+        const std::vector<std::string> replies{
+            "HTTP/1.1 302 Found\r\nLocation: /b?x=1\r\nContent-Length: 0\r\n\r\n",
+            "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nX-A: 1\r\nx-a: 2\r\n\r\n3\r\nabc\r\n4\r\ndefg\r\n0\r\n\r\n",
+            "HTTP/1.0 404 Not Found\r\n\r\nuntil close",
+            "HTTP/1.1 200 OK\r\nContent-Length: 7\r\n\r\n{\"a\":1}",
+        };
+        std::string requests;
+        std::thread thread([&] {
+            for (const std::string& reply : replies) {
+                const int client = ::accept(server, nullptr, nullptr);
+                char buffer[4096];
+                const auto count = ::recv(client, buffer, sizeof(buffer), 0);
+                if (count > 0) requests += std::string(buffer, static_cast<size_t>(count)).substr(0, 20) + "\n";
+                if (::send(client, reply.data(), reply.size(), 0) < 0) requests += "无法发送\n";
+                ::close(client);
+            }
+        });
+        std::ostringstream output;
+        const std::string url = "http://127.0.0.1:" + std::to_string(ntohs(address.sin_port));
+        try {
+            rp::Interpreter(output).run(rp::parse("u=\"" + url + "\" r=fetch(u+\"/a\") print r.text() print r.url==u+\"/b?x=1\" print r.headers[\"x-a\"] "
+                                                  "r=fetch(u) print r.status print r.text() print post(u,{\"b\":2}).data().a"));
+        } catch (const rp::Error& error) {
+            output << error.what();
+        }
+        thread.join();
+        ::close(server);
+        const std::string expected = "abcdefg\n1\n1, 2\n404\nuntil close\n1\n";
+        const bool asked = requests.starts_with("GET /a HTTP/1.1\r\n") && requests.find("GET /b?x=1 HTTP/1.1") != std::string::npos && requests.find("POST / HTTP/1.1") != std::string::npos;
+        if (output.str() == expected && asked) return;
+        ++failures;
+        std::cerr << "失败: fetch\n  实际: " << output.str() << requests << '\n';
+    }
+
+    void testImages() {
+        check(R"rp(p=image(4,3,"white") p.fill="red" p.pen=none p.rect(1,1,2,1) print p.at(1,1) print p.at(3,1) print p.at(9,9)
+p.put(0,0,"#0f08") print p.at(0,0) q=image(p.png()) print q==p print p==image(4,3) print -p==p print (-(-p))==p
+a=p+p b=p/p d=p*2 print a.width print b.height print d.at(3,3) r=p.rotate(90) print @r.width,r.height@ print r.at(1,1) print r.at(2,0)
+print p.mirror().at(3,0) print p.flip().at(0,2) print p.gray().at(1,1) print p.crop(1,1,2,2).at(0,0) print p.crop(-1,0,2,2).at(0,0)
+save(p,"图.png") print image("图.png")==p delete("图.png"))rp", R"rp([255,0,0,255]
+[255,255,255,255]
+[0,0,0,0]
+[0,255,0,136]
+1
+0
+0
+1
+8
+6
+[255,64,64,255]
+3,4
+[255,0,0,255]
+[0,255,0,136]
+[0,255,0,136]
+[0,255,0,136]
+[76,76,76,255]
+[255,0,0,255]
+[0,0,0,0]
+1
+)rp");
+        check(R"rp(p=image(9,9,"white") p.move(1,1) p→→4 p↓3 print @p.x,p.y@ print p.at(3,1) print p.at(3,0) print p.at(5,4) print p.at(6,4) print p.at(6,2)
+p.clear("black") p.pen=none p.fill="white" p.circle(4,4,3) print p.at(4,4)[0] print p.at(0,0)[0] print p.at(4,1)[0]>100
+n=0 while i:0→81{n↑(p.data[4*i])} print abs(n/255-9*pi())<0.6
+p.clear("black") p.polygon([[0,0],[8,0],[8,8],[0,8]]) print p.at(4,4)[0])rp", R"rp(5,4
+[0,0,0,255]
+[255,255,255,255]
+[0,0,0,255]
+[255,255,255,255]
+[255,255,255,255]
+255
+0
+1
+1
+255
+)rp");
+        check(R"rp(p=image(8,8,"white") print p.blur(2).at(3,3) print p.sharpen()==p print p.bright(0.5).at(0,0) print p.fade(0).at(0,0) print p.contrast(0).at(0,0) print p.resize(3,2)==image(3,2,"white")
+print color("#f80") print color("Red") print color([1,2,3]) print p.convolve([[0,0,0],[0,1,0],[0,0,0]])==p)rp", R"rp([255,255,255,255]
+1
+[128,128,128,255]
+[255,255,255,0]
+[128,128,128,255]
+1
+[255,136,0,255]
+[255,0,0,255]
+[1,2,3,255]
+1
+)rp");
+        checkError(R"rp(image("a"))rp", "无法");
+        checkError(R"rp(image(bytes("abc")))rp", "不是 PNG");
+        checkError(R"rp(x=image(2,2).png() image(slice(x,0,50)))rp", "不完整");
+        checkError(R"rp(image(0,1))rp", "正整数");
+        checkError(R"rp(color("rd"))rp", "不认识颜色");
+        checkError(R"rp(save(image(1,1),"a.jpg"))rp", "只能写成 .png");
+        checkError(R"rp(p=image(9,9) write("假字体.ttf","这不是一个字体文件，只是一段文字") p.font="假字体.ttf" p.text(0,0,"a",5))rp", "不是 TrueType");
+        if (std::filesystem::exists("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")) {
+            check("p=image(60,20,\"white\") p.text(1,1,\"H\",16) n=0 while i:0→1200{n↑(p.data[4*i]<128)} print 20<n<80 print p.measure(\"HH\",16)==2*p.measure(\"H\",16) print p.measure(\"a\\nbbb\",9)==p.measure(\"bbb\",9)", "1\n1\n1\n");
+        }
+    }
+
+    void testInterface() {
+        const std::string page = R"rp(struct app{
+    ↑
+    n
+    name=""
+    k=30
+    big
+    todo=[]
+    ↑
+    ↑ put{if name!=""{todo←←←name name=""}}
+    ↑ take i ↓{todo=[] n=i}
+    ↑ bad{x=0+"a"}
+    secret=5
+    ↑ view r ↑{r=heading(n)/(field("name","名字","put")+button("加","put")+button("取","take",7))/str(todo) if n→8{r=field("secret")}}
+}
+x=app() global w=screen(meta{x},{"title":"<T>"})
+send s ↓,r ↑{d=connect("127.0.0.1",w.port) d←←←(s) w.step(1) w.step(1) r=d.line()}
+ev s ↓,r ↑{r=send("POST /event HTTP/1.1\r\nHost: localhost\r\nX-RP: 1\r\nConnection: close\r\nContent-Length: "+str(len(bytes(s)))+"\r\n\r\n"+s)}
+global c=connect("127.0.0.1",w.port) c←←←"GET /stream HTTP/1.1\r\nHost: localhost\r\n\r\n" w.step(1) w.step(1)
+shown{
+    s=c.line() while starts(s,"data")==0{s=c.line()} r=parse(slice(s,6)) print r.html if r.error!=""{print r.error}
+}
+)rp";
+        check(page + R"rp(shown print w.pages() ev("{\"set\":\"name\",\"value\":\"<b>\"}") shown ev("{\"call\":\"put\"}") shown print x.todo ev("{\"call\":\"bad\"}") shown
+ev("{\"call\":\"take\",\"arg\":7}") shown ev("{\"set\":\"k\",\"value\":\"7.5\"}") ev("{\"set\":\"big\",\"value\":true}") ev("{\"set\":\"secret\",\"value\":1}") ev("{\"call\":\"secret\"}") print x
+print send("POST /event HTTP/1.1\r\nHost: localhost\r\n\r\n") print send("GET / HTTP/1.1\r\nHost: evil.com\r\n\r\n") print send("GET / HTTP/1.1\r\nHost: localhost:80\r\n\r\n")
+c.close() w.step(1) print w.pages())rp", R"rp(<div class="column"><h1>0</h1><div class="row"><input data-set="name" type="text" placeholder="名字" aria-label="名字" data-call="put" value=""><button data-call="put">加</button><button data-call="take" data-arg="[7]">取</button></div><span>[]</span></div>
+1
+<div class="column"><h1>0</h1><div class="row"><input data-set="name" type="text" placeholder="名字" aria-label="名字" data-call="put" value="&lt;b&gt;"><button data-call="put">加</button><button data-call="take" data-arg="[7]">取</button></div><span>[]</span></div>
+<div class="column"><h1>0</h1><div class="row"><input data-set="name" type="text" placeholder="名字" aria-label="名字" data-call="put" value=""><button data-call="put">加</button><button data-call="take" data-arg="[7]">取</button></div><span>[&quot;&lt;b&gt;&quot;]</span></div>
+["<b>"]
+错误 第 11 行：无法对整数和字符串进行算术运算
+<div class="column"><h1>0</h1><div class="row"><input data-set="name" type="text" placeholder="名字" aria-label="名字" data-call="put" value=""><button data-call="put">加</button><button data-call="take" data-arg="[7]">取</button></div><span>[&quot;&lt;b&gt;&quot;]</span></div>
+第 11 行：无法对整数和字符串进行算术运算
+<div class="column"><h1>7</h1><div class="row"><input data-set="name" type="text" placeholder="名字" aria-label="名字" data-call="put" value=""><button data-call="put">加</button><button data-call="take" data-arg="[7]">取</button></div><span>[]</span></div>
+app{n:7,name:"",k:7.5,big:1,todo:[]}
+HTTP/1.1 403 -
+HTTP/1.1 403 -
+HTTP/1.1 200 OK
+0
+)rp");
+        check(R"rp(e=label("a")+"b"+label(3) print len(e.items) g=e/heading(1) print len(g.items) f=e+image(1,1) print f.items[3].tag print len(e.items)
+print label(1).style({"color":"red","width":9,"opacity":0.5}).attributes.style print grid([["a"],[none]]).items[0].items[1].items[0].tag)rp", R"rp(3
+2
+img
+3
+color:red;width:9px;opacity:0.5;
+td
+)rp");
+        checkError(R"rp(struct a{x} y=a() screen(meta{y}))rp", "应有公有的函数 view");
+        checkError(R"rp(screen(label(1),{"prt":1}))rp", "不认识选项");
+        checkError(R"rp(link("a","javascript:x"))rp", "不能使用");
+    }
+
     // command 把 .ll 与运行时库 library 编译并链接为可执行文件。比较标准输出、标准错误和退出码
     void testCompiled(const std::string& command, const std::string& library) {
         const auto directory = std::filesystem::temp_directory_path() / ("rp-llvm-" + std::to_string(std::random_device{}()));
@@ -2401,6 +2647,10 @@ int main(int argc, char* argv[]) {
     testWorkbook();
     testOperators();
     testCursor();
+    testNetwork();
+    testFetch();
+    testImages();
+    testInterface();
     testSyntaxErrors();
     if (argc > 1) testDocument(document);
     if (argc > 3) testCompiled(argv[2], argv[3]);

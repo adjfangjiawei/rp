@@ -159,6 +159,16 @@ namespace rp {
 
         // 执行已求出参数的函数。对象改变之后调用 Watch::function，以及执行重载的运算符，都要用到它
         std::function<Value(Invocation&, bool needResult)> invoke;
+
+        // 执行 function 所指的函数，其中的错误不使程序停止，而是返回 failure；已作的修改保留。
+        // mark 记下 Runtime 以外的求值过程，返回的函数在出错后恢复到那里，可以没有
+        struct Outcome {
+            Value value;
+            std::optional<Error> failure;
+        };
+        Outcome attempt(const Meta& function, const std::vector<Value>& arguments, bool needResult, Location location);
+        std::function<std::function<void()>()> mark;
+        static Runtime* current;  // 最近建立的，供标准库的底层函数使用
         Value reflect(const Invocation& invocation);
         Ref memberCell(Value value, bool json);  // value 是刚由 member() 得到的；是变量时返回它的单元，以供绑定
         void bindMember(const Path& target, Value value);  // target bind k.member("a")
@@ -277,6 +287,7 @@ namespace rp {
         static bool isInside(const Place& place, long extra = 0);
         static void addMethodForm(Object& members, const Method& method);
         void localize(const std::string& name);
+        void unwind(size_t depth, size_t levels, int scratch);  // 出错后，放弃这之后的函数、初始化和临时变量
         void useScratch(Arrow& arrow, Value value);
         void writeBack(const Arrow& arrow);
         Value tupleOf(const std::vector<Slot>& slots);

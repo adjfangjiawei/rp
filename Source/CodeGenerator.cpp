@@ -201,6 +201,14 @@ namespace rp {
                 return functions;
             }
 
+            // 标准库的结构体用到时才生成，基结构体须在前面
+            void request(const StructDef& structure) {
+                if (!structure.library || requested.count(&structure)) return;
+                if (structure.base) request(*structure.base);
+                requested.insert(&structure);
+                library.push_back({nullptr, &structure});
+            }
+
             std::string generateStruct(const StructDef& structure) {
                 const std::string global = typeName(structure);
                 globals += global + " = internal global ptr null\n";
@@ -1115,7 +1123,7 @@ namespace rp {
             void evaluateCall(const Call& target, const std::string& out) {
                 if (target.method) return evaluateMethod(target, out);
                 if (target.structure) {
-                    if (target.structure->library && requested.insert(target.structure).second) library.push_back({nullptr, target.structure});
+                    request(*target.structure);
                     const std::string type = define("load ptr, ptr " + typeName(*target.structure));
                     call("rp_create", {out, type, line(target.location), column(target.location)});
                     return;
