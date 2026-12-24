@@ -1,0 +1,335 @@
+#pragma once
+
+#include <cstdint>
+#include <deque>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <ostream>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+#include "AST.h"
+
+namespace rp {
+
+    // 变量和各种运算的语义，由解释器和编译出的程序共用。所有变量共用一个作用域，运行时错误抛出 Error。
+    // 传入的路径都已求出下标，不再含有表达式。不存在的位置读到缺省值：值为0，键名为 ""
+    class Runtime {
+      public:
+        explicit Runtime(std::ostream& output);
+
+        // 元组中的一项：变量，或者一个值
+        struct Slot {
+            std::optional<Path> path;
+            Value value;
+        };
+
+        // 求值得到的操作数：变量、与元组各项绑定的多个变量，或者一个值
+        struct Operand {
+            const Path* path = nullptr;  // 指向语法树或常量中的路径，免去复制
+            std::optional<Path> storage;
+            std::vector<Slot> slots;
+            Value value;
+
+            Operand() = default;
+            Operand(Value value) : value(std::move(value)) {}
+            Operand(const Path* path) : path(path) {}
+            Operand(Path path) : storage(std::move(path)) {}
+
+            bool isPath() const { return path || storage; }
+            const Path& ref() const { return storage ? *storage : *path; }
+        };
+
+        // 正在执行的箭头串：左侧已求值，右侧还没有
+        struct Arrow {
+            const int* ops = nullptr;
+            size_t count = 0;
+            Location location;
+            Operand target;
+            bool variable = false;     // 左侧是变量
+            std::vector<Slot> bound;   // 左侧是元组时，与各项绑定的变量
+            std::vector<size_t> sizes;  // 各项占用的个数
+            Value initial;              // 求右侧之前的值
+            int scratchBegin = 0;
+
+            bool modifies(size_t begin) const;
+        };
+
+        // 正在构造的对象字面量
+        struct ObjectBuilder {
+            std::shared_ptr<Object> object = std::make_shared<Object>();
+            std::unordered_map<std::string, size_t> index;
+            bool stable = true;  // 含有绑定的键时，键名在求值过程中可能变化，不能使用 index
+            Member pending;      // 已确定键名，等待它的值
+            Location location;
+        };
+
+        void print(const Value& value, Location location);
+
+        // 运算
+        Value arithmetic(BinaryOp op, const Value& lhs, const Value& rhs, Location location);
+        Value negate(const Value& value, Location location);
+        static bool truth(const Value& value, Location location);
+        static long long rangeBound(const Value& value, Location location);
+
+        // 函数调用：依次求出各个参数，enter 之后执行函数体，再用 leave 返回
+        struct Argument {
+            std::string name;
+            bool output = false;
+            Ref cell = nullptr;        // 输出参数处的变量还不存在时为空，在函数内同样不存在
+            std::optional<Path> path;  // 输出到调用处的变量
+            bool byte = false;         // 是一个字节，返回时总要写回
+        };
+        // 哪些名字不是局部变量，每个函数一份。初始化中写有 global 的 while、if 也各有一份，只用 statics
+        struct Scope {
+            std::unordered_set<std::string> outer;           // 即函数外的变量
+            std::unordered_set<std::string> members;         // 当前实例的变量
+            const StructType* type = nullptr;                // 所在的结构体，可以访问它的私有成员
+            std::unordered_map<std::string, Scope*> captured;  // 外层函数专有的变量
+            std::unordered_map<std::string, Ref> statics;  // 专有的变量，各次执行共用，还不存在的为空
+            bool started = false;
+            bool library = false;  // 标准库的函数
+
+            // 只有第一次返回真，此时应执行其中的 global 语句
+            bool start() { return !std::exchange(started, true); }
+        };
+        // 错误发生在标准库的函数中时，改为调用它的位置
+        Location locate(Location location) const;
+        Scope* newScope() { return &scopes.emplace_back(); }
+
+        static Argument inputArgument(std::string name, Value value);
+        Argument outputArgument(std::string name, const Path* path);  // path 为空表示省略
+        void enter(Scope* scope, std::vector<Argument> arguments, Location location, std::shared_ptr<Struct> self = nullptr);
+        Value leave(bool needResult);  // 结果为各输出参数的值，多个时是元组
+
+        // 结构体。code 和 declare 由使用者解释：语法树中的函数，或编译出的函数的地址
+        struct Method {
+            struct Parameter {
+                std::string name;
+                bool output;
+            };
+            std::string name;
+            bool isPublic;
+            Scope* scope;
+            std::uintptr_t code;
+            std::uintptr_t declare;
+            std::vector<Parameter> parameters;
+        };
+        struct Type : StructType {
+            std::vector<Method> methods;  // 不含基结构体的
+            Scope* scope = nullptr;       // 为变量赋初值的函数，没有时为空
+            std::uintptr_t code = 0;
+        };
+        Type* newType(std::string name, const Type* base);
+        static void addField(Type* type, std::string name, bool isPublic);
+        static std::shared_ptr<Struct> create(const Type* type);  // 各变量都是 0
+        static std::vector<const Type*> initializers(const Type* type);  // 需要执行 code 的结构体，基结构体在前
+
+        std::shared_ptr<Struct> self() const { return frames.empty() ? nullptr : frames.back().self; }
+
+        // 带类型的声明 h j=…，值须属于这个类型
+        static void checkType(const Value& value, const Type* type, Location location);
+        static void checkType(const Value& value, const EnumType* type, Location location);
+
+        Value meta(const Operand& operand, Location location);  // meta{x}
+
+        // 调用实例的函数：begin，依次求出参数，enterMethod 之后执行函数体，再用 leave 返回。
+        // meta 自己的函数没有 method，求出参数后用 reflect 得到结果
+        struct Invocation {
+            const Method* method;
+            std::shared_ptr<Struct> self;
+            Location location;
+            bool omitted;     // 省略了输出参数
+            size_t next = 0;  // 下一个形式参数
+            std::vector<Argument> arguments;
+            bool named = false;              // 有按名字传入的参数，此时 arguments 与形式参数一一对应，未传入的没有名字
+            std::optional<Meta> meta;
+            std::string name;           // meta 的函数
+            std::vector<Value> values;  // 它的参数
+        };
+        static constexpr size_t named = static_cast<size_t>(-1);
+        // count 为 named 时表示有按名字传入的参数。base 为空表示当前实例；fixed 不为空时执行其中的函数，而不按实例的类型查找
+        Invocation beginMethod(const Operand* base, const std::string& name, size_t count, const Type* fixed, bool needResult, Location location);
+        void addArgument(Invocation& invocation, const Operand& operand, Location location, const std::string& name = "");
+        void enterMethod(Invocation& invocation);
+
+        // 执行已求出参数的函数。对象改变之后调用 Watch::function，以及执行重载的运算符，都要用到它
+        std::function<Value(Invocation&, bool needResult)> invoke;
+
+        // 执行 function 所指的函数，其中的错误不使程序停止，而是返回 failure；已作的修改保留。
+        // mark 记下 Runtime 以外的求值过程，返回的函数在出错后恢复到那里，可以没有
+        struct Outcome {
+            Value value;
+            std::optional<Error> failure;
+        };
+        Outcome attempt(const Meta& function, const std::vector<Value>& arguments, bool needResult, Location location);
+        std::function<std::function<void()>()> mark;
+        static Runtime* current;  // 最近建立的，供标准库的底层函数使用
+        Value reflect(const Invocation& invocation);
+        Ref memberCell(Value value, bool json);  // value 是刚由 member() 得到的；是变量时返回它的单元，以供绑定
+        void bindMember(const Path& target, Value value);  // target bind k.member("a")
+
+        // 初始化改动的变量在 endLocals 之前换成副本，restoreLocals 时恢复；专有的变量除外。
+        // scope 可以为空，在 restoreLocals 之前其中的变量可见；返回是否第一次执行
+        bool beginLocals(Scope* scope);
+        void endLocals();
+        void restoreLocals();
+
+        // load 的结果与变量无关；view 对变量不作复制，只能在变量被修改之前使用
+        Value load(const Operand& operand);
+        Value view(const Operand& operand);
+        Value copyOf(const Path& path);
+        Value read(const Path& path);
+
+        // 不含下标的变量是整数时，返回它的地址，否则为空。writable 表示要修改它，此时也不能有其他需要处理的事情
+        long long* integerCell(const Path& path, bool writable);
+
+        // a←→b、a→←b 与元组
+        void appendSlots(std::vector<Slot>& slots, const Operand& operand);
+        void appendSwapped(std::vector<Slot>& slots, const Operand& operand);
+        static void appendValue(Value& tuple, const Value& value);
+
+        // 箭头串。ops 须在 finishArrow 之前保持有效；没有右侧时 amount 为空
+        Arrow beginArrow(Operand left, const int* ops, size_t count, Location location);
+        Value finishArrow(Arrow& arrow, const Operand* amount, bool needResult);
+        Value insert(const Value& container, const Value& element, Location location);  // a←←←x
+        Value remove(const Value& container, const Value* element, Location location);  // a→→→x，没有 x 时移除最后一个
+
+        // 单独的 → ←。state 是当前的左侧，每一步之后变为下一步的左侧
+        void flowClear(const Operand& state);
+        // 没有右侧的 a→、a←，只有重载过才有别的效果
+        void flowAlone(Operand& state, bool right, Location location);
+        void flowAssign(Operand& state, Operand target, Location location);
+        void flowTake(Operand& state, Operand source, Location location);
+
+        // JSON 字面量
+        Ref itemOf(const Operand& operand, Location location);  // 作为数组元素或对象的值
+        void objectKey(ObjectBuilder& builder, const std::string& name, bool quoted, bool bound, Location location);
+        void objectValue(ObjectBuilder& builder, Ref value);
+
+        Value access(Value base, const Path& path);
+        void setIndex(Segment& segment, const Value& index, Location location);
+
+        // 赋值与绑定。toValue 为真时总是指向值而不是键名
+        void write(const Path& path, Value value, bool toValue);
+        void reset(const Path& path, bool toValue);                             // path=
+        void assignPath(const Path& target, const Path& source, bool toValue);  // target=source，保留内部的绑定关系
+        bool isFresh(const Path& target) const;  // 求右侧之前调用，结果传给 assign
+        void assign(const Path& target, Value value, bool toValue, bool fresh);
+        Ref link(const Path& path, bool json);  // 取得单元本身以供共用，不存在则补上。json 表示要放入数组或对象
+        void bindCell(const Path& target, const Ref& cell, const Value& value);
+        void bind(const Path& left, const Path& right);
+
+      private:
+        // 路径所指的单元；ref 为空表示不存在。key 表示指向的是键名而不是值
+        struct Place {
+            Ref* ref = nullptr;
+            bool key = false;
+            bool json = false;  // 直接在数组、对象或元组中，不能存放元组
+            bool byte = false;  // 指的是 ref 中的一个字节，它没有自己的单元；下标在 position
+            long long position = 0;
+        };
+
+        std::ostream& output;
+        CellTracker tracker;
+        using Variables = std::unordered_map<std::string, Ref>;
+        Variables globals;
+        unsigned long long epoch;    // 移除变量或进出函数时更换，使各路径中的缓存失效
+        unsigned long long removals = 0;  // 移除变量的次数
+
+        Ref reflected;             // 刚由 member() 取得的变量
+
+        std::deque<Scope> scopes;  // 地址不变
+        std::deque<Type> types;    // 同上
+
+        // 正在执行的函数，只有最内层的变量可见
+        struct Frame {
+            Scope* scope;
+            Variables locals;  // 参数和局部变量，还不存在的为空
+            std::vector<Argument> outputs;
+            Location location;
+            unsigned long long epoch;  // 调用者的，返回时若没有移除过变量就恢复
+            unsigned long long removals;
+            std::shared_ptr<Struct> self;  // 结构体的函数的当前实例
+        };
+        std::deque<Frame> frames;  // 地址不变
+        std::intptr_t stack;       // 建立时的栈位置
+        int scratchCount = 0;  // 正在使用的临时变量个数
+
+        // 各层初始化改动的变量及其原来的单元，原来没有时为空
+        struct Locals {
+            struct Entry {
+                Variables* scope;
+                std::string name;
+                Ref cell;
+            };
+            std::vector<Entry> entries;
+            size_t depth;        // 所在的函数层数
+            Scope* scope;        // 这条语句专有的变量，可以为空
+            bool active = true;  // 初始化还没有结束
+        };
+        std::vector<Locals> saved;
+        int localizing = 0;  // active 的层数
+
+        static unsigned long long nextEpoch();
+        void invalidate();  // 移除变量之后调用
+        Variables& scopeOf(const std::string& name);
+        const Variables& scopeOf(const std::string& name) const;
+        bool exists(const std::string& name) const;
+        void erase(Variables& scope, const std::string& name);
+        Ref* findVariable(const Path& path);  // 只看变量名，不存在时为空
+        const StructType* currentType() const { return frames.empty() ? nullptr : frames.back().scope->type; }
+        // 不能存放元组：在 JSON 中，或与 JSON 中的单元共用。extra 为调用处另外持有的次数
+        static bool isInside(const Place& place, long extra = 0);
+        static void addMethodForm(Object& members, const Method& method);
+        void localize(const std::string& name);
+        void unwind(size_t depth, size_t levels, int scratch);  // 出错后，放弃这之后的函数、初始化和临时变量
+        void useScratch(Arrow& arrow, Value value);
+        void writeBack(const Arrow& arrow);
+        Value tupleOf(const std::vector<Slot>& slots);
+        // 元组和项数相同的数组逐项赋值，其他的值赋给每一项。sizes 为各项占用的个数，默认都是1
+        void spread(const Value& value, const std::vector<Slot>& targets, Location location, const std::vector<size_t>& sizes = {});
+        void swap(const Path& left, const Path& right);
+
+        // 修改 Object::watch 不为空的对象时先用 note 记下，每次写入完成后由 sync 依次通知。通知过程中的修改不再通知
+        struct Change {
+            std::shared_ptr<Object> object;
+            std::optional<std::string> key;  // 为空时表示可能有多处改变
+            Location location;
+        };
+        std::vector<Change> changes;
+        bool notifying = false;
+        std::shared_ptr<Object> live;  // walk 最近进入的这种对象，以及其中的键
+        std::string liveKey;
+        std::unordered_map<const Cell*, std::pair<std::weak_ptr<Object>, std::string>> watched;  // 与这种对象共用的单元
+        void note(const std::shared_ptr<Object>& object, std::optional<std::string> key, Location location);
+        void touch(const Cell& cell, Location location);
+        void share(const Place& place);  // place 刚由 locate 得到，它的单元将与别处共用
+        void sync();
+        void store(Cell& cell, Value value, Location location);
+        // 用箭头修改映射到文件的字节时，改的是文件，而不是换成另一个值
+        Value keepMapping(const Path& target, Value value, Location location);
+
+        // 重载的运算符是名字为 "(+)" 的函数。这几个函数的结果为空时表示没有重载
+        std::optional<Value> overload(BinaryOp op, const Value& lhs, const Value& rhs, Location location);
+        // 箭头原地修改 value 中的实例，target 指向它；没有右侧时 amount 为空。结果是输出参数，没有时是实例本身
+        std::optional<Value> overloadArrow(int op, const Operand& target, const Value& value, const Value* amount, Location location);
+        Value callOperator(const Operand& target, const Method& method, const Value* argument, Location location);
+
+        Value detach(const Value& value, Location location);  // 与原值不共用单元的副本
+        Ref keyOf(const std::string& name, bool quoted, bool link, Location location);
+
+        // create 为真时补上缺少的变量、键和数组元素
+        Place locate(const Path& path, bool create, bool toValue = false);
+        // 从 place 开始逐段进入；created 表示 place 是刚补上的
+        Place walk(Place place, bool created, const Path& path, bool create, bool toValue);
+        long long indexOf(const Segment& segment, Location location);
+        Place descend(Value& container, const Segment& segment, Location location, bool create);
+        static Value valueAt(const Place& place, const Path& path);
+    };
+
+}  // namespace rp

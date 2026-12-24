@@ -1,0 +1,349 @@
+// 标准库：网络。C++ 只提供套接字和 TLS，HTTP 的各个部分都在这里
+
+// ---- 网址 ----
+
+// 除 keep 中的字符外，各个字节写作 %XX
+_quoteurl s ↓,keep ↓,r ↑{
+    global hexes=array("0123456789ABCDEF")
+    b=bytes(str(s)) a=[]
+    while i:0→len(b){c=b[i] a[i]=chr(c%128) if (c>127)+(has(keep,a[i])==0){a[i]="%"+hexes[c/↑16]+hexes[c%16]}}
+    r=join(a)
+}
+_plainurl r ↑{global keep={"-":1,"_":1,".":1,"~":1} if len(keep)=4{while i:0→128{c=chr(i) if isalpha(c)+isdigit(c){keep[c]=1}}} r=keep}
+// 网址中有意义的字符也保留
+_safeurl r ↑{global safe={} if len(safe)=0{a=array("!#$%&'()*+,-./:;=?@_~[]") safe=merge(_plainurl(),object(zip(a,a)))} r=safe}
+_unquote s ↓,r ↑{
+    global digits={"0":0,"1":1,"2":2,"3":3,"4":4,"5":5,"6":6,"7":7,"8":8,"9":9,"a":10,"b":11,"c":12,"d":13,"e":14,"f":15}
+    p=split(s,"%") a=[] while i:0→len(p){a[i]=bytes(p[i])}
+    r=a[0] while i:1→len(a){
+        b=a[i] high=get(digits,lower(_decode(slice(b,0,1)))) low=get(digits,lower(_decode(slice(b,1,2))))
+        if (high==none)+(low==none){r←←←"%" r←←←b} else{r←←←(high*16+low) r←←←slice(b,2)}
+    }
+    r=_decode(r)
+}
+encodeurl s ↓,r ↑{r=_quoteurl(s,_plainurl())}
+decodeurl s ↓,r ↑{_text(s) r=_unquote(s)}
+// 对象变成 a=1&b=2，这样的字符串变成对象
+query x ↓,r ↑{
+    if type(x)="对象"{
+        a=pairs(x) while i:0→len(a){a[i]=encodeurl(a[i][0])+"="+encodeurl(a[i][1])}
+        r=join(a,"&")
+    } else{
+        _text(x) a=split(replace(x,"+"," "),"&") r={}
+        while i:0→len(a){if a[i]!=""{k=find(a[i],"=") if k=none{k=len(a[i])} name=_unquote(slice(a[i],0,k)) r[name]=_unquote(slice(a[i],k+1))}}
+    }
+}
+// 网址的各个部分。path 含有 ? 之后的部分，中文等已写作 %XX
+parseurl url ↓,r ↑{
+    _text(url) url=split(url,"#")[0]
+    k=find(url,"://") scheme="http" if k!=none{scheme=lower(slice(url,0,k)) url=slice(url,k+3)}
+    if _in(scheme,{"http","https"})=0{error("只支持 http 和 https，不能是 '"+scheme+"'")}
+    a=array(url) while (i<len(a))*(get(a,i)!="/")*(get(a,i)!="?"){i↑}
+    host=slice(url,0,i) path=_quoteurl(slice(url,i),_safeurl()) if starts(path,"/")=0{path="/"+path}
+    port=80 if scheme="https"{port=443}
+    name=host rest=last(split(host,"]")) k=find(rest,":")  // [::1]:80 中方括号之后的才是端口
+    if k!=none{k=k+len(host)-len(rest) name=slice(host,0,k) port=number(slice(host,k+1))}
+    if (name=="")+(type(port)!="整数"){error("网址 '"+url+"' 不正确")}
+    r={"scheme":scheme,"host":name,"port":port,"path":path}
+}
+
+// ---- 连接 ----
+
+// c←←←x 发送，c→→→ 收到的一段字节，对方断开后为 none。副本是同一个连接
+struct 连接{
+    ↑
+    host="";port=0
+    timeout=30         // 等待的秒数，负数为一直等
+    ↑
+    id=0
+    ↑ attach n ↓{id=n}
+    (←←←) x ↓{if id=0{error("还没有连接")} if _send(id,x,timeout)=0{error("无法发送，连接已断开或超时")}}
+    (→→→) r ↑{
+        if id=0{error("还没有连接")}
+        r=_receive(id,65536,timeout) if r==0{error("等待 "+str(timeout)+" 秒后仍没有收到内容")}
+    }
+    more r ↑{r=_receive(id,65536,timeout) if r==0{error("等待 "+str(timeout)+" 秒后仍没有收到内容")}}
+    ↑ line r ↑{  // 一行，不含换行符
+        b=bytes(0) x=more()
+        while x!=none{
+            k=_find(x,"\n") if k=none{b←←←x x=more()} else{b←←←_slice(x,0,k) _unread(id,_slice(x,k+1,len(x))) x=none ended=1}
+        }
+        r=none if ended+len(b){r=_decode(b) if ends(r,"\r"){r=slice(r,0,len(r)-1)}}
+    }
+    ↑ take n ↓,r ↑{  // n 个字节，断开时可能不足
+        r=bytes(0) while len(r)<n{x=_receive(id,n-len(r),timeout) if x==0{error("等待超时")} if x=none{n=0} else{r←←←x}}
+    }
+    ↑ rest r ↑{r=bytes(0) x=more() while x!=none{r←←←x x=more()}}  // 直到断开
+    ↑ ready r ↑{r=len(_wait([id],0))}                              // 现在是否有内容可读
+    ↑ close{_close(id)}
+}
+_connection x ↓,where ↓,r ↑{
+    if type(x)="字符串"{error(where+"："+x)}
+    r=连接() r.host=x[1] r.port=x[2] r.attach(x[0])
+}
+connect host ↓,port ↓,r ↑{r=connect(host,port,0)}
+connect host ↓,port ↓,secure ↓,r ↑{r=_connection(_dial(host,port,secure,30),"无法连接 "+host+":"+str(port))}
+
+// s→→→ 取出一个新的连接，超时后为 none
+struct 监听{
+    ↑
+    port=0;timeout=-1
+    ↑
+    id=0
+    ↑ attach n ↓{id=n}
+    (→→→) r ↑{r=_accept(id,timeout) if r!=none{r=_connection(r,"无法接受连接")}}
+    ↑ close{_close(id)}
+}
+listen port ↓,r ↑{r=listen("127.0.0.1",port)}
+listen host ↓,port ↓,r ↑{
+    x=_listen(host,port) if type(x)="字符串"{error("无法使用端口 "+str(port)+"："+x)}
+    r=监听() r.port=x[2] r.attach(x[0])
+}
+
+// ---- HTTP 消息 ----
+
+struct 消息{
+    ↑
+    headers={}          // 名字都是小写
+    body=bytes(0)
+    text r ↑{r=_decode(bytes(body))}
+    data r ↑{           // 按内容的类型，JSON 或表单变成对象
+        if find(str(get(headers,"content-type","")),"form-urlencoded")!=none{r=query(text())} else{r=parse(text())}
+    }
+    ↑
+}
+struct 响应↑消息{
+    ↑
+    status=200
+    url=""
+    ok r ↑{r=200<=status<300}
+    ↑
+}
+struct 请求↑消息{
+    ↑
+    method="GET"
+    path="/"            // 已还原 %XX，不含 ? 之后的部分
+    rest=""             // 路径中函数名之后的部分
+    query={}
+    ↑
+}
+
+// 逐段加入收到的内容，得到一个完整的消息后 ready 为 1；内容不正确时 bad 是原因
+struct _http{
+    ↑
+    ready=0
+    bad=""
+    first=""
+    headers={}
+    body=bytes(0)
+    response=0          // 响应可以没有长度，到断开时为止
+    bodyless=0          // HEAD 的响应没有正文
+    limit=1073741824
+    active=0            // 最近收到内容的时间
+    started r ↑{r=len(data)}
+    ↑
+    data=bytes(0); at=none; size=none; chunked=0
+
+    ↑ next{  // 准备下一个消息
+        ready=0 at=none size=none chunked=0 headers={} body=bytes(0) advance()
+    }
+    ↑ feed x ↓{
+        if x=none{
+            if at==none{bad="连接已断开"} else (size==none)*(chunked==0){body=_slice(data,at,len(data)) ready=1} else{bad="内容不完整，连接已断开"}
+        } else{data←←←x advance()}
+    }
+    advance{
+        if at=none{
+            k=_find(data,"\r\n\r\n") if k!=none{head(_decode(_slice(data,0,k))) data=_slice(data,k+4,len(data)) at=0} else len(data)>65536{bad="首部过长"}
+        }
+        if (at!=none)*(ready==0)*(bad==""){
+            if chunked{chunks()} else size!=none{if len(data)>=size{body=_slice(data,0,size) finish(size)}} else len(data)>limit{bad="内容过长"}
+        }
+    }
+    finish end ↓{data=_slice(data,end,len(data)) ready=1}
+    head s ↓{
+        a=split(s,"\r\n") first=a[0]
+        while i:1→len(a){k=find(a[i],":") if k!=none{
+            name=lower(trim(slice(a[i],0,k))) v=trim(slice(a[i],k+1))
+            if has(headers,name){v=headers[name]+", "+v} headers[name]=v
+        }}
+        if response=0{size=0}
+        chunked=ends(lower(get(headers,"transfer-encoding","")),"chunked")
+        if chunked{size=none} else has(headers,"content-length"){
+            size=headers["content-length"] if isdigit(size)*(len(size)<16){size=int(size)} else{bad="content-length 不正确" size=0}
+            if size>limit{bad="内容过长"}
+        }
+        if response{
+            code=get(split(first),1,"") if _in(code,{"204","304"})+bodyless{size=0 chunked=0}
+            if starts(code,"1"){size=0 chunked=0}
+        }
+    }
+    chunks{
+        while more=1;more{
+            more=0 k=_find(data,"\r\n",at)
+            if k!=none{
+                n=lower(trim(split(_decode(_slice(data,at,k)),";")[0]))
+                if (n=="")+(len(n)>8)+(set(n)-set("0123456789abcdef")!={,}){bad="分段的长度不正确"} else{
+                    n=frombase(n,16)
+                    if n=0{k=_find(data,"\r\n\r\n",k) if k!=none{finish(k+4)}} else len(body)+n>limit{bad="内容过长"} else len(data)>=k+n+4{
+                        body←←←_slice(data,k+2,k+2+n) at=k+n+4 more=1
+                    }
+                }
+            }
+        }
+    }
+}
+_headers x ↓,r ↑{
+    a=pairs(x) while i:0→len(a){
+        s=str(a[i][0])+": "+str(a[i][1]) if set(s)*{"\r","\n"}!={,}{error("首部中不能有换行")}
+        a[i]=s+"\r\n"
+    }
+    r=join(a)
+}
+// 作为正文时的类型和内容：字符串原样，对象、数组写作 JSON
+_content x ↓,kind ↑,r ↑{
+    t=type(x) kind="application/json" r=x
+    if t="字节"{kind="application/octet-stream" if _find(_slice(x,0,8),"PNG")=1{kind="image/png"}} else t="字符串"{
+        kind="text/plain; charset=utf-8" if starts(ltrim(slice(x,0,99)),"<"){kind="text/html; charset=utf-8"}
+    } else t="图像"{kind="image/png" r=x.png()} else{r=str(x)}
+}
+
+// ---- 客户端 ----
+
+// options 可以有 method、headers、body、query、timeout、redirects。状态不是 200 不算出错
+fetch url ↓,r ↑{r=fetch(url,{})}
+fetch url ↓,options ↓,r ↑{
+    global known={"method","headers","body","query","timeout","redirects"}
+    if set(keys(options))-known!={,}{error("fetch 不认识选项 "+str(set(keys(options))-known))}
+    body=get(options,"body",none) sent=body!=none headers={}
+    method="GET" if sent{method="POST"} method=upper(get(options,"method",method))
+    if isalpha(method)=0{error("method 应为 GET 等")}
+    if sent{_content(body,kind,body) headers["content-type"]=kind}
+    given=pairs(get(options,"headers",{})) while i:0→len(given){k=lower(given[i][0]) headers[k]=given[i][1]}
+    q=get(options,"query",none) if q!=none{mark="?" if has(url,"?"){mark="&"} url=url+mark+query(q)}
+    left=get(options,"redirects",10) timeout=get(options,"timeout",30)
+    while going=1;going{
+        going=0 u=parseurl(url)
+        host=u.host if u.port!=80+363*(u.scheme=="https"){host=host+":"+str(u.port)}
+        x=_dial(replace(replace(u.host,"[",""),"]",""),u.port,u.scheme=="https",timeout)
+        if type(x)="字符串"{error("无法连接 "+host+"："+x)}
+        send=merge({"host":host,"user-agent":"rp","accept":"*/*","accept-encoding":"identity","connection":"close"},headers)
+        size=0 if sent{size=len(bytes(body))} if sent+_in(method,{"POST","PUT","PATCH"}){send["content-length"]=size}
+        id=x[0] _send(id,method+" "+u.path+" HTTP/1.1\r\n"+_headers(send)+"\r\n",timeout) if sent{_send(id,body,timeout)}
+        m=_http() m.response=1 m.bodyless=method=="HEAD"
+        while (m.ready==0)*(m.bad==""){
+            x=_receive(id,1048576,timeout) if x==0{m.bad="等待 "+str(timeout)+" 秒后仍没有收到内容"} else{m.feed(x)}
+            if m.ready{if starts(get(split(m.first),1,""),"1"){m.next()}}  // 100 Continue 之后还有真正的响应
+        }
+        _close(id) if m.bad!=""{error("无法取得 "+url+"："+m.bad)}
+        r=响应() r.url=url r.headers=m.headers r.body=m.body r.status=number(get(split(m.first),1,""))
+        if type(r.status)!="整数"{error("无法取得 "+url+"：对方不是 HTTP 服务")}
+        to=get(m.headers,"location")
+        if (300<r.status<400)*(r.status!=304)*(to!=none)*(left>0){
+            left=left-1 going=1
+            if starts(to,"//"){to=u.scheme+":"+to} else has(to,"://")=0{
+                if starts(to,"/")=0{to=join(split(split(u.path,"?")[0],"/")→→,"/")+"/"+to} to=u.scheme+"://"+host+to
+            }
+            v=parseurl(to) if @v.host,v.port,v.scheme@!=@u.host,u.port,u.scheme@{headers→→→"authorization" headers→→→"cookie"}  // 不把凭证交给别的网站
+            url=to if (r.status<304)*(method!="HEAD"){method="GET" sent=0 headers→→→"content-type"}
+        }
+    }
+}
+post url ↓,x ↓,r ↑{r=fetch(url,{"body":x})}
+download url ↓,path ↓{x=fetch(url) if x.ok()=0{error("无法下载 "+url+"，状态为 "+str(x.status))} write(path,x.body)}
+
+// ---- 服务端 ----
+
+reply status ↓,x ↓,r ↑{r=reply(status,x,{})}
+reply status ↓,x ↓,headers ↓,r ↑{
+    _integer(status) if (100<=status<1000)=0{error("状态应为三位数")}
+    r=响应() r.status=status _content(x,kind,body) r.headers=merge({"content-type":kind},headers) r.body=body
+}
+redirect url ↓,r ↑{r=reply(302,"",{"location":_quoteurl(url,_safeurl())})}
+mime path ↓,r ↑{
+    global kinds={".html":"text/html; charset=utf-8",".htm":"text/html; charset=utf-8",".css":"text/css; charset=utf-8",".js":"text/javascript; charset=utf-8",".json":"application/json",".txt":"text/plain; charset=utf-8",".md":"text/plain; charset=utf-8",".png":"image/png",".jpg":"image/jpeg",".jpeg":"image/jpeg",".gif":"image/gif",".svg":"image/svg+xml",".ico":"image/x-icon",".pdf":"application/pdf",".xlsx":"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}
+    r=get(kinds,lower(extname(path)),"application/octet-stream")
+}
+// 目录 folder 中的文件作为响应，path 来自请求，不能用 .. 离开这个目录
+sendfile folder ↓,path ↓,r ↑{
+    p=split(path,"/") if last(p)=""{p→→ p←←←"index.html"}
+    good=0 if set(p)*{"",".",".."}=={,}{path=folder+"/"+join(p,"/") if has(path,chr(0))=0{good=isfile(path)}}
+    if good{r=reply(200,readbytes(path),{"content-type":mime(path)})} else{r=reply(404,"没有这个文件")}
+}
+
+// target 是结构体的 meta，路径 /a/b 执行其中公有的函数 a，/ 执行 index，都没有时执行 other
+struct 网站{
+    ↑
+    port=0
+    log=0               // 为 1 时打印每个请求
+    ↑
+    id=0; target; members={}; clients={}
+    ↑ start host ↓,at ↓,x ↓{
+        s=_listen(host,at) if type(s)="字符串"{error("无法使用端口 "+str(at)+"："+s)}
+        id=s[0] port=s[2] target=x members=x.form().members
+    }
+    ↑ url r ↑{r="http://127.0.0.1:"+str(port)+"/"}
+    ↑ close{k=keys(clients) while i:0→len(k){_close(int(k[i]))} _close(id) id=0 clients={}}
+
+    // 处理现在能处理的请求，最多等 timeout 秒；r 是处理的个数
+    ↑ step timeout ↓,r ↑{
+        ids=[id] k=keys(clients) now=time()
+        while i:0→len(k){if now-clients[k[i]].active>60{drop(k[i])} else{ids←←←int(k[i])}}
+        ready=_wait(ids,timeout)
+        while i:0→len(ready){
+            if ready[i]=id{enter()} else{r=r+receive(ready[i])}
+        }
+    }
+    ↑ alive k ↓,r ↑{r=has(clients,k)}
+    ↑ run{while id{step(5)}}
+    drop k ↓{_close(int(k)) clients→→→k}
+    enter{
+        x=_accept(id,0) if type(x)="数组"{k=str(x[0]) clients[k]=_http() clients[k].active=time() clients[k].limit=67108864}
+    }
+    receive c ↓,r ↑{
+        k=str(c) x=_receive(c,1048576,0)
+        if x=none{drop(k)} else x!=0{
+            clients[k].active=time() clients[k].feed(x)
+            while going=1;going{
+                going=0 if clients[k].bad!=""{_reply(c,"GET",1,reply(400,clients[k].bad)) drop(k)} else clients[k].ready{
+                    r↑ answer(k) going=has(clients,k)
+                }
+            }
+        }
+    }
+    answer k ↓{
+        a=split(clients[k].first," ") p=split(get(a,1,"/"),"?") h=clients[k].headers
+        q=请求() q.method=a[0] q.path=_unquote(p[0]) q.query=query(join(p←←1,"?")) q.headers=h q.body=clients[k].body
+        close=(lower(get(h,"connection",""))=="close")+(last(a)=="HTTP/1.0") clients[k].next()
+        r=route(q) if log{print format("{} {} {}",[q.method,q.path,r.status])}
+        if keep(k,r){clients[k].active=9999999999} else{if (_reply(int(k),q.method,close,r)==0)+close{drop(k)}}
+    }
+    keep k ↓,x ↓,r ↑{r=0}  // 供 界面.rp 重写：连接留下来，以后再发送
+    route q ↓,r ↑{
+        p=split(q.path,"/") name=get(p,1,"") if name=""{name="index"} q.rest=join(p←←2,"/")
+        if callable(name)=0{q.rest=join(p←←1,"/") name="other"}
+        if callable(name){r=perform(name,q)} else{r=reply(404,"没有这个页面")}
+    }
+    callable name ↓,r ↑{r=0 m=get(members,name) if m!=none{if starts(name,"(")=0{r=has(m,"params")*(m.public==true)}}}
+    // 按名字给出参数：request 是整个请求，其余取自 ? 之后和正文
+    perform name ↓,q ↓,r ↑{
+        f=target.member(name) p=pairs(f.form().params) given=q.query args=[] out=0
+        if len(q.body){x=_try(meta{q}.member("data"),[],1) if type(x[0])="对象"{given=merge(given,x[0])}}
+        while i:0→len(p){if p[i][1]="↓"{if p[i][0]="request"{args←←←q} else{args←←←get(given,p[i][0])}} else{out=1}}
+        x=_try(f,args,out)
+        if len(x)→1{print format("{} 出错，第 {} 行：{}",[q.path,x[2],x[1]]) r=reply(500,"程序出错了")} else out{
+            r=x[0] if r=none{r=reply(404,"没有找到")} else type(r)!="响应"{r=reply(200,r)}
+        } else{r=reply(204,"")}
+    }
+}
+_reply c ↓,method ↓,close ↓,x ↓,ok ↑{
+    body=bytes(x.body) h=merge({"content-length":len(body)},x.headers) if close{h.connection="close"}
+    ok=_send(c,"HTTP/1.1 "+str(x.status)+" "+get({"200":"OK","404":"Not Found","500":"Internal Server Error"},x.status,"-")+"\r\n"+_headers(h)+"\r\n",10)
+    if ok*(method!="HEAD")*len(body){ok=_send(c,body,10)}
+}
+_site x ↓,r ↑{if type(x)="meta"{r=x} else type(x)="对象"{error("应为结构体，不能是对象")} else{r=meta{x}}}
+website host ↓,port ↓,x ↓,r ↑{r=网站() r.start(host,port,_site(x))}
+website port ↓,x ↓,r ↑{r=website("127.0.0.1",port,x)}
+// 一直运行，直到程序被终止
+serve port ↓,x ↓{serve("127.0.0.1",port,x)}
+serve host ↓,port ↓,x ↓{w=website(host,port,x) print w.url() w.run()}

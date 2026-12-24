@@ -1,0 +1,12 @@
+{
+    "configurations": [
+        {
+            "type": "lldb",
+            "request": "launch",
+            "name": "Launch",
+            "program": "${workspaceFolder}/Build/bin/rpc",
+            "args": ["${workspaceFolder}/Example/demo.rp"],
+            "cwd": "${workspaceFolder}",
+        }
+    ]
+}

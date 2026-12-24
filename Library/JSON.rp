@@ -1,0 +1,76 @@
+// 标准库：JSON 文本
+
+// 读取的位置 i 和各个字符 c 是成员，各个函数共用。末尾补一个空字符串，它不等于也不大于任何字符
+struct _reader{
+    c ↑=[]; i
+    bad{error("第 "+str(i+1)+" 个字符不符合 JSON 的格式")}
+    skip{while _blank(c[i]){i↑}}
+    expect h ↓{skip if c[i]!=h{bad} i↑}
+    word w ↓{w=array(w) while j:0→len(w){if c[i+j]!=w[j]{bad}} i↑len(w)}
+
+    // 括号之后、逗号之后是否还有一项，没有时越过结尾的括号
+    begin close ↓,r ↑{i↑ skip;r=c[i]!=close if r=0{i↑}}
+    more close ↓,r ↑{skip;r=c[i]=="," if r=0{if c[i]!=close{bad}} i↑}
+
+    digits r ↑{r="" while "0"<=c[i]<="9"{r↑(c[i]) i↑} if r=""{bad}}
+    number r ↑{
+        s="" if c[i]="-"{s="-" i↑}
+        if c[i]="0"{s↑"0" i↑} else{s=s+digits()}
+        whole=s
+        if c[i]="."{i↑ s=s+"."+digits()}
+        if _in(c[i],{"e","E"}){i↑ s↑"e" if _in(c[i],{"+","-"}){s↑(c[i]) i↑} s=s+digits()}
+        r=float(s) if (s==whole)*(abs(r)<9223372036854775000.0){r=int(s)}  // 超出 64 位的整数成为浮点数
+    }
+
+    hex4 r ↑{
+        global hexes=set("0123456789abcdefABCDEF")
+        s="" while 0→4{if _in(c[i],hexes)=0{bad} s↑(c[i]) i↑}
+        r=frombase(s,16)
+    }
+    escape r ↑{
+        global plain={"n":"\n","t":"\t","r":"\r","b":chr(8),"f":chr(12),"\"":"\"","\\":"\\","/":"/"}
+        if c[i]="u"{
+            i↑ k=hex4()
+            if 55296<=k<56320{  // 用一对编码表示一个字符
+                expect("\\") expect("u") low=hex4()
+                if 56320<=low<57344{k=65536+(k-55296)*1024+low-56320} else{i↓4 bad}
+            } else 56320<=k<57344{bad}
+            r=chr(k)
+        } else{r=get(plain,c[i],"") if r=""{bad} i↑}
+    }
+    text r ↑{
+        expect("\"") part=[]
+        while c[i]!="\""{
+            if c[i]←" "{bad}  // 控制字符，或已到末尾
+            if c[i]="\\"{i↑ part←←←escape()} else{part←←←c[i] i↑}
+        }
+        i↑ r=join(part)
+    }
+
+    ↑ value r ↑{
+        skip;h=c[i]
+        if h="{"{r={} next=begin("}") while next{skip;k=text() expect(":") r←←←{k:value()} next=more("}")}} else h="["{
+            r=[] next=begin("]") while next{r←←←value() next=more("]")}
+        } else h="\""{r=text()} else h="t"{word("true") r=true} else h="f"{word("false") r=false} else h="n"{
+            word("null") r=null
+        } else{r=number()}
+    }
+    ↑ finish{skip if c[i]!=""{bad}}
+}
+parse s ↓,r ↑{_text(s) x=_reader() x.c=array(s)←←←"" r=x.value() x.finish()}
+
+// 分行、每层缩进 4 个空格的 JSON 文本
+pretty x ↓,r ↑{r=_pretty(x,"\n")}
+_pretty x ↓,newline ↓,r ↑{
+    // 单个值，字符串也带引号：放进数组打印，再左右各去掉一个括号
+    quote x ↓,r ↑{r=join(array(str([x]))→→←←)}
+    inner=newline+"    " a=[] p=["",""]
+    if type(x)="对象"{
+        a=pairs(x) p=["{","}"]
+        while i:0→len(a){a[i]=inner+quote(a[i][0])+": "+_pretty(a[i][1],inner)}
+    } else _in(type(x),{"数组","元组"}){
+        a=array(x) p=["[","]"]
+        while i:0→len(a){a[i]=inner+_pretty(a[i],inner)}
+    }
+    if len(a){r=p[0]+join(a,",")+newline+p[1]} else{r=quote(x)}
+}

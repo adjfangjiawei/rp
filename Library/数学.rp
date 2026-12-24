@@ -1,0 +1,85 @@
+// 标准库：数学。名字以 _ 开头的只在标准库内使用；标准库的函数可以重名，按输入参数的个数区分
+
+// x 是否在集合 s 中：从 {x} 中去掉 s 的各项，应当什么也不剩
+_in x ↓,s ↓,r ↑{r={x}-s=={,}}
+_number x ↓{t=type(x) if (t!="整数")*(t!="浮点数"){error("参数应为数字，不能是"+type(x))}}
+_integer x ↓{if type(x)!="整数"{error("参数应为整数，不能是"+type(x))}}
+
+pi r ↑{r=3.14159265358979323846}
+abs x ↓,r ↑{_number(x) r=x if r←0{r=-r}}
+sign x ↓,r ↑{_number(x) r=(x>0)-(x<0)}
+floor x ↓,r ↑{_number(x) r=int(x) if r→x{r↓}}
+ceil x ↓,r ↑{_number(x) r=int(x) if r←x{r↑}}
+round x ↓,r ↑{_number(x) r=int(x) x↓r if x>=0.5{r↑} else x<=-0.5{r↓}}
+// 左移 n 位取整，再移回来；很大的数没有小数部分
+round x ↓,n ↓,r ↑{
+    _number(x) _integer(n)
+    if 0<=n<=15{r=float(x)} else{error("小数位数应为 0 到 15")}
+    if v=float(x)←←n;-4000000000000000<v<4000000000000000{r=float(round(v))→→n}
+}
+clamp x ↓,a ↓,b ↓,r ↑{r=x if r←a{r=a} if r→b{r=b}}
+deg x ↓,r ↑{r=x*180/pi()}
+rad x ↓,r ↑{r=x*pi()/180}
+hypot a ↓,b ↓,r ↑{r=sqrt(a*a+b*b)}
+divmod a ↓,b ↓,q ↑,r ↑{q=a/↑b r=a%b}
+// 向下取整的商，余数不为负
+_split a ↓,b ↓,q ↑,r ↑{q=floor(a/b) r=a-q*b}
+
+gcd a ↓,b ↓,r ↑{_integer(a) _integer(b) while b!=0{a=a%b a←→b} r=abs(a)}
+lcm a ↓,b ↓,r ↑{r=gcd(a,b) if r{r=abs(a/↑r*b)}}
+fact n ↓,r ↑{_integer(n) if n←0{error("阶乘的参数不能是负数")} r=1 while i:1→n+1{r↑↑i}}
+_counts n ↓,k ↓{_integer(n) _integer(k) if min(n,k)←0{error("排列组合的参数不能是负数")}}
+perm n ↓,k ↓,r ↑{_counts(n,k) r=1 while i:n→n-k{r↑↑i}}
+comb n ↓,k ↓,r ↑{_counts(n,k) if k<=n{r=1 while k=min(k,n-k);i:1→k+1{r=r*(n-k+i)/↑i}}}
+powmod a ↓,n ↓,m ↓,r ↑{
+    _integer(a) _integer(n) _integer(m)
+    if (n<0)+(m<1){error("指数不能是负数，模须大于 0")}
+    r=1%m a=(a%m+m)%m
+    while n{if n%2{r=r*a%m} a=a*a%m n=n/↑2}
+}
+// 交换后把 b 加到 r 上，就是下一项
+fib n ↓,r ↑{_integer(n) if n←0{error("项数不能是负数")} b=1 while 0→n{r←→↑b}}
+
+isprime n ↓,r ↑{_integer(n) r=(n==2)+(n>2)*(n%2) while i=3;r*(i<=n/↑i){r=n%i!=0 i↑2}}
+// 小于 n 的所有质数：合数在 composite 中为 1，没有写过的就是 0
+primes n ↓,r ↑{
+    _integer(n)
+    r=[] composite=[] if n→2{composite[n]=1}
+    if n→2{while i:2→n{if composite[i]==0{r←←←i if i<=n/↑i{while j=i*i;j<n{composite[j]=1 j↑i}}}}}
+}
+// 从小到大的质因数
+factors n ↓,r ↑{
+    _integer(n)
+    if n←1{error("分解的数须大于 0")}
+    r=[] i=2 while i<=n/↑i{if n%i{i↑(1+i%2)} else{r←←←i n=n/↑i}}
+    if n→1{r←←←n}
+}
+
+_base b ↓{_integer(b) if (b<2)+(b>36){error("进制应为 2 到 36")}}
+tobase n ↓,b ↓,r ↑{
+    global digits=array("0123456789abcdefghijklmnopqrstuvwxyz")
+    _integer(n) _base(b)
+    r="" while m=n;m{r=digits[abs(m%b)]+r m=m/↑b}
+    if n=0{r="0"} else n←0{r="-"+r}
+}
+frombase s ↓,b ↓,r ↑{
+    global digits=array("0123456789abcdefghijklmnopqrstuvwxyz")
+    _text(s) _base(b)
+    c=array(lower(s)) unit=1 if c[0]="-"{unit=-1 c←←}
+    if len(c)=0{c=["?"]}
+    while i:0→len(c){
+        d=0 while (d<b)*(digits[d]!=c[i]){d↑}
+        if d=b{error("无法把 \""+s+"\" 转换为数字")}
+        r=r*b+d*unit
+    }
+}
+hex n ↓,r ↑{r=tobase(n,16)}
+bin n ↓,r ↑{r=tobase(n,2)}
+
+// random() 由运行时提供
+random n ↓,r ↑{r=random(0,n)}
+random a ↓,b ↓,r ↑{
+    _integer(a) _integer(b)
+    if a>=b{error("随机数的范围是空的")}
+    r=min(a+int(random()*(b-a)),b-1)
+}

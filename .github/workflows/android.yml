@@ -1,0 +1,50 @@
+# 构建安卓版的 IDE，并在模拟器中操作它
+name: android
+on:
+  push:
+    paths: [Android/**, Source/**, Library/**, CMakeLists.txt, .github/workflows/android.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with: {distribution: temurin, java-version: 17}
+      - name: 界面和 Java 的测试
+        shell: bash
+        run: |
+          trap 'echo "::error::$(grep -A3 -h 失败 Build/*.log | tr "\n" " ")"' ERR
+          cmake -S . -B Build && cmake --build Build --target rpc --parallel
+          npm install --no-save jsdom && node Android/Tests/ui.mjs Build/bin/rpc | tee Build/ui.log
+          javac -encoding UTF-8 -d Build/java Android/java/rp/ide/{Files,Host,Runner}.java Android/Tests/rp/ide/HostTest.java
+          java -cp Build/java rp.ide.HostTest Build/bin/rpc | tee Build/host.log
+      - name: 构建 APK
+        run: |
+          sdkmanager=$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager
+          ndk=$($sdkmanager --list | grep -o 'ndk;29\.[0-9.]*' | sort -V | tail -1)
+          yes | $sdkmanager "$ndk" "platforms;android-34" > /dev/null
+          echo "$ndk"
+          ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${ndk#ndk;} Android/build.sh > build.log 2>&1 && cat build.log || {
+            cat build.log
+            echo "::error::$(grep -E 'error|Error' -A3 build.log | head -40 | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g')"
+            exit 1
+          }
+      - uses: actions/upload-artifact@v4
+        with: {name: rp.apk, path: Build/Android/rp.apk}
+      - name: 允许使用 KVM
+        run: sudo chmod 666 /dev/kvm
+      - name: 在模拟器中操作
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          script: python3 Android/Tests/device.py
+        env: {SCREENSHOTS: Build/screenshots}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: screenshots, path: Build/screenshots, if-no-files-found: ignore}

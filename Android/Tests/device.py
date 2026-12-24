@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""在已连接的手机或模拟器上安装并操作应用：python3 Android/Tests/device.py [rp.apk]。会先卸载原有的应用，其中的程序也会删除。"""
+import os
+import re
+import subprocess
+import sys
+import time
+import xml.etree.ElementTree as ElementTree
+
+PACKAGE = 'io.github.adjfangjiawei.rp'
+
+
+def adb(*arguments, check=True):
+    return subprocess.run(['adb', *arguments], check=check, capture_output=True, text=True, timeout=180).stdout
+
+
+def nodes():
+    adb('shell', 'uiautomator', 'dump', '/sdcard/ui.xml', check=False)
+    text = adb('shell', 'cat', '/sdcard/ui.xml', check=False)
+    return list(ElementTree.fromstring(text).iter('node')) if text.startswith('<') else []
+
+
+def words(node):
+    return [node.get(name) or '' for name in ('text', 'content-desc', 'hint')]
+
+
+def wait(text, what, seconds=60):
+    """等到出现含有 text 的控件，优先选文字恰好相同的"""
+    seen = []
+    history = []
+    end = time.time() + seconds
+    while time.time() < end:
+        seen = nodes()
+        found = [node for node in seen if any(text in word for word in words(node))]
+        if found:
+            print('通过', what, flush=True)
+            return next((node for node in found if text in words(node)), found[0])
+        history += [word for node in seen for word in words(node) if word and word not in history]
+        time.sleep(1)
+    shown = ' | '.join(history)[:900]
+    log = adb('logcat', '-d', check=False)
+    trouble = ' / '.join(line for line in log.splitlines()[-20000:] if re.search(r'E AndroidRuntime|chromium.*CONSOLE|F DEBUG|(ActivityManager|ActivityTaskManager|am_).*adjfang', line))[-3000:]
+    message = f'失败 {what}：等不到“{text}”。日志：{trouble}。出现过：{shown}'
+    sys.exit('::error::' + ' '.join(message.split()))
+
+
+def tap(node):
+    left, top, right, bottom = map(int, re.findall(r'\d+', node.get('bounds')))
+    adb('shell', 'input', 'tap', str((left + right) // 2), str((top + bottom) // 2))
+
+
+def picture(name):
+    """设置了 SCREENSHOTS 时，把屏幕保存到该目录"""
+    directory = os.environ.get('SCREENSHOTS')
+    if not directory:
+        return
+    os.makedirs(directory, exist_ok=True)
+    with open(os.path.join(directory, name + '.png'), 'wb') as output:
+        subprocess.run(['adb', 'exec-out', 'screencap', '-p'], check=True, stdout=output, timeout=60)
+
+
+adb('uninstall', PACKAGE, check=False)
+adb('install', '-r', sys.argv[1] if len(sys.argv) > 1 else 'Build/Android/rp.apk')
+adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/rp.ide.MainActivity')
+wait('main.rp', '打开编辑器')
+time.sleep(2)
+picture('1')
+tap(wait('▶', '运行按钮'))
+wait('运行中', '控制台')
+wait('main.rp', '程序名')
+wait('发送', '等待输入')
+tap([node for node in nodes() if node.get('class') == 'android.widget.EditText'][-1])
+adb('shell', 'input', 'text', 'Tom')
+tap(wait('发送', '发送按钮'))
+wait('你好，Tom', '输入送到程序')
+wait('程序结束', '程序结束')
+picture('2')
+adb('shell', 'input', 'keyevent', 'BACK')
+time.sleep(1)
+if any('程序结束' in word for node in nodes() for word in words(node)):
+    adb('shell', 'input', 'keyevent', 'BACK')  # 第一次只收起了键盘
+tap(wait('☰', '返回编辑器'))
+tap(wait('📁 示例', '文件列表'))
+entry = wait('界面.rp', '示例目录')
+picture('3')
+tap(entry)
+wait('struct', '打开示例')
+picture('4')
+tap(wait('▶', '运行按钮'))
+wait('合计 96', '程序的界面')
+time.sleep(1)
+picture('5')
+adb('shell', 'input', 'keyevent', 'BACK')
+wait('一共 3 笔', '关闭界面后程序继续')
+for i in range(8):
+    adb('shell', 'am', 'force-stop', PACKAGE)
+    print(adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/rp.ide.MainActivity').split(), flush=True)
+    wait('struct', f'第 {i + 1} 次重新打开时恢复文件', 30)
+print('全部通过')
