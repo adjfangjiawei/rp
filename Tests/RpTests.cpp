@@ -2469,7 +2469,7 @@ exportrp Base, Child, Point, Counter, Stack, make, borrow, idOf, distance;
     }
 
     void testCpp() {
-        if (std::system("c++ --version >cpp.log 2>&1") != 0) {
+        if (!std::getenv("RP_CXX") && std::system("c++ --version >cpp.log 2>&1") != 0) {
             std::cerr << "没有 C++ 编译器，跳过 extern \"cpp\" 的用例\n";
             return;
         }

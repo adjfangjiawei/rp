@@ -179,6 +179,9 @@ namespace rp {
                 const char* reason = ::dlerror();
                 std::string message = reason ? reason : "原因不明";
                 if (const size_t found = message.find("undefined symbol"); found != std::string::npos) message = message.substr(found);
+                if (const size_t found = message.find("cannot locate symbol "); found != std::string::npos) {  // 安卓上的说法
+                    message = "undefined symbol: " + message.substr(found + 21, message.find(" referenced") - found - 21);
+                }
                 throw Error(location, "不能加载编译出的 C++ 函数 '" + name + "': " + message);
             }
             if (!cache.empty()) {
