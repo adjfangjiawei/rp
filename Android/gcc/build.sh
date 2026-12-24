@@ -135,7 +135,6 @@ library() {
     ${AR:-ar} rcs "$to/lib/libmpc.a" ./*.o
 }
 
-export gcc_cv_ld_pie_copyreloc=no  # 安卓的链接器不支持 COPY 重定位，x86 上的 GCC 默认会用
 common=(--disable-nls --disable-werror --disable-multilib --disable-shared)
 binary=("${common[@]}" --disable-gdb --disable-gprof --disable-gprofng --disable-sim --disable-plugins --without-zstd --disable-gold)
 compiler=("${common[@]}" --enable-languages=c,c++ --disable-bootstrap --disable-lto --disable-plugin --disable-tls --disable-libgomp

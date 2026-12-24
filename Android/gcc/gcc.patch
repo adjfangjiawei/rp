@@ -79,6 +79,28 @@ index 5f5ccd4e..9215c871 100644
  
  #define ANDROID_LIB_SPEC \
    "%{!static: -ldl}"
+diff --git a/gcc/configure b/gcc/configure
+index a4dcd131..6aff185d 100755
+--- a/gcc/configure
++++ b/gcc/configure
+@@ -32519,7 +32519,7 @@ gcc_cv_ld_pie_copyreloc=no
+ if test $gcc_cv_ld_pie = yes ; then
+   if test $in_tree_ld = yes ; then
+     if test "$gcc_cv_gld_major_version" -eq 2 -a "$gcc_cv_gld_minor_version" -ge 25 -o "$gcc_cv_gld_major_version" -gt 2; then
+-      gcc_cv_ld_pie_copyreloc=yes
++      gcc_cv_ld_pie_copyreloc=no
+     fi
+   elif test x$gcc_cv_as != x -a x$gcc_cv_ld != x ; then
+     # Check if linker supports -pie option with copy reloc
+@@ -32550,7 +32550,7 @@ EOF
+          && $gcc_cv_ld -shared -melf_x86_64 -o conftest1.so conftest1.o > /dev/null 2>&1 \
+          && $gcc_cv_as --64 -o conftest2.o conftest2.s > /dev/null 2>&1 \
+          && $gcc_cv_ld -pie -melf_x86_64 -o conftest conftest2.o conftest1.so > /dev/null 2>&1; then
+-        gcc_cv_ld_pie_copyreloc=yes
++        gcc_cv_ld_pie_copyreloc=no
+       fi
+       rm -f conftest conftest1.so conftest1.o conftest2.o conftest1.s conftest2.s
+       ;;
 diff --git a/libstdc++-v3/config/os/bionic/ctype_base.h b/libstdc++-v3/config/os/bionic/ctype_base.h
 index e93f90a6..411fd019 100644
 --- a/libstdc++-v3/config/os/bionic/ctype_base.h

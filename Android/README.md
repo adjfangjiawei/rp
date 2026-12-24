@@ -65,6 +65,7 @@ NDK_SYSROOT=$ANDROID_HOME/ndk/版本/toolchains/llvm/prebuilt/linux-x86_64/sysro
 npm install --no-save jsdom && node Android/Tests/ui.mjs Build/bin/rpc   # 界面
 node Android/Tests/preview.mjs Build/bin/rpc                             # 在浏览器中试用，http://127.0.0.1:8000/
 python3 Android/Tests/device.py                                          # 在手机或模拟器中操作，会先卸载原有的应用
+Android/Tests/arm.sh arm64-v8a system.img                                # 用 qemu 执行 arm 的 rpc 和 g++
 ```
 
 `HostTest.java` 测试文件、运行和 TLS，用法见其开头。

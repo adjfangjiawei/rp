@@ -71,6 +71,17 @@ jobs:
           }
       - uses: actions/upload-artifact@v4
         with: {name: rp.apk, path: Build/Android/rp.apk}
+      - name: 用 qemu 试用 arm 上的 g++
+        run: |
+          sudo apt-get update -q && sudo apt-get install -qy qemu-user-static
+          for abi in arm64-v8a armeabi-v7a; do
+            yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "system-images;android-24;default;$abi" > /dev/null
+            Android/Tests/arm.sh $abi $ANDROID_HOME/system-images/android-24/default/$abi/system.img > arm.log 2>&1 && cat arm.log || {
+              cat arm.log
+              echo "::error::$abi $(tail -30 arm.log | cut -c1-300 | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g')"
+              exit 1
+            }
+          done
       - name: 允许使用 KVM
         run: sudo chmod 666 /dev/kvm
       - name: 在模拟器中操作
