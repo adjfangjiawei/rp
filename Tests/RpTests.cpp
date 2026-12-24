@@ -1856,7 +1856,7 @@ A
 )~");
         check(R"~(struct m{↑ two x ↓,r ↑{r=[x,x]}} f bind meta{m}.member("two") print map([1,2],f))~", R"~([[1,1],[2,2]]
 )~");
-        check("print round(rad(180),4) print low([1]) print filter([],meta{m}.member(\"f\")) struct m{↑ f x ↓,r ↑{r=x}}", "3.1416\n0\n[]\n");
+        check("struct m{↑ f x ↓,r ↑{r=x}} print round(rad(180),4) print low([1]) print lower(\"aBC\") print filter([],meta{m}.member(\"f\"))", "3.1416\n0\nabc\n[]\n");
         check(R"~(print "a"<"b" print "b"<="ab" print "你">"z")~", R"~(1
 0
 1
