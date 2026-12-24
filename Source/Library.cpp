@@ -219,7 +219,7 @@ namespace rp {
             const Value& value = arguments[0];
             if (auto* count = std::get_if<long long>(&value.data)) {
                 if (*count < 0) throw Error(location, "字节的个数不能是负数");
-                if (*count > 1LL << 32) throw Error(location, "字节过多");
+                if (*count > (sizeof(size_t) > 4 ? 1LL << 32 : 1LL << 30)) throw Error(location, "字节过多");
                 return bytesOf(std::string(static_cast<size_t>(*count), '\0'));
             }
             if (!isSequence(value)) return bytesOf(std::string(content(value, location)));

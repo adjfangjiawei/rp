@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>rp</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+    <button id="files" title="文件">☰</button>
+    <button id="name" title="改名"></button>
+    <button id="undo" title="撤销">↶</button>
+    <button id="redo" title="重做">↷</button>
+    <button id="run" title="运行">▶</button>
+    <button id="more" title="更多">⋮</button>
+</header>
+<div id="find" hidden>
+    <input id="needle" placeholder="查找" autocapitalize="off" autocomplete="off" spellcheck="false">
+    <span id="found"></span>
+    <button id="previous" title="上一个">⌃</button>
+    <button id="next" title="下一个">⌄</button>
+    <button id="unfind" title="关闭">✕</button>
+    <input id="replacement" placeholder="替换为" autocapitalize="off" autocomplete="off" spellcheck="false">
+    <button id="replace">替换</button>
+    <button id="replaceall">全部</button>
+</div>
+<main id="editor"></main>
+<button id="problem" hidden></button>
+<div id="suggestions" class="strip" hidden></div>
+<div id="symbols" class="strip"></div>
+
+<section id="console" class="panel" hidden>
+    <div class="bar">
+        <button id="hide" title="返回">←</button>
+        <span id="status"></span>
+        <button id="copy">复制</button>
+        <button id="clear">清空</button>
+        <button id="again" title="停止或重新运行"></button>
+    </div>
+    <div id="scroll"><div id="output"></div><div id="results"></div></div>
+    <form id="prompt">
+        <input id="input" placeholder="输入一行" autocapitalize="off" autocomplete="off" spellcheck="false">
+        <button>发送</button>
+        <button type="button" id="end" title="不再有输入，input 得到 none">结束</button>
+    </form>
+</section>
+
+<section id="viewer" class="panel" hidden>
+    <div class="bar">
+        <button id="unview" title="返回">←</button>
+        <span id="title"></span>
+        <select id="contents" title="目录"></select>
+    </div>
+    <div id="page"></div>
+</section>
+
+<div id="shade" hidden></div>
+<nav id="drawer" hidden>
+    <div class="bar"><button id="up" title="上一级">↰</button><span id="directory"></span></div>
+    <div class="bar actions">
+        <button id="newfile">新建文件</button>
+        <button id="newdirectory">新建目录</button>
+        <button id="import">导入</button>
+    </div>
+    <div id="list"></div>
+</nav>
+<div id="dialog" hidden></div>
+<div id="toast" hidden></div>
+<script src="highlight.js"></script>
+<script src="editor.js"></script>
+<script src="markdown.js"></script>
+<script src="ide.js"></script>
+</body>
+</html>

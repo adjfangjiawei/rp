@@ -25,7 +25,7 @@ namespace rp {
         constexpr size_t maxTextSize = 100000000;
 
         // 连接字节所得结果的最大长度
-        constexpr size_t maxBytesSize = size_t{1} << 32;
+        constexpr size_t maxBytesSize = size_t{1} << (sizeof(size_t) > 4 ? 32 : 30);
 
         long long integerArithmetic(BinaryOp op, long long lhs, long long rhs, Location location) {
             long long result = 0;

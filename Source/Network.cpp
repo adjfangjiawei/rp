@@ -176,11 +176,53 @@ namespace rp::network {
             return host;
         }
 
+        // 运行本程序的应用（如安卓上的 IDE）可以用环境变量 RP_HOST=端口:口令 提供代办的服务，代替系统中的 OpenSSL 和浏览器。
+        // 连接后发一行 "口令 请求"，得到一行 OK 或失败的原因；请求为 "tls 主机 端口" 时，之后收发的就是解密后的内容
+        bool hosted() { return std::getenv("RP_HOST") != nullptr; }
+
+        std::unique_ptr<Connection> askHost(const std::string& request, const Deadline& deadline, std::string& error) {
+            const std::string setting = std::getenv("RP_HOST");
+            const size_t colon = setting.find(':');
+            auto connection = std::make_unique<Connection>();
+            error = "无法连接宿主应用";
+            sockaddr_in address{};
+            address.sin_family = AF_INET;
+            address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            address.sin_port = htons(static_cast<uint16_t>(std::atoi(setting.c_str())));
+            connection->file = ::socket(AF_INET, SOCK_STREAM, 0);
+            if (colon == std::string::npos || connection->file < 0) return nullptr;
+            if (::connect(connection->file, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0) return nullptr;
+            prepare(connection->file);
+            const std::string line = setting.substr(colon + 1) + " " + request + "\n";
+            if (::send(connection->file, line.data(), line.size(), 0) != static_cast<ssize_t>(line.size())) return nullptr;
+            std::string reply;
+            for (char c = 0; c != '\n';) {  // 逐个读，不取走后面的内容
+                if (!waitFor(connection->file, POLLIN, deadline)) {
+                    error = "超时";
+                    return nullptr;
+                }
+                const ssize_t count = ::recv(connection->file, &c, 1, 0);
+                if (count < 0 && (errno == EAGAIN || errno == EINTR)) continue;
+                if (count <= 0) return nullptr;
+                if (c != '\n') reply += c;
+            }
+            error = reply == "OK" ? "" : reply;
+            return error.empty() ? std::move(connection) : nullptr;
+        }
+
     }  // namespace
 
     Opened dial(const std::string& host, int port, bool secure, double timeout) {
         const Deadline deadline(timeout);
         Opened result;
+        if (secure && hosted()) {
+            auto connection = askHost("tls " + host + " " + std::to_string(port), deadline, result.error);
+            if (!connection) return result;
+            result.peer = host;
+            result.port = port;
+            result.id = keep(std::move(connection));
+            return result;
+        }
         const Addresses addresses(host, port, 0);
         result.error = addresses.error;
         auto connection = std::make_unique<Connection>();
@@ -360,6 +402,11 @@ namespace rp::network {
     void close(long long id) { connections.erase(id); }
 
     void browse(const std::string& url) {
+        if (hosted()) {
+            std::string error;
+            askHost("open " + url, Deadline(5), error);
+            return;
+        }
 #ifdef __APPLE__
         const char* command = "open";
 #else

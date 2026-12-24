@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""在已连接的手机或模拟器上安装并操作应用：python3 Android/Tests/device.py [rp.apk]。会先卸载原有的应用，其中的程序也会删除。"""
+import re
+import subprocess
+import sys
+import time
+import xml.etree.ElementTree as ElementTree
+
+PACKAGE = 'io.github.adjfangjiawei.rp'
+
+
+def adb(*arguments, check=True):
+    return subprocess.run(['adb', *arguments], check=check, capture_output=True, text=True, timeout=180).stdout
+
+
+def nodes():
+    adb('shell', 'uiautomator', 'dump', '/sdcard/ui.xml', check=False)
+    text = adb('shell', 'cat', '/sdcard/ui.xml', check=False)
+    return list(ElementTree.fromstring(text).iter('node')) if text.startswith('<') else []
+
+
+def words(node):
+    return [node.get(name) or '' for name in ('text', 'content-desc', 'hint')]
+
+
+def wait(text, what, seconds=60):
+    """等到出现含有 text 的控件"""
+    seen = []
+    end = time.time() + seconds
+    while time.time() < end:
+        seen = nodes()
+        for node in seen:
+            if any(text in word for word in words(node)):
+                print('通过', what, flush=True)
+                return node
+        time.sleep(1)
+    shown = ' | '.join(word for node in seen for word in words(node) if word)[:600]
+    log = adb('logcat', '-d', '-t', '400', check=False)
+    trouble = ' / '.join(line for line in log.splitlines() if re.search(r'FATAL|AndroidRuntime|chromium.*(Error|error)|rp\.ide', line))[:1500]
+    sys.exit(f'::error::失败 {what}：等不到“{text}”。屏幕上有：{shown}。日志：{trouble}')
+
+
+def tap(node):
+    left, top, right, bottom = map(int, re.findall(r'\d+', node.get('bounds')))
+    adb('shell', 'input', 'tap', str((left + right) // 2), str((top + bottom) // 2))
+
+
+adb('uninstall', PACKAGE, check=False)
+adb('install', '-r', sys.argv[1] if len(sys.argv) > 1 else 'Build/Android/rp.apk')
+adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/rp.ide.MainActivity')
+wait('main.rp', '打开编辑器')
+tap(wait('▶', '运行按钮'))
+wait('你的名字', '运行程序并显示提示')
+tap(wait('输入一行', '输入框'))
+adb('shell', 'input', 'text', 'Tom')
+tap(wait('发送', '发送按钮'))
+wait('你好，Tom', '输入送到程序')
+wait('程序结束', '程序结束')
+adb('shell', 'input', 'keyevent', 'BACK')
+time.sleep(1)
+if any('程序结束' in word for node in nodes() for word in words(node)):
+    adb('shell', 'input', 'keyevent', 'BACK')  # 第一次只收起了键盘
+tap(wait('☰', '返回编辑器'))
+tap(wait('示例', '文件列表'))
+tap(wait('界面.rp', '示例目录'))
+wait('示例/界面.rp', '打开示例')
+tap(wait('▶', '运行按钮'))
+wait('记账', '程序的界面')
+wait('合计 96', '界面的内容')
+adb('shell', 'input', 'keyevent', 'BACK')
+wait('一共 3 笔', '关闭界面后程序继续')
+adb('shell', 'am', 'force-stop', PACKAGE)
+adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/rp.ide.MainActivity')
+wait('示例/界面.rp', '重新打开时恢复文件')
+print('全部通过')

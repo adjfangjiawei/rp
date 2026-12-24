@@ -1,0 +1,342 @@
+package rp.ide;
+
+import android.annotation.SuppressLint;
+import android.app.Activity;
+import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.database.Cursor;
+import android.graphics.Color;
+import android.net.Uri;
+import android.os.Bundle;
+import android.provider.OpenableColumns;
+import android.util.Base64;
+import android.view.View;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.Toast;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import javax.net.ssl.SSLSocketFactory;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+/** 编辑器。界面是 assets 中的网页，通过 call 使用文件、执行程序等，通过全局对象 ide 得到通知。 */
+public final class MainActivity extends Activity implements Runner.Listener {
+    private static final int IMPORT = 1;
+    private static final int EXPORT = 2;
+    private static final int DATA_LIMIT = 16 << 20;
+
+    private final ExecutorService checks = Executors.newSingleThreadExecutor();
+    private WebView web;
+    private Files files;
+    private Runner runner;
+    private Host host;
+    private String pending = "";  // 正在选择文件时，导入到的目录或导出的文件
+
+    @Override
+    @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        if (state != null) pending = state.getString("pending", "");
+        web = new WebView(this);
+        setContentView(web);
+        try {
+            files = new Files(new File(getFilesDir(), "程序"));
+            host = new Host(this::showPage, (SSLSocketFactory) SSLSocketFactory.getDefault());
+            if (!new File(files.root, "示例").exists()) restoreExamples();
+        } catch (IOException error) {
+            Toast.makeText(this, error.getMessage(), Toast.LENGTH_LONG).show();
+            finish();
+            return;
+        }
+        Map<String, String> environment = new HashMap<>();
+        environment.put("HOME", files.root.getPath());
+        environment.put("TMPDIR", getCacheDir().getPath());
+        environment.put("RP_HOST", host.address());
+        // 安装时从 APK 的 lib 目录解出，安卓只允许执行这里的程序
+        runner = new Runner(getApplicationInfo().nativeLibraryDir + "/librpc.so", environment);
+
+        web.getSettings().setJavaScriptEnabled(true);
+        web.getSettings().setDomStorageEnabled(true);
+        web.getSettings().setTextZoom(100);
+        web.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                browse(request.getUrl().toString());
+                return true;
+            }
+        });
+        web.addJavascriptInterface(this, "android");  // 这里只显示 assets 中的网页
+        web.loadUrl("file:///android_asset/index.html");
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        state.putString("pending", pending);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        notify("save");
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (runner != null) runner.stop();
+        checks.shutdown();
+        try {
+            if (host != null) host.close();
+        } catch (IOException error) {
+            // 正在退出
+        }
+        web.destroy();
+        super.onDestroy();
+    }
+
+    @Override
+    public void onBackPressed() {
+        // 网页中没有可以返回的，就切到后台，程序继续运行
+        web.evaluateJavascript("ide.back()", handled -> {
+            if (!"true".equals(handled)) moveTaskToBack(true);
+        });
+    }
+
+    // ---- 通知网页 ----
+
+    private static String script(String event, Object... arguments) {
+        StringBuilder result = new StringBuilder("ide.").append(event).append('(');
+        for (int i = 0; i < arguments.length; ++i) {
+            if (i > 0) result.append(',');
+            Object value = arguments[i];
+            result.append(value instanceof String ? JSONObject.quote((String) value) : String.valueOf(value));
+        }
+        return result.append(')').toString();
+    }
+
+    private void notify(String event, Object... arguments) {
+        runOnUiThread(() -> {
+            if (!isDestroyed()) web.evaluateJavascript(script(event, arguments), null);
+        });
+    }
+
+    @Override
+    public void output(String text) {
+        CountDownLatch shown = new CountDownLatch(1);
+        runOnUiThread(() -> {
+            if (isDestroyed()) shown.countDown();
+            else web.evaluateJavascript(script("output", text), value -> shown.countDown());
+        });
+        try {
+            shown.await(5, TimeUnit.SECONDS);
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    @Override
+    public void exited(int code, long milliseconds) {
+        notify("exited", code, milliseconds);
+    }
+
+    // ---- 网页的请求 ----
+
+    /** arguments 为 JSON 数组；结果为 {"value":…} 或 {"error":"原因"} */
+    @JavascriptInterface
+    public String call(String name, String arguments) throws JSONException {
+        JSONObject result = new JSONObject();
+        try {
+            Object value = dispatch(name, new JSONArray(arguments));
+            result.put("value", value == null ? JSONObject.NULL : value);
+        } catch (IOException | RuntimeException error) {
+            result.put("error", String.valueOf(error.getMessage()));
+        }
+        return result.toString();
+    }
+
+    private Object dispatch(String name, JSONArray arguments) throws IOException, JSONException {
+        String first = arguments.optString(0);
+        String second = arguments.optString(1);
+        switch (name) {
+            case "list": {
+                JSONArray result = new JSONArray();
+                for (File file : files.list(first)) {
+                    if (file.getName().startsWith(".")) continue;
+                    result.put(new JSONObject().put("name", file.getName()).put("directory", file.isDirectory())
+                            .put("size", file.length()).put("time", file.lastModified()));
+                }
+                return result;
+            }
+            case "read": return files.read(first);
+            case "write": files.write(first, second); return null;
+            case "create": files.create(first); return null;
+            case "mkdir": files.makeDirectory(first); return null;
+            case "rename": files.rename(first, second); return null;
+            case "delete": files.delete(first); return null;
+            case "data": {
+                File file = files.at(first);
+                if (file.length() > DATA_LIMIT) throw new IOException("文件太大，不能显示");
+                return Base64.encodeToString(Files.bytes(file), Base64.NO_WRAP);
+            }
+            case "asset": return asset(first);
+            case "examples": restoreExamples(); return null;
+            case "run": runner.run(files.at(first), this); return null;
+            case "send": runner.send(first); return null;
+            case "end": runner.end(); return null;
+            case "stop": runner.stop(); return null;
+            case "check": {
+                File file = files.at(first);
+                checks.execute(() -> {
+                    try {
+                        notify("checked", first, runner.check(file));
+                    } catch (IOException error) {
+                        // 检查不了就不提示
+                    }
+                });
+                return null;
+            }
+            case "import": {
+                pending = first;
+                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+                choose(intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), IMPORT);
+                return null;
+            }
+            case "export": {
+                pending = first;
+                Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE);
+                choose(intent.setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE, files.at(first).getName()), EXPORT);
+                return null;
+            }
+            case "share": share(files.at(first)); return null;
+            case "browse": browse(first); return null;
+            case "copy": {
+                runOnUiThread(() -> getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("rp", first)));
+                return null;
+            }
+            case "theme": {
+                boolean dark = arguments.optBoolean(0);
+                int color = Color.parseColor(second);
+                runOnUiThread(() -> {
+                    getWindow().setStatusBarColor(color);
+                    web.setBackgroundColor(color);
+                    getWindow().getDecorView().setSystemUiVisibility(dark ? 0 : View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
+                });
+                return null;
+            }
+            case "version": return version();
+            default: throw new IOException("未知的请求 " + name);
+        }
+    }
+
+    private String version() throws IOException {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (PackageManager.NameNotFoundException error) {
+            throw new IOException(error);
+        }
+    }
+
+    private String asset(String name) throws IOException {
+        try (InputStream input = getAssets().open(name)) {
+            ByteArrayOutputStream result = new ByteArrayOutputStream();
+            Files.copy(input, result);
+            return new String(result.toByteArray(), StandardCharsets.UTF_8);
+        }
+    }
+
+    private void restoreExamples() throws IOException {
+        String[] names = getAssets().list("示例");
+        if (!new File(files.root, "示例").exists()) files.makeDirectory("示例");
+        for (String name : names) files.write("示例/" + name, asset("示例/" + name));
+    }
+
+    // ---- 其他应用 ----
+
+    private void choose(Intent intent, int request) {
+        runOnUiThread(() -> {
+            try {
+                startActivityForResult(intent, request);
+            } catch (ActivityNotFoundException error) {
+                notify("message", "系统中没有可以选择文件的应用");
+            }
+        });
+    }
+
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (result != RESULT_OK || data == null) return;
+        String target = pending;
+        new Thread(() -> {
+            try {
+                if (request == EXPORT) {
+                    try (OutputStream output = getContentResolver().openOutputStream(data.getData(), "wt")) {
+                        output.write(Files.bytes(files.at(target)));
+                    }
+                    notify("message", "已导出");
+                    return;
+                }
+                JSONArray added = new JSONArray();
+                ClipData several = data.getClipData();
+                if (several == null) added.put(receive(target, data.getData()));
+                for (int i = 0; several != null && i < several.getItemCount(); ++i) {
+                    added.put(receive(target, several.getItemAt(i).getUri()));
+                }
+                notify("imported", added);
+            } catch (IOException | RuntimeException error) {
+                notify("message", (request == EXPORT ? "无法导出：" : "无法导入：") + error.getMessage());
+            }
+        }).start();
+    }
+
+    private String receive(String directory, Uri uri) throws IOException {
+        String name = null;
+        try (Cursor cursor = getContentResolver().query(uri, new String[] {OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) name = cursor.getString(0);
+        }
+        try (InputStream input = getContentResolver().openInputStream(uri)) {
+            if (input == null) throw new IOException("无法读取文件");
+            return files.add(directory, name == null || name.isEmpty() ? "导入的文件" : name, input);
+        }
+    }
+
+    private void share(File file) {
+        Uri uri = ShareProvider.uriOf(this, files.root, file);
+        Intent intent = new Intent(Intent.ACTION_SEND).setType(ShareProvider.typeOf(file.getName()))
+                .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        intent.setClipData(ClipData.newRawUri(null, uri));  // 使授权传给选中的应用
+        runOnUiThread(() -> startActivity(Intent.createChooser(intent, "分享 " + file.getName())));
+    }
+
+    private void browse(String url) {
+        runOnUiThread(() -> {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+            } catch (ActivityNotFoundException error) {
+                notify("message", "没有可以打开这个网址的应用");
+            }
+        });
+    }
+
+    /** rp 程序要打开网页，如 show(界面) */
+    private void showPage(String url) {
+        runOnUiThread(() -> startActivity(new Intent(this, PageActivity.class).putExtra("url", url)));
+    }
+}

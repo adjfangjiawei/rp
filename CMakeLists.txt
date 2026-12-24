@@ -60,11 +60,11 @@ if(NOT MSVC)
     target_compile_options(rp PRIVATE -Wall -Wextra)
 endif()
 
+find_package(Threads REQUIRED)
 add_executable(rpc Source/main.cpp)
-target_link_libraries(rpc PRIVATE rp)
+target_link_libraries(rpc PRIVATE rp Threads::Threads)
 
 enable_testing()
-find_package(Threads REQUIRED)
 add_executable(RpTests Tests/RpTests.cpp)
 target_link_libraries(RpTests PRIVATE rp Threads::Threads)
 add_test(NAME RpTests COMMAND RpTests ${CMAKE_SOURCE_DIR}/docs/语言特性.md)
