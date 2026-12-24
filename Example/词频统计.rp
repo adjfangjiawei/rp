@@ -1,14 +1,14 @@
 // 词频统计：不区分大小写，标点当作空格，按次数从多到少列出前几个词
 // 统计文件时，把 text 换成 read("文件名")
 
-text="The quick brown fox jumps over the lazy dog. The dog barks; the fox runs away! "
-text↑"Isn't it funny? The fox isn't afraid of the dog, and the dog isn't fast."
+text="The quick brown fox jumps over the lazy dog. The dog barks; the fox runs away!
+Isn't it funny? The fox isn't afraid of the dog, and the dog isn't fast."
 
 // 拆成小写的单词，只保留字母、数字和单词中的 '
 words s ↓,r ↑{
     global kept=set("abcdefghijklmnopqrstuvwxyz0123456789'")
     c=array(lower(s))
-    while i:0→len(c){if has(kept,c[i])=0{c[i]=" "}}
+    while i:0→len(c){if {c[i]}-kept!={,}{c[i]=" "}}
     r=split(join(c))
 }
 
@@ -22,6 +22,6 @@ print format("共 {} 个词，{} 个不同的词",[len(w),len(top)])
 top=slice(top,0,8)
 while i:0→len(top){width=max(width,len(top[i][0]))}
 while i:0→len(top){
-    @top[i][0],top[i][1]@→@word,n@
+    top[i]→@word,n@
     print format("{}  {}  {}%  {}",[padr(word,width),padl(n,2),padl(round(100*n/len(w),1),4),repeat("█",n)])
 }

@@ -335,7 +335,7 @@ namespace rp {
             bool endsStatement(size_t offset = 0) const {
                 const Token& after = peek(offset);
                 if (after.is("=") || after.isWord("bind")) return false;
-                return after.location.line != tokens[index + offset - 1].location.line || after.kind == TokenKind::End ||
+                return after.location.line != tokens[index + offset - 1].endLine || after.kind == TokenKind::End ||
                        after.kind == TokenKind::Word || after.is(";") || after.is(",") || after.is("}");
             }
 
@@ -367,7 +367,7 @@ namespace rp {
                         if (last) fail("前面的 else 没有条件，其后不能再有 else");
                         next();
                         if (peek().isWord("if")) next();  // else if 与 else 相同
-                        last = tokens[index - 1].isWord("else") && peek().is("{");
+                        last = tokens[index - 1].isWord("else") && peek().is("{") && !isSetCondition();
                         parseBranch(branches, !last);
                     }
                     return {std::move(branches)};
@@ -710,7 +710,7 @@ namespace rp {
                 if (auto it = scope->names.find(name); it != scope->names.end()) {
                     throw Error(token.location, "'" + name + "' 已是" + describe(it->second) + "的名字");
                 }
-                const auto sameLine = [&] { return peek().location.line == tokens[index - 1].location.line; };
+                const auto sameLine = [&] { return peek().location.line == tokens[index - 1].endLine; };
                 const bool overriding = peek().is("↑") && !peek().spaced;
                 if (overriding) {
                     if (!isDefinition(1, true)) {
@@ -1049,6 +1049,38 @@ namespace rp {
                 stmt.branches.push_back(std::move(branch));
             }
 
+            // 当前的 '{' 是条件开头的集合而不是代码块，如 {x}-s=={,}：与它配对的 '}' 之后还有运算符或代码块
+            bool startsWithSet() const {
+                int open = 0;
+                size_t i = 0;
+                do {
+                    if (peek(i).is("{")) ++open;
+                    if (peek(i).is("}")) --open;
+                    if (peek(i++).kind == TokenKind::End) return false;
+                } while (open > 0);
+                const Token& after = peek(i);
+                if (after.location.line != tokens[index + i - 1].location.line) return false;
+                if (isArrow(after) || isFlow(after)) return true;
+                static const std::set<std::string> symbols = {"{", ")", "+", "-", "*", "=", "==", "!=", "<", ">", "<=", ">="};
+                return after.kind == TokenKind::Symbol && symbols.count(after.text) > 0;
+            }
+
+            // else 后的 '{' 可能是代码块，其后另有语句，如 else{a=1} -5→b；能连成条件并且后面还有代码块时才是条件
+            bool isSetCondition() {
+                if (!startsWithSet()) return false;
+                const size_t start = index;
+                bool condition = false;
+                mode = Mode::Branch;
+                try {
+                    parseExpression();
+                    condition = peek().is("{");
+                } catch (const Error&) {
+                }
+                mode = Mode::Normal;
+                index = start;
+                return condition;
+            }
+
             // 括号包住了整个循环头，如 while(a=1){...}；outer 为外面已有的层数
             bool isWrappedHeader(size_t outer) const {
                 int open = 0;
@@ -1102,7 +1134,7 @@ namespace rp {
                 for (; isWrappedHeader(wrapped); ++wrapped) next();
                 std::optional<Error> initError = parseInit(header);
                 for (; isWrappedHeader(wrapped); ++wrapped) next();
-                if (peek().is("{") || peek().is(")")) fail("缺少条件");
+                if ((peek().is("{") && !startsWithSet()) || peek().is(")")) fail("缺少条件");
 
                 Range& range = header.range;
                 if (mode == Mode::Loop && isVariable(peek()) && !isWrapped()) {
@@ -1423,7 +1455,7 @@ namespace rp {
             // 从 offset 开始紧挨着的一串箭头，必须与前一个 token 同行
             Run runAt(size_t offset) const {
                 Run run;
-                if (peek(offset).location.line != tokens[std::min(index + offset, tokens.size()) - 1].location.line) {
+                if (peek(offset).location.line != tokens[std::min(index + offset, tokens.size()) - 1].endLine) {
                     return run;
                 }
                 // a=1 ↑ get r ↑{}：成员初值之后，两侧都隔开的是下一个成员的可见性

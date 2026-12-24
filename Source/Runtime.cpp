@@ -950,6 +950,14 @@ namespace rp {
         if (tuple && !sliced && tuple->items.size() != targets.size()) {
             throw Error(location, "两个元组的个数不同，无法逐项赋值");
         }
+        if (const Array* array = value.array(); array && array->items.size() == targets.size()) {
+            std::vector<Value> items;  // 写入时可能会改到来源，先全部取出
+            for (const Ref& item : array->items) items.push_back(item->value.isContainer() ? detach(item->value, location) : item->value);
+            for (size_t i = 0; i < targets.size(); ++i) {
+                if (targets[i].path) write(*targets[i].path, std::move(items[i]), false);
+            }
+            return;
+        }
         size_t offset = 0;
         for (size_t i = 0; i < targets.size(); ++i) {
             const size_t size = sliced ? sizes[i] : 1;

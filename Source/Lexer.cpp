@@ -62,6 +62,7 @@ namespace rp {
                         tokens.push_back({TokenKind::Number, isIndex ? scanDigits() : scanNumber(), start, spaced});
                     } else if (peek() == '"') {
                         tokens.push_back({TokenKind::String, scanString(), start, spaced});
+                        tokens.back().endLine = location.line;
                     } else if (isWordChar(decode().codepoint)) {
                         size_t begin = pos;
                         while (!atEnd() && isWordChar(decode().codepoint)) {
@@ -84,6 +85,7 @@ namespace rp {
             std::vector<Token> tokens;
             size_t pos = 0;
             Location location;
+            int spanning = 0;  // 最近一个跨行的字符串从哪一行开始，没有则为 0
 
             bool atEnd() const { return pos >= source.size(); }
             char peek(size_t offset = 0) const { return pos + offset < source.size() ? source[pos + offset] : '\0'; }
@@ -202,12 +204,22 @@ namespace rp {
                 std::string text;
                 advance();
                 while (true) {
-                    if (atEnd() || peek() == '\n') {
-                        throw Error(start, "字符串没有结束");
+                    if (atEnd()) {
+                        std::string message = "字符串没有结束";
+                        // 漏写引号时，会一直读到下一个字符串的开头，这时真正出错的是前面那个
+                        if (spanning > 0) message += "，也可能是第 " + std::to_string(spanning) + " 行开始的字符串漏写了结尾的引号";
+                        throw Error(start, message);
                     }
                     char c = peek();
+                    if (c == '\n' || (c == '\r' && peek(1) == '\n')) {  // 换行统一为 \n，与源文件的换行方式无关
+                        if (c == '\r') advance();
+                        advance();
+                        text += '\n';
+                        continue;
+                    }
                     if (c == '"') {
                         advance();
+                        if (location.line != start.line) spanning = start.line;
                         return text;
                     }
                     if (c == '\\') {

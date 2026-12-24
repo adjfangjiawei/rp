@@ -1876,6 +1876,22 @@ p{a:[1,2]}
         check(R"~(a=@1,2@ print has(a,2) print a)~", R"~(1
 1,2
 )~");
+        // 条件以集合开头
+        check("x=3 s={1,2} if {x}-s=={,}{print 1} else{print 2} if ({x}-s!={,}){print 3} if({x}-{3}=={,}){print 4}", "2\n3\n4\n");
+        check("x=1 s={1,2} if 0{} else {x}-s=={,}{print 1} else{print 2} if 0{} else if {x}-s=={,}{print 5}", "1\n5\n");
+        check("if 0{} else{a=1} -5→b print a print b if 0{} else{a↑} →b print a print b", "1\n-5\n2\n0\n");
+        check("s={1,2,3} while {1,2}-s=={,}{s↓{2} n↑} print n while i=0;{i}-{0,1}=={,}{i↑ m↑} print m", "1\n2\n");
+
+        // 数组的项数相同时逐项赋值，否则整个赋给每一项
+        check("r=[[\"a\",3],[\"b\",4]] r[1]→@w,n@ print w print n @w,n@←[n,w] print w print n", "b\n4\n4\nb\n");
+        check("a=[1,2] a→@a[1],a[0]@ print a [1,2,3]→@x,y@ print @x,y@ []→@x,y@ print @x,y@ [5,6]→x←→y print @x,y@",
+              "[2,1]\n[1,2,3],[1,2,3]\n[],[]\n5,6\n");
+        check("a=[[1],{\"k\":2}] a→@x,y@ x[0]=9 y.k=9 print a print @x,y@", "[[1],{\"k\":2}]\n[9],{\"k\":9}\n");
+
+        // 跨行的字符串
+        check("s=\"甲\n 乙\"↑\"丙\" print s t=\"a\r\nb\" u=1 print len(t) print t+\"c\nd\" print u", "甲\n 乙丙\n3\na\nbc\nd\n1\n");
+        checkError("a=\"x\nprint \"y\"", "第 1 行开始的字符串漏写了结尾的引号");
+
         // 标准库中的结构体：递归建立实例，与用户的同名定义互不影响
         check(R"(struct _reader{↑ value r ↑{r=5}}
 x=_reader() print x.value() y=parse("[1,{\"a\":[2,{\"b\":\"\\u4f60\\n\"}]},-1.5e2]") print y print len(pretty(y)))",

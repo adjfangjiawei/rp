@@ -271,7 +271,7 @@ namespace rp {
         void useScratch(Arrow& arrow, Value value);
         void writeBack(const Arrow& arrow);
         Value tupleOf(const std::vector<Slot>& slots);
-        // 逐项赋值，单个值赋给每一项。sizes 为各项占用的个数，默认都是1
+        // 元组和项数相同的数组逐项赋值，其他的值赋给每一项。sizes 为各项占用的个数，默认都是1
         void spread(const Value& value, const std::vector<Slot>& targets, Location location, const std::vector<size_t>& sizes = {});
         void swap(const Path& left, const Path& right);
         Value detach(const Value& value, Location location);  // 与原值不共用单元的副本
