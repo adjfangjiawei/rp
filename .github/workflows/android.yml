@@ -7,7 +7,41 @@ on:
 permissions:
   contents: read
 jobs:
+  gcc:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      matrix: {abi: [arm64-v8a, armeabi-v7a, x86_64]}
+    steps:
+      - uses: actions/checkout@v5
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            gcc/*/lib
+            gcc/*/gcc.zip
+          key: gcc-${{ matrix.abi }}-${{ hashFiles('Android/gcc/**') }}
+      - name: 编译在安卓上运行的 g++
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -q && sudo apt-get install -qy flex bison m4 zip
+          sdkmanager=$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager
+          ndk=$($sdkmanager --list | grep -o 'ndk;29\.[0-9.]*' | sort -V | tail -1)
+          yes | $sdkmanager "$ndk" > /dev/null
+          export NDK_SYSROOT=$ANDROID_HOME/ndk/${ndk#ndk;}/toolchains/llvm/prebuilt/linux-x86_64/sysroot
+          Android/gcc/build.sh ${{ matrix.abi }} gcc > gcc.log 2>&1 && tail -20 gcc.log || {
+            tail -60 gcc.log
+            echo "::error::$(tail -40 gcc.log | cut -c1-300 | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g')"
+            exit 1
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.abi }}
+          path: |
+            gcc/*/lib
+            gcc/*/gcc.zip
   build:
+    needs: gcc
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -20,8 +54,10 @@ jobs:
           trap 'echo "::error::$(grep -A3 -h 失败 Build/*.log | tr "\n" " ")"' ERR
           cmake -S . -B Build && cmake --build Build --target rpc --parallel
           npm install --no-save jsdom && node Android/Tests/ui.mjs Build/bin/rpc | tee Build/ui.log
-          javac -encoding UTF-8 -d Build/java Android/java/rp/ide/{Files,Host,Runner}.java Android/Tests/rp/ide/HostTest.java
+          javac -encoding UTF-8 -d Build/java Android/java/rp/ide/{Compiler,Files,Host,Runner}.java Android/Tests/rp/ide/HostTest.java
           java -cp Build/java rp.ide.HostTest Build/bin/rpc | tee Build/host.log
+      - uses: actions/download-artifact@v4
+        with: {path: Build/Android/gcc}  # 每个架构一个目录
       - name: 构建 APK
         run: |
           sdkmanager=$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager

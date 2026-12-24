@@ -16,7 +16,8 @@
 
 ## 限制
 
-- 程序在手机上解释执行。手机上没有 C++ 编译器，只能编译到 LLVM IR，不能直接得到独立的程序或应用，也不能用 `extern "cpp"`。
+- 程序在手机上解释执行。菜单中的编译只得到 LLVM IR，不能直接得到独立的程序或应用。
+- 应用中带有 g++ 14，`extern "cpp"` 可以直接使用，不需要网络。它在第一次打开时在后台解压，每段 C++ 第一次使用时编译，要等几秒，结果留在缓存中。
 - 程序保存在应用内，卸载应用时一起删除，请先导出或分享。
 - 应用在后台时，系统可能结束正在运行的程序。
 - `text` 画中文需要 TrueType 字体，许多手机自带的中文字体不是。可以导入一个 `.ttf`，再设置 `p.font="字体.ttf"`。
@@ -31,6 +32,14 @@ ANDROID_HOME=~/Android/Sdk Android/build.sh   # 得到 Build/Android/rp.apk
 adb install -r Build/Android/rp.apk
 ```
 
+要在手机上使用 `extern "cpp"`，先为每个架构编译 g++，`build.sh` 会把 `Build/Android/gcc` 中有的都放进应用。每个架构约需半小时、3 GB 磁盘，另需 flex、bison、m4、perl：
+
+```bash
+NDK_SYSROOT=$ANDROID_HOME/ndk/版本/toolchains/llvm/prebuilt/linux-x86_64/sysroot Android/gcc/build.sh arm64-v8a Build/Android/gcc
+```
+
+`ABIS=arm64-v8a Android/build.sh` 只包含一个架构，APK 约为三分之一大小。g++、as、ld 是未修改功能的 GCC 14.4.0 和 binutils 2.46.1（GPL 3，源码的位置和所作的改动都在 `gcc/` 中），与应用分别是独立的程序。
+
 默认用 `~/.android/debug.keystore` 签名，发布时用 `KEYSTORE`、`KEY_ALIAS`、`KEY_PASSWORD` 指定自己的密钥。签名不同的 APK 不能互相覆盖安装。
 
 推送后 GitHub Actions 也会构建，APK 在该次运行的 Artifacts 中；它每次用新的密钥签名。
@@ -44,6 +53,8 @@ adb install -r Build/Android/rp.apk
 | `assets/` | 界面，是一个网页。`shell.js` 只负责输入和显示，以及转达编辑器与各个进程之间的消息 |
 | `java/rp/ide/MainActivity.java` | 显示网页，启动编辑器和程序，使用手机的功能（导入、分享等） |
 | `java/rp/ide/Runner.java` | 执行解释器 `librpc.so`（就是 `rpc`），编辑器、插件、检查和程序各是一个进程 |
+| `java/rp/ide/Compiler.java` | 解压 g++ 的头文件和库，并为可执行文件建立符号链接 |
+| `gcc/` | 把 GCC 编译成在手机上运行的 g++ |
 | `java/rp/ide/Host.java` | 替程序建立 TLS 连接、打开网页，因为安卓应用不能使用系统的 OpenSSL |
 
 编辑器从标准输入得到事件，每行一个 JSON，如 `{"event":"change",…}`，每个事件之后输出一行，是要让界面做的各项事情，如 `[["paint",…],["toast","已保存"]]`，见 `shell.js` 中的 `actions`。改动 `ide/` 后不必重新构建 APK，用下面的 `preview.mjs` 就能试用。

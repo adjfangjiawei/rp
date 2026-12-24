@@ -5,4 +5,5 @@
 #define _Nullable
 #define _Null_unspecified
 #define __availability__(...) __unused__
+#define BIONIC_IOCTL_NO_SIGNEDNESS_OVERLOAD
 #endif

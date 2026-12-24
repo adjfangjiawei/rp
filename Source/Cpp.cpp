@@ -90,7 +90,7 @@ namespace rp {
                     }
                     throw Error(location, "C++ 函数 '" + name + "' 编译错误: " + message);
                 }
-                found = line.find("undefined ");  // 链接时的错误
+                found = std::min(line.find("undefined "), line.find("cannot find "));  // 链接时的错误
                 if (found != std::string::npos) throw Error(location, "C++ 函数 '" + name + "' 链接错误: " + line.substr(found));
             }
             throw Error(location, "C++ 函数 '" + name + "' 编译失败: " + first);
@@ -154,6 +154,9 @@ namespace rp {
             std::vector<std::vector<std::string>> compilers = {{"c++"}, {"g++"}, {"clang++"}};
             const std::vector<std::string> chosenCommand = split(chosen);
             if (!chosenCommand.empty()) compilers = {chosenCommand};
+            if (std::getenv("RP_CXX_WAIT") && !chosenCommand.empty()) {  // 安卓版第一次打开时在后台解压编译器，完成后才有这个文件
+                for (int i = 0; i < 1200 && ::access(chosenCommand[0].c_str(), X_OK) != 0; ++i) ::usleep(100000);
+            }
             int status = 127;
             for (std::vector<std::string>& command : compilers) {
                 command.insert(command.end(), {"-std=c++20", "-O2", "-shared", "-fPIC", "-w", "-fvisibility=hidden"});

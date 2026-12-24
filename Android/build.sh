@@ -5,12 +5,14 @@
 # JDK 17 或更高、CMake 和 zip。通常只要设置 ANDROID_HOME，其余自动寻找；也可以用下面各个变量指定。
 #
 #   ABIS       要包含的架构，默认为 "arm64-v8a armeabi-v7a x86_64"
+#   GCC        gcc/build.sh 的输出目录，默认为 Build/Android/gcc。其中有的架构会包含 g++，可以使用 extern "cpp"
 #   KEYSTORE   签名用的密钥库，默认为 ~/.android/debug.keystore，不存在时新建；KEY_ALIAS、KEY_PASSWORD 为别名和密码
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(dirname "$here")
 output=${OUTPUT:-$root/Build/Android}
+gcc=${GCC:-$output/gcc}
 abis=${ABIS:-arm64-v8a armeabi-v7a x86_64}
 minimum=24
 
@@ -52,10 +54,19 @@ cp "$here"/assets/* "$package/assets"
 mkdir -p "$package/assets/示例" "$package/assets/docs"
 cp -r "$here/ide" "$here/插件" "$package/assets"
 cp "$root"/Example/*.rp "$package/assets/示例"
-rm "$package/assets/示例/混编.rp"  # 手机上没有 C++ 编译器
+for abi in $abis; do
+    if [ -f "$gcc/$abi/gcc.zip" ]; then
+        mkdir -p "$package/assets/gcc"
+        cp "$gcc/$abi/gcc.zip" "$package/assets/gcc/$abi.zip"
+        cp "$gcc/$abi"/lib/lib*.so "$package/lib/$abi"
+    else
+        echo "没有 $gcc/$abi/gcc.zip，$abi 不能使用 extern \"cpp\"（见 gcc/build.sh）"
+    fi
+done
+[ -d "$package/assets/gcc" ] || rm "$package/assets/示例/混编.rp"
 cp "$root"/docs/*.md "$package/assets/docs"
 "$AAPT2" compile --dir "$here/res" -o "$package/res.zip"
-"$AAPT2" link -o "$package/rp.apk" -I "$ANDROID_JAR" --manifest "$here/AndroidManifest.xml" -A "$package/assets" "$package/res.zip"
+"$AAPT2" link -o "$package/rp.apk" -I "$ANDROID_JAR" -0 zip --manifest "$here/AndroidManifest.xml" -A "$package/assets" "$package/res.zip"
 
 echo "== Java"
 "${java}javac" -encoding UTF-8 -Xlint:all,-options,-deprecation,-serial --release 8 -cp "$ANDROID_JAR" -d "$package/classes" "$here"/java/rp/ide/*.java

@@ -564,8 +564,8 @@ namespace rp {
         };
         if (function.kind == CppFunction::Variable) return head + "return ::rp_bridge::runVariable(" + name + ", call);); }\n";
         if (function.kind == CppFunction::Function) {
-            std::string text = "struct rp_function_" + number + " { template <class... X> auto operator()(X&&... x) const -> decltype(" + name +
-                               "(static_cast<X&&>(x)...)) { return " + name + "(static_cast<X&&>(x)...); } };\n" + head;
+            std::string text = "struct rp_function_" + number + " { template <class... RpX> auto operator()(RpX&&... rpX) const -> decltype(" + name +
+                               "(static_cast<RpX&&>(rpX)...)) { return " + name + "(static_cast<RpX&&>(rpX)...); } };\n" + head;
             const std::string target = "rp_function_" + number;
             if (!isFixed) return text + "return ::rp_bridge::runDeduced<" + target + (deduced.empty() ? "" : "," + deduced) + ">({}, call);); }\n";
             if (function.isOverloaded) return text + target + " function; return ::rp_bridge::runAny(function, call);); }\n";

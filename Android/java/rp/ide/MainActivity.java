@@ -10,8 +10,11 @@ import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Color;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.provider.OpenableColumns;
+import android.system.ErrnoException;
+import android.system.Os;
 import android.util.Base64;
 import android.view.View;
 import android.webkit.JavascriptInterface;
@@ -26,6 +29,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -72,6 +76,8 @@ public final class MainActivity extends Activity implements Runner.Listener {
         environment.put("HOME", files.root.getPath());
         environment.put("TMPDIR", getCacheDir().getPath());
         environment.put("RP_HOST", host.address());
+        environment.put("XDG_CACHE_HOME", getCacheDir().getPath());
+        prepareCompiler(environment);
         // 安装时从 APK 的 lib 目录解出，安卓只允许执行这里的程序
         runner = new Runner(getApplicationInfo().nativeLibraryDir + "/librpc.so", environment, this);
 
@@ -240,14 +246,51 @@ public final class MainActivity extends Activity implements Runner.Listener {
     }
 
     /** 应用自带的文件要解出来，解释器才能读到。安装新版本之后重新解出 */
-    private File unpack() throws IOException {
-        File directory = new File(getFilesDir(), "资源");
-        String installed;
+    /** 每次安装或更新后都不同 */
+    private String installed() throws IOException {
         try {
-            installed = String.valueOf(getPackageManager().getPackageInfo(getPackageName(), 0).lastUpdateTime);
+            return String.valueOf(getPackageManager().getPackageInfo(getPackageName(), 0).lastUpdateTime);
         } catch (PackageManager.NameNotFoundException error) {
             throw new IOException(error);
         }
+    }
+
+    /** 在后台解压 C++ 编译器。构建时没有包含它时，不能使用 extern "cpp" */
+    private void prepareCompiler(Map<String, String> environment) {
+        String archive = null;
+        try {
+            List<String> included = Arrays.asList(getAssets().list("gcc"));
+            for (String abi : Build.SUPPORTED_ABIS) {  // 安装程序同样选择第一个包含的架构
+                if (archive == null && included.contains(abi + ".zip")) archive = "gcc/" + abi + ".zip";
+            }
+        } catch (IOException error) {
+            // 没有包含
+        }
+        if (archive == null) return;
+        String path = archive;
+        Compiler compiler = new Compiler(new File(getFilesDir(), "gcc"), new File(getApplicationInfo().nativeLibraryDir));
+        compiler.describe(environment);
+        Thread thread = new Thread(() -> {
+            synchronized (Compiler.class) {  // 重新建立界面时，前一次可能还没有完成
+                try {
+                    compiler.unpack(() -> getAssets().open(path), installed(), (target, place) -> {
+                        try {
+                            Os.symlink(target, place);
+                        } catch (ErrnoException error) {
+                            throw new IOException(error);
+                        }
+                    });
+                } catch (IOException error) {
+                    runOnUiThread(() -> Toast.makeText(this, "不能解压 C++ 编译器：" + error.getMessage(), Toast.LENGTH_LONG).show());
+                }
+            }
+        }, "rp-gcc");
+        thread.start();
+    }
+
+    private File unpack() throws IOException {
+        File directory = new File(getFilesDir(), "资源");
+        String installed = installed();
         File done = new File(directory, "完成");
         if (done.exists() && new String(Files.bytes(done), StandardCharsets.UTF_8).equals(installed)) return directory;
         done.delete();

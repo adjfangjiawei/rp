@@ -2419,6 +2419,9 @@ exportrp int direct(int a) { return a + 1; }
         checkError(code + "x.put({\"l\":[]})", "第 1 个参数可能被修改，必须是变量");
         checkError(code + "x.total(\"a\")", "第 1 个参数应为整数，不能是字符串");
         checkError(code + "print x.none(1)", "没有导出函数 'none'");
+        // 选项中的宏与接口中的名字相同
+        check("x=extern \"cpp\" \"-DN=3 -DT=int -DF=4 -DA=5 -DX=6\"{T f(T a){return N+F+A+X+a;} struct P{T v;}; exportrp f,P;} print x.f(1) p=x.P(2) print p.v()", "19\n2\n");
+        checkError("x=extern \"cpp\" \"-lrpnone\"{int f(){return 1;} exportrp f;} x()", "链接错误: cannot find -lrpnone");
         checkError("x=extern \"cpp\" \"-DA=1\" \"-DB=2\"{int f(){return 1;} exportrp f;}", "此处应为 '{'");
     }
 

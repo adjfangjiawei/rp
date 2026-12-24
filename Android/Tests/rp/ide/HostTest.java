@@ -1,6 +1,7 @@
 package rp.ide;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
@@ -10,12 +11,15 @@ import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 import javax.net.ServerSocketFactory;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
@@ -23,7 +27,7 @@ import javax.net.ssl.TrustManagerFactory;
 
 /**
  * 在电脑上测试与安卓无关的类：java rp.ide.HostTest <rpc>
- * 编译：javac -d 目录 Android/java/rp/ide/{Files,Host,Runner}.java Android/Tests/rp/ide/HostTest.java
+ * 编译：javac -d 目录 Android/java/rp/ide/{Compiler,Files,Host,Runner}.java Android/Tests/rp/ide/HostTest.java
  */
 final class HostTest {
     private static int failed;
@@ -55,8 +59,12 @@ final class HostTest {
         private final Runner runner;
 
         Runs(String interpreter, String address, File directory) {
+            this(interpreter, Collections.singletonMap("RP_HOST", address), directory);
+        }
+
+        Runs(String interpreter, Map<String, String> environment, File directory) {
             this.directory = directory;
-            runner = new Runner(new File(interpreter).getAbsolutePath(), Collections.singletonMap("RP_HOST", address), this);
+            runner = new Runner(new File(interpreter).getAbsolutePath(), environment, this);
         }
 
         Run start(String name, String... arguments) throws IOException {
@@ -137,6 +145,43 @@ final class HostTest {
         return server.getLocalPort();
     }
 
+    private static byte[] archive(String... namesAndContents) throws IOException {
+        ByteArrayOutputStream result = new ByteArrayOutputStream();
+        try (ZipOutputStream output = new ZipOutputStream(result)) {
+            for (int i = 0; i < namesAndContents.length; i += 2) {
+                output.putNextEntry(new ZipEntry(namesAndContents[i]));
+                output.write(namesAndContents[i + 1].getBytes(StandardCharsets.UTF_8));
+            }
+        }
+        return result.toByteArray();
+    }
+
+    /** 用转而执行系统中 c++ 的脚本代替手机上的 g++ */
+    private static void testCompiler(String interpreter, File directory, Files files) throws Exception {
+        File programs = new File(directory, "programs");
+        programs.mkdirs();
+        File program = new File(programs, "libgxx.so");
+        java.nio.file.Files.write(program.toPath(), "#!/bin/sh\nexec c++ \"$@\"\n".getBytes(StandardCharsets.UTF_8));
+        program.setExecutable(true);
+        File place = new File(directory, "gcc");
+        Compiler compiler = new Compiler(place, programs);
+        Compiler.Linker linker = (target, path) -> java.nio.file.Files.createSymbolicLink(new File(path).toPath(), new File(target).toPath());
+        Map<String, String> environment = new HashMap<>();
+        environment.put("XDG_CACHE_HOME", new File(directory, "cache").getPath());
+        compiler.describe(environment);
+        files.write("a.rp", "x=extern \"cpp\"{int f(int a){return a*2;} exportrp f;} print x(21)");
+        Run run = new Runs(interpreter, environment, files.root).start("甲", "--live", "a.rp");
+        Thread.sleep(500);
+        byte[] first = archive("链接.txt", "bin/g++ libgxx.so\n", "include/a.h", "1", "旧", "");
+        compiler.unpack(() -> new ByteArrayInputStream(first), "1", linker);
+        check("等到编译器解压完", run.finish().equals("42\n"), run.output);
+        compiler.unpack(() -> { throw new IOException("不应再次解压"); }, "1", linker);
+        byte[] second = archive("链接.txt", "bin/g++ libgxx.so\n", "include/a.h", "2");
+        compiler.unpack(() -> new ByteArrayInputStream(second), "2", linker);
+        String header = new String(Files.bytes(new File(place, "include/a.h")), StandardCharsets.UTF_8);
+        check("更新编译器", header.equals("2") && !new File(place, "旧").exists() && program.exists() && !new File(directory, "gcc.old").exists(), header);
+    }
+
     public static void main(String[] arguments) throws Exception {
         File directory = java.nio.file.Files.createTempDirectory("rp-host").toFile();
         Files files = new Files(new File(directory, "程序"));
@@ -207,6 +252,7 @@ final class HostTest {
         files.write("a.rp", "r=fetch(\"https://example.com/\")");
         Run refused = strangers.start("甲", "--live", "a.rp");
         check("口令不对时拒绝", refused.finish().contains("无法连接宿主应用"), refused.output);
+        testCompiler(arguments[0], directory, files);
         host.close();
         System.exit(failed == 0 ? 0 : 1);
     }

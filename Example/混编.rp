@@ -1,4 +1,4 @@
-// 使用 C++ 的模板和函数。需要系统中有 C++ 编译器
+// 使用 C++ 的模板和函数和类。电脑上需要有 C++ 编译器，安卓版自带
 x=extern "cpp"{
     template <class T> hello(T g) { std::cout << "hello " << g << '\n'; };
     exportrp hello;
@@ -38,3 +38,32 @@ p=m.primes(50) print p
 print len(m.primes(1000000))
 m.rotate(p) print p
 @mean,variance@←m.stat(p) print mean print variance
+
+// 使用 C++ 的类：公有的函数和变量都能用，对象传给 C++ 时仍是同一个
+g=extern "cpp"{
+    struct Shape {
+        std::string name;
+        virtual ~Shape() = default;
+        virtual double area() const = 0;
+    };
+    struct Circle : Shape {
+        double r;
+        explicit Circle(double r) : r(r) { name = "圆"; }
+        double area() const override { return 3 * r * r; }
+    };
+    struct Square : Shape {
+        double side;
+        explicit Square(double side) : side(side) { name = "正方形"; }
+        double area() const override { return side * side; }
+    };
+    double total(const std::vector<std::shared_ptr<Shape>>& shapes) {
+        double sum = 0;
+        for (const auto& shape : shapes) sum += shape->area();
+        return sum;
+    }
+    exportrp Shape, Circle, Square, total;
+}
+shapes=[g.Circle(1),g.Square(4)]
+shapes[0].r(2)   // 带参数时修改变量
+while i:0→len(shapes){print shapes[i].name()+" "+str(shapes[i].area())}
+print "合计 "+str(g.total(shapes))

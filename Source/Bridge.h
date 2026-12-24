@@ -29,6 +29,22 @@
 #include <variant>
 #include <vector>
 
+// 编译选项可能定义了一个字母的宏，如 -DN=3，不能影响这里的模板参数
+#pragma push_macro("A")
+#undef A
+#pragma push_macro("C")
+#undef C
+#pragma push_macro("F")
+#undef F
+#pragma push_macro("I")
+#undef I
+#pragma push_macro("M")
+#undef M
+#pragma push_macro("R")
+#undef R
+#pragma push_macro("T")
+#undef T
+
 struct RpValue;
 struct RpClass;
 
@@ -1102,9 +1118,9 @@ namespace rp_bridge {
     }
 
     // 有重载的函数：先按实参的类型查找恰当的一个，再由 C++ 按个数选择
-    template <class F, std::size_t N, class... T>
+    template <class F, std::size_t arity, class... T>
     bool runByKind(F& function, const Call& call, int& status) {
-        if constexpr (sizeof...(T) == N) {
+        if constexpr (sizeof...(T) == arity) {
             if constexpr (std::is_invocable_v<F&, T...>) {
                 status = runTyped<F, T...>(function, call);
                 return true;
@@ -1113,39 +1129,39 @@ namespace rp_bridge {
         } else {
             const char kind = call.at(sizeof...(T)).kind();
             if (kind == 'i') {
-                return runByKind<F, N, T..., long long>(function, call, status) || runByKind<F, N, T..., int>(function, call, status) ||
-                       runByKind<F, N, T..., double>(function, call, status);
+                return runByKind<F, arity, T..., long long>(function, call, status) || runByKind<F, arity, T..., int>(function, call, status) ||
+                       runByKind<F, arity, T..., double>(function, call, status);
             }
-            if (kind == 'd') return runByKind<F, N, T..., double>(function, call, status);
-            if (kind == 'b') return runByKind<F, N, T..., bool>(function, call, status);
-            if (kind == 's') return runByKind<F, N, T..., std::string>(function, call, status);
+            if (kind == 'd') return runByKind<F, arity, T..., double>(function, call, status);
+            if (kind == 'b') return runByKind<F, arity, T..., bool>(function, call, status);
+            if (kind == 's') return runByKind<F, arity, T..., std::string>(function, call, status);
             return false;
         }
     }
 
-    template <class Except = void, std::size_t N = 0, class F>
+    template <class Except = void, std::size_t arity = 0, class F>
     int runAny(F& function, const Call& call) {
-        if constexpr (N > 8) {
+        if constexpr (arity > 8) {
             throw Failure{"不能用 " + std::to_string(call.count) + " 个这样的参数调用"};
         } else {
-            if (call.count != N) return runAny<Except, N + 1>(function, call);
+            if (call.count != arity) return runAny<Except, arity + 1>(function, call);
             int status = 0;
-            if constexpr (N <= 2) {
-                if (runByKind<F, N>(function, call, status)) return status;
+            if constexpr (arity <= 2) {
+                if (runByKind<F, arity>(function, call, status)) return status;
             }
             return [&]<std::size_t... I>(std::index_sequence<I...>) -> int {
                 if constexpr (std::is_invocable_v<F&, AnyAt<I, Except>...>) {
-                    std::shared_ptr<void> storage[N + 1];
-                    std::function<void()> finish[N + 1];
+                    std::shared_ptr<void> storage[arity + 1];
+                    std::function<void()> finish[arity + 1];
                     status = writeResult(call, [&]() -> decltype(auto) { return function(AnyOf<Except>{&call, I, &storage[I], &finish[I]}...); });
                     for (const auto& step : finish) {
                         if (step) step();
                     }
                     return status;
                 } else {
-                    throw Failure{"不能用 " + std::to_string(N) + " 个这样的参数调用"};
+                    throw Failure{"不能用 " + std::to_string(arity) + " 个这样的参数调用"};
                 }
-            }(std::make_index_sequence<N>());
+            }(std::make_index_sequence<arity>());
         }
     }
 
@@ -1282,6 +1298,14 @@ namespace rp_bridge {
     }
 
 }  // namespace rp_bridge
+
+#pragma pop_macro("A")
+#pragma pop_macro("C")
+#pragma pop_macro("F")
+#pragma pop_macro("I")
+#pragma pop_macro("M")
+#pragma pop_macro("R")
+#pragma pop_macro("T")
 
 #ifdef RP_LIBRARY
 #define RP_EXPORT static

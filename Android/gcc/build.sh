@@ -4,14 +4,14 @@
 #   build.sh <架构> <输出目录>      架构为 arm64-v8a、armeabi-v7a 或 x86_64
 #
 # 得到 <输出目录>/<架构>/lib/lib*.so（可执行文件，随 APK 安装到只读的目录）和 <架构>/gcc.zip（头文件和库，由应用解压）。
-# 需要 git、gcc、g++、make、m4、flex、bison、zip，以及 NDK 的 sysroot（NDK_SYSROOT）。源码从 GitHub 上的镜像取得，存于 SOURCES。
+# 需要 git、gcc、g++、make、m4、flex、bison、perl、zip，以及 NDK 的 sysroot（NDK_SYSROOT）。源码从 GitHub 上的镜像取得，存于 SOURCES。
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 abi=$1
 mkdir -p "$2/$abi"
 output=$(cd "$2/$abi" && pwd)
-sources=${SOURCES:-$2/sources}
+sources=${SOURCES:-$(dirname "$output")/sources}
 sysroot=${NDK_SYSROOT:?请设置 NDK_SYSROOT}
 jobs=${JOBS:-$(nproc)}
 api=24
@@ -84,13 +84,28 @@ sysroot() {
     cp -r "$sysroot/usr/include" "$to/include"
     rm -rf "$to"/include/{c++,*-linux-android*}
     cp -r "$sysroot/usr/include/$triple/asm" "$to/include/asm"
-    cp "$sysroot/usr/lib/$triple/$api"/{lib*.so,crt*.o} "$sysroot/usr/lib/$triple"/lib{c,m,dl,z}.a "$to/lib"
+    cp "$sysroot/usr/lib/$triple/$api"/{lib*.so,crt*.o} "$to/lib"
+    rm -f "$to"/lib/lib{stdc++,EGL,GLES*,OpenMAXAL,OpenSLES,camera2ndk,mediandk,vulkan}*  # 命令行程序用不到
+    perl "$here/plain.pl" "$to"/lib/*
     cp "$here/clang.h" "$to/include/sys/clang.h"
     sed -i '0,/^#pragma once\|^#define[ \t]*_SYS_CDEFS_H_/s//&\n#include <sys\/clang.h>/' "$to/include/sys/cdefs.h"
     sed -i 's/^#if defined(__ANDROID_UNAVAILABLE_SYMBOLS_ARE_WEAK__)/#if !defined(__clang__)\
 #define __BIONIC_AVAILABILITY(...)\
 #define __BIONIC_AVAILABILITY_GUARD(api_level) (__ANDROID_MIN_SDK_VERSION__ >= (api_level))\
 #elif defined(__ANDROID_UNAVAILABLE_SYMBOLS_ARE_WEAK__)/' "$to/include/android/versioning.h"
+    # 安卓 8 才有 mblen、wctrans、towctrans 和 nl_langinfo，而 libstdc++ 总要有它们
+    sed -i '/^int mblen(/{n;s/.*/#else\nstatic __inline int mblen(const char* s, size_t n) { extern int mbtowc(wchar_t*, const char*, size_t); return mbtowc(0, s, n); }\n#endif/}' \
+        "$to/include/stdlib.h"
+    sed -i '/^wctrans_t .*wctrans(/{n;s/.*/#else\nstatic __inline wctrans_t wctrans(const char* s) { return (wctrans_t)(!__builtin_strcmp(s, "tolower") ? 1L : !__builtin_strcmp(s, "toupper") ? 2L : 0L); }\nstatic __inline wint_t towctrans(wint_t c, wctrans_t t) { return (long)t == 1 ? towlower(c) : (long)t == 2 ? towupper(c) : c; }\n#endif/}' \
+        "$to/include/bits/wctype.h"
+    sed -i '/^char\* .*nl_langinfo_l(/{n;s/.*/#else\nstatic __inline char* nl_langinfo(nl_item i) { return (char*)(i == RADIXCHAR ? "." : i == CODESET ? "UTF-8" : ""); }\n#endif/}' \
+        "$to/include/langinfo.h"
+    # 这些重载只有 clang 才能编译，libstdc++ 中另有
+    sed -i '/^\/\* Const-correct overloads/{n;s/$/ \&\& defined(__clang__)/}' "$to/include/string.h"
+    sed -i 's/^#if defined(_FORTIFY_SOURCE) .*/& \&\& defined(__clang__)/' "$to/include/sys/cdefs.h"
+    # GCC 要求函数的 __asm__ 写在各个属性之前
+    find "$to/include" -name '*.h' -exec perl -0pi -e \
+        's/\)((?:\s+__\w+(?:\((?:[^()]|\([^()]*\))*\))?)+?)\s+(__RENAME\w*\(\w+\))/) $2$1/g' {} +
 }
 
 # autotools 的产物都在仓库中，不要因为文件时间而重新生成
@@ -115,7 +130,7 @@ library() {
     for file in "$sources"/mpc/src/*.c; do
         case $file in *logging.c) continue ;; esac
         echo "$file"
-    done | xargs -P "$jobs" -n 8 ${CC:-gcc} -O1 -c -w -I. -I"$sources/mpc/src" -I"$to/include"
+    done | xargs -P "$jobs" -n 8 ${CC:-gcc} -O1 -c -w -Wno-error=implicit-function-declaration -include stdlib.h -I. -I"$sources/mpc/src" -I"$to/include"
     ${CC:-gcc} -O1 -c -w -I"$to/include" "$here/mpfr4.c"
     ${AR:-ar} rcs "$to/lib/libmpc.a" ./*.o
 }
@@ -124,7 +139,7 @@ common=(--disable-nls --disable-werror --disable-multilib --disable-shared)
 binary=("${common[@]}" --disable-gdb --disable-gprof --disable-gprofng --disable-sim --disable-plugins --without-zstd --disable-gold)
 compiler=("${common[@]}" --enable-languages=c,c++ --disable-bootstrap --disable-lto --disable-plugin --disable-tls --disable-libgomp
     --disable-libatomic --disable-libssp --disable-libquadmath --disable-libitm --disable-libvtv --disable-libsanitizer
-    --disable-libstdcxx-pch --disable-libcc1 --enable-default-pie --enable-threads=posix --enable-eh-frame-hdr-for-static
+    --disable-libstdcxx-pch --disable-libcc1 --disable-c++-tools --enable-default-pie --enable-threads=posix --enable-eh-frame-hdr-for-static
     --enable-initfini-array --without-isl --without-zstd --with-pkgversion=rp "${options[@]}")
 
 cross_binutils() {
@@ -138,15 +153,17 @@ cross_binutils() {
 
 cross_gcc() {
     mkdir -p "$output/cross-gcc"
+    rm -rf "$output/cross/sysroot"
     cp -r "$output/sysroot" "$output/cross"
+    "$output/cross/bin/$target-strip" -g "$output"/cross/sysroot/usr/lib/*
     mkdir -p "$output/cross-gcc/gcc/d" "$output/cross-gcc/gcc/rust"  # 没有取得这两种语言的源码，但 gcc 会在这里生成文件
     cd "$output/cross-gcc"
     local library=$output/build-libraries
     "$sources/gcc/configure" --prefix="$output/cross" --target=$target --with-sysroot="$output/cross/sysroot" \
         --with-gmp="$library" --with-mpfr="$library" --with-mpc="$library" "${compiler[@]}" \
         CFLAGS="-O1 -w" CXXFLAGS="-O1 -w" CFLAGS_FOR_TARGET="-O2 -g0 -fPIC" CXXFLAGS_FOR_TARGET="-O2 -g0 -fPIC"
-    make -j"$jobs" "${quiet[@]}"
-    make "${quiet[@]}" install
+    make -j"$jobs" "${quiet[@]}" all-gcc all-target-libgcc all-target-libstdc++-v3
+    make "${quiet[@]}" install-gcc install-target-libgcc install-target-libstdc++-v3
 }
 
 # 以下都由交叉编译器编译，得到在安卓上运行的程序
@@ -167,7 +184,7 @@ android_gcc() {
     cd "$output/android-gcc"
     local library=$output/android-libraries
     unset CC CXX AR RANLIB
-    "$sources/gcc/configure" --prefix=/gcc --target=$target --with-sysroot=/gcc/sysroot "${android[@]}" "${compiler[@]}" \
+    "$sources/gcc/configure" --prefix=/gcc --target=$target --with-sysroot=/gcc/sysroot "${android[@]}" "${compiler[@]}" --enable-host-pie \
         --with-build-sysroot="$output/cross/sysroot" --with-gmp="$library" --with-mpfr="$library" --with-mpc="$library" "${flags[@]}"
     make -j"$jobs" "${quiet[@]}" all-gcc
     make "${quiet[@]}" DESTDIR="$output/install" install-gcc
@@ -179,12 +196,11 @@ package() {
     rm -rf "$tree" "$output/lib" "$output/gcc.zip"
     mkdir -p "$tree/$private" "$tree/$target/include" "$tree/$target/lib" "$output/lib"
     cp -r "$cross/sysroot" "$tree"
-    cp -r "$cross/$private"/{include,include-fixed,libgcc.a,libgcc_eh.a} "$tree/$private"
+    cp -r "$cross/$private"/{include,include-fixed,libgcc.a} "$tree/$private"
     cp -r "$cross/$target/include/c++" "$tree/$target/include"
-    cp "$cross/$target"/lib/lib{stdc++,supc++}.a "$tree/$target/lib"
-    [ ! -f "$cross/$target/lib/libstdc++exp.a" ] || cp "$cross/$target/lib/libstdc++exp.a" "$tree/$target/lib"
+    find "$cross/$target" -name 'libstdc++.a' -o -name 'libstdc++exp.a' -o -name 'libsupc++.a' | xargs cp -t "$tree/$target/lib"  # 在 lib 或 lib64 中
+    "$cross/bin/$target-strip" -g "$tree/$private/libgcc.a" "$tree/$target"/lib/*.a
     [ ! -d "$install/$target/lib/ldscripts" ] || cp -r "$install/$target/lib/ldscripts" "$tree/$target/lib"
-    rm -rf "$tree"/sysroot/usr/lib/lib{EGL,GLES*,OpenMAXAL,OpenSLES,camera2ndk,mediandk,vulkan}*
     while read -r place file name; do
         cp "$install/$file" "$output/lib/$name"
         "$cross/bin/$target-strip" "$output/lib/$name"

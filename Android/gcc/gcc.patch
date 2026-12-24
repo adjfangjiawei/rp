@@ -1,5 +1,5 @@
 diff --git a/gcc/config.gcc b/gcc/config.gcc
-index 039fa46..42e4613 100644
+index 039fa469..42e46131 100644
 --- a/gcc/config.gcc
 +++ b/gcc/config.gcc
 @@ -1240,7 +1240,8 @@ aarch64*-*-netbsd*)
@@ -13,7 +13,7 @@ index 039fa46..42e4613 100644
  	tmake_file="${tmake_file} aarch64/t-aarch64 aarch64/t-aarch64-linux"
  	tm_defines="${tm_defines}  TARGET_DEFAULT_ASYNC_UNWIND_TABLES=1"
 diff --git a/gcc/config/aarch64/aarch64-linux.h b/gcc/config/aarch64/aarch64-linux.h
-index 8e51c82..8be448a 100644
+index 8e51c820..8be448af 100644
 --- a/gcc/config/aarch64/aarch64-linux.h
 +++ b/gcc/config/aarch64/aarch64-linux.h
 @@ -75,4 +75,27 @@
@@ -45,7 +45,7 @@ index 8e51c82..8be448a 100644
 +
  #endif  /* GCC_AARCH64_LINUX_H */
 diff --git a/gcc/config/linux-android.h b/gcc/config/linux-android.h
-index 5f5ccd4..9215c87 100644
+index 5f5ccd4e..9215c871 100644
 --- a/gcc/config/linux-android.h
 +++ b/gcc/config/linux-android.h
 @@ -22,7 +22,11 @@
@@ -79,3 +79,36 @@ index 5f5ccd4..9215c87 100644
  
  #define ANDROID_LIB_SPEC \
    "%{!static: -ldl}"
+diff --git a/libstdc++-v3/config/os/bionic/ctype_base.h b/libstdc++-v3/config/os/bionic/ctype_base.h
+index e93f90a6..411fd019 100644
+--- a/libstdc++-v3/config/os/bionic/ctype_base.h
++++ b/libstdc++-v3/config/os/bionic/ctype_base.h
+@@ -41,17 +41,17 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
+     // NB: Offsets into ctype<char>::_M_table force a particular size
+     // on the mask type. Because of this, we don't use an enum.
+     typedef char 		mask;
+-    static const mask upper    	= _U;
+-    static const mask lower 	= _L;
+-    static const mask alpha 	= _U | _L;
+-    static const mask digit 	= _N;
+-    static const mask xdigit 	= _X | _N;
+-    static const mask space 	= _S;
+-    static const mask print 	= _P | _U | _L | _N | _B;
+-    static const mask graph 	= _P | _U | _L | _N;
+-    static const mask cntrl 	= _C;
+-    static const mask punct 	= _P;
+-    static const mask alnum 	= _U | _L | _N;
++    static const mask upper    	= _CTYPE_U;
++    static const mask lower 	= _CTYPE_L;
++    static const mask alpha 	= _CTYPE_U | _CTYPE_L;
++    static const mask digit 	= _CTYPE_N;
++    static const mask xdigit 	= _CTYPE_X | _CTYPE_N;
++    static const mask space 	= _CTYPE_S;
++    static const mask print 	= _CTYPE_P | _CTYPE_U | _CTYPE_L | _CTYPE_N | _CTYPE_B;
++    static const mask graph 	= _CTYPE_P | _CTYPE_U | _CTYPE_L | _CTYPE_N;
++    static const mask cntrl 	= _CTYPE_C;
++    static const mask punct 	= _CTYPE_P;
++    static const mask alnum 	= _CTYPE_U | _CTYPE_L | _CTYPE_N;
+ #if __cplusplus >= 201103L
+     static const mask blank 	= space;
+ #endif
