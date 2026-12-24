@@ -52,7 +52,7 @@ jobs:
         shell: bash
         run: |
           trap 'echo "::error::$(grep -A3 -h 失败 Build/*.log | tr "\n" " ")"' ERR
-          cmake -S . -B Build && cmake --build Build --target rpc --parallel
+          cmake -S . -B Build -DRP_LLVM=OFF && cmake --build Build --target rpc --parallel
           npm install --no-save jsdom && node Android/Tests/ui.mjs Build/bin/rpc | tee Build/ui.log
           javac -encoding UTF-8 -d Build/java Android/java/rp/ide/{Compiler,Files,Host,Runner}.java Android/Tests/rp/ide/HostTest.java
           java -cp Build/java rp.ide.HostTest Build/bin/rpc | tee Build/host.log

@@ -4,6 +4,7 @@ import 着色
 import 文档
 import 页面
 import 磁盘
+import 预览
 
 struct 编辑器{
     out=[]                 // 对这次事件的回答，每项为 [做什么,参数…]，见 shell.js 的 actions
@@ -365,8 +366,8 @@ struct 编辑器{
         say(["set","list",{"html":join(a)}]) display("directory",{"text":t}) display("up",{"disabled":d==""}) if layer.drawer=0{layered("drawer",1) say(["focus",""])}
     }
     open path ↓{
-        if isdir(path){settings.directory=path drawer()} else 磁盘.isimage(path){
-            layered("drawer",0) viewer(basename(path),"<img data-file='"+页面.escape(path)+"'>")
+        if isdir(path){settings.directory=path drawer()} else 磁盘.isbinary(path){
+            layered("drawer",0) viewer(basename(path),预览.page(path))
         } else visit(path){layered("drawer",0) layered("console",0)}
     }
     item path ↓{
@@ -594,7 +595,7 @@ struct 编辑器{
     other c ↓,arg ↓{
         if c="newfile"{question("新建文件","createfile","新程序.rp","新建")} else c="createfile"{newfile(arg)} else c="newdirectory"{question("新建目录","createdirectory","新目录","新建")} else c="createdirectory"{newdirectory(arg)} else c="import"{
             say(["call","import",settings.directory])
-        } else (c=="share")+(c=="export"){ok=keepall() say(["call",c,arg])} else c="rename"{question("改名","renamed",basename(subject),"确定")} else c="renamed"{renamed(arg)} else c="delete"{
+        } else (c=="share")+(c=="export")+(c=="view"){ok=keepall() say(["call",c,arg])} else c="rename"{question("改名","renamed",basename(subject),"确定")} else c="renamed"{renamed(arg)} else c="delete"{
             t="" if isdir(subject){t="和其中的所有文件"} confirm("删除“"+basename(subject)+"”"+t+"？删除后不能恢复。","deleted","删除")
         } else c="deleted"{deleted()} else c="unview"{book=none layered("viewer",0)} else c="contents"{say(["set","contents",{"value":""}]) link("#"+arg)} else c="link"{link(arg)} else c="try"{try(arg)} else c="guide"{reading(arg,"")} else c="settings"{
             preferences()

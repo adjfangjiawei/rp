@@ -1,0 +1,29 @@
+# 构建两个版本的 rpc（C++ 写的，和 rp 写的、由自己编译的），执行全部测试
+name: test
+on:
+  push:
+    paths: [Source/**, Library/**, Tests/**, docs/**, CMakeLists.txt, .github/workflows/test.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - name: 构建
+        run: |
+          sudo apt-get update -q && sudo apt-get install -qy llvm-dev libzstd-dev zlib1g-dev
+          (cmake -S . -B Build && cmake --build Build --parallel) > build.log 2>&1 && tail -20 build.log || {
+            tail -60 build.log
+            echo "::error::$(grep -iE 'error|错误' -A3 build.log | head -30 | cut -c1-300 | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g')"
+            exit 1
+          }
+      - name: 测试
+        run: |
+          ctest --test-dir Build --output-on-failure > test.log 2>&1 && tail test.log || {
+            tail -100 test.log
+            echo "::error::$(grep -A3 失败 test.log | head -30 | cut -c1-300 | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g')"
+            exit 1
+          }

@@ -448,6 +448,31 @@ const tests = {
         assert.match(image.src, /^data:image\/png;base64,iVBOR/)
         assert(!page.$('results').textContent.includes('demo.rp'))  // 只列出这次写的
     },
+    async '打开工作簿和其他不是文本的文件'() {
+        const page = await start()
+        const {$} = page
+        await page.open('示例/工作簿.rp')
+        await page.click('run')
+        await page.finished()
+        await page.click([...$('results').querySelectorAll('button')].find(button => button.textContent.includes('成绩.xlsx')))
+        await page.choose('打开')
+        assert(!$('viewer').hidden)
+        const cells = row => [...row.children].map(cell => cell.textContent)
+        const rows = [...$('page').querySelector('table').querySelectorAll('tr')].map(cells)
+        assert.deepEqual(rows[0], ['', 'A', 'B', 'C', 'D', 'E'])
+        assert.deepEqual(rows[2].slice(0, 4), ['2', '小明', '91', '85'])
+        assert.equal($('page').querySelectorAll('h3')[1].textContent, '平均')
+        assert.equal(page.file(), '示例/工作簿.rp')
+        fs.writeFileSync(path.join(root, '数据.bin'), Buffer.from([0, 65, 255, 60]))
+        await page.open('数据.bin')
+        assert.match($('page').textContent, /共 4 字节/)
+        assert.match($('page').querySelector('pre').textContent, /^0000 {2}00 41 ff 3c .*\.A\.<$/)
+        // 名为 xlsx 而不是工作簿
+        fs.writeFileSync(path.join(root, '坏.xlsx'), Buffer.from([255, 65]))
+        await page.open('坏.xlsx')
+        assert.match($('page').textContent, /不能显示为表格/)
+        assert.deepEqual(page.errors, [])
+    },
     async '文件'() {
         const page = await start()
         const {$} = page

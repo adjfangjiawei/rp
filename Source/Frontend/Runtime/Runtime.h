@@ -12,7 +12,7 @@
 #include <utility>
 #include <vector>
 
-#include "AST.h"
+#include "Path.h"
 
 namespace rp {
 
@@ -175,6 +175,16 @@ namespace rp {
         std::function<std::function<void()>()> mark;
         // 改到另一个线程中执行时，函数调用最多嵌套几层、占用多少栈空间
         void useStack(size_t depth, std::intptr_t size);
+        struct StackLimit {
+            std::intptr_t start, size;
+            size_t depth;
+        };
+        StackLimit stackLimit() const { return {stack, stackSize, deepest}; }
+        void restoreStack(const StackLimit& limit) {
+            stack = limit.start;
+            stackSize = limit.size;
+            deepest = limit.depth;
+        }
 
         static Runtime* current;  // 最近建立的，供标准库的底层函数使用
         Value reflect(Invocation& invocation);

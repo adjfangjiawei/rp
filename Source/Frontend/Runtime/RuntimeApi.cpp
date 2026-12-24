@@ -1,15 +1,19 @@
 // 供编译出的 LLVM IR 调用的 C 接口，与 CodeGenerator.cpp 中的 signatures 一一对应。
 // 临时值 Operand 在程序或函数开始时分配，函数返回时释放，IR 只传递指针；每个函数取走参数中的值，另有说明的除外。
 // 错误仍以 C++ 异常抛出，穿过生成的函数，由 rp_run 报告
+#include <dlfcn.h>
+
 #include <array>
 #include <cstdint>
 #include <deque>
 #include <iostream>
 #include <map>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
+#include "Compiled.h"
 #include "Cpp.h"
 #include "Library.h"
 #include "Runtime.h"
@@ -91,6 +95,26 @@ namespace {
     }
 
 }  // namespace
+
+namespace rp {
+
+    int runCompiled(const std::string& path) {
+        void* library = ::dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+        void* main = library ? ::dlsym(library, "main") : nullptr;
+        if (!main) {
+            const char* reason = ::dlerror();
+            throw std::runtime_error("不能执行 " + path + "：" + (reason ? reason : "原因不明"));
+        }
+        // 用 rp 写的编译器自己也是 rp 程序，先放在一边
+        std::unique_ptr<::Program> outer = std::move(::program);
+        Runtime* const current = Runtime::current;
+        const int status = reinterpret_cast<int (*)()>(main)();
+        ::program = std::move(outer);
+        Runtime::current = current;
+        return status;
+    }
+
+}  // namespace rp
 
 extern "C" {
 

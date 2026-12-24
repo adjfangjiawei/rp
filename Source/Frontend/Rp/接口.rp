@@ -1,0 +1,176 @@
+// rp 写的编译器用到的 C++ 函数：运行时库和后端中已有的，以及读取命令行参数等 rp 做不到的事。构建时由 rpembed 编译，执行时不需要 C++ 编译器
+↑
+系统=extern "cpp"{
+#include <pthread.h>
+#include <unistd.h>
+
+#include <bit>
+#include <charconv>
+#include <cstdint>
+#include <cstdio>
+#include <exception>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <iostream>
+#include <iterator>
+#include <map>
+#include <optional>
+#include <string>
+#include <system_error>
+#include <vector>
+
+#include "Backend.h"
+#include "Bytes.h"
+#include "Compiled.h"
+#include "Cpp.h"
+#include "Error.h"
+#include "Library.h"
+#include "LiveOutput.h"
+#include "Runtime.h"
+
+namespace compiler {
+    std::map<std::string, std::string> broken;  // 不是 UTF-8 的文件，rp 的字符串不能存放
+
+    std::vector<std::string> arguments() {
+        std::ifstream file("/proc/self/cmdline", std::ios::binary);
+        std::vector<std::string> result;
+        for (std::string part; std::getline(file, part, '\0');) result.push_back(part);
+        return result;
+    }
+
+    // [内容]，不能打开时为 []，不是 UTF-8 时为 [之前的内容,行,列]
+    std::vector<std::string> readsource(const std::string& path) {
+        std::ifstream file(path, std::ios::binary);
+        if (!file) return {};
+        std::string text(std::istreambuf_iterator<char>(file), {});
+        if (rp::isUtf8(text)) return {text};
+        size_t end = 0;
+        int line = 1, column = 1;
+        while (true) {
+            const auto first = static_cast<unsigned char>(text[end]);
+            const size_t length = first < 0x80 ? 1 : first >= 0xF0 ? 4 : first >= 0xE0 ? 3 : 2;
+            if (!rp::isUtf8(std::string_view(text).substr(end, length))) break;
+            column = text[end] == '\n' ? 1 : column + 1;
+            line += text[end] == '\n';
+            end += length;
+        }
+        broken[path] = text;
+        return {text.substr(0, end), std::to_string(line), std::to_string(column)};
+    }
+
+    // 标准库中 C++ 函数的 [名字,最少几个参数,最多几个]
+    std::vector<std::vector<std::string>> natives() {
+        std::vector<std::vector<std::string>> result;
+        for (const rp::LibraryFunction& function : rp::libraryEntries) {
+            result.push_back({function.name, std::to_string(function.least), std::to_string(function.inputs.size())});
+        }
+        return result;
+    }
+    // 标准库的源码，1 是基本的部分，2 是其余的
+    std::string librarysource(int part) { return part == 1 ? rp::librarySource : rp::extraLibrarySource; }
+
+    std::string folder(const std::string& path) {
+        std::error_code error;
+        return std::filesystem::absolute(path, error).parent_path().string();
+    }
+    // 检查 extern "cpp" 的内容，有错误时得到 [行,列,原因]
+    std::vector<std::string> checkcpp(const std::string& text, const std::string& flags, const std::string& directory, int line, int column) {
+        try {
+            rp::parseCpp(text, flags, directory, {line, column, 0});
+        } catch (const rp::Error& error) {
+            return {std::to_string(error.location.line), std::to_string(error.location.column), error.what()};
+        }
+        return {};
+    }
+
+    // 浮点数的位模式，写成十六进制
+    std::string bits(const std::string& text) {
+        double number = 0;
+        std::from_chars(text.data(), text.data() + text.size(), number);
+        const auto pattern = std::bit_cast<std::uint64_t>(number);
+        std::string result = "0x";
+        for (int shift = 60; shift >= 0; shift -= 4) result += "0123456789ABCDEF"[pattern >> shift & 15];
+        return result;
+    }
+
+    // 在栈更大的线程中执行 rp 的函数。每层括号要经过语法分析的好几个函数，这样嵌套的限制才能与 C++ 写的编译器相同
+    void deep(const rp::value& function) {
+        constexpr size_t size = size_t{sizeof(void*) > 4 ? 512u : 128u} << 20;
+        rp::Runtime& runtime = *rp::Runtime::current;
+        struct Task {
+            const std::function<void()> work;
+            std::exception_ptr failure;
+        } task{[&] {
+                   const auto before = runtime.stackLimit();
+                   runtime.useStack(20000, static_cast<std::intptr_t>(size - (16 << 20)));
+                   try {
+                       function();
+                   } catch (...) {
+                       runtime.restoreStack(before);
+                       throw;
+                   }
+                   runtime.restoreStack(before);
+               },
+               nullptr};
+        pthread_attr_t attributes;
+        pthread_attr_init(&attributes);
+        pthread_attr_setstacksize(&attributes, size);
+        pthread_t thread;
+        const auto entry = [](void* argument) -> void* {
+            Task& task = *static_cast<Task*>(argument);
+            try {
+                task.work();
+            } catch (...) {
+                task.failure = std::current_exception();
+            }
+            return nullptr;
+        };
+        const int problem = pthread_create(&thread, &attributes, entry, &task);
+        pthread_attr_destroy(&attributes);
+        if (problem != 0) throw std::system_error(problem, std::generic_category(), "不能建立线程");
+        pthread_join(thread, nullptr);
+        if (task.failure) std::rethrow_exception(task.failure);
+    }
+
+    void put(const std::string& text) { std::cout << text; }
+    void complain(const std::string& text) {
+        std::cout.flush();
+        std::cerr << text;
+    }
+    // 报告源码中的错误，path 是第几个文件，text 是它的内容
+    void report(const std::string& path, const std::string& text, int line, int column, const std::string& reason) {
+        std::cout.flush();
+        const auto found = broken.find(path);
+        rp::report(std::cerr, {{path, found == broken.end() ? text : found->second}}, rp::Error({line, column, 0}, reason));
+    }
+    void finish(int code) {
+        std::cout.flush();
+        std::fflush(nullptr);
+        ::_exit(code);
+    }
+
+    // ---- 后端 ----
+
+    std::optional<rp::backend::Built> built;
+    std::string build(const std::string& ir, int level) {
+        built.emplace(ir, level);
+        return built->path().string();
+    }
+    // 执行编译好的程序，得到退出码
+    int execute(const std::string& path, bool isLive) {
+        std::optional<rp::LiveOutput> live;
+        if (isLive) live.emplace();
+        const int code = rp::runCompiled(path);
+        built.reset();
+        return code;
+    }
+    void compile(const std::string& ir, const std::string& output, int level) { rp::backend::compile(ir, output, level); }
+    void linkshared(const std::string& ir, const std::string& output, int level) { rp::backend::buildShared(ir, output, level); }
+    void linkprogram(const std::string& ir, const std::string& output, int level) { rp::backend::buildProgram(ir, output, level); }
+    std::string version() { return rp::backend::version(); }
+}
+exportrp compiler::arguments, compiler::readsource, compiler::natives, compiler::librarysource, compiler::folder, compiler::checkcpp;
+exportrp compiler::bits, compiler::deep, compiler::put, compiler::complain, compiler::report, compiler::finish;
+exportrp compiler::build, compiler::execute, compiler::compile, compiler::linkshared, compiler::linkprogram, compiler::version;
+}

@@ -11,41 +11,17 @@
 #include <vector>
 
 #include "Error.h"
+#include "Path.h"
 #include "Value.h"
 
 namespace rp {
 
-    struct Expr;
     struct Stmt;
     using ExprPtr = std::unique_ptr<Expr>;
     using Program = std::vector<Stmt>;
 
-    enum class BinaryOp { Add, Sub, Mul, Div, IntDiv, Mod, Pow, Equal, NotEqual, Less, LessEqual, Greater, GreaterEqual };
-
     struct LiteralExpr {
         Value value;
-    };
-
-    // 点号后的一段：单词 .hello、带引号的键名 ."hello"、下标 .0 或 [表达式]
-    struct Segment {
-        enum Kind { Word, Quoted, Index, Key } kind;  // Key 是 [表达式] 求得的字符串，指这个键的值
-        std::string text;
-        std::shared_ptr<const Expr> index = nullptr;  // 需要求值的下标，此时 text 为空
-    };
-
-    // 变量或其内部元素：a、a.b.0，可读可写
-    struct Path {
-        std::string name;
-        std::vector<Segment> segments;
-        Location location;
-
-        // 运行时查到的变量，epoch 相符时有效，免去再次按名字查找
-        mutable Ref* cached = nullptr;
-        mutable unsigned long long epoch = 0;
-
-        bool hasComputedIndex() const {
-            return std::any_of(segments.begin(), segments.end(), [](const Segment& s) { return s.index != nullptr; });
-        }
     };
 
     struct NegateExpr {
@@ -66,22 +42,6 @@ namespace rp {
         std::vector<ExprPtr> operands;
         std::vector<BinaryOp> ops;  // 比 operands 少一项
     };
-
-    // 箭头串中的一步。正数 n 为连续 n 个 ↑：1 加、2 乘、3 乘方、4 以上为逐层迭代；
-    // fall+n 为连续 n 个 ↓：2 除、3 对数、4 以上为迭代的次数
-    namespace arrow {
-        constexpr int down = 0;         // ↓    a=a-b
-        constexpr int fall = 1000;
-        constexpr int right = -1;       // →    b=a
-        constexpr int left = -2;        // ←    a=b，没有右侧时清空 a
-        constexpr int shiftRight = -3;  // →→   右移
-        constexpr int shiftLeft = -4;   // ←←   左移
-        constexpr int swap = -5;        // ←→   交换
-        constexpr int join = -6;        // →←   组成元组，以后的各步作用于元组，其中的变量随之改变
-        constexpr int insert = -8;      // ←←←  加入元素
-        constexpr int remove = -9;      // →→→  移除元素，没有右侧时移除最后一个
-        constexpr int clear = -7;       // 链首的 →a  先清空 a
-    }  // namespace arrow
 
     // 箭头链中的一项：依次执行 ops 修改目标，产生它的新值。
     // amount 只用于末尾的一段竖直箭头或移位，其余的加减1、移1位，两个以上的 ↑ 则保持原值
@@ -123,7 +83,7 @@ namespace rp {
             Clear     // a←    清空 a
         } kind;
         ExprPtr operand;
-        Location location = {};  // 没有右侧时箭头的位置
+        Location location = {0, 0, 0};  // 没有右侧时箭头的位置，行为 0 时没有
     };
 
     struct FlowExpr {

@@ -35,3 +35,5 @@ x=操作() 全部=meta{x}
 }
 ↑ programs directory ↓,r ↑{a=entries(directory) r=[] while i:0→len(a){if (a[i][1]==0)*ends(a[i][0],".rp"){r←←←a[i][0]}}}
 ↑ isimage path ↓,r ↑{r=has({"png":1,"jpg":1,"jpeg":1,"gif":1,"webp":1,"bmp":1,"svg":1},slice(lower(extname(path)),1))}
+// 图像（SVG 也是），以及不是 UTF-8 编码的文件，不能在编辑器中打开
+↑ isbinary path ↓,r ↑{r=isimage(path) if r=0{if isfile(path){r=disk("load",[path]).ok==0}}}

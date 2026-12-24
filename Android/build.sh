@@ -42,7 +42,7 @@ package=$output/package
 for abi in $abis; do
     echo "== 解释器 $abi"
     cmake -S "$root" -B "$output/$abi" -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE="$NDK_TOOLCHAIN" -DANDROID_ABI="$abi" \
-        -DANDROID_PLATFORM=android-$minimum -DANDROID_STL=c++_static -DRP_CLANG= \
+        -DANDROID_PLATFORM=android-$minimum -DANDROID_STL=c++_static -DRP_LLVM=OFF \
         -DCMAKE_EXE_LINKER_FLAGS="-s -Wl,-z,max-page-size=16384" > "$output/$abi.log" || { cat "$output/$abi.log"; exit 1; }
     cmake --build "$output/$abi" --target rpc --parallel "${JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu)}"
     mkdir -p "$package/lib/$abi"

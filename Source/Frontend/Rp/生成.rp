@@ -1,0 +1,508 @@
+// 代码生成：把 树.nodes 中的语法树变成 LLVM IR。得到的文字与 Source/Frontend/Cpp/CodeGenerator.cpp 完全相同，两处须一起修改
+import 接口
+import 树
+import 语法
+
+// 运行时函数的返回类型和参数，与 Source/Frontend/Runtime/RuntimeApi.cpp 一一对应。p 指针、i 32 位整数、l 64 位整数、d 浮点数、v 没有
+order=["rp_run i pppl","rp_source v plpl","rp_operand p","rp_path p plii","rp_segment v pipl","rp_scope p","rp_scope_outer v ppl",
+    "rp_scope_static v ppl","rp_scope_library v p","rp_scope_member v ppl","rp_scope_capture v pplp","rp_scope_type v pp","rp_scope_start i p",
+    "rp_type p plp","rp_type_field v ppli","rp_type_init v ppp","rp_type_method v pplippp","rp_type_parameter v ppli","rp_create v ppii",
+    "rp_method_begin v ppllpiii","rp_method_argument v pplii","rp_meta v pii","rp_member_cell v p","rp_bind_member v pp","rp_method_call v pi",
+    "rp_enum_type p pl","rp_enum_member v ppll","rp_enum v ppl","rp_cpp v pplplplii","rp_check_struct v ppii","rp_check_enum v ppii","rp_library p pl",
+    "rp_library_begin v p","rp_library_argument v p","rp_library_call v pii","rp_integer v pl","rp_double v pd","rp_boolean v pi","rp_null v p",
+    "rp_none v p","rp_string v ppl","rp_variable v pp","rp_variable_copy v pp","rp_index v plpii","rp_integer_cell p pi","rp_load v p",
+    "rp_print v pii","rp_negate v pii","rp_arithmetic v pipii","rp_compare i pipii","rp_truth i pii","rp_range_bound l pii","rp_call_begin v",
+    "rp_view_input v ppl","rp_input v ppl","rp_output v ppl","rp_enter v piii","rp_leave v pi","rp_begin_locals i p","rp_end_locals v",
+    "rp_restore_locals v","rp_begin_loop v","rp_add_fresh v p","rp_next_turn v","rp_end_loop v","rp_append_slots v pp","rp_append_swapped v pp",
+    "rp_tuple v p","rp_append_value v pp","rp_set v p","rp_set_add v ppii","rp_arrow_begin v pplii","rp_arrow_end v ppi","rp_flow_clear v p",
+    "rp_flow_alone v piii","rp_flow_assign v ppii","rp_flow_take v ppii","rp_access v pp","rp_item v pii","rp_link v pi","rp_cell v p",
+    "rp_array v pl","rp_object_begin v","rp_object_key v pliiii","rp_object_value v","rp_object_end v p","rp_write_integer v pl","rp_reset v pi",
+    "rp_assign_path v ppi","rp_is_fresh i p","rp_assign v ppii","rp_bind v pp","rp_unbind v p","rp_bind_cell v p"]
+signatures={}                        // {名字:[call 之后的部分,各个参数的类型,有没有结果]}
+codes={"+":0,"-":1,"*":2,"/":3,"//":4,"%":5,"**":6,"==":7,"!=":8,"<":9,"<=":10,">":11,">=":12}  // 与 AST.h 的 BinaryOp 相同
+predicates={"==":"eq","!=":"ne","<":"slt","<=":"sle",">":"sgt",">=":"sge"}
+
+globals=[]; preparation=[]           // 全局变量；rp_prepare 的内容，建立路径和函数的作用域
+prologue=[]; code=[]; preparing=0    // 当前函数的开头和内容，各行一项；preparing 时写到 preparation 中
+functions=[]                         // 已生成的函数
+block="start"                        // 当前的基本块
+registers=0; labels=0; conditions=0  // 用过的寄存器、标号，有专有变量的 while、if 的个数
+used={}; constants={}; texts={}      // 用到的函数和全局变量；内容相同的常量只写一次
+places={}; paths={}; count=0         // 存放路径的全局变量；当前函数中取出的路径
+names={}; enums={}; named=0; listed=0 // 函数、枚举的名字
+wanted=[]; requested={}              // 用到的标准库的函数和结构体
+free=[]                              // 可以再次使用的临时值
+inlining=1                           // 正在生成回退的部分时为 0，避免层层重复
+
+// 各个语句 body 在解析后得到，整个程序的入口是 main
+↑ generate body ↓,r ↑{
+    while i:0→len(order){
+        a=split(order[i]," ") global types={"p":"ptr","i":"i32","l":"i64","d":"double","v":"void"}
+        b=[] if len(a)→2{c=array(a[2]) while j:0→len(c){b[j]=types[c[j]]}} signatures[a[0]]=["call "+types[a[1]]+" @"+a[0]+"(",b,a[1]!="v",types[a[1]]]
+    }
+    a=树.files file=constant(a[0][0]) text=constant(a[0][1])
+    preparing=1 while i:1→len(a){t=constant(a[i][0]) q=constant(a[i][1]) run2("rp_source",[t,size(a[i][0]),q,size(a[i][1])])} preparing=0
+    definitions(body) functions←←←"\n" begin() prologue=["  call void @rp_prepare()\n"] statements(body) finish("@rp_main")
+    // 只生成用到的标准库函数，其中又会用到别的
+    while i=0;i<len(wanted){t=wanted[i] i↑ if t[1]{structure(t[0])} else{definition(t[0])}}
+    functions←←←("\ndefine internal void @rp_prepare() uwtable {\n"+join(preparation)+"  ret void\n}\n")
+    code=[] t=run("rp_run",["@rp_main",file,text,size(a[0][1])]) emit("ret i32 "+t)
+    r=["; 由 rpc 生成，须与运行时库 rpruntime 链接\n\n"] r=concat(r,globals) r←←←"\n"
+    while i:0→len(order){
+        a=split(order[i]," ") if has(used,a[0]){t=signatures[a[0]] r←←←("declare "+t[3]+" @"+a[0]+"("+join(t[1],", ")+")\n")}
+    }
+    a=["sadd","ssub","smul"] while i:0→3{if has(used,a[i]){r←←←("declare {i64, i1} @llvm."+a[i]+".with.overflow.i64(i64, i64)\n")}}
+    r=join(concat(r,functions))+"\ndefine i32 @main() uwtable {\n"+join(code)+"}\n"
+}
+
+// ---- 输出 ----
+
+emit t ↓{if preparing{preparation←←←("  "+t+"\n")} else{code←←←("  "+t+"\n")}}
+register r ↑{r="%v"+str(registers) registers↑}
+define t ↓,r ↑{r=register() emit(r+" = "+t)}
+newlabel prefix ↓,r ↑{r=prefix+str(labels) labels↑}
+enter name ↓{code←←←(name+":\n") block=name}
+jump name ↓{emit("br label %"+name)}
+fork condition ↓,yes ↓,no ↓{emit("br i1 "+condition+", label %"+yes+", label %"+no)}
+// 调用运行时函数，按签名补上参数类型，得到放着结果的寄存器
+run name ↓,a ↓,r ↑{
+    s=signatures[name] b=s[1] if len(b)!=len(a){error("运行时函数的参数不符: "+name)}
+    used[name]=1 t=s[0] while i:0→len(a){if i{t↑", "} t↑(b[i]) t↑" " t↑(a[i])} t↑")" if s[2]{r=define(t)} else{emit(t)}
+}
+run2 name ↓,a ↓{x=run(name,a)}
+
+size t ↓,r ↑{r=str(len(bytes(t)))}
+lineof t ↓,r ↑{r=str(t[2]+t[1]*1048576)}  // 行号的高位是文件的次序
+columnof t ↓,r ↑{r=str(t[3])}
+at file ↓,row ↓,r ↑{r=str(row+file*1048576)}
+// 表达式的位置，variable(…) 的与其中变量的不同
+exact t ↓,r ↑{r=t if t[0]=="名"{if len(t)>6{r[2]=t[6] r[3]=t[7]}}}
+globalof t ↓,r ↑{
+    if has(constants,t){r=constants[t]} else{r="@.c"+str(len(constants)) constants[t]=r globals←←←(r+" = private unnamed_addr constant "+t+"\n")}
+}
+// 以零字节结尾的字符串
+constant t ↓,r ↑{
+    global escapes=[] if len(escapes)=0{
+        d=array("0123456789ABCDEF") while i:0→256{escapes[i]=chr(i) if (i<32)+(i>=127)+(i==34)+(i==92){escapes[i]="\\"+d[i//16]+d[i%16]}}
+    }
+    if has(texts,t){r=texts[t]} else{
+        b=array(bytes(t)) n=len(b) a=[] while i:0→n{a[i]=escapes[b[i]]}
+        r=globalof("["+str(n+1)+" x i8] c\""+join(a)+"\\00\"") texts[t]=r
+    }
+}
+
+// 一个临时值，用完放回，可以再次使用。每次调用函数各有一份，因此可以递归
+temporary r ↑{
+    n=len(free) if n{r=free[n-1] free→→→} else{r=register() used["rp_operand"]=1 prologue←←←("  "+r+" = call ptr @rp_operand()\n")}
+}
+release t ↓{free←←←t}
+
+// ---- 函数、结构体、枚举 ----
+
+begin{prologue=[] code=[] block="start" paths={} free=[]}
+finish name ↓{
+    emit("ret void")
+    functions←←←("define internal void "+name+"() uwtable {\nentry:\n"+join(prologue)+"  br label %start\nstart:\n"+join(code)+"}\n") code=[]
+}
+functionname id ↓,r ↑{k=str(id) if has(names,k){r=names[k]} else{r="@f"+str(named) named↑ names[k]=r}}
+scopename id ↓,r ↑{r="@.scope."+slice(functionname(id),1)}
+typename id ↓,r ↑{r="@.type."+slice(functionname(树.nodes[id][10]),1)}
+declared id ↓,r ↑{r=len(树.nodes[id][11])>0}  // 函数中有 global 语句
+islibrary id ↓,r ↑{r=树.nodes[id][16]}
+
+definition id ↓{
+    t=树.nodes[id] name=functionname(id) preparescope(scopename(id),t[10],id)
+    functions←←←("\n; "+t[4]+"\n") begin() statements(t[12]) finish(name) definitions(t[12])
+    if len(t[11]){
+        functions←←←"\n" begin() statements(t[11]) finish(name+".init") functions←←←"\n" begin() firstcall(id) finish(name+".declare")
+    }
+}
+// 各个定义，包括函数内的定义。语句块中不能有定义，因此不必查看
+definitions body ↓{while i:0→len(body){t=树.nodes[body[i]] if t[0]="函"{definition(t[4])} else t[0]=="构"{structure(t[4])}}}
+// 首次声明或调用时执行函数中的 global 语句
+firstcall id ↓{
+    t=树.nodes[id] scope=define("load ptr, ptr "+scopename(id)) yes=newlabel("first") end=newlabel("end")
+    x=run("rp_scope_start",[scope]) x=define("icmp ne i32 "+x+", 0") fork(x,yes,end) enter(yes)
+    x=temporary() run2("rp_call_begin",[]) run2("rp_enter",[scope,"0",lineof(t),columnof(t)])
+    emit("call void "+functionname(id)+".init()") run2("rp_leave",[x,"0"]) jump(end) enter(end)
+}
+sorted object ↓,r ↑{r=sort(keys(object))}
+preparescope name ↓,statics ↓,id ↓{
+    globals←←←(name+" = internal global ptr null\n") preparing=1
+    scope=run("rp_scope",[]) emit("store ptr "+scope+", ptr "+name) scopenames("rp_scope_static",scope,statics)
+    if id>=0{
+        t=树.nodes[id] if islibrary(id){run2("rp_scope_library",[scope])}
+        scopenames("rp_scope_outer",scope,t[6]) scopenames("rp_scope_member",scope,t[7])
+        a=sorted(t[8]) while i:0→len(a){
+            x=constant(a[i]) y=define("load ptr, ptr "+scopename(t[8][a[i]])) run2("rp_scope_capture",[scope,x,size(a[i]),y])
+        }
+        if t[9]>=0{x=define("load ptr, ptr "+typename(t[9])) run2("rp_scope_type",[scope,x])}
+    }
+    preparing=0
+}
+scopenames function ↓,scope ↓,object ↓{a=object if type(a)=="对象"{a=sorted(a)} while i:0→len(a){run2(function,[scope,constant(a[i]),size(a[i])])}}
+
+// 标准库的结构体用到时才生成，基结构体须在前面
+request id ↓{
+    t=树.nodes[id] if t[12]*(has(requested,str(id))==0){if t[5]>=0{request(t[5])} requested[str(id)]=1 wanted←←←[id,1]}
+}
+structure id ↓{
+    t=树.nodes[id] name=typename(id) globals←←←(name+" = internal global ptr null\n")
+    preparing=1 base="null" if t[5]>=0{base=define("load ptr, ptr "+typename(t[5]))}
+    x=constant(t[4]) x=run("rp_type",[x,size(t[4]),base]) emit("store ptr "+x+", ptr "+name)
+    a=t[6] while i:0→len(a){run2("rp_type_field",[x,constant(a[i][0]),size(a[i][0]),str(a[i][1])])}
+    preparing=0
+    a=t[8] while i:0→len(a){structure(a[i])}
+    init=t[10] initialized=len(树.nodes[init][12]) if initialized{definition(init)} a=t[7] while i:0→len(a){definition(a[i])}
+    preparing=1 x=define("load ptr, ptr "+name)
+    if initialized{y=define("load ptr, ptr "+scopename(init)) run2("rp_type_init",[x,y,functionname(init)])}
+    while i:0→len(a){
+        f=树.nodes[a[i]] y=define("load ptr, ptr "+scopename(a[i])) z="null" if len(f[11]){z=functionname(a[i])+".declare"}
+        run2("rp_type_method",[x,constant(f[4]),size(f[4]),str(f[13]),y,functionname(a[i]),z])
+        b=f[5] while j:0→len(b){run2("rp_type_parameter",[x,constant(b[j][0]),size(b[j][0]),str(b[j][1])])}
+    }
+    preparing=0
+}
+// 程序开始时由 function 得到的指针，存放在全局变量中，得到当前函数中取出的寄存器
+prepared name ↓,function ↓,t ↓,r ↑{
+    if has(used,name)=0{
+        used[name]=1 globals←←←(name+" = internal global ptr null\n") preparing=1 x=run(function,[constant(t),size(t)])
+        if function="rp_enum_type"{
+            a=树.nodes[listed][5] while i:0→len(a){run2("rp_enum_member",[x,constant(a[i][0]),size(a[i][0]),str(a[i][1])])}
+        }
+        emit("store ptr "+x+", ptr "+name) preparing=0
+    }
+    r=define("load ptr, ptr "+name)
+}
+enumeration id ↓,r ↑{
+    k=str(id) if has(enums,k)=0{x=len(enums) enums[k]="@.enum."+str(x)} listed=id r=prepared(enums[k],"rp_enum_type",树.nodes[id][4])
+}
+
+// 路径在程序开始时建立一次。需要求值的下标先留空
+pathof id ↓,r ↑{t=树.nodes[id] a=[] if t[0]="取"{r=pathwith("",t[5],at(t[1],t[6]),str(t[7]),str(t[6]))} else{r=pathwith(t[4],t[5],lineof(t),columnof(t),str(t[2]))}}
+pathwith name ↓,a ↓,line ↓,from ↓,row ↓,r ↑{
+    k=row+":"+from+":"+name while i:0→len(a){s=a[i] mark=":" if s[2]>=0{mark="*"} k=k+"\n"+str(s[0])+mark+s[1]}
+    if has(paths,k){r=paths[k]} else{
+        if has(places,k)=0{
+            places[k]="@.p"+str(count) count↑ globals←←←(places[k]+" = internal global ptr null\n")
+            before=preparing preparing=1 x=run("rp_path",[constant(name),size(name),line,from])
+            while i:0→len(a){run2("rp_segment",[x,str(a[i][0]),constant(a[i][1]),size(a[i][1])])}
+            emit("store ptr "+x+", ptr "+places[k]) preparing=before
+        }
+        r=register() paths[k]=r prologue←←←("  "+r+" = load ptr, ptr "+places[k]+"\n")
+    }
+}
+
+// ---- 语句 ----
+
+statements body ↓{while i:0→len(body){statement(body[i])}}
+statement id ↓{
+    t=树.nodes[id] k=t[0]
+    if k="赋"{assignment(t)} else k="句"{
+        x=temporary() e=树.nodes[t[4]] k=e[0]
+        if k="流"{flow(e,x,0)} else k="对"{slots(t[4],x)} else k="箭"{arrow(e,x,0)} else{evaluate(t[4],x)} release(x)
+    } else k="若"{choice(t)} else k="当"{loop(t)} else k="印"{
+        x=temporary() refer(t[4],x) e=exact(树.nodes[t[4]]) run2("rp_print",[x,lineof(e),columnof(e)]) release(x)
+    } else k="绑句"{binding(t)} else k="函"{if declared(t[4]){emit("call void "+functionname(t[4])+".declare()")}} else k="构"{declare(t[4])}
+}
+declare id ↓{
+    t=树.nodes[id] a=t[8] while i:0→len(a){declare(a[i])}
+    a=t[7] while i:0→len(a){if declared(a[i]){emit("call void "+functionname(a[i])+".declare()")}}
+}
+assignment t ↓{
+    target=temporary() tovalue=str(t[6]) value=t[5]
+    if value<0{resolve(t[4],target) run2("rp_reset",[target,tovalue])} else{
+        x=temporary()
+        if 树.nodes[value][0]="名"{resolve(value,x) resolve(t[4],target) run2("rp_assign_path",[target,x,tovalue])} else{
+            done="" simple=len(树.nodes[t[4]][5])==0 fast=inlining*simple if fast{fast=isinteger(value)}
+            if fast{
+                done=newlabel("done") slow=newlabel("slow") y=integer(value,slow) z=cellof(t[4],"1",slow)
+                emit("store i64 "+y+", ptr "+z) jump(done) enter(slow) inlining=0
+            }
+            fresh="0" if simple{fresh=run("rp_is_fresh",[pathof(t[4])])}
+            evaluate(value,x) resolve(t[4],target) run2("rp_assign",[target,x,tovalue,fresh])
+            if fast{inlining=1 jump(done) enter(done)}
+        }
+        release(x)
+    }
+    release(target)
+}
+binding t ↓{
+    target=temporary() resolve(t[4],target) s=t[5]
+    if s<0{run2("rp_unbind",[target])} else 树.nodes[s][0]=="名"{x=temporary() resolve(s,x) run2("rp_bind",[target,x]) release(x)}
+    else ismember(s){x=temporary() evaluate(s,x) run2("rp_bind_member",[target,x]) release(x)}
+    else{run2("rp_link",[target,"0"]) element(s,1) run2("rp_bind_cell",[target])}
+    release(target)
+}
+// k.member("a")：取得的可以是变量本身，因此能用在 bind 之后
+ismember id ↓,r ↑{t=树.nodes[id] r=0 if t[0]="调"{r=t[12]*(t[13]>=0)*(t[4]=="member")}}
+
+loop t ↓{
+    h=t[4] localized=initialize(h) a=t[6] if len(a){run2("rp_begin_loop",[])}
+    while i:0→len(a){x=pathwith(a[i][0],[],at(t[1],a[i][1]),str(a[i][2]),str(a[i][1])) run2("rp_add_fresh",[x])}
+    if h[3]>=0{
+        head=newlabel("while") inner=newlabel("body") end=newlabel("end") jump(head) enter(head) x=test(h[3]) fork(x,inner,end)
+        enter(inner) statements(t[5]) if len(a){run2("rp_next_turn",[])} jump(head) enter(end)
+    } else{ranges(t)}
+    if len(a){run2("rp_end_loop",[])} if localized{run2("rp_restore_locals",[])}
+}
+choice t ↓{
+    localized=0 end=newlabel("end") a=t[4]
+    while i:0→len(a){
+        h=a[i][0] localized↑(initialize(h)) if h[3]<0{statements(a[i][1])} else{  // 不带条件的 else 在最后
+            inner=newlabel("then") following=newlabel("else") x=test(h[3]) fork(x,inner,following)
+            enter(inner) statements(a[i][1]) while 0→localized{run2("rp_restore_locals",[])} jump(end) enter(following)
+        }
+    }
+    while 0→localized{run2("rp_restore_locals",[])} jump(end) enter(end)
+}
+initialize h ↓,r ↑{
+    r=len(h[0])+len(h[2])>0 if r{
+        scope="null" if len(h[2]){name="@.scope.s"+str(conditions) conditions↑ preparescope(name,sort(h[2]),-1) scope=define("load ptr, ptr "+name)}
+        started=run("rp_begin_locals",[scope]) a=h[0]
+        while i:0→len(a){
+            if h[1][i]=0{statement(a[i])} else{
+                yes=newlabel("first") following=newlabel("next") x=define("icmp ne i32 "+started+", 0") fork(x,yes,following)
+                enter(yes) statement(a[i]) jump(following) enter(following)
+            }
+        }
+        run2("rp_end_locals",[])
+    }
+}
+item array ↓,n ↓,i ↓,r ↑{r=define("getelementptr ["+n+" x i64], ptr "+array+", i64 0, i64 "+i)}
+// 循环计数保存在寄存器中。有多段时另有一层循环，依次取出各段的起点和终点，使循环体只生成一次
+ranges t ↓{
+    h=t[4] a=h[5] bounds=[]
+    while i:0→len(a){x=temporary() evaluate(a[i],x) e=exact(树.nodes[a[i]]) bounds[i]=run("rp_range_bound",[x,lineof(e),columnof(e)]) release(x)}
+    name=temporary() if h[4]>=0{resolve(h[4],name)}
+    // 连续同向的箭头合为一段，每段从箭尾到箭头
+    f=h[6] parts=[] while i=0;i<len(f){
+        j=i+1 while (j<len(f))*(f[j]==f[i]){j↑} if f[i]{parts←←←[bounds[i],bounds[j]]} else{parts←←←[bounds[j],bounds[i]]} i=j
+    }
+    several=len(parts)>1 n=str(len(parts)) end=newlabel("end") from=parts[0][0] stop=parts[0][1] outer=newlabel("segment") leave=end
+    if several{
+        froms=register() stops=register()
+        prologue←←←("  "+froms+" = alloca ["+n+" x i64]\n  "+stops+" = alloca ["+n+" x i64]\n")
+        while i:0→len(parts){
+            x=item(froms,n,str(i)) emit("store i64 "+parts[i][0]+", ptr "+x) x=item(stops,n,str(i)) emit("store i64 "+parts[i][1]+", ptr "+x)
+        }
+        inner=newlabel("range") before=block following=register() leave=newlabel("next") jump(outer) enter(outer)
+        part=define("phi i64 [0, %"+before+"], ["+following+", %"+leave+"]") x=define("icmp ult i64 "+part+", "+n) fork(x,inner,end) enter(inner)
+        x=item(froms,n,part) from=define("load i64, ptr "+x) x=item(stops,n,part) stop=define("load i64, ptr "+x)
+    }
+    head=newlabel("for") inner=newlabel("body") latch=newlabel("latch") before=block after=register()
+    x=define("icmp slt i64 "+from+", "+stop) step=define("select i1 "+x+", i64 1, i64 -1") jump(head) enter(head)
+    i=define("phi i64 ["+from+", %"+before+"], ["+after+", %"+latch+"]") x=define("icmp ne i64 "+i+", "+stop) fork(x,inner,leave) enter(inner)
+    if h[4]>=0{run2("rp_write_integer",[name,i])} statements(t[5]) if len(t[6]){run2("rp_next_turn",[])}
+    jump(latch) enter(latch) emit(after+" = add i64 "+i+", "+step) jump(head)
+    if several{enter(leave) emit(following+" = add i64 "+part+", 1") jump(outer)} enter(end) release(name)
+}
+
+// ---- 内联的整数运算 ----
+// 只由整数变量和字面量组成的运算直接用 IR 计算。变量不是整数、溢出或除数为0时转到 slow，
+// 由运行时重新计算并报告错误；这些运算没有副作用，可以重来
+
+isinteger id ↓,r ↑{
+    t=树.nodes[id] k=t[0] r=0
+    if k="名"{r=len(t[5])==0} else k="值"{r=t[4]=="整"} else k="算"{
+        if (t[4]!="/")*(t[4]!="**"){r=isinteger(t[5]) if r{r=isinteger(t[6])}}
+    } else k="比"{r=1 a=t[4] while i:0→len(a){if r{r=isinteger(a[i])}}}
+}
+// 条件 failed 成立时转到 slow
+guard failed ↓,slow ↓{x=newlabel("fast") fork(failed,slow,x) enter(x)}
+cellof id ↓,writable ↓,slow ↓,r ↑{x=pathof(id) r=run("rp_integer_cell",[x,writable]) x=define("icmp eq ptr "+r+", null") guard(x,slow)}
+checked operation ↓,a ↓,b ↓,slow ↓,r ↑{
+    used[operation]=1 x=define("call {i64, i1} @llvm."+operation+".with.overflow.i64(i64 "+a+", i64 "+b+")")
+    y=define("extractvalue {i64, i1} "+x+", 1") guard(y,slow) r=define("extractvalue {i64, i1} "+x+", 0")
+}
+compared op ↓,a ↓,b ↓,r ↑{r=define("icmp "+predicates[op]+" i64 "+a+", "+b)}
+iscomparison t ↓,r ↑{r=0 if t[0]="算"{r=has(predicates,t[4])}}
+// 比较的结果，为 i1
+integertest id ↓,slow ↓,r ↑{
+    t=树.nodes[id] if t[0]="比"{
+        a=t[4] b=t[5] x=integer(a[0],slow)
+        while i:0→len(b){y=integer(a[i+1],slow) z=compared(b[i],x,y) if i{r=define("and i1 "+r+", "+z)} else{r=z} x=y}
+    } else iscomparison(t){x=integer(t[5],slow) y=integer(t[6],slow) r=compared(t[4],x,y)} else{x=integer(id,slow) r=define("icmp ne i64 "+x+", 0")}
+}
+integer id ↓,slow ↓,r ↑{
+    t=树.nodes[id] k=t[0]
+    if k="值"{r=str(int(t[5]))} else k="名"{x=cellof(id,"0",slow) r=define("load i64, ptr "+x)}
+    else (k=="比")+iscomparison(t)>0{x=integertest(id,slow) r=define("zext i1 "+x+" to i64")} else{
+        global fast={"+":"sadd","-":"ssub","*":"smul"} op=t[4] x=integer(t[5],slow) y=integer(t[6],slow)
+        if has(fast,op){r=checked(fast[op],x,y,slow)} else{  // 除数为 0 会出错，为 -1 可能溢出
+            z=define("add i64 "+y+", 1") z=define("icmp ult i64 "+z+", 2") guard(z,slow) z="srem i64 " if op="//"{z="sdiv i64 "}
+            r=define(z+x+", "+y)
+        }
+    }
+}
+
+// ---- 表达式 ----
+
+// 条件，结果为 i1
+test id ↓,r ↑{
+    fast=inlining if fast{fast=isinteger(id)}
+    if fast=0{r=testvalue(id)} else{
+        slow=newlabel("slow") done=newlabel("done") x=integertest(id,slow) from=block jump(done) enter(slow)
+        inlining=0 y=testvalue(id) inlining=1 to=block jump(done) enter(done) r=define("phi i1 ["+x+", %"+from+"], ["+y+", %"+to+"]")
+    }
+}
+testvalue id ↓,r ↑{
+    t=exact(树.nodes[id]) if t[0]="比"{r=comparison(t)} else{
+        x=temporary() if iscomparison(t){
+            y=temporary() operands(t,x,y) z=run("rp_compare",[x,str(codes[t[4]]),y,lineof(t),columnof(t)]) r=istrue(z) release(y)
+        } else{evaluate(id,x) z=run("rp_truth",[x,lineof(t),columnof(t)]) r=istrue(z)}
+        release(x)
+    }
+}
+istrue x ↓,r ↑{r=define("icmp ne i32 "+x+", 0")}
+// 右侧可能用箭头修改左侧的变量，只有确定不会时，左侧才免去复制
+operands t ↓,a ↓,b ↓{
+    s=树.nodes[t[6]] view=(s[0]=="值")+(s[0]=="枚")+(s[0]=="外") if s[0]="名"{view=iscomputed(s[5])==0}
+    if view{refer(t[5],a)} else{evaluate(t[5],a)} refer(t[6],b)
+}
+iscomputed a ↓,r ↑{r=0 while i:0→len(a){if a[i][2]>=0{r=1}}}
+// 已不成立时仍求值，使其中的箭头总会执行
+comparison t ↓,r ↑{
+    x=temporary() a=t[4] b=t[5] evaluate(a[0],x)
+    while i:0→len(b){
+        e=exact(树.nodes[a[i+1]]) y=temporary() evaluate(a[i+1],y) z=run("rp_compare",[x,str(codes[b[i]]),y,lineof(e),columnof(e)]) z=istrue(z)
+        if i{r=define("and i1 "+r+", "+z)} else{r=z} release(y)
+    }
+    release(x)
+}
+evaluate id ↓,out ↓{
+    t=树.nodes[id] k=t[0] fast=inlining*((k=="算")+(k=="比")) if fast{fast=isinteger(id)}
+    if fast{
+        slow=newlabel("slow") done=newlabel("done") x=integer(id,slow) run2("rp_integer",[out,x]) jump(done) enter(slow)
+        inlining=0 evaluate(id,out) inlining=1 jump(done) enter(done)
+    } else k="名"{resolve(id,out) run2("rp_load",[out])} else k="值"{literal(t,out)} else k="调"{called(t,out)} else k="算"{
+        x=temporary() operands(t,out,x) run2("rp_arithmetic",[out,str(codes[t[4]]),x,lineof(t),columnof(t)]) release(x)
+    } else k="箭"{arrow(t,out,1)} else k="数组"{items(t[4],out,0)} else k="对象"{members(t,out,0)}
+    else k="枚"{x=enumeration(t[4]) run2("rp_enum",[out,x,str(t[5])])} else k="对"{slots(id,out) run2("rp_load",[out])}
+    else k="负"{evaluate(t[4],out) run2("rp_negate",[out,lineof(t),columnof(t)])}
+    else k="比"{x=comparison(t) x=define("zext i1 "+x+" to i64") run2("rp_integer",[out,x])} else k="流"{flow(t,out,1)} else k="集合"{
+        run2("rp_set",[out]) a=t[4]
+        while i:0→len(a){x=temporary() evaluate(a[i],x) e=exact(树.nodes[a[i]]) run2("rp_set_add",[out,x,lineof(e),columnof(e)]) release(x)}
+    } else k="元组"{
+        run2("rp_tuple",[out]) a=t[4] while i:0→len(a){x=temporary() evaluate(a[i],x) run2("rp_append_value",[out,x]) release(x)}
+    } else k="取"{evaluate(t[4],out) x=temporary() resolve(id,x) run2("rp_access",[out,x]) release(x)}
+    else k="元"{refer(t[4],out) run2("rp_meta",[out,lineof(t),columnof(t)])} else k="型"{
+        evaluate(t[4],out) f="rp_check_struct" if t[5]>=0{x=define("load ptr, ptr "+typename(t[5]))} else{x=enumeration(t[6]) f="rp_check_enum"}
+        run2(f,[out,x,lineof(t),columnof(t)])
+    } else k="外"{
+        s=t[8] run2("rp_cpp",[out,constant(t[4]),size(t[4]),constant(t[5]),size(t[5]),constant(s),size(s),at(t[1],t[6]),str(t[7])])
+    } else{error("语法树中有未知的表达式 "+k)}
+}
+literal t ↓,out ↓{
+    k=t[4] s=t[5]
+    if k="整"{run2("rp_integer",[out,str(int(s))])} else k="串"{run2("rp_string",[out,constant(s),size(s)])}
+    else k="浮"{run2("rp_double",[out,接口.系统.bits(s)])}  // 十六进制的位模式，不损失精度
+    else k="真"{run2("rp_boolean",[out,"1"])} else k="假"{run2("rp_boolean",[out,"0"])} else k="空"{run2("rp_null",[out])} else{run2("rp_none",[out])}
+}
+refer id ↓,out ↓{if 树.nodes[id][0]="名"{resolve(id,out)} else{evaluate(id,out)}}
+resolve id ↓,out ↓{
+    x=pathof(id) a=树.nodes[id][5]
+    if iscomputed(a)=0{run2("rp_variable",[out,x])} else{
+        run2("rp_variable_copy",[out,x])
+        while i:0→len(a){if a[i][2]>=0{
+            y=temporary() refer(a[i][2],y) e=exact(树.nodes[a[i][2]]) run2("rp_index",[out,str(i),y,lineof(e),columnof(e)]) release(y)
+        }}
+    }
+}
+// 变量、元组或配对的各项。临时值在使用后总是空的，可直接加入
+slots id ↓,out ↓{
+    t=树.nodes[id] if t[0]="对"{
+        run2("rp_integer",[out,"0"]) addslots(t[4],out,"rp_append_slots") a=t[5]
+        while i:0→len(a){f="rp_append_slots" if a[i][0]{f="rp_append_swapped"} addslots(a[i][1],out,f)}
+    } else t[0]=="元组"{run2("rp_integer",[out,"0"]) a=t[4] while i:0→len(a){addslots(a[i],out,"rp_append_slots")}} else{refer(id,out)}
+}
+addslots id ↓,out ↓,function ↓{x=temporary() slots(id,x) run2(function,[out,x]) release(x)}
+
+// 整数变量的 a↑、a↑b、a↓、a↓b
+isintegerstep s ↓,r ↑{
+    r=(s[1]<0)*(len(s[2])==1) if r{r=(s[2][0]==1)+(s[2][0]==0)} if r{r=len(树.nodes[s[0]][5])==0} if r*(s[3]>=0){r=isinteger(s[3])}
+}
+arrow t ↓,out ↓,need ↓{
+    a=t[4] multiple=need*(len(a)>1) if multiple{run2("rp_tuple",[out])}
+    while i:0→len(a){
+        s=a[i] x=temporary() y=temporary() result=out if multiple{result=y}
+        ops=s[2] line=at(t[1],s[4]) from=str(s[5]) fast=inlining if fast{fast=isintegerstep(s)}
+        if fast{
+            done=newlabel("done") slow=newlabel("slow") amount="1" if s[3]>=0{amount=integer(s[3],slow)}
+            c=cellof(s[0],"1",slow) f="sadd" if ops[0]=0{f="ssub"} z=define("load i64, ptr "+c) z=checked(f,z,amount,slow)
+            emit("store i64 "+z+", ptr "+c) if need{run2("rp_integer",[result,z])} jump(done) enter(slow) inlining=0
+        }
+        if s[1]<0{resolve(s[0],x)} else 树.nodes[s[1]][0]=="对"{slots(s[1],x)} else{evaluate(s[1],x)}
+        n=str(len(ops)) b=[] while j:0→len(ops){b[j]="i32 "+str(ops[j])}
+        run2("rp_arrow_begin",[x,globalof("["+n+" x i32] ["+join(b,", ")+"]"),n,line,from]) z="null" if s[3]>=0{slots(s[3],x) z=x}
+        run2("rp_arrow_end",[result,z,str(need)]) if fast{inlining=1 jump(done) enter(done)}
+        if multiple{run2("rp_append_value",[out,y])} release(y) release(x)
+    }
+}
+flow t ↓,out ↓,need ↓{
+    a=t[6] targets=树.nodes[t[4]][0]=="对" if len(a){targets=targets+(a[0][0]==2)+(a[0][0]==3)} if targets{slots(t[4],out)} else{refer(t[4],out)}
+    if t[5]{run2("rp_flow_clear",[out])}
+    while i:0→len(a){
+        s=a[i] if s[1]<0{if s[2]{run2("rp_flow_alone",[out,str(s[0]==0),at(t[1],s[2]),str(s[3])])}} else{
+            x=temporary() e=exact(树.nodes[s[1]])
+            if s[0]=1{slots(s[1],x) run2("rp_flow_assign",[out,x,lineof(e),columnof(e)])} else{refer(s[1],x) run2("rp_flow_take",[out,x,lineof(e),columnof(e)])}
+            release(x)
+        }
+    }
+    if need{run2("rp_load",[out])}
+}
+
+// ---- 调用 ----
+
+methodcall t ↓,out ↓{
+    need=str(t[7]==0) x=temporary() base="null" if t[13]>=0{refer(t[13],x) base=x}
+    fixed="null" if t[14]>=0{fixed=define("load ptr, ptr "+typename(t[14]))}
+    a=t[5] b=t[6] n="-1" if len(b)=0{n=str(len(a))}
+    run2("rp_method_begin",[base,constant(t[4]),size(t[4]),n,fixed,need,lineof(t),columnof(t)]) release(x)
+    while i:0→len(a){
+        name="" if len(b){name=b[i]} x=temporary() refer(a[i],x) e=exact(树.nodes[a[i]])
+        run2("rp_method_argument",[x,constant(name),size(name),lineof(e),columnof(e)]) release(x)
+    }
+    run2("rp_method_call",[out,need])
+}
+called t ↓,out ↓{
+    a=t[5]
+    if t[12]{methodcall(t,out)} else t[11]>=0{request(t[11]) x=define("load ptr, ptr "+typename(t[11])) run2("rp_create",[out,x,lineof(t),columnof(t)])}
+    else t[9]=1{
+        x=prepared("@.library."+t[4],"rp_library",t[4]) run2("rp_library_begin",[x])
+        while i:0→len(a){x=temporary() refer(a[i],x) run2("rp_library_argument",[x]) release(x)} run2("rp_library_call",[out,lineof(t),columnof(t)])
+    } else{
+        id=t[8] f=树.nodes[id] if f[16]*(f[14]==0){if has(requested,str(id))=0{requested[str(id)]=1 wanted←←←[id,0]}}
+        if len(f[11]){emit("call void "+functionname(id)+".declare()")} run2("rp_call_begin",[])
+        b=f[5] omitted=len(a)!=len(b) seen=[] if f[16]{seen=语法.viewed(id)} n=0
+        while i:0→len(b){
+            name=constant(b[i][0]) if b[i][1]*omitted{run2("rp_output",["null",name,size(b[i][0])])} else{
+                x=temporary() view=0 if len(seen){view=seen[i]} k="rp_input" if view{k="rp_view_input"} if b[i][1]{k="rp_output"}
+                if b[i][1]+view{refer(a[n],x)} else{evaluate(a[n],x)} n↑ run2(k,[x,name,size(b[i][0])]) release(x)
+            }
+        }
+        x=define("load ptr, ptr "+scopename(id)) run2("rp_enter",[x,str(f[9]>=0),lineof(t),columnof(t)])
+        emit("call void "+functionname(id)+"()") run2("rp_leave",[out,str(t[7]==0)])
+    }
+}
+
+// ---- 数组、对象 ----
+
+items a ↓,out ↓,linking ↓{while i:0→len(a){element(a[i],linking)} run2("rp_array",[out,str(len(a))])}
+members t ↓,out ↓,linking ↓{
+    run2("rp_object_begin",[]) a=t[4] while i:0→len(a){
+        s=a[i] run2("rp_object_key",[constant(s[0]),size(s[0]),str(s[1]),str(s[2]),at(t[1],s[3]),str(s[4])]) element(s[5],linking) run2("rp_object_value",[])
+    }
+    run2("rp_object_end",[out])
+}
+// 数组元素或对象的值，结果放入运行时的 cells
+element id ↓,linking ↓{
+    t=树.nodes[id] k=t[0] if k="绑"{element(t[4],1)} else{
+        x=temporary() member=0 if linking{member=ismember(id)}
+        if k="数组"{items(t[4],x,linking) run2("rp_cell",[x])} else k="对象"{members(t,x,linking) run2("rp_cell",[x])}
+        else member{evaluate(id,x) run2("rp_member_cell",[x])} else{
+            refer(id,x) if linking*(k=="名"){run2("rp_link",[x,"1"])} else{e=exact(t) run2("rp_item",[x,lineof(e),columnof(e)])}
+        }
+        release(x)
+    }
+}

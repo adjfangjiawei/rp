@@ -7,6 +7,8 @@ import java.io.OutputStream;
 import java.io.Reader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -53,6 +55,8 @@ final class Runner {
         if (running.containsKey(name)) throw new IOException(name + " 已经在运行");
         List<String> command = new ArrayList<>();
         command.add(interpreter);
+        // 手机上的 rpc 还没有 LLVM，只能解释执行
+        if (Collections.disjoint(arguments, Arrays.asList("--check", "--emit-llvm", "--functions"))) command.add("--interpret");
         command.addAll(arguments);
         ProcessBuilder builder = new ProcessBuilder(command).directory(directory).redirectErrorStream(true);
         builder.environment().putAll(environment);

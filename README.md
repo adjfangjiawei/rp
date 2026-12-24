@@ -1,7 +1,7 @@
 # rp
 A rp language compiler
 
-写法紧凑的小语言，可由 `rpc` 直接执行，也可编译为 LLVM IR。
+写法紧凑的小语言，由 `rpc` 经 LLVM 编译为机器码后执行，也可以生成独立的程序。
 
 ```
 while b<3{b↑} print b        // 3
@@ -32,13 +32,22 @@ show(计数())                         // 在浏览器中显示
 
 标准库用 rp 写成，在 [Library](Library) 目录中。
 
-## 运行
+## 构建
 
-只需要 CMake 3.16 和支持 C++20 的 GCC 或 Clang，没有第三方依赖。
+需要 CMake 3.16、支持 C++20 的 GCC 或 Clang，以及 LLVM 15 或更高版本的开发文件（Debian、Ubuntu 上是 `llvm-dev`）：
 
 ```bash
 cmake -S . -B Build && cmake --build Build
-./Build/bin/rpc Example/demo.rp
+ctest --test-dir Build
+```
+
+LLVM 不在默认的位置时，用 `-DLLVM_DIR=目录` 指定 `LLVMConfig.cmake` 所在的目录。没有 LLVM 时加上 `-DRP_LLVM=OFF`，得到的 `rpc` 只能解释执行和生成 IR；此时有 `clang++` 才会构建 `rpc-rp`（可用 `-DRP_CLANG=路径` 指定）。
+
+## 运行
+
+```bash
+./Build/bin/rpc Example/demo.rp        # 编译后执行，结果留在缓存中，下次不必再编译
+./Build/bin/rpc Example/demo.rp -o demo && ./demo   # 可以独立执行的程序，需要系统中有 C++ 编译器用来链接
 ./Build/bin/rpc Example/词频统计.rp
 ./Build/bin/rpc Example/模块.rp        # 用到 Example/几何.rp
 ./Build/bin/rpc Example/工作簿.rp      # 在当前目录生成 成绩.xlsx
@@ -47,34 +56,42 @@ cmake -S . -B Build && cmake --build Build
 ./Build/bin/rpc Example/网页服务.rp    # http://127.0.0.1:8080/
 ./Build/bin/rpc 主.rp 甲.rp 乙.rp      # 几个文件一起编译，主.rp 直接使用 甲.函数()，不必写 import
 ./Build/bin/rpc Example/混编.rp        # 使用 C++ 的函数，需要系统中有 C++ 编译器
-ctest --test-dir Build
 ```
 
-其他程序（如编辑器）可以用 `rpc --check 文件` 只检查语法，用 `rpc --live 文件` 执行并及时读到输出，用 `rpc --functions` 得到标准库的函数和参数。
+`-o` 后的文件名决定得到什么：`.ll` 是 LLVM IR，`.o` 是目标文件，`.so` 可以用 `rpc` 或小得多的 `rprun` 执行，其余是独立的程序。`-O0` 到 `-O3` 是优化的程度。`--interpret` 不编译，由解释器执行；输出、错误信息和退出码都相同。
 
-像 Python 有 CPython 和 PyPy，rp 的前端也有两套，结果和错误信息完全相同，测试用全部用例逐个核对生成的 LLVM IR：
+其他程序（如编辑器）可以用 `--check` 只检查语法，用 `--live` 执行并及时读到输出，用 `--functions` 得到标准库的函数和参数。
 
-- `Source/Frontend/Cpp`：用 C++ 写，默认使用。
-- `Source/Frontend/Rp`：用 rp 写，嵌在程序中，用 `rpc --rp-frontend 文件` 启用。它能解析自己。由于是解释执行，比前者慢几十倍。
+## 两个版本
 
-两者得到同一种语法树（`Source/Frontend/AST.h`），以后的步骤相同。目录 `Source` 的其余部分：`Runtime` 是运行时库，编译后的程序也与它链接；`Backend` 是解释器和 LLVM IR 的生成；`Tool` 是命令行程序和构建时嵌入标准库的程序。标准库在 `Library`。
+像 Python 有 CPython 和 PyPy，rp 的可执行程序也有两个版本，用法相同，对同一个程序生成的 LLVM IR 逐字节相同：
+
+- `rpc`：用 C++ 写，在 `Source/Frontend/Cpp`。另外还有解释器（`--interpret`）。
+- `rpc-rp`：用 rp 写，在 `Source/Frontend/Rp`，不含上一个版本的代码。先由 `rpc` 编译出 `rpc-rp0`，再由 `rpc-rp0` 编译出 `rpc-rp`，所以它是由自己编译的。编译得比 `rpc` 慢，小程序约 1 秒。
+
+两者都是前端，只负责把源码变成 LLVM IR；IR 之后的步骤是后端，直接使用 LLVM，两个版本共用：
+
+| 目录 | 内容 |
+| --- | --- |
+| `Source/Frontend/Cpp` | 用 C++ 写的版本：词法、语法、代码生成、解释器和命令行 |
+| `Source/Frontend/Rp` | 用 rp 写的版本：`词法.rp`、`语法.rp`、`生成.rp`、`编译器.rp`（命令行），`接口.rp` 是它用到的 C++ 函数 |
+| `Source/Frontend/Runtime` | 运行时库，编译出的程序和两个版本都与它链接 |
+| `Source/Backend` | 用 LLVM 把 IR 编译为机器码并链接 |
+| `Library` | 标准库 |
+
+修改语法或代码生成时，两个版本要一起改。测试会用全部用例和随机改动过的程序逐个核对两者的 IR 和错误信息（`RpTests`），确认 `rpc-rp` 编译自己后结果不变（`RpBootstrap`），并比较编译执行与解释执行的结果（`RpCompiledTests`）。
 
 ## 安卓版 IDE
 
-[Android](Android) 是手机上的 rp 编辑器和解释器，写好后直接在手机上运行，不需要联网或电脑。可以把几个文件作为一个项目，也可以用 rp 写[插件](docs/插件.md)；编辑器本身也是 rp 程序。用法和构建方法见[说明](Android/README.md)。
+[Android](Android) 是手机上的 rp 编辑器，写好后直接在手机上运行，不需要联网或电脑。可以把几个文件作为一个项目，也可以用 rp 写[插件](docs/插件.md)；编辑器本身也是 rp 程序。用法和构建方法见[说明](Android/README.md)。
 
-## 编译为 LLVM IR
+## LLVM IR
 
-`rpc` 自己生成文本形式的 IR，不依赖 LLVM。编译 IR 需要 LLVM 15 或更高版本的 `clang++`，并链接运行时库 `librpruntime.a`：
+两个版本都自己生成文本形式的 IR。循环、分支和 64 位整数运算直接用 IR 表示，其余的值（实数、字符串、JSON、元组、集合等）和变量存取调用运行时库；整数运算溢出或变量不是整数时也转到运行时库。IR 也可以自己编译，与 `librpruntime.a` 链接：
 
 ```bash
 ./Build/bin/rpc --emit-llvm Example/demo.rp -o demo.ll   # 不写 -o 时输出到标准输出
 clang++ -O2 demo.ll Build/librpruntime.a -o demo
-./demo
 ```
 
-编译后的输出、错误信息和退出码与直接执行相同；语法错误在生成 IR 时报告，运行时错误在执行时报告。
-
-循环、分支和 64 位整数运算直接用 IR 表示，其余的值（实数、字符串、JSON、元组、集合等）和变量存取调用运行时库。整数运算溢出或变量不是整数时也转到运行时库。
-
-CMake 找到 `clang++` 时，`ctest` 还会把所有用例编译执行，与解释执行的结果逐个比较；可用 `-DRP_CLANG=路径` 指定。
+语法错误在编译时报告，运行时错误在执行时报告。

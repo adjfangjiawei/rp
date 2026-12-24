@@ -1,19 +1,33 @@
 // 语法分析：递归下降，直接得到语法树。结果和错误信息与 Source/Frontend/Cpp/Parser.cpp 相同，语法见 Parser.h
+import 接口
 import 词法
 import 树
 
-// given 是 {text,name,main,project,known}：主程序的内容、路径、实际路径（没有时为空），其他文件，标准库的函数。
-// 得到 [各个语句,全部节点,用到的文件,各段 C++ 代码,第一个错误]
 ↑
+// given 是 {name,main,project}：主程序的路径、实际路径（没有时为空），其他文件。得到各个语句，有错误时放在 树.trouble 中
 run given ↓,r ↑{
-    树.start(given) x=解析() x.self=meta{x} t=attempt(x.self.member("main"),[given.text]) x.self=0  // 不再引用自己，否则不会释放
-    if (t.ok==0)*(树.trouble==none){error(str(t.line)+"："+t.error)} r=[t.value,树.nodes,树.files,树.foreign,树.trouble]
+    a=接口.系统.natives() while i:0→len(a){树.natives[a[i][0]]=[int(a[i][1]),int(a[i][2])]}
+    树.project=given.project if given.main!=""{树.loaded[given.main]=none}
+    x=解析() x.self=meta{x} r=x.guarded(x.self,"main",[given.name]) x.self=0  // 不再引用自己，否则不会释放
 }
+// 标准库中可以直接使用的函数 [名字,输入参数]
+functions r ↑{
+    a=接口.系统.natives() while i:0→len(a){树.natives[a[i][0]]=[int(a[i][1]),int(a[i][2])]}
+    r=[] x=解析() while k:1→3{
+        x.loadpart(k) names=树.parts[k].pending() while i:0→len(names){树.parts[k].demand(names[i])} names=sort(keys(树.shared[k])) while i:0→len(names){if starts(names[i],"_")=0{
+            a=树.shared[k][names[i]] while j:0→len(a){
+                b=树.nodes[a[j][1]][5] c=[] while q:0→len(b){if b[q][1]=0{c←←←(b[q][0])}} r←←←[names[i],c]
+            }
+        }}
+    }
+}
+// 标准库的函数 id 的各个参数是不是只读取的输入，这样的不必复制
+viewed id ↓,r ↑{global seen={} k=str(id) if has(seen,k){r=seen[k]} else{x=解析() r=x.viewed(id) seen[k]=r}}
 ↑
 
 struct 解析{
     ↑
-    self; depth=0
+    self; depth=0; library=0             // library 是正在解析标准库的第几部分，不是标准库时为 0
     file=0; module=-1                    // 正在解析第几个文件；它是模块时，由整个文件构成的结构体
     ↑
     // 各个 token：类别、内容、行、列、前面是否有空白、结尾的行。符号、单词的内容另放一份，不是时为空
@@ -24,6 +38,7 @@ struct 解析{
     tuple=0; closed=0; filling=0         // 在元组的一项中；所在的括号层数；在结构体变量的初值中
     parents=[]; owners=[]; tables=[]     // 各个作用域：外层、所属的结构体、其中的定义
     scope=-1; owner=-1; current=-1       // 正在解析的作用域、结构体、函数
+    later={}                             // 标准库中还没有解析的函数、结构体，和它们开始的位置
     calls=[]                             // [调用,作用域]，全部解析完后才查找，因此可以先调用后定义
     used={}                              // 用作变量的名字，y(5) 中的 y 可以是其中之一
     known={}; order=[]                   // 当前函数中已出现的变量 [名字,行,列]，循环体结束时去掉其中新出现的
@@ -35,17 +50,49 @@ struct 解析{
 
     ↑
     parsefloat t ↓,r ↑{r=float(t)}
-    readmodule path ↓,r ↑{r=read(path)}
     // 主程序，得到各个语句
-    main text ↓,r ↑{
-        prepare(text) importfiles() r=树.pending 树.pending=[] r=concat(r,statements()) if kinds[p]!="尾"{fail("多余的 '}'")} resolve()
+    main name ↓,r ↑{
+        text=readfile(name) if text=none{树.trouble=[0,0,0,"无法打开文件 "+name] error("无法打开文件")} prepare(text) if (树.files[file][0]!="")*ismodulefile(){
+            name=树.files[file][0] n=len(树.files) 树.files←←←[name,text] deeper() x=loadtext(n,text,name,1,1) depth↓ r=树.pending 树.pending=[]
+        } else{
+            importfiles() r=树.pending 树.pending=[] r=concat(r,statements()) if kinds[p]!="尾"{fail("多余的 '}'")} resolve()
+        }
     }
     // 整个文件是一个模块，得到结构体
     unit text ↓,name ↓,r ↑{
         prepare(text) r=structure(name,rows[p],columns[p]) module=r importfiles() members(r) resolve()
     }
+    // 标准库的一部分：只找出各个函数、结构体在哪里，用到时才解析
+    standard text ↓{
+        prepare(text) 树.tokens[library]=[texts,signs,names,spaces] i=0
+        while kinds[i]!="尾"{
+            start=i name=texts[i] if name="struct"{name=texts[i+1]} a=[] if has(later,name){a=later[name]} a←←←start later[name]=a
+            while signs[i]!="{"{i↑} level=1 while level{i↑ if signs[i]="{"{level↑} else signs[i]="}"{level↓}} i↑
+        }
+    }
+    demand name ↓{if has(later,name){late(name) while len(calls){a=calls calls=[] while i:0→len(a){resolvecall(a[i][0],a[i][1])}}}}
+    pending r ↑{r=sort(keys(later))}
     ↑
+    // 读取文件，加入 树.files。不能打开时为 none
+    readfile name ↓,r ↑{
+        a=接口.系统.readsource(name) r=none if len(a){
+            r=a[0] n=len(树.files) 树.files←←←[name,r]
+            if len(a)>1{  // 之前已有的错误先报告；r 只到出错的地方，因此不算没有结束的字符串等
+                t=词法.tokens(r) x=t[len(t)-1] line=int(a[1]) column=int(a[2])
+                if (x[0]=="错")*((x[2]<line)+(x[2]==line)*(x[3]<column)){if has(x[1],"没有")=0{树.fail(n,x[2],x[3],x[1])}}
+                树.fail(n,line,column,"源码不是有效的 UTF-8")
+            }
+        }
+    }
 
+    // 有左侧写着 ↑ 的公有成员，如 ↑ 面积 c ↓,r ↑{…}，或单独一行的 ↑。这样的文件是模块，直接执行时也按模块解析
+    ismodulefile r ↑{
+        level=0 r=0 i=0 while (r==0)*(kinds[i]!="尾"){
+            s=signs[i] if (s==")")+(s=="]")+(s=="}"){level↓} else (s=="(")+(s=="[")+(s=="{"){level↑} else (s=="↑")*(level==0){
+                first=i==0 if first=0{first=ends[i-1]!=rows[i]} r=first*((rows[i+1]!=rows[i])+(kinds[i+1]=="词")*spaces[i+1])>0
+            } i↑
+        }
+    }
     prepare text ↓{
         t=词法.tokens(text) n=len(t) x=t[n-1] if x[0]="错"{stop(x[2],x[3],x[1])} while 0→16{t←←←x}  // 向后看时不必检查是否越界
         while i:0→len(t){
@@ -58,7 +105,7 @@ struct 解析{
     isreserved s ↓,r ↑{global reserved=set(["print","json","while","if","else","bind","unbind","global","struct","enum","import","meta","extern","true","false","null","none"]) r=has(reserved,s)}
     space parent ↓,structure ↓,r ↑{r=len(tables) parents[r]=parent owners[r]=structure tables[r]={}}
 
-    stop row ↓,column ↓,reason ↓{树.fail(file,row,column,reason)}
+    stop row ↓,column ↓,reason ↓{if library{reason="标准库第 "+str(library)+" 部分第 "+str(row)+" 行："+reason} 树.fail(file,row,column,reason)}
     fail reason ↓{stop(rows[p],columns[p],reason)}
     deeper{if depth>=1000{fail("嵌套过深")} depth↑}
     accept s ↓,r ↑{r=0 if signs[p]=s{p↑ r=1}}
@@ -68,11 +115,64 @@ struct 解析{
     // 去掉第 n 个以后出现的变量，返回它们
     forget n ↓,r ↑{r=[] if len(order)→n{r=slice(order,n) order=slice(order,0,n) while i:0→len(r){known→→→(r[i][0])}}}
 
+    // ---- 标准库 ----
+
+    // 标准库的函数 id 的各个参数是不是只直接传给函数，如 array(x)、find(x,y)
+    ↑ viewed id ↓,r ↑{
+        t=树.nodes[id] a=t[5] r=[] while i:0→len(a){r[i]=0 if (a[i][1]==0)*(len(t[17])>0){r[i]=onlyread(a[i][0],t[17])}}
+    }
+    ↑ guarded self ↓,name ↓,a ↓,r ↑{t=attempt(self.member(name),a) if (t.ok==0)*(树.trouble==none){error(str(t.line)+"："+t.error)} r=t.value}
+    ↑ loadpart k ↓{
+        if 树.shared[k]=none{
+            树.shared[k]={} 树.parts[k]=解析() 树.parts[k].library=k 树.parts[k].self=meta{树.parts[k]} 树.parts[k].standard(接口.系统.librarysource(k))
+        }
+    }
+    // 解析标准库中的 name。可能正在解析别的内容，因此先记下现在的状态
+    late name ↓{
+        q=[p,scope,owner,current,blocks,inits,heading,mode,tuple,closed,filling] k=known o=order a=later[name] later→→→name
+        while i:0→len(a){
+            p=a[i] scope=0 owner=-1 current=-1 blocks=0 inits=0 heading=0 mode=0 tuple=0 closed=0 filling=0 known={} order=[] x=statement()
+        }
+        p=q[0] scope=q[1] owner=q[2] current=q[3] blocks=q[4] inits=q[5] heading=q[6] mode=q[7] tuple=q[8] closed=q[9] filling=q[10] known=k order=o
+    }
+    // 标准库的 rp 函数的各个版本，from 为 0 时供用户的程序使用，否则是从标准库的这一部分中使用
+    versions name ↓,from ↓,r ↑{
+        r=[] loadpart(1)
+        if from{r=forms(name,from)} if len(r)=0{r=forms(name,1)} if (len(r)==0)*(from==0){loadpart(2) r=forms(name,2)}
+    }
+    forms name ↓,k ↓,r ↑{r=[] 树.parts[k].demand(name) if has(树.shared[k],name){r=树.shared[k][name]}}
+    onlyread name ↓,range ↓,r ↑{
+        end=range[1] part=range[2] a=树.tokens[part] global texts=[0,0,0] global signs=[0,0,0] global names=[0,0,0] global spaces=[0,0,0]
+        if texts[part]=0{texts[part]=a[0] signs[part]=a[1] names[part]=a[2] spaces[part]=a[3]}
+        i=range[0] while signs[part][i]!="{"{i↑} open=[] r=1
+        while (i<end)*r{
+            s=signs[part][i] if s="("{
+                plain=(spaces[part][i]==0)*names[part][i-1]*(signs[part][i-2]!=".")
+                if plain{
+                    n=signs[part][i+1]!=")" level=1 j=i+1 while level{
+                        q=signs[part][j] if (q=="(")+(q=="[")+(q=="{"){level↑} else (q==")")+(q=="]")+(q=="}"){level↓} else (q==",")*(level==1){n↑} j↑
+                    }
+                    plain=maywrite(texts[part][i-1],n,part)==0
+                }
+                open←←←plain
+            } else s=")"{if len(open){open→→→}} else (s=="")*(texts[part][i]==name)*names[part][i]{
+                q=signs[part][i-1] z=signs[part][i+1] r=((q=="(")+(q==","))*((z==")")+(z==",")) if r{r=len(open)>0 if r{r=open[len(open)-1]}}
+            }
+            i↑
+        }
+    }
+    // 标准库内部的函数可以写出输出参数，从而修改传入的变量；省略输出参数时不会
+    maywrite name ↓,n ↓,from ↓,r ↑{
+        r=0 if starts(name,"_")*(has(树.natives,name)==0){
+            a=versions(name,from) r=len(a)==0 while i:0→len(a){if a[i][0]=n{if 树.nodes[a[i][1]][15]{r=1}}}
+        }
+    }
+
     // ---- 名字的定义 ----
 
     // 定义是 [函数,结构体,枚举,枚举中的一项,变量]，没有的为 -1；模块有结构体和变量，变量平时为空
     lookup name ↓,s ↓,r ↑{
-        r=[-1,-1,-1,-1,""]
+        r=[-1,-1,-1,-1,""] if library{if has(later,name){if texts[later[name][0]]="struct"{late(name)}}}
         while s>=0{
             if has(tables[s],name){r=tables[s][name] s=-1} else{
                 t=owners[s] s=parents[s] if t>=0{e=nested(t,name) if e!=none{r=e s=-1}}
@@ -290,12 +390,19 @@ struct 解析{
     }
     function name ↓,row ↓,column ↓,r ↑{
         // 名字、参数、与外面共用的、指当前实例的、外层函数专有的、结构体、专有的、只执行一次的语句、函数体、公有、在函数中、输出的个数
-        r=树.add(["函数",file,row,column,name,[],{},{},{},-1,{},[],[],0,current>=0,0])
+        r=树.add(["函数",file,row,column,name,[],{},{},{},-1,{},[],[],0,current>=0,0,library,[]])
     }
     definition r ↑{
         if blocks→0{fail("函数不能定义在 while、if 的 '{}' 中")}
-        name=texts[p] row=rows[p] column=columns[p] id=function(name,row,column) define(name,[id,-1,-1,-1,""],row,column)
-        p↑ functionbody(id) r=make("函",row,column,id)
+        name=texts[p] row=rows[p] column=columns[p] id=function(name,row,column) shared=(library>0)*(current<0)
+        if shared=0{define(name,[id,-1,-1,-1,""],row,column)} p↑ start=p functionbody(id) if library{树.nodes[id][17]=[start,p,library]}
+        if shared{share(id,name)} r=make("函",row,column,id)
+    }
+    // 标准库的函数按名字、再按输入参数的个数查找
+    share id ↓,name ↓{
+        n=len(树.nodes[id][5]) if starts(name,"_")=0{n↓(树.nodes[id][15])} old=[] if has(树.shared[library],name){old=树.shared[library][name]}
+        a=[] while i:0→len(old){if old[i][0]<n{a←←←old[i]}} a←←←[n,id] while i:0→len(old){if old[i][0]>n{a←←←old[i]}}
+        if len(a)=len(old){stop(树.nodes[id][2],树.nodes[id][3],"标准库的函数 '"+name+"' 重复")} 树.shared[library][name]=a
     }
     // 函数中的变量默认是局部的；外面在此之前声明过 global 的除外
     inherit id ↓{
@@ -379,7 +486,7 @@ struct 解析{
     isunnamed r ↑{r=names[p]*(signs[p+1]=="=")*(words[p+2]=="struct")*((signs[p+3]=="{")+(signs[p+3]=="↑"))}
     structure name ↓,row ↓,column ↓,r ↑{
         // 名字、基结构体、变量、函数、其中的结构体、枚举、赋初值的函数、已解析完
-        x=树.add(["函数",file,row,column,name,[],{},{},{},-1,{},[],[],0,0,0]) r=树.add(["结构",file,row,column,name,-1,[],[],[],[],x,0])
+        x=树.add(["函数",file,row,column,name,[],{},{},{},-1,{},[],[],0,0,0,library,[]]) r=树.add(["结构",file,row,column,name,-1,[],[],[],[],x,0,library])
     }
     structured r ↑{
         if blocks+inits→0{fail("结构体不能定义在 while、if 中")}
@@ -543,13 +650,16 @@ struct 解析{
         real=realpath(path)
         if has(树.loaded,real){r=树.loaded[real] if r=none{stop(row,column,"模块 "+name+" 正在导入，不能互相导入")}} else{
             树.loaded[real]=none n=len(树.files) if n>=1000{stop(row,column,"导入的模块过多")}
-            text=attempt(self.member("readmodule"),[path]) if text.ok=0{树.files←←←[name,none] stop(row,column,none)}  // 不能读取，或不是 UTF-8 编码，由 Tree.cpp 报告
-            树.files←←←[name,text.value] deeper()
-            x=解析() x.self=meta{x} x.file=n x.depth=depth id=x.unit(text.value,stem(path)) x.self=0 depth↓
-            r=[id,"import "+str(n)]  // 源码中不可能写出这样的变量名
-            t=树.add(["名",file,row,column,r[1],[]]) v=typedvalue([-1,id,-1,-1,""],-1,row,column)
-            树.pending←←←make("构",row,column,id) 树.pending←←←(树.add(["赋",file,row,column,t,v,0])) 树.loaded[real]=r
+            text=readfile(name) if text=none{stop(row,column,"无法打开模块 "+name)} deeper()
+            r=loadtext(n,text,path,row,column) depth↓ 树.loaded[real]=r
         }
+    }
+    // 第 n 个文件是模块，它的内容是 text
+    loadtext n ↓,text ↓,path ↓,row ↓,column ↓,r ↑{
+        x=解析() x.self=meta{x} x.file=n x.depth=depth id=x.unit(text,stem(path)) x.self=0
+        r=[id,"import "+str(n)]  // 源码中不可能写出这样的变量名
+        t=树.add(["名",file,row,column,r[1],[]]) v=typedvalue([-1,id,-1,-1,""],-1,row,column)
+        树.pending←←←make("构",row,column,id) 树.pending←←←(树.add(["赋",file,row,column,t,v,0]))
     }
 
     // ---- while、if 与 '{' 之间的部分 ----
@@ -956,11 +1066,13 @@ struct 解析{
         else w="global"{fail("global 只能写在语句的开头；写在条件中时，须在 ';' 之前")} else has(values,w)*(w!=""){r=树.add(["值",file,row,column,values[w],""]) p↑}
         else{fail("此处应为表达式")}
     }
-    // extern "cpp"{…}：C++ 代码，得到其中用 exportrp 导出的函数。"cpp" 后还可以有给编译器的选项。代码由 Tree.cpp 交给 Runtime/CppParser.cpp
+    // extern "cpp"{…}：C++ 代码，得到其中用 exportrp 导出的函数。"cpp" 后还可以有给编译器的选项。代码由 Runtime/CppParser.cpp 检查
     externs r ↑{
         row=rows[p] column=columns[p] p↑ if (kinds[p]!="串")+(texts[p]!="cpp"){fail("extern 后应为 \"cpp\"")}
         p↑ flags="" if kinds[p]="串"{flags=texts[p] p↑} expect("{")
-        x=树.add(["外",file,row,column,texts[p],flags,rows[p],columns[p]]) p↑ 树.foreign←←←x expect("}") r=suffix(x)
+        folder="" if 树.files[file][0]!=""{folder=接口.系统.folder(树.files[file][0])}
+        e=接口.系统.checkcpp(texts[p],flags,folder,rows[p],columns[p]) if len(e){stop(int(e[0]),int(e[1]),e[2])}
+        x=树.add(["外",file,row,column,texts[p],flags,rows[p],columns[p],folder]) p↑ expect("}") r=suffix(x)
     }
     // meta{g}：g 是实例，或结构体的名字，后者新建一个实例
     metas r ↑{
@@ -1095,12 +1207,13 @@ struct 解析{
     resolve{while i:0→len(calls){resolvecall(calls[i][0],calls[i][1])}}
     resolvecall id ↓,s ↓{
         t=树.nodes[id] name=t[4] inside=t[10] bound=t[12] fixed=t[14] row=t[2] column=t[3]
-        e=lookup(name,s) found=(e[0]>=0)+(e[1]>=0)+(e[2]>=0) shared=has(树.known,name)*(starts(name,"_")==0)
+        e=lookup(name,s) found=(e[0]>=0)+(e[1]>=0)+(e[2]>=0)
         // y(5) 中的 y 不是函数的名字，而是放着函数的变量，与 y.call(5) 相同
-        if (bound==0)*(fixed<0)*(found==0)*(shared==0)*has(used,name){
-            x=method(inside,name) if x[0]<0{
+        if (bound==0)*(fixed<0)*(found==0)*(t[11]<0)*has(used,name){
+            x=method(inside,name) if x[0]<0{shared=0 if (library>0)+(starts(name,"_")==0){shared=has(树.natives,name) if shared=0{shared=len(versions(name,library))}}
+            if shared=0{
                 x=树.add(["名",file,row,column,name,[]]) name="call" 树.nodes[id][4]=name 树.nodes[id][13]=x bound=1 树.nodes[id][12]=1
-            }
+            }}
         }
         if (len(t[6])>0)*(bound==0){stop(row,column,"按名字传入参数只能用于 x.函数(...) 和 f.call(...)")}
         // 在结构体的函数中定义的同名函数更近
@@ -1115,7 +1228,7 @@ struct 解析{
         if bound=0{  // 结构体的函数在执行时检查参数
             if e[4]!=""{stop(row,column,"'"+name+"' 是模块，不能调用")}
             if e[1]>=0{create(id,e[1])} else e[2]>=0{stop(row,column,"'"+name+"' 是"+describe(e)+"，不能调用")}
-            else e[0]<0{resolvelibrary(id,shared)} else{resolvefunction(id,e[0])}
+            else e[0]<0{resolvelibrary(id)} else{resolvefunction(id,e[0])}
         }
     }
     resolvefunction id ↓,f ↓{
@@ -1130,13 +1243,19 @@ struct 解析{
             if 树.nodes[a[i]][0]!="名"{y=place(a[i]) stop(y[0],y[1],"输出参数 '"+b[i][0]+"' 处必须是变量")}
         }}}
     }
-    // 标准库的函数总是只传入输入参数
-    resolvelibrary id ↓,shared ↓{
-        t=树.nodes[id] name=t[4] n=len(t[5]) if shared=0{stop(t[2],t[3],"没有定义函数 '"+name+"'")}
+    // 标准库的函数总是只传入输入参数。以 _ 开头的只在标准库内使用，全部参数都要写出，或省略全部输出参数
+    resolvelibrary id ↓{
+        t=树.nodes[id] name=t[4] n=len(t[5]) inner=starts(name,"_") allowed=(library>0)+(inner==0) a=[] native=0
+        if allowed{native=has(树.natives,name) a=versions(name,library)}
+        if native+len(a)=0{stop(t[2],t[3],"没有定义函数 '"+name+"'")}
         if ((name=="max")+(name=="min"))*(n>1){x=树.add(["数组",file,t[2],t[3],t[5]]) 树.nodes[id][5]=[x] n=1}  // max(1,2,3) 即 max([1,2,3])
-        k=树.known[name] a=k[0] least=k[1] most=k[2] way=(least>=0)*(least<=n<=most) if least<0{least=a[0] most=a[0]}
-        if way=0{while i:0→len(a){if a[i]<least{least=a[i]} if a[i]>most{most=a[i]} if a[i]=n{way=2}}}
-        if way=0{hint="" if most!=least{hint=" 到 "+str(most)} stop(t[2],t[3],"函数 '"+name+"' 需要 "+str(least)+hint+" 个参数")}
-        树.nodes[id][9]=way
+        done=0 if native{least=树.natives[name][0] most=树.natives[name][1] if least<=n<=most{done=1 树.nodes[id][9]=1}} else{least=a[0][0]}
+        if done=0{
+            while i:0→len(a){if done=0{
+                c=a[i][0] if c<least{least=c} if c>most{most=c}
+                if (c==n)+inner*(n==c-树.nodes[a[i][1]][15]){done=1 树.nodes[id][8]=a[i][1]}
+            }}
+            if done=0{hint="" if most!=least{hint=" 到 "+str(most)} stop(t[2],t[3],"函数 '"+name+"' 需要 "+str(least)+hint+" 个参数")}
+        }
     }
 }

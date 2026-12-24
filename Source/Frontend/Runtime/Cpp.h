@@ -60,6 +60,11 @@ namespace rp {
     // 导出的函数、类或变量的入口 rp_call_次序。suffix 是模板实参；deduced 是推断出的参数类型，isFixed 时不用
     std::string cppEntry(const CppFunction& function, size_t position, const std::string& suffix, bool isFixed, const std::string& deduced);
 
+    // 构建时已编译的 extern "cpp"{…}，建立后按原文查找，见 Embed.cpp。模板和参数类型不定的函数没有，为空
+    struct Prebuilt {
+        Prebuilt(const std::string& source, std::vector<RpEntry> entries);
+    };
+
     // rp 的值：整个 extern "cpp"{…}，其中的一个函数，或已特化的函数。只有一个函数时，前两者相同
     struct Native {
         using Entry = RpEntry;

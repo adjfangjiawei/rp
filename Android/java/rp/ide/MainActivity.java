@@ -216,6 +216,7 @@ public final class MainActivity extends Activity implements Runner.Listener {
                 return null;
             }
             case "share": share(files.at(first)); return null;
+            case "view": view(files.at(first)); return null;
             case "browse": browse(first); return null;
             case "copy": {
                 runOnUiThread(() -> getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("rp", first)));
@@ -365,6 +366,20 @@ public final class MainActivity extends Activity implements Runner.Listener {
                 .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         intent.setClipData(ClipData.newRawUri(null, uri));  // 使授权传给选中的应用
         runOnUiThread(() -> startActivity(Intent.createChooser(intent, "分享 " + file.getName())));
+    }
+
+    /** 用能够打开它的应用打开，如用表格应用打开 xlsx */
+    private void view(File file) {
+        Uri uri = ShareProvider.uriOf(this, files.root, file);
+        Intent intent = new Intent(Intent.ACTION_VIEW).setDataAndType(uri, ShareProvider.typeOf(file.getName()))
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        runOnUiThread(() -> {
+            try {
+                startActivity(intent);
+            } catch (ActivityNotFoundException error) {
+                notify("message", "没有能够打开 " + file.getName() + " 的应用，可以分享或导出它");
+            }
+        });
     }
 
     private void browse(String url) {

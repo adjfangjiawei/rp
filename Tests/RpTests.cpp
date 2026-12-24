@@ -1,4 +1,5 @@
-// 端到端测试：执行源码并比较输出。给出编译命令时，再把所有用例编译为 LLVM IR 执行，与解释执行的结果比较
+// 端到端测试：执行源码并比较输出。用法：RpTests 文档 [RpCompare 或 -] [rprun]。给出 RpCompare 时，再与用 rp 写的版本
+// 比较所有用例的 IR，见 对比.rp；给出 rprun 时，再把所有用例编译为机器码执行，与解释执行的结果比较
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -20,11 +21,13 @@
 #include <thread>
 #include <vector>
 
+#include "Backend.h"
 #include "CodeGenerator.h"
-#include "Frontend.h"
 #include "Interpreter.h"
+#include "Lexer.h"
 #include "Library.h"
 #include "Parser.h"
+#include "Process.h"
 
 namespace {
 
@@ -2056,66 +2059,54 @@ none
 )~");
     }
 
-    // 词法分析的结果，写成文字以便比较
-    std::string describe(const std::function<std::vector<rp::Token>()>& tokenize) {
-        std::ostringstream result;
-        try {
-            for (const rp::Token& token : tokenize()) {
-                result << static_cast<int>(token.kind) << ' ' << token.text << ' ' << token.location.line << ':' << token.location.column << ' ' << token.spaced << ' '
-                       << token.endLine << '\n';
-            }
-        } catch (const rp::Error& error) {
-            return "错误 " + std::to_string(error.location.line) + ":" + std::to_string(error.location.column) + " " + error.what();
-        }
-        return result.str();
-    }
-
-    void compareLexers(const std::string& source) {
-        ++total;
-        const std::string expected = describe([&] { return rp::tokenize(source); });
-        const std::string actual = describe([&] { return rp::tokenizeWithRp(source); });
-        if (actual == expected) return;
-        ++failures;
-        std::cerr << "失败: 两个词法分析器的结果不同: " << source.substr(0, 200) << "\n  C++: " << expected.substr(0, 1000) << "\n  rp: " << actual.substr(0, 1000) << '\n';
-    }
-
     int mutations = 6000;  // 环境变量 RP_FUZZ 可以改变个数和随机数
     unsigned argumentSeed = 7;
 
-    // 解析为 LLVM IR，其中包含语法树的全部内容和位置；有错误时是错误信息
-    std::string compileWith(bool useRp, const std::string& source) {
-        rp::Sources files{{"", source}};
-        rp::useRpFrontend = useRp;
-        std::string result;
+    // C++ 写的版本生成的 IR，其中包含语法树的全部内容和位置；有错误时是错误信息
+    std::string compile(const std::string& name, const std::string& source) {
+        rp::Sources files{{name, source}};
         try {
-            result = rp::generateIR(rp::parse(files), files);
+            return rp::generateIR(rp::parse(files), files);
         } catch (const rp::Error& error) {
-            result = "错误 " + std::to_string(error.location.file) + ":" + std::to_string(error.location.line) + ":" + std::to_string(error.location.column) + " " + error.what();
+            return "错误 " + std::to_string(error.location.file) + ":" + std::to_string(error.location.line) + ":" + std::to_string(error.location.column) + " " + error.what();
         }
-        rp::useRpFrontend = false;
-        return result;
     }
 
-    void compareParsers(const std::string& source) {
-        ++total;
-        const std::string expected = compileWith(false, source);
-        const std::string actual = compileWith(true, source);
-        if (actual == expected) return;
-        ++failures;
-        size_t i = 0;
-        while (i < std::min(actual.size(), expected.size()) && actual[i] == expected[i]) ++i;
-        i = i < 80 ? 0 : i - 80;
-        std::cerr << "失败: 两套前端的结果不同: " << source.substr(0, 300) << "\n  C++: " << expected.substr(i, 200) << "\n  rp: " << actual.substr(i, 200) << '\n';
+    // 两个版本对每个程序生成的 IR、报告的错误都相同。comparer 是 Tests/对比.rp
+    void compareVersions(const std::filesystem::path& comparer, const std::vector<std::string>& files) {
+        constexpr size_t batch = 20000;  // 命令行的长度有限
+        for (size_t begin = 0; begin < files.size(); begin += batch) {
+            const size_t end = std::min(files.size(), begin + batch);
+            std::vector<std::string> command{comparer.string()};
+            command.insert(command.end(), files.begin() + static_cast<std::ptrdiff_t>(begin), files.begin() + static_cast<std::ptrdiff_t>(end));
+            rp::runProgram(command, "对比.log");
+            for (size_t i = begin; i < end; ++i) {
+                ++total;
+                const std::string source = rp::readFile(files[i]);
+                const std::string expected = compile(files[i], source);
+                std::string actual = "没有结果";
+                if (std::filesystem::exists(files[i] + ".out")) actual = rp::readFile(files[i] + ".out");
+                std::filesystem::remove(files[i] + ".out");
+                if (actual == expected) continue;
+                ++failures;
+                size_t k = 0;
+                while (k < std::min(actual.size(), expected.size()) && actual[k] == expected[k]) ++k;
+                k = k < 80 ? 0 : k - 80;
+                std::cerr << "失败: 两个版本的结果不同: " << source.substr(0, 300) << "\n  C++: " << expected.substr(k, 200) << "\n  rp: " << actual.substr(k, 200) << '\n';
+            }
+        }
     }
 
-    // 用 rp 写的词法分析器与 C++ 的结果相同：执行过的全部用例、标准库、随机拼成的文字
-    void testFrontend() {
-        for (const std::string& source : sources) compareLexers(source);
-        compareLexers(rp::librarySource);
-        compareLexers(rp::extraLibrarySource);
-        for (const std::string& source : sources) compareParsers(source);
-        for (const auto& [name, source] : rp::frontendSources) writeFile("前端/" + name, source);
-        compareParsers("import \"前端/语法.rp\"");  // 解析它自己
+    // 执行过的全部用例，改动其中几个 token 得到的程序，随机拼成的文字，以及 rp 写的编译器自己
+    void testVersions(const std::filesystem::path& comparer) {
+        std::vector<std::string> files;
+        const auto add = [&](const std::string& source) {
+            files.push_back("对比" + std::to_string(files.size()) + ".rp");
+            writeFile(files.back(), source);
+        };
+        for (const std::string& source : sources) add(source);
+        for (const char* name : {"几何.rp", "常量.rp", "子/甲.rp", "错误.rp"}) files.push_back(name);
+        files.push_back(RP_SOURCE "/Source/Frontend/Rp/编译器.rp");
         // 改动现有的用例：去掉、重复或换掉其中几个 token
         const std::vector<std::string> all(sources.begin(), sources.end());
         std::vector<std::string> words;
@@ -2159,7 +2150,7 @@ none
             }
             std::string changed;
             for (const std::string& part : parts) changed += part;
-            compareParsers(changed);
+            add(changed);
         }
         const std::vector<std::string> pieces = {"a", "b1", "变量", "，", "0", "1", "01", ".", "1.5", "e", "E+3", "\"", "\\", "\\n", "\\u4f60", "\\ud83d", "\\ude00", "/", "//", "/*", "*/", "*",
                                                  " ", "\t", "\n", "\r\n", "\r", "\x01", "(", ")", "(//)", "]", "{", "}", "-", "=", "!", "<", "↑", "→", "extern", "\"cpp\"", "extern \"cpp\"{", "'", "#", "×", "😀", "\uFEFF"};
@@ -2167,16 +2158,9 @@ none
         for (int i = 0; i < 6000; ++i) {
             std::string source;
             for (size_t k = random() % 12; k-- > 0;) source += pieces[random() % pieces.size()];
-            compareLexers(source);
+            add(source);
         }
-
-        // 用它解析并执行，错误的位置也相同
-        rp::useRpFrontend = true;
-        check("import 几何 a=\"x\ny\" b↑2 print a print 几何.面积(b)//5", "x\ny\n2.0\n");
-        checkError("a=1\n b=)", "错误 2:4");
-        checkError("import 错误", "错误 2:7");
-        checkError("a=\"\\q\"", "错误 1:4 无效的转义序列");
-        rp::useRpFrontend = false;
+        compareVersions(comparer, files);
     }
 
     std::string readFile(const std::filesystem::path& path) {
@@ -2238,6 +2222,23 @@ struct 点{x ↑=1;y ↑;↑ 移动 d ↓{x↑d}}
         writeFile("语句.rp", "↑ a=1 print a");
         writeFile("括号.rp", "a=1 }");
         writeFile("1-2.rp", "↑ a=7");
+
+        // 模块也可以直接执行
+        for (const std::string name : {"几何.rp", "常量.rp", "错误.rp"}) {
+            ++total;
+            rp::Sources files{{name, readFile(name)}};
+            std::string result;
+            try {
+                std::ostringstream output;
+                rp::Interpreter(output).run(rp::parse(files));
+                result = output.str();
+            } catch (const rp::Error& error) {
+                result = std::to_string(error.location.line) + ":" + std::to_string(error.location.column);
+            }
+            if (result == (name == "错误.rp" ? "2:7" : "")) continue;
+            ++failures;
+            std::cerr << "失败: 直接执行模块 " << name << "：" << result << '\n';
+        }
 
         const std::string geometry = "import 几何 ";
         check(geometry + "print 几何.面积(2) print 几何.放大(4) print 几何.次数 几何.次数=9 几何.次数↑ print 几何.次数", "12.0\n8\n1\n10\n");
@@ -2897,9 +2898,9 @@ td
         checkError(R"rp(link("a","javascript:x"))rp", "不能使用");
     }
 
-    // command 把 .ll 与运行时库 library 编译并链接为可执行文件。比较标准输出、标准错误和退出码
-    void testCompiled(const std::string& command, const std::string& library) {
-        const auto directory = std::filesystem::temp_directory_path() / ("rp-llvm-" + std::to_string(std::random_device{}()));
+    // 用后端编译为动态库，再由 runner（rprun）执行。比较标准输出、标准错误和退出码
+    void testCompiled(const std::string& runner) {
+    const auto directory = std::filesystem::temp_directory_path() / ("rp-llvm-" + std::to_string(std::random_device{}()));
         std::filesystem::create_directory(directory);
         const std::vector<std::string> cases(sources.begin(), sources.end());
         std::atomic<size_t> next = 0;
@@ -2926,13 +2927,14 @@ td
                         status = "1";
                     }
                 }
-                std::ofstream(base + ".ll", std::ios::binary) << code;
-                const std::string compile = command + " \"" + base + ".ll\" \"" + library + "\" -o \"" + base + "\" 2>\"" + base + ".log\"";
                 std::string failure;
-                if (std::system(compile.c_str()) != 0) {
-                    failure = "编译失败: " + readFile(base + ".log");
-                } else {
-                    const std::string execute = "\"" + base + "\" >\"" + base + ".out\" 2>\"" + base + ".err\"; echo $? >\"" + base + ".status\"";
+                try {
+                    rp::backend::buildShared(code, base + ".so", static_cast<int>(i % 4));  // 各种优化程度都用到
+                } catch (const std::exception& error) {
+                    failure = error.what();
+                }
+                if (failure.empty()) {
+                    const std::string execute = "\"" + runner + "\" \"" + base + ".so\" >\"" + base + ".out\" 2>\"" + base + ".err\"; echo $? >\"" + base + ".status\"";
                     if (std::system(execute.c_str()) != 0) failure = "无法执行";
                     std::string actual = readFile(base + ".out") + readFile(base + ".err") + readFile(base + ".status");
                     if (actual != output.str() + errors.str() + status + "\n") failure = "编译后的结果: " + actual;
@@ -2955,6 +2957,7 @@ td
 int main(int argc, char* argv[]) {
     // 在临时目录中执行，用例和文档 import 的模块都写在这里
     const std::string document = argc > 1 ? std::filesystem::absolute(argv[1]).string() : "";
+    const auto comparer = std::filesystem::absolute(argc > 2 ? argv[2] : "-");
     const auto directory = std::filesystem::temp_directory_path() / ("rp-test-" + std::to_string(std::random_device{}()));
     std::filesystem::create_directory(directory);
     std::filesystem::current_path(directory);
@@ -3016,10 +3019,10 @@ int main(int argc, char* argv[]) {
         mutations = std::atoi(count);
         argumentSeed = static_cast<unsigned>(mutations);
     }
-    testFrontend();
+    if (argc > 2 && argv[2] != std::string("-")) testVersions(comparer);
     if (argc > 3) {
         ::setenv("RP_CXXFLAGS", "-DRP_COMPILED", 1);  // 使 C++ 重新编译，其中的全局变量从头开始
-        testCompiled(argv[2], argv[3]);
+        testCompiled(argv[3]);
     }
     std::filesystem::current_path(directory.parent_path());
     std::filesystem::remove_all(directory);

@@ -12,15 +12,11 @@
 #include <sstream>
 
 #include "Bytes.h"
+#include "Process.h"
 
 #ifndef _WIN32
 #include <dlfcn.h>
-#include <fcntl.h>
-#include <sys/stat.h>
-#include <sys/wait.h>
 #include <unistd.h>
-
-extern char** environ;
 #endif
 
 namespace rp {
@@ -30,49 +26,6 @@ namespace rp {
         // ---- 编译 ----
 
 #ifndef _WIN32
-
-        std::vector<std::string> split(const char* text) {
-            std::istringstream input(text ? text : "");
-            return {std::istream_iterator<std::string>(input), {}};
-        }
-
-        // 执行程序，输出写到文件 log。没有这个程序时返回 127
-        int execute(const std::vector<std::string>& command, const std::string& log) {
-            std::vector<char*> arguments;
-            for (const std::string& argument : command) arguments.push_back(const_cast<char*>(argument.c_str()));
-            arguments.push_back(nullptr);
-            std::string locale = "LC_ALL=C";  // 按英文的格式找出错误信息
-            std::vector<char*> environment;
-            for (char** item = environ; *item; ++item) {
-                if (std::strncmp(*item, "LC_ALL=", 7) != 0) environment.push_back(*item);
-            }
-            environment.push_back(locale.data());
-            environment.push_back(nullptr);
-
-            const pid_t process = ::fork();
-            if (process < 0) return -1;
-            if (process == 0) {
-                const int file = ::open(log.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
-                const int empty = ::open("/dev/null", O_RDONLY);
-                if (file < 0 || empty < 0) ::_exit(126);
-                ::dup2(empty, 0);
-                ::dup2(file, 1);
-                ::dup2(file, 2);
-                environ = environment.data();
-                ::execvp(arguments[0], arguments.data());
-                ::_exit(errno == ENOENT || errno == EACCES ? 127 : 126);
-            }
-            int status = 0;
-            while (::waitpid(process, &status, 0) < 0) {
-                if (errno != EINTR) return -1;
-            }
-            return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
-        }
-
-        std::string readFile(const std::filesystem::path& path) {
-            std::ifstream input(path, std::ios::binary);
-            return {std::istreambuf_iterator<char>(input), {}};
-        }
 
         // 从编译器的输出中找出第一个错误
         [[noreturn]] void reportCompiler(const std::string& log, const CppBlock& block, const std::string& name, Location location) {
@@ -96,27 +49,6 @@ namespace rp {
             throw Error(location, "C++ 函数 '" + name + "' 编译失败: " + first);
         }
 
-        // 编译结果留在这里供以后使用，不能使用时为空
-        std::filesystem::path cacheDirectory() {
-            const char* base = std::getenv("XDG_CACHE_HOME");
-            const char* home = std::getenv("HOME");
-            std::filesystem::path path;
-            if (base && *base == '/') {
-                path = std::filesystem::path(base) / "rp";
-            } else if (home && *home == '/') {
-                path = std::filesystem::path(home) / ".cache" / "rp";
-            } else {
-                return {};
-            }
-            std::error_code error;
-            std::filesystem::create_directories(path, error);
-            struct stat info {};
-            // 会执行其中的代码，因此不能让别人写入
-            if (::stat(path.c_str(), &info) != 0 || info.st_uid != ::geteuid()) return {};
-            if ((info.st_mode & 022) != 0 && ::chmod(path.c_str(), 0700) != 0) return {};
-            return ::access(path.c_str(), W_OK) == 0 ? path : std::filesystem::path{};
-        }
-
         void* load(const std::filesystem::path& path) { return ::dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL); }
 
         // 编译成动态库并加载，相同的代码只做一次
@@ -129,9 +61,7 @@ namespace rp {
             if (const auto found = loaded.find(key); found != loaded.end()) return found->second;
 
             const std::filesystem::path cache = block.includes ? std::filesystem::path{} : cacheDirectory();
-            std::uint64_t hash = 14695981039346656037u;
-            for (const char c : key) hash = (hash ^ static_cast<unsigned char>(c)) * 1099511628211u;
-            const std::string base = std::to_string(hash) + "-" + std::to_string(sizeof(void*) * 8);
+            const std::string base = std::to_string(hashOf(key)) + "-" + std::to_string(sizeof(void*) * 8);
             if (!cache.empty() && readFile(cache / (base + ".cpp")) == key) {
                 if (void* library = load(cache / (base + ".so"))) return loaded[key] = library;
             }
@@ -152,7 +82,7 @@ namespace rp {
             std::ofstream(input, std::ios::binary) << key;
 
             std::vector<std::vector<std::string>> compilers = {{"c++"}, {"g++"}, {"clang++"}};
-            const std::vector<std::string> chosenCommand = split(chosen);
+            const std::vector<std::string> chosenCommand = splitWords(chosen);
             if (!chosenCommand.empty()) compilers = {chosenCommand};
             if (std::getenv("RP_CXX_WAIT") && !chosenCommand.empty()) {  // 安卓版第一次打开时在后台解压编译器，完成后才有这个文件
                 for (int i = 0; i < 1200 && ::access(chosenCommand[0].c_str(), X_OK) != 0; ++i) ::usleep(100000);
@@ -163,10 +93,10 @@ namespace rp {
                 if (!block.directory.empty()) command.insert(command.end(), {"-iquote", block.directory});
                 command.insert(command.end(), {input, "-o", output});
                 for (const std::string& option : {std::string(flags ? flags : ""), block.flags}) {
-                    const std::vector<std::string> extra = split(option.c_str());
+                    const std::vector<std::string> extra = splitWords(option.c_str());
                     command.insert(command.end(), extra.begin(), extra.end());
                 }
-                status = execute(command, log);
+                status = runProgram(command, log);
                 if (status != 127) break;
             }
             if (status == 127) {
@@ -247,6 +177,15 @@ namespace rp {
         Value makeNative(Native native) { return {std::shared_ptr<const Native>(std::make_shared<Native>(std::move(native)))}; }
 
     }  // namespace
+
+    namespace {
+        std::map<std::string, std::vector<RpEntry>>& prebuilt() {
+            static std::map<std::string, std::vector<RpEntry>> blocks;
+            return blocks;
+        }
+    }  // namespace
+
+    Prebuilt::Prebuilt(const std::string& source, std::vector<RpEntry> entries) { prebuilt()[source] = std::move(entries); }
 
     Value Native::create(std::shared_ptr<const CppBlock> block) {
         Native native;
@@ -388,6 +327,7 @@ namespace rp {
 
     Native::Entry Native::compile(const std::string& deduced, bool isFixed, const std::string& arguments, Location location) const {
         if (const auto found = entries.find(deduced); found != entries.end()) return found->second;
+        if (const auto found = prebuilt().find(block->source); found != prebuilt().end() && found->second[index]) return found->second[index];
         std::string source = cppBridge + block->text + "\n#line 1 \"bridge\"\n";
         if (function().isTemplate || !isFixed) {
             source += cppEntry(function(), index, specialized ? "<" + arguments + ">" : "", isFixed, deduced);

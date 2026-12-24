@@ -34,7 +34,8 @@ export function createBridge({root, rpc, emit}) {
         start(name, directory, options, files) {
             if (running.has(name)) throw new Error(name + ' 已经在运行')
             const begin = Date.now()
-            const child = spawn(rpc, [...options, ...files.map(file => file.startsWith('@') ? path.join(resources, file.slice(1)) : file)],
+            // 手机上的 rpc 还没有 LLVM，与 Runner.java 相同
+            const child = spawn(rpc, [...(options.some(option => ['--check', '--emit-llvm', '--functions'].includes(option)) ? [] : ['--interpret']), ...options, ...files.map(file => file.startsWith('@') ? path.join(resources, file.slice(1)) : file)],
                 {cwd: at(directory), env: {PATH: process.env.PATH, HOME: root}})
             running.set(name, child)
             for (const stream of [child.stdout, child.stderr]) stream.setEncoding('utf8').on('data', text => emit('output', name, text))
@@ -54,7 +55,7 @@ export function createBridge({root, rpc, emit}) {
         background() {},
         version: () => /versionName="(.*?)"/.exec(fs.readFileSync(path.join(project, 'Android/AndroidManifest.xml'), 'utf8'))[1]
     }
-    for (const name of ['import', 'export', 'share', 'browse', 'copy']) {
+    for (const name of ['import', 'export', 'share', 'view', 'browse', 'copy']) {
         requests[name] = () => { throw new Error('只能在手机上使用') }
     }
     const call = (name, values) => {

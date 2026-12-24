@@ -3,6 +3,7 @@
 #include <ostream>
 #include <unordered_map>
 
+#include "AST.h"
 #include "Runtime.h"
 
 namespace rp {
@@ -13,8 +14,6 @@ namespace rp {
         explicit Interpreter(std::ostream& output);
 
         void run(const Program& program);
-        Value valueOf(const std::string& variable);  // 执行之后变量的值
-        Runtime& machine() { return runtime; }
 
       private:
         using Operand = Runtime::Operand;

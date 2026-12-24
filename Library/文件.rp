@@ -162,7 +162,11 @@ namespace library {
         if (!file) failFile("读取文件", path);
         return content;
     }
-    std::string read(const std::string& path) { return readFile(path, 0, -1); }
+    std::string read(const std::string& path) {
+        std::string content = readFile(path, 0, -1);
+        if (!isText(content)) throw rp::error("文件 '" + path + "' 不是 UTF-8 编码的文本，用 readbytes 可以读取其中的字节");
+        return content;
+    }
     rp::value readbytes(const std::string& path, std::int64_t begin = 0, std::optional<std::int64_t> count = std::nullopt) {
         if (begin < 0 || (count && *count < 0)) throw rp::error("读取的位置和个数不能是负数");
         return rp::value::bytes(readFile(path, begin, count.value_or(-1)));

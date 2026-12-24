@@ -1,0 +1,48 @@
+// 不是文本的文件：工作簿显示为表格，图像直接显示，其余的显示开头的字节
+import 磁盘
+import 页面
+
+struct 预览{
+    ↑
+    // 内容是一段 HTML。各个工作表最多显示 300 行、40 列
+    book path ↓,r ↑{
+        x=open(path) y=results(x) names=keys(x) r="" while i:0→len(names){
+            r=r+"<h3>"+页面.escape(names[i])+"</h3>"+grid(x[names[i]],y[names[i]])
+        }
+    }
+    ↑
+    grid s ↓,done ↓,r ↑{
+        k=keys(s) rows=0 cols=0 more=0 a=[] while i:0→len(k){
+            position(k[i])→@p,q@ if (p<300)*(q<40){
+                v=s[k[i]] if has(done,k[i]){if done[k[i]]!=none{v=done[k[i]]}}  // 公式显示算出的结果，还没有算过时显示公式
+                a←←←[p,q,v] rows=max(rows,p+1) cols=max(cols,q+1)
+            } else{more=1}
+        }
+        g=[] while i:0→rows{g←←←fill("",cols)} while i:0→len(a){v=a[i][2] if v!=none{g[a[i][0]][a[i][1]]=页面.escape(v)}}
+        h=[] while i:0→cols{position=cell(0,i) h[i]="<th>"+slice(position,0,len(position)-1)+"</th>"}
+        t=["<table><tr><th></th>"+join(h)+"</tr>"] while i:0→rows{t←←←("<tr><th>"+str(i+1)+"</th><td>"+join(g[i],"</td><td>")+"</td></tr>")}
+        r=join(t)+"</table>" if len(k)=0{r="<p>空白的工作表</p>"} if more{r=r+"<p>较大，只显示了前面的部分</p>"}
+    }
+}
+x=预览() 全部=meta{x}
+
+measure n ↓,r ↑{r=str(n)+" 字节" if n>=1048576{r=str(round(n/1048576,1))+" MB"} else n>=1024{r=str(round(n/1024,1))+" KB"}}
+// 每行 8 个字节：位置、十六进制、其中的文字
+dump path ↓,r ↑{
+    b=readbytes(path,0,512) a=[] n=len(b) i=0 while i<n{
+        h="" t="" while j:0→8{
+            if i+j<n{c=b[i+j] h=h+padl(hex(c),2,"0")+" " d="." if 32<=c<127{d=chr(c)} t=t+d} else{h=h+"   "}
+        } a←←←(padl(hex(i),4,"0")+"  "+h+" "+t) i=i+8
+    } r="<pre>"+页面.escape(join(a,"\n"))+"</pre>"
+}
+buttons path ↓,r ↑{r="<p>"+页面.button("view",path,"用其他应用打开","try")+页面.button("share",path,"分享","try")+页面.button("export",path,"导出","try")+"</p>"}
+
+// 内容是文本的文件应在编辑器中打开，不要用它
+↑ page path ↓,r ↑{
+    s=stat(path) size=s.size r=buttons(path)
+    if 磁盘.isimage(path){r=r+"<img data-file='"+页面.escape(path)+"'>"} else{
+        x=none if (lower(extname(path))==".xlsx")*(size<=4194304){x=attempt(全部.member("book"),[path])}
+        if x!=none{if x.ok{r=r+x.value} else{r=r+"<p>不能显示为表格："+页面.escape(x.error)+"</p>" x=none}}
+        if x=none{r=r+"<p>不是文本，共 "+measure(size)+"。开头的内容：</p>"+dump(path)}
+    }
+}

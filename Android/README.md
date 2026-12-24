@@ -48,7 +48,7 @@ NDK_SYSROOT=$ANDROID_HOME/ndk/版本/toolchains/llvm/prebuilt/linux-x86_64/sysro
 
 | 位置 | 内容 |
 | --- | --- |
-| `ide/` | 编辑器，用 rp 写：`编辑器.rp` 处理全部事件，`文档.rp` 是打开的文件，`着色.rp`、`页面.rp`、`磁盘.rp` |
+| `ide/` | 编辑器，用 rp 写：`编辑器.rp` 处理全部事件，`文档.rp` 是打开的文件，`着色.rp`、`页面.rp`、`磁盘.rp`，`预览.rp` 显示工作簿和其他不是文本的文件 |
 | `插件/` | 自带的插件 |
 | `assets/` | 界面，是一个网页。`shell.js` 只负责输入和显示，以及转达编辑器与各个进程之间的消息 |
 | `java/rp/ide/MainActivity.java` | 显示网页，启动编辑器和程序，使用手机的功能（导入、分享等） |
