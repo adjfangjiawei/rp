@@ -662,7 +662,7 @@ namespace {
         checkError("while a:5{}", "后应为范围");
         checkError("while 0→1.5{}", "循环范围必须是整数");
         checkError("while 0→4/2{}", "循环范围必须是整数");
-        checkError("while a→→→{}", "后应为要加入");
+        checkError("while a←←←{}", "后应为要加入");
         checkError("while a←(→↑)b{}", "");
         checkError("while a(→)b{}", "不能放在");
         checkError("while (0→2)+1{}", "");
@@ -828,47 +828,49 @@ namespace {
         check("print {1,2}=={2,1.0} print {1}=={1,2} print {{1,2}}=={{2,1}} print {[1],{\"x\":1,\"y\":2},[1],{\"y\":2,\"x\":1}}", "1\n0\n1\n{[1],{\"x\":1,\"y\":2}}\n");
         check("print {@1,2@,2} print {true,1,\"1\",null}", "{1,2}\n{true,1,\"1\",null}\n");
         check("json a{1,2} print a json a{,} print a json a{[1]} print a json a{5} print a", "{1,2}\n{,}\n[1]\n5\n");
-        check("a={1} b=a b→→→2 print @a,b@ c={a} a→→→3 print c print [a] a=;print a", "{1},{1,2}\n{{1}}\n[{1,3}]\n{,}\n");
-        check("a={1,2} if a={2,1}{print 1} b bind a b→→→3 print a", "1\n{1,2,3}\n");
+        check("a={1} b=a b←←←2 print @a,b@ c={a} a←←←3 print c print [a] a=;print a", "{1},{1,2}\n{{1}}\n[{1,3}]\n{,}\n");
+        check("a={1,2} if a={2,1}{print 1} b bind a b←←←3 print a", "1\n{1,2,3}\n");
         // 幂集
         check("a={1,2} print a↑↑ print a print {,}↑↑", "{{,},{1},{2},{1,2}}\n{{,},{1},{2},{1,2}}\n{{,}}\n");
-        check("a={1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16} a↑↑ a→→→{1} a→→→{99} a←←←{99} b=a print a==b", "1\n");
+        check("a={1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16} a↑↑ a←←←{1} a←←←{99} a→→→{99} b=a print a==b", "1\n");
         check("a={1} b={2} a→←b↑↑ print @a,b@ a=[1] print a↑↑", "{{,},{1}},{{,},{2}}\n[1]\n");
         checkError("print {1}↑↑↑", "只支持");
-        checkError("a={,} while a←←←1=a{i↑ a→→→i if i>16{a↑↑}}", "过大");
+        checkError("a={,} while a→→→1=a{i↑ a←←←i if i>16{a↑↑}}", "过大");
         checkError("a={1} print a[0]", "无法从集合中取");
         checkError("a={1} a[0]=1", "无法从集合中取");
         checkError("a={1} a↑", "集合");
         checkError("a={1} a→→", "无法移动集合");
         checkError("a={\"x\":0} a.x bind [a] print {a}", "循环引用");
-        check("a={\"x\":0} a.x bind [a] b=[1] b→→→a print b print (a→)→←1", "[1,{\"x\":[{\"x\":[...]}]}]\n{\"x\":[{\"x\":[{...}]}]},1\n");
+        check("a={\"x\":0} a.x bind [a] b=[1] b←←←a print b print (a→)→←1", "[1,{\"x\":[{\"x\":[...]}]}]\n{\"x\":[{\"x\":[{...}]}]},1\n");
         checkError("print {1", "此处应为 '}'");
         checkError("a={bind b}", "");
     }
 
     void testElements() {
-        check("a=[1,2] a→→→3 print a print a→→→[4] a←←←2 print a a←←← print a", "[1,2,3]\n[1,2,3,[4]]\n[1,3,[4]]\n[1,3]\n");
-        check("a={1,2} a→→→2 a→→→3 print a a←←←1 a←←←9 print a a←←← print a", "{1,2,3}\n{2,3}\n{2}\n");
-        check("a={\"x\":1} a→→→{\"y\":2,\"x\":3} print a a←←←\"x\" a←←←\"z\" print a a→→→{\"k\":1} a←←← print a a←←←{\"y\":0} print a", "{\"x\":3,\"y\":2}\n{\"y\":2}\n{\"y\":2}\n{}\n");
-        check("a=@1,2@ a→→→3 print a a←←←1 print a a←←← print a+1", "1,2,3\n2,3\n3\n");
+        check("a=[1,2] a←←←3 print a print a←←←[4] a→→→2 print a a→→→ print a", "[1,2,3]\n[1,2,3,[4]]\n[1,3,[4]]\n[1,3]\n");
+        check("a={1,2} a←←←2 a←←←3 print a a→→→1 a→→→9 print a a→→→ print a", "{1,2,3}\n{2,3}\n{2}\n");
+        check("a={\"x\":1} a←←←{\"y\":2,\"x\":3} print a a→→→\"x\" a→→→\"z\" print a a←←←{\"k\":1} a→→→ print a a→→→{\"y\":0} print a", "{\"x\":3,\"y\":2}\n{\"y\":2}\n{\"y\":2}\n{}\n");
+        check("a=@1,2@ a←←←3 print a a→→→1 print a a→→→ print a+1", "1,2,3\n2,3\n3\n");
         // 元组就是多个元素
-        check("a=[1] a→→→@2,3@ print a a←←←@1,3@ print a a→→→(4→←5) print a", "[1,2,3]\n[2]\n[2,4,5]\n");
-        check("a=[1] b={2} a→←b→→→3 print @a,b@ a→←→→→b print a", "[1,3],{2,3}\n[1,3,{2,3}]\n");
+        check("a=[1] a←←←@2,3@ print a a→→→@1,3@ print a a←←←(4→←5) print a", "[1,2,3]\n[2]\n[2,4,5]\n");
+        check("a=[1] b={2} a→←b←←←3 print @a,b@ a→←←←←b print a", "[1,3],{2,3}\n[1,3,{2,3}]\n");
         // 任意的值，以及从未赋值的变量
-        check("a→→→-1 a→→→true a→→→\"s\" a→→→(1+1) b.x=7 a→→→b.x print a c.y→→→1 print c z←←← print z", "[-1,true,\"s\",2,7]\n{\"y\":[1]}\nnone\n");
-        check("a=[] a→→→a a→→→a print a a←←←[] print a [1]→→→2→b print b", "[[],[[]]]\n[[[]]]\n[1,2]\n");
-        check("a=[1,2,1] a←←←1 print a a[-2]=9 a←←← print a[-2] a←←←@9,0,2@ print a", "[2,1]\n9\n[]\n");
-        check("b=5 a=[0] a[1] bind b a→→→7 a←←←0 b=6 print a print b", "[6,7]\n6\n");
-        check("a={\"x\":1} k=\"q\" a.x bind v a→→→{k:v} v=4 a→→→{\"x\":8} print v k=\"r\" print a", "8\n{\"x\":8,\"q\":1}\n");
-        check("a={bind k:1} k=\"t\" a←←←\"t\" k=\"u\" print @a,k@", "{},\"u\"\n");
-        check("a=[1] while a→→→2;n<1{n↑ print a} print a while i:0→3{a→→→i} print a", "[1,2]\n[1]\n[1,0,1,2]\n");
-        check("a=[1] if a→→→2=[1,2]{print a} if a←←←=[1]{print a}", "[1,2]\n[1]\n");
-        check("while i:0→100000{a→→→i} a←←←99999 a←←← print a[99997] print a[99998]", "99997\n0\n");
-        checkError("a=[1] a→→→", "后应为要加入");
-        checkError("a=[1] a→→→↑b", "后应为要加入");
-        checkError("a=1 a→→→2", "无法向整数中加入");
-        checkError("a=\"x\" a←←←\"x\"", "无法从字符串中移除");
-        checkError("a={\"x\":1} a→→→2", "必须是对象");
+        check("a←←←-1 a←←←true a←←←\"s\" a←←←(1+1) b.x=7 a←←←b.x print a c.y←←←1 print c z→→→ print z", "[-1,true,\"s\",2,7]\n{\"y\":[1]}\nnone\n");
+        check("a=[] a←←←a a←←←a print a a→→→[] print a [1]←←←2→b print b", "[[],[[]]]\n[[[]]]\n[1,2]\n");
+        check("a=[1,2,1] a→→→1 print a a[-2]=9 a→→→ print a[-2] a→→→@9,0,2@ print a", "[2,1]\n9\n[]\n");
+        check("b=5 a=[0] a[1] bind b a←←←7 a→→→0 b=6 print a print b", "[6,7]\n6\n");
+        check("a={\"x\":1} k=\"q\" a.x bind v a←←←{k:v} v=4 a←←←{\"x\":8} print v k=\"r\" print a", "8\n{\"x\":8,\"q\":1}\n");
+        check("a={bind k:1} k=\"t\" a→→→\"t\" k=\"u\" print @a,k@", "{},\"u\"\n");
+        check("a=[1] while a←←←2;n<1{n↑ print a} print a while i:0→3{a←←←i} print a", "[1,2]\n[1]\n[1,0,1,2]\n");
+        check("a=[1] if a←←←2=[1,2]{print a} if a→→→=[1]{print a}", "[1,2]\n[1]\n");
+        check("while i:0→100000{a←←←i} a→→→99999 a→→→ print a[99997] print a[99998]", "99997\n0\n");
+        // 箭头指向的一方得到元素：←←← 加入，→→→ 移除
+        check("a=[1,2] b=3 a←←←b print a a→→→1 print a a→→→ print a print b", "[1,2,3]\n[2,3]\n[2]\n3\n");
+        checkError("a=[1] a←←←", "后应为要加入");
+        checkError("a=[1] a←←←↑b", "后应为要加入");
+        checkError("a=1 a←←←2", "无法向整数中加入");
+        checkError("a=\"x\" a→→→\"x\"", "无法从字符串中移除");
+        checkError("a={\"x\":1} a←←←2", "必须是对象");
 
         // →← 之后的各步也修改变量
         const std::string init = "a=2 b=5 ";

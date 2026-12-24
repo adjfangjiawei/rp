@@ -74,8 +74,8 @@ namespace rp {
         constexpr int shiftLeft = -4;   // ←←   左移
         constexpr int swap = -5;        // ←→   交换
         constexpr int join = -6;        // →←   组成元组，以后的各步作用于元组，其中的变量随之改变
-        constexpr int insert = -8;      // →→→  加入元素
-        constexpr int remove = -9;      // ←←←  移除元素，没有右侧时移除最后一个
+        constexpr int insert = -8;      // ←←←  加入元素
+        constexpr int remove = -9;      // →→→  移除元素，没有右侧时移除最后一个
         constexpr int clear = -7;       // 链首的 →a  先清空 a
     }  // namespace arrow
 

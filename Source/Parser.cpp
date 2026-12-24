@@ -696,7 +696,7 @@ namespace rp {
                         bool paired = i + 1 < symbols.size() && symbols[i + 1] == (right ? "←" : "→");
                         if (count > 3) fail("连续四个以上的 '" + symbol + "' 没有意义");
                         if (count == 3) {
-                            ops.push_back(right ? arrow::insert : arrow::remove);
+                            ops.push_back(right ? arrow::remove : arrow::insert);
                         } else if (count == 2) {
                             ops.push_back(right ? arrow::shiftRight : arrow::shiftLeft);
                         } else if (paired) {
@@ -782,7 +782,7 @@ namespace rp {
                 for (size_t i = 0; i < step.ops.size(); ++i) {
                     const int op = step.ops[i];
                     if (op == arrow::insert && (!step.amount || i + 1 < step.ops.size())) {
-                        throw Error(step.location, "'→→→' 后应为要加入的元素");
+                        throw Error(step.location, "'←←←' 后应为要加入的元素");
                     }
                     if ((op == arrow::swap || op == arrow::join) && !step.amount) {
                         throw Error(step.location, "'←→' 和 '→←' 缺少右侧");

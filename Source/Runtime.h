@@ -94,8 +94,8 @@ namespace rp {
         // 箭头串。ops 须在 finishArrow 之前保持有效；没有右侧时 amount 为空
         Arrow beginArrow(Operand left, const int* ops, size_t count, Location location);
         Value finishArrow(Arrow& arrow, const Operand* amount, bool needResult);
-        Value insert(const Value& container, const Value& element, Location location);  // a→→→x
-        Value remove(const Value& container, const Value* element, Location location);  // a←←←x，没有 x 时移除最后一个
+        Value insert(const Value& container, const Value& element, Location location);  // a←←←x
+        Value remove(const Value& container, const Value* element, Location location);  // a→→→x，没有 x 时移除最后一个
 
         // 单独的 → ←。state 是当前的左侧，每一步之后变为下一步的左侧
         void flowClear(const Operand& state);

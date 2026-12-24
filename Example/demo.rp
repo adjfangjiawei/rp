@@ -39,4 +39,4 @@ print 2↑↑↑4           // 16
 while i:3→0{print i}  // 3 2 1
 i=9 while i=0;i<2{if i→0{print i} i↑} print i // 1 9
 @1,2@→@a,b@ if a→b{print "大"} else a=b{print "等"} else{print "小"} // 小
-a={1,2} a→→→3 a←←←1 print a↑↑ // {{,},{2},{3},{2,3}}
+a={1,2} a←←←3 a→→→1 print a↑↑ // {{,},{2},{3},{2,3}}
