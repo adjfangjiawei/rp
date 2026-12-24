@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "Lexer.h"
+#include "Library.h"
 
 namespace rp {
 
@@ -42,7 +43,7 @@ namespace rp {
 
         bool isVariable(const Token& token) {
             if (token.kind != TokenKind::Word) return false;
-            for (const char* reserved : {"print", "json", "while", "if", "else", "bind", "global", "struct", "true", "false", "null", "none"}) {
+            for (const char* reserved : {"print", "json", "while", "if", "else", "bind", "global", "struct", "enum", "true", "false", "null", "none"}) {
                 if (token.text == reserved) return false;
             }
             return true;
@@ -63,8 +64,8 @@ namespace rp {
             Program run() {
                 Program program = parseStatements();
                 if (peek().kind != TokenKind::End) fail("多余的 '}'");
-                for (const std::weak_ptr<Call>& call : calls) {
-                    if (auto existing = call.lock()) resolveCall(*existing);
+                for (const PendingCall& call : calls) {
+                    if (auto existing = call.call.lock()) resolveCall(*existing, *call.scope);
                 }
                 return program;
             }
@@ -90,14 +91,38 @@ namespace rp {
             bool inTuple = false;  // 正在解析元组的一项，且不在其中的括号内
             int parentheses = 0;  // 所在的括号层数
 
-            std::map<std::string, std::shared_ptr<Function>> functions;
-            std::vector<std::weak_ptr<Call>> calls;  // 退回重新解析时，作废的调用随之释放
-            std::map<std::string, std::shared_ptr<StructDef>> structs;
+            // 名字的定义，四者之一；枚举的一项是 enumeration 和 member
+            struct Entity {
+                std::shared_ptr<Function> function;
+                std::shared_ptr<StructDef> structure;
+                std::shared_ptr<EnumType> enumeration;
+                std::optional<size_t> member;
+
+                bool isType() const { return structure || (enumeration && !member); }
+                explicit operator bool() const { return function || structure || enumeration; }
+            };
+
+            // 定义的作用域：最外层、每个函数、每个结构体各一个，内层可以使用外层的定义
+            struct Scope {
+                const Scope* parent = nullptr;
+                const StructDef* structure = nullptr;  // 结构体的作用域
+                std::map<std::string, Entity> names;
+            };
+
+            // 调用可以先于定义，因此全部解析完后才查找。退回重新解析时，作废的调用随之释放
+            struct PendingCall {
+                std::weak_ptr<Call> call;
+                const Scope* scope;
+            };
+
+            std::vector<std::unique_ptr<Scope>> scopes;
+            Scope* scope = newScope(nullptr);
+            std::vector<PendingCall> calls;
             const StructDef* structure = nullptr;    // 正在解析的结构体
             std::set<std::string> globals;           // 最外层已写过 global 的变量
             Function* current = nullptr;             // 正在解析的函数
             Header* header = nullptr;                // 正在解析它的初始化
-            int blocks = 0;                          // 所在的代码块层数，函数只能定义在最外层
+            int blocks = 0;                          // 所在的 while、if 代码块的层数，其中不能有定义
             int inits = 0;                           // 大于0时正在尝试解析初始化
 
             bool inHeader() const { return mode != Mode::Normal; }
@@ -112,6 +137,120 @@ namespace rp {
                 Nesting(const Nesting&) = delete;
                 ~Nesting() { --depth; }
             };
+
+            Scope* newScope(const Scope* parent, const StructDef* structure = nullptr) {
+                scopes.push_back(std::make_unique<Scope>(Scope{parent, structure, {}}));
+                return scopes.back().get();
+            }
+
+            // ---- 定义的名字 ----
+
+            // 结构体中定义的结构体、枚举，包括继承来的
+            static Entity findNested(const StructDef* type, const std::string& name) {
+                for (const StructDef* part = type; part; part = part->base.get()) {
+                    for (const auto& nested : part->structs) {
+                        if (nested->name == name) return {nullptr, nested, nullptr, {}};
+                    }
+                    for (const auto& nested : part->enums) {
+                        if (nested->name == name) return {nullptr, nullptr, nested, {}};
+                        if (nested->name.empty()) {
+                            if (auto member = findMember(*nested, name)) return {nullptr, nullptr, nested, member};
+                        }
+                    }
+                }
+                return {};
+            }
+
+            static std::optional<size_t> findMember(const EnumType& type, const std::string& name) {
+                for (size_t i = 0; i < type.members.size(); ++i) {
+                    if (type.members[i].name == name) return i;
+                }
+                return std::nullopt;
+            }
+
+            static Entity find(const std::string& name, const Scope* scope) {
+                for (; scope; scope = scope->parent) {
+                    if (auto it = scope->names.find(name); it != scope->names.end()) return it->second;
+                    if (!scope->structure) continue;
+                    if (Entity nested = findNested(scope->structure, name)) return nested;
+                }
+                return {};
+            }
+
+            // 从 offset 处的单词开始的定义，如 h、h.Dog、p.q；length 为占用的 token 数
+            Entity entityAt(size_t offset, size_t& length) const {
+                length = 0;
+                if (!isVariable(peek(offset))) return {};
+                Entity entity = find(peek(offset).text, scope);
+                length = 1;
+                while (entity.isType() && peek(offset + length).is(".") && peek(offset + length + 1).kind == TokenKind::Word) {
+                    const std::string& name = peek(offset + length + 1).text;
+                    Entity nested;
+                    if (entity.structure) {
+                        nested = findNested(entity.structure.get(), name);
+                    } else if (auto member = findMember(*entity.enumeration, name)) {
+                        nested = {nullptr, nullptr, entity.enumeration, member};
+                    } else {
+                        throw Error(peek(offset + length + 1).location, "枚举 " + entity.enumeration->name + " 中没有 '" + name + "'");
+                    }
+                    if (!nested) break;
+                    entity = std::move(nested);
+                    length += 2;
+                }
+                return entity;
+            }
+
+            // 当前位置是枚举的一项，或 p.q() 这样建立定义在结构体中的结构体
+            bool isStatic() const {
+                size_t length = 0;
+                const Entity entity = entityAt(0, length);
+                if (entity.member) return true;
+                return entity.structure && length > 1 && peek(length).is("(") && !peek(length).spaced;
+            }
+
+            // h j=…、p.q x：类型之后隔开的变量。返回类型占用的 token 数
+            size_t typeLength() const {
+                size_t length = 0;
+                if (!entityAt(0, length).isType() || !isVariable(peek(length))) return 0;
+                return peek(length).location.line == peek().location.line ? length : 0;
+            }
+
+            // 在当前作用域中加入一个定义
+            void define(const std::string& name, Entity entity, Location location) {
+                auto existing = scope->names.find(name);
+                if (existing != scope->names.end()) {
+                    const Entity& old = existing->second;
+                    if (old.function && entity.function) {
+                        throw Error(location, "函数 '" + name + "' 已定义；若是调用，请写成 " + name + "(...)");
+                    }
+                    if (old.structure && entity.structure) throw Error(location, "结构体 '" + name + "' 已定义");
+                    throw Error(location, "'" + name + "' 已是" + describe(old) + "的名字");
+                }
+                if (scope->structure) {
+                    bool used = scope->structure->findOwn(name);
+                    for (const StructDef::Field& field : scope->structure->fields) used = used || field.name == name;
+                    if (used) throw Error(location, "'" + name + "' 已是结构体的成员");
+                }
+                if (entity.enumeration && current && !scope->structure) {
+                    for (const Function::Parameter& parameter : current->parameters) {
+                        if (parameter.name == name) throw Error(location, "'" + name + "' 已是参数");
+                    }
+                }
+                scope->names.emplace(name, std::move(entity));
+            }
+
+            static const char* describe(const Entity& entity) {
+                if (entity.member) return "枚举中一项";
+                return entity.function ? "函数" : entity.structure ? "结构体" : "枚举";
+            }
+
+            // 枚举和其中的各项是固定的，不能作变量
+            void rejectEnum(const std::string& name, Location location) const {
+                const Entity entity = find(name, scope);
+                if (!entity.enumeration) return;
+                if (entity.member) throw Error(location, "'" + name + "' 是枚举中的一项，不能作变量");
+                throw Error(location, "'" + name + "' 是枚举，应写作 " + name + "." + entity.enumeration->members[0].name);
+            }
 
             const Token& peek(size_t offset = 0) const { return tokens[std::min(index + offset, tokens.size() - 1)]; }
 
@@ -149,8 +288,10 @@ namespace rp {
             // 声明由书写的位置决定，与执行的次序无关
             bool parseGlobal() {
                 next();
-                if (!isVariable(peek()) || isCall()) fail("global 后应为变量");
                 const size_t start = index;
+                const size_t type = typeLength();  // global h j=…
+                index += type;
+                if (!isVariable(peek()) || isCall()) fail("global 后应为变量");
                 std::optional<Name> left = leftName();
                 const Location location = peek().location;
                 const std::string name = left ? left->text : parseWord().name;
@@ -164,10 +305,11 @@ namespace rp {
                 } else if (current) {
                     current->statics.insert(name);
                     current->outer.erase(name);
+                    current->captured.erase(name);
                 } else {
                     globals.insert(name);
                 }
-                if (!left && endsStatement()) return true;
+                if (type == 0 && !left && endsStatement()) return true;
                 index = start;
                 return false;
             }
@@ -189,7 +331,8 @@ namespace rp {
                     next();
                     return parseJson();
                 }
-                if (peek().isWord("struct")) return parseStruct();
+                if (peek().isWord("struct")) return {StructStmt{parseStruct()}};
+                if (peek().isWord("enum")) return {EnumStmt{parseEnum()}};
                 if (peek().isWord("while")) {
                     next();
                     DepthGuard guard(*this);
@@ -230,6 +373,7 @@ namespace rp {
                 }
 
                 if (inits == 0 && isDefinition()) return parseDefinition();
+                if (typeLength() > 0) return parseTyped();
                 if (isPlainCall()) return {ExprStmt{parsePlainCall()}};
 
                 if (std::optional<Name> name = leftName()) {
@@ -241,7 +385,7 @@ namespace rp {
 
                 ExprPtr value = parseExpression();
                 // 只写一个变量没有任何作用，多半是写漏了
-                if (std::holds_alternative<Path>(value->node)) fail("此处应为 '='、'↑'、'↓' 或其他运算符");
+                if (std::holds_alternative<Path>(value->node) || std::holds_alternative<LiteralExpr>(value->node)) fail("此处应为 '='、'↑'、'↓' 或其他运算符");
                 if (auto* call = std::get_if<CallExpr>(&value->node)) call->call->statement = true;
                 return {ExprStmt{std::move(value)}};
             }
@@ -263,17 +407,25 @@ namespace rp {
             }
 
             Stmt parseDefinition() {
-                if (blocks > 0) fail("函数只能定义在最外层，不能写在 '{}' 中");
+                if (blocks > 0) fail("函数不能定义在 while、if 的 '{}' 中");
                 auto function = std::make_shared<Function>();
                 function->name = peek().text;
                 function->location = peek().location;
-                if (!functions.emplace(function->name, function).second) {
-                    fail("函数 '" + function->name + "' 已定义；若是调用，请写成 " + function->name + "(...)");
-                }
-                if (structs.count(function->name)) fail("'" + function->name + "' 已是结构体的名字");
+                define(function->name, {function, nullptr, nullptr, {}}, function->location);
                 next();
                 parseFunction(*function);
                 return {FunctionStmt{std::move(function)}};
+            }
+
+            // 函数中的变量默认是局部的；外面在此之前声明过 global 的除外
+            void inheritGlobals(Function& function) const {
+                if (!current) {
+                    function.outer = globals;
+                    return;
+                }
+                function.outer = current->outer;
+                function.captured = current->captured;
+                for (const std::string& name : current->statics) function.captured[name] = current;
             }
 
             // 名字之后的参数和函数体
@@ -284,6 +436,7 @@ namespace rp {
                     for (const Function::Parameter& parameter : function->parameters) {
                         if (parameter.name == peek().text) fail("参数 '" + peek().text + "' 重复");
                     }
+                    rejectEnum(peek().text, peek().location);
                     std::string name = next().text;
                     if (!isArrow(peek())) fail("参数后应为 '↓'（输入）或 '↑'（输出）");
                     function->parameters.push_back({std::move(name), next().is("↑")});
@@ -291,43 +444,124 @@ namespace rp {
                 }
                 if (wrapped) expect(")");
                 DepthGuard guard(*this);
-                function->outer = globals;
-                for (const Function::Parameter& parameter : function->parameters) function->outer.erase(parameter.name);
-                current = function;
+                inheritGlobals(*function);
+                for (const Function::Parameter& parameter : function->parameters) {
+                    function->outer.erase(parameter.name);
+                    function->captured.erase(parameter.name);
+                }
+                function->owner = structure;
+                Function* outerFunction = std::exchange(current, function);
+                Scope* outerScope = std::exchange(scope, newScope(scope));
+                const int outerBlocks = std::exchange(blocks, -1);  // 函数体本身不算
                 function->body = parseBody();
-                current = nullptr;
+                blocks = outerBlocks;
+                scope = outerScope;
+                current = outerFunction;
+            }
+
+            // h j=h.Dog、p.q x=p.q()：值须属于这个类型。省略值时是枚举的第一项，或新建的实例
+            Stmt parseTyped() {
+                size_t length = 0;
+                const Entity type = entityAt(0, length);
+                index += length;
+                const Location location = peek().location;
+                AssignStmt assign;
+                if (std::optional<Name> name = leftName()) {
+                    Path target = parseLeft(*name);
+                    if (!target.segments.empty()) fail("带类型的声明中应为变量名");
+                    if (!peek().is("=")) fail("带类型的声明只能用 '=' 赋值");
+                    assign = std::get<AssignStmt>(parseAssignment(std::move(target)).node);
+                } else {
+                    const Name plain = scanName();
+                    if (!plain.error.empty()) fail(plain.error);
+                    assign.target = parseLeft(plain);
+                    if (!endsStatement()) fail("带类型的声明中，变量后应为 '='");
+                }
+                assign.value = typedValue(type, std::move(assign.value), location);
+                return {std::move(assign)};
+            }
+
+            ExprPtr typedValue(const Entity& type, ExprPtr value, Location location) const {
+                if (value) return makeExpr(location, TypedExpr{std::move(value), type.structure.get(), type.enumeration.get()});
+                if (type.enumeration) return makeExpr(location, LiteralExpr{Value{Enum{type.enumeration.get(), 0}}});
+                auto call = std::make_shared<Call>();
+                call->name = type.structure->name;
+                call->location = location;
+                call->structure = type.structure.get();
+                return makeExpr(location, CallExpr{std::move(call)});
+            }
+
+            // enum h{Dog,Cat=5}，没有名字时各项可直接使用
+            std::shared_ptr<EnumType> parseEnum() {
+                if (blocks > 0 || inits > 0) fail("枚举不能定义在 while、if 中");
+                next();
+                auto type = std::make_shared<EnumType>();
+                const Location location = peek().location;
+                if (!peek().is("{")) {
+                    if (!isVariable(peek())) fail("enum 后应为枚举的名字或 '{'");
+                    type->name = next().text;
+                    define(type->name, {nullptr, nullptr, type, {}}, location);
+                }
+                expect("{");
+                long long value = 0;
+                bool overflow = false;
+                while (!accept("}")) {
+                    if (accept(",") || accept(";")) continue;
+                    if (!isVariable(peek())) fail("此处应为枚举的一项");
+                    const Token& token = next();
+                    if (findMember(*type, token.text)) throw Error(token.location, "枚举中的 '" + token.text + "' 重复");
+                    if (accept("=")) {
+                        const Location start = peek().location;
+                        ExprPtr expr = parseExpression();
+                        auto* literal = std::get_if<LiteralExpr>(&expr->node);
+                        auto* number = literal ? std::get_if<long long>(&literal->value.data) : nullptr;
+                        if (!number) throw Error(start, "枚举的值必须是整数");
+                        value = *number;
+                        overflow = false;
+                    }
+                    if (overflow) throw Error(token.location, "枚举的值超出64位范围");
+                    type->members.push_back({token.text, value});
+                    if (type->name.empty()) define(token.text, {nullptr, nullptr, type, type->members.size() - 1}, token.location);
+                    overflow = __builtin_add_overflow(value, 1, &value);
+                }
+                if (type->members.empty()) throw Error(location, "枚举至少要有一项");
+                return type;
             }
 
             // ---- 结构体 ----
 
             // struct j{a ↑;b ↓=5;get ↑ r↑{r=b}}，struct p↑j{get↑ r↑{r=1}}
-            Stmt parseStruct() {
-                if (blocks > 0 || inits > 0) fail("结构体只能定义在最外层");
+            std::shared_ptr<StructDef> parseStruct() {
+                if (blocks > 0 || inits > 0) fail("结构体不能定义在 while、if 中");
                 next();
                 if (!isVariable(peek())) fail("struct 后应为结构体的名字");
                 auto definition = std::make_shared<StructDef>();
                 definition->name = peek().text;
                 definition->init.name = peek().text;
                 definition->init.location = peek().location;
-                if (structs.count(definition->name)) fail("结构体 '" + definition->name + "' 已定义");
-                if (functions.count(definition->name)) fail("'" + definition->name + "' 已是函数的名字");
+                define(definition->name, {nullptr, definition, nullptr, {}}, peek().location);
                 next();
                 if (accept("↑")) {
-                    auto base = structs.find(peek().text);
-                    if (base == structs.end()) fail("'↑' 后应为已定义的结构体");
-                    definition->base = base->second;
-                    next();
+                    size_t length = 0;
+                    const Entity base = entityAt(0, length);
+                    if (!base.structure) fail("'↑' 后应为已定义的结构体");
+                    if (!base.structure->complete) fail("结构体 '" + base.structure->name + "' 还没有定义完，不能继承它");
+                    definition->base = base.structure;
+                    index += length;
                 }
-                structs.emplace(definition->name, definition);
                 expect("{");
 
-                Nesting nesting(blocks);
-                structure = definition.get();
-                definition->init.outer = globals;
+                DepthGuard guard(*this);
+                const StructDef* outerStructure = std::exchange(structure, definition.get());
+                Scope* outerScope = std::exchange(scope, newScope(scope, definition.get()));
+                definition->init.owner = structure;
+                inheritGlobals(definition->init);
                 while (!accept("}")) {
                     if (!accept(";") && !accept(",")) parseMember(*definition);
                 }
-                structure = nullptr;
+                structure = outerStructure;
+                scope = outerScope;
+                definition->complete = true;
 
                 std::set<std::string> visible;
                 for (const StructDef* part = definition.get(); part; part = part->base.get()) {
@@ -336,18 +570,42 @@ namespace rp {
                     }
                 }
                 definition->init.members = visible;
-                for (const auto& method : definition->methods) {
-                    method->members = visible;
-                    for (const Function::Parameter& parameter : method->parameters) method->members.erase(parameter.name);
+                for (const auto& method : definition->methods) setMembers(*method, visible);
+                return definition;
+            }
+
+            // 函数及其中定义的函数里可以直接使用的结构体变量，与参数同名的除外
+            static void setMembers(Function& function, const std::set<std::string>& visible) {
+                function.members = visible;
+                for (const Function::Parameter& parameter : function.parameters) function.members.erase(parameter.name);
+                for (const Stmt& stmt : function.body) {
+                    if (auto* nested = std::get_if<FunctionStmt>(&stmt.node)) setMembers(*nested->function, function.members);
                 }
-                return {StructStmt{std::move(definition)}};
             }
 
             // 名字之后隔开的 ↑ 是公有，↓ 是私有，默认私有；紧挨着的 ↑ 是重写基结构体的函数
             void parseMember(StructDef& definition) {
+                if (peek().isWord("struct")) {
+                    definition.structs.push_back(parseStruct());
+                    return;
+                }
+                if (peek().isWord("enum")) {
+                    definition.enums.push_back(parseEnum());
+                    return;
+                }
+                Entity type;
+                if (typeLength() > 0) {  // h kind ↑=h.Cat
+                    size_t length = 0;
+                    type = entityAt(0, length);
+                    index += length;
+                }
                 if (!isVariable(peek())) fail(peek().isWord("global") ? "global 不能用于结构体的变量" : "此处应为结构体的成员");
                 const Token& token = next();
                 const std::string& name = token.text;
+                rejectEnum(name, token.location);
+                if (auto it = scope->names.find(name); it != scope->names.end()) {
+                    throw Error(token.location, "'" + name + "' 已是" + describe(it->second) + "的名字");
+                }
                 bool isPublic = false;
                 bool overriding = false;
                 if (isArrow(peek()) && peek().spaced) {
@@ -377,12 +635,22 @@ namespace rp {
                     }
                     if (baseField) throw Error(token.location, "基结构体中已有变量 '" + name + "'");
                     definition.fields.push_back({name, isPublic});
-                    if (!peek().is("=")) return;
-                    current = &definition.init;
-                    definition.init.body.push_back(parseAssignment(Path{name, {}, token.location}));
-                    current = nullptr;
+                    if (!peek().is("=") && !type) return;
+                    Function* outerFunction = std::exchange(current, &definition.init);
+                    AssignStmt assign;
+                    assign.target = Path{name, {}, token.location};
+                    if (peek().is("=")) assign = std::get<AssignStmt>(parseAssignment(std::move(assign.target)).node);
+                    current = outerFunction;
+                    if (type) {
+                        if (!assign.value && type.structure && !type.structure->complete) {
+                            throw Error(token.location, "'" + name + "' 会使结构体无限地包含自身；去掉类型即可，它最初是 0");
+                        }
+                        assign.value = typedValue(type, std::move(assign.value), token.location);
+                    }
+                    definition.init.body.push_back({std::move(assign)});
                     return;
                 }
+                if (type) throw Error(token.location, "函数前面不能写类型");
 
                 if (definition.findOwn(name)) throw Error(token.location, "函数 '" + name + "' 重复");
                 if (overriding && !inherited && !baseField) {
@@ -413,6 +681,7 @@ namespace rp {
 
             // 基结构体的私有变量在派生结构体中不可见；当作局部变量容易出错，因此报告
             void checkName(const std::string& name, Location location) const {
+                rejectEnum(name, location);
                 if (!structure) return;
                 if (current) {
                     for (const Function::Parameter& parameter : current->parameters) {
@@ -449,8 +718,7 @@ namespace rp {
             const Function* plainFunction(const std::string& name) const {
                 const StructDef* introduced = nullptr;
                 if (const Function* method = findMethod(structure, name, introduced)) return method;
-                auto it = functions.find(name);
-                return it == functions.end() ? nullptr : it->second.get();
+                return find(name, scope).function.get();
             }
 
             std::shared_ptr<Call> makeCall(const Token& name) {
@@ -470,7 +738,7 @@ namespace rp {
                     if (i > 0) expect(",");
                     call->args.push_back(parseExpression());
                 }
-                calls.push_back(call);
+                calls.push_back({call, scope});
                 return makeExpr(name.location, CallExpr{std::move(call)});
             }
 
@@ -479,7 +747,7 @@ namespace rp {
                 auto call = makeCall(next());
                 parseArguments(*call);
                 Location location = call->location;
-                calls.push_back(call);
+                calls.push_back({call, scope});
                 return parseSuffix(makeExpr(location, CallExpr{std::move(call)}));
             }
 
@@ -503,13 +771,13 @@ namespace rp {
                         call->method = true;
                         call->base = std::move(value);
                         auto* path = std::get_if<Path>(&call->base->node);
-                        auto named = path && path->segments.empty() ? structs.find(path->name) : structs.end();
-                        for (const StructDef* part = structure; named != structs.end() && part; part = part->base.get()) {
-                            if (part == named->second.get()) call->fixed = part;
+                        const Entity named = path && path->segments.empty() ? find(path->name, scope) : Entity{};
+                        for (const StructDef* part = structure; named.structure && part; part = part->base.get()) {
+                            if (part == named.structure.get()) call->fixed = part;
                         }
                         if (call->fixed) call->base = nullptr;
                         parseArguments(*call);
-                        calls.push_back(call);
+                        calls.push_back({call, scope});
                         const Location location = call->location;
                         value = makeExpr(location, CallExpr{std::move(call)});
                         continue;
@@ -534,8 +802,17 @@ namespace rp {
                 expect(")");
             }
 
-            void resolveCall(Call& call) const {
-                if (call.fixed || !call.method) {
+            void resolveCall(Call& call, const Scope& scope) const {
+                if (call.structure) {
+                    create(call, *call.structure);
+                    return;
+                }
+                // 在结构体的函数中定义的同名函数更近
+                bool local = false;
+                for (const Scope* part = &scope; !call.method && part && !part->structure; part = part->parent) {
+                    local = local || part->names.count(call.name);
+                }
+                if (call.fixed || (!call.method && !(local && call.inside))) {
                     const StructDef* introduced = nullptr;
                     const Function* method = findMethod(call.fixed ? call.fixed : call.inside, call.name, introduced);
                     if (method && !method->isPublic && introduced != call.inside) {
@@ -545,14 +822,25 @@ namespace rp {
                     if (method) call.method = true;
                 }
                 if (call.method) return;  // 参数在执行时检查
-                if (auto it = structs.find(call.name); it != structs.end()) {
-                    if (!call.args.empty()) throw Error(call.location, "建立结构体写作 " + call.name + "()，不带参数");
-                    call.structure = it->second.get();
+                const Entity entity = find(call.name, &scope);
+                if (entity.structure) {
+                    create(call, *entity.structure);
                     return;
                 }
-                auto it = functions.find(call.name);
-                if (it == functions.end()) throw Error(call.location, "没有定义函数 '" + call.name + "'");
-                const Function& function = *it->second;
+                if (entity.enumeration) throw Error(call.location, "'" + call.name + "' 是" + describe(entity) + "，不能调用");
+                if (!entity.function) {
+                    call.library = findLibrary(call.name);
+                    if (!call.library) throw Error(call.location, "没有定义函数 '" + call.name + "'");
+                    const auto [name, least, most, views, code] = *call.library;
+                    if (call.args.size() >= least && call.args.size() <= most) return;
+                    std::string message = "函数 '" + call.name + "' 需要 " + std::to_string(least);
+                    if (most != least) message += " 到 " + std::to_string(most);
+                    throw Error(call.location, message + " 个参数");
+                }
+                const Function& function = *entity.function;
+                if (function.owner && function.owner != call.inside) {
+                    throw Error(call.location, "函数 '" + call.name + "' 属于结构体 " + function.owner->name + " 的实例，不能在另一个结构体中调用");
+                }
                 const size_t count = function.parameters.size();
                 const size_t outputs = function.outputs();
                 if (call.args.size() != count && call.args.size() != count - outputs) {
@@ -568,6 +856,11 @@ namespace rp {
                         throw Error(call.args[i]->location, "输出参数 '" + function.parameters[i].name + "' 处必须是变量");
                     }
                 }
+            }
+
+            static void create(Call& call, const StructDef& type) {
+                if (!call.args.empty()) throw Error(call.location, "建立结构体写作 " + call.name + "()，不带参数");
+                call.structure = &type;
             }
 
             Program parseBody() {
@@ -685,7 +978,8 @@ namespace rp {
                 bool reset = peek().location.line != equals.location.line || peek().kind == TokenKind::End ||
                              peek().is(";") || peek().is(",") || peek().is("}") || peek().is(":") ||
                              peek().isWord("print") || peek().isWord("json") || peek().isWord("while") ||
-                             peek().isWord("if") || peek().isWord("global") || peek().isWord("struct");
+                             peek().isWord("if") || peek().isWord("global") || peek().isWord("struct") ||
+                             peek().isWord("enum");
                 if (!reset) value = parseExpression();
                 bool toValue = !target.segments.empty() && accept(":");
                 return {AssignStmt{std::move(target), std::move(value), toValue}};
@@ -782,7 +1076,7 @@ namespace rp {
             }
 
             ExprPtr parseBindSource() {
-                if (isVariable(peek())) return makeExpr(peek().location, parsePath());
+                if (isVariable(peek()) && !isStatic()) return makeExpr(peek().location, parsePath());
                 if (!peek().is("{") && !peek().is("[")) fail("bind 后应为变量、数组或对象");
                 return parsePrimary();
             }
@@ -1098,7 +1392,7 @@ namespace rp {
                 fail("这里的箭头无法组合，见 docs/箭头组合.md；可用空格或括号拆开");
             }
 
-            // 从左到右把箭头串分成若干步，能合并的都合并：连续的 ↑、→→、←←、←→、→←
+            // 从左到右把箭头串分成若干步，能合并的都合并：连续的 ↑、连续的 ↓、→→、←←、←→、→←
             std::vector<int> parseSteps() {
                 Run run = runAt(0);
                 const std::vector<std::string>& symbols = run.symbols;
@@ -1111,7 +1405,8 @@ namespace rp {
                         if (count > maxArrows) fail("连续的 '↑' 过多");
                         ops.push_back(static_cast<int>(count));
                     } else if (symbol == "↓") {
-                        ops.insert(ops.end(), count, arrow::down);
+                        if (count > maxArrows) fail("连续的 '↓' 过多");
+                        ops.push_back(count == 1 ? arrow::down : arrow::fall + static_cast<int>(count));
                     } else if (symbol != "|") {
                         bool right = symbol == "→";
                         bool paired = i + 1 < symbols.size() && symbols[i + 1] == (right ? "←" : "→");
@@ -1157,7 +1452,8 @@ namespace rp {
                     bool sameLine = peek().location.line == step.location.line;
                     // "b↑ f(x)" 中的调用也是下一条语句，"b↑f(x)" 才是右侧
                     if (sameLine && isVariable(peek()) && peek().spaced && !inHeader() && (isCall() || isMethodPath() || isPlainCall())) sameLine = false;
-                    bool path = sameLine && isVariable(peek()) && !isCall() && !isMethodPath() && !(peek().spaced && leftName());
+                    const bool constant = sameLine && isStatic();
+                    bool path = sameLine && isVariable(peek()) && !constant && !isCall() && !isMethodPath() && !(peek().spaced && leftName());
                     size_t length = path ? unitLength() : 1;
                     if (path && isTightRun(length, true)) {
                         Location location = peek().location;
@@ -1181,7 +1477,7 @@ namespace rp {
                             step.amount = makeExpr(location, whole ? parsePath() : parseWord());
                         }
                     } else if (sameLine && (peek().kind == TokenKind::Number || peek().kind == TokenKind::String ||
-                                            peek().is("(") || isCall() || isMethodPath() ||
+                                            peek().is("(") || constant || isCall() || isMethodPath() ||
                                             (peek().is("@") && !peek().spaced && !inTuple && horizontal))) {
                         step.amount = parsePairs(parseAtom());
                         if (isTightRun(0, false)) fail("箭头链中间的各项必须是变量");
@@ -1376,6 +1672,7 @@ namespace rp {
                 const Token& token = peek();
                 if (token.kind == TokenKind::Number) return parseNumber("");
                 if (isCall()) return parseCall();
+                if (isStatic()) return parseStatic();
                 if (isVariable(token)) return parseSuffix(makeExpr(token.location, parsePath()));
                 if (token.is("{")) return isObject() ? parseObject() : parseSet();
                 if (token.is("[")) return parseArray();
@@ -1401,6 +1698,22 @@ namespace rp {
                 if (!literal) fail("此处应为表达式");
                 next();
                 return makeExpr(token.location, LiteralExpr{std::move(*literal)});
+            }
+
+            // 枚举的一项，或 p.q()
+            ExprPtr parseStatic() {
+                size_t length = 0;
+                const Entity entity = entityAt(0, length);
+                const Location location = peek().location;
+                index += length;
+                if (entity.member) return parseSuffix(makeExpr(location, LiteralExpr{Value{Enum{entity.enumeration.get(), *entity.member}}}));
+                auto call = std::make_shared<Call>();
+                call->name = entity.structure->name;
+                call->location = location;
+                call->structure = entity.structure.get();
+                parseArguments(*call);
+                create(*call, *entity.structure);
+                return parseSuffix(makeExpr(location, CallExpr{std::move(call)}));
             }
 
             ExprPtr parseNumber(const std::string& sign) {

@@ -155,7 +155,7 @@ namespace {
         check(init + "print a↓(b↓c) print b a↑↓ print a a↓ c=1 print a print c", "11\n-1\n11\n10\n1\n");
         check("a=[5,6] a[i↑]↓↑↑2 print a print i", "[5,8]\n1\n");
         checkError("a↓↑5↓", "必须是变量");
-        check("a=9 b=2 a↓↓ print a a↓↓b print a a↑↓↓b print a", "7\n3\n1\n");
+        check("a=9 b=2 a↓↓ print a a↓↓b print a a↑↓↓b print a", "9\n4.5\n3.25\n");
         checkError("a↓c=1", "只能有 '↑'");
     }
 
@@ -1169,8 +1169,8 @@ x
         checkError(R"(f a↑{} f(1))", R"(必须是变量)");
         checkError(R"(f a↓{} f(1,2))", R"(需要 1 个参数)");
         checkError(R"(f a↓,b↑{} f(1,2,3))", R"(省略输出参数时为 1 个)");
-        checkError(R"(if 1{f{}})", R"(最外层)");
-        checkError(R"(g{f{}})", R"(最外层)");
+        checkError(R"(if 1{f{}})", R"(函数不能定义在 while、if)");
+        checkError(R"(g{f{}} f())", R"(没有定义函数 'f')");
         checkError(R"(f a{})", R"('↓')");
         checkError(R"(f a↓{} f b↓{})", R"(已定义)");
         checkError(R"(f a↓,a↑{})", R"(重复)");
@@ -1284,7 +1284,7 @@ p{k:[1,9,3,4],i:1}
         checkError(R"(struct p{a=p()} p())", R"(函数调用嵌套过深)");
         check(R"(struct p{a ↑ r ↑{if a<200{a↑ r()} }} x=p() x.r() print x.a)", R"(200
 )");
-        checkError(R"(if 1{struct p{}})", R"(结构体只能定义在最外层)");
+        checkError(R"(if 1{struct p{}})", R"(结构体不能定义在 while、if)");
         checkError(R"(struct p↑q{})", R"('↑' 后应为已定义的结构体)");
         checkError(R"(struct p{a ↑ a ↓})", R"(变量 'a' 重复)");
         checkError(R"(struct p{} struct p{})", R"(结构体 'p' 已定义)");
@@ -1399,8 +1399,8 @@ p{a:{}}
         checkError(R"(struct p{global a=1})", R"(global 不能用于结构体的变量)");
         checkError(R"(struct p{print 1})", R"(此处应为结构体的成员)");
         checkError(R"(struct p{a ↑ 5})", R"(此处应为结构体的成员)");
-        checkError(R"(struct p{struct q{}})", R"(此处应为结构体的成员)");
-        checkError(R"(struct p{f ↑{struct q{}}})", R"(结构体只能定义在最外层)");
+        check(R"(struct p{struct q{a ↑=1}} print p.q())", "q{a:1}\n");
+        check(R"(struct p{f ↑ r↑{struct q{a ↑=1} r=q()}} x=p() print x.f())", "q{a:1}\n");
         check(R"(struct p{a ↑ run ↑{x=5 y=a}} x=p() x.run() print @x,y@)", R"(p{a:0},0
 )");
         check(R"(struct p{a ↑=1 b ↑=a+1 c ↑=b*2} print p() )", R"(p{a:1,b:2,c:4}
@@ -1424,6 +1424,288 @@ p{x:0}
 )");
         check(R"(print q() struct q{x ↑=3})", R"(q{x:3}
 )");
+    }
+
+    void testLowerings() {
+        check(R"~(a=12 print a↓ print a↓↓3 print a↓↓2 print 5↓↓↓125 print 2↓↓↓↓65536 print 2↓↓↓↓17 print 3↓↓ print 2↓↓↓↓↓5 a↓↓4 print a print 7↓2
+print 10↓↓↓1000 print 2↓↓↓10 print a↓↓↑)~", R"~(11
+3.6666666666666665
+1.8333333333333333
+3.0
+4
+3
+3
+2
+0.4583333333333333
+5
+3.0
+3.3219280948873626
+1.4583333333333333
+)~");
+        check(R"~(a=7 a↓b print a)~", R"~(7
+)~");
+        checkError(R"~(a=0 b=5 b↓↓a)~", R"~(1:10 除数为0)~");
+        checkError(R"~(print 1↓↓↓5)~", R"~(1:8 对数的底必须是不为1的正数，真数必须是正数)~");
+        checkError(R"~(print 2↓↓↓0)~", R"~(1:8 对数的底必须是不为1的正数，真数必须是正数)~");
+        checkError(R"~(print 1↓↓↓↓5)~", R"~(1:8 四个以上的 '↓' 要求左侧是大于1的整数，右侧是正整数)~");
+        checkError(R"~(print 2↓↓↓↓1.5)~", R"~(1:8 四个以上的 '↓' 要求左侧是大于1的整数，右侧是正整数)~");
+        checkError(R"~(a="x" a↓↓2)~", R"~(1:8 字符串不支持连续的 '↓')~");
+        check(R"~(print @8,27@↓↓2)~", R"~(4.0,13.5
+)~");
+        check(R"~(print 0.5↓↓↓8)~", R"~(-3.0
+)~");
+        check(R"~(a=2 b=8 a↓↓↓b print a)~", R"~(3.0
+)~");
+        checkError(R"~(a={1,2} a↓↓{1})~", R"~(1:10 无法对集合和集合进行算术运算)~");
+        check(R"~(a↑↑2=5 a↑a↑=1 print variable(a↑a) print variable(a↑a↑a) b↑↑3=2 print variable(b↑b↑↑2) print variable(b↑↑2↑b) print variable(b↑b↑b) c↑↑1=9 print c d↑↑↑2=4 print variable(d↑↑d) print variable(d↑↑d↑↑1))~", R"~(5
+0
+2
+2
+2
+9
+4
+4
+)~");
+    }
+
+    void testEnums() {
+        check(R"~(enum h{Dog,Cat} h j=h.Dog print j print j==h.Dog print j==h.Cat h k print k print int(h.Cat) print h.Dog<h.Cat print type(j)
+if j=h.Dog{print "dog"} x=[h.Dog,{"a":h.Cat}] print x b={h.Dog,h.Cat,h.Dog} print b)~", R"~(h.Dog
+1
+0
+h.Dog
+1
+1
+h
+dog
+[h.Dog,{"a":h.Cat}]
+{h.Dog,h.Cat}
+)~");
+        check(R"~(enum {Dog,Cat=5,Pig} a=Pig print a print int(Pig) o={"6":3} print o[Pig] c←Cat print c 5→d print d
+f{x=Cat print x} f)~", R"~(Pig
+6
+3
+Cat
+5
+Cat
+)~");
+        checkError(R"~(enum h{A,B} h j=3)~", R"~(1:15 应为枚举 h 的一项，不能是整数)~");
+        checkError(R"~(enum h{A,B} j=h.C)~", R"~(1:17 枚举 h 中没有 'C')~");
+        checkError(R"~(enum h{A,B} h=3)~", R"~(1:13 'h' 是枚举，应写作 h.A)~");
+        checkError(R"~(enum{A,B} A=3)~", R"~(1:11 'A' 是枚举中的一项，不能作变量)~");
+        checkError(R"~(enum{A,B} print A+1)~", R"~(1:18 无法对枚举和整数进行算术运算)~");
+        checkError(R"~(enum{A,B} if A{print 1})~", R"~(1:14 条件不能是枚举)~");
+        checkError(R"~(enum{A,B} A)~", R"~(1:12 此处应为 '='、'↑'、'↓' 或其他运算符)~");
+        check(R"~(if h=1{} enum h{A}
+if h j=h.A;j=h.A{print j} while global h k=h.A,i=0;i<2{i↑ print k})~", R"~(h.A
+h.A
+h.A
+)~");
+        check(R"~(enum h{A,B} json z{"q":h.B} print z y=z.q print y==h.B z.q=h.A print z a←h.B print a b=1 b←→a print b @h.A,2@→@m,n@ print m print n)~", R"~({"q":h.B}
+1
+{"q":h.A}
+h.B
+h.B
+h.A
+2
+)~");
+        check(R"~(enum h{A,B} f x↓,r↑{r=x==h.B} print f(h.B) a=[] a←←←h.B print a print a[h.A])~", R"~(1
+[h.B]
+h.B
+)~");
+        checkError(R"~(enum{})~", R"~(1:5 枚举至少要有一项)~");
+        checkError(R"~(enum h{A,A})~", R"~(1:10 枚举中的 'A' 重复)~");
+        checkError(R"~(enum h{A=1.5})~", R"~(1:10 枚举的值必须是整数)~");
+        checkError(R"~(enum h{A} enum h{B})~", R"~(1:16 'h' 已是枚举的名字)~");
+        checkError(R"~(enum{A} f A↓{})~", R"~(1:11 'A' 是枚举中的一项，不能作变量)~");
+        checkError(R"~(enum h{A} struct h{})~", R"~(1:18 'h' 已是枚举的名字)~");
+        check(R"~(enum h{A,B=0} print h.A==h.B)~", R"~(1
+)~");
+        check(R"~(enum h{A} enum g{A} print h.A==g.A print h.A==0)~", R"~(0
+0
+)~");
+        checkError(R"~(f a↓{enum{a}})~", R"~(1:11 'a' 已是参数)~");
+        checkError(R"~(enum h{A} print h)~", R"~(1:17 'h' 是枚举，应写作 h.A)~");
+        checkError(R"~(enum h{A=9223372036854775807,B})~", R"~(1:30 枚举的值超出64位范围)~");
+        checkError(R"~(enum h{A} h())~", R"~(1:11 'h' 是枚举，不能调用)~");
+        checkError(R"~(enum h{A} json h{1})~", R"~(1:16 'h' 是枚举，应写作 h.A)~");
+        checkError(R"~(struct p{x ↑} struct q↑p{} p a=q() print a p b=5)~", R"~(1:46 应为结构体 p，不能是整数)~");
+        check(R"~(enum h{A} global h x=h.A f{print x} f)~", R"~(h.A
+)~");
+        check(R"~(f{enum{A,B} print B} f print B)~", R"~(B
+0
+)~");
+        checkError(R"~(enum h{A} h x.y=h.A)~", R"~(1:16 带类型的声明中应为变量名)~");
+        checkError(R"~(enum h{A} h x bind y)~", R"~(1:15 带类型的声明只能用 '=' 赋值)~");
+        check(R"~(enum h{A,B} x=[5,6] print x[h.B])~", R"~(6
+)~");
+    }
+
+    void testNested() {
+        check(R"~(dog a↓,r↑{sq x↓,y↑{y=x*x} sq(a,r) r↑} print dog(5))~", R"~(26
+)~");
+        check(R"~(dog{global n=10 inc{n↑} inc inc print n} dog dog)~", R"~(12
+14
+)~");
+        check(R"~(global g=1 dog{inner{g↑ } inner print g} dog dog print g)~", R"~(2
+3
+3
+)~");
+        check(R"~(dog{t=5 inner{print t} inner print t} dog)~", R"~(0
+5
+)~");
+        check(R"~(dog{fact n↓,r↑{if n<2{r=1}else{r=n*fact(n-1)}} print fact(5)} dog)~", R"~(120
+)~");
+        checkError(R"~(dog{inner{}} inner())~", R"~(1:14 没有定义函数 'inner')~");
+        check(R"~(dog r↑{struct p{x ↑=1 enum c{R,G} col ↑=c.G} r=p()} q=dog() print q print q.x)~", R"~(p{x:1,col:c.G}
+1
+)~");
+        check(R"~(struct p{struct q{z ↑=4 get ↑ r↑{r=z}} enum c{R,G} in ↑ c k ↑=c.G q v ↑ show ↑{helper{print in print k} in=3 helper print v.get()}}
+a=p() a.show() print a b=p.q() print b.get() p.q d print d p.c e=p.c.G print e print p.c.R struct w↑p{t ↑=c.R} print w() struct u↑p.q{y ↑=1} print u() p.q m=u() print m)~", R"~(3
+c.G
+4
+p{in:3,k:c.G,v:q{z:4}}
+4
+q{z:4}
+c.G
+c.R
+w{in:0,k:c.G,v:q{z:4},t:c.R}
+u{z:4,y:1}
+u{z:4,y:1}
+)~");
+        checkError(R"~(struct p{p n ↑})~", R"~(1:12 'n' 会使结构体无限地包含自身；去掉类型即可，它最初是 0)~");
+        checkError(R"~(struct p{struct q↑p{}})~", R"~(1:19 结构体 'p' 还没有定义完，不能继承它)~");
+        check(R"~(struct p{enum{Red,Blue} c ↑=Red} print p.Blue a=p() print a.c==p.Red)~", R"~(Blue
+1
+)~");
+        checkError(R"~(struct p{x ↑ m ↑{f{x↑} struct i{g ↑{f}} t=i() t.g()}} a=p() a.m())~", R"~(1:37 函数 'f' 属于结构体 p 的实例，不能在另一个结构体中调用)~");
+        checkError(R"~(if 1{enum a{B}})~", R"~(1:6 枚举不能定义在 while、if 中)~");
+        checkError(R"~(if 1{f{print 1}})~", R"~(1:6 函数不能定义在 while、if 的 '{}' 中)~");
+        checkError(R"~(f{g{print 1} g{}})~", R"~(1:14 函数 'g' 已定义；若是调用，请写成 g(...))~");
+        check(R"~(f{g{print 1} g} g{print 2} f g)~", R"~(1
+2
+)~");
+        check(R"~(f{global a=1 g{global a=5 print a} g print a} f)~", R"~(5
+1
+)~");
+        check(R"~(f a↓{global b=a g{print b} g} f(3))~", R"~(0
+)~");
+        check(R"~(global a=7 f a↓{g{print a} g} f(3))~", R"~(0
+)~");
+        check(R"~(f{g{h{print "deep"} h} g} f)~", R"~(deep
+)~");
+        checkError(R"~(struct p{x ↑ q{} struct q{}})~", R"~(1:25 'q' 已是结构体的成员)~");
+        checkError(R"~(struct p{struct q{} q ↑})~", R"~(1:21 'q' 已是结构体的名字)~");
+        checkError(R"~(struct p{enum c{A} c() })~", R"~(1:20 'c' 是枚举，应写作 c.A)~");
+        check(R"~(struct p{x ↑=1 m ↑ r↑{x=9 m r↑{r=x+1} r=m()}} a=p() print a.m())~", R"~(10
+)~");
+        check(R"~(struct a{struct b{struct c{v ↑=3}}} print a.b.c() a.b.c z z.v↑ print z)~", R"~(c{v:3}
+c{v:4}
+)~");
+        check(R"~(struct p{a m ↑{} })~", R"~()~");
+        checkError(R"~(struct s{x=1} struct t{s y ↑=5} t())~", R"~(1:26 应为结构体 s，不能是整数)~");
+        check(R"~(f{struct p{x ↑=1 up ↑{global k=3 x↑k}} a=p() a.up() a.up() print a} f)~", R"~(p{x:7}
+)~");
+    }
+
+    void testLibrary() {
+        check(R"(write("/tmp/rp-library-test.txt","hi") append("/tmp/rp-library-test.txt",5) print read("/tmp/rp-library-test.txt"))",
+              "hi5\n");
+        check(R"~(print abs(-5) print floor(2.7) print ceil(2.1) print round(2.567,2) print sqrt(16) print max(1,5,3) print min([4,2,8]) print sum([1,2,3.5]) print gcd(12,18) print pi()
+print int("42") print float("2.5") print str(12)↑"a" print len("你好") print upper("abc") print split("a,b,c",",") print split(" a  b ") print join([1,2,3],"-") print replace("aXbX","X","yy") print repeat("ab",3)
+print find("你好吗","吗") print find([1,2],5) print has({"a":1},"a") print has([1,2],2) print slice([1,2,3,4],1,3) print slice("你好吗",1) print sort([3,1,2]) print reverse("你好") print keys({"a":1,"b":2}) print values({"a":1,"b":2}) print range(3) print range(3,0)
+print parse("{\"a\":[1,2.5,null,true],\"b\":\"\\u4f60\"}") print chr(20320) print ord("你") print array("ab") print set([1,1,2]) print type(1.5) seed(3) r=random(10) print r>=0)~", R"~(5
+2
+3
+2.57
+4.0
+5
+2
+6.5
+6
+3.141592653589793
+42
+2.5
+12a
+2
+ABC
+["a","b","c"]
+["a","b"]
+1-2-3
+ayybyy
+ababab
+2
+none
+1
+1
+[2,3]
+好吗
+[1,2,3]
+好你
+["a","b"]
+[1,2]
+[0,1,2]
+[3,2,1]
+{"a":[1,2.5,null,true],"b":"你"}
+你
+20320
+["a","b"]
+{1,2}
+浮点数
+1
+)~");
+        check(R"~(max a↓,b↓,r↑{r=0} print max(1,2))~", R"~(0
+)~");
+        checkError(R"~(print abs())~", R"~(1:7 函数 'abs' 需要 1 个参数)~");
+        checkError(R"~(print sqrt(-1))~", R"~(1:7 结果不是有限的实数)~");
+        checkError(R"~(print int("x"))~", R"~(1:7 无法把 "x" 转换为数字)~");
+        checkError(R"~(print len(5))~", R"~(1:7 参数应为字符串、数组、对象、元组或集合，不能是整数)~");
+        checkError(R"~(print parse("[1,"))~", R"~(1:7 第 4 个字节不符合 JSON 的格式)~");
+        check(R"~(print parse("{\"a\":1,\"a\":2}"))~", R"~({"a":2}
+)~");
+        checkError(R"~(print sort([1,"a"]))~", R"~(1:7 无法对整数和字符串比较大小)~");
+        check(R"~(print max([]))~", R"~(none
+)~");
+        check(R"~(print round(2.5) print round(-2.5) print floor(-2.5) print int(-2.5))~", R"~(3
+-3
+-3
+-2
+)~");
+        check(R"~(print range(3,-1))~", R"~([3,2,1,0]
+)~");
+        checkError(R"~(print repeat("a",-1))~", R"~(1:7 重复的次数不能是负数)~");
+        checkError(R"~(print random(0))~", R"~(1:7 随机数的范围是空的)~");
+        checkError(R"~(print read("/nonexistent/x"))~", R"~(1:7 无法读取文件 '/nonexistent/x')~");
+        check(R"~(x=[3,1] y=sort(x) y[0]=9 print x print y)~", R"~([3,1]
+[9,3]
+)~");
+        check(R"~(print slice([1,2],5) print slice("abc",-2,2))~", R"~([]
+ab
+)~");
+        check(R"~(sum=3 print sum([1,2]) print sum)~", R"~(3
+3
+)~");
+        checkError(R"~(print abs("a"))~", R"~(1:7 参数应为数字，不能是字符串)~");
+        checkError(R"~(print floor(1e300))~", R"~(1:7 整数超出64位范围)~");
+        check(R"~(print parse("\"\\ud83d\\ude00\""))~", R"~(😀
+)~");
+        checkError(R"~(print chr(-1) )~", R"~(1:7 不是有效的字符编码)~");
+        checkError(R"~(print replace("a","","b"))~", R"~(1:7 要替换的内容不能为空)~");
+        check(R"~(x=[1] x[-1]=5 print find(x,5) print slice(x,-1,1))~", R"~(-1
+[5,1]
+)~");
+        check(R"~(a=[{"k":1}] b=reverse(a) b[0].k=2 print a print keys({"x":1}))~", R"~([{"k":1}]
+["x"]
+)~");
+        check(R"~(f r↑{r=len("abc")} print f())~", R"~(3
+)~");
+        check(R"~(max(1,2))~", R"~()~");
+        check(R"~(print type(none) print str([1,"a"]))~", R"~(none
+[1,"a"]
+)~");
+        check(R"~(print has("abc","b") print find("abc","z"))~", R"~(1
+none
+)~");
     }
 
     void testSyntaxErrors() {
@@ -1523,6 +1805,10 @@ int main(int argc, char* argv[]) {
     testIntegers();
     testFunctions();
     testStructs();
+    testNested();
+    testEnums();
+    testLowerings();
+    testLibrary();
     testSyntaxErrors();
     if (argc > 1) testDocument(argv[1]);
     if (argc > 3) testCompiled(argv[2], argv[3]);

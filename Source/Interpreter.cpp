@@ -1,5 +1,7 @@
 #include "Interpreter.h"
 
+#include "Library.h"
+
 #include <utility>
 
 namespace rp {
@@ -47,8 +49,8 @@ namespace rp {
             for (; localized > 0; --localized) runtime.restoreLocals();
         } else if (auto* definition = std::get_if<FunctionStmt>(&stmt.node)) {
             declare(*definition->function);
-        } else {
-            for (const auto& method : std::get<StructStmt>(stmt.node).structure->methods) declare(*method);
+        } else if (auto* definition = std::get_if<StructStmt>(&stmt.node)) {
+            declare(*definition->structure);
         }
     }
 
@@ -72,12 +74,15 @@ namespace rp {
     }
 
     Runtime::Scope* Interpreter::scopeOf(const Function& function) {
-        Runtime::Scope*& scope = scopes[&function];
-        if (scope) return scope;
-        scope = runtime.newScope();
+        auto it = scopes.find(&function);
+        if (it != scopes.end()) return it->second;
+        Runtime::Scope* scope = runtime.newScope();
+        scopes.emplace(&function, scope);
         scope->outer.insert(function.outer.begin(), function.outer.end());
         scope->members.insert(function.members.begin(), function.members.end());
         for (const std::string& name : function.statics) scope->statics.emplace(name, nullptr);
+        for (const auto& [name, owner] : function.captured) scope->captured.emplace(name, scopeOf(*owner));
+        if (function.owner) scope->type = typeOf(*function.owner);
         return scope;
     }
 
@@ -85,20 +90,23 @@ namespace rp {
         auto it = types.find(&structure);
         if (it != types.end()) return it->second;
         Runtime::Type* type = runtime.newType(structure.name, structure.base ? typeOf(*structure.base) : nullptr);
+        types.emplace(&structure, type);
         for (const StructDef::Field& field : structure.fields) Runtime::addField(type, field.name, field.isPublic);
         if (!structure.init.body.empty()) {
             type->scope = scopeOf(structure.init);
-            type->scope->type = type;
             type->code = reinterpret_cast<std::uintptr_t>(&structure.init);
         }
         for (const auto& method : structure.methods) {
             Runtime::Method entry{method->name, method->isPublic, scopeOf(*method), reinterpret_cast<std::uintptr_t>(method.get()), 0, {}};
             for (const Function::Parameter& parameter : method->parameters) entry.parameters.push_back({parameter.name, parameter.output});
-            entry.scope->type = type;
             type->methods.push_back(std::move(entry));
         }
-        types.emplace(&structure, type);
         return type;
+    }
+
+    void Interpreter::declare(const StructDef& structure) {
+        for (const auto& nested : structure.structs) declare(*nested);
+        for (const auto& method : structure.methods) declare(*method);
     }
 
     Value Interpreter::create(const StructDef& structure, Location location) {
@@ -128,7 +136,7 @@ namespace rp {
     Runtime::Scope* Interpreter::declare(const Function& function) {
         Runtime::Scope* scope = scopeOf(function);
         if (!function.init.empty() && scope->start()) {
-            runtime.enter(scope, {}, function.location);
+            runtime.enter(scope, {}, function.location);  // 没有实例
             run(function.init);
             runtime.leave(false);
         }
@@ -196,6 +204,12 @@ namespace rp {
             return runtime.access(std::move(base), resolve(access->path).ref());
         }
         if (auto* call = std::get_if<CallExpr>(&expr.node)) return evaluateCall(*call->call);
+        if (auto* typed = std::get_if<TypedExpr>(&expr.node)) {
+            Value value = evaluate(*typed->value);
+            if (typed->structure) Runtime::checkType(value, typeOf(*typed->structure), expr.location);
+            if (typed->enumeration) Runtime::checkType(value, typed->enumeration, expr.location);
+            return value;
+        }
         if (auto* array = std::get_if<ArrayExpr>(&expr.node)) return evaluateArray(*array, false);
         return evaluateObject(std::get<ObjectExpr>(expr.node), false);
     }
@@ -293,6 +307,14 @@ namespace rp {
     Value Interpreter::evaluateCall(const Call& call) {
         if (call.structure) return create(*call.structure, call.location);
         if (call.method) return evaluateMethod(call);
+        if (call.library) {
+            std::vector<Value> values;
+            for (const ExprPtr& argument : call.args) {
+                const Operand operand = reference(*argument);
+                values.push_back(call.library->views ? runtime.view(operand) : runtime.load(operand));
+            }
+            return call.library->call(values, call.location);
+        }
         Runtime::Scope* scope = declare(*call.function);
         std::vector<Runtime::Argument> arguments;
         size_t next = 0;
@@ -305,7 +327,7 @@ namespace rp {
                 arguments.push_back(runtime.outputArgument(parameter.name, &reference(*call.args[next++]).ref()));
             }
         }
-        runtime.enter(scope, std::move(arguments), call.location);
+        runtime.enter(scope, std::move(arguments), call.location, call.function->owner ? runtime.self() : nullptr);
         run(call.function->body);
         return runtime.leave(!call.statement);
     }

@@ -87,6 +87,7 @@ namespace rp {
             std::unordered_set<std::string> outer;           // 即函数外的变量
             std::unordered_set<std::string> members;         // 当前实例的变量
             const StructType* type = nullptr;                // 所在的结构体，可以访问它的私有成员
+            std::unordered_map<std::string, Scope*> captured;  // 外层函数专有的变量
             std::unordered_map<std::string, Ref> statics;  // 专有的变量，各次执行共用，还不存在的为空
             bool started = false;
 
@@ -122,6 +123,12 @@ namespace rp {
         static void addField(Type* type, std::string name, bool isPublic);
         static std::shared_ptr<Struct> create(const Type* type);  // 各变量都是 0
         static std::vector<const Type*> initializers(const Type* type);  // 需要执行 code 的结构体，基结构体在前
+
+        std::shared_ptr<Struct> self() const { return frames.empty() ? nullptr : frames.back().self; }
+
+        // 带类型的声明 h j=…，值须属于这个类型
+        static void checkType(const Value& value, const Type* type, Location location);
+        static void checkType(const Value& value, const EnumType* type, Location location);
 
         // 调用实例的函数：begin，依次求出参数，enterMethod 之后执行函数体，再用 leave 返回
         struct Invocation {

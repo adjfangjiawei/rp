@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cstdint>
 #include <unordered_map>
 #include <utility>
 
@@ -130,6 +131,8 @@ namespace rp {
                     writeJson(out, item, depth + 1, location);
                 }
                 out += '}';
+            } else if (auto* item = std::get_if<Enum>(&value.data)) {
+                out += item->text();
             } else if (value.isNone()) {
                 out += "none";
             } else {
@@ -154,6 +157,13 @@ namespace rp {
                 if (visiting) throw Error(location, "集合的元素不能循环引用");
             };
             std::vector<std::string> parts;
+            if (auto* item = std::get_if<Enum>(&value.data)) {
+                const auto address = reinterpret_cast<std::uintptr_t>(item->type);
+                std::string text = "e";
+                text += std::to_string(address);
+                text += ':';
+                return text += std::to_string(item->value());
+            }
             if (auto* number = std::get_if<double>(&value.data)) {
                 // 1.0 与 1 相等
                 if (*number >= -9e18 && *number <= 9e18 && *number == static_cast<double>(static_cast<long long>(*number))) {
@@ -482,7 +492,7 @@ namespace rp {
     }
 
     const char* Value::typeName() const {
-        static const char* names[] = {"整数", "浮点数", "布尔值", "null", "字符串", "数组", "对象", "元组", "none", "集合", "结构体"};
+        static const char* names[] = {"整数", "浮点数", "布尔值", "null", "字符串", "数组", "对象", "元组", "none", "集合", "结构体", "枚举"};
         return names[data.index()];
     }
 

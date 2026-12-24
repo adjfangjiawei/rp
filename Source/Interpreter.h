@@ -26,6 +26,7 @@ namespace rp {
         bool initialize(const Header& header);              // 返回是否需要恢复
         Runtime::Scope* scopeOf(const Function& function);
         Runtime::Type* typeOf(const StructDef& structure);
+        void declare(const StructDef& structure);
         Runtime::Scope* declare(const Function& function);  // 首次声明或调用时执行其中的 global 语句
         void runRange(const WhileStmt& loop);
         void assign(const AssignStmt& stmt);

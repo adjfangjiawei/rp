@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
@@ -66,9 +67,11 @@ namespace rp {
         std::vector<BinaryOp> ops;  // 比 operands 少一项
     };
 
-    // 箭头串中的一步。正数 n 为连续 n 个 ↑：1 加、2 乘、3 乘方、4 以上为逐层迭代
+    // 箭头串中的一步。正数 n 为连续 n 个 ↑：1 加、2 乘、3 乘方、4 以上为逐层迭代；
+    // fall+n 为连续 n 个 ↓：2 除、3 对数、4 以上为迭代的次数
     namespace arrow {
         constexpr int down = 0;         // ↓    a=a-b
+        constexpr int fall = 1000;
         constexpr int right = -1;       // →    b=a
         constexpr int left = -2;        // ←    a=b，没有右侧时清空 a
         constexpr int shiftRight = -3;  // →→   右移
@@ -161,8 +164,16 @@ namespace rp {
         ExprPtr source;
     };
 
-    struct Function;
+    // h j=h.Dog 右侧的值，须属于声明的类型：枚举，或结构体及其派生的结构体
     struct StructDef;
+    struct TypedExpr {
+        ExprPtr value;
+        const StructDef* structure;
+        const EnumType* enumeration;
+    };
+
+    struct Function;
+    struct LibraryFunction;
 
     // 函数调用 dog(x,5,y)、x.dog(5)，或建立结构体的实例 j()。省略全部输出参数时，它们从 0 开始，只用来产生结果
     struct Call {
@@ -171,6 +182,7 @@ namespace rp {
         std::vector<ExprPtr> args;
         bool statement = false;              // 单独成句，不需要结果
         const Function* function = nullptr;  // 全部解析完后填入，因此可以先调用后定义
+        const LibraryFunction* library = nullptr;  // 没有定义时使用标准库的同名函数
 
         const StructDef* inside = nullptr;     // 写在哪个结构体的函数中
         const StructDef* structure = nullptr;  // 要建立的结构体，同样在最后填入
@@ -187,7 +199,7 @@ namespace rp {
 
     struct Expr {
         Location location;
-        std::variant<LiteralExpr, Path, NegateExpr, BinaryExpr, CompareExpr, ArrowExpr, AccessExpr, PairExpr, FlowExpr, TupleExpr, ArrayExpr, SetExpr, ObjectExpr, BindExpr, CallExpr> node;
+        std::variant<LiteralExpr, Path, NegateExpr, BinaryExpr, CompareExpr, ArrowExpr, AccessExpr, PairExpr, FlowExpr, TupleExpr, ArrayExpr, SetExpr, ObjectExpr, BindExpr, CallExpr, TypedExpr> node;
     };
 
     inline bool BinaryExpr::canViewLeft() const {
@@ -278,6 +290,8 @@ namespace rp {
         std::vector<Parameter> parameters;
         std::set<std::string> outer;    // 定义之前写过 global，与外面共用的变量
         std::set<std::string> members;  // 结构体的函数中，指当前实例的变量
+        std::map<std::string, const Function*> captured;  // 定义在函数内时，外层函数在此之前写过 global 的变量及其所属函数
+        const StructDef* owner = nullptr;                 // 在结构体的函数中，包括其中定义的函数
         std::set<std::string> statics;  // 函数内写有 global，函数专有、各次调用共用的变量
         Program init;                   // 函数内写有 global 的语句，只在声明函数时执行一次
         Program body;
@@ -302,6 +316,9 @@ namespace rp {
         std::shared_ptr<StructDef> base;
         std::vector<Field> fields;                       // 不含基结构体的
         std::vector<std::shared_ptr<Function>> methods;  // 同上
+        std::vector<std::shared_ptr<StructDef>> structs;  // 定义在其中的结构体和枚举
+        std::vector<std::shared_ptr<EnumType>> enums;
+        bool complete = false;                           // 已解析完
         Function init;                                   // 依次为 fields 赋初值，建立实例时执行
 
         const Function* findOwn(const std::string& name) const {
@@ -316,8 +333,13 @@ namespace rp {
         std::shared_ptr<StructDef> structure;
     };
 
+    // 只用来保存类型，各项在解析时就换成了值
+    struct EnumStmt {
+        std::shared_ptr<EnumType> type;
+    };
+
     struct Stmt {
-        std::variant<PrintStmt, AssignStmt, BindStmt, ExprStmt, WhileStmt, IfStmt, FunctionStmt, StructStmt> node;
+        std::variant<PrintStmt, AssignStmt, BindStmt, ExprStmt, WhileStmt, IfStmt, FunctionStmt, StructStmt, EnumStmt> node;
     };
 
     inline bool Call::omitsOutputs() const { return args.size() != function->parameters.size(); }

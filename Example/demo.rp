@@ -45,3 +45,7 @@ add a↓,b↓,r↑{r=a+b} add(1,2,x) print x print add(x,4) // 3 7
 global n cnt{n↑} next r↑{global n=0 n↑ r=n} cnt print n next() print next() // 1 2
 struct shape{w ↑=2;area ↑ r↑{r=w*w} show ↑{print area()}} struct cube↑shape{area↑ r↑{r=shape.area()*6}}
 s=shape() c=cube() c.w=3 s.show() c.show() print c // 4 54 cube{w:3}
+enum h{Dog,Cat} h j=h.Cat print j print int(j) // h.Cat 1
+print 12↓↓5 print 2↓↓↓8 print 2↓↓↓↓65536 // 2.4 3.0 4
+hyp a↓,b↓,r↑{sq x↓,y↑{y=x*x} r=sqrt(sq(a)+sq(b))} print hyp(3,4) // 5.0
+struct car{struct wheel{size ↑=17} front ↑=wheel()} print car() print join(sort([3,1,2]),"<") // car{front:wheel{size:17}} 1<2<3

@@ -181,6 +181,10 @@ namespace rp {
                                    [&](const Value& l, const Value& r) { return binary(op, l, r, location); });
             }
 
+            auto* le = std::get_if<Enum>(&lhs.data);
+            auto* re = std::get_if<Enum>(&rhs.data);
+            if (!arithmetic && le && re && le->type == re->type) return {static_cast<long long>(compare(op, le->value(), re->value()))};
+
             throw Error(location,
                         std::string("无法对") + lhs.typeName() + "和" + rhs.typeName() +
                             (arithmetic ? "进行算术运算" : "比较大小"));
@@ -281,6 +285,41 @@ namespace rp {
                 return {hyperPower(level, *li, *ri, location)};
             }
             throw Error(location, std::string("无法对") + lhs.typeName() + "和" + rhs.typeName() + "进行乘方运算");
+        }
+
+        // 连续 level 个 ↓ 的运算，与同样个数的 ↑ 相反：2 除、3 以 lhs 为底 rhs 的对数。
+        // 对数是使 lhs↑↑↑x 等于 rhs 的 x；4 以上同样是右侧的层数，取使 lhs↑…↑x 不超过 rhs 的最大整数
+        Value lower(int level, const Value& lhs, const Value& rhs, Location location) {
+            if (hasText(lhs) || hasText(rhs)) throw Error(location, "字符串不支持连续的 '↓'");
+            if (level == 2) return binary(BinaryOp::Div, lhs, rhs, location);
+            if (lhs.tuple() || rhs.tuple()) {
+                return elementwise(lhs, rhs, location,
+                                   [&](const Value& l, const Value& r) { return lower(level, l, r, location); });
+            }
+            auto* li = std::get_if<long long>(&lhs.data);
+            auto* ri = std::get_if<long long>(&rhs.data);
+            auto* ld = std::get_if<double>(&lhs.data);
+            auto* rd = std::get_if<double>(&rhs.data);
+            if (!(li || ld) || !(ri || rd)) {
+                throw Error(location, std::string("无法对") + lhs.typeName() + "和" + rhs.typeName() + "进行对数运算");
+            }
+            if (level == 3) {
+                const double base = ld ? *ld : static_cast<double>(*li);
+                const double power = rd ? *rd : static_cast<double>(*ri);
+                if (base <= 0 || base == 1 || power <= 0) throw Error(location, "对数的底必须是不为1的正数，真数必须是正数");
+                const double result = std::log(power) / std::log(base);
+                // 恰为整数次方时去掉误差，如 5↓↓↓125 是 3.0
+                const double nearest = std::round(result);
+                return {std::pow(base, nearest) == power ? nearest : result};
+            }
+            if (!li || !ri || *li < 2 || *ri < 1) throw Error(location, "四个以上的 '↓' 要求左侧是大于1的整数，右侧是正整数");
+            long long height = 0;
+            try {
+                while (hyperPower(level, *li, height + 1, location) <= *ri) ++height;
+            } catch (const Error&) {
+                // 溢出，已超过 rhs
+            }
+            return {height};
         }
 
         // 字符串按字符移动，长度不变，空出的位置补空格
@@ -511,6 +550,20 @@ namespace rp {
         return result;
     }
 
+    void Runtime::checkType(const Value& value, const Type* type, Location location) {
+        const StructType* current = value.instance() ? value.instance()->type : nullptr;
+        for (; current; current = current->base) {
+            if (current == type) return;
+        }
+        throw Error(location, "应为结构体 " + type->name + "，不能是" + (value.instance() ? " " + value.instance()->type->name : value.typeName()));
+    }
+
+    void Runtime::checkType(const Value& value, const EnumType* type, Location location) {
+        auto* item = std::get_if<Enum>(&value.data);
+        if (item && item->type == type) return;
+        throw Error(location, "应为枚举 " + type->name + " 的一项，不能是" + (item ? " " + item->text() : value.typeName()));
+    }
+
     Runtime::Invocation Runtime::beginMethod(const Operand* base, const std::string& name, size_t count, const Type* fixed, bool needResult,
                                              Location location) {
         Invocation invocation{nullptr, nullptr, location, false, 0, {}};
@@ -628,6 +681,10 @@ namespace rp {
         const Frame& frame = frames.back();
         if (!frame.scope->statics.empty() && frame.scope->statics.count(name)) return frame.scope->statics;
         if (frame.self && frame.scope->members.count(name)) return frame.self->fields;
+        if (!frame.scope->captured.empty()) {
+            auto it = frame.scope->captured.find(name);
+            if (it != frame.scope->captured.end()) return it->second->statics;
+        }
         if (!frame.scope->outer.empty() && frame.scope->outer.count(name)) return globals;
         return frame.locals;
     }
@@ -872,10 +929,16 @@ namespace rp {
                 if (source || !amounts.empty()) amount = readAmount();
             }
             bool tailing = i >= tail;
-            if (op >= 2 && !tailing && std::holds_alternative<long long>(result.data)) continue;  // a↑↑ 就是 a
+            if (op >= 2 && !tailing && std::holds_alternative<long long>(result.data)) continue;  // a↑↑、a↓↓ 就是 a
             const Value unit{1LL};
             const Value& operand = tailing ? amount : unit;
-            if (op == arrow::down) {
+            if (op > arrow::fall) {
+                if (tailing) {
+                    result = lower(op - arrow::fall, result, operand, arrow.location);
+                } else if (hasText(result)) {
+                    throw Error(arrow.location, "字符串不支持连续的 '↓'");
+                }
+            } else if (op == arrow::down) {
                 result = binary(BinaryOp::Sub, result, operand, arrow.location);
             } else if (op == 1 && !tailing) {
                 result = increase(result, arrow.location);
@@ -1120,8 +1183,9 @@ namespace rp {
 
     void Runtime::setIndex(Segment& segment, const Value& index, Location location) {
         auto* number = std::get_if<long long>(&index.data);
-        if (!number) throw Error(location, std::string("数组下标不能是") + index.typeName());
-        segment.text = std::to_string(*number);
+        auto* item = std::get_if<Enum>(&index.data);  // 枚举用它的整数值
+        if (!number && !item) throw Error(location, std::string("数组下标不能是") + index.typeName());
+        segment.text = std::to_string(number ? *number : item->value());
         segment.index = nullptr;
     }
 

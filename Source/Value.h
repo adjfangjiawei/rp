@@ -26,10 +26,30 @@ namespace rp {
         bool operator==(const None&) const = default;
     };
 
+    // 枚举 enum h{Dog,Cat}，没有名字时 name 为空
+    struct EnumType {
+        struct Member {
+            std::string name;
+            long long value;
+        };
+        std::string name;
+        std::vector<Member> members;
+    };
+
+    // 枚举的一项，值相同的视为相等
+    struct Enum {
+        const EnumType* type;
+        size_t index;
+
+        long long value() const { return type->members[index].value; }
+        std::string text() const { return (type->name.empty() ? "" : type->name + ".") + type->members[index].name; }
+        bool operator==(const Enum& other) const { return type == other.type && value() == other.value(); }
+    };
+
     // rp 的值，未赋值的变量为整数0。C++ 层面的复制只共享数组和对象，深拷贝用 copyInto
     struct Value {
         std::variant<long long, double, bool, std::nullptr_t, std::string, std::shared_ptr<Array>,
-                     std::shared_ptr<Object>, std::shared_ptr<Tuple>, None, std::shared_ptr<Set>, std::shared_ptr<Struct>>
+                     std::shared_ptr<Object>, std::shared_ptr<Tuple>, None, std::shared_ptr<Set>, std::shared_ptr<Struct>, Enum>
             data = 0LL;
 
         Array* array() const;

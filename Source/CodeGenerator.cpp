@@ -1,5 +1,7 @@
 #include "CodeGenerator.h"
 
+#include "Library.h"
+
 #include <algorithm>
 #include <bit>
 #include <cstdint>
@@ -30,6 +32,7 @@ namespace rp {
                 {"rp_scope_outer", "void", {"ptr", "ptr", "i64"}},
                 {"rp_scope_static", "void", {"ptr", "ptr", "i64"}},
                 {"rp_scope_member", "void", {"ptr", "ptr", "i64"}},
+                {"rp_scope_capture", "void", {"ptr", "ptr", "i64", "ptr"}},
                 {"rp_scope_type", "void", {"ptr", "ptr"}},
                 {"rp_scope_start", "i32", {"ptr"}},
                 {"rp_type", "ptr", {"ptr", "i64", "ptr"}},
@@ -41,6 +44,15 @@ namespace rp {
                 {"rp_method_begin", "void", {"ptr", "ptr", "i64", "i64", "ptr", "i32", "i32", "i32"}},
                 {"rp_method_argument", "void", {"ptr", "i32", "i32"}},
                 {"rp_method_call", "void", {"ptr", "i32"}},
+                {"rp_enum_type", "ptr", {"ptr", "i64"}},
+                {"rp_enum_member", "void", {"ptr", "ptr", "i64", "i64"}},
+                {"rp_enum", "void", {"ptr", "ptr", "i64"}},
+                {"rp_check_struct", "void", {"ptr", "ptr", "i32", "i32"}},
+                {"rp_check_enum", "void", {"ptr", "ptr", "i32", "i32"}},
+                {"rp_library", "ptr", {"ptr", "i64"}},
+                {"rp_library_begin", "void", {"ptr"}},
+                {"rp_library_argument", "void", {"ptr"}},
+                {"rp_library_call", "void", {"ptr", "i32", "i32"}},
                 {"rp_integer", "void", {"ptr", "i64"}},
                 {"rp_double", "void", {"ptr", "double"}},
                 {"rp_boolean", "void", {"ptr", "i32"}},
@@ -61,7 +73,7 @@ namespace rp {
                 {"rp_call_begin", "void", {}},
                 {"rp_input", "void", {"ptr", "ptr", "i64"}},
                 {"rp_output", "void", {"ptr", "ptr", "i64"}},
-                {"rp_enter", "void", {"ptr", "i32", "i32"}},
+                {"rp_enter", "void", {"ptr", "i32", "i32", "i32"}},
                 {"rp_leave", "void", {"ptr", "i32"}},
                 {"rp_begin_locals", "i32", {"ptr"}},
                 {"rp_end_locals", "void", {}},
@@ -103,11 +115,7 @@ namespace rp {
             std::string generate(const Program& program, const std::string& filename, const std::string& source) {
                 std::string file = constant(filename);
                 std::string text = constant(source);
-                std::string functions;
-                for (const Stmt& stmt : program) {
-                    if (auto* definition = std::get_if<FunctionStmt>(&stmt.node)) functions += generateFunction(*definition->function);
-                    if (auto* definition = std::get_if<StructStmt>(&stmt.node)) functions += generateStruct(*definition->structure);
-                }
+                std::string functions = generateDefinitions(program);
                 functions += "\n" + generateFunction("@rp_main", program, "  call void @rp_prepare()\n");
                 functions += "\ndefine internal void @rp_prepare() uwtable {\n" + preparation + "  ret void\n}\n";
                 std::string status = call("rp_run", {"@rp_main", file, text, size(source)});
@@ -146,50 +154,96 @@ namespace rp {
             std::map<std::string, std::string> globalPaths;  // 存放路径的全局变量
             std::map<std::string, std::string> paths;        // 当前函数中取出的路径
             std::map<const Function*, std::string> names;
+            std::map<const EnumType*, std::string> enumNames;
             std::vector<std::string> freeOperands;
             bool inlining = true;  // 正在生成回退的部分时为假，避免层层重复
 
             std::string generateFunction(const Function& function) {
                 const std::string name = functionName(function);
-                prepareScope(scopeName(function), function.outer, function.statics, function.members);
+                prepareScope(scopeName(function), function.statics, &function);
                 std::string text = "\n; " + function.name + "\n" + generateFunction(name, function.body);
+                text += generateDefinitions(function.body);
                 if (function.init.empty()) return text;
                 text += "\n" + generateFunction(name + ".init", function.init);
                 return text + "\n" + generateFunction(name + ".declare", [&] { declare(function); });
             }
 
+            // 各个定义，包括函数内的定义。语句块中不能有定义，因此不必查看
+            std::string generateDefinitions(const Program& program) {
+                std::string functions;
+                for (const Stmt& stmt : program) {
+                    if (auto* definition = std::get_if<FunctionStmt>(&stmt.node)) functions += generateFunction(*definition->function);
+                    if (auto* definition = std::get_if<StructStmt>(&stmt.node)) functions += generateStruct(*definition->structure);
+                }
+                return functions;
+            }
+
             std::string generateStruct(const StructDef& structure) {
                 const std::string global = typeName(structure);
                 globals += global + " = internal global ptr null\n";
+                prepare([&] {
+                    const std::string base = structure.base ? define("load ptr, ptr " + typeName(*structure.base)) : "null";
+                    const std::string type = call("rp_type", {constant(structure.name), size(structure.name), base});
+                    emit("store ptr " + type + ", ptr " + global);
+                    for (const StructDef::Field& field : structure.fields) {
+                        call("rp_type_field", {type, constant(field.name), size(field.name), field.isPublic ? "1" : "0"});
+                    }
+                });
                 std::string functions;
+                for (const auto& nested : structure.structs) functions += generateStruct(*nested);
                 const bool initialized = !structure.init.body.empty();
                 if (initialized) functions += generateFunction(structure.init);
                 for (const auto& method : structure.methods) functions += generateFunction(*method);
 
-                code.clear();
-                const std::string base = structure.base ? define("load ptr, ptr " + typeName(*structure.base)) : "null";
-                const std::string type = call("rp_type", {constant(structure.name), size(structure.name), base});
-                emit("store ptr " + type + ", ptr " + global);
-                for (const StructDef::Field& field : structure.fields) {
-                    call("rp_type_field", {type, constant(field.name), size(field.name), field.isPublic ? "1" : "0"});
-                }
-                if (initialized) {
-                    const std::string scope = define("load ptr, ptr " + scopeName(structure.init));
-                    call("rp_scope_type", {scope, type});
-                    call("rp_type_init", {type, scope, functionName(structure.init)});
-                }
-                for (const auto& method : structure.methods) {
-                    const std::string scope = define("load ptr, ptr " + scopeName(*method));
-                    call("rp_scope_type", {scope, type});
-                    call("rp_type_method", {type, constant(method->name), size(method->name), method->isPublic ? "1" : "0", scope,
-                                            functionName(*method), method->init.empty() ? "null" : functionName(*method) + ".declare"});
-                    for (const Function::Parameter& parameter : method->parameters) {
-                        call("rp_type_parameter", {type, constant(parameter.name), size(parameter.name), parameter.output ? "1" : "0"});
+                prepare([&] {
+                    const std::string type = define("load ptr, ptr " + global);
+                    if (initialized) {
+                        const std::string scope = define("load ptr, ptr " + scopeName(structure.init));
+                        call("rp_type_init", {type, scope, functionName(structure.init)});
                     }
-                }
-                preparation += code;
-                code.clear();
+                    for (const auto& method : structure.methods) {
+                        const std::string scope = define("load ptr, ptr " + scopeName(*method));
+                        call("rp_type_method", {type, constant(method->name), size(method->name), method->isPublic ? "1" : "0", scope,
+                                                functionName(*method), method->init.empty() ? "null" : functionName(*method) + ".declare"});
+                        for (const Function::Parameter& parameter : method->parameters) {
+                            call("rp_type_parameter", {type, constant(parameter.name), size(parameter.name), parameter.output ? "1" : "0"});
+                        }
+                    }
+                });
                 return functions;
+            }
+
+            // 在 rp_prepare 中生成，不影响正在生成的函数
+            void prepare(const std::function<void()>& generate) {
+                std::string body = std::move(code);
+                code.clear();
+                generate();
+                preparation += code;
+                code = std::move(body);
+            }
+
+            // 程序开始时由 create 得到的指针，存放在全局变量中，返回当前函数中取出的寄存器
+            std::string prepared(const std::string& global, const std::function<std::string()>& create) {
+                if (used.insert(global).second) {
+                    globals += global + " = internal global ptr null\n";
+                    prepare([&] { emit("store ptr " + create() + ", ptr " + global); });
+                }
+                return define("load ptr, ptr " + global);
+            }
+
+            std::string enumeration(const EnumType& type) {
+                std::string& name = enumNames[&type];
+                if (name.empty()) {
+                    name = "@.enum.";
+                    name += std::to_string(enumNames.size() - 1);
+                }
+                return prepared(name, [&] {
+                    const std::string created = call("rp_enum_type", {constant(type.name), size(type.name)});
+                    for (const EnumType::Member& member : type.members) {
+                        call("rp_enum_member", {created, constant(member.name), size(member.name), number(member.value)});
+                    }
+                    return created;
+                });
             }
 
             std::string typeName(const StructDef& structure) { return "@.type." + functionName(structure.init).substr(1); }
@@ -222,7 +276,7 @@ namespace rp {
                 startBlock(first);
                 Temporary ignored(*this);
                 call("rp_call_begin", {});
-                call("rp_enter", {scope, line(function.location), column(function.location)});
+                call("rp_enter", {scope, "0", line(function.location), column(function.location)});
                 emit("call void " + functionName(function) + ".init()");
                 call("rp_leave", {ignored, "0"});
                 jump(end);
@@ -231,18 +285,20 @@ namespace rp {
 
             std::string scopeName(const Function& function) { return "@.scope." + functionName(function).substr(1); }
 
-            void prepareScope(const std::string& global, const std::set<std::string>& outer, const std::set<std::string>& statics,
-                              const std::set<std::string>& members = {}) {
+            void prepareScope(const std::string& global, const std::set<std::string>& statics, const Function* function = nullptr) {
                 globals += global + " = internal global ptr null\n";
-                std::string body = std::move(code);
-                code.clear();
-                const std::string scope = call("rp_scope", {});
-                for (const std::string& name : outer) call("rp_scope_outer", {scope, constant(name), size(name)});
-                for (const std::string& name : statics) call("rp_scope_static", {scope, constant(name), size(name)});
-                for (const std::string& name : members) call("rp_scope_member", {scope, constant(name), size(name)});
-                emit("store ptr " + scope + ", ptr " + global);
-                preparation += code;
-                code = std::move(body);
+                prepare([&] {
+                    const std::string scope = call("rp_scope", {});
+                    emit("store ptr " + scope + ", ptr " + global);
+                    for (const std::string& name : statics) call("rp_scope_static", {scope, constant(name), size(name)});
+                    if (!function) return;
+                    for (const std::string& name : function->outer) call("rp_scope_outer", {scope, constant(name), size(name)});
+                    for (const std::string& name : function->members) call("rp_scope_member", {scope, constant(name), size(name)});
+                    for (const auto& [name, owner] : function->captured) {
+                        call("rp_scope_capture", {scope, constant(name), size(name), define("load ptr, ptr " + scopeName(*owner))});
+                    }
+                    if (function->owner) call("rp_scope_type", {scope, define("load ptr, ptr " + typeName(*function->owner))});
+                });
             }
 
             std::string functionName(const Function& function) {
@@ -480,11 +536,16 @@ namespace rp {
                 if (!stmt.function->init.empty()) emit("call void " + functionName(*stmt.function) + ".declare()");
             }
 
-            void execute(const StructStmt& stmt) {
-                for (const auto& method : stmt.structure->methods) {
+            void execute(const StructStmt& stmt) { declare(*stmt.structure); }
+
+            void declare(const StructDef& structure) {
+                for (const auto& nested : structure.structs) declare(*nested);
+                for (const auto& method : structure.methods) {
                     if (!method->init.empty()) emit("call void " + functionName(*method) + ".declare()");
                 }
             }
+
+            void execute(const EnumStmt&) {}
 
             void execute(const WhileStmt& loop) {
                 bool localized = initialize(loop.header);
@@ -537,7 +598,7 @@ namespace rp {
                 if (!header.statics.empty()) {
                     std::string global = "@.scope.s";
                     global += std::to_string(statements++);
-                    prepareScope(global, {}, header.statics);
+                    prepareScope(global, header.statics);
                     scope = define("load ptr, ptr " + global);
                 }
                 const std::string started = call("rp_begin_locals", {scope});
@@ -843,6 +904,12 @@ namespace rp {
                     call("rp_access", {out, path});
                 } else if (auto* call = std::get_if<CallExpr>(&expr.node)) {
                     evaluateCall(*call->call, out);
+                } else if (auto* typed = std::get_if<TypedExpr>(&expr.node)) {
+                    evaluate(*typed->value, out);
+                    const std::string type = typed->structure ? define("load ptr, ptr " + typeName(*typed->structure))
+                                                              : enumeration(*typed->enumeration);
+                    this->call(typed->structure ? "rp_check_struct" : "rp_check_enum",
+                               {out, type, line(expr.location), column(expr.location)});
                 } else if (auto* array = std::get_if<ArrayExpr>(&expr.node)) {
                     evaluateArray(*array, out, false);
                 } else {
@@ -859,6 +926,8 @@ namespace rp {
                     std::string text = "0x";
                     for (int shift = 60; shift >= 0; shift -= 4) text += "0123456789ABCDEF"[bits >> shift & 15];
                     call("rp_double", {out, text});
+                } else if (auto* item = std::get_if<Enum>(&value.data)) {
+                    call("rp_enum", {out, enumeration(*item->type), std::to_string(item->index)});
                 } else if (auto* boolean = std::get_if<bool>(&value.data)) {
                     call("rp_boolean", {out, *boolean ? "1" : "0"});
                 } else if (auto* text = std::get_if<std::string>(&value.data)) {
@@ -1010,6 +1079,17 @@ namespace rp {
                     call("rp_create", {out, type, line(target.location), column(target.location)});
                     return;
                 }
+                if (target.library) {
+                    const std::string name = target.library->name;
+                    call("rp_library_begin", {prepared("@.library." + name, [&] { return call("rp_library", {constant(name), size(name)}); })});
+                    for (const ExprPtr& argument : target.args) {
+                        Temporary value(*this);
+                        reference(*argument, value);
+                        call("rp_library_argument", {value});
+                    }
+                    call("rp_library_call", {out, line(target.location), column(target.location)});
+                    return;
+                }
                 if (!target.function->init.empty()) emit("call void " + functionName(*target.function) + ".declare()");
                 call("rp_call_begin", {});
                 size_t next = 0;
@@ -1029,7 +1109,7 @@ namespace rp {
                     call(parameter.output ? "rp_output" : "rp_input", {value, name, size(parameter.name)});
                 }
                 const std::string scope = define("load ptr, ptr " + scopeName(*target.function));
-                call("rp_enter", {scope, line(target.location), column(target.location)});
+                call("rp_enter", {scope, target.function->owner ? "1" : "0", line(target.location), column(target.location)});
                 emit("call void " + functionName(*target.function) + "()");
                 call("rp_leave", {out, target.statement ? "0" : "1"});
             }

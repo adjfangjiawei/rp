@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "Library.h"
 #include "Runtime.h"
 
 using rp::Location;
@@ -31,6 +32,12 @@ namespace {
         std::vector<Ref> cells;  // 已求值、尚未放入数组或对象的元素
         std::vector<std::vector<Runtime::Argument>> calls;  // 正在求参数的调用
         std::vector<Runtime::Invocation> methods;           // 正在求参数的结构体函数
+        std::deque<rp::EnumType> enums;                     // 地址不变
+        struct LibraryCall {
+            const rp::LibraryFunction* function;
+            std::vector<Value> arguments;
+        };
+        std::vector<LibraryCall> libraryCalls;  // 正在求参数的标准库函数
         std::vector<size_t> marks;  // 各层函数开始时 operands 的个数
     };
 
@@ -117,6 +124,9 @@ void rp_scope_static(Runtime::Scope* scope, const char* name, long long size) {
 void rp_scope_member(Runtime::Scope* scope, const char* name, long long size) {
     scope->members.insert({name, static_cast<size_t>(size)});
 }
+void rp_scope_capture(Runtime::Scope* scope, const char* name, long long size, Runtime::Scope* owner) {
+    scope->captured.emplace(std::string(name, static_cast<size_t>(size)), owner);
+}
 void rp_scope_type(Runtime::Scope* scope, const Runtime::Type* type) { scope->type = type; }
 int rp_scope_start(Runtime::Scope* scope) { return scope->start(); }
 
@@ -190,10 +200,11 @@ void rp_output(Operand* variable, const char* name, long long size) {
     if (variable) clear(*variable);
 }
 
-void rp_enter(Runtime::Scope* scope, int line, int column) {
+// member 不为零时，函数定义在结构体的函数中，当前实例不变
+void rp_enter(Runtime::Scope* scope, int member, int line, int column) {
     std::vector<Runtime::Argument> arguments = std::move(program->calls.back());
     program->calls.pop_back();
-    program->runtime.enter(scope, std::move(arguments), {line, column});
+    program->runtime.enter(scope, std::move(arguments), {line, column}, member ? program->runtime.self() : nullptr);
     program->marks.push_back(program->operands.size());
 }
 
@@ -249,6 +260,36 @@ void rp_method_call(Operand* out, int needResult) {
     program->methods.pop_back();
     program->runtime.enterMethod(invocation);
     set(*out, execute(invocation.method->code, needResult != 0));
+}
+
+// 枚举
+rp::EnumType* rp_enum_type(const char* name, long long size) {
+    return &program->enums.emplace_back(rp::EnumType{{name, static_cast<size_t>(size)}, {}});
+}
+void rp_enum_member(rp::EnumType* type, const char* name, long long size, long long value) {
+    type->members.push_back({{name, static_cast<size_t>(size)}, value});
+}
+void rp_enum(Operand* out, const rp::EnumType* type, long long index) { set(*out, {rp::Enum{type, static_cast<size_t>(index)}}); }
+
+void rp_check_struct(const Operand* value, const Runtime::Type* type, int line, int column) {
+    Runtime::checkType(value->value, type, {line, column});
+}
+void rp_check_enum(const Operand* value, const rp::EnumType* type, int line, int column) {
+    Runtime::checkType(value->value, type, {line, column});
+}
+
+// 标准库的函数：begin，依次求出参数，call
+const rp::LibraryFunction* rp_library(const char* name, long long size) { return rp::findLibrary({name, static_cast<size_t>(size)}); }
+void rp_library_begin(const rp::LibraryFunction* function) { program->libraryCalls.push_back({function, {}}); }
+void rp_library_argument(Operand* value) {
+    auto& call = program->libraryCalls.back();
+    call.arguments.push_back(call.function->views ? program->runtime.view(*value) : program->runtime.load(*value));
+    clear(*value);
+}
+void rp_library_call(Operand* out, int line, int column) {
+    auto call = std::move(program->libraryCalls.back());
+    program->libraryCalls.pop_back();
+    set(*out, call.function->call(call.arguments, {line, column}));
 }
 
 // 初始化中的局部变量
