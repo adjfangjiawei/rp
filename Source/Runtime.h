@@ -71,8 +71,8 @@ namespace rp {
         void print(const Value& value, Location location);
 
         // 运算
-        static Value arithmetic(BinaryOp op, const Value& lhs, const Value& rhs, Location location);
-        static Value negate(const Value& value, Location location);
+        Value arithmetic(BinaryOp op, const Value& lhs, const Value& rhs, Location location);
+        Value negate(const Value& value, Location location);
         static bool truth(const Value& value, Location location);
         static long long rangeBound(const Value& value, Location location);
 
@@ -157,8 +157,8 @@ namespace rp {
         void addArgument(Invocation& invocation, const Operand& operand, Location location, const std::string& name = "");
         void enterMethod(Invocation& invocation);
 
-        // 执行已求出参数的函数，不需要结果。对象改变之后，用它调用 Watch::function
-        std::function<void(Invocation&)> invoke;
+        // 执行已求出参数的函数。对象改变之后调用 Watch::function，以及执行重载的运算符，都要用到它
+        std::function<Value(Invocation&, bool needResult)> invoke;
         Value reflect(const Invocation& invocation);
         Ref memberCell(Value value, bool json);  // value 是刚由 member() 得到的；是变量时返回它的单元，以供绑定
         void bindMember(const Path& target, Value value);  // target bind k.member("a")
@@ -191,6 +191,8 @@ namespace rp {
 
         // 单独的 → ←。state 是当前的左侧，每一步之后变为下一步的左侧
         void flowClear(const Operand& state);
+        // 没有右侧的 a→、a←，只有重载过才有别的效果
+        void flowAlone(Operand& state, bool right, Location location);
         void flowAssign(Operand& state, Operand target, Location location);
         void flowTake(Operand& state, Operand source, Location location);
 
@@ -200,7 +202,7 @@ namespace rp {
         void objectValue(ObjectBuilder& builder, Ref value);
 
         Value access(Value base, const Path& path);
-        static void setIndex(Segment& segment, const Value& index, Location location);
+        void setIndex(Segment& segment, const Value& index, Location location);
 
         // 赋值与绑定。toValue 为真时总是指向值而不是键名
         void write(const Path& path, Value value, bool toValue);
@@ -300,6 +302,12 @@ namespace rp {
         void store(Cell& cell, Value value, Location location);
         // 用箭头修改映射到文件的字节时，改的是文件，而不是换成另一个值
         Value keepMapping(const Path& target, Value value, Location location);
+
+        // 重载的运算符是名字为 "(+)" 的函数。这几个函数的结果为空时表示没有重载
+        std::optional<Value> overload(BinaryOp op, const Value& lhs, const Value& rhs, Location location);
+        // 箭头原地修改 value 中的实例，target 指向它；没有右侧时 amount 为空。结果是输出参数，没有时是实例本身
+        std::optional<Value> overloadArrow(int op, const Operand& target, const Value& value, const Value* amount, Location location);
+        Value callOperator(const Operand& target, const Method& method, const Value* argument, Location location);
 
         Value detach(const Value& value, Location location);  // 与原值不共用单元的副本
         Ref keyOf(const std::string& name, bool quoted, bool link, Location location);

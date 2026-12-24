@@ -17,6 +17,7 @@ enum h{Dog,Cat} h j=h.Dog print len(str(j))  // 5
 ```
 x=open("a.xlsx") x.表1.A1=5 save(x)  // 修改后保存
 y=mmap("a.xlsx") y.表1.A1↑           // 修改立即写入文件
+s=y.表1 c=cursor("A1") c↓ c→→2 s[c]=7  // 移动到 C2 再写入
 ```
 
 标准库用 rp 写成，在 [Library](Library) 目录中。

@@ -2238,6 +2238,51 @@ struct 点{x ↑=1;y ↑;↑ 移动 d ↓{x↑d}}
         checkError("write(\"坏.xlsx\",\"PK不是压缩包，只是一些文字，没有别的内容了\") x=open(\"坏.xlsx\")", "'坏.xlsx' 不是 xlsx 文件，或已损坏");
     }
 
+    // 结构体中名字为 (运算符) 的函数
+    void testOperators() {
+        const std::string type = "struct v{\n↑\nx\ny\n↑\n(+) o ↓,r ↑{r=v() r.x=x+o.x r.y=y+o.y}\n(-) o ↓,r ↑{r=v() r.x=x-o.x r.y=y-o.y}\n(-) r ↑{r=v() r.x=-x r.y=-y}\n(*) k ↓,r ↑{if type(k)=\"v\"{r=x*k.x+y*k.y} else{r=v() r.x=x*k r.y=y*k}}\n(//) k ↓,r ↑{r=v() r.x=x//k r.y=y//k}\n(**) k ↓,r ↑{r=x*x+y*y}\n(<) o ↓,r ↑{r=x*x+y*y<o.x*o.x+o.y*o.y}\n(==) o ↓,r ↑{r=0 if type(o)=\"v\"{r=x*x+y*y==o.x*o.x+o.y*o.y}}\n([]) r ↑{r=x}\n(←←←) n ↓{x=n}\n(↑↑↑) n ↓,r ↑{r=str(n)+\"!\"}\n}\nmk a ↓,b ↓,r ↑{r=v() r.x=a r.y=b}\na=mk(1,2) b=mk(3,4)\n";
+        check(type + "print a+b print a-b print -a print a*b print a*2 print 2*a print b//2 print b**2 print a print l==0", "v{x:4,y:6}\nv{x:-2,y:-2}\nv{x:-1,y:-2}\n11\nv{x:2,y:4}\nv{x:2,y:4}\nv{x:1,y:2}\n25\nv{x:1,y:2}\n1\n");
+        check(type + "print a<b print a>b print a<=b print a>=b print a==mk(2,1) print a!=b print a==5 print 5!=a print a<b<mk(9,9) if b→a{print \"大\"}", "1\n0\n1\n0\n1\n1\n0\n1\n1\n大\n");
+        check(type + "a↑b print a a↓b print a a↑↑2 print a k=5 k↑↑a print k print @a,b@*2", "v{x:4,y:6}\nv{x:1,y:2}\nv{x:2,y:4}\nv{x:10,y:20}\nv{x:4,y:8},v{x:6,y:8}\n");
+        check(type + "l=[5,6,7,8] print l[a] l[b]=0 print l print sort([b,a,mk(0,1)]) print a←←←7 print a↑↑↑2 print a a→←b↑a print a print b", "6\n[5,6,7,0]\n[v{x:0,y:1},v{x:1,y:2},v{x:3,y:4}]\nv{x:7,y:2}\n2!\nv{x:7,y:2}\nv{x:14,y:4}\nv{x:10,y:6}\n");
+        check(type + "struct w↑v{(+)↑ o ↓,r ↑{r=\"加\"}} print w()+a print a+w() print -w() print meta{a}.member(\"(+)\").call(b)", "加\nv{x:1,y:2}\nv{x:0,y:0}\nv{x:4,y:6}\n");
+        check("struct m{n ↑;(↑) k ↓{n=n+k}\n(↓) k ↓{n=n-k}\n(→) r ↑{n=n*2 r=n}\n(←){n=-n}} a=m() a↑ a↑3 a↓ print a print a→ print a a← print a a↓↓ print a a→→ print a a→→→ print a ", "m{n:3}\n6\nm{n:6}\nm{n:-6}\nm{n:-8}\nm{n:-32}\nm{n:-256}\n");
+        const std::string moving = "struct m{n ↑;(↑) k ↓{n=n+k}\n(↓) k ↓{n=n-k}\n(→) r ↑{n=n*2 r=n}\n(←){n=-n}} a=m() ";
+        check(moving + "a↑5 b=a a→←b↑ print a print b a→↑↓ print a if a↑;a.n==13{print a} print a z bind a z↑ print a x=[a] x[0]↑ print x a= print a", "m{n:6}\nm{n:6}\nm{n:12}\nm{n:13}\nm{n:12}\nm{n:13}\n[m{n:14}]\nm{n:0}\n");
+        checkError("struct s{(+) o ↓{}}", "应有输出参数");
+        checkError("struct s{(+) r ↑{}}", "应有一个输入参数");
+        checkError("struct s{(←→) o ↓{}}", "可以重载的运算符");
+        checkError("struct s{(+ o ↓{}}", "应为 ')'");
+        checkError("struct s{(↓) a ↓,b ↓{}}", "最多有一个输入参数");
+        checkError("struct s{↓ (↓){}}", "总是公有的");
+        checkError("struct s{(↓){}\n(↓){}}", "重复");
+        checkError("struct s{(↓)↑{}}", "不能重写");
+        checkError("struct s{(↓){}} struct t↑s{(↓){}}", "已有 '(↓)'");
+        checkError("struct s{(↓){}} a=s() a↓3", "没有输入参数，不能有右侧");
+        checkError("struct s{(↓){}} a=s() a↑", "无法对结构体");
+        checkError("struct s{(<) o ↓,r ↑{r=1}} print s()+1", "无法对结构体和整数进行算术运算");
+        checkError("struct s{} a=s() print a<1", "无法对结构体");
+        checkError("struct s{} l=[1] a=s() print l[a]", "数组下标不能是结构体");
+        checkError("struct s{([]) r ↑{r=s()}} l=[1] a=s() print l[a]", "不能是结构体");
+        checkError("struct s{(↓){error(\"错\")}} a=s()\na↓", "1:14 错");
+        checkError("a=1 a→3", "a→→3");
+    }
+
+    // 在工作表中移动的位置
+    void testCursor() {
+        check("c=cursor(\"B2\") c↓ print c.name() c↓3 print c.name() c→ print c.name() c→→3 print c.name() c←←2 c← c↑ print c.name() c↓↓ c→→ print c.name() c→↓ print c print cursor(4,2).name()",
+              "B3\nB6\nC6\nF6\nC5\nE7\n光标{row:7,col:5}\nC5\n");
+        check("s={} c=cursor() s[c]=\"甲\" c→;s[c]=\"乙\" c↓;s[c]=3 s[c]↑ print s b bind s[c] b=9 print s[c] c=cursor(\"A1\") while has(s,c){print s[c] c→} d=c d↓ print c==d d↑ print c==d s→→→c.name() print get(s,\"A1\",none)",
+              "{\"A1\":\"甲\",\"B1\":\"乙\",\"B2\":4}\n9\n甲\n乙\n0\n1\n甲\n");
+        check("x=mmap(\"光标.xlsx\") x.表.A1=1 s=x.表 c=cursor(\"A1\") while 0→3{v=s[c] c↓;s[c]=v*2} print open(\"光标.xlsx\") delete(\"光标.xlsx\")",
+              "{\"表\":{\"A1\":1,\"A2\":2,\"A3\":4,\"A4\":8}}\n");
+        checkError("c=cursor(\"A2\") c←", "1:17 从 A2 移到了工作表之外");
+        checkError("c=cursor(\"A2\") c↑2", "工作表之外");
+        checkError("c=cursor(\"XFD1\") c→", "工作表之外");
+        checkError("c=cursor(\"a1\")", "不是单元格");
+        checkError("c=cursor() c↓\"x\"", "");
+    }
+
     void testSyntaxErrors() {
         for (const char* source : {"a", "print", "a= )", "a= b=1", "↓a", "↑a", "while a<1{a↑", "}", "print (a", "a b", "print=1", "a.", "a.x", "a.x bind", "a=1:",
                                    "json=1", "a @ b", "a=1；", "/* x", "print 0x10"}) {
@@ -2354,6 +2399,8 @@ int main(int argc, char* argv[]) {
     testBytes();
     testFiles();
     testWorkbook();
+    testOperators();
+    testCursor();
     testSyntaxErrors();
     if (argc > 1) testDocument(document);
     if (argc > 3) testCompiled(argv[2], argv[3]);

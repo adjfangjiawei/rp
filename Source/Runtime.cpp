@@ -578,7 +578,7 @@ namespace rp {
             addArgument(invocation, Value{change.object}, change.location);
             addArgument(invocation, watch.id, change.location);
             addArgument(invocation, change.key ? Value{*change.key} : Value{None{}}, change.location);
-            invoke(invocation);
+            invoke(invocation, false);
         }
     }
 
@@ -594,10 +594,144 @@ namespace rp {
     void Runtime::print(const Value& value, Location location) { output << toText(value, location) << '\n'; }
 
     Value Runtime::arithmetic(BinaryOp op, const Value& lhs, const Value& rhs, Location location) {
+        if (lhs.instance() || rhs.instance() || lhs.tuple() || rhs.tuple()) {
+            if (auto result = overload(op, lhs, rhs, location)) return *result;
+        }
         return op == BinaryOp::Pow ? raise(3, lhs, rhs, location) : binary(op, lhs, rhs, location);
     }
 
+    namespace {
+
+        const Runtime::Method* findOperator(const Value& value, const std::string& name) {
+            if (!value.instance()) return nullptr;
+            for (const StructType* type = value.instance()->type; type; type = type->base) {
+                for (const Runtime::Method& method : static_cast<const Runtime::Type*>(type)->methods) {
+                    if (method.name == name) return &method;
+                }
+            }
+            return nullptr;
+        }
+
+        bool hasInstance(const Value& value) {
+            if (value.instance()) return true;
+            const Tuple* tuple = value.tuple();
+            return tuple && std::any_of(tuple->items.begin(), tuple->items.end(), [](const Ref& item) { return item->value.instance(); });
+        }
+
+        std::string arrowText(int op) {
+            const int count = op > arrow::fall ? op - arrow::fall : op;
+            if (op > 0) {
+                std::string text;
+                for (int i = 0; i < count; ++i) text += op > arrow::fall ? "↓" : "↑";
+                return text;
+            }
+            switch (op) {
+                case arrow::down: return "↓";
+                case arrow::right: return "→";
+                case arrow::left: return "←";
+                case arrow::shiftRight: return "→→";
+                case arrow::shiftLeft: return "←←";
+                case arrow::insert: return "←←←";
+                case arrow::remove: return "→→→";
+                default: return "";
+            }
+        }
+
+    }  // namespace
+
+    Value Runtime::callOperator(const Operand& target, const Method& method, const Value* argument, Location location) {
+        const auto outputs = static_cast<size_t>(
+            std::count_if(method.parameters.begin(), method.parameters.end(), [](const Method::Parameter& p) { return p.output; }));
+        const size_t inputs = method.parameters.size() - outputs;
+        if (argument && inputs == 0) throw Error(location, "'" + method.name + "' 没有输入参数，不能有右侧");
+        Invocation invocation = beginMethod(&target, method.name, inputs, nullptr, outputs > 0, location);
+        if (inputs > 0) {
+            const Value amount = !argument ? Value{1LL} : argument->isContainer() ? detach(*argument, location) : *argument;
+            addArgument(invocation, Operand(amount), location);
+        }
+        return invoke(invocation, outputs > 0);
+    }
+
+    std::optional<Value> Runtime::overload(BinaryOp op, const Value& lhs, const Value& rhs, Location location) {
+        static const char* names[] = {"(+)", "(-)", "(*)", "(/)", "(//)", "(%)", "(**)", "(==)", "(!=)", "(<)", "(<=)", "(>)", "(>=)"};
+        const auto nameOf = [](BinaryOp op) { return names[static_cast<size_t>(op)]; };
+        // 普通的运算不修改两侧，因此在副本上执行
+        const auto attempt = [&](const Value& self, BinaryOp op, const Value& other) -> std::optional<Value> {
+            const Method* method = findOperator(self, nameOf(op));
+            if (!method) return std::nullopt;
+            return callOperator(Operand(detach(self, location)), *method, &other, location);
+        };
+        if (op <= BinaryOp::Pow) {
+            if ((lhs.tuple() || rhs.tuple()) && (hasInstance(lhs) || hasInstance(rhs))) {
+                return elementwise(lhs, rhs, location, [&](const Value& l, const Value& r) { return arithmetic(op, l, r, location); });
+            }
+            auto result = attempt(lhs, op, rhs);
+            if (!result && (op == BinaryOp::Add || op == BinaryOp::Mul)) result = attempt(rhs, op, lhs);  // 左右可以交换
+            return result;
+        }
+
+        const auto test = [&](const Value& self, BinaryOp op, const Value& other, bool expected = true) -> std::optional<Value> {
+            auto result = attempt(self, op, other);
+            if (result) result = Value{static_cast<long long>(truth(*result, location) == expected)};
+            return result;
+        };
+        // 左侧的重载优先；没有时用右侧的，或由相反的比较得到
+        const auto either = [&](BinaryOp op, BinaryOp mirrored, bool expected = true) {
+            auto result = test(lhs, op, rhs, expected);
+            return result ? result : test(rhs, mirrored, lhs, expected);
+        };
+        std::optional<Value> result;
+        switch (op) {
+            case BinaryOp::Equal: return either(BinaryOp::Equal, BinaryOp::Equal);
+            case BinaryOp::NotEqual:
+                result = either(BinaryOp::NotEqual, BinaryOp::NotEqual);
+                return result ? result : either(BinaryOp::Equal, BinaryOp::Equal, false);
+            case BinaryOp::Less: return either(BinaryOp::Less, BinaryOp::Greater);
+            case BinaryOp::Greater: return either(BinaryOp::Greater, BinaryOp::Less);
+            case BinaryOp::LessEqual:
+                result = either(BinaryOp::LessEqual, BinaryOp::GreaterEqual);
+                return result ? result : either(BinaryOp::Greater, BinaryOp::Less, false);
+            default:
+                result = either(BinaryOp::GreaterEqual, BinaryOp::LessEqual);
+                return result ? result : either(BinaryOp::Less, BinaryOp::Greater, false);
+        }
+    }
+
+    std::optional<Value> Runtime::overloadArrow(int op, const Operand& target, const Value& value, const Value* amount, Location location) {
+        const std::string text = arrowText(op);
+        if (text.empty() || !hasInstance(value)) return std::nullopt;
+        if (const Tuple* tuple = value.tuple()) {  // 每一项都重载了才逐项执行
+            const Tuple* amounts = amount ? amount->tuple() : nullptr;
+            if (amounts && amounts->items.size() != tuple->items.size()) return std::nullopt;
+            const std::string single = text.substr(0, std::string("↑").size());
+            for (const Ref& item : tuple->items) {
+                if (!findOperator(item->value, "(" + text + ")") && !findOperator(item->value, "(" + single + ")")) return std::nullopt;
+            }
+            for (size_t i = 0; i < tuple->items.size(); ++i) {
+                const Value item = tuple->items[i]->value;
+                if (!overloadArrow(op, Operand(item), item, amounts ? &amounts->items[i]->value : amount, location)) return std::nullopt;
+            }
+            return value;
+        }
+        const auto run = [&](const Method& method) {
+            Value result = callOperator(target, method, amount, location);
+            const bool output = std::any_of(method.parameters.begin(), method.parameters.end(), [](const Method::Parameter& p) { return p.output; });
+            return output ? result : value;
+        };
+        if (const Method* method = findOperator(value, "(" + text + ")")) return run(*method);
+        const std::string single = text.substr(0, std::string("↑").size());
+        const size_t count = text.size() / single.size();
+        const Method* method = count > 1 ? findOperator(value, "(" + single + ")") : nullptr;
+        if (!method) return std::nullopt;
+        // c↓↓ 就是两次 c↓；→ 的右侧是赋值，因此带个数时写作 c→→3
+        if (amount) return op == arrow::shiftRight || op == arrow::shiftLeft ? std::optional<Value>(run(*method)) : std::nullopt;
+        Value result;
+        for (size_t i = 0; i < count; ++i) result = run(*method);
+        return result;
+    }
+
     Value Runtime::negate(const Value& value, Location location) {
+        if (const Method* method = value.instance() ? findOperator(value, "(-x)") : nullptr) return callOperator(Operand(detach(value, location)), *method, nullptr, location);
         // 0-x 无法得到 -0.0，浮点数单独处理
         if (auto* number = std::get_if<double>(&value.data)) return {-*number};
         return binary(BinaryOp::Sub, Value{}, value, location);
@@ -1215,8 +1349,33 @@ namespace rp {
             while (tail > 0 && arrow.ops[tail - 1] >= 0) --tail;
             if (tail == arrow.count) --tail;
         }
+        std::optional<Value> output;  // 最后一步是重载的箭头时，它的结果
         for (size_t i = 0; i < arrow.count; ++i) {
             int op = arrow.ops[i];
+            output = std::nullopt;
+            if (result.instance() || result.tuple() || amount.instance()) {
+                const bool tailing = amountOperand && i >= tail;
+                const Value current = i > 0 ? read(arrow.target.ref()) : result;
+                if (i > 0 && (source || !amounts.empty())) amount = readAmount();
+                if (!(amountOperand && (op == arrow::right || op == arrow::left))) {
+                    output = overloadArrow(op, arrow.target, current, tailing ? &amount : nullptr, arrow.location);
+                    if (output) {
+                        writeBack(arrow);
+                        continue;
+                    }
+                }
+                // 没有重载箭头时，用重载的运算：a↑b 即 a=a+b，与其他类型相同
+                static const std::pair<int, BinaryOp> operations[] = {{1, BinaryOp::Add}, {2, BinaryOp::Mul}, {3, BinaryOp::Pow},
+                                                                      {arrow::down, BinaryOp::Sub}, {arrow::fall + 2, BinaryOp::Div}};
+                auto operation = std::find_if(std::begin(operations), std::end(operations), [&](const auto& item) { return item.first == op; });
+                if (operation != std::end(operations) && (tailing || op == 1 || op == arrow::down) && (hasInstance(current) || hasInstance(amount))) {
+                    if (auto value = overload(operation->second, current, tailing ? amount : Value{1LL}, arrow.location)) {
+                        write(arrow.target.ref(), *value, false);
+                        writeBack(arrow);
+                        continue;
+                    }
+                }
+            }
             if (op == arrow::right) {
                 if (source) assignPath(*source, arrow.target.ref(), false);
                 if (!amounts.empty()) spread(copyOf(arrow.target.ref()), amounts, arrow.location);
@@ -1309,7 +1468,7 @@ namespace rp {
             write(arrow.target.ref(), result, false);
             writeBack(arrow);
         }
-        result = needResult ? read(arrow.target.ref()) : Value{};
+        result = !needResult ? Value{} : output ? *output : read(arrow.target.ref());
         if (needResult && arrow.ops[arrow.count - 1] == arrow::swap) {
             Tuple tuple;
             append(tuple, copyOf(arrow.target.ref()));
@@ -1440,6 +1599,28 @@ namespace rp {
         for (const Slot& slot : state.slots) reset(*slot.path, false);
     }
 
+    void Runtime::flowAlone(Operand& state, bool right, Location location) {
+        const int op = right ? arrow::right : arrow::left;
+        if (state.slots.empty()) {
+            const Value value = view(state);
+            if (auto result = overloadArrow(op, state, value, nullptr, location)) {
+                if (result->instance() != value.instance()) state = Operand(std::move(*result));  // 有输出参数
+                return;
+            }
+        } else {
+            bool all = true;
+            for (const Slot& slot : state.slots) all = all && findOperator(slot.path ? read(*slot.path) : slot.value, right ? "(→)" : "(←)");
+            if (all) {
+                for (const Slot& slot : state.slots) {
+                    const Value value = slot.path ? read(*slot.path) : slot.value;
+                    overloadArrow(op, slot.path ? Operand(&*slot.path) : Operand(value), value, nullptr, location);
+                }
+                return;
+            }
+        }
+        if (!right) flowClear(state);
+    }
+
     void Runtime::flowAssign(Operand& state, Operand target, Location location) {
         if (!target.isPath()) {
             spread(load(state), target.slots, location);
@@ -1559,6 +1740,11 @@ namespace rp {
     }
 
     void Runtime::setIndex(Segment& segment, const Value& index, Location location) {
+        if (const Method* method = index.instance() ? findOperator(index, "([])") : nullptr) {
+            const Value value = callOperator(Operand(index), *method, nullptr, location);
+            if (value.instance()) throw Error(location, "'([])' 的结果应为整数或字符串，不能是结构体");
+            return setIndex(segment, value, location);
+        }
         segment.index = nullptr;
         if (auto* text = std::get_if<std::string>(&index.data)) {
             segment.kind = Segment::Key;

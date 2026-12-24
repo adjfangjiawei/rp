@@ -7,12 +7,12 @@
 namespace rp {
 
     Interpreter::Interpreter(std::ostream& output) : runtime(output) {
-        runtime.invoke = [this](Runtime::Invocation& invocation) {
+        runtime.invoke = [this](Runtime::Invocation& invocation, bool needResult) {
             const Function& function = *reinterpret_cast<const Function*>(invocation.method->code);
             declare(function);
             runtime.enterMethod(invocation);
             execute(function.body);
-            runtime.leave(false);
+            return runtime.leave(needResult);
         };
     }
 
@@ -361,8 +361,8 @@ namespace rp {
         Operand state = flow.startsWithTargets() ? slotsOf(*flow.first) : reference(*flow.first);
         if (flow.clear) runtime.flowClear(state);
         for (const FlowStep& step : flow.steps) {
-            if (step.kind == FlowStep::Clear) {
-                runtime.flowClear(state);
+            if (!step.operand) {
+                if (step.location.line > 0) runtime.flowAlone(state, step.kind == FlowStep::Nothing, step.location);
             } else if (step.kind == FlowStep::Assign) {
                 runtime.flowAssign(state, slotsOf(*step.operand), step.operand->location);
             } else if (step.kind == FlowStep::Take) {

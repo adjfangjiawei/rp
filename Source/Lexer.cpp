@@ -127,6 +127,7 @@ namespace rp {
             bool isIntegerDivision(size_t begin) {
                 if (pos != begin || tokens.empty()) return false;
                 const Token& last = tokens.back();
+                if (last.is("(") && peek(2) == ')') return true;  // 重载整除的函数 (//)
                 bool operand = last.kind == TokenKind::Word || last.kind == TokenKind::Number || last.is(")") ||
                                last.is("]");
                 if (!operand || pos + 2 >= source.size()) return false;

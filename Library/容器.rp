@@ -46,7 +46,7 @@ find x ↓,y ↓,i ↓,r ↑{
     if i←k{i=k}
     r=find(slice(x,i),y) if r!=none{r=r+i if type(x)="数组"{r=r-low(slice(x,i))}}
 }
-has x ↓,y ↓,r ↑{if type(x)="对象"{r=_has(x,str(y))} else{r=find(x,y)!=none}}
+has x ↓,y ↓,r ↑{if type(x)="对象"{if type(y)="光标"{r=_has(x,y.name())} else{r=_has(x,str(y))}} else{r=find(x,y)!=none}}
 count x ↓,y ↓,r ↑{
     if _in(type(x),{"字符串","字节"}){
         if type(y)="整数"{y=bytes([y])}

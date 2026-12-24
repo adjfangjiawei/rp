@@ -842,6 +842,10 @@ namespace rp {
                     type = entityAt(0, length);
                     index += length;
                 }
+                if (peek().is("(") && !type && &definition != module) {
+                    if (leading && !isPublic) fail("重载的运算符总是公有的");
+                    return parseOperator(definition);
+                }
                 if (!isVariable(peek())) {
                     if (&definition == module) fail("此处应为模块的成员：变量、函数、结构体、枚举或 import");
                     fail(peek().isWord("global") ? "global 不能用于结构体的变量" : "此处应为结构体的成员");
@@ -919,6 +923,53 @@ namespace rp {
                 }
                 definition.methods.push_back(method);
                 parseFunction(*method);
+            }
+
+            // 重载运算符：(+) o ↓,r ↑{}，(↓) n ↓{}，([]) r ↑{}。它是以 "(+)" 为名字的公有函数，由运算调用。
+            // 取负没有输入，名字是 "(-x)"
+            void parseOperator(StructDef& definition) {
+                const Location location = next().location;
+                std::string symbol;
+                while (!peek().is(")") && peek().kind == TokenKind::Symbol && !peek().is("{")) symbol += next().text;
+                if (symbol == "/↑") symbol = "//";
+                if (symbol == "*↑") symbol = "**";
+                static const std::set<std::string> binary = {"+", "-", "*", "/", "//", "%", "**", "==", "!=", "<", "<=", ">", ">="};
+                static const std::set<std::string> flows = {"→", "←", "→→", "←←", "→→→", "←←←"};
+                const std::string arrow = symbol.substr(0, std::string("↑").size());
+                bool vertical = arrow == "↑" || arrow == "↓";
+                for (size_t i = 0; vertical && i < symbol.size(); i += arrow.size()) vertical = symbol.compare(i, arrow.size(), arrow) == 0;
+                const bool index = symbol == "[]";
+                const bool operation = binary.count(symbol) > 0;
+                if (!vertical && !index && !operation && !flows.count(symbol)) {
+                    throw Error(location, "括号中应为可以重载的运算符，如 (+)、(==)、(↓)、(→)、([])");
+                }
+                expect(")");
+
+                const bool overriding = peek().is("↑") && !peek().spaced;
+                if (overriding) next();
+                if (!isDefinition(0, true)) fail("重载的写法是 (" + symbol + ") 参数{...}，参数后要有 '↓' 或 '↑'");
+                size_t inputs = 0;
+                for (size_t i = 0; !peek(i).is("{"); ++i) inputs += peek(i).is("↓");
+                if (symbol == "-" && inputs == 0) symbol = "-x";
+                const std::string name = "(" + symbol + ")";
+
+                const StructDef* introduced = nullptr;
+                if (definition.findOwn(name)) throw Error(location, "函数 '" + name + "' 重复");
+                const bool inherited = findMethod(definition.base.get(), name, introduced);
+                if (overriding && !inherited) throw Error(location, "基结构体中没有 '" + name + "'，不能重写");
+                if (!overriding && inherited) throw Error(location, "基结构体中已有 '" + name + "'，重写时写作 '" + name + "↑ 参数{...}'");
+
+                auto method = std::make_shared<Function>();
+                method->name = name;
+                method->location = location;
+                method->isPublic = true;
+                definition.methods.push_back(method);
+                parseFunction(*method);
+                const bool unary = index || symbol == "-x";
+                if (unary && inputs > 0) throw Error(location, "'" + name + "' 没有输入参数");
+                if (operation && !unary && inputs != 1) throw Error(location, "'" + name + "' 应有一个输入参数，即右侧的值");
+                if ((operation || unary) && method->outputs() == 0) throw Error(location, "'" + name + "' 应有输出参数，如 r ↑，作为运算的结果");
+                if (inputs > 1) throw Error(location, "'" + name + "' 最多有一个输入参数，即右侧的值");
             }
 
             // 结构体的函数中直接写名字时可以用到的函数；introduced 为最初声明它的结构体
@@ -1908,20 +1959,21 @@ namespace rp {
                             path = std::holds_alternative<Path>(flow.steps.back().operand->node);
                             targets = false;
                         } else {
-                            flow.steps.push_back({FlowStep::Clear, nullptr});
+                            flow.steps.push_back({FlowStep::Clear, nullptr, location});
                         }
                         continue;
                     }
 
                     if (!sameLine || !startsOperand() || peek().is("{")) {
-                        flow.steps.push_back({FlowStep::Nothing, nullptr});
+                        flow.steps.push_back({FlowStep::Nothing, nullptr, location});
                         targets = false;
                         continue;
                     }
                     ExprPtr operand;
                     if (isVariable(peek()) || peek().is("@") || peek().is("(")) operand = parsePairs(parseAtom());
                     if (!operand || !(std::holds_alternative<Path>(operand->node) || isTargets(*operand))) {
-                        throw Error(location, "'→' 的右侧必须是变量，或各项都是变量的元组");
+                        const bool number = peek().kind == TokenKind::Number;
+                        throw Error(location, std::string("'→' 的右侧必须是变量，或各项都是变量的元组") + (number ? "；移动或移位写作 a→→" + peek().text : ""));
                     }
                     if (isTightRun(0, false)) failUndefined();
                     path = std::holds_alternative<Path>(operand->node);
@@ -1949,7 +2001,7 @@ namespace rp {
                 } else if (clear) {
                     flow.clear = true;
                 } else {
-                    flow.steps.push_back({FlowStep::Nothing, nullptr});
+                    flow.steps.push_back({FlowStep::Nothing, nullptr});  // 没有位置，不执行重载的 →
                 }
             }
 

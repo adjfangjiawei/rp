@@ -95,11 +95,11 @@ int rp_run(void (*main)(), const char* filename, const char* source, long long s
     int status = 0;
     program = std::make_unique<Program>();
     program->sources.push_back({filename, {source, static_cast<size_t>(size)}});
-    program->runtime.invoke = [](Runtime::Invocation& invocation) {
+    program->runtime.invoke = [](Runtime::Invocation& invocation, bool needResult) {
         const Runtime::Method& method = *invocation.method;
         if (method.declare) reinterpret_cast<void (*)()>(method.declare)();
         program->runtime.enterMethod(invocation);
-        execute(method.code, false);
+        return execute(method.code, needResult);
     };
     try {
         main();
@@ -170,7 +170,7 @@ void rp_variable_copy(Operand* out, const Path* path) {
 }
 
 void rp_index(Operand* variable, long long position, Operand* index, int line, int column) {
-    Runtime::setIndex(variable->storage->segments[static_cast<size_t>(position)], takeView(*index), at(line, column));
+    program->runtime.setIndex(variable->storage->segments[static_cast<size_t>(position)], takeView(*index), at(line, column));
 }
 
 // 整数变量的地址，不是整数时为空；writable 见 Runtime::integerCell
@@ -182,19 +182,19 @@ void rp_load(Operand* operand) { set(*operand, program->runtime.load(*operand));
 void rp_print(Operand* value, int line, int column) { program->runtime.print(takeView(*value), at(line, column)); }
 
 void rp_negate(Operand* value, int line, int column) {
-    set(*value, Runtime::negate(takeView(*value), at(line, column)));
+    set(*value, program->runtime.negate(takeView(*value), at(line, column)));
 }
 
 void rp_arithmetic(Operand* lhs, int op, Operand* rhs, int line, int column) {
     Value left = takeView(*lhs);
-    lhs->value = Runtime::arithmetic(static_cast<rp::BinaryOp>(op), left, takeView(*rhs), at(line, column));
+    lhs->value = program->runtime.arithmetic(static_cast<rp::BinaryOp>(op), left, takeView(*rhs), at(line, column));
 }
 
 // 结果不写入操作数；rhs 移到 lhs，用于连续比较
 int rp_compare(Operand* lhs, int op, Operand* rhs, int line, int column) {
     Value left = takeView(*lhs);
     lhs->value = takeView(*rhs);
-    return Runtime::truth(Runtime::arithmetic(static_cast<rp::BinaryOp>(op), left, lhs->value, at(line, column)), at(line, column));
+    return Runtime::truth(program->runtime.arithmetic(static_cast<rp::BinaryOp>(op), left, lhs->value, at(line, column)), at(line, column));
 }
 
 int rp_truth(Operand* value, int line, int column) { return Runtime::truth(takeView(*value), at(line, column)); }
@@ -352,6 +352,8 @@ void rp_arrow_end(Operand* out, Operand* amount, int needResult) {
 
 // 单独的 → ←，state 保留
 void rp_flow_clear(Operand* state) { program->runtime.flowClear(*state); }
+// 没有右侧的 a→、a←
+void rp_flow_alone(Operand* state, int right, int line, int column) { program->runtime.flowAlone(*state, right != 0, at(line, column)); }
 void rp_flow_assign(Operand* state, Operand* target, int line, int column) {
     program->runtime.flowAssign(*state, take(*target), at(line, column));
 }

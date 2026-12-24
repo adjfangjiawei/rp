@@ -123,6 +123,7 @@ namespace rp {
             Clear     // a←    清空 a
         } kind;
         ExprPtr operand;
+        Location location = {};  // 没有右侧时箭头的位置
     };
 
     struct FlowExpr {

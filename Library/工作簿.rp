@@ -23,6 +23,26 @@ _at name ↓,row ↑,col ↑{
     _position(name,row,col) if row←0{error("'"+str(name)+"' 不是单元格，应写作 A1 的形式")}
 }
 
+// 可以移动的位置：c↓、c↓3 等移动它，s[c] 是它所在的单元格
+struct 光标{
+    row ↑;
+    col ↑;
+    (↑) n ↓{go(row-n,col)}
+    (↓) n ↓{go(row+n,col)}
+    (←) n ↓{go(row,col-n)}
+    (→) n ↓{go(row,col+n)}
+    ([]) r ↑{r=cell(row,col)}
+    ↑ name r ↑{r=cell(row,col)}
+    go i ↓,j ↓{
+        _integer(i) _integer(j)
+        if (0<=i<1048576)*(0<=j<16384)=0{error("从 "+cell(row,col)+" 移到了工作表之外")}
+        row=i col=j
+    }
+}
+cursor name ↓,r ↑{_at(name,i,j) r=光标() r.row=i r.col=j}
+cursor row ↓,col ↓,r ↑{r=cursor(cell(row,col))}
+cursor r ↑{r=光标()}
+
 // 工作表与二维数组互换。没有内容的单元格是 none
 table s ↓,r ↑{
     k=keys(s) v=values(s) n=len(k) at=[] rows=0 cols=0

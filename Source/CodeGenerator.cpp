@@ -93,6 +93,7 @@ namespace rp {
                 {"rp_arrow_begin", "void", {"ptr", "ptr", "i64", "i32", "i32"}},
                 {"rp_arrow_end", "void", {"ptr", "ptr", "i32"}},
                 {"rp_flow_clear", "void", {"ptr"}},
+                {"rp_flow_alone", "void", {"ptr", "i32", "i32", "i32"}},
                 {"rp_flow_assign", "void", {"ptr", "ptr", "i32", "i32"}},
                 {"rp_flow_take", "void", {"ptr", "ptr", "i32", "i32"}},
                 {"rp_access", "void", {"ptr", "ptr"}},
@@ -1072,8 +1073,12 @@ namespace rp {
                 }
                 if (flow.clear) call("rp_flow_clear", {out});
                 for (const FlowStep& step : flow.steps) {
-                    if (step.kind == FlowStep::Clear) call("rp_flow_clear", {out});
-                    if (step.kind != FlowStep::Assign && step.kind != FlowStep::Take) continue;
+                    if (!step.operand) {
+                        if (step.location.line > 0) {
+                            call("rp_flow_alone", {out, step.kind == FlowStep::Nothing ? "1" : "0", line(step.location), column(step.location)});
+                        }
+                        continue;
+                    }
                     Temporary operand(*this);
                     const std::string row = line(step.operand->location);
                     const std::string col = column(step.operand->location);
