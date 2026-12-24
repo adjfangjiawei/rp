@@ -155,7 +155,7 @@ function open(path) {
     settings.file = path
     settings.directory = parent(path)
     editor.load(text.replace(/\r\n?/g, '\n'), settings.positions[path] || 0)
-    $('name').textContent = path
+    $('name').textContent = base(path)
     $('run').disabled = !isProgram(path)
     problem(null)
     refresh()
@@ -302,7 +302,7 @@ $('replaceall').onclick = () => {
 
 for (const symbol of ['缩进', '↑', '↓', '←', '→', '{', '}', '(', ')', '[', ']', '"', '=', ':', ';', ',', '.', '@', '+', '-', '*', '/', '%', '<', '>', '!=', '_', '|']) {
     const button = document.createElement('button')
-    button.textContent = symbol === '缩进' ? '⇥' : symbol
+    button.textContent = symbol === '缩进' ? 'Tab' : symbol
     button.title = symbol
     button.onclick = () => symbol === '缩进' ? editor.indent() : editor.insert(symbol)
     $('symbols').append(button)
