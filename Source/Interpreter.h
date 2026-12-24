@@ -1,6 +1,7 @@
 #pragma once
 
 #include <ostream>
+#include <unordered_map>
 
 #include "Runtime.h"
 
@@ -17,6 +18,7 @@ namespace rp {
         using Operand = Runtime::Operand;
 
         Runtime runtime;
+        std::unordered_map<const Function*, Runtime::Scope*> scopes;
 
         bool initialize(const Program& init);  // 返回是否需要恢复
         void runRange(const WhileStmt& loop);

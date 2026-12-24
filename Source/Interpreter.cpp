@@ -221,7 +221,13 @@ namespace rp {
                 arguments.push_back(runtime.outputArgument(parameter.name, &reference(*call.args[next++]).ref()));
             }
         }
-        runtime.enter(std::move(arguments), call.location);
+        Runtime::Scope*& scope = scopes[call.function];
+        if (!scope) {
+            scope = runtime.newScope();
+            scope->outer.insert(call.function->outer.begin(), call.function->outer.end());
+            for (const std::string& name : call.function->statics) scope->statics.emplace(name, nullptr);
+        }
+        runtime.enter(scope, std::move(arguments), call.location);
         run(call.function->body);
         return runtime.leave(!call.statement);
     }

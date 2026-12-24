@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <variant>
@@ -257,7 +258,7 @@ namespace rp {
         std::vector<Branch> branches;
     };
 
-    // 函数定义 dog a↑,b↓{...}。参数只在函数内有效，其他变量与外面共用
+    // 函数定义 dog a↑,b↓{...}。参数和其他变量都只在一次调用内有效，outer 和 statics 中的除外
     struct Function {
         struct Parameter {
             std::string name;
@@ -265,6 +266,8 @@ namespace rp {
         };
         std::string name;
         std::vector<Parameter> parameters;
+        std::set<std::string> outer;    // 定义之前写过 global，与外面共用的变量
+        std::set<std::string> statics;  // 函数内写有 global，函数专有、各次调用共用的变量
         Program body;
 
         size_t outputs() const {

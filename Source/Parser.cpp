@@ -5,6 +5,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <utility>
 
 #include "Lexer.h"
@@ -41,7 +42,7 @@ namespace rp {
 
         bool isVariable(const Token& token) {
             if (token.kind != TokenKind::Word) return false;
-            for (const char* reserved : {"print", "json", "while", "if", "else", "bind", "true", "false", "null", "none"}) {
+            for (const char* reserved : {"print", "json", "while", "if", "else", "bind", "global", "true", "false", "null", "none"}) {
                 if (token.text == reserved) return false;
             }
             return true;
@@ -91,6 +92,8 @@ namespace rp {
 
             std::map<std::string, std::shared_ptr<Function>> functions;
             std::vector<std::weak_ptr<Call>> calls;  // 退回重新解析时，作废的调用随之释放
+            std::set<std::string> globals;           // 最外层已写过 global 的变量
+            Function* current = nullptr;             // 正在解析的函数
             int blocks = 0;                          // 所在的代码块层数，函数只能定义在最外层
             int inits = 0;                           // 大于0时正在尝试解析初始化
 
@@ -133,11 +136,44 @@ namespace rp {
                 while (true) {
                     if (accept(";") || accept(",")) continue;
                     if (peek().kind == TokenKind::End || peek().is("}")) return statements;
+                    if (peek().isWord("global") && parseGlobal()) continue;
                     statements.push_back(parseStatement());
                 }
             }
 
+            // global a 只是声明；global a↑ 则在声明之后照常执行 a↑，此时返回 false。
+            // 只影响函数如何看待这个名字，与执行的次序无关
+            bool parseGlobal() {
+                next();
+                if (!isVariable(peek()) || isCall()) fail("global 后应为变量");
+                const size_t start = index;
+                std::optional<Name> left = leftName();
+                const Location location = peek().location;
+                const std::string name = left ? left->text : parseWord().name;
+                if (current) {
+                    for (const Function::Parameter& parameter : current->parameters) {
+                        if (parameter.name == name) throw Error(location, "'" + name + "' 已是参数，不能再声明为 global");
+                    }
+                    current->statics.insert(name);
+                    current->outer.erase(name);
+                } else {
+                    globals.insert(name);
+                }
+                if (!left && endsStatement()) return true;
+                index = start;
+                return false;
+            }
+
+            // offset 处的前一个 token 可以是语句的结尾
+            bool endsStatement(size_t offset = 0) const {
+                const Token& after = peek(offset);
+                if (after.is("=") || after.isWord("bind")) return false;
+                return after.location.line != tokens[index + offset - 1].location.line || after.kind == TokenKind::End ||
+                       after.kind == TokenKind::Word || after.is(";") || after.is(",") || after.is("}");
+            }
+
             Stmt parseStatement() {
+                if (peek().isWord("global")) fail("global 不能写在条件的初始化中");
                 if (peek().isWord("print")) {
                     next();
                     return {PrintStmt{parseExpression()}};
@@ -238,7 +274,11 @@ namespace rp {
                 }
                 if (wrapped) expect(")");
                 DepthGuard guard(*this);
+                function->outer = globals;
+                for (const Function::Parameter& parameter : function->parameters) function->outer.erase(parameter.name);
+                current = function.get();
                 function->body = parseBody();
+                current = nullptr;
                 return {FunctionStmt{std::move(function)}};
             }
 
@@ -253,10 +293,7 @@ namespace rp {
                 if (it == functions.end()) return false;
                 const Token& after = peek(1);
                 const bool sameLine = after.location.line == peek().location.line;
-                if (it->second->parameters.empty()) {
-                    if (after.is("=") || after.isWord("bind")) return false;
-                    return !sameLine || after.kind == TokenKind::End || after.kind == TokenKind::Word || after.is(";") || after.is(",") || after.is("}");
-                }
+                if (it->second->parameters.empty()) return endsStatement(1);
                 if (!sameLine || !after.spaced || after.is("{") || after.isWord("bind")) return false;
                 if (after.is("-")) return !peek(2).spaced;
                 if (after.kind == TokenKind::Word) return true;
@@ -420,7 +457,7 @@ namespace rp {
                 bool reset = peek().location.line != equals.location.line || peek().kind == TokenKind::End ||
                              peek().is(";") || peek().is(",") || peek().is("}") || peek().is(":") ||
                              peek().isWord("print") || peek().isWord("json") || peek().isWord("while") ||
-                             peek().isWord("if");
+                             peek().isWord("if") || peek().isWord("global");
                 if (!reset) value = parseExpression();
                 bool toValue = !target.segments.empty() && accept(":");
                 return {AssignStmt{std::move(target), std::move(value), toValue}};
@@ -1127,6 +1164,7 @@ namespace rp {
                 if (token.isWord("false")) literal = Value{false};
                 if (token.isWord("null")) literal = Value{nullptr};
                 if (token.isWord("none")) literal = Value{None{}};
+                if (token.isWord("global")) fail("global 只能写在语句的开头");
                 if (!literal) fail("此处应为表达式");
                 next();
                 return makeExpr(token.location, LiteralExpr{std::move(*literal)});

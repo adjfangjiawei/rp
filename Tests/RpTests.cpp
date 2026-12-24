@@ -916,7 +916,7 @@ namespace {
     }
 
     void testFunctions() {
-        check(R"(dog{a↑↑} a={1,2} dog() print a dog print a==a↑↑)", R"({{,},{1},{2},{1,2}}
+        check(R"(global a dog{a↑↑} a={1,2} dog() print a dog print a==a↑↑)", R"({{,},{1},{2},{1,2}}
 0
 )");
         check(R"(dog a↑,b↓,c↑{c↑↑;print c} c={1} dog(x,5,c) print c dog x,5,y print y)", R"({{,},{1}}
@@ -945,7 +945,7 @@ ab
 1,2
 2
 )");
-        check(R"(g{x↑} f x↑{g() g() print x x=50} x=1 y=7 f(y) print x print y)", R"(7
+        check(R"(global x g{x↑} f x↑{g() g() print x x=50} x=1 y=7 f(y) print x print y)", R"(7
 3
 50
 )");
@@ -953,12 +953,12 @@ ab
 1
 1
 )");
-        check(R"(f x↑{x↑ g↑} y=1 if f(y);y>1{print @y,g@ f(y) print @y,g@} print @y,g@ f(y) print @y,g@)", R"(2,1
+        check(R"(global g f x↑{x↑ g↑} y=1 if f(y);y>1{print @y,g@ f(y) print @y,g@} print @y,g@ f(y) print @y,g@)", R"(2,1
 3,2
 1,0
 2,1
 )");
-        check(R"(hi{n↑} f x↓{if hi;n>1{print n hi} print n} n=1 f(0) if f(0);1{print n})", R"(2
+        check(R"(global n hi{n↑} f x↓{if hi;n>1{print n hi} print n} n=1 f(0) if f(0);1{print n})", R"(2
 1
 2
 1
@@ -972,14 +972,14 @@ ab
         check(R"(f a↑{a={"s":1} a.self bind a} f(x) x.s=2 print x print x.self.self.s)", R"({"s":2,"self":{...}}
 2
 )");
-        check(R"(f a↑{a bind b b=9} f(x) b=8 print x g a↑{c bind a c=9} c=1 y=2 g(y) print y c↑ print y)", R"(8
+        check(R"(global b f a↑{a bind b b=9} f(x) b=8 print x global c g a↑{c bind a c=9} c=1 y=2 g(y) print y c↑ print y)", R"(8
 9
 9
 )");
         check(R"(f x↑{x↑} b={"k":[1]} f(b.k[0]) f(b.k[3]) if f(b.new);1{print b} print b)", R"({"k":[2,0,0,1],"new":1}
 {"k":[2,0,0,1]}
 )");
-        check(R"(f k↓,r↑{r={k:1,z:2} r.k↑} print f("key") i=1 a=[5,6] g i↓{print a.i} g(0) print a.i)", R"({"key":2,"":2}
+        check(R"(f k↓,r↑{r={k:1,z:2} r.k↑} print f("key") i=1 global a=[5,6] g i↓{print a.i} g(0) print a.i)", R"({"key":2,"":2}
 5
 6
 )");
@@ -997,7 +997,7 @@ ab
 5
 x
 )");
-        check(R"(hi{n↑} while i<3{i↑ hi} b↑ hi print b print n f a↓,r↑{r=a+1} b↑f(1) print b b↑ f(1,b) print b c←f(4) print c print 1→←f(1))", R"(1
+        check(R"(global n hi{n↑} while i<3{i↑ hi} b↑ hi print b print n f a↓,r↑{r=a+1} b↑f(1) print b b↑ f(1,b) print b c←f(4) print c print 1→←f(1))", R"(1
 4
 3
 2
@@ -1014,6 +1014,67 @@ y
 )");
         check(R"(print f(2)[1].k f a↓,r↑{r=[0,{"k":a}]})", R"(2
 )");
+        // global
+        check(R"(dog{a↑↑ print a} a={1} dog() print a)", R"(0
+{1}
+)");
+        check(R"(a={1} global a dog{a↑↑} dog() print a)", R"({{,},{1}}
+)");
+        check(R"(global a↑ print a f{a↑} f f print a)", R"(1
+3
+)");
+        check(R"(f{a↑ print a} f f global a f print a g{a↑} g print a)", R"(1
+1
+1
+0
+1
+)");
+        check(R"(f{global n↑ print n} g{global n↑ n↑ print n} n=100 global n f f g g print n)", R"(1
+2
+2
+4
+100
+)");
+        check(R"(global a=5 f a↓{a↑ print a} f(1) print a)", R"(2
+5
+)");
+        check(R"(fact n↓,r↑{m=n if n<2{r=1} else{r=fact(n-1)*m}} print fact(10) print m)", R"(3628800
+0
+)");
+        check(R"(next r↑{global s global t=5 s↑t r=s} print next() print next() print s)", R"(5
+10
+0
+)");
+        check(R"(g r↑{global n↑ r=n} if g(x);x=1{print x g(x) print x} print g())", R"(1
+2
+1
+)");
+        check(R"(global a.k=1 global b bind a f{a.k↑ b.z=2} f print a print b)", R"({"k":2,"z":2}
+{"k":2,"z":2}
+)");
+        check(R"(sum n↓,r↑{while i<n{i↑ r=r+i}} print sum(10) print sum(10) print i h{sum(4,q) print q} h print q)", R"(55
+55
+0
+10
+0
+)");
+        check(R"(f k↓{c↑ if k{global c↑k} print c} f(1) f(0) f(2) a=5 a= global b=2 print a f=1 print f)", R"(2
+3
+6
+0
+1
+)");
+        check(R"(f{x=1 {x:2,y:3}→o print o print o.x a=[7,8] i=1 print a.i} x="q" i=0 f)", R"({"1":2,"":3}
+2
+8
+)");
+        checkError(R"(f a↑{global a↑})", R"(已是参数)");
+        checkError(R"(global)", R"(应为变量)");
+        checkError(R"(global print)", R"(应为变量)");
+        checkError(R"(global f(1))", R"(应为变量)");
+        checkError(R"(if global a=1;a{})", R"(语句的开头)");
+        checkError(R"(print global)", R"(语句的开头)");
+        checkError(R"(global=1)", R"(应为变量)");
         checkError(R"(f n↓{f(n+1)} f(0))", R"(1:6 函数调用嵌套过深)");
         checkError(R"(print f(1))", R"(1:7 没有定义函数 'f')");
         checkError(R"(f a↓{} print f(1))", R"(没有输出参数)");

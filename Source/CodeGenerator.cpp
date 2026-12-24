@@ -25,6 +25,9 @@ namespace rp {
                 {"rp_operand", "ptr", {}},
                 {"rp_path", "ptr", {"ptr", "i64", "i32", "i32"}},
                 {"rp_segment", "void", {"ptr", "i32", "ptr", "i64"}},
+                {"rp_scope", "ptr", {}},
+                {"rp_scope_outer", "void", {"ptr", "ptr", "i64"}},
+                {"rp_scope_static", "void", {"ptr", "ptr", "i64"}},
                 {"rp_integer", "void", {"ptr", "i64"}},
                 {"rp_double", "void", {"ptr", "double"}},
                 {"rp_boolean", "void", {"ptr", "i32"}},
@@ -45,7 +48,7 @@ namespace rp {
                 {"rp_call_begin", "void", {}},
                 {"rp_input", "void", {"ptr", "ptr", "i64"}},
                 {"rp_output", "void", {"ptr", "ptr", "i64"}},
-                {"rp_enter", "void", {"i32", "i32"}},
+                {"rp_enter", "void", {"ptr", "i32", "i32"}},
                 {"rp_leave", "void", {"ptr", "i32"}},
                 {"rp_begin_locals", "void", {}},
                 {"rp_end_locals", "void", {}},
@@ -91,11 +94,12 @@ namespace rp {
                 for (const Stmt& stmt : program) {
                     if (auto* definition = std::get_if<FunctionStmt>(&stmt.node)) {
                         const Function& function = *definition->function;
+                        prepareScope(function);
                         functions += "\n; " + function.name + "\n" + generateFunction(functionName(function), function.body, "");
                     }
                 }
-                functions += "\n" + generateFunction("@rp_main", program, "  call void @rp_paths()\n");
-                functions += "\ndefine internal void @rp_paths() uwtable {\n" + pathCode + "  ret void\n}\n";
+                functions += "\n" + generateFunction("@rp_main", program, "  call void @rp_prepare()\n");
+                functions += "\ndefine internal void @rp_prepare() uwtable {\n" + preparation + "  ret void\n}\n";
                 std::string status = call("rp_run", {"@rp_main", file, text, size(source)});
                 emit("ret i32 " + status);
 
@@ -120,7 +124,7 @@ namespace rp {
 
           private:
             std::string globals;
-            std::string pathCode;  // 建立路径
+            std::string preparation;  // 建立路径和函数的作用域
             std::string entry;     // 当前函数的开头，建立临时值、取出路径
             std::string code;
             std::string block = "start";  // 当前的基本块
@@ -147,6 +151,18 @@ namespace rp {
                 text += entry + "  br label %start\nstart:\n" + code + "}\n";
                 code.clear();
                 return text;
+            }
+
+            void prepareScope(const Function& function) {
+                const std::string global = "@.scope." + functionName(function).substr(1);
+                globals += global + " = internal global ptr null\n";
+                code.clear();
+                const std::string scope = call("rp_scope", {});
+                for (const std::string& name : function.outer) call("rp_scope_outer", {scope, constant(name), size(name)});
+                for (const std::string& name : function.statics) call("rp_scope_static", {scope, constant(name), size(name)});
+                emit("store ptr " + scope + ", ptr " + global);
+                preparation += code;
+                code.clear();
             }
 
             std::string functionName(const Function& function) {
@@ -292,7 +308,7 @@ namespace rp {
                         call("rp_segment", {created, number(segment.kind), constant(segment.text), size(segment.text)});
                     }
                     emit("store ptr " + created + ", ptr " + global);
-                    pathCode += code;
+                    preparation += code;
                     code = std::move(body);
                 }
                 it->second = newRegister();
@@ -879,7 +895,8 @@ namespace rp {
                     }
                     call(parameter.output ? "rp_output" : "rp_input", {value, name, size(parameter.name)});
                 }
-                call("rp_enter", {line(target.location), column(target.location)});
+                const std::string scope = define("load ptr, ptr @.scope." + functionName(*target.function).substr(1));
+                call("rp_enter", {scope, line(target.location), column(target.location)});
                 emit("call void " + functionName(*target.function) + "()");
                 call("rp_leave", {out, target.statement ? "0" : "1"});
             }

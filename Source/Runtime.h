@@ -7,6 +7,7 @@
 #include <ostream>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -81,9 +82,16 @@ namespace rp {
             Ref cell = nullptr;        // 输出参数处的变量还不存在时为空，在函数内同样不存在
             std::optional<Path> path;  // 输出到调用处的变量
         };
+        // 函数中哪些名字不是局部变量，每个函数一份
+        struct Scope {
+            std::unordered_set<std::string> outer;           // 即函数外的变量
+            std::unordered_map<std::string, Ref> statics;  // 函数专有的变量，各次调用共用，还不存在的为空
+        };
+        Scope* newScope() { return &scopes.emplace_back(); }
+
         static Argument inputArgument(std::string name, Value value);
         Argument outputArgument(std::string name, const Path* path);  // path 为空表示省略
-        void enter(std::vector<Argument> arguments, Location location);
+        void enter(Scope* scope, std::vector<Argument> arguments, Location location);
         Value leave(bool needResult);  // 结果为各输出参数的值，多个时是元组
 
         // 初始化改动的变量在 endLocals 之前换成副本，restoreLocals 时恢复
@@ -148,9 +156,12 @@ namespace rp {
         unsigned long long epoch;    // 移除变量或进出函数时更换，使各路径中的缓存失效
         unsigned long long removals = 0;  // 移除变量的次数
 
-        // 正在执行的函数，只有最内层的参数可见
+        std::deque<Scope> scopes;  // 地址不变
+
+        // 正在执行的函数，只有最内层的变量可见
         struct Frame {
-            Variables parameters;  // 还不存在的为空
+            Scope* scope;
+            Variables locals;  // 参数和局部变量，还不存在的为空
             std::vector<Argument> outputs;
             Location location;
             unsigned long long epoch;  // 调用者的，返回时若没有移除过变量就恢复

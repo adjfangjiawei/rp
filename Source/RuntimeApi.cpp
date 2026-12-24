@@ -95,6 +95,15 @@ void rp_segment(Path* path, int kind, const char* text, long long size) {
     path->segments.push_back({static_cast<Segment::Kind>(kind), {text, static_cast<size_t>(size)}});
 }
 
+// 函数的作用域，也在程序开始时建立
+Runtime::Scope* rp_scope() { return program->runtime.newScope(); }
+void rp_scope_outer(Runtime::Scope* scope, const char* name, long long size) {
+    scope->outer.insert({name, static_cast<size_t>(size)});
+}
+void rp_scope_static(Runtime::Scope* scope, const char* name, long long size) {
+    scope->statics.emplace(std::string(name, static_cast<size_t>(size)), nullptr);
+}
+
 // 操作数
 void rp_integer(Operand* out, long long value) { set(*out, {value}); }
 void rp_double(Operand* out, double value) { set(*out, {value}); }
@@ -165,10 +174,10 @@ void rp_output(Operand* variable, const char* name, long long size) {
     if (variable) clear(*variable);
 }
 
-void rp_enter(int line, int column) {
+void rp_enter(Runtime::Scope* scope, int line, int column) {
     std::vector<Runtime::Argument> arguments = std::move(program->calls.back());
     program->calls.pop_back();
-    program->runtime.enter(std::move(arguments), {line, column});
+    program->runtime.enter(scope, std::move(arguments), {line, column});
     program->marks.push_back(program->operands.size());
 }
 

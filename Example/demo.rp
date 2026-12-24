@@ -42,3 +42,4 @@ i=9 while i=0;i<2{if i→0{print i} i↑} print i // 1 9
 a={1,2} a←←←3 a→→→1 print a↑↑ // {{,},{2},{3},{2,3}}
 a={1,2} b={2,3} print a+b print a-b print a*b // {1,2,3} {1} {2}
 add a↓,b↓,r↑{r=a+b} add(1,2,x) print x print add(x,4) // 3 7
+global n cnt{n↑} next r↑{global n↑ r=n} cnt print n next() print next() // 1 2

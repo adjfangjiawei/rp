@@ -427,17 +427,17 @@ namespace rp {
         if (!locate(*path, false).ref) return {std::move(name), true, nullptr, *path};
         Ref cell = *locate(*path, true).ref;
         // JSON 内部不能存放元组，因此仍算作共用
-        if (path->segments.empty()) cell->borrowed += 2;  // parameters 和 outputs 各持有一次
+        if (path->segments.empty()) cell->borrowed += 2;  // locals 和 outputs 各持有一次
         return {std::move(name), true, std::move(cell), *path};
     }
 
-    void Runtime::enter(std::vector<Argument> arguments, Location location) {
+    void Runtime::enter(Scope* scope, std::vector<Argument> arguments, Location location) {
         char here = 0;
         const auto used = std::abs(stack - reinterpret_cast<std::intptr_t>(&here));
         if (frames.size() >= maxDepth || used > maxStack) throw Error(location, "函数调用嵌套过深");
-        Frame frame{{}, {}, location, epoch, removals};
+        Frame frame{scope, {}, {}, location, epoch, removals};
         for (Argument& argument : arguments) {
-            frame.parameters.emplace(argument.name, argument.cell);
+            frame.locals.emplace(argument.name, argument.cell);
             if (argument.output) frame.outputs.push_back(std::move(argument));
         }
         frames.push_back(std::move(frame));
@@ -453,7 +453,7 @@ namespace rp {
         const bool multiple = frame.outputs.size() > 1;
         if (needResult && multiple) result.data = std::make_shared<Tuple>();
         for (const Argument& argument : frame.outputs) {
-            const Ref& current = frame.parameters.at(argument.name);
+            const Ref& current = frame.locals.at(argument.name);
             if (needResult) {
                 Value value = current ? current->value : Value{};
                 if (value.isContainer()) value = detach(value, frame.location);
@@ -512,9 +512,13 @@ namespace rp {
         ++removals;
     }
 
-    // 参数优先于函数外的同名变量
+    // 函数中的变量默认是局部的，没有时补在 locals 中。临时变量总在 globals 中
     const Runtime::Variables& Runtime::scopeOf(const std::string& name) const {
-        return !frames.empty() && frames.back().parameters.count(name) ? frames.back().parameters : globals;
+        if (frames.empty() || (!name.empty() && name.back() == '#')) return globals;
+        const Frame& frame = frames.back();
+        if (!frame.scope->statics.empty() && frame.scope->statics.count(name)) return frame.scope->statics;
+        if (!frame.scope->outer.empty() && frame.scope->outer.count(name)) return globals;
+        return frame.locals;
     }
 
     Runtime::Variables& Runtime::scopeOf(const std::string& name) {
@@ -531,7 +535,7 @@ namespace rp {
         if (&scope == &globals) {
             scope.erase(name);
         } else {
-            scope[name] = nullptr;  // 参数仍遮住函数外的同名变量
+            scope[name] = nullptr;  // 仍记着这个名字属于哪里
         }
     }
 
@@ -569,8 +573,8 @@ namespace rp {
             }
             if (level->active) break;
         }
-        // 初始化中所调用函数的参数，随函数返回而消失
-        if (&scope != &globals && frames.size() > level->depth) return;
+        // 初始化中所调用函数的局部变量，随函数返回而消失
+        if (frames.size() > level->depth && &scope == &frames.back().locals) return;
         auto it = scope.find(name);
         level->entries.push_back({&scope, name, it == scope.end() ? nullptr : it->second});
         if (it == scope.end() || !it->second) return;
