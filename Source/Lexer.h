@@ -21,6 +21,6 @@ namespace rp {
     };
 
     // 把 UTF-8 源码切分为 token，最后一个总是 End
-    std::vector<Token> tokenize(const std::string& source);
+    std::vector<Token> tokenize(const std::string& source, int file = 0);
 
 }  // namespace rp

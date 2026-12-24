@@ -249,7 +249,23 @@ namespace rp {
             return powerSet(*value.set(), location);
         }
 
-        // 没有右侧的 ↑：数字加1，字符串再重复一次，空字符串成为一个空格
+        // 枚举中的下一项或上一项，首尾相接
+        Enum stepEnum(const Enum& item, bool forward) {
+            const size_t count = item.type->members.size();
+            return {item.type, (item.index + (forward ? 1 : count - 1)) % count};
+        }
+
+        // 没有右侧的 ↓：数字减1，枚举取上一项
+        Value decrease(const Value& value, Location location) {
+            const Value unit{1LL};
+            if (value.tuple()) {
+                return elementwise(value, unit, location, [&](const Value& item, const Value&) { return decrease(item, location); });
+            }
+            if (auto* item = std::get_if<Enum>(&value.data)) return {stepEnum(*item, false)};
+            return binary(BinaryOp::Sub, value, unit, location);
+        }
+
+        // 没有右侧的 ↑：数字加1，枚举取下一项，集合再套一层，字符串再重复一次，空字符串成为一个空格
         Value increase(const Value& value, Location location) {
             if (auto* number = std::get_if<long long>(&value.data)) {
                 return {integerArithmetic(BinaryOp::Add, *number, 1, location)};
@@ -259,6 +275,12 @@ namespace rp {
                 return elementwise(value, unit, location, [&](const Value& item, const Value&) { return increase(item, location); });
             }
             auto* text = std::get_if<std::string>(&value.data);
+            if (auto* item = std::get_if<Enum>(&value.data)) return {stepEnum(*item, true)};
+            if (Set* set = value.set()) {
+                auto result = std::make_shared<Set>();
+                result->add({std::make_shared<Set>(*set)}, location);
+                return {std::move(result)};
+            }
             if (!text) return binary(BinaryOp::Add, value, unit, location);
             if (text->empty()) return {std::string(" ")};
             if (text->size() > maxTextSize / 2) throw Error(location, "字符串过长");
@@ -1122,6 +1144,8 @@ namespace rp {
                 } else if (hasText(result)) {
                     throw Error(arrow.location, "字符串不支持连续的 '↓'");
                 }
+            } else if (op == arrow::down && !tailing) {
+                result = decrease(result, arrow.location);
             } else if (op == arrow::down) {
                 result = binary(BinaryOp::Sub, result, operand, arrow.location);
             } else if (op == 1 && !tailing) {

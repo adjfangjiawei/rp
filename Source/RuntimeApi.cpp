@@ -23,6 +23,7 @@ namespace {
 
     struct Program {
         Runtime runtime{std::cout};
+        rp::Sources sources;
         std::deque<Path> paths;  // 地址不变
         std::deque<Operand> operands;
 
@@ -42,6 +43,9 @@ namespace {
     };
 
     std::unique_ptr<Program> program;
+
+    // 行号的高位是文件的次序
+    Location at(int line, int column) { return {line & ((1 << 20) - 1), column, line >> 20}; }
 
     void clear(Operand& operand) {
         operand.path = nullptr;
@@ -90,24 +94,30 @@ extern "C" {
 int rp_run(void (*main)(), const char* filename, const char* source, long long size) {
     int status = 0;
     program = std::make_unique<Program>();
+    program->sources.push_back({filename, {source, static_cast<size_t>(size)}});
     try {
         main();
         std::cout.flush();
     } catch (const rp::Error& error) {
         std::cout.flush();
         const rp::Error located(program->runtime.locate(error.location), error.what());
-        rp::report(std::cerr, filename, {source, static_cast<size_t>(size)}, located);
+        rp::report(std::cerr, program->sources, located);
         status = 1;
     }
     program.reset();
     return status;
 }
 
+// 模块的源码，报告错误时使用
+void rp_source(const char* name, long long nameSize, const char* text, long long size) {
+    program->sources.push_back({{name, static_cast<size_t>(nameSize)}, {text, static_cast<size_t>(size)}});
+}
+
 // 临时值在函数开始时建立，路径在程序开始时建立
 Operand* rp_operand() { return &program->operands.emplace_back(); }
 
 Path* rp_path(const char* name, long long size, int line, int column) {
-    return &program->paths.emplace_back(Path{{name, static_cast<size_t>(size)}, {}, {line, column}});
+    return &program->paths.emplace_back(Path{{name, static_cast<size_t>(size)}, {}, at(line, column)});
 }
 
 void rp_segment(Path* path, int kind, const char* text, long long size) {
@@ -154,7 +164,7 @@ void rp_variable_copy(Operand* out, const Path* path) {
 }
 
 void rp_index(Operand* variable, long long position, Operand* index, int line, int column) {
-    Runtime::setIndex(variable->storage->segments[static_cast<size_t>(position)], takeView(*index), {line, column});
+    Runtime::setIndex(variable->storage->segments[static_cast<size_t>(position)], takeView(*index), at(line, column));
 }
 
 // 整数变量的地址，不是整数时为空；writable 见 Runtime::integerCell
@@ -163,28 +173,28 @@ long long* rp_integer_cell(const Path* path, int writable) { return program->run
 void rp_load(Operand* operand) { set(*operand, program->runtime.load(*operand)); }
 
 // 运算
-void rp_print(Operand* value, int line, int column) { program->runtime.print(takeView(*value), {line, column}); }
+void rp_print(Operand* value, int line, int column) { program->runtime.print(takeView(*value), at(line, column)); }
 
 void rp_negate(Operand* value, int line, int column) {
-    set(*value, Runtime::negate(takeView(*value), {line, column}));
+    set(*value, Runtime::negate(takeView(*value), at(line, column)));
 }
 
 void rp_arithmetic(Operand* lhs, int op, Operand* rhs, int line, int column) {
     Value left = takeView(*lhs);
-    lhs->value = Runtime::arithmetic(static_cast<rp::BinaryOp>(op), left, takeView(*rhs), {line, column});
+    lhs->value = Runtime::arithmetic(static_cast<rp::BinaryOp>(op), left, takeView(*rhs), at(line, column));
 }
 
 // 结果不写入操作数；rhs 移到 lhs，用于连续比较
 int rp_compare(Operand* lhs, int op, Operand* rhs, int line, int column) {
     Value left = takeView(*lhs);
     lhs->value = takeView(*rhs);
-    return Runtime::truth(Runtime::arithmetic(static_cast<rp::BinaryOp>(op), left, lhs->value, {line, column}), {line, column});
+    return Runtime::truth(Runtime::arithmetic(static_cast<rp::BinaryOp>(op), left, lhs->value, at(line, column)), at(line, column));
 }
 
-int rp_truth(Operand* value, int line, int column) { return Runtime::truth(takeView(*value), {line, column}); }
+int rp_truth(Operand* value, int line, int column) { return Runtime::truth(takeView(*value), at(line, column)); }
 
 long long rp_range_bound(Operand* value, int line, int column) {
-    return Runtime::rangeBound(takeView(*value), {line, column});
+    return Runtime::rangeBound(takeView(*value), at(line, column));
 }
 
 // 函数调用：begin，依次求出参数，enter，调用函数，leave
@@ -211,7 +221,7 @@ void rp_output(Operand* variable, const char* name, long long size) {
 void rp_enter(Runtime::Scope* scope, int member, int line, int column) {
     std::vector<Runtime::Argument> arguments = std::move(program->calls.back());
     program->calls.pop_back();
-    program->runtime.enter(scope, std::move(arguments), {line, column}, member ? program->runtime.self() : nullptr);
+    program->runtime.enter(scope, std::move(arguments), at(line, column), member ? program->runtime.self() : nullptr);
     program->marks.push_back(program->operands.size());
 }
 
@@ -243,7 +253,7 @@ void rp_type_parameter(Runtime::Type* type, const char* name, long long size, in
 void rp_create(Operand* out, const Runtime::Type* type, int line, int column) {
     std::shared_ptr<rp::Struct> instance = Runtime::create(type);
     for (const Runtime::Type* part : Runtime::initializers(type)) {
-        program->runtime.enter(part->scope, {}, {line, column}, instance);
+        program->runtime.enter(part->scope, {}, at(line, column), instance);
         execute(part->code, false);
     }
     set(*out, {std::move(instance)});
@@ -252,14 +262,14 @@ void rp_create(Operand* out, const Runtime::Type* type, int line, int column) {
 // 结构体的函数：begin，依次求出参数，call。base 为空表示当前实例
 void rp_method_begin(Operand* base, const char* name, long long size, long long count, const Runtime::Type* fixed, int needResult, int line, int column) {
     program->methods.push_back(program->runtime.beginMethod(base, {name, static_cast<size_t>(size)}, static_cast<size_t>(count), fixed,
-                                                            needResult != 0, {line, column}));
+                                                            needResult != 0, at(line, column)));
     if (base) clear(*base);
     const Runtime::Method* method = program->methods.back().method;
     if (const std::uintptr_t declare = method ? method->declare : 0) reinterpret_cast<void (*)()>(declare)();
 }
 
 void rp_method_argument(Operand* value, const char* name, long long size, int line, int column) {
-    program->runtime.addArgument(program->methods.back(), *value, {line, column}, {name, static_cast<size_t>(size)});
+    program->runtime.addArgument(program->methods.back(), *value, at(line, column), {name, static_cast<size_t>(size)});
     clear(*value);
 }
 
@@ -272,7 +282,7 @@ void rp_method_call(Operand* out, int needResult) {
 }
 
 void rp_meta(Operand* value, int line, int column) {
-    Value result = program->runtime.meta(*value, {line, column});
+    Value result = program->runtime.meta(*value, at(line, column));
     clear(*value);
     set(*value, std::move(result));
 }
@@ -287,10 +297,10 @@ void rp_enum_member(rp::EnumType* type, const char* name, long long size, long l
 void rp_enum(Operand* out, const rp::EnumType* type, long long index) { set(*out, {rp::Enum{type, static_cast<size_t>(index)}}); }
 
 void rp_check_struct(const Operand* value, const Runtime::Type* type, int line, int column) {
-    Runtime::checkType(value->value, type, {line, column});
+    Runtime::checkType(value->value, type, at(line, column));
 }
 void rp_check_enum(const Operand* value, const rp::EnumType* type, int line, int column) {
-    Runtime::checkType(value->value, type, {line, column});
+    Runtime::checkType(value->value, type, at(line, column));
 }
 
 // 标准库中不用 rp 写成的函数：begin，依次求出参数，call
@@ -304,7 +314,7 @@ void rp_library_argument(Operand* value) {
 void rp_library_call(Operand* out, int line, int column) {
     auto call = std::move(program->libraryCalls.back());
     program->libraryCalls.pop_back();
-    set(*out, call.function->call(call.arguments, {line, column}));
+    set(*out, call.function->call(call.arguments, at(line, column)));
 }
 
 // 初始化中的局部变量
@@ -319,12 +329,12 @@ void rp_tuple(Operand* out) { set(*out, {std::make_shared<rp::Tuple>()}); }
 void rp_append_value(Operand* tuple, Operand* value) { Runtime::appendValue(tuple->value, takeView(*value)); }
 void rp_set(Operand* out) { set(*out, {std::make_shared<rp::Set>()}); }
 void rp_set_add(Operand* set, Operand* value, int line, int column) {
-    program->runtime.insert(set->value, takeView(*value), {line, column});
+    program->runtime.insert(set->value, takeView(*value), at(line, column));
 }
 
 // 箭头串：在 begin 与 end 之间求右侧的值，没有右侧时 amount 为空
 void rp_arrow_begin(Operand* left, const int* ops, long long count, int line, int column) {
-    program->arrows.push_back(program->runtime.beginArrow(take(*left), ops, static_cast<size_t>(count), {line, column}));
+    program->arrows.push_back(program->runtime.beginArrow(take(*left), ops, static_cast<size_t>(count), at(line, column)));
 }
 
 void rp_arrow_end(Operand* out, Operand* amount, int needResult) {
@@ -337,10 +347,10 @@ void rp_arrow_end(Operand* out, Operand* amount, int needResult) {
 // 单独的 → ←，state 保留
 void rp_flow_clear(Operand* state) { program->runtime.flowClear(*state); }
 void rp_flow_assign(Operand* state, Operand* target, int line, int column) {
-    program->runtime.flowAssign(*state, take(*target), {line, column});
+    program->runtime.flowAssign(*state, take(*target), at(line, column));
 }
 void rp_flow_take(Operand* state, Operand* source, int line, int column) {
-    program->runtime.flowTake(*state, take(*source), {line, column});
+    program->runtime.flowTake(*state, take(*source), at(line, column));
 }
 
 void rp_access(Operand* base, Operand* path) {
@@ -351,7 +361,7 @@ void rp_access(Operand* base, Operand* path) {
 
 // JSON：每个元素先放入 cells，再组成数组或对象
 void rp_item(Operand* operand, int line, int column) {
-    program->cells.push_back(program->runtime.itemOf(*operand, {line, column}));
+    program->cells.push_back(program->runtime.itemOf(*operand, at(line, column)));
     clear(*operand);
 }
 
@@ -384,7 +394,7 @@ void rp_array(Operand* out, long long count) {
 void rp_object_begin() { program->objects.emplace_back(); }
 
 void rp_object_key(const char* name, long long size, int quoted, int bound, int line, int column) {
-    program->runtime.objectKey(program->objects.back(), {name, static_cast<size_t>(size)}, quoted != 0, bound != 0, {line, column});
+    program->runtime.objectKey(program->objects.back(), {name, static_cast<size_t>(size)}, quoted != 0, bound != 0, at(line, column));
 }
 
 void rp_object_value() { program->runtime.objectValue(program->objects.back(), takeCell()); }

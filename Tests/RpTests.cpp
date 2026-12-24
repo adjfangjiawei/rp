@@ -589,20 +589,26 @@ namespace {
     }
 
     // 执行语言文档中的每个 rp 代码块，与 "// =>" 标注的输出比较
+    void writeFile(const std::filesystem::path& path, const std::string& text) {
+        if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path());
+        std::ofstream(path, std::ios::binary) << text;
+    }
+
     void testDocument(const std::string& filename) {
         std::ifstream file(filename);
-        std::string line, source, expected;
+        std::string line, source, expected, module;
         bool inside = false;
         int blocks = 0;
         while (std::getline(file, line)) {
-            if (line == "```rp") {
+            if (line.starts_with("```rp")) {
                 inside = true;
+                module = line.size() > 6 ? line.substr(6) : "";  // ```rp 几何.rp 是供后面的示例 import 的文件
                 source.clear();
                 expected.clear();
             } else if (inside && line == "```") {
                 inside = false;
                 ++blocks;
-                check(source, expected);
+                module.empty() ? check(source, expected) : writeFile(module, source);
             } else if (inside) {
                 source += line + "\n";
                 size_t mark = line.find("// => ");
@@ -854,7 +860,6 @@ namespace {
         checkError("a={,} while a→→→1=a{i↑ a←←←i if i>16{a↑↑}}", "过大");
         checkError("a={1} print a[0]", "无法从集合中取");
         checkError("a={1} a[0]=1", "无法从集合中取");
-        checkError("a={1} a↑", "集合");
         checkError("a={1} a→→", "无法移动集合");
         checkError("a={\"x\":0} a.x bind [a] print {a}", "循环引用");
         check("a={\"x\":0} a.x bind [a] b=[1] b←←←a print b print (a→)→←1", "[1,{\"x\":[{\"x\":[...]}]}]\n{\"x\":[{\"x\":[{...}]}]},1\n");
@@ -1424,6 +1429,18 @@ p{x:0}
 )");
         check(R"(print q() struct q{x ↑=3})", R"(q{x:3}
 )");
+    }
+
+    void testSteps() {
+        // 枚举的下一项和上一项，首尾相接
+        check("enum h{Dog,Cat=5,Pig} a=h.Dog a↑ print a a↑ print a a↑ print a a↓ print a print a↓ print int(a)", "h.Cat\nh.Pig\nh.Dog\nh.Pig\nh.Cat\n5\n");
+        check("enum{A,B,C} print A↑ print A↓ a=C b=A print @a↑,b↓@ print a↓b↓ x=[A] x[0]↑ print x", "B\nC\nA,C\nC,B\n[B]\n");
+        check("enum{A,B} a=A while i:0→3{a↑} print a enum{Z} print Z↑ if B↓=A{print 1}", "B\nZ\n1\n");
+        checkError("enum h{A,B} a=h.A↑1", "");
+        // 集合再套一层
+        check("a={1,2} a↑ print a a↑ print a b={3} print b↑{4} print b↑ print {,}↑ print len(b)", "{{1,2}}\n{{{1,2}}}\n{3,4}\n{{3,4}}\n{{,}}\n1\n");
+        check("a={1} b=a↑; a←←←2 print @a,b@ c={1} d=c↑ print d=={{1}} print c↑↑", "{{1},2},{{1}}\n1\n{{,},{{1}}}\n");
+        check("a={1} b={2} a↑b↑ print @a,b@", "{{1}},{{2}}\n");
     }
 
     void testLowerings() {
@@ -2003,6 +2020,63 @@ none
 )~");
     }
 
+    void testModules() {
+        writeFile("几何.rp", R"(import 常量 // 只在这个文件中可用
+↑ 次数=0
+↑ 单位="cm"
+比例=2
+enum 颜色{红,绿=5,蓝}
+struct 点{x ↑=1;y ↑;↑ 移动 d ↓{x↑d}}
+↑ 面积 r ↓,s ↑{记录() s=常量.圆周率*r*r}
+↑ 放大 x ↓,r ↑{r=x*比例}
+记录{次数↑}
+↑ 出错{a=1/0}
+↑ 原点 p ↑{p=点() p.x=0}
+)");
+        writeFile("常量.rp", "↑\n圆周率=3.0\n计数\n↑\nprint1 r ↑{r=1}\n");
+        writeFile("子/甲.rp", "import \"../常量\" z=import 乙 ↑ 加 r ↑{常量.计数↑ r=z.二()+常量.计数}");
+        writeFile("子/乙.rp", "↑ 二 r ↑{r=2}");
+        writeFile("环一.rp", "import 环二");
+        writeFile("环二.rp", "import 环一");
+        writeFile("错误.rp", "↑ a=1\n↑ f{b=)}");
+        writeFile("语句.rp", "↑ a=1 print a");
+        writeFile("括号.rp", "a=1 }");
+        writeFile("1-2.rp", "↑ a=7");
+
+        const std::string geometry = "import 几何 ";
+        check(geometry + "print 几何.面积(2) print 几何.放大(4) print 几何.次数 几何.次数=9 几何.次数↑ print 几何.次数", "12.0\n8\n1\n10\n");
+        check(geometry + "p=几何.点() p.移动(3) print p print 几何.原点() 几何.点 q print q", "点{x:4,y:0}\n点{x:0,y:0}\n点{x:1,y:0}\n");
+        check(geometry + "c=几何.颜色.蓝 print c↑ print c 几何.颜色 d print d struct 空间点↑几何.点{z ↑} print 空间点()", "颜色.红\n颜色.红\n颜色.红\n空间点{x:1,y:0,z:0}\n");
+        // 函数、结构体中不用写 global；箭头右侧是完整的成员
+        check(geometry + "f r ↑{r=几何.放大(5) g{几何.次数↑3} g()} print f() struct s{↑ h r ↑{r=几何.次数}} x=s() print x.h() a=1 a↑几何.次数 print a", "10\n3\n4\n");
+        check(geometry + "几何.单位 bind u u=\"m\" print 几何.单位 k=meta{几何} k.member(\"次数\")→n print @n,k.name()@", "m\n0,\"几何\"\n");
+        check("g=import 几何 g.次数=1 h=import \"几何.rp\" h.次数↑ print g.次数", "2\n");
+        // 同一个文件只有一个实例，路径相对于写有 import 的文件
+        check("import \"子/甲\" import 常量 常量.计数=4 print 甲.加() print 常量.计数", "7\n5\n");
+        check("m=import \"1-2.rp\" print m.a", "7\n");
+
+        checkError(geometry + "print 几何.比例", "私有");
+        checkError(geometry + "几何.记录()", "私有");
+        checkError(geometry + "print 常量.圆周率↑ print 几何.没有", "没有");
+        checkError(geometry + "几何.出错()", "错误 10:9 除数为0");
+        checkError(geometry + "几何=5", "是模块，不能作变量");
+        checkError(geometry + "print 几何", "是模块，不能作变量");
+        checkError(geometry + "5→几何", "是模块，不能作变量");
+        checkError(geometry + "f 几何 ↓{}", "是模块，不能作变量");
+        checkError(geometry + "x=几何()", "是模块，不能调用");
+        checkError(geometry + "struct s↑几何{}", "已定义的结构体");
+        checkError(geometry + "import 几何", "已是模块的名字");
+        checkError("import 没有这个文件", "找不到模块 没有这个文件.rp");
+        checkError("import 环一", "不能互相导入");
+        checkError("import 错误", "错误 2:7");
+        checkError("import 语句", "此处应为模块的成员");
+        checkError("import 括号", "多余的 '}'");
+        checkError("import \"1-2\"", "不能作名字");
+        checkError("import", "import 后应为");
+        check("a=\nimport 几何 print a==none print 几何.次数", "1\n0\n");
+        for (const char* source : {"if 1{import 几何}", "f{import 几何}", "struct s{import 几何}", "if import 几何;1{}"}) checkError(source, "");
+    }
+
     void testSyntaxErrors() {
         for (const char* source : {"a", "print", "a= )", "a= b=1", "↓a", "↑a", "while a<1{a↑", "}", "print (a", "a b", "print=1", "a.", "a.x", "a.x bind", "a=1:",
                                    "json=1", "a @ b", "a=1；", "/* x", "print 0x10"}) {
@@ -2034,15 +2108,16 @@ none
                 std::ostringstream output;
                 std::ostringstream errors;
                 std::string status = "0";
+                rp::Sources files{{"测试.rp", source}};
                 {
                     std::lock_guard lock(mutex);  // Runtime 不支持多线程
                     try {
-                        rp::Program program = rp::parse(source);
-                        code = rp::generateIR(program, "测试.rp", source);
+                        rp::Program program = rp::parse(files);
+                        code = rp::generateIR(program, files);
                         rp::Interpreter(output).run(program);
                     } catch (const rp::Error& error) {
                         if (code.empty()) continue;  // 语法错误，没有可执行的程序
-                        rp::report(errors, "测试.rp", source, error);
+                        rp::report(errors, files, error);
                         status = "1";
                     }
                 }
@@ -2073,6 +2148,11 @@ none
 }  // namespace
 
 int main(int argc, char* argv[]) {
+    // 在临时目录中执行，用例和文档 import 的模块都写在这里
+    const std::string document = argc > 1 ? std::filesystem::absolute(argv[1]).string() : "";
+    const auto directory = std::filesystem::temp_directory_path() / ("rp-test-" + std::to_string(std::random_device{}()));
+    std::filesystem::create_directory(directory);
+    std::filesystem::current_path(directory);
     testBasics();
     testExpressions();
     testArrowStatement();
@@ -2104,12 +2184,16 @@ int main(int argc, char* argv[]) {
     testMeta();
     testNested();
     testEnums();
+    testSteps();
     testLowerings();
+    testModules();
     testLibrary();
     testRpLibrary();
     testSyntaxErrors();
-    if (argc > 1) testDocument(argv[1]);
+    if (argc > 1) testDocument(document);
     if (argc > 3) testCompiled(argv[2], argv[3]);
+    std::filesystem::current_path(directory.parent_path());
+    std::filesystem::remove_all(directory);
     std::cout << total - failures << "/" << total << " 通过\n";
     return failures == 0 ? 0 : 1;
 }

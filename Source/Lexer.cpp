@@ -41,7 +41,7 @@ namespace rp {
 
         class Lexer {
           public:
-            explicit Lexer(const std::string& source) : source(source) {}
+            Lexer(const std::string& source, int file) : source(source) { location.file = file; }
 
             std::vector<Token> run() {
                 if (peek() == '\xEF' && peek(1) == '\xBB' && peek(2) == '\xBF') {
@@ -294,6 +294,6 @@ namespace rp {
 
     }  // namespace
 
-    std::vector<Token> tokenize(const std::string& source) { return Lexer(source).run(); }
+    std::vector<Token> tokenize(const std::string& source, int file) { return Lexer(source, file).run(); }
 
 }  // namespace rp

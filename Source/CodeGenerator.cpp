@@ -25,6 +25,7 @@ namespace rp {
         const std::vector<Signature>& signatures() {
             static const std::vector<Signature> table = {
                 {"rp_run", "i32", {"ptr", "ptr", "ptr", "i64"}},
+                {"rp_source", "void", {"ptr", "i64", "ptr", "i64"}},
                 {"rp_operand", "ptr", {}},
                 {"rp_path", "ptr", {"ptr", "i64", "i32", "i32"}},
                 {"rp_segment", "void", {"ptr", "i32", "ptr", "i64"}},
@@ -117,9 +118,15 @@ namespace rp {
         // 调用次序与 Interpreter 相同，两处须一起修改。求值函数把结果放入临时值 out
         class CodeGenerator {
           public:
-            std::string generate(const Program& program, const std::string& filename, const std::string& source) {
+            std::string generate(const Program& program, const Sources& sources) {
+                const auto& [filename, source] = sources[0];
                 std::string file = constant(filename);
                 std::string text = constant(source);
+                prepare([&] {
+                    for (size_t i = 1; i < sources.size(); ++i) {
+                        call("rp_source", {constant(sources[i].name), size(sources[i].name), constant(sources[i].text), size(sources[i].text)});
+                    }
+                });
                 std::string functions = generateDefinitions(program);
                 functions += "\n" + generateFunction("@rp_main", program, "  call void @rp_prepare()\n");
                 // 只生成用到的标准库函数，其中又会用到别的
@@ -405,7 +412,8 @@ namespace rp {
 
             static std::string number(long long value) { return std::to_string(value); }
             static std::string size(const std::string& text) { return std::to_string(text.size()); }
-            static std::string line(Location location) { return std::to_string(location.line); }
+            // 行号的高位是文件的次序，与 RuntimeApi 的 at 对应
+            static std::string line(Location location) { return std::to_string(location.line + (location.file << 20)); }
             static std::string column(Location location) { return std::to_string(location.column); }
 
             std::string global(const std::string& definition) {
@@ -1186,8 +1194,8 @@ namespace rp {
 
     }  // namespace
 
-    std::string generateIR(const Program& program, const std::string& filename, const std::string& source) {
-        return CodeGenerator().generate(program, filename, source);
+    std::string generateIR(const Program& program, const Sources& sources) {
+        return CodeGenerator().generate(program, sources);
     }
 
 }  // namespace rp

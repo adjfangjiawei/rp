@@ -40,15 +40,15 @@ int main(int argc, char* argv[]) {
         std::cerr << "错误: 无法打开文件 " << input << '\n';
         return 1;
     }
-    std::string source(std::istreambuf_iterator<char>(file), {});
+    rp::Sources sources{{input, {std::istreambuf_iterator<char>(file), {}}}};
 
     try {
-        rp::Program program = rp::parse(source);
+        rp::Program program = rp::parse(sources);
         if (!compile) {
             rp::Interpreter(std::cout).run(program);
             return 0;
         }
-        std::string code = rp::generateIR(program, input, source);
+        std::string code = rp::generateIR(program, sources);
         if (output.empty()) {
             std::cout << code;
             return 0;
@@ -62,7 +62,7 @@ int main(int argc, char* argv[]) {
         }
     } catch (const rp::Error& error) {
         std::cout.flush();
-        rp::report(std::cerr, input, source, error);
+        rp::report(std::cerr, sources, error);
         return 1;
     }
     return 0;

@@ -2,6 +2,9 @@
 
 #include <algorithm>
 #include <charconv>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <optional>
@@ -44,7 +47,7 @@ namespace rp {
 
         bool isVariable(const Token& token) {
             if (token.kind != TokenKind::Word) return false;
-            for (const char* reserved : {"print", "json", "while", "if", "else", "bind", "global", "struct", "enum", "meta", "true", "false", "null", "none"}) {
+            for (const char* reserved : {"print", "json", "while", "if", "else", "bind", "global", "struct", "enum", "import", "meta", "true", "false", "null", "none"}) {
                 if (token.text == reserved) return false;
             }
             return true;
@@ -57,6 +60,20 @@ namespace rp {
 
         constexpr size_t maxNameSize = 10000;
         constexpr size_t maxArrows = 100;
+        constexpr size_t maxFiles = 1000;
+
+        // 被 import 的文件，写法与结构体的内容相同，整个程序中只有一个实例，放在名为 variable 的变量中
+        struct Module {
+            std::shared_ptr<StructDef> structure;  // 正在解析时为空
+            std::string variable;
+        };
+
+        // 主程序和各个模块的解析器共用
+        struct Modules {
+            Sources& sources;
+            std::map<std::filesystem::path, Module> loaded;
+            Program pending;  // 建立实例的语句，被依赖的模块在前
+        };
 
         class Parser {
           public:
@@ -64,10 +81,29 @@ namespace rp {
             using Library = std::map<std::string, std::map<size_t, const Function*>>;
 
             explicit Parser(const std::string& source, Library* library = nullptr) : tokens(tokenize(source)), library(library) {}
+            Parser(Modules& modules, size_t file)
+                : tokens(tokenize(modules.sources[file].text, static_cast<int>(file))), library(nullptr), modules(&modules), file(file) {}
 
             Program run() {
                 Program program = parseStatements();
                 if (peek().kind != TokenKind::End) fail("多余的 '}'");
+                finish();
+                return program;
+            }
+
+            // 整个文件是一个模块
+            std::shared_ptr<StructDef> runModule(const std::string& name) {
+                auto definition = std::make_shared<StructDef>();
+                definition->name = definition->init.name = name;
+                definition->init.location = peek().location;
+                module = definition.get();
+                parseMembers(*definition);
+                finish();
+                return definition;
+            }
+
+          private:
+            void finish() {
                 for (const PendingCall& call : calls) {
                     if (auto existing = call.call.lock()) resolveCall(*existing, *call.scope);
                 }
@@ -76,10 +112,8 @@ namespace rp {
                         parameter.viewed = !parameter.output && isViewed(parameter.name, body);
                     }
                 }
-                return program;
             }
 
-          private:
             struct DepthGuard {
                 int& depth;
 
@@ -96,6 +130,9 @@ namespace rp {
                 Function* function;
                 size_t begin, end;
             };
+            Modules* modules = nullptr;   // 正在解析标准库时为空
+            size_t file = 0;              // 正在解析的文件在 Sources 中的次序
+            StructDef* module = nullptr;  // 正在解析模块时，由整个文件构成的结构体
             std::vector<FunctionBody> bodies;  // 标准库的各个函数，全部解析完后确定哪些参数不必复制
             size_t index = 0;
             int depth = 0;
@@ -107,14 +144,16 @@ namespace rp {
             int parentheses = 0;  // 所在的括号层数
             bool inMember = false;  // 正在解析结构体变量的初值
 
-            // 名字的定义，四者之一；枚举的一项是 enumeration 和 member
+            // 名字的定义，四者之一；枚举的一项是 enumeration 和 member，模块是 structure 和 variable
             struct Entity {
                 std::shared_ptr<Function> function;
                 std::shared_ptr<StructDef> structure;
                 std::shared_ptr<EnumType> enumeration;
                 std::optional<size_t> member;
+                std::string variable = {};
 
-                bool isType() const { return structure || (enumeration && !member); }
+                bool isModule() const { return !variable.empty(); }
+                bool isType() const { return !isModule() && (structure || (enumeration && !member)); }
                 explicit operator bool() const { return function || structure || enumeration; }
             };
 
@@ -199,7 +238,7 @@ namespace rp {
                 if (!isVariable(peek(offset))) return {};
                 Entity entity = find(peek(offset).text, scope);
                 length = 1;
-                while (entity.isType() && peek(offset + length).is(".") && peek(offset + length + 1).kind == TokenKind::Word) {
+                while ((entity.isType() || entity.isModule()) && peek(offset + length).is(".") && peek(offset + length + 1).kind == TokenKind::Word) {
                     const std::string& name = peek(offset + length + 1).text;
                     Entity nested;
                     if (entity.structure) {
@@ -239,7 +278,7 @@ namespace rp {
                     if (old.function && entity.function) {
                         throw Error(location, "函数 '" + name + "' 已定义；若是调用，请写成 " + name + "(...)");
                     }
-                    if (old.structure && entity.structure) throw Error(location, "结构体 '" + name + "' 已定义");
+                    if (old.structure && entity.structure && !old.isModule() && !entity.isModule()) throw Error(location, "结构体 '" + name + "' 已定义");
                     throw Error(location, "'" + name + "' 已是" + describe(old) + "的名字");
                 }
                 if (scope->structure) {
@@ -257,12 +296,14 @@ namespace rp {
 
             static const char* describe(const Entity& entity) {
                 if (entity.member) return "枚举中一项";
+                if (entity.isModule()) return "模块";
                 return entity.function ? "函数" : entity.structure ? "结构体" : "枚举";
             }
 
-            // 枚举和其中的各项是固定的，不能作变量
+            // 枚举和其中的各项、模块是固定的，不能作变量
             void rejectEnum(const std::string& name, Location location) const {
                 const Entity entity = find(name, scope);
+                if (entity.isModule()) throw Error(location, "'" + name + "' 是模块，不能作变量；它的成员写作 " + name + ".名字");
                 if (!entity.enumeration) return;
                 if (entity.member) throw Error(location, "'" + name + "' 是枚举中的一项，不能作变量");
                 throw Error(location, "'" + name + "' 是枚举，应写作 " + name + "." + entity.enumeration->members[0].name);
@@ -294,6 +335,12 @@ namespace rp {
                 while (true) {
                     if (accept(";") || accept(",")) continue;
                     if (peek().kind == TokenKind::End || peek().is("}")) return statements;
+                    if (isImport()) {
+                        parseImport();
+                        for (Stmt& stmt : modules->pending) statements.push_back(std::move(stmt));
+                        modules->pending.clear();
+                        continue;
+                    }
                     const bool global = peek().isWord("global");
                     if (global && parseGlobal()) continue;
                     (global && current ? current->init : statements).push_back(parseStatement());
@@ -632,36 +679,114 @@ namespace rp {
                 if (accept("↑")) {
                     size_t length = 0;
                     const Entity base = entityAt(0, length);
-                    if (!base.structure) fail("'↑' 后应为已定义的结构体");
+                    if (!base.structure || base.isModule()) fail("'↑' 后应为已定义的结构体");
                     if (!base.structure->complete) fail("结构体 '" + base.structure->name + "' 还没有定义完，不能继承它");
                     definition->base = base.structure;
                     index += length;
                 }
                 expect("{");
-
-                DepthGuard guard(*this);
-                const StructDef* outerStructure = std::exchange(structure, definition.get());
-                Scope* outerScope = std::exchange(scope, newScope(scope, definition.get()));
-                definition->init.owner = structure;
-                inheritGlobals(definition->init);
-                bool isPublic = false;  // 在两行单独的 ↑ 之间
-                while (!accept("}")) {
-                    if (!accept(";") && !accept(",")) parseMember(*definition, isPublic);
-                }
-                structure = outerStructure;
-                scope = outerScope;
-                definition->complete = true;
-
-                std::set<std::string> visible;
-                for (const StructDef* part = definition.get(); part; part = part->base.get()) {
-                    for (const StructDef::Field& field : part->fields) {
-                        if (field.isPublic || part == definition.get()) visible.insert(field.name);
-                    }
-                }
-                definition->init.members = visible;
-                for (const auto& method : definition->methods) setMembers(*method, visible);
+                parseMembers(*definition);
+                expect("}");
                 return definition;
             }
+
+            // 各个成员，到 '}' 或文件结尾为止
+            void parseMembers(StructDef& definition) {
+                DepthGuard guard(*this);
+                const StructDef* outerStructure = std::exchange(structure, &definition);
+                Scope* outerScope = std::exchange(scope, newScope(scope, &definition));
+                definition.init.owner = structure;
+                inheritGlobals(definition.init);
+                bool isPublic = false;  // 在两行单独的 ↑ 之间
+                while (!peek().is("}") && peek().kind != TokenKind::End) {
+                    if (!accept(";") && !accept(",")) parseMember(definition, isPublic);
+                }
+                if (&definition == module && peek().is("}")) fail("多余的 '}'");
+                structure = outerStructure;
+                scope = outerScope;
+                definition.complete = true;
+
+                std::set<std::string> visible;
+                for (const StructDef* part = &definition; part; part = part->base.get()) {
+                    for (const StructDef::Field& field : part->fields) {
+                        if (field.isPublic || part == &definition) visible.insert(field.name);
+                    }
+                }
+                definition.init.members = visible;
+                for (const auto& method : definition.methods) setMembers(*method, visible);
+            }
+
+            // ---- 模块 ----
+
+            // import 几何、import "lib/几何.rp"，或另起名字：g=import 几何
+            bool isImport() const {
+                return peek().isWord("import") || (isVariable(peek()) && peek(1).is("=") && peek(2).isWord("import") &&
+                                                     peek(2).location.line == peek().location.line);
+            }
+
+            void parseImport() {
+                if (blocks > 0 || inits > 0 || current || structure != module || !modules) fail("import 只能写在文件的最外层");
+                const Location location = peek().location;
+                std::string name;
+                if (isVariable(peek())) {
+                    name = next().text;
+                    next();
+                }
+                next();
+                const Token& target = next();
+                if ((target.kind != TokenKind::String && !isVariable(target)) || target.text.empty()) {
+                    throw Error(target.location, "import 后应为模块的名字，或加引号的路径");
+                }
+                std::filesystem::path path(target.text);
+                if (path.extension() != ".rp") path += ".rp";
+                if (name.empty()) {
+                    name = path.stem().string();
+                    const std::vector<Token> words = tokenize(name);
+                    if (words.size() != 2 || !isVariable(words[0]) || words[0].text != name) {
+                        throw Error(target.location, "'" + name + "' 不能作名字，应写作 名字=import \"" + target.text + "\"");
+                    }
+                }
+                const Module& loaded = load(std::filesystem::path(modules->sources[file].name).parent_path() / path, target.location);
+                define(name, {nullptr, loaded.structure, nullptr, {}, loaded.variable}, location);
+                // 此后定义的函数都能使用
+                globals.insert(loaded.variable);
+                if (module) module->init.outer.insert(loaded.variable);
+            }
+
+            // 每个文件只解析一次
+            const Module& load(const std::filesystem::path& path, Location location) {
+                const std::string name = path.lexically_normal().string();
+                std::error_code error;
+                if (!std::filesystem::is_regular_file(path, error)) throw Error(location, "找不到模块 " + name);
+                auto [entry, inserted] = modules->loaded.try_emplace(std::filesystem::canonical(path, error));
+                Module& loaded = entry->second;
+                if (!inserted) {
+                    if (!loaded.structure) throw Error(location, "模块 " + name + " 正在导入，不能互相导入");
+                    return loaded;
+                }
+                if (modules->sources.size() >= maxFiles) throw Error(location, "导入的模块过多");
+                std::ifstream input(path, std::ios::binary);
+                if (!input) throw Error(location, "无法打开模块 " + name);
+                const size_t index = modules->sources.size();
+                modules->sources.push_back({name, {std::istreambuf_iterator<char>(input), {}}});
+                DepthGuard guard(*this);
+                Parser parser(*modules, index);
+                parser.depth = depth;
+                auto structure = parser.runModule(path.stem().string());
+
+                // 源码中不可能写出这样的变量名
+                loaded.variable = "import " + std::to_string(index);
+                AssignStmt create;
+                create.target = Path{loaded.variable, {}, location};
+                create.value = typedValue({nullptr, structure, nullptr, {}}, nullptr, location);
+                modules->pending.push_back({StructStmt{structure}});
+                modules->pending.push_back({std::move(create)});
+                loaded.structure = std::move(structure);
+                return loaded;
+            }
+
+            // 当前位置是模块的成员，如 几何.面积：返回保存模块实例的变量
+            std::string moduleVariable() const { return peek(1).is(".") ? find(peek().text, scope).variable : ""; }
 
             // 函数及其中定义的函数里可以直接使用的结构体变量，与参数同名的除外
             static void setMembers(Function& function, const std::set<std::string>& visible) {
@@ -675,6 +800,7 @@ namespace rp {
             // 可见性写在左侧：↑ a、↑ get r ↑{}，↑ 是公有，↓ 是私有，都不写则由 section 决定；变量也可写在右侧：a ↑。
             // 单独一行的 ↑ 使 section 反转。紧挨着名字的 ↑ 是重写基结构体的函数
             void parseMember(StructDef& definition, bool& section) {
+                if (isImport()) return parseImport();
                 bool isPublic = section;
                 const bool leading = isArrow(peek());
                 if (leading) {
@@ -703,7 +829,10 @@ namespace rp {
                     type = entityAt(0, length);
                     index += length;
                 }
-                if (!isVariable(peek())) fail(peek().isWord("global") ? "global 不能用于结构体的变量" : "此处应为结构体的成员");
+                if (!isVariable(peek())) {
+                    if (&definition == module) fail("此处应为模块的成员：变量、函数、结构体、枚举或 import");
+                    fail(peek().isWord("global") ? "global 不能用于结构体的变量" : "此处应为结构体的成员");
+                }
                 const Token& token = next();
                 const std::string& name = token.text;
                 rejectEnum(name, token.location);
@@ -946,6 +1075,7 @@ namespace rp {
                 }
                 if (call.method) return;  // 参数在执行时检查
                 const Entity entity = find(call.name, &scope);
+                if (entity.isModule()) throw Error(call.location, "'" + call.name + "' 是模块，不能调用");
                 if (entity.structure) {
                     create(call, *entity.structure);
                     return;
@@ -1020,7 +1150,7 @@ namespace rp {
                         result->second = Parser(librarySource, &result->first).run();
                     } catch (const Error& error) {
                         std::ostringstream message;
-                        report(message, "标准库", librarySource, error);
+                        report(message, {{"标准库", librarySource}}, error);
                         throw std::logic_error(message.str());
                     }
                     return result;
@@ -1270,8 +1400,9 @@ namespace rp {
             }
 
             Path parseLeft(const Name& name) {
-                checkName(name.text, peek().location);
-                Path path{name.text, {}, peek().location};
+                const std::string variable = name.length == 1 ? moduleVariable() : "";
+                if (variable.empty()) checkName(name.text, peek().location);
+                Path path{variable.empty() ? name.text : variable, {}, peek().location};
                 index += name.length;
                 parseSegments(path);
                 return path;
@@ -1316,6 +1447,10 @@ namespace rp {
             Path parseWord() {
                 Location location = peek().location;
                 if (!isWrapped()) {
+                    if (std::string variable = moduleVariable(); !variable.empty()) {
+                        next();
+                        return Path{std::move(variable), {}, location};
+                    }
                     checkName(peek().text, location);
                     return Path{next().text, {}, location};
                 }
@@ -1681,7 +1816,7 @@ namespace rp {
                         // 箭头优先于点号，因此只取变量本身，后面的 .x 作用于整个结果；
                         // 以 → 或 ← 结尾时与单独的 a→b.x 一致，右侧是完整的路径
                         Location location = peek().location;
-                        bool whole = horizontal || element || step.ops.back() == arrow::swap;
+                        bool whole = !moduleVariable().empty() || horizontal || element || step.ops.back() == arrow::swap;
                         if (isPair(pathLength())) {
                             step.amount = parsePairs(makeExpr(location, parsePath()));
                         } else {
@@ -1921,7 +2056,10 @@ namespace rp {
                 size_t length = 0;
                 const Entity entity = entityAt(0, length);
                 MetaExpr meta;
-                if (entity.structure && peek(length).is("}")) {
+                if (entity.isModule() && peek(length).is("}")) {
+                    meta.value = makeExpr(peek().location, Path{entity.variable, {}, peek().location});
+                    index += length;
+                } else if (entity.structure && peek(length).is("}")) {
                     meta.value = typedValue(entity, nullptr, peek().location);
                     index += length;
                 } else {
@@ -2032,6 +2170,17 @@ namespace rp {
 
     }  // namespace
 
-    Program parse(const std::string& source) { return Parser(source).run(); }
+    Program parse(Sources& sources) {
+        Modules modules{sources, {}, {}};
+        std::error_code error;
+        const std::filesystem::path main = std::filesystem::canonical(sources[0].name, error);
+        if (!error) modules.loaded.try_emplace(main);  // 主程序不能作为模块
+        return Parser(modules, 0).run();
+    }
+
+    Program parse(const std::string& source) {
+        Sources sources{{"", source}};
+        return parse(sources);
+    }
 
 }  // namespace rp

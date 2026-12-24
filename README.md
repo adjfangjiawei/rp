@@ -22,6 +22,7 @@ enum h{Dog,Cat} h j=h.Dog print len(str(j))  // 5
 cmake -S . -B Build && cmake --build Build
 ./Build/bin/rpc Example/demo.rp
 ./Build/bin/rpc Example/词频统计.rp
+./Build/bin/rpc Example/模块.rp        # 用到 Example/几何.rp
 ctest --test-dir Build
 ```
 
