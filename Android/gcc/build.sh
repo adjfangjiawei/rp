@@ -194,10 +194,10 @@ android_gcc() {
 package() {
     local tree=$output/tree cross=$output/cross install=$output/install/gcc private=lib/gcc/$target/$version
     rm -rf "$tree" "$output/lib" "$output/gcc.zip"
-    mkdir -p "$tree/$private" "$tree/$target/include" "$tree/$target/lib" "$output/lib"
+    mkdir -p "$tree/$private" "$tree/include" "$tree/$target/lib" "$output/lib"
     cp -r "$cross/sysroot" "$tree"
     cp -r "$cross/$private"/{include,include-fixed,libgcc.a} "$tree/$private"
-    cp -r "$cross/$target/include/c++" "$tree/$target/include"
+    cp -r "$cross/$target/include/c++" "$tree/include"  # 手机上的 g++ 不是交叉编译器，从这里寻找
     find "$cross/$target" -name 'libstdc++.a' -o -name 'libstdc++exp.a' -o -name 'libsupc++.a' | xargs cp -t "$tree/$target/lib"  # 在 lib 或 lib64 中
     "$cross/bin/$target-strip" -g "$tree/$private/libgcc.a" "$tree/$target"/lib/*.a
     [ ! -d "$install/$target/lib/ldscripts" ] || cp -r "$install/$target/lib/ldscripts" "$tree/$target/lib"
