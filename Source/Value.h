@@ -3,6 +3,7 @@
 #include <deque>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <variant>
 #include <vector>
@@ -18,6 +19,7 @@ namespace rp {
     struct Object;
     struct Tuple;
     struct Set;
+    struct Struct;
 
     // 对从未有过的变量作缺省赋值 a= 得到的空值
     struct None {
@@ -27,15 +29,16 @@ namespace rp {
     // rp 的值，未赋值的变量为整数0。C++ 层面的复制只共享数组和对象，深拷贝用 copyInto
     struct Value {
         std::variant<long long, double, bool, std::nullptr_t, std::string, std::shared_ptr<Array>,
-                     std::shared_ptr<Object>, std::shared_ptr<Tuple>, None, std::shared_ptr<Set>>
+                     std::shared_ptr<Object>, std::shared_ptr<Tuple>, None, std::shared_ptr<Set>, std::shared_ptr<Struct>>
             data = 0LL;
 
         Array* array() const;
         Object* object() const;
         Tuple* tuple() const;
         Set* set() const;
+        Struct* instance() const;
         bool isNone() const { return std::holds_alternative<None>(data); }
-        bool isContainer() const { return array() || object() || tuple() || set(); }
+        bool isContainer() const { return array() || object() || tuple() || set() || instance(); }
         const char* typeName() const;
     };
 
@@ -101,6 +104,30 @@ namespace rp {
 
       private:
         std::unordered_set<std::string> identities;  // 每个元素的 identityOf
+    };
+
+    struct StructType {
+        struct Field {
+            std::string name;
+            bool isPublic;
+            const StructType* owner;  // 声明它的结构体，私有时只有其中的函数可以访问
+        };
+        std::string name;
+        const StructType* base = nullptr;
+        std::vector<Field> fields;  // 基结构体的在前，名字不重复
+
+        const Field* findField(const std::string& name) const;
+    };
+
+    // 结构体的一个实例，变量的个数固定
+    struct Struct {
+        const StructType* type;
+        std::unordered_map<std::string, Ref> fields;
+        bool visiting = false;
+
+        explicit Struct(const StructType* type) : type(type) {}
+        Struct(const Struct&) = delete;
+        ~Struct();
     };
 
     // 登记可能构成循环引用的单元，析构时断开它们，否则引用计数无法释放

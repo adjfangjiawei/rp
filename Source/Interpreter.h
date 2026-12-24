@@ -21,7 +21,11 @@ namespace rp {
         std::unordered_map<const void*, Runtime::Scope*> scopes;  // 以 Function 或 Header 的地址为键
 
         void run(const Stmt& stmt);
+        std::unordered_map<const StructDef*, Runtime::Type*> types;
+
         bool initialize(const Header& header);              // 返回是否需要恢复
+        Runtime::Scope* scopeOf(const Function& function);
+        Runtime::Type* typeOf(const StructDef& structure);
         Runtime::Scope* declare(const Function& function);  // 首次声明或调用时执行其中的 global 语句
         void runRange(const WhileStmt& loop);
         void assign(const AssignStmt& stmt);
@@ -35,6 +39,8 @@ namespace rp {
         bool adjustInteger(const ArrowStep& step, Value* result);  // 整数变量的 a↑、a↑b、a↓、a↓b，不适用时返回 false
         Value evaluateArrow(const ArrowExpr& chain, bool needResult);
         Value evaluateCall(const Call& call);
+        Value evaluateMethod(const Call& call);
+        Value create(const StructDef& structure, Location location);
         Value evaluateFlow(const FlowExpr& flow, bool needResult);
 
         // 字面量及其元素。linking 为真时处于 bind 之内，变量按引用放入

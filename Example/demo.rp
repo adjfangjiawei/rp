@@ -43,3 +43,5 @@ a={1,2} a←←←3 a→→→1 print a↑↑ // {{,},{2},{3},{2,3}}
 a={1,2} b={2,3} print a+b print a-b print a*b // {1,2,3} {1} {2}
 add a↓,b↓,r↑{r=a+b} add(1,2,x) print x print add(x,4) // 3 7
 global n cnt{n↑} next r↑{global n=0 n↑ r=n} cnt print n next() print next() // 1 2
+struct shape{w ↑=2;area ↑ r↑{r=w*w} show ↑{print area()}} struct cube↑shape{area↑ r↑{r=shape.area()*6}}
+s=shape() c=cube() c.w=3 s.show() c.show() print c // 4 54 cube{w:3}

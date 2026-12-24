@@ -42,7 +42,7 @@ namespace rp {
 
         bool isVariable(const Token& token) {
             if (token.kind != TokenKind::Word) return false;
-            for (const char* reserved : {"print", "json", "while", "if", "else", "bind", "global", "true", "false", "null", "none"}) {
+            for (const char* reserved : {"print", "json", "while", "if", "else", "bind", "global", "struct", "true", "false", "null", "none"}) {
                 if (token.text == reserved) return false;
             }
             return true;
@@ -92,6 +92,8 @@ namespace rp {
 
             std::map<std::string, std::shared_ptr<Function>> functions;
             std::vector<std::weak_ptr<Call>> calls;  // 退回重新解析时，作废的调用随之释放
+            std::map<std::string, std::shared_ptr<StructDef>> structs;
+            const StructDef* structure = nullptr;    // 正在解析的结构体
             std::set<std::string> globals;           // 最外层已写过 global 的变量
             Function* current = nullptr;             // 正在解析的函数
             Header* header = nullptr;                // 正在解析它的初始化
@@ -187,6 +189,7 @@ namespace rp {
                     next();
                     return parseJson();
                 }
+                if (peek().isWord("struct")) return parseStruct();
                 if (peek().isWord("while")) {
                     next();
                     DepthGuard guard(*this);
@@ -246,11 +249,11 @@ namespace rp {
             // ---- 函数 ----
 
             // 名字后面是参数和 '{'：dog{、dog a↑,b↓{，也可写作 dog(a↑,b↓){
-            bool isDefinition() const {
-                size_t i = 1;
+            // tight 为真时参数的箭头必须紧挨着：结构体中隔开的 ↑ ↓ 是下一个成员的可见性
+            bool isDefinition(size_t i = 1, bool tight = false) const {
                 const bool wrapped = peek(i).is("(");
                 if (wrapped) ++i;
-                while (isVariable(peek(i))) {
+                while (isVariable(peek(i)) && !(tight && (!isArrow(peek(i + 1)) || peek(i + 1).spaced))) {
                     i += isArrow(peek(i + 1)) ? 2 : 1;
                     if (!peek(i).is(",")) break;
                     ++i;
@@ -267,7 +270,15 @@ namespace rp {
                 if (!functions.emplace(function->name, function).second) {
                     fail("函数 '" + function->name + "' 已定义；若是调用，请写成 " + function->name + "(...)");
                 }
+                if (structs.count(function->name)) fail("'" + function->name + "' 已是结构体的名字");
                 next();
+                parseFunction(*function);
+                return {FunctionStmt{std::move(function)}};
+            }
+
+            // 名字之后的参数和函数体
+            void parseFunction(Function& target) {
+                Function* function = &target;
                 const bool wrapped = accept("(");
                 while (isVariable(peek())) {
                     for (const Function::Parameter& parameter : function->parameters) {
@@ -282,10 +293,139 @@ namespace rp {
                 DepthGuard guard(*this);
                 function->outer = globals;
                 for (const Function::Parameter& parameter : function->parameters) function->outer.erase(parameter.name);
-                current = function.get();
+                current = function;
                 function->body = parseBody();
                 current = nullptr;
-                return {FunctionStmt{std::move(function)}};
+            }
+
+            // ---- 结构体 ----
+
+            // struct j{a ↑;b ↓=5;get ↑ r↑{r=b}}，struct p↑j{get↑ r↑{r=1}}
+            Stmt parseStruct() {
+                if (blocks > 0 || inits > 0) fail("结构体只能定义在最外层");
+                next();
+                if (!isVariable(peek())) fail("struct 后应为结构体的名字");
+                auto definition = std::make_shared<StructDef>();
+                definition->name = peek().text;
+                definition->init.name = peek().text;
+                definition->init.location = peek().location;
+                if (structs.count(definition->name)) fail("结构体 '" + definition->name + "' 已定义");
+                if (functions.count(definition->name)) fail("'" + definition->name + "' 已是函数的名字");
+                next();
+                if (accept("↑")) {
+                    auto base = structs.find(peek().text);
+                    if (base == structs.end()) fail("'↑' 后应为已定义的结构体");
+                    definition->base = base->second;
+                    next();
+                }
+                structs.emplace(definition->name, definition);
+                expect("{");
+
+                Nesting nesting(blocks);
+                structure = definition.get();
+                definition->init.outer = globals;
+                while (!accept("}")) {
+                    if (!accept(";") && !accept(",")) parseMember(*definition);
+                }
+                structure = nullptr;
+
+                std::set<std::string> visible;
+                for (const StructDef* part = definition.get(); part; part = part->base.get()) {
+                    for (const StructDef::Field& field : part->fields) {
+                        if (field.isPublic || part == definition.get()) visible.insert(field.name);
+                    }
+                }
+                definition->init.members = visible;
+                for (const auto& method : definition->methods) {
+                    method->members = visible;
+                    for (const Function::Parameter& parameter : method->parameters) method->members.erase(parameter.name);
+                }
+                return {StructStmt{std::move(definition)}};
+            }
+
+            // 名字之后隔开的 ↑ 是公有，↓ 是私有，默认私有；紧挨着的 ↑ 是重写基结构体的函数
+            void parseMember(StructDef& definition) {
+                if (!isVariable(peek())) fail(peek().isWord("global") ? "global 不能用于结构体的变量" : "此处应为结构体的成员");
+                const Token& token = next();
+                const std::string& name = token.text;
+                bool isPublic = false;
+                bool overriding = false;
+                if (isArrow(peek()) && peek().spaced) {
+                    isPublic = next().is("↑");
+                } else if (isArrow(peek())) {
+                    const std::string arrow = peek().text;
+                    if (arrow != "↑" || !isDefinition(1, true)) {
+                        fail("名字与 '" + arrow + "' 之间要有空格，如 " + name + " " + arrow + "；'a↑{...}' 是重写基结构体的函数 a");
+                    }
+                    overriding = true;
+                    next();
+                }
+
+                const Function* inherited = nullptr;
+                const StructDef::Field* baseField = nullptr;
+                for (const StructDef* part = definition.base.get(); part; part = part->base.get()) {
+                    if (!inherited) inherited = part->findOwn(name);
+                    for (const StructDef::Field& field : part->fields) {
+                        if (field.name == name) baseField = &field;
+                    }
+                }
+
+                const bool sameLine = peek().location.line == tokens[index - 1].location.line;
+                if (!isDefinition(0, true) || (!sameLine && !peek().is("{"))) {
+                    for (const StructDef::Field& field : definition.fields) {
+                        if (field.name == name) throw Error(token.location, "变量 '" + name + "' 重复");
+                    }
+                    if (baseField) throw Error(token.location, "基结构体中已有变量 '" + name + "'");
+                    definition.fields.push_back({name, isPublic});
+                    if (!peek().is("=")) return;
+                    current = &definition.init;
+                    definition.init.body.push_back(parseAssignment(Path{name, {}, token.location}));
+                    current = nullptr;
+                    return;
+                }
+
+                if (definition.findOwn(name)) throw Error(token.location, "函数 '" + name + "' 重复");
+                if (overriding && !inherited && !baseField) {
+                    throw Error(token.location, "没有可以重写的函数 '" + name + "'；公有函数写作 '" + name + " ↑{...}'");
+                }
+                if (!overriding && inherited) {
+                    throw Error(token.location, "基结构体中已有函数 '" + name + "'，重写时写作 '" + name + "↑{...}'");
+                }
+                auto method = std::make_shared<Function>();
+                method->name = name;
+                method->location = token.location;
+                method->isPublic = !overriding ? isPublic : inherited ? inherited->isPublic : baseField->isPublic;
+                definition.methods.push_back(method);
+                parseFunction(*method);
+            }
+
+            // 结构体的函数中直接写名字时可以用到的函数；introduced 为最初声明它的结构体
+            static const Function* findMethod(const StructDef* type, const std::string& name, const StructDef*& introduced) {
+                const Function* found = nullptr;
+                for (const StructDef* part = type; part; part = part->base.get()) {
+                    const Function* method = part->findOwn(name);
+                    if (!method) continue;
+                    if (!found) found = method;
+                    introduced = part;
+                }
+                return found;
+            }
+
+            // 基结构体的私有变量在派生结构体中不可见；当作局部变量容易出错，因此报告
+            void checkName(const std::string& name, Location location) const {
+                if (!structure) return;
+                if (current) {
+                    for (const Function::Parameter& parameter : current->parameters) {
+                        if (parameter.name == name) return;
+                    }
+                }
+                for (const StructDef* part = structure->base.get(); part; part = part->base.get()) {
+                    for (const StructDef::Field& field : part->fields) {
+                        if (field.name == name && !field.isPublic) {
+                            throw Error(location, "'" + name + "' 是基结构体 " + part->name + " 的私有变量");
+                        }
+                    }
+                }
             }
 
             // dog(…)，左括号紧挨着名字
@@ -295,21 +435,37 @@ namespace rp {
 
             // 单独成句时可省略括号：dog x,5,y；这样才知道参数的个数，因此函数须已在前面定义
             bool isPlainCall() const {
-                auto it = functions.find(peek().text);
-                if (it == functions.end()) return false;
+                const Function* function = plainFunction(peek().text);
+                if (!function) return false;
                 const Token& after = peek(1);
                 const bool sameLine = after.location.line == peek().location.line;
-                if (it->second->parameters.empty()) return endsStatement(1);
+                if (function->parameters.empty()) return endsStatement(1);
                 if (!sameLine || !after.spaced || after.is("{") || after.isWord("bind")) return false;
                 if (after.is("-")) return !peek(2).spaced;
                 if (after.kind == TokenKind::Word) return true;
                 return after.kind == TokenKind::Number || after.kind == TokenKind::String || after.is("(") || after.is("[") || after.is("@");
             }
 
+            const Function* plainFunction(const std::string& name) const {
+                const StructDef* introduced = nullptr;
+                if (const Function* method = findMethod(structure, name, introduced)) return method;
+                auto it = functions.find(name);
+                return it == functions.end() ? nullptr : it->second.get();
+            }
+
+            std::shared_ptr<Call> makeCall(const Token& name) {
+                auto call = std::make_shared<Call>();
+                call->name = name.text;
+                call->location = name.location;
+                call->inside = structure;
+                return call;
+            }
+
             ExprPtr parsePlainCall() {
                 const Token& name = next();
-                const size_t count = functions.at(name.text)->parameters.size();
-                auto call = std::make_shared<Call>(Call{name.text, name.location, {}, true});
+                const size_t count = plainFunction(name.text)->parameters.size();
+                auto call = makeCall(name);
+                call->statement = true;
                 for (size_t i = 0; i < count; ++i) {
                     if (i > 0) expect(",");
                     call->args.push_back(parseExpression());
@@ -320,27 +476,80 @@ namespace rp {
 
             ExprPtr parseCall() {
                 DepthGuard guard(*this);
-                const Token& name = next();
-                next();
-                auto call = std::make_shared<Call>(Call{name.text, name.location, {}});
+                auto call = makeCall(next());
+                parseArguments(*call);
+                Location location = call->location;
+                calls.push_back(call);
+                return parseSuffix(makeExpr(location, CallExpr{std::move(call)}));
+            }
+
+            // 名字后的 .dog(…)
+            bool isMethod(size_t offset = 0) const {
+                return peek(offset).is(".") && peek(offset + 1).kind == TokenKind::Word && peek(offset + 2).is("(") &&
+                       !peek(offset + 2).spaced && !isArrowGroup(offset + 2);
+            }
+
+            // 从当前变量开始的 x.k.dog(…)
+            bool isMethodPath() const { return isVariable(peek()) && isMethod(pathLength()); }
+
+            // 值后面的取值和函数调用
+            ExprPtr parseSuffix(ExprPtr value) {
+                DepthGuard guard(*this);
+                const Location start = value->location;
+                while (true) {
+                    if (isMethod()) {
+                        next();
+                        auto call = makeCall(next());
+                        call->method = true;
+                        call->base = std::move(value);
+                        auto* path = std::get_if<Path>(&call->base->node);
+                        auto named = path && path->segments.empty() ? structs.find(path->name) : structs.end();
+                        for (const StructDef* part = structure; named != structs.end() && part; part = part->base.get()) {
+                            if (part == named->second.get()) call->fixed = part;
+                        }
+                        if (call->fixed) call->base = nullptr;
+                        parseArguments(*call);
+                        calls.push_back(call);
+                        const Location location = call->location;
+                        value = makeExpr(location, CallExpr{std::move(call)});
+                        continue;
+                    }
+                    Path access{"", {}, peek().location};
+                    parseSegments(access);
+                    if (access.segments.empty()) return value;
+                    value = makeExpr(start, AccessExpr{std::move(value), std::move(access)});
+                }
+            }
+
+            void parseArguments(Call& call) {
+                expect("(");
                 const bool outer = std::exchange(inTuple, false);
                 Nesting nesting(parentheses);
                 if (!peek().is(")")) {
                     do {
-                        call->args.push_back(parseExpression());
+                        call.args.push_back(parseExpression());
                     } while (accept(","));
                 }
                 inTuple = outer;
                 expect(")");
-                calls.push_back(call);
-                ExprPtr result = makeExpr(name.location, CallExpr{std::move(call)});
-                Path access{"", {}, peek().location};
-                parseSegments(access);
-                if (access.segments.empty()) return result;
-                return makeExpr(name.location, AccessExpr{std::move(result), std::move(access)});
             }
 
             void resolveCall(Call& call) const {
+                if (call.fixed || !call.method) {
+                    const StructDef* introduced = nullptr;
+                    const Function* method = findMethod(call.fixed ? call.fixed : call.inside, call.name, introduced);
+                    if (method && !method->isPublic && introduced != call.inside) {
+                        throw Error(call.location, "'" + call.name + "' 是基结构体 " + introduced->name + " 的私有函数");
+                    }
+                    if (call.fixed && !method) throw Error(call.location, "结构体 " + call.fixed->name + " 没有函数 '" + call.name + "'");
+                    if (method) call.method = true;
+                }
+                if (call.method) return;  // 参数在执行时检查
+                if (auto it = structs.find(call.name); it != structs.end()) {
+                    if (!call.args.empty()) throw Error(call.location, "建立结构体写作 " + call.name + "()，不带参数");
+                    call.structure = it->second.get();
+                    return;
+                }
                 auto it = functions.find(call.name);
                 if (it == functions.end()) throw Error(call.location, "没有定义函数 '" + call.name + "'");
                 const Function& function = *it->second;
@@ -476,7 +685,7 @@ namespace rp {
                 bool reset = peek().location.line != equals.location.line || peek().kind == TokenKind::End ||
                              peek().is(";") || peek().is(",") || peek().is("}") || peek().is(":") ||
                              peek().isWord("print") || peek().isWord("json") || peek().isWord("while") ||
-                             peek().isWord("if") || peek().isWord("global");
+                             peek().isWord("if") || peek().isWord("global") || peek().isWord("struct");
                 if (!reset) value = parseExpression();
                 bool toValue = !target.segments.empty() && accept(":");
                 return {AssignStmt{std::move(target), std::move(value), toValue}};
@@ -565,6 +774,7 @@ namespace rp {
             }
 
             Path parseLeft(const Name& name) {
+                checkName(name.text, peek().location);
                 Path path{name.text, {}, peek().location};
                 index += name.length;
                 parseSegments(path);
@@ -603,7 +813,10 @@ namespace rp {
 
             Path parseWord() {
                 Location location = peek().location;
-                if (!isWrapped()) return Path{next().text, {}, location};
+                if (!isWrapped()) {
+                    checkName(peek().text, location);
+                    return Path{next().text, {}, location};
+                }
                 next();
                 next();
                 if (!isVariable(peek())) fail("variable() 中应为变量名");
@@ -619,6 +832,7 @@ namespace rp {
             // 从当前变量开始的路径占用的 token 数，length 为其中名字的部分
             size_t pathLength(size_t length) const {
                 while (true) {
+                    if (isMethod(length)) return length;
                     if (peek(length).is(".")) {
                         length += peek(length + 1).is("-") ? 3 : 2;
                     } else if (peek(length).is("[") && !peek(length).spaced) {
@@ -643,6 +857,7 @@ namespace rp {
 
             void parseSegments(Path& path) {
                 while (true) {
+                    if (isMethod()) return;
                     if (!peek().spaced && accept("[")) {  // 有空格的 [ 是另一个数组
                         path.segments.push_back(parseIndex());
                         continue;
@@ -684,6 +899,7 @@ namespace rp {
                 if (!isVariable(peek())) fail("json 后应为变量名");
                 Name name = scanName();
                 if (!name.error.empty()) fail(name.error);
+                checkName(name.text, peek().location);
                 Path target{name.text, {}, peek().location};
                 index += name.length;
                 if (!peek().is("{") && !peek().is("[")) fail("此处应为 '{' 或 '['");
@@ -838,7 +1054,8 @@ namespace rp {
                     next();
                 } else if (isVariable(peek())) {
                     index += pathLength();
-                    return;
+                    if (!isMethod()) return;
+                    index += 2;
                 }
                 const bool tuple = peek().is("@");
                 int open = 0;
@@ -939,8 +1156,8 @@ namespace rp {
                     // 链不跨行；"b↑ a=1" 中的 a 是下一条语句的开头
                     bool sameLine = peek().location.line == step.location.line;
                     // "b↑ f(x)" 中的调用也是下一条语句，"b↑f(x)" 才是右侧
-                    if (sameLine && isVariable(peek()) && peek().spaced && !inHeader() && (isCall() || isPlainCall())) sameLine = false;
-                    bool path = sameLine && isVariable(peek()) && !isCall() && !(peek().spaced && leftName());
+                    if (sameLine && isVariable(peek()) && peek().spaced && !inHeader() && (isCall() || isMethodPath() || isPlainCall())) sameLine = false;
+                    bool path = sameLine && isVariable(peek()) && !isCall() && !isMethodPath() && !(peek().spaced && leftName());
                     size_t length = path ? unitLength() : 1;
                     if (path && isTightRun(length, true)) {
                         Location location = peek().location;
@@ -964,7 +1181,7 @@ namespace rp {
                             step.amount = makeExpr(location, whole ? parsePath() : parseWord());
                         }
                     } else if (sameLine && (peek().kind == TokenKind::Number || peek().kind == TokenKind::String ||
-                                            peek().is("(") || isCall() ||
+                                            peek().is("(") || isCall() || isMethodPath() ||
                                             (peek().is("@") && !peek().spaced && !inTuple && horizontal))) {
                         step.amount = parsePairs(parseAtom());
                         if (isTightRun(0, false)) fail("箭头链中间的各项必须是变量");
@@ -978,10 +1195,7 @@ namespace rp {
                     chain.steps.push_back(std::move(step));
 
                     ExprPtr result = makeExpr(start, std::move(chain));
-                    Path access{"", {}, peek().location};
-                    parseSegments(access);
-                    if (access.segments.empty()) return result;
-                    return makeExpr(start, AccessExpr{std::move(result), std::move(access)});
+                    return parseSuffix(std::move(result));
                 }
             }
 
@@ -1162,7 +1376,7 @@ namespace rp {
                 const Token& token = peek();
                 if (token.kind == TokenKind::Number) return parseNumber("");
                 if (isCall()) return parseCall();
-                if (isVariable(token)) return makeExpr(token.location, parsePath());
+                if (isVariable(token)) return parseSuffix(makeExpr(token.location, parsePath()));
                 if (token.is("{")) return isObject() ? parseObject() : parseSet();
                 if (token.is("[")) return parseArray();
                 if (token.is("@")) return parseTuple();

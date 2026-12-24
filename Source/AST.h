@@ -162,14 +162,21 @@ namespace rp {
     };
 
     struct Function;
+    struct StructDef;
 
-    // 函数调用 dog(x,5,y)。省略全部输出参数时，它们从 0 开始，只用来产生结果
+    // 函数调用 dog(x,5,y)、x.dog(5)，或建立结构体的实例 j()。省略全部输出参数时，它们从 0 开始，只用来产生结果
     struct Call {
         std::string name;
         Location location;
         std::vector<ExprPtr> args;
         bool statement = false;              // 单独成句，不需要结果
         const Function* function = nullptr;  // 全部解析完后填入，因此可以先调用后定义
+
+        const StructDef* inside = nullptr;     // 写在哪个结构体的函数中
+        const StructDef* structure = nullptr;  // 要建立的结构体，同样在最后填入
+        bool method = false;                   // 结构体的函数，执行时按实例的类型查找
+        ExprPtr base;                          // x.dog() 中的 x，为空时是当前实例
+        const StructDef* fixed = nullptr;      // j.dog()：执行 j 中的函数，不管它是否已被重写
 
         inline bool omitsOutputs() const;
     };
@@ -270,9 +277,11 @@ namespace rp {
         Location location;
         std::vector<Parameter> parameters;
         std::set<std::string> outer;    // 定义之前写过 global，与外面共用的变量
+        std::set<std::string> members;  // 结构体的函数中，指当前实例的变量
         std::set<std::string> statics;  // 函数内写有 global，函数专有、各次调用共用的变量
         Program init;                   // 函数内写有 global 的语句，只在声明函数时执行一次
         Program body;
+        bool isPublic = false;  // 只用于结构体的函数
 
         size_t outputs() const {
             return static_cast<size_t>(std::count_if(parameters.begin(), parameters.end(), [](const Parameter& p) { return p.output; }));
@@ -283,8 +292,32 @@ namespace rp {
         std::shared_ptr<Function> function;
     };
 
+    // 结构体 struct p↑j{a ↑;b ↓=5;get ↑ r↑{r=b}}
+    struct StructDef {
+        struct Field {
+            std::string name;
+            bool isPublic;
+        };
+        std::string name;
+        std::shared_ptr<StructDef> base;
+        std::vector<Field> fields;                       // 不含基结构体的
+        std::vector<std::shared_ptr<Function>> methods;  // 同上
+        Function init;                                   // 依次为 fields 赋初值，建立实例时执行
+
+        const Function* findOwn(const std::string& name) const {
+            for (const auto& method : methods) {
+                if (method->name == name) return method.get();
+            }
+            return nullptr;
+        }
+    };
+
+    struct StructStmt {
+        std::shared_ptr<StructDef> structure;
+    };
+
     struct Stmt {
-        std::variant<PrintStmt, AssignStmt, BindStmt, ExprStmt, WhileStmt, IfStmt, FunctionStmt> node;
+        std::variant<PrintStmt, AssignStmt, BindStmt, ExprStmt, WhileStmt, IfStmt, FunctionStmt, StructStmt> node;
     };
 
     inline bool Call::omitsOutputs() const { return args.size() != function->parameters.size(); }

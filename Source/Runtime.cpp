@@ -100,6 +100,14 @@ namespace rp {
                 for (const Ref& item : tuple->items) result.items.push_back(makeCell(emptyOf(item->value)));
                 return {std::make_shared<Tuple>(std::move(result))};
             }
+            if (Struct* instance = value.instance()) {
+                if (instance->visiting) return {};  // 循环引用
+                instance->visiting = true;
+                auto result = std::make_shared<Struct>(instance->type);
+                for (const auto& [name, cell] : instance->fields) result->fields.emplace(name, makeCell(emptyOf(cell->value)));
+                instance->visiting = false;
+                return {std::move(result)};
+            }
             if (std::holds_alternative<long long>(value.data)) return {};
             return value;  // null、none
         }
@@ -426,16 +434,16 @@ namespace rp {
         if (!path) return {std::move(name), true, nullptr, {}};
         if (!locate(*path, false).ref) return {std::move(name), true, nullptr, *path};
         Ref cell = *locate(*path, true).ref;
-        // JSON 内部不能存放元组，因此仍算作共用
-        if (path->segments.empty()) cell->borrowed += 2;  // locals 和 outputs 各持有一次
+        // JSON 和结构体内部不能存放元组，因此仍算作共用
+        if (!isInside(*path)) cell->borrowed += 2;  // locals 和 outputs 各持有一次
         return {std::move(name), true, std::move(cell), *path};
     }
 
-    void Runtime::enter(Scope* scope, std::vector<Argument> arguments, Location location) {
+    void Runtime::enter(Scope* scope, std::vector<Argument> arguments, Location location, std::shared_ptr<Struct> self) {
         char here = 0;
         const auto used = std::abs(stack - reinterpret_cast<std::intptr_t>(&here));
         if (frames.size() >= maxDepth || used > maxStack) throw Error(location, "函数调用嵌套过深");
-        Frame frame{scope, {}, {}, location, epoch, removals};
+        Frame frame{scope, {}, {}, location, epoch, removals, std::move(self)};
         for (Argument& argument : arguments) {
             frame.locals.emplace(argument.name, argument.cell);
             if (argument.output) frame.outputs.push_back(std::move(argument));
@@ -466,7 +474,7 @@ namespace rp {
             if (argument.cell) argument.cell->borrowed = std::max(0, argument.cell->borrowed - 2);
             // 通常是同一个单元，不需要写回。例外是原来不存在，或函数内又绑定到了别的变量
             if (!argument.path || !current || current == argument.cell) continue;
-            if (!argument.path->segments.empty()) current->value = toJsonItem(current->value);
+            if (isInside(*argument.path)) current->value = toJsonItem(current->value);
             const bool existing = locate(*argument.path, false).ref;
             Ref& target = *locate(*argument.path, true).ref;
             if (existing) {
@@ -477,6 +485,100 @@ namespace rp {
             }
         }
         return result;
+    }
+
+    Runtime::Type* Runtime::newType(std::string name, const Type* base) {
+        Type& type = types.emplace_back();
+        type.name = std::move(name);
+        type.base = base;
+        if (base) type.fields = base->fields;
+        return &type;
+    }
+
+    void Runtime::addField(Type* type, std::string name, bool isPublic) { type->fields.push_back({std::move(name), isPublic, type}); }
+
+    std::shared_ptr<Struct> Runtime::create(const Type* type) {
+        auto instance = std::make_shared<Struct>(type);
+        for (const StructType::Field& field : type->fields) instance->fields.emplace(field.name, makeCell());
+        return instance;
+    }
+
+    std::vector<const Runtime::Type*> Runtime::initializers(const Type* type) {
+        std::vector<const Type*> result;
+        for (; type; type = static_cast<const Type*>(type->base)) {
+            if (type->scope) result.insert(result.begin(), type);
+        }
+        return result;
+    }
+
+    Runtime::Invocation Runtime::beginMethod(const Operand* base, const std::string& name, size_t count, const Type* fixed, bool needResult,
+                                             Location location) {
+        Invocation invocation{nullptr, nullptr, location, false, 0, {}};
+        if (!base) {
+            if (!frames.empty()) invocation.self = frames.back().self;
+            if (!invocation.self) throw Error(location, "global 语句在声明时执行，还没有实例，不能调用结构体的函数 '" + name + "'");
+        } else {
+            const Value value = view(*base);
+            if (!value.instance()) {
+                throw Error(location, std::string("只有结构体才能调用 '.") + name + "()'，这里是" + value.typeName());
+            }
+            // 函数可能修改实例，因此与输出参数一样，在初始化中先换成副本
+            const Value& target = base->isPath() ? (*locate(base->ref(), true).ref)->value : value;
+            invocation.self = std::get<std::shared_ptr<Struct>>(target.data);
+        }
+
+        const StructType* introduced = nullptr;  // 最初声明它的结构体，决定私有的范围
+        const StructType* type = fixed ? fixed : invocation.self->type;
+        for (const StructType* current = type; current; current = current->base) {
+            for (const Method& method : static_cast<const Type*>(current)->methods) {
+                if (method.name != name) continue;
+                if (!invocation.method) invocation.method = &method;
+                introduced = current;
+            }
+        }
+        if (!invocation.method) {
+            const bool field = invocation.self->type->findField(name);
+            throw Error(location, "结构体 " + type->name + (field ? " 的 '" + name + "' 是变量，不是函数" : " 没有函数 '" + name + "'"));
+        }
+        const Method& method = *invocation.method;
+        if (!method.isPublic && introduced != currentType()) {
+            throw Error(location, "'" + name + "' 是结构体 " + introduced->name + " 的私有函数");
+        }
+
+        const size_t total = method.parameters.size();
+        const auto outputs = static_cast<size_t>(
+            std::count_if(method.parameters.begin(), method.parameters.end(), [](const Method::Parameter& p) { return p.output; }));
+        if (count != total && count != total - outputs) {
+            std::string message = "函数 '" + name + "' 需要 " + std::to_string(total) + " 个参数";
+            if (outputs > 0) message += "，省略输出参数时为 " + std::to_string(total - outputs) + " 个";
+            throw Error(location, message);
+        }
+        if (outputs == 0 && needResult) throw Error(location, "函数 '" + name + "' 没有输出参数，不能作为值");
+        invocation.omitted = count != total;
+        return invocation;
+    }
+
+    void Runtime::addArgument(Invocation& invocation, const Operand& operand, Location location) {
+        const std::vector<Method::Parameter>& parameters = invocation.method->parameters;
+        while (invocation.omitted && parameters[invocation.next].output) {
+            invocation.arguments.push_back(outputArgument(parameters[invocation.next++].name, nullptr));
+        }
+        const Method::Parameter& parameter = parameters[invocation.next++];
+        if (!parameter.output) {
+            invocation.arguments.push_back(inputArgument(parameter.name, load(operand)));
+        } else if (operand.isPath()) {
+            invocation.arguments.push_back(outputArgument(parameter.name, &operand.ref()));
+        } else {
+            throw Error(location, "输出参数 '" + parameter.name + "' 处必须是变量");
+        }
+    }
+
+    void Runtime::enterMethod(Invocation& invocation) {
+        const Method& method = *invocation.method;
+        for (; invocation.next < method.parameters.size(); ++invocation.next) {
+            invocation.arguments.push_back(outputArgument(method.parameters[invocation.next].name, nullptr));
+        }
+        enter(method.scope, std::move(invocation.arguments), invocation.location, std::move(invocation.self));
     }
 
     bool Runtime::beginLocals(Scope* scope) {
@@ -525,6 +627,7 @@ namespace rp {
         if (frames.empty()) return globals;
         const Frame& frame = frames.back();
         if (!frame.scope->statics.empty() && frame.scope->statics.count(name)) return frame.scope->statics;
+        if (frame.self && frame.scope->members.count(name)) return frame.self->fields;
         if (!frame.scope->outer.empty() && frame.scope->outer.count(name)) return globals;
         return frame.locals;
     }
@@ -570,10 +673,16 @@ namespace rp {
         return std::get_if<long long>(&cell.value.data);
     }
 
+    bool Runtime::isInside(const Path& path) const {
+        return !path.segments.empty() || (!frames.empty() && frames.back().self && &scopeOf(path.name) == &frames.back().self->fields);
+    }
+
     void Runtime::localize(const std::string& name) {
         if (localizing == 0 || name.back() == '#') return;  // 临时变量不必保存
         Variables& scope = scopeOf(name);
-        if (&scope != &globals && (frames.empty() || &scope != &frames.back().locals)) return;  // 专有的变量
+        const bool local = !frames.empty() && &scope == &frames.back().locals;
+        const bool member = !frames.empty() && frames.back().self && &scope == &frames.back().self->fields;
+        if (&scope != &globals && !local && !member) return;  // 专有的变量
         // 找到最内层未结束的初始化。更内层的语句已保存过时，现在的单元本来就是副本
         auto level = saved.rbegin();
         for (;; ++level) {
@@ -583,7 +692,9 @@ namespace rp {
             if (level->active) break;
         }
         // 初始化中所调用函数的局部变量，随函数返回而消失
-        if (frames.size() > level->depth && &scope == &frames.back().locals) return;
+        if (frames.size() > level->depth && local) return;
+        // 其他实例在调用时已换成副本，只有当前实例需要逐个保存
+        if (frames.size() > level->depth && member && (level->depth == 0 || frames[level->depth - 1].self != frames.back().self)) return;
         auto it = scope.find(name);
         level->entries.push_back({&scope, name, it == scope.end() ? nullptr : it->second});
         if (it == scope.end() || !it->second) return;
@@ -931,8 +1042,8 @@ namespace rp {
         checkKey(*r, l->value, right.location);
         std::swap(l->value, r->value);
         // 除 l、r 自身外只有变量表持有时，才是可以存放元组的普通变量
-        if (!left.segments.empty() || l.use_count() - l->borrowed > 2) l->value = toJsonItem(l->value);
-        if (!right.segments.empty() || r.use_count() - r->borrowed > 2) r->value = toJsonItem(r->value);
+        if (isInside(left) || l.use_count() - l->borrowed > 2) l->value = toJsonItem(l->value);
+        if (isInside(right) || r.use_count() - r->borrowed > 2) r->value = toJsonItem(r->value);
         // 与自己的内部交换会形成循环
         tracker.track(l);
         tracker.track(r);
@@ -1055,6 +1166,16 @@ namespace rp {
             }
             return {&array->items[static_cast<size_t>(offset)]};
         }
+        if (Struct* instance = container.instance()) {
+            const StructType& type = *instance->type;
+            if (segment.kind != Segment::Word) throw Error(location, "结构体 " + type.name + " 的变量应写作 '.名字'");
+            const StructType::Field* field = type.findField(segment.text);
+            if (!field) throw Error(location, "结构体 " + type.name + " 没有变量 '" + segment.text + "'");
+            if (!field->isPublic && field->owner != currentType()) {
+                throw Error(location, "'" + segment.text + "' 是结构体 " + field->owner->name + " 的私有变量");
+            }
+            return {&instance->fields.at(segment.text)};
+        }
         Object* object = container.object();
         if (!object) {
             throw Error(location, std::string("无法从") + container.typeName() + "中取 '" + segment.text + "'");
@@ -1127,7 +1248,7 @@ namespace rp {
     void Runtime::write(const Path& path, Value value, bool toValue) {
         const Ref& cell = *locate(path, true, toValue).ref;
         // 与其他位置共用的变量也可能在 JSON 之内
-        if (!path.segments.empty() || cell.use_count() - cell->borrowed > 1) value = toJsonItem(std::move(value));
+        if (isInside(path) || cell.use_count() - cell->borrowed > 1) value = toJsonItem(std::move(value));
         store(*cell, std::move(value), path.location);
     }
 

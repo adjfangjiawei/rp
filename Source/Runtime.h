@@ -85,6 +85,8 @@ namespace rp {
         // 哪些名字不是局部变量，每个函数一份。初始化中写有 global 的 while、if 也各有一份，只用 statics
         struct Scope {
             std::unordered_set<std::string> outer;           // 即函数外的变量
+            std::unordered_set<std::string> members;         // 当前实例的变量
+            const StructType* type = nullptr;                // 所在的结构体，可以访问它的私有成员
             std::unordered_map<std::string, Ref> statics;  // 专有的变量，各次执行共用，还不存在的为空
             bool started = false;
 
@@ -95,8 +97,45 @@ namespace rp {
 
         static Argument inputArgument(std::string name, Value value);
         Argument outputArgument(std::string name, const Path* path);  // path 为空表示省略
-        void enter(Scope* scope, std::vector<Argument> arguments, Location location);
+        void enter(Scope* scope, std::vector<Argument> arguments, Location location, std::shared_ptr<Struct> self = nullptr);
         Value leave(bool needResult);  // 结果为各输出参数的值，多个时是元组
+
+        // 结构体。code 和 declare 由使用者解释：语法树中的函数，或编译出的函数的地址
+        struct Method {
+            struct Parameter {
+                std::string name;
+                bool output;
+            };
+            std::string name;
+            bool isPublic;
+            Scope* scope;
+            std::uintptr_t code;
+            std::uintptr_t declare;
+            std::vector<Parameter> parameters;
+        };
+        struct Type : StructType {
+            std::vector<Method> methods;  // 不含基结构体的
+            Scope* scope = nullptr;       // 为变量赋初值的函数，没有时为空
+            std::uintptr_t code = 0;
+        };
+        Type* newType(std::string name, const Type* base);
+        static void addField(Type* type, std::string name, bool isPublic);
+        static std::shared_ptr<Struct> create(const Type* type);  // 各变量都是 0
+        static std::vector<const Type*> initializers(const Type* type);  // 需要执行 code 的结构体，基结构体在前
+
+        // 调用实例的函数：begin，依次求出参数，enterMethod 之后执行函数体，再用 leave 返回
+        struct Invocation {
+            const Method* method;
+            std::shared_ptr<Struct> self;
+            Location location;
+            bool omitted;     // 省略了输出参数
+            size_t next = 0;  // 下一个形式参数
+            std::vector<Argument> arguments;
+        };
+        // base 为空表示当前实例；fixed 不为空时执行其中的函数，而不按实例的类型查找
+        Invocation beginMethod(const Operand* base, const std::string& name, size_t count, const Type* fixed, bool needResult, Location location);
+        void addArgument(Invocation& invocation, const Operand& operand, Location location);
+        void enterMethod(Invocation& invocation);
 
         // 初始化改动的变量在 endLocals 之前换成副本，restoreLocals 时恢复；专有的变量除外。
         // scope 可以为空，在 restoreLocals 之前其中的变量可见；返回是否第一次执行
@@ -162,6 +201,7 @@ namespace rp {
         unsigned long long removals = 0;  // 移除变量的次数
 
         std::deque<Scope> scopes;  // 地址不变
+        std::deque<Type> types;    // 同上
 
         // 正在执行的函数，只有最内层的变量可见
         struct Frame {
@@ -171,6 +211,7 @@ namespace rp {
             Location location;
             unsigned long long epoch;  // 调用者的，返回时若没有移除过变量就恢复
             unsigned long long removals;
+            std::shared_ptr<Struct> self;  // 结构体的函数的当前实例
         };
         std::deque<Frame> frames;  // 地址不变
         std::intptr_t stack;       // 建立时的栈位置
@@ -198,6 +239,8 @@ namespace rp {
         bool exists(const std::string& name) const;
         void erase(Variables& scope, const std::string& name);
         Ref* findVariable(const Path& path);  // 只看变量名，不存在时为空
+        const StructType* currentType() const { return frames.empty() ? nullptr : frames.back().scope->type; }
+        bool isInside(const Path& path) const;  // 在 JSON 或结构体之内，不能存放元组
         void localize(const std::string& name);
         void useScratch(Arrow& arrow, Value value);
         void writeBack(const Arrow& arrow);

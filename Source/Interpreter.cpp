@@ -45,8 +45,10 @@ namespace rp {
                 break;
             }
             for (; localized > 0; --localized) runtime.restoreLocals();
+        } else if (auto* definition = std::get_if<FunctionStmt>(&stmt.node)) {
+            declare(*definition->function);
         } else {
-            declare(*std::get<FunctionStmt>(stmt.node).function);
+            for (const auto& method : std::get<StructStmt>(stmt.node).structure->methods) declare(*method);
         }
     }
 
@@ -69,13 +71,63 @@ namespace rp {
         return true;
     }
 
-    Runtime::Scope* Interpreter::declare(const Function& function) {
-        Runtime::Scope*& created = scopes[&function];
-        if (created) return created;
-        Runtime::Scope* scope = created = runtime.newScope();
+    Runtime::Scope* Interpreter::scopeOf(const Function& function) {
+        Runtime::Scope*& scope = scopes[&function];
+        if (scope) return scope;
+        scope = runtime.newScope();
         scope->outer.insert(function.outer.begin(), function.outer.end());
+        scope->members.insert(function.members.begin(), function.members.end());
         for (const std::string& name : function.statics) scope->statics.emplace(name, nullptr);
-        if (!function.init.empty()) {
+        return scope;
+    }
+
+    Runtime::Type* Interpreter::typeOf(const StructDef& structure) {
+        auto it = types.find(&structure);
+        if (it != types.end()) return it->second;
+        Runtime::Type* type = runtime.newType(structure.name, structure.base ? typeOf(*structure.base) : nullptr);
+        for (const StructDef::Field& field : structure.fields) Runtime::addField(type, field.name, field.isPublic);
+        if (!structure.init.body.empty()) {
+            type->scope = scopeOf(structure.init);
+            type->scope->type = type;
+            type->code = reinterpret_cast<std::uintptr_t>(&structure.init);
+        }
+        for (const auto& method : structure.methods) {
+            Runtime::Method entry{method->name, method->isPublic, scopeOf(*method), reinterpret_cast<std::uintptr_t>(method.get()), 0, {}};
+            for (const Function::Parameter& parameter : method->parameters) entry.parameters.push_back({parameter.name, parameter.output});
+            entry.scope->type = type;
+            type->methods.push_back(std::move(entry));
+        }
+        types.emplace(&structure, type);
+        return type;
+    }
+
+    Value Interpreter::create(const StructDef& structure, Location location) {
+        const Runtime::Type* type = typeOf(structure);
+        std::shared_ptr<Struct> instance = Runtime::create(type);
+        for (const Runtime::Type* part : Runtime::initializers(type)) {
+            runtime.enter(part->scope, {}, location, instance);
+            run(reinterpret_cast<const Function*>(part->code)->body);
+            runtime.leave(false);
+        }
+        return {std::move(instance)};
+    }
+
+    Value Interpreter::evaluateMethod(const Call& call) {
+        Operand base;
+        if (call.base) base = reference(*call.base);
+        Runtime::Invocation invocation = runtime.beginMethod(call.base ? &base : nullptr, call.name, call.args.size(),
+                                                             call.fixed ? typeOf(*call.fixed) : nullptr, !call.statement, call.location);
+        const Function& function = *reinterpret_cast<const Function*>(invocation.method->code);
+        declare(function);
+        for (const ExprPtr& argument : call.args) runtime.addArgument(invocation, reference(*argument), argument->location);
+        runtime.enterMethod(invocation);
+        run(function.body);
+        return runtime.leave(!call.statement);
+    }
+
+    Runtime::Scope* Interpreter::declare(const Function& function) {
+        Runtime::Scope* scope = scopeOf(function);
+        if (!function.init.empty() && scope->start()) {
             runtime.enter(scope, {}, function.location);
             run(function.init);
             runtime.leave(false);
@@ -239,6 +291,8 @@ namespace rp {
     }
 
     Value Interpreter::evaluateCall(const Call& call) {
+        if (call.structure) return create(*call.structure, call.location);
+        if (call.method) return evaluateMethod(call);
         Runtime::Scope* scope = declare(*call.function);
         std::vector<Runtime::Argument> arguments;
         size_t next = 0;

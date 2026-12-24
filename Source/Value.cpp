@@ -101,6 +101,26 @@ namespace rp {
                     writeJson(out, member.value->value, depth + 1, location);
                 }
                 out += '}';
+            } else if (Struct* instance = value.instance()) {
+                // 只写出公有的变量
+                out += instance->type->name;
+                if (instance->visiting) {
+                    out += "{...}";
+                    return;
+                }
+                checkDepth(depth + 1, location);
+                VisitGuard guard(instance->visiting);
+                out += '{';
+                bool first = true;
+                for (const StructType::Field& field : instance->type->fields) {
+                    if (!field.isPublic) continue;
+                    if (!first) out += ',';
+                    first = false;
+                    out += field.name;
+                    out += ':';
+                    writeJson(out, instance->fields.at(field.name)->value, depth + 1, location);
+                }
+                out += '}';
             } else if (Set* set = value.set()) {
                 checkDepth(depth + 1, location);
                 out += '{';
@@ -144,6 +164,13 @@ namespace rp {
                 VisitGuard guard(array->visiting);
                 for (const Ref& item : array->items) parts.push_back(identityOf(item->value, depth + 1, location));
                 return join('[', std::move(parts), ']', false);
+            } else if (Struct* instance = value.instance()) {
+                enter(instance->visiting);
+                VisitGuard guard(instance->visiting);
+                for (const StructType::Field& field : instance->type->fields) {
+                    parts.push_back(identityOf(instance->fields.at(field.name)->value, depth + 1, location));
+                }
+                return instance->type->name + join('(', std::move(parts), ')', false);
             } else if (Object* object = value.object()) {
                 enter(object->visiting);
                 VisitGuard guard(object->visiting);
@@ -193,8 +220,9 @@ namespace rp {
                 if (std::find(comparing.begin(), comparing.end(), current) != comparing.end()) return true;
                 checkDepth(static_cast<int>(comparing.size()) + 1, location);
                 comparing.push_back(current);
-                bool result = lhs.array() ? equalArrays(*lhs.array(), *rhs.array())
-                                          : equalObjects(*lhs.object(), *rhs.object());
+                bool result = lhs.array()      ? equalArrays(*lhs.array(), *rhs.array())
+                              : lhs.instance() ? equalStructs(*lhs.instance(), *rhs.instance())
+                                               : equalObjects(*lhs.object(), *rhs.object());
                 comparing.pop_back();
                 return result;
             }
@@ -204,7 +232,14 @@ namespace rp {
             std::vector<std::pair<const void*, const void*>> comparing;
 
             static const void* address(const Value& value) {
+                if (value.instance()) return value.instance();
                 return value.array() ? static_cast<const void*>(value.array()) : value.object();
+            }
+
+            bool equalStructs(const Struct& lhs, const Struct& rhs) {
+                return lhs.type == rhs.type && std::all_of(lhs.fields.begin(), lhs.fields.end(), [&](const auto& field) {
+                           return equal(field.second->value, rhs.fields.at(field.first)->value);
+                       });
             }
 
             bool equalArrays(const Array& lhs, const Array& rhs) {
@@ -265,6 +300,12 @@ namespace rp {
                         result->add({std::move(key), member.variable, copyCell(member.value, depth + 1),
                                      member.linked});
                     }
+                    return {std::move(result)};
+                }
+                if (Struct* instance = value.instance()) {
+                    checkDepth(depth + 1, location);
+                    auto result = std::make_shared<Struct>(instance->type);
+                    for (const auto& [name, cell] : instance->fields) result->fields.emplace(name, copyCell(cell, depth + 1));
                     return {std::move(result)};
                 }
                 if (Set* set = value.set()) return {std::make_shared<Set>(*set)};
@@ -330,6 +371,17 @@ namespace rp {
         }
         members.clear();
         releasePending();
+    }
+
+    Struct::~Struct() {
+        for (const auto& field : fields) release(field.second, pendingCells);
+        fields.clear();
+        releasePending();
+    }
+
+    const StructType::Field* StructType::findField(const std::string& name) const {
+        auto it = std::find_if(fields.begin(), fields.end(), [&](const Field& field) { return field.name == name; });
+        return it == fields.end() ? nullptr : &*it;
     }
 
     Member& Object::add(Member member) {
@@ -411,6 +463,11 @@ namespace rp {
         return pointer ? pointer->get() : nullptr;
     }
 
+    Struct* Value::instance() const {
+        auto* pointer = std::get_if<std::shared_ptr<Struct>>(&data);
+        return pointer ? pointer->get() : nullptr;
+    }
+
     Member* Object::findVariable(const std::string& name) {
         auto it = std::find_if(members.begin(), members.end(), [&](const Member& m) { return m.variable == name; });
         return it == members.end() ? nullptr : &*it;
@@ -425,7 +482,7 @@ namespace rp {
     }
 
     const char* Value::typeName() const {
-        static const char* names[] = {"整数", "浮点数", "布尔值", "null", "字符串", "数组", "对象", "元组", "none", "集合"};
+        static const char* names[] = {"整数", "浮点数", "布尔值", "null", "字符串", "数组", "对象", "元组", "none", "集合", "结构体"};
         return names[data.index()];
     }
 

@@ -1181,6 +1181,251 @@ f(0))", R"(2:8 除数为0)");
         checkError(R"(f{a↑)", R"('}')");
     }
 
+    void testStructs() {
+        check(R"(struct j{a ↑;b ↓;} x=j() x.a=5 print x print x.a)", R"(j{a:5}
+5
+)");
+        check(R"(struct j{a ↑;b ↓;} struct p↑j{a↑{print "p"}} x=p() x.a() x.a=3 print x)", R"(p
+p{a:3}
+)");
+        checkError(R"(struct j{a ↑;b ↓;} x=j() print x.b)", R"('b' 是结构体 j 的私有变量)");
+        checkError(R"(struct j{a ↑;b;} x=j() x.b=1)", R"('b' 是结构体 j 的私有变量)");
+        check(R"(struct j{
+    a ↑=1
+    b=5
+    inc ↑{b↑ a↑b}
+    get ↑ r↑{r=b}
+    add ↑ x↓,y↓,r↑{b=b+x+y r=b}
+}
+x=j() x.inc() x.inc() print x print x.get() print x.add(1,2)*2 x.add(1,2,z) print z y=x y.inc() print @x.get(),y.get()@ print x==y y=x print x==y)", R"(j{a:14}
+7
+20
+13
+13,14
+0
+1
+)");
+        check(R"(struct animal{name ↑="?" sound ↑ r↑{r="..."} speak ↑{print name+": "+sound()}}
+struct dog↑animal{sound↑ r↑{r="wang"}}
+struct puppy↑dog{sound↑ r↑{r=dog.sound()+"!"} age ↑=1}
+for={,} a=[animal(),dog(),puppy()] a[1].name="d" a.2.name="p" while i:0→3{a[i].speak()} print a[2] print a)", R"(?: ...
+d: wang
+p: wang!
+puppy{name:"p",age:1}
+[animal{name:"?"},dog{name:"d"},puppy{name:"p",age:1}]
+)");
+        checkError(R"(struct j{b=5 m{print "m"} run ↑{m()} n ↑{m b↑ print b}} struct p↑j{m↑{print "pm"} go ↑{run()}} x=p() x.go() x.run() x.n() x.m())", R"('m' 是结构体 j 的私有函数)");
+        checkError(R"(struct j{b=5} struct p↑j{get ↑ r↑{r=b}})", R"('b' 是基结构体 j 的私有变量)");
+        checkError(R"(struct j{m{}} struct p↑j{go ↑{m()}})", R"('m' 是基结构体 j 的私有函数)");
+        checkError(R"(struct j{m ↑{}} struct p↑j{m ↑{}})", R"(基结构体中已有函数 'm'，重写时写作 'm↑{...}')");
+        checkError(R"(struct j{m ↑{}} struct p↑j{k↑{}})", R"(没有可以重写的函数 'k'；公有函数写作 'k ↑{...}')");
+        checkError(R"(struct j{a↑;})", R"(名字与 '↑' 之间要有空格，如 a ↑；'a↑{...}' 是重写基结构体的函数 a)");
+        checkError(R"(struct j{a↓;})", R"(名字与 '↓' 之间要有空格，如 a ↓；'a↑{...}' 是重写基结构体的函数 a)");
+        checkError(R"(struct j{a ↑,b ↓,c} x=j() print x x.z=1)", R"(结构体 j 没有变量 'z')");
+        check(R"(struct j{a ↑=1 set ↑ a↓{print a} same ↑ o↓,r↑{r=b==o.b} b=3 bump ↑{b↑}} x=j() y=j() x.set(9) print x.a print x.same(y) y.bump() print x.same(y))", R"(9
+1
+1
+0
+)");
+        check(R"(struct n{v ↑;next ↑=none} a=n() b=n() b.v=2 a.next=b a.next.next=n() a.next.v↑ print a print b json q{a} print q)", R"(n{v:0,next:n{v:3,next:n{v:0,next:none}}}
+n{v:2,next:none}
+n{v:0,next:n{v:3,next:n{v:0,next:none}}}
+)");
+        check(R"(struct c{n ↑ inc ↑{n↑}} x=c() if x.inc(), y=x.n;y=1{print x.n x.inc() print x.n} print x.n)", R"(1
+2
+0
+)");
+        check(R"(struct c{n ↑ inc ↑{n↑} t ↑{if inc();n=1{print n} print n while n=5;n<7{n↑ print n} print n}} x=c() x.t())", R"(1
+0
+6
+7
+0
+)");
+        checkError(R"(struct c{id ↑ r↑{global k=0 k↑ r=k} bad ↑{global z=id()}} x=c() y=c() print x.id() print y.id())", R"(global 语句在声明时执行，还没有实例，不能调用结构体的函数 'id')");
+        check(R"(struct c{id ↑ r↑{global k=10 k↑ r=k}} x=c() y=c() print x.id() print y.id() print k)", R"(11
+12
+0
+)");
+        check(R"(struct p{x ↑ y ↑} a=p() b=p() b.x=9 a←→b print a print b a= print a c=[a,b] c←←←b print c s={a,b,b} print s)", R"(p{x:9,y:0}
+p{x:0,y:0}
+p{x:0,y:0}
+[p{x:0,y:0},p{x:0,y:0},p{x:0,y:0}]
+{p{x:0,y:0}}
+)");
+        check(R"(struct p{x ↑ v ↑ r↑{r=x}} a=p() a.x=4 b=1 b↑a.v() print b b↑ a.v() )", R"(5
+)");
+        checkError(R"(struct p{x ↑ v ↑ r↑{r=x}} a=p() a.x=4 b=1 b↑a.v()↑)", R"(箭头链中间的各项必须是变量)");
+        check(R"(struct p{x ↑=2 v ↑ r↑{r=x} me ↑ o↑{o=j2()}} struct j2{q ↑=[1,2]} a=p() b=a.v()+a.v()**2 print b print a.me().q.1 if a.v()=2{print "ok"} while a.v()<4{a.x↑} print a.x print p().v())", R"(6
+2
+ok
+4
+2
+)");
+        check(R"(struct p{x ↑ y ↑} a=p() a.x bind k k=7 print a b=a k=8 print a print b a.y bind a.x a.x↑ print @a.y,k@)", R"(p{x:7,y:0}
+p{x:8,y:0}
+p{x:7,y:0}
+1,8
+)");
+        check(R"(struct p{k ↑=[1,2,3] i ↑=1 g ↑ r↑{r=k.i} h ↑{k.i=9 k←←←4 {i:5}→o print o}} a=p() print a.g() a.h() print a)", R"(2
+{"1":5}
+p{k:[1,9,3,4],i:1}
+)");
+        checkError(R"(struct p{a ↑ m ↑ r↑,q↓{r=q}} x=p() x.m(1,2))", R"(输出参数 'r' 处必须是变量)");
+        checkError(R"(struct p{a ↑ m ↑ r↑,q↓{r=q}} x=p() x.m(w,2) print w print x.m(3) x.m(1,2,3))", R"(函数 'm' 需要 2 个参数，省略输出参数时为 1 个)");
+        checkError(R"(x=5 x.m())", R"(只有结构体才能调用 '.m()'，这里是整数)");
+        checkError(R"(struct p{a ↑ m ↑{}} x=p() print x.m())", R"(函数 'm' 没有输出参数，不能作为值)");
+        checkError(R"(struct p{a ↑} x=p() x.a())", R"(结构体 p 的 'a' 是变量，不是函数)");
+        checkError(R"(struct p{a ↑} x=p() x.q())", R"(结构体 p 没有函数 'q')");
+        checkError(R"(struct p{a ↑} x=p() x[0]=1)", R"(结构体 p 的变量应写作 '.名字')");
+        checkError(R"(struct p{a ↑} x=p() x."a"=1)", R"(结构体 p 的变量应写作 '.名字')");
+        checkError(R"(struct p{a ↑} x=p() x↑)", R"(无法对结构体和整数进行算术运算)");
+        checkError(R"(struct p{a ↑} x=p() if x{})", R"(条件不能是结构体)");
+        checkError(R"(struct p{a ↑} p(1))", R"(建立结构体写作 p()，不带参数)");
+        checkError(R"(struct p{a=p()} p())", R"(函数调用嵌套过深)");
+        check(R"(struct p{a ↑ r ↑{if a<200{a↑ r()} }} x=p() x.r() print x.a)", R"(200
+)");
+        checkError(R"(if 1{struct p{}})", R"(结构体只能定义在最外层)");
+        checkError(R"(struct p↑q{})", R"('↑' 后应为已定义的结构体)");
+        checkError(R"(struct p{a ↑ a ↓})", R"(变量 'a' 重复)");
+        checkError(R"(struct p{} struct p{})", R"(结构体 'p' 已定义)");
+        checkError(R"(p{} struct p{})", R"('p' 已是函数的名字)");
+        checkError(R"(struct=1)", R"(struct 后应为结构体的名字)");
+        check(R"(struct p{x ↑ s ↑{x bind y y=3 y↑}} a=p() a.s() a.s() print a print y)", R"(p{x:4}
+0
+)");
+        check(R"(struct p{x ↑ k ↑} a=p() a.k bind a print a b=a a= print b)", R"(0
+0
+)");
+        check(R"(global t t=1 struct p{t ↑ u ↑{t↑ g↑} } global g a=p() a.u() a.u() print @t,g,a.t@ )", R"(1,0,2
+)");
+        check(R"(struct p{x ↑ k ↑{x=o.x o=0 x↑ print x}} global o o=p() struct q{r ↑{o=0 print n n↑ print n} n=5} o=q() o.r() print o)", R"(5
+6
+0
+)");
+        check(R"(struct 点{横 ↑ 纵 ↑ 移 ↑ 甲↓,乙↓{横=横+甲 纵=纵+乙}} a=点() a.移(3,4) print a)", R"(点{横:3,纵:4}
+)");
+        check(R"(struct p{a ↑=5;b ↑ =6;c =7
+ d
+ e ↑ x↓ {print x}
+ f ↓{print c}
+ g ↑(x↓,r↑){r=x*c f()}}
+x=p() print x x.e(1) print x.g(2))", R"(p{a:5,b:6}
+1
+7
+14
+)");
+        check(R"(struct c{n ↑ inc ↑{n↑}} x=c() if x.inc(), y=x.n;y=1{print x.n x.inc() print x.n} print x.n)", R"(1
+2
+0
+)");
+        check(R"(struct c{n ↑ inc ↑{n↑} t ↑{if inc();n=1{print n} print n while n=5;n<7{n↑ print n} print n}} x=c() x.t())", R"(1
+0
+6
+7
+0
+)");
+        check(R"(struct c{k ↑=d() t ↑{if k.inc();k.n=1{print k.n k.inc() print k.n} print k.n}} struct d{n ↑ inc ↑{n↑}} x=c() x.t())", R"(1
+2
+0
+)");
+        checkError(R"(struct p{a ↑ m ↑{}} x=p() print x.m())", R"(函数 'm' 没有输出参数，不能作为值)");
+        check(R"(struct p{a ↑ r ↑{if a<200{a↑ r()} }} x=p() x.r() print x.a)", R"(200
+)");
+        check(R"(struct p{x ↑ s ↑{x bind y y=3 y↑}} a=p() a.s() a.s() print a print y)", R"(p{x:4}
+0
+)");
+        check(R"(global t t=1 struct p{t ↑ u ↑{t↑ g↑} } global g a=p() a.u() a.u() print @t,g,a.t@ )", R"(1,0,2
+)");
+        check(R"(struct p{x ↑ k ↑{x=o.x o=0 x↑ print x}} global o o=p() o.k() print o)", R"(1
+p{x:1}
+)");
+        check(R"(global o struct p{x ↑ k ↑{x=o.x o=0 x↑ print x}} o=p() o.k() print o)", R"(1
+0
+)");
+        check(R"(struct p{a b ↑ c d ↑{print a b=3 a↑} e x↓{print x} f ↑ x↓{e x}} x=p() x.d() x.d() x.f(8) print x)", R"(0
+1
+8
+p{b:3}
+)");
+        check(R"(struct p{x ↑ y ↑} f o↑,s↓{o.x=o.x+s o.y↑} a=p() f(a,3) f a,4 print a b=a b.x↑ print a.x print b.x x=9 f(b,b.x) print b print b.x→←b.y)", R"(p{x:7,y:2}
+7
+8
+p{x:16,y:3}
+16,3
+)");
+        check(R"(struct p{v ↑} a=p() json k{"p":a} k.p.v=4 print k print a k.p.v bind z z=6 print k print {,}=={a})", R"({"p":p{v:4}}
+p{v:0}
+{"p":p{v:6}}
+0
+)");
+        check(R"(struct p{v ↑=@1,2@ w ↑{v=@3,4@ print v}} a=p() print a a.w() print a a.v=@5,6@ print a.v)", R"(p{v:[1,2]}
+[3,4]
+p{v:[3,4]}
+[5,6]
+)");
+        check(R"(struct s{items=[] push ↑ x↓{items←←←x} pop ↑ r↑{r=items.0 items→→→r} size ↑ n↑{while i<3{i↑} n=i}} q=s() q.push(5) q.push("a") print q.pop() print q.pop() print q print q.size())", R"(5
+a
+s{}
+3
+)");
+        check(R"(struct a{run ↑{print "a"} call ↑{run}} struct b↑a{run↑{a.run() print "b"}} struct c↑b{run↑{b.run() print "c"}} x=c() x.call() y=x y=a() y.run())", R"(a
+b
+c
+a
+)");
+        check(R"(struct a{f ↑ n↓,r↑{if n<2{r=1} else{r=f(n-1)*n}}} print a().f(10) x=a() print x.f(5)+x.f(3) print [x.f(3),x.f(4)] if x.f(3)>5{print "y"})", R"(3628800
+126
+[6,24]
+y
+)");
+        check(R"(struct p{x ↑ m ↑ y↓{while x<y{x↑} print x}} a=p() while x=a;i<2{i↑ x.m(i*2)} print x print a)", R"(2
+4
+0
+p{x:0}
+)");
+        check(R"(struct p{x ↑ m ↑{global c=[] c←←←x print c x↑}} a=p() b=p() a.m() b.m() a.m())", R"([0]
+[0,0]
+[0,0,1]
+)");
+        check(R"(struct p{a={k:1} b ↑=a} print p())", R"(p{b:{"":1}}
+)");
+        check(R"(struct p{a ↑ m ↑{a.k=5 z=a print z}} x=p() x.a={"k":1} x.m() x= print x)", R"({"k":5}
+p{a:{}}
+)");
+        check(R"(struct p{a ↑ m ↑{b=1}} struct q↑p{b ↑=2 m↑{p.m() print b}} x=q() x.m())", R"(2
+)");
+        checkError(R"(struct p{m{}} struct q↑p{go ↑{p.m()}})", R"('m' 是基结构体 p 的私有函数)");
+        checkError(R"(struct p{go ↑{p.zz()}})", R"(结构体 p 没有函数 'zz')");
+        checkError(R"(struct p{global a=1})", R"(global 不能用于结构体的变量)");
+        checkError(R"(struct p{print 1})", R"(此处应为结构体的成员)");
+        checkError(R"(struct p{a ↑ 5})", R"(此处应为结构体的成员)");
+        checkError(R"(struct p{struct q{}})", R"(此处应为结构体的成员)");
+        checkError(R"(struct p{f ↑{struct q{}}})", R"(结构体只能定义在最外层)");
+        check(R"(struct p{a ↑ run ↑{x=5 y=a}} x=p() x.run() print @x,y@)", R"(p{a:0},0
+)");
+        check(R"(struct p{a ↑=1 b ↑=a+1 c ↑=b*2} print p() )", R"(p{a:1,b:2,c:4}
+)");
+        checkError(R"(struct p{r ↑{r()}} x=p() x.r())", R"(函数调用嵌套过深)");
+        check(R"(struct p{v ↑=@1,2@ w ↑{v=@3,4@ @5,6@→@v,z@ print v v=@7,8@}} f o↑{o=@1,2@} a=p() print a a.w() print a f(a.v) print a)", R"(p{v:[1,2]}
+5
+p{v:[7,8]}
+p{v:[1,2]}
+)");
+        check(R"(struct p{x ↑ swap ↑{@1,2@→q q←→x print x f(x) print x}} f o↑{o=@3,4@} a=p() a.swap() print a)", R"([1,2]
+[3,4]
+p{x:[3,4]}
+)");
+        check(R"(struct p{x ↑ m ↑ x↓{y=x print y}} a=p() a.m(5) print a)", R"(5
+p{x:0}
+)");
+        check(R"(struct p{x ↑} print p() == p() a=p() a.x=1.0 b=p() b.x=1 print a==b s={a,b} print s)", R"(1
+1
+{p{x:1.0}}
+)");
+        check(R"(print q() struct q{x ↑=3})", R"(q{x:3}
+)");
+    }
+
     void testSyntaxErrors() {
         for (const char* source : {"a", "print", "a= )", "a= b=1", "↓a", "↑a", "while a<1{a↑", "}", "print (a", "a b", "print=1", "a.", "a.x", "a.x bind", "a=1:",
                                    "json=1", "a @ b", "a=1；", "/* x", "print 0x10"}) {
@@ -1277,6 +1522,7 @@ int main(int argc, char* argv[]) {
     testElements();
     testIntegers();
     testFunctions();
+    testStructs();
     testSyntaxErrors();
     if (argc > 1) testDocument(argv[1]);
     if (argc > 3) testCompiled(argv[2], argv[3]);

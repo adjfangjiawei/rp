@@ -1,6 +1,7 @@
 // 供编译出的 LLVM IR 调用的 C 接口，与 CodeGenerator.cpp 中的 signatures 一一对应。
 // 临时值 Operand 在程序或函数开始时分配，函数返回时释放，IR 只传递指针；每个函数取走参数中的值，另有说明的除外。
 // 错误仍以 C++ 异常抛出，穿过生成的函数，由 rp_run 报告
+#include <cstdint>
 #include <deque>
 #include <iostream>
 #include <memory>
@@ -29,6 +30,7 @@ namespace {
         std::vector<Runtime::ObjectBuilder> objects;
         std::vector<Ref> cells;  // 已求值、尚未放入数组或对象的元素
         std::vector<std::vector<Runtime::Argument>> calls;  // 正在求参数的调用
+        std::vector<Runtime::Invocation> methods;           // 正在求参数的结构体函数
         std::vector<size_t> marks;  // 各层函数开始时 operands 的个数
     };
 
@@ -56,6 +58,15 @@ namespace {
         Value result = operand.isPath() ? program->runtime.read(operand.ref()) : std::move(operand.value);
         clear(operand);
         return result;
+    }
+
+    // 执行编译出的函数，runtime 已进入它
+    Value execute(std::uintptr_t code, bool needResult) {
+        program->marks.push_back(program->operands.size());
+        reinterpret_cast<void (*)()>(code)();
+        for (; program->operands.size() > program->marks.back();) program->operands.pop_back();
+        program->marks.pop_back();
+        return program->runtime.leave(needResult);
     }
 
     Ref takeCell() {
@@ -103,6 +114,10 @@ void rp_scope_outer(Runtime::Scope* scope, const char* name, long long size) {
 void rp_scope_static(Runtime::Scope* scope, const char* name, long long size) {
     scope->statics.emplace(std::string(name, static_cast<size_t>(size)), nullptr);
 }
+void rp_scope_member(Runtime::Scope* scope, const char* name, long long size) {
+    scope->members.insert({name, static_cast<size_t>(size)});
+}
+void rp_scope_type(Runtime::Scope* scope, const Runtime::Type* type) { scope->type = type; }
 int rp_scope_start(Runtime::Scope* scope) { return scope->start(); }
 
 // 操作数
@@ -186,6 +201,54 @@ void rp_leave(Operand* out, int needResult) {
     for (; program->operands.size() > program->marks.back();) program->operands.pop_back();
     program->marks.pop_back();
     set(*out, program->runtime.leave(needResult != 0));
+}
+
+// 结构体，也在程序开始时建立。rp_type_parameter 属于最近加入的函数
+Runtime::Type* rp_type(const char* name, long long size, const Runtime::Type* base) {
+    return program->runtime.newType({name, static_cast<size_t>(size)}, base);
+}
+void rp_type_field(Runtime::Type* type, const char* name, long long size, int isPublic) {
+    Runtime::addField(type, {name, static_cast<size_t>(size)}, isPublic != 0);
+}
+void rp_type_init(Runtime::Type* type, Runtime::Scope* scope, void (*code)()) {
+    type->scope = scope;
+    type->code = reinterpret_cast<std::uintptr_t>(code);
+}
+void rp_type_method(Runtime::Type* type, const char* name, long long size, int isPublic, Runtime::Scope* scope, void (*code)(), void (*declare)()) {
+    type->methods.push_back({{name, static_cast<size_t>(size)}, isPublic != 0, scope, reinterpret_cast<std::uintptr_t>(code),
+                             reinterpret_cast<std::uintptr_t>(declare), {}});
+}
+void rp_type_parameter(Runtime::Type* type, const char* name, long long size, int output) {
+    type->methods.back().parameters.push_back({{name, static_cast<size_t>(size)}, output != 0});
+}
+
+void rp_create(Operand* out, const Runtime::Type* type, int line, int column) {
+    std::shared_ptr<rp::Struct> instance = Runtime::create(type);
+    for (const Runtime::Type* part : Runtime::initializers(type)) {
+        program->runtime.enter(part->scope, {}, {line, column}, instance);
+        execute(part->code, false);
+    }
+    set(*out, {std::move(instance)});
+}
+
+// 结构体的函数：begin，依次求出参数，call。base 为空表示当前实例
+void rp_method_begin(Operand* base, const char* name, long long size, long long count, const Runtime::Type* fixed, int needResult, int line, int column) {
+    program->methods.push_back(program->runtime.beginMethod(base, {name, static_cast<size_t>(size)}, static_cast<size_t>(count), fixed,
+                                                            needResult != 0, {line, column}));
+    if (base) clear(*base);
+    if (std::uintptr_t declare = program->methods.back().method->declare) reinterpret_cast<void (*)()>(declare)();
+}
+
+void rp_method_argument(Operand* value, int line, int column) {
+    program->runtime.addArgument(program->methods.back(), *value, {line, column});
+    clear(*value);
+}
+
+void rp_method_call(Operand* out, int needResult) {
+    Runtime::Invocation invocation = std::move(program->methods.back());
+    program->methods.pop_back();
+    program->runtime.enterMethod(invocation);
+    set(*out, execute(invocation.method->code, needResult != 0));
 }
 
 // 初始化中的局部变量
