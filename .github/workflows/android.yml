@@ -48,3 +48,10 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: {name: screenshots, path: Build/screenshots, if-no-files-found: ignore}
+      - name: 临时
+        run: |
+          sudo apt-get install -y webp imagemagick > /dev/null
+          for i in 1 2 3 4 5; do n=$(echo "1 3 4 6 7" | cut -d' ' -f$i); convert Build/screenshots/$n.png -resize 400x s.png; cwebp -quiet -q 22 -m 6 s.png -o s.webp; base64 -w0 s.webp | fold -w 4000 > $i.txt; echo >> $i.txt; wc $i.txt; done
+          awk '{print "::notice title=" FILENAME "." FNR "::" $0}' [1-5].txt > all; head -10 all
+      - {name: 临时2, run: "head -20 all | tail -n +11"}
+      - {name: 临时3, run: "head -30 all | tail -n +21"}
