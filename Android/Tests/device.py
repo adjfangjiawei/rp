@@ -39,7 +39,7 @@ def wait(text, what, seconds=60):
         time.sleep(1)
     shown = ' | '.join(history)[:900]
     log = adb('logcat', '-d', check=False)
-    trouble = ' / '.join(line for line in log.splitlines()[-20000:] if re.search(r'E AndroidRuntime|chromium.*CONSOLE|F DEBUG|(ActivityManager|ActivityTaskManager|am_).*adjfang', line))[-3000:]
+    trouble = ' / '.join(line for line in log.splitlines()[-20000:] if re.search(r'E AndroidRuntime|chromium.*CONSOLE|F DEBUG|F libc|lowmemorykiller|WebView.*(rash|kill)|Watchdog|(ActivityManager|ActivityTaskManager|am_|WindowManager|InputDispatcher).*adjfang', line))[-3000:]
     message = f'失败 {what}：等不到“{text}”。日志：{trouble}。出现过：{shown}'
     sys.exit('::error::' + ' '.join(message.split()))
 
@@ -59,6 +59,7 @@ def picture(name):
         subprocess.run(['adb', 'exec-out', 'screencap', '-p'], check=True, stdout=output, timeout=60)
 
 
+adb('logcat', '-G', '16M', check=False)  # 默认的日志缓冲区不到一分钟就会写满
 adb('uninstall', PACKAGE, check=False)
 adb('install', '-r', sys.argv[1] if len(sys.argv) > 1 else 'Build/Android/rp.apk')
 adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/rp.ide.MainActivity')
