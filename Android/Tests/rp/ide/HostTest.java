@@ -164,6 +164,7 @@ final class HostTest {
         Run page = new Run();
         runner.run(source, page);
         for (int i = 0; i < 500 && opened.isEmpty(); ++i) Thread.sleep(10);
+        page.until("http");  // 输出隔一小段时间才送出
         runner.stop();
         page.finish();
         check("打开网页", opened.size() == 1 && page.output.toString().trim().equals(opened.get(0)), opened + " " + page.output);

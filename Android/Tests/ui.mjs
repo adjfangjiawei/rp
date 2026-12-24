@@ -16,16 +16,20 @@ async function until(condition, what) {
     throw new Error('等不到：' + what)
 }
 
+let previous = null
+
 // 打开界面；storage 为上次保存的设置
 function start(storage = {}) {
+    previous?.close()  // 不让前一个页面的自动保存影响这一个
     const errors = []
     const {window} = new JSDOM(fs.readFileSync(path.join(assets, 'index.html'), 'utf8').replace(/<script[^]*<\/script>\n/, '').replace(/<link.*>/, ''),
         {url: 'https://rp.test/', runScripts: 'outside-only', pretendToBeVisual: true})
+    previous = window
     window.addEventListener('error', event => errors.push(event.error ?? event.message))
     window.matchMedia = () => ({matches: false, addEventListener() {}})
     window.Element.prototype.scrollIntoView = () => {}
     for (const [key, value] of Object.entries(storage)) window.localStorage.setItem(key, value)
-    const call = createBridge({root, rpc, emit: (event, ...values) => window.ide[event](...values)})
+    const call = createBridge({root, rpc, emit: (event, ...values) => window.ide?.[event](...values)})
     window.android = {call(name, values) { calls.push(name); return call(name, values) }}
     const calls = []
     const sources = ['highlight.js', 'editor.js', 'markdown.js', 'ide.js'].map(name => fs.readFileSync(path.join(assets, name), 'utf8').replace("'use strict'", ''))
