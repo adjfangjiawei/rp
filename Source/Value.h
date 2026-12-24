@@ -21,6 +21,7 @@ namespace rp {
     struct Tuple;
     struct Set;
     struct Struct;
+    struct Native;
 
     // 对从未有过的变量作缺省赋值 a= 得到的空值
     struct None {
@@ -60,7 +61,7 @@ namespace rp {
     struct Value {
         std::variant<long long, double, bool, std::nullptr_t, std::string, std::shared_ptr<Array>,
                      std::shared_ptr<Object>, std::shared_ptr<Tuple>, None, std::shared_ptr<Set>, std::shared_ptr<Struct>, Enum, Meta,
-                     std::shared_ptr<Bytes>>
+                     std::shared_ptr<Bytes>, std::shared_ptr<const Native>>
             data = 0LL;
 
         Array* array() const;
@@ -71,6 +72,7 @@ namespace rp {
         Bytes* bytes() const;
         bool isNone() const { return std::holds_alternative<None>(data); }
         bool isContainer() const { return array() || object() || tuple() || set() || instance() || bytes(); }
+        const Native* native() const;  // C++ 的函数
         const char* typeName() const;
     };
 

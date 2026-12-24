@@ -45,6 +45,7 @@ cmake -S . -B Build && cmake --build Build
 ./Build/bin/rpc Example/图像.rp        # 在当前目录生成 图像.png
 ./Build/bin/rpc Example/界面.rp        # 在浏览器中显示
 ./Build/bin/rpc Example/网页服务.rp    # http://127.0.0.1:8080/
+./Build/bin/rpc Example/混编.rp        # 使用 C++ 的函数，需要系统中有 C++ 编译器
 ctest --test-dir Build
 ```
 

@@ -12,6 +12,8 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 # 运行时库，编译出的 LLVM IR 也与它链接，因此可用于位置无关的程序
 add_library(rpruntime STATIC
     Source/Bytes.cpp
+    Source/Cpp.cpp
+    Source/CppBridge.cpp
     Source/Error.cpp
     Source/Library.cpp
     Source/Network.cpp

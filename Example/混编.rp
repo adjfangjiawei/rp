@@ -1,0 +1,40 @@
+// 使用 C++ 的模板和函数。需要系统中有 C++ 编译器
+x=extern "cpp"{
+    template <class T> hello(T g) { std::cout << "hello " << g << '\n'; };
+    exportrp hello;
+}
+y=x.specialize("T"=int)
+y(5)
+x("rp")   // 没有特化时按参数推断类型
+
+m=extern "cpp"{
+    #include <algorithm>
+    #include <numeric>
+
+    // 埃氏筛法，得到不大于 n 的素数
+    std::vector<int> primes(int n) {
+        std::vector<bool> composite(n + 1);
+        std::vector<int> result;
+        for (long long i = 2; i <= n; ++i) {
+            if (composite[i]) continue;
+            result.push_back(i);
+            for (long long k = i * i; k <= n; k += i) composite[k] = true;
+        }
+        return result;
+    }
+
+    // v 是引用，修改后写回 rp 的变量
+    template <class T> void rotate(std::vector<T>& v, int n = 1) { std::rotate(v.begin(), v.begin() + n, v.end()); }
+
+    std::pair<double, double> stat(const std::vector<double>& v) {
+        double mean = std::accumulate(v.begin(), v.end(), 0.0) / v.size(), sum = 0;
+        for (double x : v) sum += (x - mean) * (x - mean);
+        return {mean, sum / v.size()};
+    }
+
+    exportrp primes, rotate, stat;
+}
+p=m.primes(50) print p
+print len(m.primes(1000000))
+m.rotate(p) print p
+@mean,variance@←m.stat(p) print mean print variance

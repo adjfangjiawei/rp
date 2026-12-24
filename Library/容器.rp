@@ -109,9 +109,9 @@ matmul a ↓,b ↓,r ↑{b=transpose(b) r=[] while i:0→len(a){r[i]=[] while j:
 shuffle x ↓,r ↑{r=array(x) while i:len(r)→min(len(r),1){j=random(i) r[i-1]←→r[j]}}
 choice x ↓,r ↑{a=array(x) if len(a)=0{error("没有可以选择的项")} r=a[random(len(a))]}
 
-// ---- 以函数为参数：f 是 meta{x}.member("函数") ----
+// ---- 以函数为参数：f 是 meta{x}.member("函数")，或 C++ 函数 ----
 
-_callable f ↓{if type(f)!="meta"{error("参数应为函数的 meta，不能是"+type(f))}}
+_callable f ↓{if (type(f)!="meta")*(type(f)!="C++ 函数"){error("参数应为函数的 meta，不能是"+type(f))}}
 map x ↓,f ↓,r ↑{_callable(f) r=array(x) while i:0→len(r){r[i]=f.call(r[i])}}
 filter x ↓,f ↓,r ↑{_callable(f) a=array(x) r=[] while i:0→len(a){if f.call(a[i]){r←←←a[i]}}}
 reduce x ↓,f ↓,s ↓,r ↑{_callable(f) a=array(x) r=s while i:0→len(a){r=f.call(r,a[i])}}

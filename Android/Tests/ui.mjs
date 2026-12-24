@@ -73,6 +73,10 @@ const tests = {
         assert.equal(kinds('1.5e3 金额2'), 'n:1.5e3')
         assert.equal(Highlight.line('x="一行', 0).state, 1)
         assert.equal(Highlight.line('a /* b', 0).state, 2)
+        assert.equal(Highlight.line('x=extern "cpp"{ if (a) {', 0).state, 5)
+        assert.equal(Highlight.line("// }", 5).state, 5)
+        assert.equal(Highlight.line("'{' /* }", 5).state, 6)
+        assert.equal(kinds('} */ int b="}"; } } print 1', 6), 'c:} */ k:int s:"}" k:print n:1')
         assert.equal(kinds('b */ 1', 2), 'c:b */ n:1')
     },
     '显示与输入的文字始终相同'() {

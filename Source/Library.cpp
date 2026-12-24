@@ -1,5 +1,7 @@
 #include "Library.h"
 
+#include "Cpp.h"
+
 #include <algorithm>
 #include <charconv>
 #include <chrono>
@@ -186,25 +188,6 @@ namespace rp {
         }
 
         Value toFloat(Arguments& arguments, Location location) { return {number(toNumber(arguments[0], location), location)}; }
-
-        bool isUtf8(std::string_view text) {
-            auto byte = [&](size_t i) { return static_cast<unsigned char>(text[i]); };
-            for (size_t i = 0; i < text.size();) {
-                const unsigned char lead = byte(i);
-                const size_t size = lead < 0x80 ? 1 : lead >= 0xC2 && lead < 0xE0 ? 2 : lead >= 0xE0 && lead < 0xF0 ? 3 : lead >= 0xF0 && lead < 0xF5 ? 4 : 0;
-                if (size == 0 || size > text.size() - i) return false;
-                for (size_t k = 1; k < size; ++k) {
-                    if ((byte(i + k) & 0xC0) != 0x80) return false;
-                }
-                // 过长的写法、代理对、超出范围的编码
-                if ((lead == 0xE0 && byte(i + 1) < 0xA0) || (lead == 0xED && byte(i + 1) > 0x9F) || (lead == 0xF0 && byte(i + 1) < 0x90) ||
-                    (lead == 0xF4 && byte(i + 1) > 0x8F)) {
-                    return false;
-                }
-                i += size;
-            }
-            return true;
-        }
 
         // 字节按 UTF-8 解码
         Value toString(Arguments& arguments, Location location) {
@@ -558,12 +541,12 @@ namespace rp {
 
         // _try(f,[参数,...],has)：执行 f，has 不为 0 时取它的结果。得到 [结果]；出错时是 [none,错误信息,行]，程序继续执行
         Value tryCall(Arguments& arguments, Location location) {
-            auto* function = std::get_if<Meta>(&arguments[0].data);
-            if (!function) reject("函数的 meta", arguments[0], location);
+            const bool callable = std::holds_alternative<Meta>(arguments[0].data) || std::holds_alternative<std::shared_ptr<const Native>>(arguments[0].data);
+            if (!callable) reject("函数的 meta", arguments[0], location);
             std::vector<Value> values;
             if (!arguments[1].array()) reject("数组", arguments[1], location);
             for (const Ref& item : arguments[1].array()->items) values.push_back(item->value);
-            const Runtime::Outcome outcome = Runtime::current->attempt(*function, values, integer(arguments[2], location) != 0, location);
+            const Runtime::Outcome outcome = Runtime::current->attempt(arguments[0], values, integer(arguments[2], location) != 0, location);
             if (!outcome.failure) return arrayOf({outcome.value});
             std::cout.flush();
             return arrayOf({{None{}}, {std::string(outcome.failure->what())}, {static_cast<long long>(outcome.failure->location.line)}});
@@ -840,6 +823,25 @@ namespace rp {
         };
 
     }  // namespace
+
+    bool isUtf8(std::string_view text) {
+        auto byte = [&](size_t i) { return static_cast<unsigned char>(text[i]); };
+        for (size_t i = 0; i < text.size();) {
+            const unsigned char lead = byte(i);
+            const size_t size = lead < 0x80 ? 1 : lead >= 0xC2 && lead < 0xE0 ? 2 : lead >= 0xE0 && lead < 0xF0 ? 3 : lead >= 0xF0 && lead < 0xF5 ? 4 : 0;
+            if (size == 0 || size > text.size() - i) return false;
+            for (size_t k = 1; k < size; ++k) {
+                if ((byte(i + k) & 0xC0) != 0x80) return false;
+            }
+            // 过长的写法、代理对、超出范围的编码
+            if ((lead == 0xE0 && byte(i + 1) < 0xA0) || (lead == 0xED && byte(i + 1) > 0x9F) || (lead == 0xF0 && byte(i + 1) < 0x90) ||
+                (lead == 0xF4 && byte(i + 1) > 0x8F)) {
+                return false;
+            }
+            i += size;
+        }
+        return true;
+    }
 
     const LibraryFunction* findLibrary(const std::string& name) {
         for (const LibraryFunction& function : functions) {

@@ -8,6 +8,7 @@ namespace rp {
 
     Interpreter::Interpreter(std::ostream& output) : runtime(output) {
         runtime.invoke = [this](Runtime::Invocation& invocation, bool needResult) {
+            if (!invocation.method) return runtime.reflect(invocation);
             const Function& function = *reinterpret_cast<const Function*>(invocation.method->code);
             declare(function);
             runtime.enterMethod(invocation);

@@ -1,5 +1,7 @@
 #include "Lexer.h"
 
+#include "Cpp.h"
+
 #include <cstdint>
 #include <initializer_list>
 
@@ -71,6 +73,7 @@ namespace rp {
                         tokens.push_back({TokenKind::Word, source.substr(begin, pos - begin), start, spaced});
                     } else {
                         tokens.push_back({TokenKind::Symbol, scanSymbol(), start, spaced});
+                        if (startsCpp()) scanCpp();
                     }
                 }
             }
@@ -121,6 +124,24 @@ namespace rp {
                 } else {
                     ++location.column;
                 }
+            }
+
+            // 刚读完 extern "cpp"{
+            bool startsCpp() const {
+                const size_t count = tokens.size();
+                return count >= 3 && tokens[count - 1].is("{") && tokens[count - 2].kind == TokenKind::String && tokens[count - 3].isWord("extern") &&
+                       !(count >= 4 && tokens[count - 4].is("."));
+            }
+
+            // 花括号中的 C++ 代码原样成为一个字符串
+            void scanCpp() {
+                const Location open = tokens.back().location;
+                const Location start = location;
+                const size_t begin = pos;
+                const size_t end = findCppEnd(source, pos);
+                if (end == std::string::npos) throw Error(open, "extern \"cpp\" 的 '{' 没有配对的 '}'");
+                while (pos < end) advance();
+                tokens.push_back({TokenKind::String, source.substr(begin, end - begin), start, false, location.line});
             }
 
             // "//" 紧跟在操作数之后，且后面紧接另一个操作数时是整除，否则是注释。begin 为空白的起点

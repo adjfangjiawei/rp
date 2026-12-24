@@ -1,9 +1,14 @@
-// 逐行着色。state 是行首所处的状态：0 普通，1 在字符串中，2 在块注释中；与 Source/Lexer.cpp 的规则一致
+// 逐行着色。state 是行首所处的状态：0 普通，1 在字符串中，2 在块注释中，
+// 3 以上在 extern "cpp"{…} 中，(state-3)/2 是花括号的层数减一，有余数时在块注释中；与 Source/Lexer.cpp 的规则一致
 'use strict'
 
 const Highlight = (() => {
-    const keywords = new Set('print json while if else bind global struct enum import meta true false null none'.split(' '))
+    const keywords = new Set('print json while if else bind global struct enum import meta extern true false null none'.split(' '))
     const isWord = c => c < '\x80' ? /\w/.test(c) : !/[\x80-\xa9×÷\u2000-\u2bff\u3000-\u3004\u3008-\u3020\ufeff\uff00-\uff0f\uff1a-\uff20\uff3b-\uff40\uff5b-\uff65]/.test(c)
+    const cppWords = new Set(('exportrp template class struct typename return if else for while do switch case default break continue const constexpr static inline ' +
+        'auto void bool char short int long float double signed unsigned namespace using public private protected virtual override new delete this ' +
+        'nullptr true false throw try catch enum union operator sizeof concept requires extern explicit friend mutable noexcept').split(' '))
+    const cppPattern = /\/\/.*|\/\*|"(?:[^"\\]|\\.)*"?|'(?:[^'\\]|\\.)*'?|[0-9][\w.']*|\w+|[{}]|./y
     const known = new Set()  // 标准库的函数
 
     // 得到 {tokens: [[类别, 文字]…], state}，类别为空表示普通文字
@@ -34,6 +39,29 @@ const Highlight = (() => {
                 i = end < 0 ? text.length : end + 2
                 if (end >= 0) state = 0
                 add('c', text.slice(begin, i))
+                operand = false
+                continue
+            }
+            if (state >= 3) {
+                if ((state - 3) % 2) {
+                    const end = text.indexOf('*/', i)
+                    i = end < 0 ? text.length : end + 2
+                    if (end >= 0) --state
+                    add('c', text.slice(begin, i))
+                    continue
+                }
+                if (/^\s*#/.test(text) && !text.slice(0, i).trim()) {
+                    add('k', text.slice(i))
+                    i = text.length
+                    continue
+                }
+                cppPattern.lastIndex = i
+                const part = cppPattern.exec(text)[0]
+                i += part.length
+                if (part === '{') state += 2
+                if (part === '}') state = state < 5 ? 0 : state - 2
+                if (part === '/*') ++state
+                add(part.startsWith('//') || part === '/*' ? 'c' : /^["']/.test(part) ? 's' : /^[0-9]/.test(part) ? 'n' : cppWords.has(part) ? 'k' : '', part)
                 operand = false
                 continue
             }
@@ -72,6 +100,7 @@ const Highlight = (() => {
                 ++i
                 add('↑↓←→'.includes(c) ? 'a' : '', c)
                 operand = c === ')' || c === ']'
+                if (c === '{' && /(^|[^\w.])extern\s*"cpp"\s*\{$/.test(text.slice(0, i))) state = 3
             }
         }
         return {tokens, state}

@@ -1,5 +1,6 @@
 #include "CodeGenerator.h"
 
+#include "Cpp.h"
 #include "Library.h"
 
 #include <algorithm>
@@ -52,6 +53,7 @@ namespace rp {
                 {"rp_enum_type", "ptr", {"ptr", "i64"}},
                 {"rp_enum_member", "void", {"ptr", "ptr", "i64", "i64"}},
                 {"rp_enum", "void", {"ptr", "ptr", "i64"}},
+                {"rp_cpp", "void", {"ptr", "ptr", "i64", "ptr", "i64", "i32", "i32"}},
                 {"rp_check_struct", "void", {"ptr", "ptr", "i32", "i32"}},
                 {"rp_check_enum", "void", {"ptr", "ptr", "i32", "i32"}},
                 {"rp_library", "ptr", {"ptr", "i64"}},
@@ -970,6 +972,10 @@ namespace rp {
                     call("rp_double", {out, text});
                 } else if (auto* item = std::get_if<Enum>(&value.data)) {
                     call("rp_enum", {out, enumeration(*item->type), std::to_string(item->index)});
+                } else if (const Native* native = value.native()) {
+                    const CppBlock& block = *native->block;
+                    call("rp_cpp", {out, constant(block.source), size(block.source), constant(block.directory), size(block.directory),
+                                    line(block.location), column(block.location)});
                 } else if (auto* boolean = std::get_if<bool>(&value.data)) {
                     call("rp_boolean", {out, *boolean ? "1" : "0"});
                 } else if (auto* text = std::get_if<std::string>(&value.data)) {

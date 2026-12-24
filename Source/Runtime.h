@@ -150,6 +150,10 @@ namespace rp {
             std::optional<Meta> meta;
             std::string name;           // meta 的函数
             std::vector<Value> values;  // 它的参数
+            std::shared_ptr<const Native> native;  // C++ 的函数，同样用 name、values
+            std::vector<std::string> names;        // specialize 的参数的名字
+            std::vector<Operand> targets;          // 各个参数，是变量时 C++ 可能修改它
+            bool needResult = false;
         };
         static constexpr size_t named = static_cast<size_t>(-1);
         // count 为 named 时表示有按名字传入的参数。base 为空表示当前实例；fixed 不为空时执行其中的函数，而不按实例的类型查找
@@ -166,7 +170,7 @@ namespace rp {
             Value value;
             std::optional<Error> failure;
         };
-        Outcome attempt(const Meta& function, const std::vector<Value>& arguments, bool needResult, Location location);
+        Outcome attempt(const Value& function, const std::vector<Value>& arguments, bool needResult, Location location);
         std::function<std::function<void()>()> mark;
         static Runtime* current;  // 最近建立的，供标准库的底层函数使用
         Value reflect(const Invocation& invocation);
@@ -285,6 +289,7 @@ namespace rp {
         const StructType* currentType() const { return frames.empty() ? nullptr : frames.back().scope->type; }
         // 不能存放元组：在 JSON 中，或与 JSON 中的单元共用。extra 为调用处另外持有的次数
         static bool isInside(const Place& place, long extra = 0);
+        Value callNative(const Invocation& invocation);
         static void addMethodForm(Object& members, const Method& method);
         void localize(const std::string& name);
         void unwind(size_t depth, size_t levels, int scratch);  // 出错后，放弃这之后的函数、初始化和临时变量

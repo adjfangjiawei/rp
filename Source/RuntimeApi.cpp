@@ -5,10 +5,12 @@
 #include <cstdint>
 #include <deque>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
 
+#include "Cpp.h"
 #include "Library.h"
 #include "Runtime.h"
 
@@ -35,6 +37,7 @@ namespace {
         std::vector<std::vector<Runtime::Argument>> calls;  // 正在求参数的调用
         std::deque<Runtime::Invocation> methods;            // 正在求参数的结构体函数
         std::deque<rp::EnumType> enums;                     // 地址不变
+        std::map<std::pair<int, int>, Value> natives;       // extern "cpp"{…}
         struct LibraryCall {
             const rp::LibraryFunction* function;
             std::vector<Value> arguments;
@@ -97,6 +100,7 @@ int rp_run(void (*main)(), const char* filename, const char* source, long long s
     program = std::make_unique<Program>();
     program->sources.push_back({filename, {source, static_cast<size_t>(size)}});
     program->runtime.invoke = [](Runtime::Invocation& invocation, bool needResult) {
+        if (!invocation.method) return program->runtime.reflect(invocation);
         const Runtime::Method& method = *invocation.method;
         if (method.declare) reinterpret_cast<void (*)()>(method.declare)();
         program->runtime.enterMethod(invocation);
@@ -309,6 +313,15 @@ void rp_meta(Operand* value, int line, int column) {
     Value result = program->runtime.meta(*value, at(line, column));
     clear(*value);
     set(*value, std::move(result));
+}
+
+// extern "cpp"{…}，与所在的位置对应
+void rp_cpp(Operand* out, const char* text, long long size, const char* directory, long long directorySize, int line, int column) {
+    Value& value = program->natives[{line, column}];
+    if (!value.native()) {
+        value = rp::Native::create(rp::parseCpp({text, static_cast<size_t>(size)}, {directory, static_cast<size_t>(directorySize)}, at(line, column)));
+    }
+    set(*out, value);
 }
 
 // 枚举

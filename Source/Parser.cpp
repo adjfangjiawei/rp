@@ -12,6 +12,7 @@
 #include <sstream>
 #include <utility>
 
+#include "Cpp.h"
 #include "Lexer.h"
 #include "Library.h"
 
@@ -47,7 +48,7 @@ namespace rp {
 
         bool isVariable(const Token& token) {
             if (token.kind != TokenKind::Word) return false;
-            for (const char* reserved : {"print", "json", "while", "if", "else", "bind", "global", "struct", "enum", "import", "meta", "true", "false", "null", "none"}) {
+            for (const char* reserved : {"print", "json", "while", "if", "else", "bind", "global", "struct", "enum", "import", "meta", "extern", "true", "false", "null", "none"}) {
                 if (token.text == reserved) return false;
             }
             return true;
@@ -174,6 +175,7 @@ namespace rp {
             std::vector<std::unique_ptr<Scope>> scopes;
             Scope* scope = newScope(nullptr);
             std::vector<PendingCall> calls;
+            std::set<std::string> variables;  // 用作变量的名字，y(5) 中的 y 可以是其中之一
             const StructDef* structure = nullptr;    // 正在解析的结构体
             std::set<std::string> globals;           // 最外层已写过 global 的变量
             Function* current = nullptr;             // 正在解析的函数
@@ -426,8 +428,9 @@ namespace rp {
                     const Token& first = peek();
                     bool value = first.kind == TokenKind::Number || first.kind == TokenKind::String || isFlow(first) || isArrow(first);
                     for (const char* symbol : {"(", "[", "{", "@", "-"}) value = value || first.is(symbol);
-                    value = value || first.isWord("meta");
+                    value = value || first.isWord("meta") || first.isWord("extern");
                     if (!value) fail("此处应为语句");
+                    const bool isExtern = first.isWord("extern");
                     ExprPtr flow = parseExpression();
                     // →a↑ 和 (a←→b)↑ 会修改变量
                     bool arrows = (isFlow(first) || first.is("(")) && (std::holds_alternative<ArrowExpr>(flow->node) ||
@@ -436,6 +439,7 @@ namespace rp {
                         call->call->statement = true;
                         return {ExprStmt{std::move(flow)}};
                     }
+                    if (isExtern && std::holds_alternative<LiteralExpr>(flow->node)) throw Error(first.location, "extern 的结果要放入变量，如 x=extern \"cpp\"{...}");
                     if (!arrows && !std::holds_alternative<FlowExpr>(flow->node) && !std::holds_alternative<PairExpr>(flow->node)) {
                         throw Error(first.location, "此处应为语句");
                     }
@@ -580,6 +584,7 @@ namespace rp {
                         fail("参数 '" + name + "' 后应为 '↓'（输入）或 '↑'（输出）" + hint);
                     }
                     if (!peek().spaced) fail("参数与 '" + peek().text + "' 之间要有空格，如 " + name + " " + peek().text);
+                    variables.insert(name);
                     function->parameters.push_back({std::move(name), next().is("↑"), false});
                     accept(",");
                 }
@@ -888,6 +893,7 @@ namespace rp {
                     }
                     if (baseField) throw Error(token.location, "基结构体中已有变量 '" + name + "'");
                     definition.fields.push_back({name, isPublic});
+                    variables.insert(name);
                     if (!peek().is("=") && !type) return;
                     Function* outerFunction = std::exchange(current, &definition.init);
                     AssignStmt assign;
@@ -1070,6 +1076,19 @@ namespace rp {
                 DepthGuard guard(*this);
                 const Location start = value->location;
                 while (true) {
+                    // x.specialize("T"=int)(5)
+                    if (auto* made = std::get_if<CallExpr>(&value->node); made && peek().is("(") && !peek().spaced && !isArrowGroup(0) &&
+                                                                          made->call->method && made->call->base &&
+                                                                          (made->call->name == "specialize" || made->call->name == "member")) {
+                        auto call = makeCall(peek());
+                        call->name = "call";
+                        call->method = true;
+                        call->base = std::move(value);
+                        parseArguments(*call);
+                        const Location location = call->location;
+                        value = makeExpr(location, CallExpr{std::move(call)});
+                        continue;
+                    }
                     if (isMethod()) {
                         next();
                         auto call = makeCall(next());
@@ -1108,14 +1127,49 @@ namespace rp {
                             call.names.push_back(next().text);
                             next();
                         }
-                        call.args.push_back(parseExpression());
+                        call.args.push_back(call.method && call.name == "specialize" && isCppType() ? parseCppType() : parseExpression());
                     } while (accept(","));
                 }
                 inTuple = outer;
                 expect(")");
             }
 
+            // specialize 的参数以 C++ 的类型名开头时，直接写类型，如 int、unsigned long、std::vector<int>；其他的是普通的表达式
+            bool isCppType() const {
+                static const std::set<std::string> names = {"void", "bool", "char", "short", "int", "long", "float", "double", "signed", "unsigned", "const", "string"};
+                if (peek().kind != TokenKind::Word) return false;
+                if (names.count(peek().text) > 0) return true;
+                return peek().text == "std" && peek(1).is(":") && peek(2).is(":");
+            }
+
+            ExprPtr parseCppType() {
+                const Location location = peek().location;
+                std::string type;
+                for (int depth = 0; depth > 0 || !(peek().is(",") || peek().is(")"));) {
+                    if (peek().kind == TokenKind::End) fail("缺少 ')'");
+                    for (const char* symbol : {"<", "(", "["}) depth += peek().is(symbol);
+                    for (const char* symbol : {">", ")", "]"}) depth -= peek().is(symbol);
+                    if (peek().spaced && !type.empty()) type += ' ';
+                    type += next().text;
+                }
+                return makeExpr(location, LiteralExpr{Value{std::move(type)}});
+            }
+
+            // y(5) 中的 y 不是函数的名字，而是放着函数的变量
+            bool callsVariable(const Call& call, const Scope& scope) const {
+                if (call.method || call.structure || call.fixed || variables.count(call.name) == 0) return false;
+                const StructDef* introduced = nullptr;
+                const Entity entity = find(call.name, &scope);
+                if (findMethod(call.inside, call.name, introduced) || entity.function || entity.structure || entity.enumeration || entity.isModule()) return false;
+                const bool shared = (library || call.name[0] != '_') && (findLibrary(call.name) || findShared(call.name));
+                return !shared;
+            }
+
             void resolveCall(Call& call, const Scope& scope) const {
+                if (callsVariable(call, scope)) {  // 与 y.call(5) 相同
+                    call.base = makeExpr(call.location, Path{std::exchange(call.name, "call"), {}, call.location});
+                    call.method = true;
+                }
                 if (!call.names.empty() && !call.method) {
                     throw Error(call.location, "按名字传入参数只能用于 x.函数(...) 和 f.call(...)");
                 }
@@ -1484,6 +1538,7 @@ namespace rp {
                 const std::string variable = name.length == 1 ? moduleVariable() : "";
                 if (variable.empty()) checkName(name.text, peek().location);
                 Path path{variable.empty() ? name.text : variable, {}, peek().location};
+                variables.insert(path.name);
                 index += name.length;
                 parseSegments(path);
                 return path;
@@ -1533,6 +1588,7 @@ namespace rp {
                         return Path{std::move(variable), {}, location};
                     }
                     checkName(peek().text, location);
+                    variables.insert(peek().text);
                     return Path{next().text, {}, location};
                 }
                 next();
@@ -1948,7 +2004,8 @@ namespace rp {
                 for (const char* symbol : {"(", "[", "{", "-"}) {
                     if (token.is(symbol)) return true;
                 }
-                return token.isWord("true") || token.isWord("false") || token.isWord("null") || token.isWord("none") || token.isWord("meta");
+                return token.isWord("true") || token.isWord("false") || token.isWord("null") || token.isWord("none") || token.isWord("meta") ||
+                       token.isWord("extern");
             }
 
             // 单独的 → ← 优先级最低：a+1→b 即 b=a+1
@@ -2117,6 +2174,7 @@ namespace rp {
                 }
 
                 if (token.isWord("meta")) return parseMeta();
+                if (token.isWord("extern")) return parseExtern();
                 if (token.isWord("struct")) fail("没有名字的结构体只能写作 名字=struct{...}");
 
                 std::optional<Value> literal;
@@ -2129,6 +2187,23 @@ namespace rp {
                 if (!literal) fail("此处应为表达式");
                 next();
                 return makeExpr(token.location, LiteralExpr{std::move(*literal)});
+            }
+
+            // extern "cpp"{…}：C++ 代码，得到其中用 exportrp 导出的函数
+            ExprPtr parseExtern() {
+                const Location location = next().location;
+                if (peek().kind != TokenKind::String || peek().text != "cpp") fail("extern 后应为 \"cpp\"");
+                next();
+                expect("{");
+                const Token& code = next();
+                std::string directory;
+                if (modules && !modules->sources[file].name.empty()) {
+                    std::error_code error;
+                    directory = std::filesystem::absolute(modules->sources[file].name, error).parent_path().string();
+                }
+                Value value = Native::create(parseCpp(code.text, directory, code.location));
+                expect("}");
+                return parseSuffix(makeExpr(location, LiteralExpr{std::move(value)}));
             }
 
             // meta{g}：g 是实例，或结构体的名字，后者新建一个实例

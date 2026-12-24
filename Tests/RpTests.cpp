@@ -2288,6 +2288,79 @@ struct 点{x ↑=1;y ↑;↑ 移动 d ↓{x↑d}}
         checkError("c=cursor() c↓\"x\"", "");
     }
 
+    void testCpp() {
+        if (std::system("c++ --version >cpp.log 2>&1") != 0) {
+            std::cerr << "没有 C++ 编译器，跳过 extern \"cpp\" 的用例\n";
+            return;
+        }
+        const std::string identity = "x=extern \"cpp\"{template <class T> T f(T a){return a;} exportrp f;} ";
+        const std::string plain = "x=extern \"cpp\"{int f(int a){return a;} exportrp f;} ";
+        check(R"(x=extern "cpp"{template <class T> hello(T g){}; exportrp hello;} y=x.specialize("T"=int);y(); print x print y print y.form() print x.form() print y.name())",
+              "cpp{hello}\ncpp{hello<int>}\n{\"name\":\"hello\",\"types\":{\"T\":\"int\"}}\n{\"name\":\"hello\",\"types\":{\"T\":null}}\nhello\n");
+        // 花括号、引号、注释、预处理指令原样交给 C++
+        check(R"rp(x=extern "cpp"{
+#define OPEN "{"  // {
+#include <algorithm>
+/* } ' */ int big = 1'000;
+inline text(char c, double k = 1.5) { return std::string(OPEN) + c + '}' + R"x(}")x" + (k == 1.5 ? "\\\"" : "没有"); }
+extern "C" { int plus(int a, int b) { return a + b + big; } }
+exportrp text; exportrp plus
+} print x.text("a") print x.text("a",2) print x.plus(1))rp",
+              "{a}}\"\\\"\n{a}}\"没有\n1001\n");
+        check(R"rp(m=extern "cpp"{
+int n = 0;
+int count() { return ++n; }
+template <class T, int N = 2> T scale(T a, double k = 1.5) { return a * N * k; }
+std::map<std::string, std::vector<double>> table(std::tuple<int, std::string> t, std::set<int> s, bool b) {
+    return {{std::get<1>(t), {1.5, 2}}, {"n", {double(s.size()), double(b)}}};
+}
+auto any(auto a, auto b) { return a + b; }
+template <class... T> auto sum(T... t) { return (0 + ... + t); }
+std::tuple<char, std::pair<int, bool>, std::optional<int>> mixed(std::optional<int> a) { return {'c', {1, true}, a}; }
+std::vector<unsigned char> raw(std::vector<unsigned char> x, const char* y, std::string_view z) { x.push_back(y[0]); x.push_back(z[0]); return x; }
+exportrp count, scale, table, any, sum, mixed, raw; } m.count() print m.count()
+f=m.member("scale") print f.specialize(int)(3) print f.specialize("T"=double,"N"=3)(1.5,1) print m.scale(2.5) t="float" print f.specialize("T"=t)
+print m.table(@5,"k"@,{1,2},true) print m.any(1,2.5) print m.any("a","b") print m.sum(1,2,3.5) print m.sum()
+print m.mixed(none) print [m.mixed(3)] print m.raw(bytes("a"),"b","c") print f.specialize("T"=int)==f.specialize(int) print f==m)rp",
+              "2\n9\n4.5\n7.5\ncpp{scale<float>}\n{\"k\":[1.5,2.0],\"n\":[2.0,1.0]}\n3.5\nab\n6.5\n0\n\"c\",[1,true],none\n[[\"c\",[1,true],3]]\nbytes([97,98,99])\n1\n0\n");
+        // 引用参数写回变量，与输出参数一样
+        check(R"rp(m=extern "cpp"{ void up(std::map<std::string,int>& x){x["b"]=2;} template<class T> void push(std::vector<T>& v){v.push_back(v[0]);}
+void swap2(int& a,int& b){std::swap(a,b);} exportrp up,push,swap2; } global t={"a":1} set v ↓{m.up(t) m.up(v) print v} global m set2 v ↓{m.up(t) m.up(v) print v}
+set2({"c":7}) print t j={"k":["x"]} m.push(j.k) print j p=1 q=2 m.swap2(p,q) print p print q b=[1] c bind b[0] m.swap2(c,p) print b)rp",
+              "{\"b\":2,\"c\":7}\n{\"a\":1,\"b\":2}\n{\"k\":[\"x\",\"x\"]}\n2\n1\n[2]\n");
+        // 作为参数、放在结构体中、传给库函数
+        check(plain + "use g ↓,r ↑{r=g(2)+g(3)} print use(x) struct s{↑ h=0 ↑ run a ↓,r ↑{r=h(a)}} k=s() k.h=x print k.run(4) print map([1,2.0],x) g=meta{k}.member(\"run\") print g(5) print g(\"a\"=6)",
+              "5\n4\n[1,2]\n5\n6\n");
+        check(R"(x=extern "cpp"{template <class T> T zero(){return T();} exportrp zero;} print x.specialize("T"=std::vector<int>)() print x.specialize("T"=unsigned long)() print x.specialize("T"=string)()+"!")", "[]\n0\n!\n");
+        check("x=extern \"cpp\"{\n#include <cmath>\nexportrp hypot;} print x(3.0,4.0)", "5.0\n");
+        checkError(plain + "print x(\"a\")", "第 1 个参数应为整数，不能是字符串");
+        checkError(plain + "print x(1.5)", "应为整数，不能是 1.5");
+        checkError(plain + "print x(3000000000)", "到 2147483647 的整数，不能是 3000000000");
+        checkError(plain + "print x(1,2)", "最多有 1 个参数");
+        checkError(plain + "print x(\"a\"=1)", "按次序传入");
+        checkError(plain + "print x.g(1)", "没有导出函数 'g'");
+        checkError(plain + "y=x.specialize(int)", "不是模板");
+        checkError(plain + "print x(x)", "不能把C++ 函数传给 C++");
+        checkError(identity + "y=x.specialize(\"U\"=int)", "没有参数 'U'");
+        checkError(identity + "y=x.specialize(\"T\"=t)", "'T' 应为 C++ 的类型");
+        checkError(identity + "y=x.specialize(int,int)", "只有 1 个参数");
+        checkError(identity + "y=x.specialize(int) y.specialize(\"T\"=int)", "已经指定");
+        checkError(identity + "print x([1,\"a\"])", "不能推断 C++ 类型");
+        checkError(R"(x=extern "cpp"{void f(int& a){} exportrp f;} x(1))", "第 1 个参数可能被修改，必须是变量");
+        checkError(R"(x=extern "cpp"{void f(int a){} exportrp f;} print x(1))", "没有返回值，不能作为值");
+        checkError(R"(x=extern "cpp"{void f(){throw std::runtime_error("坏了");} exportrp f;} x())", "1:71 C++ 函数 'f' 抛出异常: 坏了");
+        checkError("x=extern \"cpp\"{int f(int a){\n  return b;\n}\nexportrp f;} x(1)", "2:10 C++ 编译错误: ");
+        checkError(R"(x=extern "cpp"{template<class T> T* f(T* a){return a;} exportrp f;} y=x.specialize("T"=int))", "不能与这种 C++ 类型互相转换");
+        checkError(R"(x=extern "cpp"{int g(); int f(){return g();} exportrp f;} x())", "undefined symbol");
+        checkError(R"(x=extern "cpp"{int f(){return 1;} int g(){return 2;} exportrp f,g;} x())", "有多个函数");
+        checkError(R"(x=extern "cpp"{int f(){return 1;} exportrp g;})", "1:44 extern \"cpp\" 中没有定义函数 'g'");
+        checkError(R"(x=extern "cpp"{int f(){return 1;}})", "没有导出函数");
+        checkError(R"(x=extern "cpp"{int f(){return 1;})", "1:15 extern \"cpp\" 的 '{' 没有配对的 '}'");
+        checkError(R"(x=extern "c"{})", "extern 后应为 \"cpp\"");
+        checkError(R"(extern "cpp"{int f(){return 1;} exportrp f;})", "结果要放入变量");
+        checkError("y=5 y(1)", "只有函数才能调用，这里是整数");
+    }
+
     void testSyntaxErrors() {
         for (const char* source : {"a", "print", "a= )", "a= b=1", "↓a", "↑a", "while a<1{a↑", "}", "print (a", "a b", "print=1", "a.", "a.x", "a.x bind", "a=1:",
                                    "json=1", "a @ b", "a=1；", "/* x", "print 0x10"}) {
@@ -2605,6 +2678,7 @@ int main(int argc, char* argv[]) {
     const auto directory = std::filesystem::temp_directory_path() / ("rp-test-" + std::to_string(std::random_device{}()));
     std::filesystem::create_directory(directory);
     std::filesystem::current_path(directory);
+    ::setenv("XDG_CACHE_HOME", directory.c_str(), 1);  // extern "cpp" 的编译结果，编译后的用例也使用它
     testBasics();
     testExpressions();
     testArrowStatement();
@@ -2651,9 +2725,13 @@ int main(int argc, char* argv[]) {
     testFetch();
     testImages();
     testInterface();
+    testCpp();
     testSyntaxErrors();
     if (argc > 1) testDocument(document);
-    if (argc > 3) testCompiled(argv[2], argv[3]);
+    if (argc > 3) {
+        ::setenv("RP_CXXFLAGS", "-DRP_COMPILED", 1);  // 使 C++ 重新编译，其中的全局变量从头开始
+        testCompiled(argv[2], argv[3]);
+    }
     std::filesystem::current_path(directory.parent_path());
     std::filesystem::remove_all(directory);
     std::cout << total - failures << "/" << total << " 通过\n";

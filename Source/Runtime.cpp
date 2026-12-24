@@ -1,5 +1,7 @@
 #include "Runtime.h"
 
+#include "Cpp.h"
+
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -853,13 +855,13 @@ namespace rp {
         invalidate();
     }
 
-    Runtime::Outcome Runtime::attempt(const Meta& function, const std::vector<Value>& arguments, bool needResult, Location location) {
+    Runtime::Outcome Runtime::attempt(const Value& function, const std::vector<Value>& arguments, bool needResult, Location location) {
         const size_t depth = frames.size();
         const size_t levels = saved.size();
         const int scratch = scratchCount;
         const std::function<void()> restore = mark ? mark() : [] {};
         try {
-            const Operand target(Value{function});
+            const Operand target(function);
             Invocation invocation = beginMethod(&target, "call", arguments.size(), nullptr, needResult, location);
             for (const Value& argument : arguments) addArgument(invocation, Operand(argument), location);
             return {invoke(invocation, needResult), std::nullopt};
@@ -917,7 +919,22 @@ namespace rp {
         invocation.omitted = false;
         invocation.named = count == named;
         const Value value = base ? view(*base) : Value{};
+        if (const Native* native = value.native()) {
+            const bool isExport = native->find(name) != Native::whole;
+            const bool isKnown = name == "call" || name == "specialize" || name == "member" || name == "name" || name == "form";
+            if (!isExport && !isKnown) throw Error(location, native->text() + " 没有导出函数 '" + name + "'");
+            const size_t expected = name == "member" ? 1 : 0;
+            if (!isExport && name != "call" && name != "specialize" && count != expected) {
+                throw Error(location, "函数 '" + name + "' 需要 " + std::to_string(expected) + " 个参数");
+            }
+            if ((isExport || name == "call") && count == named) throw Error(location, "C++ 函数的参数要按次序传入，不能写名字");
+            invocation.native = std::get<std::shared_ptr<const Native>>(isExport ? native->member({name}, location).data : value.data);
+            invocation.name = isExport ? "call" : name;
+            invocation.needResult = needResult;
+            return invocation;
+        }
         const Meta* meta = std::get_if<Meta>(&value.data);
+        if (!meta && base && name == "call" && !value.instance()) throw Error(location, std::string("只有函数才能调用，这里是") + value.typeName());
         if (meta && !(name == "call" && !meta->method.empty())) {
             const bool member = name == "member" && meta->method.empty();
             if (!member && name != "name" && name != "form") {
@@ -978,8 +995,12 @@ namespace rp {
     }
 
     void Runtime::addArgument(Invocation& invocation, const Operand& operand, Location location, const std::string& name) {
-        if (invocation.meta) {
+        if (invocation.meta || invocation.native) {
             invocation.values.push_back(load(operand));
+            if (invocation.native) {
+                invocation.names.push_back(name);
+                invocation.targets.push_back(operand);
+            }
             return;
         }
         const std::vector<Method::Parameter>& parameters = invocation.method->parameters;
@@ -1050,7 +1071,27 @@ namespace rp {
         form.add({makeCell({std::string("params")}), "", makeCell({std::move(params)})});
     }
 
+    Value Runtime::callNative(const Invocation& invocation) {
+        const Native& native = *invocation.native;
+        const Location location = invocation.location;
+        if (invocation.name == "name") return native.name(location);
+        if (invocation.name == "form") return native.form();
+        if (invocation.name == "member") return native.member(invocation.values[0], location);
+        if (invocation.name == "specialize") return native.specialize(invocation.values, invocation.names, location);
+        std::vector<bool> writable;
+        for (const Operand& target : invocation.targets) writable.push_back(target.isPath());
+        std::vector<Native::Update> updates;
+        Value result = native.call(invocation.values, writable, invocation.needResult, updates, location);
+        for (Native::Update& update : updates) {
+            const Path& target = invocation.targets[update.index].ref();
+            localize(target.name);
+            write(target, std::move(update.value), false);
+        }
+        return result;
+    }
+
     Value Runtime::reflect(const Invocation& invocation) {
+        if (invocation.native) return callNative(invocation);
         const Meta& meta = *invocation.meta;
         const auto* type = static_cast<const Type*>(meta.instance->type);
         const std::string& name = meta.method.empty() ? type->name : meta.method;
