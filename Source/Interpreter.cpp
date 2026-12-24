@@ -114,6 +114,7 @@ namespace rp {
             Value base = evaluate(*access->base);
             return runtime.access(std::move(base), resolve(access->path).ref());
         }
+        if (auto* call = std::get_if<CallExpr>(&expr.node)) return evaluateCall(*call->call);
         if (auto* array = std::get_if<ArrayExpr>(&expr.node)) return evaluateArray(*array, false);
         return evaluateObject(std::get<ObjectExpr>(expr.node), false);
     }
@@ -206,6 +207,23 @@ namespace rp {
             if (needResult) runtime.appendValue(results, result);
         }
         return results;
+    }
+
+    Value Interpreter::evaluateCall(const Call& call) {
+        std::vector<Runtime::Argument> arguments;
+        size_t next = 0;
+        for (const Function::Parameter& parameter : call.function->parameters) {
+            if (!parameter.output) {
+                arguments.push_back(Runtime::inputArgument(parameter.name, evaluate(*call.args[next++])));
+            } else if (call.omitsOutputs()) {
+                arguments.push_back(runtime.outputArgument(parameter.name, nullptr));
+            } else {
+                arguments.push_back(runtime.outputArgument(parameter.name, &reference(*call.args[next++]).ref()));
+            }
+        }
+        runtime.enter(std::move(arguments), call.location);
+        run(call.function->body);
+        return runtime.leave(!call.statement);
     }
 
     Value Interpreter::evaluateFlow(const FlowExpr& flow, bool needResult) {

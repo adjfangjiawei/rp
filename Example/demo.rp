@@ -41,3 +41,4 @@ i=9 while i=0;i<2{if i→0{print i} i↑} print i // 1 9
 @1,2@→@a,b@ if a→b{print "大"} else a=b{print "等"} else{print "小"} // 小
 a={1,2} a←←←3 a→→→1 print a↑↑ // {{,},{2},{3},{2,3}}
 a={1,2} b={2,3} print a+b print a-b print a*b // {1,2,3} {1} {2}
+add a↓,b↓,r↑{r=a+b} add(1,2,x) print x print add(x,4) // 3 7

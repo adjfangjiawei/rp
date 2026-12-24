@@ -30,6 +30,7 @@ namespace rp {
         Operand slotsOf(const Expr& expr);    // 变量、元组或配对的各项
         bool adjustInteger(const ArrowStep& step, Value* result);  // 整数变量的 a↑、a↑b、a↓、a↓b，不适用时返回 false
         Value evaluateArrow(const ArrowExpr& chain, bool needResult);
+        Value evaluateCall(const Call& call);
         Value evaluateFlow(const FlowExpr& flow, bool needResult);
 
         // 字面量及其元素。linking 为真时处于 bind 之内，变量按引用放入

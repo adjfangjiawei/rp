@@ -160,9 +160,26 @@ namespace rp {
         ExprPtr source;
     };
 
+    struct Function;
+
+    // 函数调用 dog(x,5,y)。省略全部输出参数时，它们从 0 开始，只用来产生结果
+    struct Call {
+        std::string name;
+        Location location;
+        std::vector<ExprPtr> args;
+        bool statement = false;              // 单独成句，不需要结果
+        const Function* function = nullptr;  // 全部解析完后填入，因此可以先调用后定义
+
+        inline bool omitsOutputs() const;
+    };
+
+    struct CallExpr {
+        std::shared_ptr<Call> call;
+    };
+
     struct Expr {
         Location location;
-        std::variant<LiteralExpr, Path, NegateExpr, BinaryExpr, CompareExpr, ArrowExpr, AccessExpr, PairExpr, FlowExpr, TupleExpr, ArrayExpr, SetExpr, ObjectExpr, BindExpr> node;
+        std::variant<LiteralExpr, Path, NegateExpr, BinaryExpr, CompareExpr, ArrowExpr, AccessExpr, PairExpr, FlowExpr, TupleExpr, ArrayExpr, SetExpr, ObjectExpr, BindExpr, CallExpr> node;
     };
 
     inline bool BinaryExpr::canViewLeft() const {
@@ -240,8 +257,29 @@ namespace rp {
         std::vector<Branch> branches;
     };
 
-    struct Stmt {
-        std::variant<PrintStmt, AssignStmt, BindStmt, ExprStmt, WhileStmt, IfStmt> node;
+    // 函数定义 dog a↑,b↓{...}。参数只在函数内有效，其他变量与外面共用
+    struct Function {
+        struct Parameter {
+            std::string name;
+            bool output;  // a↑ 与调用处的变量是同一个；a↓ 是副本
+        };
+        std::string name;
+        std::vector<Parameter> parameters;
+        Program body;
+
+        size_t outputs() const {
+            return static_cast<size_t>(std::count_if(parameters.begin(), parameters.end(), [](const Parameter& p) { return p.output; }));
+        }
     };
+
+    struct FunctionStmt {
+        std::shared_ptr<Function> function;
+    };
+
+    struct Stmt {
+        std::variant<PrintStmt, AssignStmt, BindStmt, ExprStmt, WhileStmt, IfStmt, FunctionStmt> node;
+    };
+
+    inline bool Call::omitsOutputs() const { return args.size() != function->parameters.size(); }
 
 }  // namespace rp

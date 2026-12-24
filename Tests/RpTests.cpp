@@ -915,6 +915,123 @@ namespace {
         checkError("a=[1] if a>0{}", "比较大小");
     }
 
+    void testFunctions() {
+        check(R"(dog{a↑↑} a={1,2} dog() print a dog print a==a↑↑)", R"({{,},{1},{2},{1,2}}
+0
+)");
+        check(R"(dog a↑,b↓,c↑{c↑↑;print c} c={1} dog(x,5,c) print c dog x,5,y print y)", R"({{,},{1}}
+{{,},{1}}
+0
+0
+)");
+        check(R"(add a↓,b↓,r↑{r=a+b} add(3,4,x) print x add 5,6,z print z print add(add(1,2),x)*2 y=add("a","b") print y)", R"(7
+11
+20
+ab
+)");
+        check(R"(fib n↓,r↑{if n<2{r=n} else{r=fib(n-1)+fib(n-2)}} print fib(15))", R"(610
+)");
+        check(R"(f a↓,b↑,c↑{a↑ b=a c=a*2} print f(3) a=10 f(a,x,y) print @a,x,y@ f(1)→@p,q@ print @p,q@)", R"(4,8
+10,11,22
+2,4
+)");
+        check(R"(sw a↑,b↑{a←→b} x=1 y=@2,3@ sw(x,y) print x print y m.k=5 sw(m.k,x) print m print x)", R"(2,3
+1
+{"k":[2,3]}
+5
+)");
+        check(R"(f r↑{r=@1,2@} f(x) print x f(m.a) print m print f() print f()[1])", R"(1,2
+{"a":[1,2]}
+1,2
+2
+)");
+        check(R"(g{x↑} f x↑{g() g() print x x=50} x=1 y=7 f(y) print x print y)", R"(7
+3
+50
+)");
+        check(R"(f x↑{if x=5;x>3{print x x↑} print x} y=1 f(y) print y)", R"(5
+1
+1
+)");
+        check(R"(f x↑{x↑ g↑} y=1 if f(y);y>1{print @y,g@ f(y) print @y,g@} print @y,g@ f(y) print @y,g@)", R"(2,1
+3,2
+1,0
+2,1
+)");
+        check(R"(hi{n↑} f x↓{if hi;n>1{print n hi} print n} n=1 f(0) if f(0);1{print n})", R"(2
+1
+2
+1
+1
+)");
+        check(R"(push a↑,v↓{a←←←v} while i<3{push(l,i) i↑} print l push(m.k,7) push(m.k,8) print m f a↑{} f(q) print q==none q= print q==none)", R"([0,1,2]
+{"k":[7,8]}
+0
+1
+)");
+        check(R"(f a↑{a={"s":1} a.self bind a} f(x) x.s=2 print x print x.self.self.s)", R"({"s":2,"self":{...}}
+2
+)");
+        check(R"(f a↑{a bind b b=9} f(x) b=8 print x g a↑{c bind a c=9} c=1 y=2 g(y) print y c↑ print y)", R"(8
+9
+9
+)");
+        check(R"(f x↑{x↑} b={"k":[1]} f(b.k[0]) f(b.k[3]) if f(b.new);1{print b} print b)", R"({"k":[2,0,0,1],"new":1}
+{"k":[2,0,0,1]}
+)");
+        check(R"(f k↓,r↑{r={k:1,z:2} r.k↑} print f("key") i=1 a=[5,6] g i↓{print a.i} g(0) print a.i)", R"({"key":2,"":2}
+5
+6
+)");
+        check(R"(f(a↓,b↑){b=a*2} f(2,b) print b print [f(1),{"x":f(2)}] print {f(1),2} print later(3) later n↓,r↑{r=n*n})", R"(4
+[2,{"x":4}]
+{2}
+9
+)");
+        check(R"(f a↓{print a} f 1 f 2;f(3) f -1 f [1,2] f (1+2)*2 b=5 f b f "x")", R"(1
+2
+3
+-1
+[1,2]
+6
+5
+x
+)");
+        check(R"(hi{n↑} while i<3{i↑ hi} b↑ hi print b print n f a↓,r↑{r=a+1} b↑f(1) print b b↑ f(1,b) print b c←f(4) print c print 1→←f(1))", R"(1
+4
+3
+2
+5
+1,2
+)");
+        check(R"(f a↓,r↑{r=a+1} while f(i)<4{i↑} print i if f(i)=4{print "y"} while j:0→f(1){print j} f=3 f↑ print f+f(f))", R"(3
+y
+0
+1
+9
+)");
+        check(R"(f a↓,s↓,r↑{if a>0{f(a-1,s+a,r)} else{r=s}} f(300,0,t) print t)", R"(45150
+)");
+        check(R"(print f(2)[1].k f a↓,r↑{r=[0,{"k":a}]})", R"(2
+)");
+        checkError(R"(f n↓{f(n+1)} f(0))", R"(1:6 函数调用嵌套过深)");
+        checkError(R"(print f(1))", R"(1:7 没有定义函数 'f')");
+        checkError(R"(f a↓{} print f(1))", R"(没有输出参数)");
+        checkError(R"(f a↑{} f(1))", R"(必须是变量)");
+        checkError(R"(f a↓{} f(1,2))", R"(需要 1 个参数)");
+        checkError(R"(f a↓,b↑{} f(1,2,3))", R"(省略输出参数时为 1 个)");
+        checkError(R"(if 1{f{}})", R"(最外层)");
+        checkError(R"(g{f{}})", R"(最外层)");
+        checkError(R"(f a{})", R"('↓')");
+        checkError(R"(f a↓{} f b↓{})", R"(已定义)");
+        checkError(R"(f a↓,a↑{})", R"(重复)");
+        checkError(R"(f a↓{
+print 1/a}
+f(0))", R"(2:8 除数为0)");
+        checkError(R"(f a↓{} f)", R"(此处应为)");
+        checkError(R"(f{a↑)", R"('}')");
+    }
+
     void testSyntaxErrors() {
         for (const char* source : {"a", "print", "a= )", "a= b=1", "↓a", "↑a", "while a<1{a↑", "}", "print (a", "a b", "print=1", "a.", "a.x", "a.x bind", "a=1:",
                                    "json=1", "a @ b", "a=1；", "/* x", "print 0x10"}) {
@@ -1010,6 +1127,7 @@ int main(int argc, char* argv[]) {
     testSets();
     testElements();
     testIntegers();
+    testFunctions();
     testSyntaxErrors();
     if (argc > 1) testDocument(argv[1]);
     if (argc > 3) testCompiled(argv[2], argv[3]);

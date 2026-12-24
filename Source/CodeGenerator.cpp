@@ -42,6 +42,11 @@ namespace rp {
                 {"rp_compare", "i32", {"ptr", "i32", "ptr", "i32", "i32"}},
                 {"rp_truth", "i32", {"ptr", "i32", "i32"}},
                 {"rp_range_bound", "i64", {"ptr", "i32", "i32"}},
+                {"rp_call_begin", "void", {}},
+                {"rp_input", "void", {"ptr", "ptr", "i64"}},
+                {"rp_output", "void", {"ptr", "ptr", "i64"}},
+                {"rp_enter", "void", {"i32", "i32"}},
+                {"rp_leave", "void", {"ptr", "i32"}},
                 {"rp_begin_locals", "void", {}},
                 {"rp_end_locals", "void", {}},
                 {"rp_restore_locals", "void", {}},
@@ -82,11 +87,15 @@ namespace rp {
             std::string generate(const Program& program, const std::string& filename, const std::string& source) {
                 std::string file = constant(filename);
                 std::string text = constant(source);
-                run(program);
-                emit("ret void");
-
-                std::string body = std::move(code);
-                code.clear();
+                std::string functions;
+                for (const Stmt& stmt : program) {
+                    if (auto* definition = std::get_if<FunctionStmt>(&stmt.node)) {
+                        const Function& function = *definition->function;
+                        functions += "\n; " + function.name + "\n" + generateFunction(functionName(function), function.body, "");
+                    }
+                }
+                functions += "\n" + generateFunction("@rp_main", program, "  call void @rp_paths()\n");
+                functions += "\ndefine internal void @rp_paths() uwtable {\n" + pathCode + "  ret void\n}\n";
                 std::string status = call("rp_run", {"@rp_main", file, text, size(source)});
                 emit("ret i32 " + status);
 
@@ -104,26 +113,52 @@ namespace rp {
                     if (!used.count(name)) continue;
                     result += std::string("declare {i64, i1} @llvm.") + name + ".with.overflow.i64(i64, i64)\n";
                 }
-                // 错误以异常的形式穿过 rp_main，因此需要 uwtable
-                result += "\ndefine internal void @rp_main() uwtable {\nentry:\n" + entry + "  br label %start\nstart:\n" + body + "}\n";
+                result += functions;
                 result += "\ndefine i32 @main() uwtable {\n" + code + "}\n";
                 return result;
             }
 
           private:
             std::string globals;
-            std::string entry;  // 建立临时值和路径
+            std::string pathCode;  // 建立路径
+            std::string entry;     // 当前函数的开头，建立临时值、取出路径
             std::string code;
             std::string block = "start";  // 当前的基本块
             int registers = 0;
             int labels = 0;
             std::set<std::string> used;
             std::map<std::string, std::string> constants;  // 内容相同的只写一次
-            std::map<std::string, std::string> paths;
+            std::map<std::string, std::string> globalPaths;  // 存放路径的全局变量
+            std::map<std::string, std::string> paths;        // 当前函数中取出的路径
+            std::map<const Function*, std::string> names;
             std::vector<std::string> freeOperands;
             bool inlining = true;  // 正在生成回退的部分时为假，避免层层重复
 
-            // 一个临时值，离开作用域后可再次使用。程序没有递归，因此个数是固定的
+            // 错误以异常的形式穿过生成的函数，因此需要 uwtable
+            std::string generateFunction(const std::string& name, const Program& body, const std::string& prologue) {
+                entry = prologue;
+                code.clear();
+                block = "start";
+                paths.clear();
+                freeOperands.clear();
+                run(body);
+                emit("ret void");
+                std::string text = "define internal void " + name + "() uwtable {\nentry:\n";
+                text += entry + "  br label %start\nstart:\n" + code + "}\n";
+                code.clear();
+                return text;
+            }
+
+            std::string functionName(const Function& function) {
+                std::string& name = names[&function];
+                if (name.empty()) {
+                    name = "@f";
+                    name += std::to_string(names.size() - 1);
+                }
+                return name;
+            }
+
+            // 一个临时值，离开作用域后可再次使用。每次调用函数各有一份，因此可以递归
             class Temporary {
               public:
                 explicit Temporary(CodeGenerator& owner) : owner(owner) {
@@ -244,17 +279,24 @@ namespace rp {
                 auto [it, inserted] = paths.emplace(key, "");
                 if (!inserted) return it->second;
 
-                it->second = newRegister();
-                std::string body = std::move(code);
-                code.clear();
-                emit(it->second + " = call ptr @rp_path(ptr " + constant(path.name) + ", i64 " + size(path.name) + ", i32 " +
-                     line(path.location) + ", i32 " + column(path.location) + ")");
-                used.insert("rp_path");
-                for (const Segment& segment : path.segments) {
-                    call("rp_segment", {it->second, number(segment.kind), constant(segment.text), size(segment.text)});
+                std::string& global = globalPaths[key];
+                if (global.empty()) {
+                    global = "@.p";
+                    global += std::to_string(globalPaths.size() - 1);
+                    globals += global + " = internal global ptr null\n";
+                    std::string body = std::move(code);
+                    code.clear();
+                    std::string created =
+                        call("rp_path", {constant(path.name), size(path.name), line(path.location), column(path.location)});
+                    for (const Segment& segment : path.segments) {
+                        call("rp_segment", {created, number(segment.kind), constant(segment.text), size(segment.text)});
+                    }
+                    emit("store ptr " + created + ", ptr " + global);
+                    pathCode += code;
+                    code = std::move(body);
                 }
-                entry += code;
-                code = std::move(body);
+                it->second = newRegister();
+                entry += "  " + it->second + " = load ptr, ptr " + global + "\n";
                 return it->second;
             }
 
@@ -336,6 +378,8 @@ namespace rp {
                     evaluate(expr, ignored);
                 }
             }
+
+            void execute(const FunctionStmt&) {}  // 已单独生成
 
             void execute(const WhileStmt& loop) {
                 bool localized = initialize(loop.header.init);
@@ -672,6 +716,8 @@ namespace rp {
                     Temporary path(*this);
                     resolve(access->path, path);
                     call("rp_access", {out, path});
+                } else if (auto* call = std::get_if<CallExpr>(&expr.node)) {
+                    evaluateCall(*call->call, out);
                 } else if (auto* array = std::get_if<ArrayExpr>(&expr.node)) {
                     evaluateArray(*array, out, false);
                 } else {
@@ -813,6 +859,29 @@ namespace rp {
                     }
                 }
                 if (needResult) call("rp_load", {out});
+            }
+
+            void evaluateCall(const Call& target, const std::string& out) {
+                call("rp_call_begin", {});
+                size_t next = 0;
+                for (const Function::Parameter& parameter : target.function->parameters) {
+                    const std::string name = constant(parameter.name);
+                    if (parameter.output && target.omitsOutputs()) {
+                        call("rp_output", {"null", name, size(parameter.name)});
+                        continue;
+                    }
+                    Temporary value(*this);
+                    const Expr& argument = *target.args[next++];
+                    if (parameter.output) {
+                        reference(argument, value);
+                    } else {
+                        evaluate(argument, value);
+                    }
+                    call(parameter.output ? "rp_output" : "rp_input", {value, name, size(parameter.name)});
+                }
+                call("rp_enter", {line(target.location), column(target.location)});
+                emit("call void " + functionName(*target.function) + "()");
+                call("rp_leave", {out, target.statement ? "0" : "1"});
             }
 
             void evaluateArray(const ArrayExpr& array, const std::string& out, bool linking) {

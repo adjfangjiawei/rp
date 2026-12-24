@@ -1,5 +1,5 @@
 // 供编译出的 LLVM IR 调用的 C 接口，与 CodeGenerator.cpp 中的 signatures 一一对应。
-// 临时值 Operand 在程序开始时分配，IR 只传递指针；每个函数取走参数中的值，另有说明的除外。
+// 临时值 Operand 在程序或函数开始时分配，函数返回时释放，IR 只传递指针；每个函数取走参数中的值，另有说明的除外。
 // 错误仍以 C++ 异常抛出，穿过生成的函数，由 rp_run 报告
 #include <deque>
 #include <iostream>
@@ -28,6 +28,8 @@ namespace {
         std::vector<Runtime::Arrow> arrows;
         std::vector<Runtime::ObjectBuilder> objects;
         std::vector<Ref> cells;  // 已求值、尚未放入数组或对象的元素
+        std::vector<std::vector<Runtime::Argument>> calls;  // 正在求参数的调用
+        std::vector<size_t> marks;  // 各层函数开始时 operands 的个数
     };
 
     std::unique_ptr<Program> program;
@@ -82,7 +84,7 @@ int rp_run(void (*main)(), const char* filename, const char* source, long long s
     return status;
 }
 
-// 临时值和路径，都在程序开始时建立
+// 临时值在函数开始时建立，路径在程序开始时建立
 Operand* rp_operand() { return &program->operands.emplace_back(); }
 
 Path* rp_path(const char* name, long long size, int line, int column) {
@@ -146,6 +148,34 @@ int rp_truth(Operand* value, int line, int column) { return Runtime::truth(takeV
 
 long long rp_range_bound(Operand* value, int line, int column) {
     return Runtime::rangeBound(takeView(*value), {line, column});
+}
+
+// 函数调用：begin，依次求出参数，enter，调用函数，leave
+void rp_call_begin() { program->calls.emplace_back(); }
+
+void rp_input(Operand* value, const char* name, long long size) {
+    program->calls.back().push_back(Runtime::inputArgument({name, static_cast<size_t>(size)}, std::move(value->value)));
+    clear(*value);
+}
+
+// 省略输出参数时 variable 为空
+void rp_output(Operand* variable, const char* name, long long size) {
+    program->calls.back().push_back(
+        program->runtime.outputArgument({name, static_cast<size_t>(size)}, variable ? &variable->ref() : nullptr));
+    if (variable) clear(*variable);
+}
+
+void rp_enter(int line, int column) {
+    std::vector<Runtime::Argument> arguments = std::move(program->calls.back());
+    program->calls.pop_back();
+    program->runtime.enter(std::move(arguments), {line, column});
+    program->marks.push_back(program->operands.size());
+}
+
+void rp_leave(Operand* out, int needResult) {
+    for (; program->operands.size() > program->marks.back();) program->operands.pop_back();
+    program->marks.pop_back();
+    set(*out, program->runtime.leave(needResult != 0));
 }
 
 // 初始化中的局部变量

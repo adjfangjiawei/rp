@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <charconv>
+#include <map>
+#include <memory>
 #include <optional>
 #include <utility>
 
@@ -60,6 +62,9 @@ namespace rp {
             Program run() {
                 Program program = parseStatements();
                 if (peek().kind != TokenKind::End) fail("多余的 '}'");
+                for (const std::weak_ptr<Call>& call : calls) {
+                    if (auto existing = call.lock()) resolveCall(*existing);
+                }
                 return program;
             }
 
@@ -83,6 +88,11 @@ namespace rp {
             Mode mode = Mode::Normal;
             bool inTuple = false;  // 正在解析元组的一项，且不在其中的括号内
             int parentheses = 0;  // 所在的括号层数
+
+            std::map<std::string, std::shared_ptr<Function>> functions;
+            std::vector<std::weak_ptr<Call>> calls;  // 退回重新解析时，作废的调用随之释放
+            int blocks = 0;                          // 所在的代码块层数，函数只能定义在最外层
+            int inits = 0;                           // 大于0时正在尝试解析初始化
 
             bool inHeader() const { return mode != Mode::Normal; }
 
@@ -175,6 +185,9 @@ namespace rp {
                     return {ExprStmt{std::move(flow)}};
                 }
 
+                if (inits == 0 && isDefinition()) return parseDefinition();
+                if (isPlainCall()) return {ExprStmt{parsePlainCall()}};
+
                 if (std::optional<Name> name = leftName()) {
                     Path target = parseLeft(*name);
                     if (peek().is("=")) return parseAssignment(std::move(target));
@@ -185,10 +198,128 @@ namespace rp {
                 ExprPtr value = parseExpression();
                 // 只写一个变量没有任何作用，多半是写漏了
                 if (std::holds_alternative<Path>(value->node)) fail("此处应为 '='、'↑'、'↓' 或其他运算符");
+                if (auto* call = std::get_if<CallExpr>(&value->node)) call->call->statement = true;
                 return {ExprStmt{std::move(value)}};
             }
 
+            // ---- 函数 ----
+
+            // 名字后面是参数和 '{'：dog{、dog a↑,b↓{，也可写作 dog(a↑,b↓){
+            bool isDefinition() const {
+                size_t i = 1;
+                const bool wrapped = peek(i).is("(");
+                if (wrapped) ++i;
+                while (isVariable(peek(i))) {
+                    i += isArrow(peek(i + 1)) ? 2 : 1;
+                    if (!peek(i).is(",")) break;
+                    ++i;
+                }
+                if (wrapped && !peek(i++).is(")")) return false;
+                return peek(i).is("{");
+            }
+
+            Stmt parseDefinition() {
+                if (blocks > 0) fail("函数只能定义在最外层，不能写在 '{}' 中");
+                auto function = std::make_shared<Function>();
+                function->name = peek().text;
+                if (!functions.emplace(function->name, function).second) {
+                    fail("函数 '" + function->name + "' 已定义；若是调用，请写成 " + function->name + "(...)");
+                }
+                next();
+                const bool wrapped = accept("(");
+                while (isVariable(peek())) {
+                    for (const Function::Parameter& parameter : function->parameters) {
+                        if (parameter.name == peek().text) fail("参数 '" + peek().text + "' 重复");
+                    }
+                    std::string name = next().text;
+                    if (!isArrow(peek())) fail("参数后应为 '↓'（输入）或 '↑'（输出）");
+                    function->parameters.push_back({std::move(name), next().is("↑")});
+                    accept(",");
+                }
+                if (wrapped) expect(")");
+                DepthGuard guard(*this);
+                function->body = parseBody();
+                return {FunctionStmt{std::move(function)}};
+            }
+
+            // dog(…)，左括号紧挨着名字
+            bool isCall() const {
+                return isVariable(peek()) && peek(1).is("(") && !peek(1).spaced && !isWrapped() && !isArrowGroup(1);
+            }
+
+            // 单独成句时可省略括号：dog x,5,y；这样才知道参数的个数，因此函数须已在前面定义
+            bool isPlainCall() const {
+                auto it = functions.find(peek().text);
+                if (it == functions.end()) return false;
+                const Token& after = peek(1);
+                const bool sameLine = after.location.line == peek().location.line;
+                if (it->second->parameters.empty()) {
+                    if (after.is("=") || after.isWord("bind")) return false;
+                    return !sameLine || after.kind == TokenKind::End || after.kind == TokenKind::Word || after.is(";") || after.is(",") || after.is("}");
+                }
+                if (!sameLine || !after.spaced || after.is("{") || after.isWord("bind")) return false;
+                if (after.is("-")) return !peek(2).spaced;
+                if (after.kind == TokenKind::Word) return true;
+                return after.kind == TokenKind::Number || after.kind == TokenKind::String || after.is("(") || after.is("[") || after.is("@");
+            }
+
+            ExprPtr parsePlainCall() {
+                const Token& name = next();
+                const size_t count = functions.at(name.text)->parameters.size();
+                auto call = std::make_shared<Call>(Call{name.text, name.location, {}, true});
+                for (size_t i = 0; i < count; ++i) {
+                    if (i > 0) expect(",");
+                    call->args.push_back(parseExpression());
+                }
+                calls.push_back(call);
+                return makeExpr(name.location, CallExpr{std::move(call)});
+            }
+
+            ExprPtr parseCall() {
+                DepthGuard guard(*this);
+                const Token& name = next();
+                next();
+                auto call = std::make_shared<Call>(Call{name.text, name.location, {}});
+                const bool outer = std::exchange(inTuple, false);
+                Nesting nesting(parentheses);
+                if (!peek().is(")")) {
+                    do {
+                        call->args.push_back(parseExpression());
+                    } while (accept(","));
+                }
+                inTuple = outer;
+                expect(")");
+                calls.push_back(call);
+                ExprPtr result = makeExpr(name.location, CallExpr{std::move(call)});
+                Path access{"", {}, peek().location};
+                parseSegments(access);
+                if (access.segments.empty()) return result;
+                return makeExpr(name.location, AccessExpr{std::move(result), std::move(access)});
+            }
+
+            void resolveCall(Call& call) const {
+                auto it = functions.find(call.name);
+                if (it == functions.end()) throw Error(call.location, "没有定义函数 '" + call.name + "'");
+                const Function& function = *it->second;
+                const size_t count = function.parameters.size();
+                const size_t outputs = function.outputs();
+                if (call.args.size() != count && call.args.size() != count - outputs) {
+                    std::string message = "函数 '" + call.name + "' 需要 " + std::to_string(count) + " 个参数";
+                    if (outputs > 0) message += "，省略输出参数时为 " + std::to_string(count - outputs) + " 个";
+                    throw Error(call.location, message);
+                }
+                if (outputs == 0 && !call.statement) throw Error(call.location, "函数 '" + call.name + "' 没有输出参数，不能作为值");
+                call.function = &function;
+                if (call.omitsOutputs()) return;
+                for (size_t i = 0; i < count; ++i) {
+                    if (function.parameters[i].output && !std::holds_alternative<Path>(call.args[i]->node)) {
+                        throw Error(call.args[i]->location, "输出参数 '" + function.parameters[i].name + "' 处必须是变量");
+                    }
+                }
+            }
+
             Program parseBody() {
+                Nesting nesting(blocks);
                 expect("{");
                 Program body = parseStatements();
                 expect("}");
@@ -222,6 +353,7 @@ namespace rp {
             // 尝试解析 "初始化;"，不是初始化时退回原处。返回其中的语法错误，确定有初始化时才需要报告
             std::optional<Error> parseInit(Program& init) {
                 const size_t start = index;
+                Nesting nesting(inits);
                 std::optional<Error> error;
                 try {
                     while (!peek().is("{") && !peek().is(")") && !peek().isWord("while") && !peek().isWord("if") &&
@@ -625,7 +757,7 @@ namespace rp {
                     }
                     if (!path) throw Error(location, "'←→' 的左侧必须是变量");
                     // 与 ↑ 链一样不跨行，另起一句的赋值也不是右侧
-                    if (!sameLine || !isVariable(peek()) || (peek().spaced && leftName())) fail("'←→' 的右侧必须是变量");
+                    if (!sameLine || !isVariable(peek()) || isCall() || (peek().spaced && leftName())) fail("'←→' 的右侧必须是变量");
                     pair.steps.push_back({true, makeExpr(peek().location, parsePath())});
                 }
                 return makeExpr(start, std::move(pair));
@@ -646,7 +778,9 @@ namespace rp {
             }
 
             void skipOperand() {
-                if (isVariable(peek())) {
+                if (isCall()) {
+                    next();
+                } else if (isVariable(peek())) {
                     index += pathLength();
                     return;
                 }
@@ -748,7 +882,9 @@ namespace rp {
 
                     // 链不跨行；"b↑ a=1" 中的 a 是下一条语句的开头
                     bool sameLine = peek().location.line == step.location.line;
-                    bool path = sameLine && isVariable(peek()) && !(peek().spaced && leftName());
+                    // "b↑ f(x)" 中的调用也是下一条语句，"b↑f(x)" 才是右侧
+                    if (sameLine && isVariable(peek()) && peek().spaced && !inHeader() && (isCall() || isPlainCall())) sameLine = false;
+                    bool path = sameLine && isVariable(peek()) && !isCall() && !(peek().spaced && leftName());
                     size_t length = path ? unitLength() : 1;
                     if (path && isTightRun(length, true)) {
                         Location location = peek().location;
@@ -772,7 +908,7 @@ namespace rp {
                             step.amount = makeExpr(location, whole ? parsePath() : parseWord());
                         }
                     } else if (sameLine && (peek().kind == TokenKind::Number || peek().kind == TokenKind::String ||
-                                            peek().is("(") ||
+                                            peek().is("(") || isCall() ||
                                             (peek().is("@") && !peek().spaced && !inTuple && horizontal))) {
                         step.amount = parsePairs(parseAtom());
                         if (isTightRun(0, false)) fail("箭头链中间的各项必须是变量");
@@ -969,6 +1105,7 @@ namespace rp {
             ExprPtr parseAtom() {
                 const Token& token = peek();
                 if (token.kind == TokenKind::Number) return parseNumber("");
+                if (isCall()) return parseCall();
                 if (isVariable(token)) return makeExpr(token.location, parsePath());
                 if (token.is("{")) return isObject() ? parseObject() : parseSet();
                 if (token.is("[")) return parseArray();

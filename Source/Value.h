@@ -44,6 +44,7 @@ namespace rp {
         Value value;
         std::vector<Object*> owners;  // 把本单元用作键名的对象，每用一次记一项
         bool tracked = false;         // 已由 CellTracker 登记
+        int borrowed = 0;             // 作为输出参数时，函数内的引用个数。它们不算与别处共用
     };
     using Ref = std::shared_ptr<Cell>;
 

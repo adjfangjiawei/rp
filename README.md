@@ -6,6 +6,7 @@ A rp language compiler
 ```
 while b<1{b↑a↑} print a      // 1
 a={hello:5},a.hello="world"  // {"world":5}
+add a↓,b↓,r↑{r=a+b} print add(1,2)  // 3
 ```
 
 完整语法见[语言特性](docs/语言特性.md)，各种箭头写法的对照表见[箭头组合](docs/箭头组合.md)。

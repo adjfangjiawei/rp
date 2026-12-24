@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <cstdint>
+#include <cstdlib>
 #include <limits>
 
 namespace rp {
@@ -11,6 +13,9 @@ namespace rp {
 
         // 一次写入最多可在数组首尾补上的元素个数，防止写错下标耗尽内存
         constexpr long long maxArrayGap = 1000000;
+
+        // 函数调用最多占用的栈空间，默认的栈是 8 MB，其余留给最内层的求值
+        constexpr std::intptr_t maxStack = 5 << 20;
 
         // 可以求幂集的最大元素个数
         constexpr size_t maxPowerSetSize = 16;
@@ -410,35 +415,131 @@ namespace rp {
         return *integer;
     }
 
-    void Runtime::beginLocals() {
-        saved.emplace_back();
-        localizing = true;
+    Runtime::Runtime(std::ostream& output) : output(output), epoch(nextEpoch()) {
+        char here = 0;
+        stack = reinterpret_cast<std::intptr_t>(&here);
     }
 
-    void Runtime::endLocals() { localizing = false; }
+    Runtime::Argument Runtime::inputArgument(std::string name, Value value) { return {std::move(name), false, makeCell(std::move(value)), {}}; }
 
-    void Runtime::restoreLocals() {
-        for (auto& [name, cell] : saved.back()) {
-            if (cell) {
-                variables[name] = std::move(cell);
+    Runtime::Argument Runtime::outputArgument(std::string name, const Path* path) {
+        if (!path) return {std::move(name), true, nullptr, {}};
+        if (!locate(*path, false).ref) return {std::move(name), true, nullptr, *path};
+        Ref cell = *locate(*path, true).ref;
+        // JSON 内部不能存放元组，因此仍算作共用
+        if (path->segments.empty()) cell->borrowed += 2;  // parameters 和 outputs 各持有一次
+        return {std::move(name), true, std::move(cell), *path};
+    }
+
+    void Runtime::enter(std::vector<Argument> arguments, Location location) {
+        char here = 0;
+        const auto used = std::abs(stack - reinterpret_cast<std::intptr_t>(&here));
+        if (frames.size() >= maxDepth || used > maxStack) throw Error(location, "函数调用嵌套过深");
+        Frame frame{{}, {}, location, epoch, removals};
+        for (Argument& argument : arguments) {
+            frame.parameters.emplace(argument.name, argument.cell);
+            if (argument.output) frame.outputs.push_back(std::move(argument));
+        }
+        frames.push_back(std::move(frame));
+        epoch = nextEpoch();
+    }
+
+    Value Runtime::leave(bool needResult) {
+        Frame frame = std::move(frames.back());
+        frames.pop_back();
+        epoch = removals == frame.removals ? frame.epoch : nextEpoch();
+
+        Value result;
+        const bool multiple = frame.outputs.size() > 1;
+        if (needResult && multiple) result.data = std::make_shared<Tuple>();
+        for (const Argument& argument : frame.outputs) {
+            const Ref& current = frame.parameters.at(argument.name);
+            if (needResult) {
+                Value value = current ? current->value : Value{};
+                if (value.isContainer()) value = detach(value, frame.location);
+                if (multiple) {
+                    appendValue(result, value);
+                } else {
+                    result = std::move(value);
+                }
+            }
+            if (argument.cell) argument.cell->borrowed = std::max(0, argument.cell->borrowed - 2);
+            // 通常是同一个单元，不需要写回。例外是原来不存在，或函数内又绑定到了别的变量
+            if (!argument.path || !current || current == argument.cell) continue;
+            if (!argument.path->segments.empty()) current->value = toJsonItem(current->value);
+            const bool existing = locate(*argument.path, false).ref;
+            Ref& target = *locate(*argument.path, true).ref;
+            if (existing) {
+                checkKey(*target, current->value, frame.location);
+                copyInto(target, current, tracker, frame.location);
             } else {
-                variables.erase(name);
+                target = current;
             }
         }
-        renewEpoch();
+        return result;
+    }
+
+    void Runtime::beginLocals() {
+        saved.push_back({{}, frames.size()});
+        ++localizing;
+    }
+
+    void Runtime::endLocals() {
+        saved.back().active = false;
+        --localizing;
+    }
+
+    void Runtime::restoreLocals() {
+        for (Locals::Entry& entry : saved.back().entries) {
+            if (entry.cell) {
+                (*entry.scope)[entry.name] = std::move(entry.cell);
+            } else {
+                erase(*entry.scope, entry.name);
+            }
+        }
         saved.pop_back();
+        invalidate();
     }
 
     // 各个 Runtime 之间也不重复
-    void Runtime::renewEpoch() {
+    unsigned long long Runtime::nextEpoch() {
         static unsigned long long last = 0;
-        epoch = ++last;
+        return ++last;
+    }
+
+    void Runtime::invalidate() {
+        epoch = nextEpoch();
+        ++removals;
+    }
+
+    // 参数优先于函数外的同名变量
+    const Runtime::Variables& Runtime::scopeOf(const std::string& name) const {
+        return !frames.empty() && frames.back().parameters.count(name) ? frames.back().parameters : globals;
+    }
+
+    Runtime::Variables& Runtime::scopeOf(const std::string& name) {
+        return const_cast<Variables&>(static_cast<const Runtime*>(this)->scopeOf(name));
+    }
+
+    bool Runtime::exists(const std::string& name) const {
+        const Variables& scope = scopeOf(name);
+        auto it = scope.find(name);
+        return it != scope.end() && it->second;
+    }
+
+    void Runtime::erase(Variables& scope, const std::string& name) {
+        if (&scope == &globals) {
+            scope.erase(name);
+        } else {
+            scope[name] = nullptr;  // 参数仍遮住函数外的同名变量
+        }
     }
 
     Ref* Runtime::findVariable(const Path& path) {
         if (path.epoch == epoch) return path.cached;
-        auto it = variables.find(path.name);
-        if (it == variables.end()) return nullptr;
+        Variables& scope = scopeOf(path.name);
+        auto it = scope.find(path.name);
+        if (it == scope.end() || !it->second) return nullptr;
         path.cached = &it->second;  // 元素的地址在移除之前不变
         path.epoch = epoch;
         return path.cached;
@@ -458,13 +559,21 @@ namespace rp {
     }
 
     void Runtime::localize(const std::string& name) {
-        if (!localizing || name.back() == '#') return;  // 临时变量不必保存
-        for (const auto& local : saved.back()) {
-            if (local.first == name) return;
+        if (localizing == 0 || name.back() == '#') return;  // 临时变量不必保存
+        Variables& scope = scopeOf(name);
+        // 找到最内层未结束的初始化。更内层的语句已保存过时，现在的单元本来就是副本
+        auto level = saved.rbegin();
+        for (;; ++level) {
+            for (const Locals::Entry& entry : level->entries) {
+                if (entry.scope == &scope && entry.name == name) return;
+            }
+            if (level->active) break;
         }
-        auto it = variables.find(name);
-        saved.back().emplace_back(name, it == variables.end() ? nullptr : it->second);
-        if (it == variables.end()) return;
+        // 初始化中所调用函数的参数，随函数返回而消失
+        if (&scope != &globals && frames.size() > level->depth) return;
+        auto it = scope.find(name);
+        level->entries.push_back({&scope, name, it == scope.end() ? nullptr : it->second});
+        if (it == scope.end() || !it->second) return;
         Ref copy = makeCell();
         copyInto(copy, it->second, tracker, {});
         it->second = std::move(copy);
@@ -530,7 +639,7 @@ namespace rp {
     // 左侧是值时借用一个临时变量，源码中不可能写出它的名字
     void Runtime::useScratch(Arrow& arrow, Value value) {
         Path path{scratchName(++scratchCount), {}, arrow.location};
-        variables[path.name] = makeCell(std::move(value));
+        globals[path.name] = makeCell(std::move(value));
         arrow.target = Operand(std::move(path));
     }
 
@@ -675,7 +784,7 @@ namespace rp {
             append(tuple, copyOf(*source));
             result.data = std::make_shared<Tuple>(std::move(tuple));
         }
-        for (; scratchCount > arrow.scratchBegin; --scratchCount) variables.erase(scratchName(scratchCount));
+        for (; scratchCount > arrow.scratchBegin; --scratchCount) globals.erase(scratchName(scratchCount));
         if (needResult && result.isContainer()) result = detach(result, arrow.location);
         return result;
     }
@@ -809,8 +918,8 @@ namespace rp {
         checkKey(*r, l->value, right.location);
         std::swap(l->value, r->value);
         // 除 l、r 自身外只有变量表持有时，才是可以存放元组的普通变量
-        if (!left.segments.empty() || l.use_count() > 2) l->value = toJsonItem(l->value);
-        if (!right.segments.empty() || r.use_count() > 2) r->value = toJsonItem(r->value);
+        if (!left.segments.empty() || l.use_count() - l->borrowed > 2) l->value = toJsonItem(l->value);
+        if (!right.segments.empty() || r.use_count() - r->borrowed > 2) r->value = toJsonItem(r->value);
         // 与自己的内部交换会形成循环
         tracker.track(l);
         tracker.track(r);
@@ -838,7 +947,7 @@ namespace rp {
 
     void Runtime::objectKey(ObjectBuilder& builder, const std::string& name, bool quoted, bool bound, Location location) {
         // 变量在这里第一次出现时，由这个键声明它，等同于写了 bind
-        bool linked = bound || (!quoted && !variables.count(name));
+        bool linked = bound || (!quoted && !exists(name));
         builder.pending = {keyOf(name, quoted, linked, location), quoted ? "" : name, nullptr, linked};
         builder.location = location;
     }
@@ -869,13 +978,14 @@ namespace rp {
 
     Ref Runtime::keyOf(const std::string& name, bool quoted, bool link, Location location) {
         if (quoted) return makeCell({name});
-        auto it = variables.find(name);
-        if (it == variables.end()) {
+        Variables& scope = scopeOf(name);
+        auto it = scope.find(name);
+        if (it == scope.end() || !it->second) {
             // 变量未定义时是匿名键，变量也随之成为 ""
             localize(name);
             Ref key = makeCell({std::string()});
             tracker.track(key);
-            variables[name] = key;
+            scope[name] = key;
             return key;
         }
         keyText(it->second->value, location);
@@ -950,7 +1060,8 @@ namespace rp {
         bool created = !variable;
         if (created) {
             if (!create) return {};
-            variable = &variables.emplace(path.name, makeCell()).first->second;
+            variable = &scopeOf(path.name)[path.name];
+            *variable = makeCell();
         }
         return walk({variable}, created, path, create, toValue);
     }
@@ -1003,7 +1114,7 @@ namespace rp {
     void Runtime::write(const Path& path, Value value, bool toValue) {
         const Ref& cell = *locate(path, true, toValue).ref;
         // 与其他位置共用的变量也可能在 JSON 之内
-        if (!path.segments.empty() || cell.use_count() > 1) value = toJsonItem(std::move(value));
+        if (!path.segments.empty() || cell.use_count() - cell->borrowed > 1) value = toJsonItem(std::move(value));
         store(*cell, std::move(value), path.location);
     }
 
@@ -1023,15 +1134,16 @@ namespace rp {
         return copy->value;
     }
 
-    bool Runtime::isFresh(const Path& target) const { return target.segments.empty() && !variables.count(target.name); }
+    bool Runtime::isFresh(const Path& target) const { return target.segments.empty() && !exists(target.name); }
 
     void Runtime::assign(const Path& target, Value value, bool toValue, bool fresh) {
         // a={a:1} 中的键刚声明了 a，随即被整个对象取代，不再与键名绑定
         if (fresh && value.isContainer()) {
-            auto it = variables.find(target.name);
-            if (it != variables.end() && !it->second->owners.empty()) {
-                variables.erase(it);
-                renewEpoch();
+            Variables& scope = scopeOf(target.name);
+            auto it = scope.find(target.name);
+            if (it != scope.end() && it->second && !it->second->owners.empty()) {
+                erase(scope, target.name);
+                invalidate();
             }
         }
         write(target, std::move(value), toValue);

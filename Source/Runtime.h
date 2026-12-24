@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstdint>
+#include <deque>
 #include <memory>
 #include <optional>
 #include <ostream>
@@ -16,7 +18,7 @@ namespace rp {
     // 传入的路径都已求出下标，不再含有表达式。不存在的位置读到缺省值：值为0，键名为 ""
     class Runtime {
       public:
-        explicit Runtime(std::ostream& output) : output(output) { renewEpoch(); }
+        explicit Runtime(std::ostream& output);
 
         // 元组中的一项：变量，或者一个值
         struct Slot {
@@ -71,6 +73,18 @@ namespace rp {
         static Value negate(const Value& value, Location location);
         static bool truth(const Value& value, Location location);
         static long long rangeBound(const Value& value, Location location);
+
+        // 函数调用：依次求出各个参数，enter 之后执行函数体，再用 leave 返回
+        struct Argument {
+            std::string name;
+            bool output = false;
+            Ref cell = nullptr;        // 输出参数处的变量还不存在时为空，在函数内同样不存在
+            std::optional<Path> path;  // 输出到调用处的变量
+        };
+        static Argument inputArgument(std::string name, Value value);
+        Argument outputArgument(std::string name, const Path* path);  // path 为空表示省略
+        void enter(std::vector<Argument> arguments, Location location);
+        Value leave(bool needResult);  // 结果为各输出参数的值，多个时是元组
 
         // 初始化改动的变量在 endLocals 之前换成副本，restoreLocals 时恢复
         void beginLocals();
@@ -129,15 +143,43 @@ namespace rp {
 
         std::ostream& output;
         CellTracker tracker;
-        std::unordered_map<std::string, Ref> variables;
-        unsigned long long epoch;  // 每次移除变量后更换，使各路径中的缓存失效
+        using Variables = std::unordered_map<std::string, Ref>;
+        Variables globals;
+        unsigned long long epoch;    // 移除变量或进出函数时更换，使各路径中的缓存失效
+        unsigned long long removals = 0;  // 移除变量的次数
+
+        // 正在执行的函数，只有最内层的参数可见
+        struct Frame {
+            Variables parameters;  // 还不存在的为空
+            std::vector<Argument> outputs;
+            Location location;
+            unsigned long long epoch;  // 调用者的，返回时若没有移除过变量就恢复
+            unsigned long long removals;
+        };
+        std::deque<Frame> frames;  // 地址不变
+        std::intptr_t stack;       // 建立时的栈位置
         int scratchCount = 0;  // 正在使用的临时变量个数
 
         // 各层初始化改动的变量及其原来的单元，原来没有时为空
-        std::vector<std::vector<std::pair<std::string, Ref>>> saved;
-        bool localizing = false;
+        struct Locals {
+            struct Entry {
+                Variables* scope;
+                std::string name;
+                Ref cell;
+            };
+            std::vector<Entry> entries;
+            size_t depth;        // 所在的函数层数
+            bool active = true;  // 初始化还没有结束
+        };
+        std::vector<Locals> saved;
+        int localizing = 0;  // active 的层数
 
-        void renewEpoch();
+        static unsigned long long nextEpoch();
+        void invalidate();  // 移除变量之后调用
+        Variables& scopeOf(const std::string& name);
+        const Variables& scopeOf(const std::string& name) const;
+        bool exists(const std::string& name) const;
+        void erase(Variables& scope, const std::string& name);
         Ref* findVariable(const Path& path);  // 只看变量名，不存在时为空
         void localize(const std::string& name);
         void useScratch(Arrow& arrow, Value value);
