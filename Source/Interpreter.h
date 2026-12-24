@@ -10,7 +10,7 @@ namespace rp {
     // 直接遍历 AST 执行程序
     class Interpreter {
       public:
-        explicit Interpreter(std::ostream& output) : runtime(output) {}
+        explicit Interpreter(std::ostream& output);
 
         void run(const Program& program);
 

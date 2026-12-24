@@ -496,7 +496,7 @@ namespace {
         check("a=[1,1,1] b=[a[i↑],a[i↑]] a[i↑]=[a] print i print b", "3\n[1,1]\n");
         check("a=[1,1] a[0]↑a[1]↑ print a print a[0]==a[1]", "[2,2]\n1\n");
         checkError("a=[1] print a[1.5]", "不能是浮点数");
-        checkError("a=[1] print a[\"x\"]", "不能是字符串");
+        checkError("a=[1] print a[\"x\"]", "下标 'x' 不是整数");
         checkError("a=[1] print a[0", "应为 ']'");
         checkError("a=1 print a.x", "无法从整数中取");
         checkError("while 1{a.x=a}", "嵌套过深");
@@ -1971,7 +1971,7 @@ none
         checkError(R"~(print abs())~", R"~(1:7 函数 'abs' 需要 1 个参数)~");
         checkError(R"~(print sqrt(-1))~", R"~(1:7 结果不是有限的实数)~");
         checkError(R"~(print int("x"))~", R"~(1:7 无法把 "x" 转换为数字)~");
-        checkError(R"~(print len(5))~", R"~(1:7 参数应为字符串、数组、对象、元组或集合，不能是整数)~");
+        checkError(R"~(print len(5))~", R"~(1:7 参数应为字符串、字节、数组、对象、元组或集合，不能是整数)~");
         checkError(R"~(print parse("[1,"))~", R"~(1:7 第 4 个字符不符合 JSON 的格式)~");
         check(R"~(print parse("{\"a\":1,\"a\":2}"))~", R"~({"a":2}
 )~");
@@ -2075,6 +2075,167 @@ struct 点{x ↑=1;y ↑;↑ 移动 d ↓{x↑d}}
         checkError("import", "import 后应为");
         check("a=\nimport 几何 print a==none print 几何.次数", "1\n0\n");
         for (const char* source : {"if 1{import 几何}", "f{import 几何}", "struct s{import 几何}", "if import 几何;1{}"}) checkError(source, "");
+    }
+
+    // [字符串] 取对象中的键，与 .名字 不同，键名可以是变量的值
+    void testKeyIndex() {
+        check("a[\"x\"]=5 k=\"y z\" a[k]=6 a[k]↑ print a print a[\"x\"]+a[\"没有\"] print a[k]", "{\"x\":5,\"y z\":7}\n5\n7\n");
+        check("a={} a[\"b\"][\"c\"][2]=1 print a b bind a[\"d\"] b=3 print a.d", "{\"b\":{\"c\":[0,0,1]}}\n3\n");
+        check("hello=\"k\" a={bind hello:5} a[\"k\"]=6 print a a.hello=\"m\" print a[\"m\"] print a[\"k\"]", "{\"k\":6}\n6\n0\n");
+        // 键很多时使用索引，改名、移除、绑定之后仍能找到
+        check("while i:0→100{k=\"k\"+str(i) a[k]=i} print a[\"k77\"] a.\"k77\"=\"新\" print a[\"k77\"] print a.新 a→→→\"k5\" print a.k5 print a[\"k99\"] "
+              "b=a a→→→ print a.k99 print b.k99 c=\"k3\" a.\"k3\" bind c c=\"改\" print a.改+a.k3 a←←←{\"k3\":9} print a.k3 print len(a)",
+              "77\n0\n77\n0\n99\n0\n99\n3\n9\n99\n");
+        checkError("struct s{↑ a} x=s() x[\"a\"]=1", "应写作 '.名字'");
+    }
+
+    void testBytes() {
+        check("b=bytes(\"aé\") print b print len(b) print type(b) print str(b) print array(b) print b[1] print b[9]",
+              "bytes([97,195,169])\n3\n字节\naé\n[97,195,169]\n195\n0\n");
+        check("b=bytes(3) b[0]=1 b[2]↑ b[4]=9 print b b[-1]=7 print b print b[-1]+b[0] print low(b) b[0]← print b",
+              "bytes([1,0,1,0,9])\nbytes([7,1,0,1,0,9])\n8\n-1\nbytes([7,0,0,1,0,9])\n");
+        check("a=bytes([1,2]) b=a b[0]=9 print a print b b←←←3 b←←←\"A\" b←←←a print b b→→→1 b→→→ print b print b→→2 b= print b",
+              "bytes([1,2])\nbytes([9,2])\nbytes([9,2,3,65,1,2])\nbytes([9,2,3,65])\nbytes([9,2])\nbytes([])\n");
+        check("a=bytes(\"ab\") print a+\"c\"+bytes([1]) print a==bytes(\"ab\") print a==\"ab\" print a<bytes(\"b\") a↑ print str(a) a[0]←→a[1] print str(a) x[\"k\"]=a print x print {a,a}",
+              "bytes([97,98,99,1])\n1\n0\n1\nabab\nbaab\n{\"k\":bytes([98,97,97,98])}\n{bytes([98,97,97,98])}\n");
+        check("b=bytes(\"a,b,,c\") print split(b,\",\") print find(b,\",\",2) print find(b,99) print find(b,\"z\") print count(b,44) print str(slice(b,2,5)) print str(reverse(b)) print has(b,\"b,\")",
+              "[bytes([97]),bytes([98]),bytes([]),bytes([99])]\n3\n5\nnone\n3\nb,,\nc,,b,a\n1\n");
+        check("inc x ↑{x↑} b=bytes([1,2]) inc(b[0]) inc(b[3]) print b while b[0]<5{b[0]↑} print b[0] @1,2@→@b[0],b[1]@ print b print [b[1],7]",
+              "bytes([2,2,0,1])\n5\nbytes([1,2,0,1])\n[2,7]\n");
+        check("print crc32(\"123456789\") print crc32(bytes(\"6789\"),0,4,crc32(\"12345\")) x=repeat(\"重复abc\",500) y=deflate(x) print len(y)<100 print str(inflate(y))==x print len(inflate(deflate(\"\")))",
+              "3421780262\n3421780262\n1\n1\n0\n");
+        checkError("b=bytes(1) b[0]=256", "1:12 字节应为 0 到 255 的整数，不能是 256");
+        checkError("b=bytes([255]) b[0]↑", "不能是 256");
+        checkError("b=bytes(1) b[0]=\"a\"", "不能是字符串");
+        checkError("b=bytes(1) c bind b[0]", "单个字节不能绑定");
+        checkError("b=bytes(1) b[0] bind c", "单个字节不能绑定");
+        checkError("b=bytes(1) print b[0][0]", "单个字节是整数");
+        checkError("b=bytes(1) b[99999999]=1", "太远");
+        checkError("print bytes([1,300])", "不能是 300");
+        checkError("print str(bytes([255]))", "不是 UTF-8 编码");
+        checkError("print bytes([1])-1", "无法对字节和整数进行算术运算");
+        checkError("print \"a\"+bytes([1])", "无法对字符串和字节进行算术运算");
+        checkError("print inflate(bytes([7,1,2]))", "压缩的内容已损坏");
+    }
+
+    void testFiles() {
+        check("mkdir(\"f1/子\") write(\"f1/a.txt\",\"你好\") append(\"f1/a.txt\",bytes([33])) print read(\"f1/a.txt\") print readbytes(\"f1/a.txt\",3) print readbytes(\"f1/a.txt\",1,2) print len(readbytes(\"f1/a.txt\",99,5)) "
+              "print files(\"f1\") print filesize(\"f1/a.txt\") print isfile(\"f1/a.txt\")+isdir(\"f1\")*2 print stat(\"f1/a.txt\").type print stat(\"没有\") "
+              "copy(\"f1/a.txt\",\"f1/b.txt\") move(\"f1/b.txt\",\"f1/子/c.txt\") print exists(\"f1/b.txt\") print read(\"f1/子/c.txt\") delete(\"f1/子/c.txt\") delete(\"f1/子\") delete(\"f1/a.txt\") delete(\"f1\") print exists(\"f1\")",
+              "你好!\nbytes([229,165,189,33])\nbytes([189,160])\n0\n[\"a.txt\",\"子\"]\n7\n3\n文件\nnone\n0\n你好!\n0\n");
+        check("print basename(\"a/b.tar.gz\")+\" \"+dirname(\"a/b.c\")+\" \"+extname(\"a/b.tar.gz\")+\" \"+dirname(\"x\")+\" \"+dirname(\"/x\")+\" \"+extname(\".git\")", "b.tar.gz a .gz . / \n");
+        // 映射：修改就是修改文件，赋值和传参后仍是同一个文件
+        check("write(\"m1\",\"hello\") m=mmap(\"m1\") m[0]=72 print read(\"m1\") m←←←\"!!\" m→→→ print read(\"m1\") n=m n[6]=63 print read(\"m1\") n↑\"+\" n←← print read(\"m1\") "
+              "set1 x ↓{x[0]=65} set1(m) print read(\"m1\") c=bytes(m) c[0]=66 print read(\"m1\") write(\"m1\",\"短\") print str(m) m=; m[0]=1 print read(\"m1\") delete(\"m1\")",
+              "Hello\nHello!\nHello!?\nello!?+\nAllo!?+\nAllo!?+\n短\n短\n");
+        check("m=mmap(\"m2\") while i:0→100000{m[i]=i%256} print filesize(\"m2\") print readbytes(\"m2\",99998) print mmap(\"m2\")[99999] delete(\"m2\")", "100000\nbytes([158,159])\n159\n");
+        checkError("print read(\"没有\")", "1:7 无法读取文件 '没有'");
+        checkError("print read(\".\")", "这是一个目录");
+        checkError("delete(\"没有\")", "1:1 无法删除 '没有'：不存在");
+        checkError("print files(\"没有\")", "无法列出目录 '没有'：No such file or directory");
+        checkError("m=mmap(\"没有/a\")", "无法映射文件 '没有/a'：No such file or directory");
+        checkError("print filesize(\"没有\")", "文件 '没有' 不存在");
+        checkError("m=mmap(\"m4\") delete(\"m4\") m[-1]=1", "下标不能是负数");
+        checkError("save([1])", "应为 open 或 mmap 得到的工作簿，不能是数组");
+    }
+
+    // 没有压缩的 ZIP
+    std::string makeZip(const std::vector<std::pair<std::string, std::string>>& parts) {
+        auto number = [](unsigned long value, int size) {
+            std::string result;
+            for (; size > 0; --size, value >>= 8) result += static_cast<char>(value & 255);
+            return result;
+        };
+        std::string body;
+        std::string list;
+        for (const auto& [name, text] : parts) {
+            const std::string common = number(20, 2) + number(0, 8) + number(rp::crc32(text, 0), 4) + number(text.size(), 4) +
+                                       number(text.size(), 4) + number(name.size(), 2) + number(0, 2);
+            list += "PK\1\2" + number(20, 2) + common + number(0, 10) + number(body.size(), 4) + name;
+            body += "PK\3\4" + common + name + text;
+        }
+        return body + list + "PK\5\6" + number(0, 4) + number(parts.size(), 2) + number(parts.size(), 2) + number(list.size(), 4) +
+               number(body.size(), 4) + number(0, 2);
+    }
+
+    // 含有共用的公式、样式、富文本、注音、计算次序等内容，由其他程序写出的工作簿。prefix 是标签的前缀，如 x:
+    std::string sampleBook(const std::string& prefix) {
+        const std::string head = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
+        const std::string office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        const std::string space = prefix.empty() ? "xmlns=\"main\"" : "xmlns:" + prefix.substr(0, prefix.size() - 1) + "=\"main\"";
+        auto tagged = [&](const std::string& text) {
+            std::string result;
+            for (size_t i = 0; i < text.size(); ++i) {
+                result += text[i];
+                if (text[i] != '<') continue;
+                if (text[i + 1] == '/') result += text[++i];
+                result += prefix;
+            }
+            return head + result;
+        };
+        auto relation = [&](const std::string& id, const std::string& type, const std::string& target) {
+            return "<Relationship Id=\"" + id + "\" Type=\"" + office + "/" + type + "\" Target=\"" + target + "\"/>";
+        };
+        return makeZip({
+            {"[Content_Types].xml", head + "<Types><Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"w\"/><Override PartName=\"/xl/calcChain.xml\" ContentType=\"c\"/></Types>"},
+            {"_rels/.rels", head + "<Relationships>" + relation("rId1", "officeDocument", "xl/workbook.xml") + "</Relationships>"},
+            {"xl/workbook.xml", tagged("<workbook " + space + " xmlns:r=\"" + office + "\"><sheets><sheet name=\"A&amp;B\" sheetId=\"1\" r:id=\"rId1\"/><sheet name=\"C\" sheetId=\"7\" state=\"hidden\" r:id=\"rId2\"/></sheets>"
+                                       "<definedNames><definedName name=\"n\" localSheetId=\"1\">C!$A$1</definedName></definedNames><calcPr calcId=\"1\"/></workbook>")},
+            {"xl/_rels/workbook.xml.rels", head + "<Relationships>" + relation("rId1", "worksheet", "worksheets/sheet1.xml") + relation("rId2", "worksheet", "/xl/worksheets/sheet2.xml") +
+                                               relation("rId3", "sharedStrings", "sharedStrings.xml") + relation("rId4", "calcChain", "calcChain.xml") + "</Relationships>"},
+            {"xl/sharedStrings.xml", tagged("<sst " + space + "><si><t>甲</t></si><si/><si><r><t xml:space=\"preserve\">富 </t></r><r><t>文本</t></r></si><si><t>東</t><rPh sb=\"0\" eb=\"1\"><t>ト</t></rPh></si><si><t>&#x4E2D;&#10;&lt;</t></si></sst>")},
+            {"xl/calcChain.xml", head + "<calcChain><c r=\"B1\"/></calcChain>"},
+            {"xl/worksheets/sheet1.xml",
+             tagged("<worksheet " + space + "><dimension ref=\"A1:D3\"/><cols><col min=\"1\" max=\"1\" width=\"20\"/></cols><sheetData>\n<row r=\"1\" spans=\"1:4\" ht=\"30\"><c r=\"A1\" s=\"5\" t=\"s\"><v>0</v></c>"
+                    "<c r=\"B1\"><f t=\"shared\" ref=\"B1:B2\" si=\"0\">$A1*2+SUM(A:A)+C$1&amp;\"A1\"&amp;'A1'!A1+LOG10(A1)</f><v>4</v></c><c r=\"C1\" t=\"e\"><v>#N/A</v></c></row>"
+                    "<row r=\"2\"><c r=\"A2\" t=\"s\"><v>2</v></c><c r=\"B2\" s=\"3\"><f t=\"shared\" si=\"0\"/><v>5</v></c><c r=\"C2\" t=\"b\"><v>1</v></c><c r=\"D2\" t=\"s\"><v>3</v></c></row>"
+                    "<row r=\"3\"><c r=\"A3\" t=\"s\"><v>4</v></c><c r=\"B3\" t=\"s\"><v>1</v></c></row><row r=\"5\" ht=\"9\"/></sheetData><mergeCells><mergeCell ref=\"A8:B8\"/></mergeCells></worksheet>")},
+            {"xl/worksheets/sheet2.xml", tagged("<worksheet " + space + "><sheetData><row><c><v>1</v></c><c t='inlineStr'><is><t>x</t></is></c></row><row><c/><c><v>1.5E3</v></c></row></sheetData></worksheet>")},
+        });
+    }
+
+    void testWorkbook() {
+        writeFile("样例.xlsx", sampleBook(""));
+        writeFile("前缀.xlsx", sampleBook("x:"));
+        const std::string content = "{\"A&B\":{\"A1\":\"甲\",\"B1\":\"=$A1*2+SUM(A:A)+C$1&\\\"A1\\\"&'A1'!A1+LOG10(A1)\",\"C1\":\"#N/A\",\"A2\":\"富 文本\",\"B2\":\"=$A2*2+SUM(A:A)+C$1&\\\"A1\\\"&'A1'!A2+LOG10(A2)\","
+                                    "\"C2\":true,\"D2\":\"東\",\"A3\":\"中\\n<\",\"B3\":\"\"},\"C\":{\"A1\":1,\"B1\":\"x\",\"B2\":1500.0}}\n";
+        for (const std::string name : {"样例", "前缀"}) {
+            const std::string file = "\"" + name + ".xlsx\"";
+            check("x=open(" + file + ") print x print results(x)[\"A&B\"].B2 print table(x.C)", content + "5\n[[1,\"x\"],[none,1500.0]]\n");
+            // 保存：没有改动的内容原样保留
+            check("x=open(" + file + ") s=x[\"A&B\"] s.B1=1 s→→→\"D2\" s.B2=2.5 x.C.D9=false save(x,\"w1.xlsx\") y=open(\"w1.xlsx\") print x==y print y print exists(\"w1.xlsx\") "
+                  "b=open(" + file + ") print len(b) delete(\"w1.xlsx\")",
+                  "1\n{\"A&B\":{\"A1\":\"甲\",\"B1\":1,\"C1\":\"#N/A\",\"A2\":\"富 文本\",\"B2\":2.5,\"C2\":true,\"A3\":\"中\\n<\",\"B3\":\"\"},\"C\":{\"A1\":1,\"B1\":\"x\",\"B2\":1500.0,\"D9\":false}}\n1\n2\n");
+            // 映射：每一步之后文件都是完整的
+            const std::string mapped = "\"映射" + name + ".xlsx\"";  // 编译对照会同时执行多个用例，文件不能共用
+            check("copy(" + file + "," + mapped + ") x=mmap(" + mapped + ") same r ↑{r=open(" + mapped + ")==mmap(" + mapped + ")} s=x[\"A&B\"] "
+                  "s.B1=1 print same() s.C1=\"长一些的 & 文字\" print same() s.E5=2 print same() x.C.A1↑ print same() s.B1=\"=A1\" print same() b bind s.B3 b=7 print same() b↑ print s.B3 print same() "
+                  "s→→→\"A1\" print same() s←←←{\"AA1\":1,\"Z1\":2,\"A100\":3} print same() x.\"C\"=\"改名\" print same() x.新={\"B2\":1} x.新.A1=\"=B2\" print same() x.改名.A1←→x.新.B2 print same() "
+                  "x→→→\"A&B\" print same() s.A1=5 x.新={\"C3\":\"换\"} print same() x.副本=x.改名 x.副本.A1=0 print same() print open(" + mapped + ") delete(" + mapped + ")",
+                  "1\n1\n1\n1\n1\n1\n8\n1\n1\n1\n1\n1\n1\n1\n1\n1\n{\"改名\":{\"A1\":1,\"B1\":\"x\",\"B2\":1500.0},\"新\":{\"C3\":\"换\"},\"副本\":{\"A1\":0,\"B1\":\"x\",\"B2\":1500.0}}\n");
+        }
+        // 样式、行高、列宽、合并的单元格保留；共用的公式拆开；计算次序去掉
+        check("w=open(\"样例.xlsx\") w[\"A&B\"].A1=9 w[\"A&B\"].A2=none w[\"A&B\"]→→→\"B2\" save(w,\"w3.xlsx\") part name ↓,r ↑{d=readbytes(\"w3.xlsx\") i=find(d,\"PK\") while i!=none{"
+              "h=slice(d,i,i+30) n=h[26]+h[27]*256 if str(slice(d,i+30,i+30+n))=name{z=h[18]+h[19]*256 a=i+30+n r=slice(d,a,a+z) if h[8]{r=inflate(r)} r=str(r) i=none} else{i=find(d,bytes([80,75,3,4]),i+1)}}} "
+              "print part(\"xl/worksheets/sheet1.xml\") print count(part(\"xl/workbook.xml\"),\"fullCalcOnLoad=\\\"1\\\"\") print has(part(\"[Content_Types].xml\"),\"calcChain\") delete(\"w3.xlsx\")",
+              "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<worksheet xmlns=\"main\"><cols><col min=\"1\" max=\"1\" width=\"20\"/></cols><sheetData><row r=\"1\" ht=\"30\"><c r=\"A1\" s=\"5\"><v>9</v></c>"
+              "<c r=\"B1\"><f>$A1*2+SUM(A:A)+C$1&amp;&quot;A1&quot;&amp;'A1'!A1+LOG10(A1)</f><v>4</v></c><c r=\"C1\" t=\"e\"><v>#N/A</v></c></row>"
+              "<row r=\"2\"><c r=\"B2\" s=\"3\"/><c r=\"C2\" t=\"b\"><v>1</v></c><c r=\"D2\" t=\"s\"><v>3</v></c></row><row r=\"3\"><c r=\"A3\" t=\"s\"><v>4</v></c><c r=\"B3\" t=\"s\"><v>1</v></c></row>"
+              "<row r=\"5\" ht=\"9\"></row></sheetData><mergeCells><mergeCell ref=\"A8:B8\"/></mergeCells></worksheet>\n1\n0\n");
+        // 新建
+        check("x=open(\"w4.xlsx\") print x print exists(\"w4.xlsx\") x.表.A1=1 x.表.B1=chr(7)+\"<&>\" x.表[cell(27,1)]=\"=A1\" x.二=cells([[1,none,\"a\"],[2.5]]) save(x) print open(\"w4.xlsx\") print results(open(\"w4.xlsx\")).表.B28 delete(\"w4.xlsx\")",
+              "{}\n0\n{\"表\":{\"A1\":1,\"B1\":\"_x0007_<&>\",\"B28\":\"=A1\"},\"二\":{\"A1\":1,\"C1\":\"a\",\"A2\":2.5}}\nnone\n");
+        check("x=mmap(\"w5.xlsx\") print filesize(\"w5.xlsx\") while i:0→50{while j:0→5{x.甲[cell(i,j)]=i*j}} x.乙.A1=1 while i:20→0{x.乙[cell(i,20-i)]=i x.甲[cell(i,2)]=\"文\"} print open(\"w5.xlsx\")==x "
+              "x.甲= print open(\"w5.xlsx\") save(x,\"w6.xlsx\") print open(\"w6.xlsx\")==x delete(\"w5.xlsx\") delete(\"w6.xlsx\")",
+              "0\n1\n{\"甲\":{},\"乙\":{\"A1\":1,\"T2\":1,\"S3\":2,\"R4\":3,\"Q5\":4,\"P6\":5,\"O7\":6,\"N8\":7,\"M9\":8,\"L10\":9,\"K11\":10,\"J12\":11,\"I13\":12,\"H14\":13,\"G15\":14,\"F16\":15,\"E17\":16,\"D18\":17,\"C19\":18,\"B20\":19,\"A21\":20}}\n1\n");
+        check("print cell(0,0)+cell(9,25)+cell(0,26)+cell(1048575,16383) print position(\"XFD1048576\") print fromexcel(25570) print toexcel(0)", "A1Z10AA1XFD1048576\n1048575,16383\n86400\n25569.0\n");
+        checkError("x=open(\"样例.xlsx\") x.C.a1=1", "1:19 'a1' 不是单元格，应写作 A1 的形式");
+        checkError("x=open(\"样例.xlsx\") x.C.A1=[1] save(x,\"w7.xlsx\")", "单元格 A1 中不能是数组");
+        checkError("x=open(\"样例.xlsx\") x.\"C\"=\"a/b\"", "中不能有");
+        checkError("x=open(\"样例.xlsx\") x.\"C\"=\"a&b\"", "只有大小写不同");
+        checkError("x=open(\"样例.xlsx\") x.C=5", "工作表 'C' 应为对象，不能是整数");
+        checkError("x=open(\"w8.xlsx\") save(x)", "至少要有一个工作表");
+        checkError("write(\"坏.xlsx\",\"PK不是压缩包，只是一些文字，没有别的内容了\") x=open(\"坏.xlsx\")", "'坏.xlsx' 不是 xlsx 文件，或已损坏");
     }
 
     void testSyntaxErrors() {
@@ -2189,6 +2350,10 @@ int main(int argc, char* argv[]) {
     testModules();
     testLibrary();
     testRpLibrary();
+    testKeyIndex();
+    testBytes();
+    testFiles();
+    testWorkbook();
     testSyntaxErrors();
     if (argc > 1) testDocument(document);
     if (argc > 3) testCompiled(argv[2], argv[3]);

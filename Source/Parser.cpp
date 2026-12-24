@@ -518,7 +518,7 @@ namespace rp {
                     const Token& token = tokens[i];
                     if (token.is("(")) {
                         const Token& before = tokens[i - 1];
-                        open.push_back(!token.spaced && isVariable(before) && !tokens[i - 2].is(".") && !mayWrite(before.text));
+                        open.push_back(!token.spaced && isVariable(before) && !tokens[i - 2].is(".") && !mayWrite(before.text, countArguments(i)));
                     } else if (token.is(")") && !open.empty()) {
                         open.pop_back();
                     } else if (token.kind == TokenKind::Word && token.text == name) {
@@ -529,12 +529,25 @@ namespace rp {
                 return true;
             }
 
-            // 标准库内部的函数可以写出输出参数，从而修改传入的变量
-            bool mayWrite(const std::string& name) const {
-                if (name[0] != '_') return false;
+            // position 处的括号中有几个参数
+            size_t countArguments(size_t position) const {
+                size_t count = tokens[position + 1].is(")") ? 0 : 1;
+                int depth = 0;
+                for (size_t i = position;; ++i) {
+                    const Token& token = tokens[i];
+                    if (token.is("(") || token.is("[") || token.is("{")) ++depth;
+                    if (token.is(")") || token.is("]") || token.is("}")) --depth;
+                    if (depth == 0) return count;
+                    count += depth == 1 && token.is(",");
+                }
+            }
+
+            // 标准库内部的函数可以写出输出参数，从而修改传入的变量；省略输出参数时不会
+            bool mayWrite(const std::string& name, size_t count) const {
+                if (name[0] != '_' || findLibrary(name)) return false;
                 const auto found = library->find(name);
                 return found == library->end() || std::any_of(found->second.begin(), found->second.end(),
-                                                              [](const auto& entry) { return entry.second->outputs() > 0; });
+                                                              [&](const auto& entry) { return entry.first == count && entry.second->outputs() > 0; });
             }
 
             // 函数中的变量默认是局部的；外面在此之前声明过 global 的除外
@@ -1110,7 +1123,7 @@ namespace rp {
             void resolveLibrary(Call& call) const {
                 const Library& functions = library ? *library : sharedLibrary();
                 const auto found = functions.find(call.name);
-                const LibraryFunction* native = findLibrary(call.name);
+                const LibraryFunction* native = library || call.name[0] != '_' ? findLibrary(call.name) : nullptr;
                 const bool known = found != functions.end() && (library || call.name[0] != '_');
                 if (!known && !native) throw Error(call.location, "没有定义函数 '" + call.name + "'");
 

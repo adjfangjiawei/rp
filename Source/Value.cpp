@@ -122,6 +122,13 @@ namespace rp {
                     writeJson(out, instance->fields.at(field.name)->value, depth + 1, location);
                 }
                 out += '}';
+            } else if (Bytes* bytes = value.bytes()) {
+                out += "bytes([";
+                for (size_t i = 0; i < bytes->size(); ++i) {
+                    if (i > 0) out += ',';
+                    out += std::to_string(bytes->at(i));
+                }
+                out += "])";
             } else if (Set* set = value.set()) {
                 checkDepth(depth + 1, location);
                 out += '{';
@@ -241,6 +248,7 @@ namespace rp {
                 if (Set* set = lhs.set()) {
                     return set->items.size() == rhs.set()->items.size() && set->contains(*rhs.set());
                 }
+                if (Bytes* bytes = lhs.bytes()) return bytes->view() == rhs.bytes()->view();
                 if (!lhs.isContainer()) return lhs.data == rhs.data;
                 if (lhs.data == rhs.data) return true;  // 同一个容器
 
@@ -320,6 +328,7 @@ namespace rp {
                     for (const Ref& item : array->items) result->items.push_back(copyCell(item, depth + 1));
                     return {std::move(result)};
                 }
+                if (value.object() && value.object()->watch) return value;
                 if (Object* object = value.object()) {
                     checkDepth(depth + 1, location);
                     auto result = std::make_shared<Object>();
@@ -338,6 +347,11 @@ namespace rp {
                     return {std::move(result)};
                 }
                 if (Set* set = value.set()) return {std::make_shared<Set>(*set)};
+                if (Bytes* bytes = value.bytes(); bytes && !bytes->isMapped()) {  // 映射同一个文件的总是同一个
+                    auto result = std::make_shared<Bytes>(std::string(bytes->view()));
+                    result->first = bytes->first;
+                    return {std::move(result)};
+                }
                 return value;
             }
 
@@ -415,6 +429,8 @@ namespace rp {
 
     Member& Object::add(Member member) {
         member.key->owners.push_back(this);
+        variables += !member.variable.empty();
+        if (index) index->emplace(toText(member.key->value), members.size());
         members.push_back(std::move(member));
         return members.back();
     }
@@ -422,11 +438,20 @@ namespace rp {
     void Object::replace(Member& old, Member member) {
         removeOwner(*old.key, this);
         member.key->owners.push_back(this);
+        variables += !member.variable.empty();
+        variables -= !old.variable.empty();
+        forget();
         old = std::move(member);
     }
 
     void Object::remove(Member& member) {
         removeOwner(*member.key, this);
+        variables -= !member.variable.empty();
+        if (&member == &members.back() && index && !toText(member.key->value).empty()) {
+            index->erase(toText(member.key->value));
+        } else {
+            forget();
+        }
         members.erase(members.begin() + (&member - members.data()));
     }
 
@@ -497,12 +522,28 @@ namespace rp {
         return pointer ? pointer->get() : nullptr;
     }
 
+    Bytes* Value::bytes() const {
+        auto* pointer = std::get_if<std::shared_ptr<Bytes>>(&data);
+        return pointer ? pointer->get() : nullptr;
+    }
+
     Member* Object::findVariable(const std::string& name) {
+        if (variables == 0) return nullptr;
         auto it = std::find_if(members.begin(), members.end(), [&](const Member& m) { return m.variable == name; });
         return it == members.end() ? nullptr : &*it;
     }
 
     Member* Object::findKey(const std::string& text) {
+        constexpr size_t few = 16;  // 逐个比较就足够快
+        if (members.size() > few) {
+            if (!index) {
+                index = std::make_unique<std::unordered_map<std::string, size_t>>();
+                index->reserve(members.size());
+                for (size_t i = 0; i < members.size(); ++i) index->emplace(toText(members[i].key->value), i);
+            }
+            auto it = index->find(text);
+            return it == index->end() ? nullptr : &members[it->second];
+        }
         auto it = std::find_if(members.begin(), members.end(), [&](const Member& m) {
             auto* key = std::get_if<std::string>(&m.key->value.data);
             return key ? *key == text : toText(m.key->value) == text;
@@ -511,7 +552,7 @@ namespace rp {
     }
 
     const char* Value::typeName() const {
-        static const char* names[] = {"整数", "浮点数", "布尔值", "null", "字符串", "数组", "对象", "元组", "none", "集合", "结构体", "枚举", "meta"};
+        static const char* names[] = {"整数", "浮点数", "布尔值", "null", "字符串", "数组", "对象", "元组", "none", "集合", "结构体", "枚举", "meta", "字节"};
         return names[data.index()];
     }
 

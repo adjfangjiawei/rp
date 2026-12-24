@@ -8,6 +8,7 @@
 #include <variant>
 #include <vector>
 
+#include "Bytes.h"
 #include "Error.h"
 
 namespace rp {
@@ -58,7 +59,8 @@ namespace rp {
     // rp 的值，未赋值的变量为整数0。C++ 层面的复制只共享数组和对象，深拷贝用 copyInto
     struct Value {
         std::variant<long long, double, bool, std::nullptr_t, std::string, std::shared_ptr<Array>,
-                     std::shared_ptr<Object>, std::shared_ptr<Tuple>, None, std::shared_ptr<Set>, std::shared_ptr<Struct>, Enum, Meta>
+                     std::shared_ptr<Object>, std::shared_ptr<Tuple>, None, std::shared_ptr<Set>, std::shared_ptr<Struct>, Enum, Meta,
+                     std::shared_ptr<Bytes>>
             data = 0LL;
 
         Array* array() const;
@@ -66,8 +68,9 @@ namespace rp {
         Tuple* tuple() const;
         Set* set() const;
         Struct* instance() const;
+        Bytes* bytes() const;
         bool isNone() const { return std::holds_alternative<None>(data); }
-        bool isContainer() const { return array() || object() || tuple() || set() || instance(); }
+        bool isContainer() const { return array() || object() || tuple() || set() || instance() || bytes(); }
         const char* typeName() const;
     };
 
@@ -76,6 +79,7 @@ namespace rp {
         Value value;
         std::vector<Object*> owners;  // 把本单元用作键名的对象，每用一次记一项
         bool tracked = false;         // 已由 CellTracker 登记
+        bool watched = false;         // 与 Object::watch 不为空的对象共用，修改时要通知它
         bool inJson = false;          // 曾放在数组或对象中，与别处共用时不能存放元组
         int borrowed = 0;             // 作为输出参数时，函数内的引用个数。它们不算与别处共用
     };
@@ -101,10 +105,17 @@ namespace rp {
         bool linked = false;  // 键名绑定到 variable，此时 a.hello 指键名而不是值
     };
 
+    // 对象改变之后调用 function(对象,id,键名)，键名为 none 时表示可能有多处改变
+    struct Watch {
+        Meta function;
+        Value id;
+    };
+
     // 保持键的书写顺序。除匿名键 "" 外，键名不重复
     struct Object {
         std::vector<Member> members;
         bool visiting = false;
+        std::unique_ptr<Watch> watch;  // 不为空时，赋值不复制这个对象，各处用的是同一个
 
         Object() = default;
         Object(const Object&) = delete;
@@ -115,6 +126,11 @@ namespace rp {
         void remove(Member& member);
         Member* findVariable(const std::string& name);
         Member* findKey(const std::string& text);
+        void forget() { index = nullptr; }  // 键名将要改变
+
+      private:
+        std::unique_ptr<std::unordered_map<std::string, size_t>> index;  // 键较多时，各个键名的位置
+        size_t variables = 0;                                            // 有几个键的 variable 不为空
     };
 
     // 元组 @1,3@，也由 a→←b 和 (b↑c↑) 产生。至少两项，项数固定，各项不会再是元组；放入数组或对象时成为数组，在结构体中仍是元组

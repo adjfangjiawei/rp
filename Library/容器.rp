@@ -9,20 +9,22 @@ range a ↓,b ↓,r ↑{
 }
 fill x ↓,n ↓,r ↑{_integer(n) if n←0{error("个数不能是负数")} r=[] while i:0→n{r[i]=x}}
 
-// 右移去掉 b 之后的，左移去掉 a 之前的
+// 右移去掉 b 之后的，左移去掉 a 之前的。字节可能很多，直接取出
 slice x ↓,a ↓,r ↑{r=slice(x,a,len(x)+abs(a))}
 slice x ↓,a ↓,b ↓,r ↑{
     _integer(a) _integer(b)
-    r=array(x) n=len(r) if type(x)="数组"{@a,b@-low(x)→@a,b@}
-    a=clamp(a,0,n) r→→(n-clamp(b,a,n)) r←←a
-    if type(x)="字符串"{r=join(r)}
+    if type(x)="字节"{r=_slice(x,a-low(x),b-low(x))} else{
+        r=array(x) n=len(r) if type(x)="数组"{@a,b@-low(x)→@a,b@}
+        a=clamp(a,0,n) r→→(n-clamp(b,a,n)) r←←a
+        if type(x)="字符串"{r=join(r)}
+    }
 }
 first x ↓,r ↑{r=none a=array(x) if len(a){r=a[0]}}
 last x ↓,r ↑{r=none a=array(x) if len(a){r=a[len(a)-1]}}
 concat a ↓,b ↓,r ↑{_items(a) _items(b) r=array(a) b=array(b) while i:0→len(b){r←←←b[i]}}
 reverse x ↓,r ↑{
     a=array(x) r=[] while i:len(a)→0{r←←←a[i-1]}
-    if type(x)="字符串"{r=join(r)}
+    if type(x)="字符串"{r=join(r)} else type(x)="字节"{r=bytes(r)}
 }
 
 // 字符串中，分开后的第一段有多长，就在哪里
@@ -30,15 +32,25 @@ find x ↓,y ↓,r ↑{
     r=none
     if type(x)="字符串"{
         _text(y) if y=""{r=0} else{p=split(x,y) if len(p)→1{r=len(p[0])}}
+    } else type(x)="字节"{
+        if type(y)="整数"{y=bytes([y])}
+        r=_find(x,y) if r!=none{r=r+low(x)}
     } else{
         a=array(x) n=len(a) while (i<n)*(a[i]!=y){i↑}
         if i←n{r=i if type(x)="数组"{r↑low(x)}}
     }
 }
-has x ↓,y ↓,r ↑{if type(x)="对象"{r=find(keys(x),str(y))!=none} else{r=find(x,y)!=none}}
+// 从 i 开始查找
+find x ↓,y ↓,i ↓,r ↑{
+    _integer(i) k=0 if _in(type(x),{"数组","字节"}){k=low(x)}
+    if i←k{i=k}
+    r=find(slice(x,i),y) if r!=none{r=r+i if type(x)="数组"{r=r-low(slice(x,i))}}
+}
+has x ↓,y ↓,r ↑{if type(x)="对象"{r=_has(x,str(y))} else{r=find(x,y)!=none}}
 count x ↓,y ↓,r ↑{
-    if type(x)="字符串"{
-        if y=""{error("要查找的内容不能为空")}
+    if _in(type(x),{"字符串","字节"}){
+        if type(y)="整数"{y=bytes([y])}
+        if len(y)=0{error("要查找的内容不能为空")}
         r=len(split(x,y))-1
     } else{a=array(x) while i:0→len(a){r↑(a[i]==y)}}
 }
@@ -110,8 +122,10 @@ reduce x ↓,f ↓,s ↓,r ↑{_callable(f) a=array(x) r=s while i:0→len(a){r=
 get x ↓,k ↓,r ↑{r=get(x,k,none)}
 get x ↓,k ↓,d ↓,r ↑{
     r=d
-    if type(x)="对象"{i=find(keys(x),str(k)) a=values(x)} else{_integer(k) a=array(x) i=k if type(x)="数组"{i↓low(x)}}
-    if i!=none{if 0<=i<len(a){r=a[i]}}
+    if type(x)="对象"{if _has(x,str(k)){r=x[str(k)]}} else{
+        _integer(k) a=array(x) i=k if type(x)="数组"{i↓low(x)}
+        if 0<=i<len(a){r=a[i]}
+    }
 }
 merge a ↓,b ↓,r ↑{r=a r←←←b}
 // 各个键值对，与 object 相反

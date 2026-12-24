@@ -30,7 +30,13 @@ split s ↓,r ↑{
     _text(s) c=array(s+" ") r=[] part=[]
     while i:0→len(c){if _blank(c[i])==0{part←←←c[i]} else len(part){r←←←join(part) part=;}}
 }
-split s ↓,sep ↓,r ↑{
+split s ↓,sep ↓,r ↑{if type(s)="字节"{r=_splitbytes(s,sep)} else{r=_splittext(s,sep)}}
+_splitbytes s ↓,sep ↓,r ↑{
+    r=[] m=len(bytes(sep)) if m=0{error("分隔的内容不能为空")}
+    k=_find(s,sep) while k!=none{r←←←_slice(s,i,k) i=k+m k=_find(s,sep,i)}
+    r←←←_slice(s,i,len(s))
+}
+_splittext s ↓,sep ↓,r ↑{
     _text(s) _text(sep)
     c=array(s) p=array(sep) n=len(c) m=len(p) r=c
     if m{

@@ -3,11 +3,17 @@
 #include <algorithm>
 #include <charconv>
 #include <chrono>
+#include <cerrno>
 #include <cmath>
+#include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
 #include <random>
+#include <stdexcept>
+#include <string_view>
+#include <system_error>
 
 #include "Runtime.h"
 
@@ -41,6 +47,26 @@ namespace rp {
         const std::string& text(const Value& value, Location location) {
             if (auto* text = std::get_if<std::string>(&value.data)) return *text;
             reject("字符串", value, location);
+        }
+
+        Bytes& bytes(const Value& value, Location location) {
+            if (Bytes* bytes = value.bytes()) return *bytes;
+            reject("字节", value, location);
+        }
+
+        // 字节，或字符串的 UTF-8 编码
+        std::string_view content(const Value& value, Location location) {
+            if (Bytes* bytes = value.bytes()) return bytes->view();
+            if (auto* text = std::get_if<std::string>(&value.data)) return *text;
+            reject("字节或字符串", value, location);
+        }
+
+        Value bytesOf(std::string content) { return {std::make_shared<Bytes>(std::move(content))}; }
+
+        // arguments[i] 是位置，没有时为 missing；限制在 0 到 size 之间
+        size_t position(const Arguments& arguments, size_t i, size_t missing, size_t size, Location location) {
+            if (i >= arguments.size()) return missing;
+            return static_cast<size_t>(std::clamp(integer(arguments[i], location), 0LL, static_cast<long long>(size)));
         }
 
         Value real(double value, Location location) {
@@ -152,7 +178,50 @@ namespace rp {
 
         Value toFloat(Arguments& arguments, Location location) { return {number(toNumber(arguments[0], location), location)}; }
 
-        Value toString(Arguments& arguments, Location location) { return {toText(arguments[0], location)}; }
+        bool isUtf8(std::string_view text) {
+            auto byte = [&](size_t i) { return static_cast<unsigned char>(text[i]); };
+            for (size_t i = 0; i < text.size();) {
+                const unsigned char lead = byte(i);
+                const size_t size = lead < 0x80 ? 1 : lead >= 0xC2 && lead < 0xE0 ? 2 : lead >= 0xE0 && lead < 0xF0 ? 3 : lead >= 0xF0 && lead < 0xF5 ? 4 : 0;
+                if (size == 0 || size > text.size() - i) return false;
+                for (size_t k = 1; k < size; ++k) {
+                    if ((byte(i + k) & 0xC0) != 0x80) return false;
+                }
+                // 过长的写法、代理对、超出范围的编码
+                if ((lead == 0xE0 && byte(i + 1) < 0xA0) || (lead == 0xED && byte(i + 1) > 0x9F) || (lead == 0xF0 && byte(i + 1) < 0x90) ||
+                    (lead == 0xF4 && byte(i + 1) > 0x8F)) {
+                    return false;
+                }
+                i += size;
+            }
+            return true;
+        }
+
+        // 字节按 UTF-8 解码
+        Value toString(Arguments& arguments, Location location) {
+            Bytes* source = arguments[0].bytes();
+            if (!source) return {toText(arguments[0], location)};
+            if (!isUtf8(source->view())) throw Error(location, "这些字节不是 UTF-8 编码的文本");
+            return {std::string(source->view())};
+        }
+
+        // 字符串编码为 UTF-8；整数是个数，内容都是 0；其他的每一项是一个字节
+        Value toBytes(Arguments& arguments, Location location) {
+            const Value& value = arguments[0];
+            if (auto* count = std::get_if<long long>(&value.data)) {
+                if (*count < 0) throw Error(location, "字节的个数不能是负数");
+                if (*count > 1LL << 32) throw Error(location, "字节过多");
+                return bytesOf(std::string(static_cast<size_t>(*count), '\0'));
+            }
+            if (!isSequence(value)) return bytesOf(std::string(content(value, location)));
+            std::string result;
+            for (const Value& item : itemsOf(value, location)) {
+                const long long byte = integer(item, location);
+                if (byte < 0 || byte > 255) throw Error(location, "字节应为 0 到 255 的整数，不能是 " + std::to_string(byte));
+                result += static_cast<char>(byte);
+            }
+            return bytesOf(std::move(result));
+        }
 
         Value typeOf(Arguments& arguments, Location) {
             const Value& value = arguments[0];
@@ -166,6 +235,11 @@ namespace rp {
             if (auto* source = std::get_if<std::string>(&arguments[0].data)) {
                 std::vector<Value> items;
                 for (std::string& character : characters(*source)) items.push_back({std::move(character)});
+                return arrayOf(items);
+            }
+            if (Bytes* source = arguments[0].bytes()) {
+                std::vector<Value> items;
+                for (const char byte : source->view()) items.push_back({static_cast<long long>(static_cast<unsigned char>(byte))});
                 return arrayOf(items);
             }
             if (Array* array = arguments[0].array()) {  // 已是副本
@@ -225,13 +299,15 @@ namespace rp {
             const Value& value = arguments[0];
             size_t size = 0;
             if (auto* source = std::get_if<std::string>(&value.data)) {
-                size = characters(*source).size();
+                size = static_cast<size_t>(std::count_if(source->begin(), source->end(), [](char c) { return (c & 0xC0) != 0x80; }));
+            } else if (value.bytes()) {
+                size = value.bytes()->size();
             } else if (value.object()) {
                 size = value.object()->members.size();
             } else if (isSequence(value)) {
                 size = value.array() ? value.array()->items.size() : value.tuple() ? value.tuple()->items.size() : value.set()->items.size();
             } else {
-                reject("字符串、数组、对象、元组或集合", value, location);
+                reject("字符串、字节、数组、对象、元组或集合", value, location);
             }
             return {static_cast<long long>(size)};
         }
@@ -246,10 +322,17 @@ namespace rp {
             return arrayOf(items);
         }
 
+        Value hasKey(Arguments& arguments, Location location) {
+            Object* object = arguments[0].object();
+            if (!object) reject("对象", arguments[0], location);
+            return {static_cast<long long>(object->findKey(text(arguments[1], location)) != nullptr)};
+        }
+
         // 第一项的下标，用负数下标补上过元素时小于 0
         Value lowest(Arguments& arguments, Location location) {
             if (Array* array = arguments[0].array()) return {array->first};
-            reject("数组", arguments[0], location);
+            if (Bytes* source = arguments[0].bytes()) return {source->first};
+            reject("数组或字节", arguments[0], location);
         }
 
         // ---- 输入输出 ----
@@ -263,23 +346,205 @@ namespace rp {
             return {std::move(line)};
         }
 
-        Value readFile(Arguments& arguments, Location location) {
-            const std::string& path = text(arguments[0], location);
+        [[noreturn]] void failFile(const char* action, const std::string& path, const std::string& reason, Location location) {
+            throw Error(location, std::string("无法") + action + " '" + path + "'" + (reason.empty() ? "" : "：" + reason));
+        }
+
+        void splice(Bytes& target, size_t position, size_t count, std::string_view content, Location location) {
+            try {
+                target.splice(position, count, content);
+            } catch (const std::runtime_error& error) {
+                throw Error(location, std::string("无法写入映射的文件：") + error.what());
+            }
+        }
+
+        // 读取从 begin 开始的最多 count 个字节，文件不够长时只有实际的内容
+        std::string contentOf(const std::string& path, long long begin, long long count, Location location) {
+            std::error_code error;
+            if (std::filesystem::is_directory(path, error)) failFile("读取文件", path, "这是一个目录", location);
             std::ifstream file(path, std::ios::binary);
             std::string content;
-            if (file) content.assign(std::istreambuf_iterator<char>(file), {});
-            if (!file) throw Error(location, "无法读取文件 '" + path + "'");
-            return {std::move(content)};
+            if (file && begin > 0) {
+                const auto size = std::filesystem::file_size(path, error);
+                if (!error && static_cast<unsigned long long>(begin) >= size) return content;
+                file.seekg(begin);
+            }
+            if (file && count < 0) {
+                content.assign(std::istreambuf_iterator<char>(file), {});
+            } else if (file) {
+                constexpr long long block = 1 << 20;  // count 可能远大于文件
+                for (long long left = count; left > 0;) {
+                    const long long size = std::min(left, block);
+                    const size_t old = content.size();
+                    content.resize(old + static_cast<size_t>(size));
+                    file.read(content.data() + old, size);
+                    content.resize(old + static_cast<size_t>(file.gcount()));
+                    if (file.gcount() < size) break;
+                    left -= size;
+                }
+                if (file.eof()) file.clear();
+            }
+            if (!file) failFile("读取文件", path, "", location);
+            return content;
+        }
+
+        Value readFile(Arguments& arguments, Location location) { return {contentOf(text(arguments[0], location), 0, -1, location)}; }
+
+        // readbytes(path,begin,count)
+        Value readBytes(Arguments& arguments, Location location) {
+            const long long begin = arguments.size() > 1 ? integer(arguments[1], location) : 0;
+            const long long count = arguments.size() > 2 ? integer(arguments[2], location) : -1;
+            if (begin < 0 || (arguments.size() > 2 && count < 0)) throw Error(location, "读取的位置和个数不能是负数");
+            return bytesOf(contentOf(text(arguments[0], location), begin, count, location));
         }
 
         template <bool append>
         Value writeFile(Arguments& arguments, Location location) {
             const std::string& path = text(arguments[0], location);
+            const std::string content = arguments[1].bytes() ? std::string(arguments[1].bytes()->view()) : toText(arguments[1], location);
+            // 正在映射的文件要经过映射来修改，否则映射的长度与文件不符
+            if (const auto mapped = Bytes::mapped(path)) {
+                splice(*mapped, append ? mapped->size() : 0, append ? 0 : mapped->size(), content, location);
+                return {None{}};
+            }
             std::ofstream file(path, append ? std::ios::binary | std::ios::app : std::ios::binary);
-            file << toText(arguments[1], location);
+            file << content;
             file.close();
-            if (!file) throw Error(location, "无法写入文件 '" + path + "'");
+            if (!file) failFile("写入文件", path, "", location);
             return {None{}};
+        }
+
+        // ---- 文件系统 ----
+
+        void check(const std::error_code& error, const char* action, const std::string& path, Location location) {
+            if (error) failFile(action, path, std::strerror(error.default_error_condition().value()), location);
+        }
+
+        // 不存在时为 none
+        Value status(Arguments& arguments, Location location) {
+            const std::string& path = text(arguments[0], location);
+            std::error_code error;
+            const auto type = std::filesystem::status(path, error).type();
+            if (type == std::filesystem::file_type::not_found) return {None{}};
+            check(error, "查看", path, location);
+            const bool regular = type == std::filesystem::file_type::regular;
+            const auto time = std::chrono::file_clock::to_sys(std::filesystem::last_write_time(path, error)).time_since_epoch();
+            auto result = std::make_shared<Object>();
+            auto add = [&](const char* name, Value value) { result->add({makeCell({std::string(name)}), "", makeCell(std::move(value))}); };
+            add("type", {std::string(regular ? "文件" : type == std::filesystem::file_type::directory ? "目录" : "其他")});
+            add("size", {regular ? static_cast<long long>(std::filesystem::file_size(path, error)) : 0LL});
+            add("time", {std::chrono::duration<double>(time).count()});
+            return {std::move(result)};
+        }
+
+        // 目录中的各个名字，按编码的次序
+        Value names(Arguments& arguments, Location location) {
+            const std::string& path = text(arguments[0], location);
+            std::error_code error;
+            std::vector<std::string> result;
+            std::filesystem::directory_iterator it(path, error);
+            for (; !error && it != std::filesystem::directory_iterator(); it.increment(error)) result.push_back(it->path().filename().string());
+            check(error, "列出目录", path, location);
+            std::sort(result.begin(), result.end());
+            std::vector<Value> items;
+            for (std::string& name : result) items.push_back({std::move(name)});
+            return arrayOf(items);
+        }
+
+        // 目录须是空的
+        Value removeFile(Arguments& arguments, Location location) {
+            const std::string& path = text(arguments[0], location);
+            std::error_code error;
+            const bool removed = std::filesystem::remove(path, error);
+            check(error, "删除", path, location);
+            if (!removed) failFile("删除", path, "不存在", location);
+            return {None{}};
+        }
+
+        Value moveFile(Arguments& arguments, Location location) {
+            std::error_code error;
+            std::filesystem::rename(text(arguments[0], location), text(arguments[1], location), error);
+            check(error, "移动", text(arguments[0], location), location);
+            return {None{}};
+        }
+
+        // 连同各级上层目录，已存在时没有效果
+        Value makeDirectory(Arguments& arguments, Location location) {
+            std::error_code error;
+            std::filesystem::create_directories(text(arguments[0], location), error);
+            check(error, "建立目录", text(arguments[0], location), location);
+            return {None{}};
+        }
+
+        // ---- 字节 ----
+
+        Value sliceBytes(Arguments& arguments, Location location) {
+            const std::string_view source = bytes(arguments[0], location).view();
+            const size_t begin = position(arguments, 1, 0, source.size(), location);
+            const size_t end = std::max(begin, position(arguments, 2, source.size(), source.size(), location));
+            return bytesOf(std::string(source.substr(begin, end - begin)));
+        }
+
+        // 在 arguments[2] 到 arguments[3] 之间查找，没有时为 none
+        Value findBytes(Arguments& arguments, Location location) {
+            const std::string_view source = bytes(arguments[0], location).view();
+            const size_t begin = position(arguments, 2, 0, source.size(), location);
+            const size_t end = std::max(begin, position(arguments, 3, source.size(), source.size(), location));
+            const size_t found = source.substr(0, end).find(content(arguments[1], location), begin);
+            return found == std::string_view::npos ? Value{None{}} : Value{static_cast<long long>(found)};
+        }
+
+        // 直接修改 arguments[0]，把从 arguments[1] 开始的 arguments[2] 个字节换成 arguments[3]
+        Value spliceBytes(Arguments& arguments, Location location) {
+            Bytes& target = bytes(arguments[0], location);
+            const size_t begin = position(arguments, 1, 0, target.size(), location);
+            splice(target, begin, position(arguments, 2, 0, target.size() - begin, location), content(arguments[3], location), location);
+            return {None{}};
+        }
+
+        // crc32(x,begin,end,seed)，seed 是前面内容的结果，由此可以分段计算
+        Value checksum(Arguments& arguments, Location location) {
+            const std::string_view source = content(arguments[0], location);
+            const size_t begin = position(arguments, 1, 0, source.size(), location);
+            const size_t end = std::max(begin, position(arguments, 2, source.size(), source.size(), location));
+            const auto seed = arguments.size() > 3 ? static_cast<std::uint32_t>(integer(arguments[3], location)) : 0U;
+            return {static_cast<long long>(crc32(source.substr(begin, end - begin), seed))};
+        }
+
+        Value compress(Arguments& arguments, Location location) { return bytesOf(deflate(content(arguments[0], location))); }
+
+        Value decompress(Arguments& arguments, Location location) {
+            auto result = inflate(bytes(arguments[0], location).view());
+            if (!result) throw Error(location, "压缩的内容已损坏");
+            return bytesOf(std::move(*result));
+        }
+
+        Value mapFile(Arguments& arguments, Location location) {
+            const std::string& path = text(arguments[0], location);
+            auto result = Bytes::map(path);
+            if (!result) failFile("映射文件", path, std::strerror(errno), location);
+            return {std::move(result)};
+        }
+
+        Value identity(Arguments& arguments, Location location) { return {fileIdentity(text(arguments[0], location))}; }
+
+        // ---- 活动对象 ----
+
+        // _watch(x,f,id)：此后 x 每次改变，都调用 f.call(x,id,键名)
+        Value watch(Arguments& arguments, Location location) {
+            Object* object = arguments[0].object();
+            auto* function = std::get_if<Meta>(&arguments[1].data);
+            if (!object) reject("对象", arguments[0], location);
+            if (!function) reject("函数的 meta", arguments[1], location);
+            object->watch = std::make_unique<Watch>(Watch{*function, arguments[2]});
+            return {None{}};
+        }
+
+        // [f,id]，不是活动对象时为 none
+        Value watched(Arguments& arguments, Location) {
+            Object* object = arguments[0].object();
+            if (!object || !object->watch) return {None{}};
+            return arrayOf({{object->watch->function}, object->watch->id});
         }
 
         Value now(Arguments&, Location) {
@@ -303,7 +568,9 @@ namespace rp {
 
             {"int", 1, 1, true, toInt},
             {"float", 1, 1, true, toFloat},
+            {"number", 1, 1, true, [](Arguments& arguments, Location location) { return toNumber(arguments[0], location); }},
             {"str", 1, 1, true, toString},
+            {"bytes", 1, 1, true, toBytes},
             {"type", 1, 1, true, typeOf},
             {"array", 1, 1, false, toArray},
             {"set", 1, 1, false, toSet},
@@ -312,6 +579,7 @@ namespace rp {
 
             {"len", 1, 1, true, length},
             {"low", 1, 1, true, lowest},
+            {"_has", 2, 2, true, hasKey},
             {"keys", 1, 1, false, members<true>},
             {"values", 1, 1, false, members<false>},
 
@@ -319,6 +587,24 @@ namespace rp {
             {"read", 1, 1, true, readFile},
             {"write", 2, 2, true, writeFile<false>},
             {"append", 2, 2, true, writeFile<true>},
+            {"readbytes", 1, 3, true, readBytes},
+            {"stat", 1, 1, true, status},
+            {"files", 1, 1, true, names},
+            {"delete", 1, 1, true, removeFile},
+            {"move", 2, 2, true, moveFile},
+            {"mkdir", 1, 1, true, makeDirectory},
+            {"_map", 1, 1, true, mapFile},
+            {"_identity", 1, 1, true, identity},
+
+            {"_slice", 2, 3, true, sliceBytes},
+            {"_find", 2, 4, true, findBytes},
+            {"_splice", 4, 4, true, spliceBytes},
+            {"crc32", 1, 4, true, checksum},
+            {"deflate", 1, 1, true, compress},
+            {"inflate", 1, 1, true, decompress},
+            {"_watch", 3, 3, true, watch},
+            {"_watched", 1, 1, true, watched},
+
             {"time", 0, 0, true, now},
             {"error", 1, 1, true, fail},
         };

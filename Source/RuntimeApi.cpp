@@ -27,12 +27,12 @@ namespace {
         std::deque<Path> paths;  // 地址不变
         std::deque<Operand> operands;
 
-        // 可以嵌套的求值过程，最内层在末尾
-        std::vector<Runtime::Arrow> arrows;
-        std::vector<Runtime::ObjectBuilder> objects;
+        // 可以嵌套的求值过程，最内层在末尾。写入活动对象时会执行其他函数，用 deque 使外层的地址不变
+        std::deque<Runtime::Arrow> arrows;
+        std::deque<Runtime::ObjectBuilder> objects;
         std::vector<Ref> cells;  // 已求值、尚未放入数组或对象的元素
         std::vector<std::vector<Runtime::Argument>> calls;  // 正在求参数的调用
-        std::vector<Runtime::Invocation> methods;           // 正在求参数的结构体函数
+        std::deque<Runtime::Invocation> methods;            // 正在求参数的结构体函数
         std::deque<rp::EnumType> enums;                     // 地址不变
         struct LibraryCall {
             const rp::LibraryFunction* function;
@@ -95,6 +95,12 @@ int rp_run(void (*main)(), const char* filename, const char* source, long long s
     int status = 0;
     program = std::make_unique<Program>();
     program->sources.push_back({filename, {source, static_cast<size_t>(size)}});
+    program->runtime.invoke = [](Runtime::Invocation& invocation) {
+        const Runtime::Method& method = *invocation.method;
+        if (method.declare) reinterpret_cast<void (*)()>(method.declare)();
+        program->runtime.enterMethod(invocation);
+        execute(method.code, false);
+    };
     try {
         main();
         std::cout.flush();

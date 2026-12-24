@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <ostream>
@@ -81,6 +82,7 @@ namespace rp {
             bool output = false;
             Ref cell = nullptr;        // 输出参数处的变量还不存在时为空，在函数内同样不存在
             std::optional<Path> path;  // 输出到调用处的变量
+            bool byte = false;         // 是一个字节，返回时总要写回
         };
         // 哪些名字不是局部变量，每个函数一份。初始化中写有 global 的 while、if 也各有一份，只用 statics
         struct Scope {
@@ -154,6 +156,9 @@ namespace rp {
         Invocation beginMethod(const Operand* base, const std::string& name, size_t count, const Type* fixed, bool needResult, Location location);
         void addArgument(Invocation& invocation, const Operand& operand, Location location, const std::string& name = "");
         void enterMethod(Invocation& invocation);
+
+        // 执行已求出参数的函数，不需要结果。对象改变之后，用它调用 Watch::function
+        std::function<void(Invocation&)> invoke;
         Value reflect(const Invocation& invocation);
         Ref memberCell(Value value, bool json);  // value 是刚由 member() 得到的；是变量时返回它的单元，以供绑定
         void bindMember(const Path& target, Value value);  // target bind k.member("a")
@@ -213,6 +218,8 @@ namespace rp {
             Ref* ref = nullptr;
             bool key = false;
             bool json = false;  // 直接在数组、对象或元组中，不能存放元组
+            bool byte = false;  // 指的是 ref 中的一个字节，它没有自己的单元；下标在 position
+            long long position = 0;
         };
 
         std::ostream& output;
@@ -274,6 +281,26 @@ namespace rp {
         // 元组和项数相同的数组逐项赋值，其他的值赋给每一项。sizes 为各项占用的个数，默认都是1
         void spread(const Value& value, const std::vector<Slot>& targets, Location location, const std::vector<size_t>& sizes = {});
         void swap(const Path& left, const Path& right);
+
+        // 修改 Object::watch 不为空的对象时先用 note 记下，每次写入完成后由 sync 依次通知。通知过程中的修改不再通知
+        struct Change {
+            std::shared_ptr<Object> object;
+            std::optional<std::string> key;  // 为空时表示可能有多处改变
+            Location location;
+        };
+        std::vector<Change> changes;
+        bool notifying = false;
+        std::shared_ptr<Object> live;  // walk 最近进入的这种对象，以及其中的键
+        std::string liveKey;
+        std::unordered_map<const Cell*, std::pair<std::weak_ptr<Object>, std::string>> watched;  // 与这种对象共用的单元
+        void note(const std::shared_ptr<Object>& object, std::optional<std::string> key, Location location);
+        void touch(const Cell& cell, Location location);
+        void share(const Place& place);  // place 刚由 locate 得到，它的单元将与别处共用
+        void sync();
+        void store(Cell& cell, Value value, Location location);
+        // 用箭头修改映射到文件的字节时，改的是文件，而不是换成另一个值
+        Value keepMapping(const Path& target, Value value, Location location);
+
         Value detach(const Value& value, Location location);  // 与原值不共用单元的副本
         Ref keyOf(const std::string& name, bool quoted, bool link, Location location);
 

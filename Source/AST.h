@@ -28,7 +28,7 @@ namespace rp {
 
     // 点号后的一段：单词 .hello、带引号的键名 ."hello"、下标 .0 或 [表达式]
     struct Segment {
-        enum Kind { Word, Quoted, Index } kind;
+        enum Kind { Word, Quoted, Index, Key } kind;  // Key 是 [表达式] 求得的字符串，指这个键的值
         std::string text;
         std::shared_ptr<const Expr> index = nullptr;  // 需要求值的下标，此时 text 为空
     };

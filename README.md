@@ -12,6 +12,13 @@ enum h{Dog,Cat} h j=h.Dog print len(str(j))  // 5
 
 完整语法见[语言特性](docs/语言特性.md)，各种箭头写法的对照表见[箭头组合](docs/箭头组合.md)。
 
+标准库包括文件读写和 xlsx 工作簿的读取、编辑：
+
+```
+x=open("a.xlsx") x.表1.A1=5 save(x)  // 修改后保存
+y=mmap("a.xlsx") y.表1.A1↑           // 修改立即写入文件
+```
+
 标准库用 rp 写成，在 [Library](Library) 目录中。
 
 ## 运行
@@ -23,6 +30,7 @@ cmake -S . -B Build && cmake --build Build
 ./Build/bin/rpc Example/demo.rp
 ./Build/bin/rpc Example/词频统计.rp
 ./Build/bin/rpc Example/模块.rp        # 用到 Example/几何.rp
+./Build/bin/rpc Example/工作簿.rp      # 在当前目录生成 成绩.xlsx
 ctest --test-dir Build
 ```
 

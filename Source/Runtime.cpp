@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <limits>
+#include <stdexcept>
 
 namespace rp {
 
@@ -22,6 +23,9 @@ namespace rp {
 
         // 重复字符串所得结果的最大字节数
         constexpr size_t maxTextSize = 100000000;
+
+        // 连接字节所得结果的最大长度
+        constexpr size_t maxBytesSize = size_t{1} << 32;
 
         long long integerArithmetic(BinaryOp op, long long lhs, long long rhs, Location location) {
             long long result = 0;
@@ -95,6 +99,7 @@ namespace rp {
             if (value.array()) return {std::make_shared<Array>()};
             if (value.object()) return {std::make_shared<Object>()};
             if (value.set()) return {std::make_shared<Set>()};
+            if (value.bytes()) return {std::make_shared<Bytes>()};
             if (Tuple* tuple = value.tuple()) {
                 Tuple result;
                 for (const Ref& item : tuple->items) result.items.push_back(makeCell(emptyOf(item->value)));
@@ -140,6 +145,57 @@ namespace rp {
             return {std::move(result)};
         }
 
+        unsigned char byteOf(const Value& value, Location location) {
+            auto* number = std::get_if<long long>(&value.data);
+            if (!number) throw Error(location, std::string("字节应为 0 到 255 的整数，不能是") + value.typeName());
+            if (*number < 0 || *number > 255) throw Error(location, "字节应为 0 到 255 的整数，不能是 " + std::to_string(*number));
+            return static_cast<unsigned char>(*number);
+        }
+
+        void splice(Bytes& bytes, size_t position, size_t count, std::string_view content, Location location) {
+            try {
+                bytes.splice(position, count, content);
+            } catch (const std::runtime_error& error) {
+                throw Error(location, std::string("无法写入映射的文件：") + error.what());
+            }
+        }
+
+        // 不在范围内时在首尾补 0
+        void setByte(Bytes& bytes, long long position, const Value& value, Location location) {
+            const unsigned char byte = byteOf(value, location);
+            const auto size = static_cast<long long>(bytes.size());
+            long long offset = 0;
+            const bool overflow = __builtin_sub_overflow(position, bytes.first, &offset);
+            if (overflow || offset < -maxArrayGap || offset - size > maxArrayGap) {
+                throw Error(location, "下标 '" + std::to_string(position) + "' 离已有的字节太远");
+            }
+            if (offset < 0) {
+                if (bytes.isMapped()) throw Error(location, "文件的开头之前不能再有内容，下标不能是负数");
+                splice(bytes, 0, 0, std::string(static_cast<size_t>(-offset), '\0'), location);
+                bytes.first = position;
+                offset = 0;
+            } else if (offset >= size) {
+                splice(bytes, bytes.size(), 0, std::string(static_cast<size_t>(offset - size + 1), '\0'), location);
+            }
+            bytes.set(static_cast<size_t>(offset), byte);
+        }
+
+        // 字节，以及可以接在字节后面的字符串，none 是空的
+        std::optional<std::string_view> contentOf(const Value& value) {
+            if (Bytes* bytes = value.bytes()) return bytes->view();
+            if (auto* text = std::get_if<std::string>(&value.data)) return *text;
+            if (value.isNone()) return std::string_view();
+            return std::nullopt;
+        }
+
+        Value join(std::string_view first, std::string_view second, Location location) {
+            if (first.size() + second.size() > maxBytesSize) throw Error(location, "字节过多");
+            std::string content;
+            content.reserve(first.size() + second.size());
+            content.append(first).append(second);
+            return {std::make_shared<Bytes>(std::move(content))};
+        }
+
         Value binary(BinaryOp op, const Value& lhs, const Value& rhs, Location location) {
             if (op == BinaryOp::Equal) return {static_cast<long long>(equal(lhs, rhs, location))};
             if (op == BinaryOp::NotEqual) return {static_cast<long long>(!equal(lhs, rhs, location))};
@@ -159,6 +215,15 @@ namespace rp {
                 double r = rd ? *rd : static_cast<double>(*ri);
                 if (arithmetic) return {floatArithmetic(op, l, r, location)};
                 return {static_cast<long long>(compare(op, l, r))};
+            }
+
+            if (lhs.bytes() || rhs.bytes()) {
+                if (op == BinaryOp::Add && (lhs.bytes() || isNeutral(lhs))) {
+                    const auto first = contentOf(lhs);
+                    const auto second = contentOf(rhs);
+                    if (first && second) return join(*first, *second, location);
+                }
+                if (!arithmetic && lhs.bytes() && rhs.bytes()) return {static_cast<long long>(compare(op, lhs.bytes()->view(), rhs.bytes()->view()))};
             }
 
             if (op == BinaryOp::Add || op == BinaryOp::Sub) {
@@ -281,6 +346,7 @@ namespace rp {
                 result->add({std::make_shared<Set>(*set)}, location);
                 return {std::move(result)};
             }
+            if (value.bytes()) return binary(BinaryOp::Add, value, value, location);
             if (!text) return binary(BinaryOp::Add, value, unit, location);
             if (text->empty()) return {std::string(" ")};
             if (text->size() > maxTextSize / 2) throw Error(location, "字符串过长");
@@ -395,6 +461,13 @@ namespace rp {
                 if (!result->items.empty()) result->first = array->first;
                 return {std::move(result)};
             }
+            if (Bytes* bytes = value.bytes()) {
+                const std::string_view view = bytes->view();
+                const size_t moved = std::min(static_cast<size_t>(*count), view.size());
+                auto result = std::make_shared<Bytes>(std::string(view.substr(left ? moved : 0, view.size() - moved)));
+                if (result->size() > 0) result->first = bytes->first;
+                return {std::move(result)};
+            }
             throw Error(location, std::string("无法移动") + value.typeName());
         }
 
@@ -435,16 +508,12 @@ namespace rp {
         void checkKey(const Cell& cell, const Value& value, Location location) {
             if (cell.owners.empty()) return;
             std::string text = keyText(value, location);
-            if (text.empty() || text == toText(cell.value)) return;
+            if (text == toText(cell.value)) return;
             for (Object* owner : cell.owners) {
                 bool repeated = std::count(cell.owners.begin(), cell.owners.end(), owner) > 1;
-                if (repeated || owner->findKey(text)) throw Error(location, "键 \"" + text + "\" 已存在");
+                if (!text.empty() && (repeated || owner->findKey(text))) throw Error(location, "键 \"" + text + "\" 已存在");
             }
-        }
-
-        void store(Cell& cell, Value value, Location location) {
-            checkKey(cell, value, location);
-            cell.value = std::move(value);
+            for (Object* owner : cell.owners) owner->forget();
         }
 
         // 单词优先匹配不加引号的变量键，其次匹配键名
@@ -468,6 +537,59 @@ namespace rp {
         }
 
     }  // namespace
+
+    void Runtime::store(Cell& cell, Value value, Location location) {
+        checkKey(cell, value, location);
+        touch(cell, location);
+        cell.value = std::move(value);
+    }
+
+    void Runtime::note(const std::shared_ptr<Object>& object, std::optional<std::string> key, Location location) {
+        if (notifying) return;
+        if (!changes.empty() && changes.back().object == object && changes.back().key == key) return;
+        changes.push_back({object, std::move(key), location});
+    }
+
+    void Runtime::touch(const Cell& cell, Location location) {
+        if (!cell.watched) return;
+        auto it = watched.find(&cell);
+        if (it == watched.end()) return;
+        if (auto object = it->second.first.lock()) note(object, it->second.second, location);
+    }
+
+    void Runtime::share(const Place& place) {
+        if (!live) return;
+        (*place.ref)->watched = true;
+        watched[place.ref->get()] = {live, liveKey};
+        live = nullptr;
+    }
+
+    void Runtime::sync() {
+        if (changes.empty() || notifying) return;
+        struct Guard {
+            Runtime& runtime;
+            explicit Guard(Runtime& runtime) : runtime(runtime) { runtime.notifying = true; }
+            ~Guard() { runtime.notifying = false; }
+        } guard(*this);
+        for (const Change& change : std::exchange(changes, {})) {
+            const Watch watch = *change.object->watch;
+            const Operand function(Value{watch.function});
+            Invocation invocation = beginMethod(&function, "call", 3, nullptr, false, change.location);
+            addArgument(invocation, Value{change.object}, change.location);
+            addArgument(invocation, watch.id, change.location);
+            addArgument(invocation, change.key ? Value{*change.key} : Value{None{}}, change.location);
+            invoke(invocation);
+        }
+    }
+
+    Value Runtime::keepMapping(const Path& target, Value value, Location location) {
+        Bytes* bytes = value.bytes();
+        if (!bytes) return value;
+        const Value current = read(target);
+        if (!current.bytes() || current.bytes() == bytes || !current.bytes()->isMapped()) return value;
+        splice(*current.bytes(), 0, current.bytes()->size(), bytes->view(), location);
+        return current;
+    }
 
     void Runtime::print(const Value& value, Location location) { output << toText(value, location) << '\n'; }
 
@@ -498,8 +620,12 @@ namespace rp {
 
     Runtime::Argument Runtime::outputArgument(std::string name, const Path* path) {
         if (!path) return {std::move(name), true, nullptr, {}};
-        if (!locate(*path, false).ref) return {std::move(name), true, nullptr, *path};
+        const Place current = locate(*path, false);
+        if (!current.ref) return {std::move(name), true, nullptr, *path};
+        if (current.byte) return {std::move(name), true, makeCell(valueAt(current, *path)), *path, true};
+        live = nullptr;
         const Place place = locate(*path, true);
+        share(place);
         Ref cell = *place.ref;
         // JSON 内部不能存放元组，因此仍算作共用
         if (place.json) {
@@ -549,19 +675,25 @@ namespace rp {
             }
             if (argument.cell) argument.cell->borrowed = std::max(0, argument.cell->borrowed - 2);
             // 通常是同一个单元，不需要写回。例外是原来不存在，或函数内又绑定到了别的变量
-            if (!argument.path || !current || current == argument.cell) continue;
+            if (!argument.path || !current || (current == argument.cell && !argument.byte)) continue;
             const bool existing = locate(*argument.path, false).ref;
             const Place place = locate(*argument.path, true);
+            if (place.byte) {
+                setByte(*(*place.ref)->value.bytes(), place.position, current->value, frame.location);
+                continue;
+            }
             if (isInside(place)) current->value = toJsonItem(current->value);
             Ref& target = *place.ref;
             if (existing) {
                 checkKey(*target, current->value, frame.location);
+                touch(*target, frame.location);
                 copyInto(target, current, tracker, frame.location);
             } else {
                 target = current;
             }
         }
         reflected = nullptr;
+        sync();
         return result;
     }
 
@@ -824,10 +956,14 @@ namespace rp {
 
     void Runtime::bindMember(const Path& target, Value value) {
         // 与 bind 字面量一样，总是取右侧的值
+        live = nullptr;
         const Place place = locate(target, true);
+        if (place.byte) throw Error(target.location, "单个字节不能绑定");
         const Ref cell = memberCell(std::move(value), place.json);
         checkKey(**place.ref, cell->value, target.location);
         *place.ref = cell;
+        share(place);
+        sync();
         if (place.key) throw Error(target.location, "键名不能绑定到结构体的成员");
     }
 
@@ -923,7 +1059,7 @@ namespace rp {
             return writable ? nullptr : &missing;
         }
         Cell& cell = **variable;
-        if (writable && (localizing || !cell.owners.empty())) return nullptr;
+        if (writable && (localizing || cell.watched || !cell.owners.empty())) return nullptr;
         return std::get_if<long long>(&cell.value.data);
     }
 
@@ -1169,6 +1305,7 @@ namespace rp {
             } else {
                 result = shift(op == arrow::shiftLeft, result, operand, arrow.location);
             }
+            result = keepMapping(arrow.target.ref(), std::move(result), arrow.location);
             write(arrow.target.ref(), result, false);
             writeBack(arrow);
         }
@@ -1206,14 +1343,19 @@ namespace rp {
                 array->items.push_back(makeCell(std::move(value)));
             } else if (Set* set = result.set()) {
                 set->add(std::move(value), location);
+            } else if (Bytes* bytes = result.bytes()) {
+                const std::string single(1, contentOf(value) ? '\0' : static_cast<char>(byteOf(value, location)));
+                splice(*bytes, bytes->size(), 0, contentOf(value).value_or(single), location);
             } else if (Object* object = result.object()) {
                 if (!value.object()) throw Error(location, std::string("向对象中加入的必须是对象，不能是") + value.typeName());
                 for (const Member& member : value.object()->members) {
                     std::string key = toText(member.key->value);
+                    if (object->watch) note(std::get<std::shared_ptr<Object>>(result.data), key, location);
                     if (Member* existing = key.empty() ? nullptr : object->findKey(key)) {
                         store(*existing->value, member.value->value, location);
                     } else {
-                        object->add({makeCell(member.key->value), "", member.value});
+                        // 活动对象没有复制过，不能共用它的单元
+                        object->add({makeCell(member.key->value), "", value.object()->watch ? makeCell(member.value->value) : member.value});
                     }
                 }
             } else {
@@ -1252,8 +1394,21 @@ namespace rp {
         } else if (Set* set = container.set()) {
             if (!element) set->removeLast(location);
             for (const Value& value : values) set->remove(value, location);
+        } else if (Bytes* bytes = container.bytes()) {
+            if (!element && bytes->size() > 0) splice(*bytes, bytes->size() - 1, 1, {}, location);
+            for (const Value& value : values) {  // 移除第一次出现的
+                const std::string single(1, contentOf(value) ? '\0' : static_cast<char>(byteOf(value, location)));
+                const std::string_view content = contentOf(value).value_or(single);
+                const size_t position = bytes->view().find(content);
+                if (position != std::string_view::npos) splice(*bytes, position, content.size(), {}, location);
+            }
+            if (bytes->size() == 0) bytes->first = 0;
         } else if (Object* object = container.object()) {
-            if (!element && !object->members.empty()) object->remove(object->members.back());
+            const auto& shared = std::get<std::shared_ptr<Object>>(container.data);
+            if (!element && !object->members.empty()) {
+                if (object->watch) note(shared, toText(object->members.back().key->value), location);
+                object->remove(object->members.back());
+            }
             for (const Value& value : values) {
                 std::vector<std::string> keys;
                 if (value.object()) {
@@ -1262,7 +1417,10 @@ namespace rp {
                     keys.push_back(keyText(value, location));
                 }
                 for (const std::string& key : keys) {
-                    if (Member* member = object->findKey(key)) object->remove(*member);
+                    Member* member = object->findKey(key);
+                    if (!member) continue;
+                    if (object->watch) note(shared, key, location);
+                    object->remove(*member);
                 }
             }
         } else {
@@ -1309,17 +1467,26 @@ namespace rp {
         locate(right, true);  // 先补上，否则补上 right 时 left 的位置可能改变
         const Place leftPlace = locate(left, true);
         const Place rightPlace = locate(right, true);
+        if (leftPlace.byte || rightPlace.byte) {
+            Value value = valueAt(leftPlace, left);
+            write(left, valueAt(rightPlace, right), false);
+            write(right, std::move(value), false);
+            return;
+        }
         Ref l = *leftPlace.ref;
         Ref r = *rightPlace.ref;
         if (l == r) return;
         checkKey(*l, r->value, left.location);
         checkKey(*r, l->value, right.location);
+        touch(*l, left.location);
+        touch(*r, right.location);
         std::swap(l->value, r->value);
         if (isInside(leftPlace, 1)) l->value = toJsonItem(l->value);  // l、r 自身持有一次
         if (isInside(rightPlace, 1)) r->value = toJsonItem(r->value);
         // 与自己的内部交换会形成循环
         tracker.track(l);
         tracker.track(r);
+        sync();
     }
 
     Value Runtime::access(Value base, const Path& path) {
@@ -1335,7 +1502,7 @@ namespace rp {
     Ref Runtime::itemOf(const Operand& operand, Location location) {
         if (!operand.isPath()) return makeCell(toJsonItem(load(operand)));
         Place place = locate(operand.ref(), false);
-        if (!place.ref) return makeCell(valueAt(place, operand.ref()));
+        if (!place.ref || place.byte) return makeCell(valueAt(place, operand.ref()));
         Ref cell = makeCell();
         copyInto(cell, *place.ref, tracker, location);
         cell->value = toJsonItem(cell->value);
@@ -1392,11 +1559,16 @@ namespace rp {
     }
 
     void Runtime::setIndex(Segment& segment, const Value& index, Location location) {
+        segment.index = nullptr;
+        if (auto* text = std::get_if<std::string>(&index.data)) {
+            segment.kind = Segment::Key;
+            segment.text = *text;
+            return;
+        }
         auto* number = std::get_if<long long>(&index.data);
         auto* item = std::get_if<Enum>(&index.data);  // 枚举用它的整数值
         if (!number && !item) throw Error(location, std::string("数组下标不能是") + index.typeName());
         segment.text = std::to_string(number ? *number : item->value());
-        segment.index = nullptr;
     }
 
     long long Runtime::indexOf(const Segment& segment, Location location) {
@@ -1440,6 +1612,7 @@ namespace rp {
             }
             return {&array->items[static_cast<size_t>(offset)], false, true};
         }
+        if (container.bytes()) throw std::logic_error("字节由 walk 处理");
         if (Struct* instance = container.instance()) {
             const StructType& type = *instance->type;
             if (segment.kind != Segment::Word) throw Error(location, "结构体 " + type.name + " 的变量应写作 '.名字'");
@@ -1487,6 +1660,17 @@ namespace rp {
                 }
             }
 
+            bool last = &segment == &path.segments.back();
+            if (Bytes* bytes = (*place.ref)->value.bytes()) {
+                const long long position = indexOf(segment, path.location);
+                if (!last) throw Error(path.location, "单个字节是整数，没有下标");
+                long long offset = 0;
+                const bool outside = __builtin_sub_overflow(position, bytes->first, &offset) || offset < 0 ||
+                                     offset >= static_cast<long long>(bytes->size());
+                if (outside && !create) return {};
+                return {place.ref, false, false, true, position};
+            }
+
             Value container = (*place.ref)->value;  // 持有容器
             Place next = descend(container, segment, path.location, false);
             created = !next.ref;
@@ -1494,7 +1678,18 @@ namespace rp {
                 if (!create) return {};
                 next = descend(container, segment, path.location, true);
             }
-            bool last = &segment == &path.segments.back();
+            if (create && container.object() && container.object()->watch) {
+                const auto& object = std::get<std::shared_ptr<Object>>(container.data);
+                Member& member = *findMember(*object, segment);
+                Object* inner = member.value->value.object();
+                live = object;
+                liveKey = toText(member.key->value);
+                if (next.key && last && !toValue) {
+                    note(object, std::nullopt, path.location);  // 将要改名
+                } else if (last || !inner || !inner->watch) {
+                    note(object, liveKey, path.location);
+                }
+            }
             if (next.key && (toValue || !last)) {
                 next = {&findMember(*container.object(), segment)->value, false, true};
             }
@@ -1505,7 +1700,11 @@ namespace rp {
 
     // 取得单元本身以供共用，不存在则补上
     Ref Runtime::link(const Path& path, bool json) {
-        const Ref& cell = *locate(path, true).ref;
+        live = nullptr;
+        const Place place = locate(path, true);
+        if (place.byte) throw Error(path.location, "单个字节不能绑定");
+        share(place);
+        const Ref& cell = *place.ref;
         if (json) {
             cell->inJson = true;
             cell->value = toJsonItem(cell->value);
@@ -1517,6 +1716,11 @@ namespace rp {
     Value Runtime::read(const Path& path) { return valueAt(locate(path, false), path); }
 
     Value Runtime::valueAt(const Place& place, const Path& path) {
+        if (place.byte) {
+            const Bytes& bytes = *(*place.ref)->value.bytes();
+            const long long offset = place.position - bytes.first;
+            return {offset >= 0 && offset < static_cast<long long>(bytes.size()) ? static_cast<long long>(bytes.at(static_cast<size_t>(offset))) : 0};
+        }
         if (place.ref) return (*place.ref)->value;
         bool key = !path.segments.empty() && path.segments.back().kind == Segment::Quoted;
         return key ? Value{std::string()} : Value{};
@@ -1525,21 +1729,32 @@ namespace rp {
     void Runtime::write(const Path& path, Value value, bool toValue) {
         const Place place = locate(path, true, toValue);
         const Ref& cell = *place.ref;
-        if (isInside(place)) value = toJsonItem(std::move(value));
-        store(*cell, std::move(value), path.location);
+        if (place.byte) {
+            setByte(*cell->value.bytes(), place.position, value, path.location);
+            return;
+        }
+        if (isInside(place) && value.tuple()) value = toJsonItem(std::move(value));
+        if (cell->owners.empty() && !cell->watched) {
+            cell->value.data = std::move(value.data);
+        } else {
+            store(*cell, std::move(value), path.location);
+        }
+        if (!changes.empty()) sync();
     }
 
     void Runtime::reset(const Path& path, bool toValue) {
         bool existing = locate(path, false, toValue).ref;
         Place place = locate(path, true, toValue);
+        if (place.byte) return write(path, Value{}, toValue);
         Cell& cell = **place.ref;
         Value value = place.key ? Value{std::string()} : existing ? emptyOf(cell.value) : Value{None{}};
         store(cell, std::move(value), path.location);
+        sync();
     }
 
     Value Runtime::copyOf(const Path& path) {
         Place place = locate(path, false);
-        if (!place.ref || !(*place.ref)->value.isContainer()) return valueAt(place, path);
+        if (!place.ref || place.byte || !(*place.ref)->value.isContainer()) return valueAt(place, path);
         Ref copy = makeCell();
         copyInto(copy, *place.ref, tracker, path.location);
         return copy->value;
@@ -1563,7 +1778,7 @@ namespace rp {
     void Runtime::assignPath(const Path& target, const Path& source, bool toValue) {
         localize(target.name);
         Place origin = locate(source, false);
-        if (!origin.ref || !(*origin.ref)->value.isContainer()) {
+        if (!origin.ref || origin.byte || !(*origin.ref)->value.isContainer()) {
             write(target, valueAt(origin, source), toValue);
             return;
         }
@@ -1575,10 +1790,14 @@ namespace rp {
         // 直接复制到目标单元，使副本中指向自身的引用指向目标。先复制再补上目标，否则 a.x=a 会多出 x
         Ref from = *origin.ref;
         Place place = locate(target, false, toValue);
+        if (place.byte) return write(target, from->value, toValue);  // 报错
         if (place.ref) {
             Ref cell = *place.ref;
             checkKey(*cell, from->value, target.location);
+            locate(target, true, toValue);  // 记下对活动对象的修改
+            touch(*cell, target.location);
             copyInto(cell, from, tracker, source.location);
+            sync();
             return;
         }
         Ref copy = makeCell();
@@ -1586,9 +1805,13 @@ namespace rp {
         place = locate(target, true, toValue);
         checkKey(**place.ref, copy->value, target.location);
         *place.ref = std::move(copy);
+        sync();
     }
 
-    void Runtime::bindCell(const Path& target, const Ref& cell, const Value& value) { store(*cell, value, target.location); }
+    void Runtime::bindCell(const Path& target, const Ref& cell, const Value& value) {
+        store(*cell, value, target.location);
+        sync();
+    }
 
     void Runtime::bind(const Path& left, const Path& right) {
         // 左侧已存在时右侧跟随左侧；左侧的值还不存在时取右侧的
@@ -1597,9 +1820,13 @@ namespace rp {
         const Path& follower = forward ? right : left;
         const bool json = locate(follower, true).json || locate(forward ? left : right, true).json;
         Ref cell = link(forward ? left : right, json);
+        live = nullptr;
         Place place = locate(follower, true);
         if (place.key) throw Error(follower.location, "bind 的右侧不能是键名");
+        if (place.byte) throw Error(follower.location, "单个字节不能绑定");
         std::swap(*place.ref, cell);
+        share(place);
+        sync();
     }
 
 }  // namespace rp
