@@ -277,10 +277,10 @@ namespace rp {
         Range range;
     };
 
-    // 循环体不引入新的作用域
     struct WhileStmt {
         Header header;
         Program body;
+        std::vector<Path> fresh;  // 只在循环体中出现的变量，每次循环都是新的
     };
 
     struct IfStmt {

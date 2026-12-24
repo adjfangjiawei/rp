@@ -61,7 +61,7 @@ max x ↓,r ↑{r=x if _isitems(x){a=array(x) r=first(a) while i:0→len(a){if r
 min x ↓,r ↑{r=x if _isitems(x){a=array(x) r=first(a) while i:0→len(a){if r→a[i]{r=a[i]}}}}
 sum x ↓,r ↑{_items(x) a=array(x) while i:0→len(a){r=r+a[i]}}
 prod x ↓,r ↑{_items(x) a=array(x) r=1 while i:0→len(a){r=r*a[i]}}
-accumulate x ↓,r ↑{_items(x) r=array(x) while i:0→len(r){s=s+r[i] r[i]=s}}
+accumulate x ↓,r ↑{_items(x) s=0 r=array(x) while i:0→len(r){s=s+r[i] r[i]=s}}
 _some x ↓{if len(x)=0{error("没有可以计算的数")}}
 mean x ↓,r ↑{_some(x) r=sum(x)/len(x)}
 median x ↓,r ↑{a=sort(x) _some(a) n=len(a) r=(a[n/↑2]+a[(n-1)/↑2])/2}

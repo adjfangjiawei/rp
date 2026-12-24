@@ -494,7 +494,7 @@ image w ↓,h ↓,c ↓,r ↑{r=image(w,h) mask=bytes(w*h) _cover(mask,0,w*h,255
 image x ↓,r ↑{
     if type(x)="字符串"{x=readbytes(x)} else type(x)!="字节"{error("参数应为文件的路径或字节，不能是"+type(x))}
     if (len(x)<33)+(_find(_slice(x,0,8),bytes([137,80,78,71,13,10,26,10]))!=0){error("不是 PNG 图像")}
-    i=8 n=len(x) z=bytes(0) palette=bytes(0) clear=bytes(0)
+    i=8 n=len(x) w=0 h=0 depth=0 kind=0 z=bytes(0) palette=bytes(0) clear=bytes(0)
     while i+12<=n{
         size=_from(x,i) name=_decode(_slice(x,i+4,i+8)) part=_slice(x,i+8,i+8+size) if i+12+size→n{error("PNG 图像不完整")}
         if name="IHDR"{
@@ -637,7 +637,7 @@ struct _ttf{
         r=[] n=to-from+1
         if n→1{
             x=xs[to] y=ys[to] if flags[to]%2=0{if flags[from]%2{x=xs[from] y=ys[from]} else{x=(x+xs[from])/2 y=(y+ys[from])/2}}
-            held=0 while i:0→n+1{
+            held=0 cx=0 cy=0 while i:0→n+1{
                 k=from+i%n u=xs[k] v=ys[k] on=flags[k]%2
                 if held{
                     p=u q=v if on=0{p=(u+cx)/2 q=(v+cy)/2}

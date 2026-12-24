@@ -20,7 +20,7 @@ w=words(text) top=ranking(w)
 print format("共 {} 个词，{} 个不同的词",[len(w),len(top)])
 
 top=slice(top,0,8)
-while i:0→len(top){width=max(width,len(top[i][0]))}
+width=0 while i:0→len(top){width=max(width,len(top[i][0]))}
 while i:0→len(top){
     top[i]→@word,n@
     print format("{}  {}  {}%  {}",[padr(word,width),padl(n,2),padl(round(100*n/len(w),1),4),repeat("█",n)])

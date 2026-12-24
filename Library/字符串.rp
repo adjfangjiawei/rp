@@ -31,7 +31,7 @@ split s ↓,r ↑{
 split s ↓,sep ↓,r ↑{if type(s)="字节"{r=_splitbytes(s,sep)} else{r=_splittext(s,sep)}}
 _splitbytes s ↓,sep ↓,r ↑{
     r=[] m=len(bytes(sep)) if m=0{error("分隔的内容不能为空")}
-    k=_find(s,sep) while k!=none{r←←←_slice(s,i,k) i=k+m k=_find(s,sep,i)}
+    i=0 k=_find(s,sep) while k!=none{r←←←_slice(s,i,k) i=k+m k=_find(s,sep,i)}
     r←←←_slice(s,i,len(s))
 }
 // 在 UTF-8 的字节中查找，不会从一个字符的中间开始，因此比逐个字符比较快得多

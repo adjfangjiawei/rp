@@ -859,6 +859,7 @@ namespace rp {
         const size_t depth = frames.size();
         const size_t levels = saved.size();
         const int scratch = scratchCount;
+        const size_t turns = loops.size();
         const std::function<void()> restore = mark ? mark() : [] {};
         try {
             const Operand target(function);
@@ -868,6 +869,7 @@ namespace rp {
         } catch (const Error& error) {
             const Error located(locate(error.location), error.what());
             unwind(depth, levels, scratch);
+            loops.resize(turns);
             restore();
             return {{}, located};
         }
@@ -1276,15 +1278,11 @@ namespace rp {
     }
 
     void Runtime::erase(Variables& scope, const std::string& name) {
-        if (&scope == &globals) {
-            scope.erase(name);
-        } else {
-            scope[name] = nullptr;  // 仍记着这个名字属于哪里
-        }
+        scope[name] = nullptr;  // 仍记着这个名字属于哪里，地址也不变，见 findVariable、loops
     }
 
     Ref* Runtime::findVariable(const Path& path) {
-        if (path.epoch == epoch) return path.cached;
+        if (path.epoch == epoch) return *path.cached ? path.cached : nullptr;
         Variables& scope = scopeOf(path.name);
         auto it = scope.find(path.name);
         if (it == scope.end() || !it->second) return nullptr;
@@ -1293,13 +1291,28 @@ namespace rp {
         return path.cached;
     }
 
+    void Runtime::addFresh(const Path& path) {
+        Variables& scope = scopeOf(path.name);
+        if (&scope != (frames.empty() ? &globals : &frames.back().locals)) return;
+        Ref& variable = scope[path.name];
+        if (!variable) loops.back().push_back(&variable);
+    }
+
+    void Runtime::nextTurn() {
+        for (Ref* variable : loops.back()) variable->reset();
+        live = nullptr;
+    }
+
     long long* Runtime::integerCell(const Path& path, bool writable) {
         if (!path.segments.empty()) return nullptr;
         Ref* variable = findVariable(path);
         if (!variable) {
             static long long missing;
             missing = 0;
-            return writable ? nullptr : &missing;
+            if (!writable) return &missing;
+            if (localizing) return nullptr;
+            variable = &scopeOf(path.name)[path.name];
+            *variable = makeCell(Value{0LL});
         }
         Cell& cell = **variable;
         if (writable && (localizing || cell.watched || !cell.owners.empty())) return nullptr;
@@ -1937,7 +1950,7 @@ namespace rp {
         bool created = !variable;
         if (created) {
             if (!create) return {};
-            variable = &scopeOf(path.name)[path.name];
+            variable = path.epoch == epoch ? path.cached : &scopeOf(path.name)[path.name];
             *variable = makeCell();
         }
         return walk({variable}, created, path, create, toValue);

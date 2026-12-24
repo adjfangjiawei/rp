@@ -189,6 +189,12 @@ namespace rp {
         void endLocals();
         void restoreLocals();
 
+        // 只在循环体中出现的变量，每次循环之后都清除。进入循环时已经存在的、函数中不是局部的除外
+        void beginLoop() { loops.emplace_back(); }
+        void addFresh(const Path& path);
+        void nextTurn();
+        void endLoop() { loops.pop_back(); }
+
         // load 的结果与变量无关；view 对变量不作复制，只能在变量被修改之前使用
         Value load(const Operand& operand);
         Value view(const Operand& operand);
@@ -249,6 +255,7 @@ namespace rp {
         CellTracker tracker;
         using Variables = std::unordered_map<std::string, Ref>;
         Variables globals;
+        std::vector<std::vector<Ref*>> loops;  // 正在执行的各个循环，变量在 globals 或 Frame::locals 中的地址不变
         unsigned long long epoch;    // 移除变量或进出函数时更换，使各路径中的缓存失效
         unsigned long long removals = 0;  // 移除变量的次数
 

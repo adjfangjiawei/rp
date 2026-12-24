@@ -95,7 +95,7 @@ _scan text ↓,state ↓,whole ↓,r ↑,end ↑{
     global kinds={} if len(kinds)=0{kinds=_kinds()}
     r=[] c=array(text) n=len(c) c←←←"" c←←←"" c←←←""
     a="" b="" d=""           // 最近的三个 token
-    tight=0 dot=0            // 紧挨着的前一个是不是操作数；最近的 token 是不是点号
+    tight=0 dot=0 begin=0    // 紧挨着的前一个是不是操作数；最近的 token 是不是点号
     while i<n{
         t=c[i]
         if state=0{
@@ -172,7 +172,7 @@ tokens source ↓,r ↑{
     global symbols=set("↑↓→←=<>+-*/%(){}[],:;.@")+{"==","!=","<=",">=","//","**"}
     if starts(source,chr(65279)){source=slice(source,1)}
     _scan(source,0,1,p,state)
-    r=[] line=1 column=1 n=len(p)
+    r=[] line=1 column=1 n=len(p) k="" spaced=0 spanning=0 before="" open=[]
     while i=0;i<n{
         k=p[i][0] t=p[i][1] at=line from=column i↑
         if k="空"{spaced=1 if t="\n"{line↑ column=1} else{column↑(len(t))}} else k="注"{

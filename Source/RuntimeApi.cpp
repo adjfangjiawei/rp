@@ -359,6 +359,12 @@ int rp_begin_locals(Runtime::Scope* scope) { return program->runtime.beginLocals
 void rp_end_locals() { program->runtime.endLocals(); }
 void rp_restore_locals() { program->runtime.restoreLocals(); }
 
+// 循环体中的变量
+void rp_begin_loop() { program->runtime.beginLoop(); }
+void rp_add_fresh(const Path* path) { program->runtime.addFresh(*path); }
+void rp_next_turn() { program->runtime.nextTurn(); }
+void rp_end_loop() { program->runtime.endLoop(); }
+
 // 元组、集合与配对
 void rp_append_slots(Operand* out, Operand* operand) { program->runtime.appendSlots(out->slots, take(*operand)); }
 void rp_append_swapped(Operand* out, Operand* operand) { program->runtime.appendSwapped(out->slots, take(*operand)); }

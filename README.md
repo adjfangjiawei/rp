@@ -4,7 +4,7 @@ A rp language compiler
 写法紧凑的小语言，可由 `rpc` 直接执行，也可编译为 LLVM IR。
 
 ```
-while b<1{b↑a↑} print a      // 1
+while b<3{b↑} print b        // 3
 a={hello:5},a.hello="world"  // {"world":5}
 add a ↓,b ↓,r ↑{r=a+b} print add(1,2)  // 3
 enum h{Dog,Cat} h j=h.Dog print len(str(j))  // 5

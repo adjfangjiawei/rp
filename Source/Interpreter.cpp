@@ -54,11 +54,17 @@ namespace rp {
             }
         } else if (auto* loop = std::get_if<WhileStmt>(&stmt.node)) {
             bool localized = initialize(loop->header);
+            if (!loop->fresh.empty()) runtime.beginLoop();
+            for (const Path& path : loop->fresh) runtime.addFresh(path);
             if (const ExprPtr& condition = loop->header.condition) {
-                while (runtime.truth(evaluate(*condition), condition->location)) execute(loop->body);
+                while (runtime.truth(evaluate(*condition), condition->location)) {
+                    execute(loop->body);
+                    if (!loop->fresh.empty()) runtime.nextTurn();
+                }
             } else {
                 runRange(*loop);
             }
+            if (!loop->fresh.empty()) runtime.endLoop();
             if (localized) runtime.restoreLocals();
         } else if (auto* branch = std::get_if<IfStmt>(&stmt.node)) {
             // 前面条件中的初始化在后面的分支中仍有效
@@ -188,6 +194,7 @@ namespace rp {
             for (const long long step = i < stop ? 1 : -1; i != stop; i += step) {
                 if (range.name) runtime.write(name.ref(), Value{i}, false);
                 execute(loop.body);
+                if (!loop.fresh.empty()) runtime.nextTurn();
             }
         }
     }

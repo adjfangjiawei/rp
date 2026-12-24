@@ -199,6 +199,13 @@ namespace rp {
             Scope* scope = newScope(nullptr);
             std::vector<PendingCall> calls;
             std::set<std::string> variables;  // 用作变量的名字，y(5) 中的 y 可以是其中之一
+
+            // 当前函数中已出现的变量。循环体结束时，其中新出现的只属于这个循环，随即去掉
+            struct Mentioned {
+                std::set<std::string> names;
+                std::vector<Path> order;
+            };
+            Mentioned mentioned;
             const StructDef* structure = nullptr;    // 正在解析的结构体
             std::set<std::string> globals;           // 最外层已写过 global 的变量
             Function* current = nullptr;             // 正在解析的函数
@@ -222,6 +229,20 @@ namespace rp {
             Scope* newScope(const Scope* parent, const StructDef* structure = nullptr) {
                 scopes.push_back(std::make_unique<Scope>(Scope{parent, structure, {}}));
                 return scopes.back().get();
+            }
+
+            void mention(const std::string& name, Location location) {
+                variables.insert(name);
+                if (mentioned.names.insert(name).second) mentioned.order.push_back({name, {}, location});
+            }
+
+            // 去掉第 count 个以后出现的，返回它们
+            std::vector<Path> forget(size_t count) {
+                const auto first = mentioned.order.begin() + static_cast<std::ptrdiff_t>(count);
+                std::vector<Path> removed(std::make_move_iterator(first), std::make_move_iterator(mentioned.order.end()));
+                mentioned.order.erase(first, mentioned.order.end());
+                for (const Path& path : removed) mentioned.names.erase(path.name);
+                return removed;
             }
 
             // ---- 定义的名字 ----
@@ -428,7 +449,13 @@ namespace rp {
                     DepthGuard guard(*this);
                     WhileStmt loop;
                     parseHeader(loop.header, Mode::Loop);
+                    const size_t known = mentioned.order.size();
                     loop.body = parseBody();
+                    loop.fresh = forget(known);
+                    if (!current) {
+                        const auto shared = [&](const Path& path) { return globals.count(path.name) > 0; };
+                        loop.fresh.erase(std::remove_if(loop.fresh.begin(), loop.fresh.end(), shared), loop.fresh.end());
+                    }
                     return {std::move(loop)};
                 }
                 if (peek().isWord("if")) {
@@ -629,7 +656,10 @@ namespace rp {
                 Function* outerFunction = std::exchange(current, function);
                 Scope* outerScope = std::exchange(scope, newScope(scope));
                 const int outerBlocks = std::exchange(blocks, -1);  // 函数体本身不算
+                Mentioned outerMentioned = std::exchange(mentioned, {});
+                for (const Function::Parameter& parameter : function->parameters) mention(parameter.name, function->location);
                 function->body = parseBody();
+                mentioned = std::move(outerMentioned);
                 blocks = outerBlocks;
                 scope = outerScope;
                 current = outerFunction;
@@ -1384,6 +1414,7 @@ namespace rp {
             bool isSetCondition() {
                 if (!startsWithSet()) return false;
                 const size_t start = index;
+                const size_t known = mentioned.order.size();
                 bool condition = false;
                 mode = Mode::Branch;
                 try {
@@ -1393,6 +1424,7 @@ namespace rp {
                 }
                 mode = Mode::Normal;
                 index = start;
+                forget(known);
                 return condition;
             }
 
@@ -1415,6 +1447,7 @@ namespace rp {
             // 尝试解析 "初始化;"，不是初始化时退回原处。返回其中的语法错误，确定有初始化时才需要报告
             std::optional<Error> parseInit(Header& header) {
                 const size_t start = index;
+                const size_t known = mentioned.order.size();
                 Nesting nesting(inits);
                 std::optional<Error> error;
                 bool declaring = false;  // 条件中不会有 global，因此它的错误可以直接报告
@@ -1440,6 +1473,7 @@ namespace rp {
                 }
                 this->header = nullptr;
                 index = start;
+                forget(known);
                 header = {};
                 return error;
             }
@@ -1588,7 +1622,7 @@ namespace rp {
                 const std::string variable = name.length == 1 ? moduleVariable() : "";
                 if (variable.empty()) checkName(name.text, peek().location);
                 Path path{variable.empty() ? name.text : variable, {}, peek().location};
-                variables.insert(path.name);
+                mention(path.name, path.location);
                 index += name.length;
                 parseSegments(path);
                 return path;
@@ -1638,7 +1672,7 @@ namespace rp {
                         return Path{std::move(variable), {}, location};
                     }
                     checkName(peek().text, location);
-                    variables.insert(peek().text);
+                    mention(peek().text, location);
                     return Path{next().text, {}, location};
                 }
                 next();
@@ -2368,6 +2402,7 @@ namespace rp {
                         }
                         const Token& key = next();
                         expect(":");
+                        if (!quoted) mention(key.text, key.location);
                         object.entries.push_back({key.text, quoted, bound, key.location, parseItem()});
                     } while (accept(","));
                     expect("}");

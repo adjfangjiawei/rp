@@ -377,7 +377,7 @@ struct _book{
             n=str(row) numbers←←←row
             if plain*(has(added,n)==0){lines←←←_slice(d,i,end)} else{
                 tag=_setattribute(_setattribute(str(_slice(d,i,e+1)),"spans",none),"r",none) if ends(tag,"/>"){tag=slice(tag,0,len(tag)-2)+">"}
-                old=[] cols=[] col=-1 j=_find(d,"<c",e,inside)
+                old=[] cols=[] taken={} col=-1 j=_find(d,"<c",e,inside)
                 while j!=none{
                     f=_find(d,">",j) name=_attribute(d,j,f,"r") col=col+1 if name=none{name=cell(row,col)} _at(name,k,col)
                     close=f+1 if d[f-1]!=47{close=_find(d,"</c>",f)+4}

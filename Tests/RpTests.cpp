@@ -66,9 +66,9 @@ namespace {
         check("print(a)", "0\n");
         check("a=5\nb=a*2+1\na=b-a\nprint a print b", "6\n11\n");
         check("a=1;a=a+1;print(a)", "2\n");
-        check("while b<1{b↑a↑} print a", "1\n");
-        check("while i<3{i↑ x=i*i}print x print i", "9\n3\n");
-        check("while i<3{ j=0 while j<4{j↑n↑} i↑ } print n", "12\n");
+        check("while b<1{b↑a↑} print a", "0\n");
+        check("x=0 while i<3{i↑ x=i*i}print x print i", "9\n3\n");
+        check("n=0 while i<3{ j=0 while j<4{j↑n↑} i↑ } print n", "12\n");
         check("while 0{a↑} print a", "0\n");
         check("while(b<3){b↑}print b", "3\n");
         check("变量=3 变量↑ print 变量", "4\n");
@@ -140,7 +140,7 @@ namespace {
         const std::string all = "a=5 b=1.5 c=\"x\" d=true e=[1] f={\"x\":1} g=null h=e i=x↑y↑ ";
         check(all + "a=;b=,c= print c d=\ne=;f=;g=;h=;i=;j= print [a,b,c,d,e,f,g,h,j] print i",
               "\n[0,0.0,\"\",false,[],{},null,[],none]\n0,0\n");
-        check("while i<1{i↑ a=}print a", "none\n");
+        check("a=none while i<1{i↑ a=}print a", "none\n");
         check("a=;b↑a print b b=5 b↑a print b a↑ print a", "0\n5\n1\n");
         check("a=\"x\" a=;b↑a print b b=\"y\" b↑a print b print \"p\"+\"q\"", "0\ny\npq\n");
         check("a= print a==none print 3-a print a-3 print a+a", "1\n3\n-3\nnone\n");
@@ -238,7 +238,7 @@ namespace {
         // 不跨行；有空格的赋值是下一条语句
         check(init + "a→ b=9" + dump, "1,9,3\n");
         check("b=1\n→b\nprint b\na=5 a→\nb→a\nprint a", "0\n0\n");
-        check("while a<2{a↑;a→b} print b", "2\n");
+        check("b=0 while a<2{a↑;a→b} print b", "2\n");
 
         // 元素、绑定与复制
         check("a=[1,2,3] a[0]←→a[2] print a a[0]→a[1]→b print a print b", "[3,2,1]\n[3,3,1]\n3\n");
@@ -436,7 +436,7 @@ namespace {
         checkError("json a{x:1} a↑", "无法对对象和整数进行算术运算");
         checkError("a=\"x\" print a<1", "无法对字符串和整数比较大小");
         checkError("json a" + std::string(100000, '['), "嵌套过深");
-        checkError("while 1{json a{x:a}}", "嵌套过深");
+        checkError("a=0 while 1{json a{x:a}}", "嵌套过深");
     }
 
     void testKeys() {
@@ -478,7 +478,7 @@ namespace {
         check("print a.x a.n↑ a.n↑5 print a", "0\n{\"n\":6}\n");
         check("a.x.y=1 a.x.z=[1,2] a.x.z.1=9 print a print a.x.z.1", "{\"x\":{\"y\":1,\"z\":[1,9]}}\n9\n");
         check("a={\"l\":[[1,2],[3,4]]} print a.l.1.0", "3\n");
-        check("l=[3,4,5] while i<3{s↑(l.i) i↑} print s", "12\n");
+        check("s=0 l=[3,4,5] while i<3{s↑(l.i) i↑} print s", "12\n");
         check("a={\"x\":1} b=a a.x=2 print a print b", "{\"x\":2}\n{\"x\":1}\n");
         check("a={\"x\":1} a.x=a print a", "{\"x\":{\"x\":1}}\n");
         check("a={\"x\":1,\"y\":2} print a.x↑a.y↑ print a", "2,3\n{\"x\":2,\"y\":3}\n");
@@ -507,7 +507,7 @@ namespace {
         checkError("a=[1] print a[\"x\"]", "下标 'x' 不是整数");
         checkError("a=[1] print a[0", "应为 ']'");
         checkError("a=1 print a.x", "无法从整数中取");
-        checkError("while 1{a.x=a}", "嵌套过深");
+        checkError("a={} while 1{a.x=a}", "嵌套过深");
     }
 
     void testBind() {
@@ -586,7 +586,7 @@ namespace {
         check(loop + "a=a a.n=2 print a.hello.0.n c=[a,a.hello] print c.1.0.n", "2\n2\n");
         check("a.hello bind [a,a] print a", "{\"hello\":[{...},{...}]}\n");
         check("json a[bind a] print a print a.0.0.0", "[[...]]\n[[...]]\n");
-        check("while i<3000{a={\"i\":i} a.x bind {\"y\":a} b=a i↑} print b.x.y.i", "2999\n");
+        check("b=0 while i<3000{a={\"i\":i} a.x bind {\"y\":a} b=a i↑} print b.x.y.i", "2999\n");
         check("a={\"x\":1} a.y=a print a", "{\"x\":1,\"y\":{\"x\":1}}\n");
         // 共用的单元不会使复制成倍增长
         check("a=[1] while i<60{c bind [a,a] a=c i↑} print i", "60\n");
@@ -635,25 +635,25 @@ namespace {
         check("while a=0{a=5} print a", "5\n");
         check("while(a=0)=1{a↑} print a", "1\n");
         check("while i↑=1{} print i", "2\n");
-        check("b=3 while a↑b=3{n↑} print @a,n@", "6,1\n");
-        check("a=1 while a==1{a=2 b=3} print @a,b@", "2,3\n");
-        check("while i=0{i↑ while j=0{j=1 k=1} m=7} print @i,j,k,m@", "1,1,1,7\n");
+        check("n=0 b=3 while a↑b=3{n↑} print @a,n@", "6,1\n");
+        check("b=0 a=1 while a==1{a=2 b=3} print @a,b@", "2,3\n");
+        check("j=0 k=0 m=0 while i=0{i↑ while j=0{j=1 k=1} m=7} print @i,j,k,m@", "1,1,1,7\n");
 
         // 范围不含终点，自动判断方向
-        check("b=13 while 10→b{n↑} print @n,b@", "3,13\n");
+        check("n=0 b=13 while 10→b{n↑} print @n,b@", "3,13\n");
         check("b=13 while a:10→b{print a} print @a,b@", "10\n11\n12\n12,13\n");
         check("while a:3→0{print a}", "3\n2\n1\n");
         check("while a:3←0{print a}", "0\n1\n2\n");
         check("while(a:-1→-3){print a}", "-1\n-2\n");
         check("while((a : 0 → 2)){print a}", "0\n1\n");
         check("a=7 while a:3→3{n↑} print @a,n@", "7,0\n");
-        check("while (1+1)→(2*3){n↑} print n", "4\n");
-        check("while (1)→3{n↑} print n", "2\n");
+        check("n=0 while (1+1)→(2*3){n↑} print n", "4\n");
+        check("n=0 while (1)→3{n↑} print n", "2\n");
         check("while i:0→2{while j:0→2{print @i,j@}}", "0,0\n0,1\n1,0\n1,1\n");
         check("while i:9223372036854775806→9223372036854775807{print i}", "9223372036854775806\n");
         check("while i:-9223372036854775807→-9223372036854775808{print i}", "-9223372036854775807\n");
         // 循环体改变循环变量或边界，不影响次数
-        check("b=2 while i:0→b{b↑ i=100 n↑} print @i,b,n@", "100,4,2\n");
+        check("n=0 b=2 while i:0→b{b↑ i=100 n↑} print @i,b,n@", "100,4,2\n");
         // 循环变量可以是形式名字、元素
         check("while a↑b:0→2{} print variable(a↑b)", "1\n");
         check("a=[] while a[1]:5→7{} print a", "[0,6]\n");
@@ -666,9 +666,9 @@ namespace {
         check(init + "while i:a←b←d{print i}", "4\n3\n2\n");
         // 其他箭头照旧
         check("a=1 while i:a↑→4{print i} print a", "2\n3\n2\n");
-        check("a=1 b=2 while i:a←←→b↓{n↑} print @a,b,n@", "10,1,9\n");
+        check("n=0 a=1 b=2 while i:a←←→b↓{n↑} print @a,b,n@", "10,1,9\n");
         check("a=1 while i:a←←1→12{print i}", "10\n11\n");
-        check("a=0 b=1 while (a←→b)=@1,0@{n↑} print @a,b,n@", "0,1,1\n");
+        check("n=0 a=0 b=1 while (a←→b)=@1,0@{n↑} print @a,b,n@", "0,1,1\n");
 
         checkError("while a→{}", "缺少右侧");
         checkError("while (a→){}", "缺少右侧");
@@ -682,21 +682,49 @@ namespace {
         checkError("while (0→2)+1{}", "");
     }
 
+    // 只在循环体中出现的变量，每次循环都是新的
+    void testFresh() {
+        check("while i:0→3{x↓ print x} print x", "-1\n-1\n-1\n0\n");
+        check("while i<2{i↑ x↓ print x} print i", "-1\n-1\n2\n");
+        check("x=5 while i:0→3{x↓} print x", "2\n");
+        check("while i:0→2{while j:0→2{x↑ print x}}", "1\n1\n1\n1\n");
+        check("while i:0→2{x=10 while j:0→2{x↑ print x}}", "11\n12\n11\n12\n");
+        check("while i:0→2{print x if i=0{x=3} print x}", "0\n3\n0\n0\n");
+        check("while i:0→2{x=1} while i:0→2{print x x=2}", "0\n0\n");
+        check("f{while i:0→2{x↑ print x} print x} f() f()", "1\n1\n0\n1\n1\n0\n");
+        check("f r ↑{while i:0→3{r↑i}} print f()", "3\n");
+        check("f a ↓{while i:0→3{a↑} print a} f(1)", "4\n");
+        check("f{global n=0 while i:0→2{n↑} print n} f() f()", "2\n4\n");
+        check("global x f{x↑} while i:0→3{f() print x} print x", "1\n2\n3\n3\n");
+        check("while i:0→2{global y=5 y↑} print y", "6\n");
+        check("struct p{x ↑=0;↑ f{while i:0→3{x↑}}} a=p() a.f() print a.x", "3\n");
+        check("a=[] while i:0→3{x={} x.n=i a←←←x} print a", "[{\"n\":0},{\"n\":1},{\"n\":2}]\n");
+        check("a=[] while i:0→3{x=i a[i] bind x} a[0]=9 print a", "[9,1,2]\n");
+        check("while i:0→2{if x=7;x{print x} print x x=1}", "7\n0\n7\n0\n");
+        check("while i:0→2{if global n=0;1{n↑ print n} print n}", "1\n0\n2\n0\n");
+        check("f r ↑{r=0 while i:0→3{x↑ r↑x}} a=9 while a=f();a<5{a↑ y↑ print y} print a", "1\n1\n9\n");
+        check("f n ↓{while i:0→2{x↑n if n{f(n-1)} print x}} f(1)", "0\n0\n1\n0\n0\n1\n");
+        check("f a ↑{a↑} while i:0→2{f(x) print x}", "1\n1\n");
+        check("while i:0→2{x↑9223372036854775807 x↓1 print x}", "9223372036854775806\n9223372036854775806\n");
+        check("while i:0→2{print x+0.5 x=\"a\" unbind x print x}", "0.5\na\n0.5\na\n");
+        checkError("while i:0→2{print 1/x x=1}", "除");
+    }
+
     void testHeaders() {
         // 初始化只在循环内有效
         check("a=9 while a=0;a<3{print a a↑} print a", "0\n1\n2\n9\n");
-        check("while a=0;a<3{a↑ n↑} print @a,n@ a=;print a", "0,3\nnone\n");
-        check("a=9 while(a=0;a<2){a↑ n↑} print @a,n@", "9,2\n");
+        check("n=0 while a=0;a<3{a↑ n↑} print @a,n@ a=;print a", "0,3\nnone\n");
+        check("n=0 a=9 while(a=0;a<2){a↑ n↑} print @a,n@", "9,2\n");
         check("a=9 while a=0,b=5 c=1;a<b{a↑c} print @a,b,c@", "9,0,0\n");
         check("while ;a<3{a↑} print a", "3\n");
-        check("a=5 while a=a+1;a<8{a↑ n↑} print @a,n@", "5,2\n");
-        check("a=5 while a=;a<2{a↑ n↑} print @a,n@", "5,2\n");
-        check("a=5 b=2 while a→b;b<7{b↑ n↑} print @a,b,n@", "5,2,2\n");
+        check("n=0 a=5 while a=a+1;a<8{a↑ n↑} print @a,n@", "5,2\n");
+        check("n=0 a=5 while a=;a<2{a↑ n↑} print @a,n@", "5,2\n");
+        check("n=0 a=5 b=2 while a→b;b<7{b↑ n↑} print @a,b,n@", "5,2,2\n");
         check("a=5 b=2 while a←→b;b=5{b=1 print @a,b@} print @a,b@", "2,1\n5,2\n");
         check("a=5 b=2 while a→;a=5{a=1} print a", "1\n");
-        check("a=5 b=2 while a↑b;a<9{a↑ n↑} print @a,n@", "5,2\n");
-        check("a=5 while b=3;a:0→b{n↑} print @a,b,n@", "2,0,3\n");
-        check("a=5 while a=1;(a:a→3){n↑} print @a,n@", "5,2\n");
+        check("n=0 a=5 b=2 while a↑b;a<9{a↑ n↑} print @a,n@", "5,2\n");
+        check("n=0 a=5 while b=3;a:0→b{n↑} print @a,b,n@", "2,0,3\n");
+        check("n=0 a=5 while a=1;(a:a→3){n↑} print @a,n@", "5,2\n");
         check("i=7 while i=0;i<2{while i=5;i<7{print i i↑} i↑} print i", "5\n6\n5\n6\n7\n");
         // 容器、绑定都不影响外部
         check("a=[1,2] while a[0]=5;a[0]<7{a[0]↑} print a", "[1,2]\n");
@@ -707,7 +735,7 @@ namespace {
         check("a=1 b=2 while a bind b;n<1{n↑ a=9 print b} print @a,b@ a=5 print b", "9\n1,2\n2\n");
         check("while a={k:1};n<1{n↑ k=\"z\" print a} print @a,k@", "{\"z\":1}\n0,0\n");
         check("while json a{\"x\":1};a.x<3{a.x↑} print a", "0\n");
-        check("a=5 while 7→a;a<9{a↑ n↑} print @a,n@", "5,2\n");
+        check("n=0 a=5 while 7→a;a<9{a↑ n↑} print @a,n@", "5,2\n");
         check("a=1 b=[2] while @a,b@→c;n<1{n↑ c[1]=3} print @b,c@", "[2],0\n");
 
         // if
@@ -787,7 +815,7 @@ namespace {
         check(init + ";←a↑" + dump + " ;→a↓→b" + dump + " ;→a→b↑" + dump, "3,5\n-1,-1\n0,0\n");
         check(init + "print (→a↑)+1" + dump, "2\n1,5\n");
         check("a=[1,7] i=0;→a[i↑]↑;print a print i", "[1,1]\n1\n");
-        check("a=9 while →a↑;a<3{n↑ a↑} print @a,n@", "9,2\n");
+        check("n=0 a=9 while →a↑;a<3{n↑ a↑} print @a,n@", "9,2\n");
         checkError("→a→←3", "后应为变量");
 
         // 逐项赋值
@@ -800,7 +828,7 @@ namespace {
         check("print @1,2@→@a,b@→c print c print @1,(@3,4@→@a,b@)@", "1,2\n1,2\n1,3,4\n");
         check("i=0 a=[] @7,8@→@a[i↑],a[i↑]@ @a[i↑],i@←@9,0@ print a print i", "[0,7,8,9]\n0\n");
         check(init + "print @b,a→@ print @1,a←@ print @1,2→a@" + dump, "5,2\n1,0\n1,2\n2,5\n");
-        check("a=9 while @0,2@→@a,b@;a<b{a↑ n↑} print @a,b,n@", "9,0,2\n");
+        check("n=0 a=9 while @0,2@→@a,b@;a<b{a↑ n↑} print @a,b,n@", "9,0,2\n");
         check("c=[1] @c,c@→@a,b@ a[0]=2 print @a,b,c@", "[2],[1],[1]\n");
         checkError("@1,2,3@→@a,b@", "个数不同");
         checkError("@1,2@→@a,3@", "各项都是变量");
@@ -865,7 +893,7 @@ namespace {
         checkError("a={1} a↑↑↑a", "无法对集合和集合");
         checkError("a={1} a↓", "无法对集合和整数");
         checkError("print {1}↑↑↑", "只支持");
-        checkError("a={,} while a→→→1=a{i↑ a←←←i if i>16{a↑↑}}", "过大");
+        checkError("i=0 a={,} while a→→→1=a{i↑ a←←←i if i>16{a↑↑}}", "过大");
         checkError("a={1} print a[0]", "无法从集合中取");
         checkError("a={1} a[0]=1", "无法从集合中取");
         checkError("a={1} a→→", "无法移动集合");
@@ -892,7 +920,7 @@ namespace {
         check("a={bind k:1} k=\"t\" a→→→\"t\" k=\"u\" print @a,k@", "{},\"u\"\n");
         check("a=[1] while a←←←2;n<1{n↑ print a} print a while i:0→3{a←←←i} print a", "[1,2]\n[1]\n[1,0,1,2]\n");
         check("a=[1] if a←←←2=[1,2]{print a} if a→→→=[1]{print a}", "[1,2]\n[1]\n");
-        check("while i:0→100000{a←←←i} a→→→99999 a→→→ print a[99997] print a[99998]", "99997\n0\n");
+        check("a=[] while i:0→100000{a←←←i} a→→→99999 a→→→ print a[99997] print a[99998]", "99997\n0\n");
         // 箭头指向的一方得到元素：←←← 加入，→→→ 移除
         check("a=[1,2] b=3 a←←←b print a a→→→1 print a a→→→ print a print b", "[1,2,3]\n[2,3]\n[2]\n3\n");
         checkError("a=[1] a←←←", "后应为要加入");
@@ -918,9 +946,9 @@ namespace {
         check("a=1 b=[0] b[0] bind a a↑ a=a*5 print b while a=a+1;a<13{a↑ print a} print a", "[5]\n7\n8\n9\n10\n11\n12\n13\n5\n");
         check("a=1 if a=7,b=a↑2,c=a+b;c>20{} else if a<5{} else{print @a,b,c@} print a print b a↑ print a", "9,9,18\n1\n0\n2\n");
         check("while i:0→3←1→3{while j:i→2{print i*10+j} if i%2=0{print i}}", "0\n1\n0\n11\n2\n11\n2\n11\n2\n");
-        check("a=1 while a→3←0→2{s=s*10+1} print s", "1111111\n");
+        check("s=0 a=1 while a→3←0→2{s=s*10+1} print s", "1111111\n");
         check("a=5 b=a>3 c=(a>3)+(a<=5)*2-(a==5) print @b,c,a↑b,a↓3@", "1,2,6,3\n");
-        check("n=1 while n<200000{n↑ a={n} t=\"s\"} print a print t", "{200000}\ns\n");
+        check("a=0 t=0 n=1 while n<200000{n↑ a={n} t=\"s\"} print a print t", "{200000}\ns\n");
         checkError("a=9223372036854775807\na↑", "2:2 整数溢出");
         checkError("a=9223372036854775807 if a+1>0{}", "整数溢出");
         checkError("a=-9223372036854775808 b=a//-1", "整数溢出");
@@ -977,7 +1005,7 @@ ab
 1
 1
 )");
-        check(R"(push a ↑,v ↓{a←←←v} while i<3{push(l,i) i↑} print l push(m.k,7) push(m.k,8) print m f a ↑{} f(q) print q==none q= print q==none)", R"([0,1,2]
+        check(R"(push a ↑,v ↓{a←←←v} l=[] while i<3{push(l,i) i↑} print l push(m.k,7) push(m.k,8) print m f a ↑{} f(q) print q==none q= print q==none)", R"([0,1,2]
 {"k":[7,8]}
 0
 1
@@ -1905,7 +1933,7 @@ p{a:[1,2]}
         check("x=3 s={1,2} if {x}-s=={,}{print 1} else{print 2} if ({x}-s!={,}){print 3} if({x}-{3}=={,}){print 4}", "2\n3\n4\n");
         check("x=1 s={1,2} if 0{} else {x}-s=={,}{print 1} else{print 2} if 0{} else if {x}-s=={,}{print 5}", "1\n5\n");
         check("if 0{} else{a=1} -5→b print a print b if 0{} else{a↑} →b print a print b", "1\n-5\n2\n0\n");
-        check("s={1,2,3} while {1,2}-s=={,}{s↓{2} n↑} print n while i=0;{i}-{0,1}=={,}{i↑ m↑} print m", "1\n2\n");
+        check("n=0 m=0 s={1,2,3} while {1,2}-s=={,}{s↓{2} n↑} print n while i=0;{i}-{0,1}=={,}{i↑ m↑} print m", "1\n2\n");
 
         // 数组的项数相同时逐项赋值，否则整个赋给每一项
         check("r=[[\"a\",3],[\"b\",4]] r[1]→@w,n@ print w print n @w,n@←[n,w] print w print n", "b\n4\n4\nb\n");
@@ -2176,7 +2204,7 @@ struct 点{x ↑=1;y ↑;↑ 移动 d ↓{x↑d}}
         check("a={} a[\"b\"][\"c\"][2]=1 print a b bind a[\"d\"] b=3 print a.d", "{\"b\":{\"c\":[0,0,1]}}\n3\n");
         check("hello=\"k\" a={bind hello:5} a[\"k\"]=6 print a a.hello=\"m\" print a[\"m\"] print a[\"k\"]", "{\"k\":6}\n6\n0\n");
         // 键很多时使用索引，改名、移除、绑定之后仍能找到
-        check("while i:0→100{k=\"k\"+str(i) a[k]=i} print a[\"k77\"] a.\"k77\"=\"新\" print a[\"k77\"] print a.新 a→→→\"k5\" print a.k5 print a[\"k99\"] "
+        check("a={} while i:0→100{k=\"k\"+str(i) a[k]=i} print a[\"k77\"] a.\"k77\"=\"新\" print a[\"k77\"] print a.新 a→→→\"k5\" print a.k5 print a[\"k99\"] "
               "b=a a→→→ print a.k99 print b.k99 c=\"k3\" a.\"k3\" bind c c=\"改\" print a.改+a.k3 a←←←{\"k3\":9} print a.k3 print len(a)",
               "77\n0\n77\n0\n99\n0\n99\n3\n9\n99\n");
         checkError("struct s{↑ a} x=s() x[\"a\"]=1", "应写作 '.名字'");
@@ -2875,6 +2903,7 @@ int main(int argc, char* argv[]) {
     testBind();
     testBindInside();
     testLoops();
+    testFresh();
     testHeaders();
     testPriority();
     testElse();

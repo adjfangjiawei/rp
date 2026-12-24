@@ -86,6 +86,10 @@ namespace rp {
                 {"rp_begin_locals", "i32", {"ptr"}},
                 {"rp_end_locals", "void", {}},
                 {"rp_restore_locals", "void", {}},
+                {"rp_begin_loop", "void", {}},
+                {"rp_add_fresh", "void", {"ptr"}},
+                {"rp_next_turn", "void", {}},
+                {"rp_end_loop", "void", {}},
                 {"rp_append_slots", "void", {"ptr", "ptr"}},
                 {"rp_append_swapped", "void", {"ptr", "ptr"}},
                 {"rp_tuple", "void", {"ptr"}},
@@ -595,6 +599,8 @@ namespace rp {
 
             void execute(const WhileStmt& loop) {
                 bool localized = initialize(loop.header);
+                if (!loop.fresh.empty()) call("rp_begin_loop", {});
+                for (const Path& path : loop.fresh) call("rp_add_fresh", {pathOf(path)});
                 if (const ExprPtr& condition = loop.header.condition) {
                     const std::string head = newLabel("while");
                     const std::string body = newLabel("body");
@@ -604,11 +610,13 @@ namespace rp {
                     branch(test(*condition), body, end);
                     startBlock(body);
                     run(loop.body);
+                    if (!loop.fresh.empty()) call("rp_next_turn", {});
                     jump(head);
                     startBlock(end);
                 } else {
                     runRange(loop);
                 }
+                if (!loop.fresh.empty()) call("rp_end_loop", {});
                 if (localized) call("rp_restore_locals", {});
             }
 
@@ -725,6 +733,7 @@ namespace rp {
                 startBlock(body);
                 if (range.name) call("rp_write_integer", {name, i});
                 run(loop.body);
+                if (!loop.fresh.empty()) call("rp_next_turn", {});
                 jump(latch);
                 startBlock(latch);
                 emit(next + " = add i64 " + i + ", " + step);

@@ -547,7 +547,7 @@ struct 连接{
     }
     more r ↑{r=_receive(id,65536,timeout) if r==0{error("等待 "+str(timeout)+" 秒后仍没有收到内容")}}
     ↑ line r ↑{  // 一行，不含换行符
-        b=bytes(0) x=more()
+        b=bytes(0) ended=0 x=more()
         while x!=none{
             k=_find(x,"\n") if k=none{b←←←x x=more()} else{b←←←_slice(x,0,k) _unread(id,_slice(x,k+1,len(x))) x=none ended=1}
         }
