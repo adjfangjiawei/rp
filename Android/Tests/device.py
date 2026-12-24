@@ -39,7 +39,7 @@ def wait(text, what, seconds=60):
         time.sleep(1)
     shown = ' | '.join(history)[:900]
     log = adb('logcat', '-d', check=False)
-    trouble = ' / '.join(line for line in log.splitlines()[-20000:] if re.search(r'E AndroidRuntime|chromium.*CONSOLE|F DEBUG|(ActivityManager|ActivityTaskManager|am_).*adjfang', line)[-3000:]
+    trouble = ' / '.join(line for line in log.splitlines()[-20000:] if re.search(r'E AndroidRuntime|chromium.*CONSOLE|F DEBUG|(ActivityManager|ActivityTaskManager|am_).*adjfang', line))[-3000:]
     message = f'失败 {what}：等不到“{text}”。日志：{trouble}。出现过：{shown}'
     sys.exit('::error::' + ' '.join(message.split()))
 
