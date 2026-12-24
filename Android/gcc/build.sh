@@ -85,7 +85,7 @@ sysroot() {
     rm -rf "$to"/include/{c++,*-linux-android*}
     cp -r "$sysroot/usr/include/$triple/asm" "$to/include/asm"
     cp "$sysroot/usr/lib/$triple/$api"/{lib*.so,crt*.o} "$to/lib"
-    rm -f "$to"/lib/lib{stdc++,EGL,GLES*,OpenMAXAL,OpenSLES,camera2ndk,mediandk,vulkan}*  # 命令行程序用不到
+    rm -f "$to"/lib/lib{c++,stdc++,EGL,GLES*,OpenMAXAL,OpenSLES,camera2ndk,mediandk,vulkan}*  # 命令行程序用不到
     perl "$here/plain.pl" "$to"/lib/*
     cp "$here/clang.h" "$to/include/sys/clang.h"
     sed -i '0,/^#pragma once\|^#define[ \t]*_SYS_CDEFS_H_/s//&\n#include <sys\/clang.h>/' "$to/include/sys/cdefs.h"
