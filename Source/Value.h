@@ -95,6 +95,7 @@ namespace rp {
         bool add(Value value, Location location);  // 已有相等的元素时返回 false
         bool remove(const Value& value, Location location);
         void removeLast(Location location);
+        bool has(const Value& value, Location location) const;
         bool contains(const Set& other) const;
 
       private:

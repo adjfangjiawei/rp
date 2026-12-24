@@ -367,6 +367,8 @@ namespace rp {
         items.pop_back();
     }
 
+    bool Set::has(const Value& value, Location location) const { return identities.count(identityOf(value, 0, location)) > 0; }
+
     bool Set::contains(const Set& other) const {
         return std::all_of(other.identities.begin(), other.identities.end(),
                            [&](const std::string& identity) { return identities.count(identity) > 0; });

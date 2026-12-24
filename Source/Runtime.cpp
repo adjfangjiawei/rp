@@ -115,6 +115,18 @@ namespace rp {
             return {std::make_shared<Tuple>(std::move(result))};
         }
 
+        // 并、差、交，保持左侧元素的次序，并集新增的元素在后
+        Value combineSets(BinaryOp op, const Set& lhs, const Set& rhs, Location location) {
+            auto result = std::make_shared<Set>();
+            for (const Value& item : lhs.items) {
+                if (op == BinaryOp::Add || rhs.has(item, location) == (op == BinaryOp::Mul)) result->add(item, location);
+            }
+            if (op == BinaryOp::Add) {
+                for (const Value& item : rhs.items) result->add(item, location);
+            }
+            return {std::move(result)};
+        }
+
         Value binary(BinaryOp op, const Value& lhs, const Value& rhs, Location location) {
             if (op == BinaryOp::Equal) return {static_cast<long long>(equal(lhs, rhs, location))};
             if (op == BinaryOp::NotEqual) return {static_cast<long long>(!equal(lhs, rhs, location))};
@@ -145,6 +157,10 @@ namespace rp {
                     if (op == BinaryOp::Add) return rhs;
                     return binary(op, Value{}, rhs, location);
                 }
+            }
+
+            if ((op == BinaryOp::Add || op == BinaryOp::Sub || op == BinaryOp::Mul) && lhs.set() && rhs.set()) {
+                return combineSets(op, *lhs.set(), *rhs.set(), location);
             }
 
             if (arithmetic && (lhs.tuple() || rhs.tuple())) {
@@ -207,7 +223,7 @@ namespace rp {
                 return elementwise(value, Value{}, location, [&](const Value& item, const Value&) { return climb(level, item, location); });
             }
             if (!value.set()) return value;
-            if (level > 2) throw Error(location, "集合只支持 '↑↑'，即幂集");
+            if (level > 2) throw Error(location, "没有右侧时，集合只支持 '↑↑'，即幂集");
             return powerSet(*value.set(), location);
         }
 

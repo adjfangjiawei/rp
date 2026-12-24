@@ -82,8 +82,20 @@ namespace rp {
             enum class Mode { Normal, Loop, Branch };
             Mode mode = Mode::Normal;
             bool inTuple = false;  // 正在解析元组的一项，且不在其中的括号内
+            int parentheses = 0;  // 所在的括号层数
 
             bool inHeader() const { return mode != Mode::Normal; }
+
+            // 当前的 '{' 是条件之后的代码块；括号之内不会有代码块
+            bool isBlock() const { return inHeader() && parentheses == 0 && peek().is("{"); }
+
+            // 退出作用域时恢复，解析初始化失败后重试也不受影响
+            struct Nesting {
+                int& depth;
+                explicit Nesting(int& depth) : depth(++depth) {}
+                Nesting(const Nesting&) = delete;
+                ~Nesting() { --depth; }
+            };
 
             const Token& peek(size_t offset = 0) const { return tokens[std::min(index + offset, tokens.size() - 1)]; }
 
@@ -242,6 +254,8 @@ namespace rp {
                     }
                 }
 
+                std::optional<Nesting> nesting;
+                if (wrapped > 0) nesting.emplace(parentheses);
                 this->mode = mode;
                 ExprPtr first = parseExpression();
                 if (mode == Mode::Loop && isFlow(peek())) {
@@ -762,9 +776,11 @@ namespace rp {
                                             (peek().is("@") && !peek().spaced && !inTuple && horizontal))) {
                         step.amount = parsePairs(parseAtom());
                         if (isTightRun(0, false)) fail("箭头链中间的各项必须是变量");
-                    } else if (sameLine && element && !peek().spaced && startsOperand() && !isVariable(peek()) &&
-                               !(inHeader() && peek().is("{"))) {
-                        step.amount = parsePairs(parseSigned());  // 加入或移除的元素可以是任意值
+                    } else if (sameLine && (element || (step.ops.back() >= 0 && peek().is("{"))) && !peek().spaced && startsOperand() &&
+                               !isVariable(peek()) && !isBlock()) {
+                        // 加入或移除的元素可以是任意值；↑ ↓ 的右侧还可以是集合。条件中的 '{' 则是代码块
+                        step.amount = parsePairs(parseSigned());
+                        if (!element && isTightRun(0, false)) fail("箭头链中间的各项必须是变量");
                     }
                     requireOperand(step);
                     chain.steps.push_back(std::move(step));
@@ -961,6 +977,7 @@ namespace rp {
                 if (isFlow(token)) fail("'" + token.text + "' 不能写在这里");
                 if (accept("(")) {
                     const bool outer = std::exchange(inTuple, false);
+                    Nesting nesting(parentheses);
                     ExprPtr inner = parseExpression();
                     inTuple = outer;
                     expect(")");

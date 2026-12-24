@@ -834,6 +834,22 @@ namespace {
         check("a={1,2} print a↑↑ print a print {,}↑↑", "{{,},{1},{2},{1,2}}\n{{,},{1},{2},{1,2}}\n{{,}}\n");
         check("a={1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16} a↑↑ a←←←{1} a←←←{99} a→→→{99} b=a print a==b", "1\n");
         check("a={1} b={2} a→←b↑↑ print @a,b@ a=[1] print a↑↑", "{{,},{1}},{{,},{2}}\n[1]\n");
+        // 并、差、交
+        const std::string sets = "a={1,2,3} b={3,4,1.0} ";
+        check(sets + "print a+b print a-b print a*b print b-a print a", "{1,2,3,4}\n{2}\n{1,3}\n{4}\n{1,2,3}\n");
+        check(sets + "c=a d=a a↑b c↓b d↑↑b print a print c print d print b", "{1,2,3,4}\n{2}\n{1,3}\n{3,4,1.0}\n");
+        check(sets + "print a↑↑b a↓a print a a↑a print a+{,} print {,}*b", "{1,3}\n{,}\n{,}\n{,}\n");
+        check(sets + "a↑{5,[1]} print a a↓{5} a↓b print a print {1,2}↑↑{2} print ({1}+{2})*{2,3}-{3}", "{1,2,3,5,[1]}\n{2,[1]}\n{2}\n{2}\n");
+        check(sets + "if a*b=b*a{print 1} if a↑b={4,3,2,1}{print a} if (a↓{4})={1,2,3}{print 2}", "1\n{1,2,3,4}\n2\n");
+        check(sets + "a→←b↓{1} print @a,b@ c.x=a c.x bind d d↑{9} print c print @a,b@*{2,4}", "{2,3},{3,4}\n{\"x\":{2,3,9}}\n{2},{4}\n");
+        check("a={1} b={2} a↑↑b↑↑ print a print b", "{{,},{1}}\n{{,},{2}}\n");
+        check("a={1} while(a↑{2}=={1,2,3}){} if (a←←←{4})={1,2,{4}}{print a}", "{1,2,{4}}\n");
+        checkError("a={1} a↑{2}↑b", "必须是变量");
+        checkError("a={1} a↑2", "无法对集合和整数");
+        checkError("a={1} print a+[1]", "无法对集合和数组");
+        checkError("a={1} print a/a", "无法对集合和集合");
+        checkError("a={1} a↑↑↑a", "无法对集合和集合");
+        checkError("a={1} a↓", "无法对集合和整数");
         checkError("print {1}↑↑↑", "只支持");
         checkError("a={,} while a→→→1=a{i↑ a←←←i if i>16{a↑↑}}", "过大");
         checkError("a={1} print a[0]", "无法从集合中取");
