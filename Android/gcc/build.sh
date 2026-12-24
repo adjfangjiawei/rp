@@ -113,14 +113,14 @@ quiet=(AUTOCONF=: AUTOMAKE=: ACLOCAL=: AUTOHEADER=: MAKEINFO="$makeinfo")
 
 # GMP、MPFR、MPC：library <目录> <configure 的选项>
 library() {
-    local to=$output/$1
+    local to=$output/$1 old=(CFLAGS="-O2 -std=gnu17 -fpermissive -w")  # 其中有旧式的 C，新的 GCC 默认不接受
     shift
     mkdir -p "$to/gmp" "$to/mpfr" "$to/mpc"
     cd "$to/gmp"
-    "$sources/gmp/configure" --prefix="$to" --disable-shared --disable-assembly "$@"
+    "$sources/gmp/configure" --prefix="$to" --disable-shared --disable-assembly "${old[@]}" "$@"
     make -j"$jobs" "${quiet[@]}" && make "${quiet[@]}" install
     cd "$to/mpfr"
-    "$sources/mpfr/configure" --prefix="$to" --disable-shared --with-gmp="$to" "$@"
+    "$sources/mpfr/configure" --prefix="$to" --disable-shared --with-gmp="$to" "${old[@]}" "$@"
     make -j"$jobs" "${quiet[@]}" -C src && make "${quiet[@]}" -C src install
     cd "$to/mpc"
     sed 's/@MPC_HAVE_COMPLEX_H@/0/' "$sources/mpc/src/mpc.h.in" > mpc.h
@@ -130,8 +130,8 @@ library() {
     for file in "$sources"/mpc/src/*.c; do
         case $file in *logging.c) continue ;; esac
         echo "$file"
-    done | xargs -P "$jobs" -n 8 ${CC:-gcc} -O1 -c -w -Wno-error=implicit-function-declaration -include stdlib.h -I. -I"$sources/mpc/src" -I"$to/include"
-    ${CC:-gcc} -O1 -c -w -I"$to/include" "$here/mpfr4.c"
+    done | xargs -P "$jobs" -n 8 ${CC:-gcc} -O1 -std=gnu17 -fpermissive -c -w -include stdlib.h -I. -I"$sources/mpc/src" -I"$to/include"
+    ${CC:-gcc} -O1 -std=gnu17 -fpermissive -c -w -I"$to/include" "$here/mpfr4.c"
     ${AR:-ar} rcs "$to/lib/libmpc.a" ./*.o
 }
 
