@@ -1,5 +1,6 @@
 // 界面上的 HTML，以及文档的显示
 import 着色
+import 切分
 
 ↑ escape s ↓,r ↑{
     r=str(s) if has(r,"&"){r=replace(r,"&","&amp;")} if has(r,"<"){r=replace(r,"<","&lt;")} if has(r,">"){r=replace(r,">","&gt;")}
@@ -39,7 +40,7 @@ import 着色
 // 与 GitHub 相同的标题编号
 ↑ anchor title ↓,r ↑{
     a=array(lower(title)) while i:0→len(a){
-        p=scan(a[i],0) p=p[0] c=a[i] if c=" "{a[i]="-"} else (c!="-")*(c!="_"){if _good(p)=0{a[i]=""}}
+        p=切分.scan(a[i],0) p=p[0] c=a[i] if c=" "{a[i]="-"} else (c!="-")*(c!="_"){if _good(p)=0{a[i]=""}}
     } r=join(a)
 }
 _good p ↓,r ↑{r=0 if len(p){r=(p[0][0]=="词")+(p[0][0]=="数")}}

@@ -1,0 +1,18 @@
+// 解析得到的语法树，以及各个文件共用的状态。节点放在一个数组中，互相用编号引用，没有时为 -1，因此不会反复复制。
+// 每个节点是 [类别,文件,行,列,…]，其余的内容见 Source/Frontend/Tree.cpp，由它换成 AST.h 中的样子
+↑
+nodes=[]
+files=[]      // 用到的各个文件 [路径,内容]，第一个是主程序
+loaded={}     // 各个模块 [结构体,变量]，键为文件的实际路径，正在解析时为 none
+pending=[]    // 建立各个模块的语句，被依赖的在前
+project=[]    // 项目中的其他文件，不必写 import
+known={}      // 标准库的函数，第一次给出后保留，{名字:[[rp 函数的参数个数…],C++ 函数最少几个参数,最多几个]}
+foreign=[]    // 各段 C++ 代码的节点
+trouble=none  // 第一个错误 [文件,行,列,原因]
+
+add node ↓,r ↑{r=len(nodes) nodes[r]=node}
+fail file ↓,line ↓,column ↓,reason ↓{trouble=[file,line,column,reason] error(str(reason))}
+start given ↓{
+    nodes=[] files=[[given.name,given.text]] loaded={} pending=[] foreign=[] trouble=none project=given.project
+    if given.main!=""{loaded[given.main]=none} if len(known)=0{known=given.known}
+}

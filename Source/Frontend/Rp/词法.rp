@@ -1,0 +1,67 @@
+// 词法分析，结果与 Source/Frontend/Cpp/Lexer.cpp 相同
+import 切分
+
+// 每个 token 是 [类别,内容,行,列,前面是否有空白,结尾的行]，类别为 词 数 串 符，最后一个是 尾。
+// 有错误时最后一个是 错，内容为原因
+↑ tokens source ↓,r ↑{
+    global symbols=set("↑↓→←=<>+-*/%(){}[],:;.@")+{"==","!=","<=",">=","//","**"}
+    if starts(source,chr(65279)){source=slice(source,1)}
+    p=切分.cut(source,0,1) state=p[1] p=p[0]
+    r=[] line=1 column=1 n=len(p) k="" spaced=0 spanning=0 before="" open=[]
+    while i=0;i<n{
+        k=p[i][0] t=p[i][1] at=line from=column i↑
+        if k="空"{spaced=1 if t="\n"{line↑ column=1} else{column↑(len(t))}} else k="注"{
+            spaced=1
+            if t="/*"{  // 其余部分是下一段
+                t="" if i<n{t=p[i][1] i↑} column↑2 advance(t,line,column)
+                if (i>=n)*(state==2){r←←←["错","注释没有结束",at,from,1,at] i=n k="错"}
+            } else{column↑(len(t))}
+        } else{
+            if k="串"{
+                unquoted(t,line,column,bad,s) t=s
+                if bad!=""{k="错" t=bad if line=0{
+                    line=at column=from if spanning{t=t+"，也可能是第 "+str(spanning)+" 行开始的字符串漏写了结尾的引号"}
+                } at=line from=column} else line!=at{spanning=at}
+            } else k="码"{
+                if t=none{r=r→→ k="错" t="extern \"cpp\" 的 '{' 没有配对的 '}'" at=open[0] from=open[1]} else{k="串" spaced=0 advance(t,line,column)}
+            } else k="数"{
+                column↑(len(t)) if len(t)→1{c=array(t) if (c[0]=="0")*("0"<=c[1]<="9")*(before!="."){k="错" t="数字不能以 0 开头"}}
+            } else k!="词"{
+                k="符" open=[at,from] column↑(len(t)) if has(symbols,t)=0{k="错" t="无法识别的字符 '"+t+"'"}
+            } else{column↑(len(t))}
+            if k="错"{i=n} before="" if k="符"{before=t}
+            r←←←[k,t,at,from,spaced,line] spaced=0
+        }
+    }
+    if k!="错"{r←←←["尾","",line,column,spaced,line]}
+}
+advance t ↓,line ↑,column ↑{p=split(t,"\n") n=len(p)-1 if n{line↑n column=1} column↑(len(p[n]))}
+// t 是带引号的原文，得到字符串的内容。有错误时 bad 是原因，line、column 是它的位置；没有结束时 line 为 0
+unquoted t ↓,line ↑,column ↑,bad ↑,r ↑{
+    global plain={"\"":"\"","\\":"\\","/":"/","b":chr(8),"f":chr(12),"n":"\n","r":"\r","t":"\t"}
+    c=array(t) n=len(c) c←←←"" i=1 column↑ part=[] bad="" open=1
+    while (i<n)*(bad==""){
+        q=c[i]
+        if q="\""{open=0 i↑ column↑} else q="\\"{
+            e=c[i+1] size=2
+            if e="u"{
+                k=hexes(c,i+2) size=6 if k←0{bad="\\u 后应为4位十六进制数"} else 55296<=k<56320{
+                    low=0-1 if (c[i+6]=="\\")*(c[i+7]=="u"){low=hexes(c,i+8) size=12 if low←0{bad="\\u 后应为4位十六进制数"}}
+                    if 56320<=low<57344{k=65536+(k-55296)*1024+low-56320} else bad=""{bad="无效的 Unicode 代理对"}
+                } else 56320<=k<57344{bad="无效的 Unicode 代理对"}
+                if bad=""{part←←←chr(k)}
+            } else has(plain,e)*(e!=""){part←←←plain[e]} else{bad="无效的转义序列"}
+            if bad=""{i↑size column↑size}
+        } else q="\n"{part←←←q i↑ line↑ column=1} else (q=="\r")*(c[i+1]=="\n"){i↑ column↑} else q<" "{bad="字符串中的控制字符必须转义"} else{
+            part←←←q i↑ column↑
+        }
+    }
+    if open*(bad==""){bad="字符串没有结束" line=0}
+    r=join(part)
+}
+// 从 i 开始的 4 位十六进制数，不是时为 -1
+hexes c ↓,i ↓,r ↑{
+    global digits={"0":0,"1":1,"2":2,"3":3,"4":4,"5":5,"6":6,"7":7,"8":8,"9":9,"a":10,"b":11,"c":12,"d":13,"e":14,"f":15}
+    while j:0→4{q=lower(c[i+j]) if (q!="")*has(digits,q){r=r*16+digits[q]} else{r=0-10000000}} if r←0{r=0-1}
+}
+

@@ -76,6 +76,7 @@ namespace rp {
             std::map<std::filesystem::path, Module> loaded;
             Program pending;  // 建立实例的语句，被依赖的模块在前
             std::vector<std::filesystem::path> files = {};  // 项目中的其他文件，不必写 import
+            const std::map<std::string, std::string>* embedded = nullptr;  // 不为空时，模块的内容在这里，不读取文件
         };
 
         class Parser {
@@ -85,7 +86,7 @@ namespace rp {
 
             explicit Parser(const std::string& source, Library* library = nullptr) : tokens(tokenize(source)), library(library) {}
             Parser(Modules& modules, size_t file)
-                : tokens((useRpFrontend ? tokenizeWithRp : tokenize)(modules.sources[file].text, static_cast<int>(file))), library(nullptr), modules(&modules), file(file) {}
+                : tokens(tokenize(modules.sources[file].text, static_cast<int>(file))), library(nullptr), modules(&modules), file(file) {}
 
             static std::vector<FunctionForm> functionForms() {
                 std::vector<FunctionForm> result;
@@ -353,6 +354,7 @@ namespace rp {
                 if (entity.isModule()) throw Error(location, "'" + name + "' 是模块，不能作变量；它的成员写作 " + name + ".名字");
                 if (!entity.enumeration) return;
                 if (entity.member) throw Error(location, "'" + name + "' 是枚举中的一项，不能作变量");
+                if (entity.enumeration->members.empty()) throw Error(location, "枚举 '" + name + "' 还没有定义完");
                 throw Error(location, "'" + name + "' 是枚举，应写作 " + name + "." + entity.enumeration->members[0].name);
             }
 
@@ -851,8 +853,16 @@ namespace rp {
                 if (module) module->init.outer.insert(loaded.variable);
             }
 
+            // 用 rp 写的前端嵌在程序中，各个文件互相导入
+            const Module& loadEmbedded(const std::filesystem::path& path, Location location) {
+                Module& loaded = modules->loaded[path];
+                if (!loaded.structure) read(loaded, path, path.string(), modules->embedded->at(path.string()), location);
+                return loaded;
+            }
+
             // 每个文件只解析一次
             const Module& load(const std::filesystem::path& path, Location location) {
+                if (modules->embedded) return loadEmbedded(path, location);
                 const std::string name = path.lexically_normal().string();
                 std::error_code error;
                 if (!std::filesystem::is_regular_file(path, error)) throw Error(location, "找不到模块 " + name);
@@ -865,8 +875,13 @@ namespace rp {
                 if (modules->sources.size() >= maxFiles) throw Error(location, "导入的模块过多");
                 std::ifstream input(path, std::ios::binary);
                 if (!input) throw Error(location, "无法打开模块 " + name);
+                read(loaded, path, name, {std::istreambuf_iterator<char>(input), {}}, location);
+                return loaded;
+            }
+
+            void read(Module& loaded, const std::filesystem::path& path, const std::string& name, std::string text, Location location) {
                 const size_t index = modules->sources.size();
-                modules->sources.push_back({name, {std::istreambuf_iterator<char>(input), {}}});
+                modules->sources.push_back({name, std::move(text)});
                 DepthGuard guard(*this);
                 Parser parser(*modules, index);
                 parser.depth = depth;
@@ -880,7 +895,6 @@ namespace rp {
                 modules->pending.push_back({StructStmt{structure}});
                 modules->pending.push_back({std::move(create)});
                 loaded.structure = std::move(structure);
-                return loaded;
             }
 
             // 当前位置是模块的成员，如 几何.面积：返回保存模块实例的变量
@@ -1339,6 +1353,16 @@ namespace rp {
                 throw Error(call.location, message + " 个参数");
             }
 
+          public:
+            static const Function* sharedFunction(const std::string& name, size_t count) {
+                for (const Library* library : {&sharedLibrary<true>(), &sharedLibrary<false>()}) {
+                    const auto found = library->find(name);
+                    if (found != library->end()) return found->second.at(count);
+                }
+                return nullptr;
+            }
+
+          private:
             // 按输入参数个数区分的各个同名函数，没有时为空。基本的部分中没有的，才去解析其余的部分
             const std::map<size_t, const Function*>* findShared(const std::string& name) const {
                 const auto find = [&](const Library& functions) {
@@ -1415,6 +1439,7 @@ namespace rp {
                 if (!startsWithSet()) return false;
                 const size_t start = index;
                 const size_t known = mentioned.order.size();
+                const bool outer = inTuple;
                 bool condition = false;
                 mode = Mode::Branch;
                 try {
@@ -1423,6 +1448,7 @@ namespace rp {
                 } catch (const Error&) {
                 }
                 mode = Mode::Normal;
+                inTuple = outer;
                 index = start;
                 forget(known);
                 return condition;
@@ -1448,6 +1474,7 @@ namespace rp {
             std::optional<Error> parseInit(Header& header) {
                 const size_t start = index;
                 const size_t known = mentioned.order.size();
+                const bool outer = inTuple;
                 Nesting nesting(inits);
                 std::optional<Error> error;
                 bool declaring = false;  // 条件中不会有 global，因此它的错误可以直接报告
@@ -1472,6 +1499,8 @@ namespace rp {
                     error = caught;
                 }
                 this->header = nullptr;
+                mode = Mode::Normal;
+                inTuple = outer;
                 index = start;
                 forget(known);
                 header = {};
@@ -2413,9 +2442,24 @@ namespace rp {
 
     }  // namespace
 
+    Program parseEmbedded(const std::map<std::string, std::string>& files, const std::string& source) {
+        Sources sources{{"", source}};
+        Modules modules{sources, {}, {}, {}, &files};
+        try {
+            return Parser(modules, 0).run();
+        } catch (const Error& error) {
+            std::ostringstream message;
+            report(message, sources, error);
+            throw std::logic_error(message.str());
+        }
+    }
+
+    const Function* sharedFunction(const std::string& name, size_t count) { return Parser::sharedFunction(name, count); }
+
     Program parse(Sources& sources) { return parse(sources, {}); }
 
     Program parse(Sources& sources, const std::vector<std::string>& files) {
+        if (useRpFrontend) return parseWithRp(sources, files);
         Modules modules{sources, {}, {}, std::vector<std::filesystem::path>(files.begin(), files.end())};
         std::error_code error;
         const std::filesystem::path main = std::filesystem::canonical(sources[0].name, error);

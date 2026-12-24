@@ -22,7 +22,7 @@ namespace {
                   << "      " << program << " --check <源文件>                  只检查语法\n"
                   << "      " << program << " --emit-llvm <源文件> [-o <输出>]  编译为 LLVM IR，默认写到标准输出\n"
                   << "      " << program << " --functions                         以 JSON 列出标准库的函数\n"
-                  << "加上 --rp-frontend 时，用 rp 写的词法分析器解析\n";
+                  << "加上 --rp-frontend 时，用 rp 写的前端解析，见 Source/Frontend/Rp\n";
         return 1;
     }
 

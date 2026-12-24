@@ -1,5 +1,6 @@
 // 打开的一个文件：各行的文字、颜色、修改的历史。位置写作 [行,列,行,列]，是选中部分的两端，都从 0 开始，列按字符计
 import 着色
+import 切分
 
 struct 文档{
     ↑
@@ -46,7 +47,7 @@ struct 文档{
     }
 
     // 第 i 行开头的状态；不知道时从上一行得到
-    start i ↓,r ↑{r=states[i] if r<0{r=0 if i>0{s=scan(lines[i-1],max(states[i-1],0)) r=s[1]}} if isrp==0{r=0}}
+    start i ↓,r ↑{r=states[i] if r<0{r=0 if i>0{s=切分.scan(lines[i-1],max(states[i-1],0)) r=s[1]}} if isrp==0{r=0}}
     // 第 from 行起的 old 行换成了 new
     ↑ change from ↓,old ↓,new ↓{
         n=len(new) version↑ dirty=1
@@ -129,7 +130,7 @@ struct 文档{
     ↑ typing r ↑{
         name="" member=0 owner=""
         if (at[0]==at[2])*(at[1]==at[3]){
-            p=scan(slice(lines[at[0]],0,at[1]),max(states[at[0]],0)) p=p[0] n=len(p)
+            p=切分.scan(slice(lines[at[0]],0,at[1]),max(states[at[0]],0)) p=p[0] n=len(p)
             if n{if p[n-1][0]="词"{name=p[n-1][1] n↓} else p[n-1][1]!="."{n=0}}
             if n>1{if p[n-1][1]="."{member=1 if p[n-2][0]="词"{owner=p[n-2][1]}}}
         }
@@ -137,7 +138,7 @@ struct 文档{
     }
     // 光标所在的名字
     ↑ word r ↑{
-        r="" p=scan(lines[at[0]],max(states[at[0]],0)) p=p[0] k=0
+        r="" p=切分.scan(lines[at[0]],max(states[at[0]],0)) p=p[0] k=0
         while i:0→len(p){n=len(p[i][1]) if (p[i][0]=="词")*(k<=at[1]<=k+n){r=p[i][1]} k↑n}
     }
 

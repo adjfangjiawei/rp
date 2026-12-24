@@ -17,9 +17,6 @@ namespace rp {
         // 一次写入最多可在数组首尾补上的元素个数，防止写错下标耗尽内存
         constexpr long long maxArrayGap = 1000000;
 
-        // 函数调用最多占用的栈空间，默认的栈是 8 MB，其余留给最内层的求值
-        constexpr std::intptr_t maxStack = 5 << 20;
-
         // 可以求幂集的最大元素个数
         constexpr size_t maxPowerSetSize = 16;
 
@@ -753,6 +750,13 @@ namespace rp {
         current = this;
     }
 
+    void Runtime::useStack(size_t depth, std::intptr_t size) {
+        char here = 0;
+        stack = reinterpret_cast<std::intptr_t>(&here);
+        stackSize = size;
+        deepest = depth;
+    }
+
     Runtime::Argument Runtime::inputArgument(std::string name, Value value) { return {std::move(name), false, makeCell(std::move(value)), {}}; }
 
     Runtime::Argument Runtime::outputArgument(std::string name, const Path* path) {
@@ -776,7 +780,7 @@ namespace rp {
     void Runtime::enter(Scope* scope, std::vector<Argument> arguments, Location location, std::shared_ptr<Struct> self) {
         char here = 0;
         const auto used = std::abs(stack - reinterpret_cast<std::intptr_t>(&here));
-        if (frames.size() >= maxDepth || used > maxStack) throw Error(location, "函数调用嵌套过深");
+        if (frames.size() >= deepest || used > stackSize) throw Error(location, "函数调用嵌套过深");
         Frame frame{scope, {}, {}, location, epoch, removals, std::move(self)};
         for (Argument& argument : arguments) {
             frame.locals.emplace(argument.name, argument.cell);

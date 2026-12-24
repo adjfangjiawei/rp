@@ -52,7 +52,7 @@ done
 echo "== 界面、编辑器和文档"
 cp "$here"/assets/* "$package/assets"
 mkdir -p "$package/assets/示例" "$package/assets/docs"
-cp -r "$here/ide" "$here/插件" "$package/assets"
+cp -rL "$here/ide" "$here/插件" "$package/assets"
 cp "$root"/Example/*.rp "$package/assets/示例"
 for abi in $abis; do
     if [ -f "$gcc/$abi/gcc.zip" ]; then

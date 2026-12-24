@@ -2079,11 +2079,88 @@ none
         std::cerr << "失败: 两个词法分析器的结果不同: " << source.substr(0, 200) << "\n  C++: " << expected.substr(0, 1000) << "\n  rp: " << actual.substr(0, 1000) << '\n';
     }
 
+    int mutations = 6000;  // 环境变量 RP_FUZZ 可以改变个数和随机数
+    unsigned argumentSeed = 7;
+
+    // 解析为 LLVM IR，其中包含语法树的全部内容和位置；有错误时是错误信息
+    std::string compileWith(bool useRp, const std::string& source) {
+        rp::Sources files{{"", source}};
+        rp::useRpFrontend = useRp;
+        std::string result;
+        try {
+            result = rp::generateIR(rp::parse(files), files);
+        } catch (const rp::Error& error) {
+            result = "错误 " + std::to_string(error.location.file) + ":" + std::to_string(error.location.line) + ":" + std::to_string(error.location.column) + " " + error.what();
+        }
+        rp::useRpFrontend = false;
+        return result;
+    }
+
+    void compareParsers(const std::string& source) {
+        ++total;
+        const std::string expected = compileWith(false, source);
+        const std::string actual = compileWith(true, source);
+        if (actual == expected) return;
+        ++failures;
+        size_t i = 0;
+        while (i < std::min(actual.size(), expected.size()) && actual[i] == expected[i]) ++i;
+        i = i < 80 ? 0 : i - 80;
+        std::cerr << "失败: 两套前端的结果不同: " << source.substr(0, 300) << "\n  C++: " << expected.substr(i, 200) << "\n  rp: " << actual.substr(i, 200) << '\n';
+    }
+
     // 用 rp 写的词法分析器与 C++ 的结果相同：执行过的全部用例、标准库、随机拼成的文字
     void testFrontend() {
         for (const std::string& source : sources) compareLexers(source);
         compareLexers(rp::librarySource);
         compareLexers(rp::extraLibrarySource);
+        for (const std::string& source : sources) compareParsers(source);
+        for (const auto& [name, source] : rp::frontendSources) writeFile("前端/" + name, source);
+        compareParsers("import \"前端/语法.rp\"");  // 解析它自己
+        // 改动现有的用例：去掉、重复或换掉其中几个 token
+        const std::vector<std::string> all(sources.begin(), sources.end());
+        std::vector<std::string> words;
+        std::minstd_rand choice(argumentSeed);
+        const auto splitSource = [](const std::string& source) {
+            std::vector<std::string> result;
+            try {
+                for (const rp::Token& token : rp::tokenize(source)) {
+                    if (token.kind == rp::TokenKind::End) break;
+                    std::string text = token.kind == rp::TokenKind::String ? "\"s\"" : token.text;
+                    result.push_back((token.spaced ? " " : "") + text);
+                }
+            } catch (const rp::Error&) {
+            }
+            return result;
+        };
+        for (const std::string& source : all) {
+            if (source.size() < 200) {
+                for (const std::string& word : splitSource(source)) words.push_back(word);
+            }
+        }
+        for (int i = 0; i < mutations; ++i) {
+            const std::string& source = all[choice() % all.size()];
+            if (source.size() > 400 || source.find("extern") != std::string::npos) continue;
+            std::vector<std::string> parts = splitSource(source);
+            for (size_t k = 1 + choice() % 3; k-- > 0 && !parts.empty();) {
+                const auto at = parts.begin() + static_cast<std::ptrdiff_t>(choice() % parts.size());
+                switch (choice() % 4) {
+                    case 0:
+                        parts.erase(at);
+                        break;
+                    case 1:
+                        parts.insert(at, words[choice() % words.size()]);
+                        break;
+                    case 2:
+                        *at = words[choice() % words.size()];
+                        break;
+                    default:
+                        std::swap(*at, parts[choice() % parts.size()]);
+                }
+            }
+            std::string changed;
+            for (const std::string& part : parts) changed += part;
+            compareParsers(changed);
+        }
         const std::vector<std::string> pieces = {"a", "b1", "变量", "，", "0", "1", "01", ".", "1.5", "e", "E+3", "\"", "\\", "\\n", "\\u4f60", "\\ud83d", "\\ude00", "/", "//", "/*", "*/", "*",
                                                  " ", "\t", "\n", "\r\n", "\r", "\x01", "(", ")", "(//)", "]", "{", "}", "-", "=", "!", "<", "↑", "→", "extern", "\"cpp\"", "extern \"cpp\"{", "'", "#", "×", "😀", "\uFEFF"};
         std::minstd_rand random(5);
@@ -2112,8 +2189,6 @@ none
         check(part + "r=attempt(m.member(\"f\"),[5]) print r.ok print r.value", "1\n2.0\n");
         check(part + "r=attempt(m.member(\"f\"),[0]) print r.ok print r.error!=\"\" print r.line print 7", "0\n1\n1\n7\n");
         check(part + "f=m.member(\"g\") r=attempt(f) r=attempt(f) print r.ok y=m.member(\"n\") print y", "1\n2\n");
-        check("r=scan(\"a/*b\",0) print r r=scan(\"c*/\\\"d\",r[1]) print r[1]", "[[[\"词\",\"a\"],[\"注\",\"/*\"],[\"注\",\"b\"]],2]\n1\n");
-        checkError("r=scan(1,0)", "参数应为字符串");
     }
 
     void testProject() {
@@ -2937,6 +3012,10 @@ int main(int argc, char* argv[]) {
     testProject();
     testAttempt();
     if (argc > 1) testDocument(document);
+    if (const char* count = std::getenv("RP_FUZZ")) {
+        mutations = std::atoi(count);
+        argumentSeed = static_cast<unsigned>(mutations);
+    }
     testFrontend();
     if (argc > 3) {
         ::setenv("RP_CXXFLAGS", "-DRP_COMPILED", 1);  // 使 C++ 重新编译，其中的全局变量从头开始

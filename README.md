@@ -52,7 +52,12 @@ ctest --test-dir Build
 
 其他程序（如编辑器）可以用 `rpc --check 文件` 只检查语法，用 `rpc --live 文件` 执行并及时读到输出，用 `rpc --functions` 得到标准库的函数和参数。
 
-编译器的前端正在逐步改用 rp 编写。现在完成的是词法分析器 [Library/语法.rp](Library/语法.rp)，用 `rpc --rp-frontend 文件` 启用，测试逐个用例核对它与 C++ 版本的结果相同。它本身要由 C++ 版本来解析，速度也较慢，因此默认仍用 C++ 版本。语法分析和代码生成还是 C++。
+像 Python 有 CPython 和 PyPy，rp 的前端也有两套，结果和错误信息完全相同，测试用全部用例逐个核对生成的 LLVM IR：
+
+- `Source/Frontend/Cpp`：用 C++ 写，默认使用。
+- `Source/Frontend/Rp`：用 rp 写，嵌在程序中，用 `rpc --rp-frontend 文件` 启用。它能解析自己。由于是解释执行，比前者慢几十倍。
+
+两者得到同一种语法树（`Source/Frontend/AST.h`），以后的步骤相同。目录 `Source` 的其余部分：`Runtime` 是运行时库，编译后的程序也与它链接；`Backend` 是解释器和 LLVM IR 的生成；`Tool` 是命令行程序和构建时嵌入标准库的程序。标准库在 `Library`。
 
 ## 安卓版 IDE
 

@@ -1,6 +1,8 @@
 #pragma once
 
+#include <map>
 #include <string>
+#include <vector>
 
 #include "AST.h"
 
@@ -46,5 +48,11 @@ namespace rp {
 
     // files 是同一个项目中的其他文件，不必写 import：主程序能直接使用所有文件的公有成员所在的模块，每个文件能使用排在它前面的
     Program parse(Sources& sources, const std::vector<std::string>& files);
+
+    // 解析用 rp 写的前端：source 是主程序，它导入的模块在 files 中
+    Program parseEmbedded(const std::map<std::string, std::string>& files, const std::string& source);
+
+    // 标准库中用 rp 写的函数，按名字和输入参数的个数查找
+    const Function* sharedFunction(const std::string& name, size_t count);
 
 }  // namespace rp

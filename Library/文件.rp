@@ -229,6 +229,16 @@ namespace library {
         check(problem, "建立目录", path);
     }
 
+    // 去掉多余的 . .. 和 /，不查看磁盘
+    std::string normpath(const std::string& path) { return std::filesystem::path(path).lexically_normal().string(); }
+    // 从根目录开始、不经过符号链接的路径。路径必须存在
+    std::string realpath(const std::string& path) {
+        std::error_code problem;
+        const auto result = std::filesystem::canonical(path, problem);
+        check(problem, "查看", path);
+        return result.string();
+    }
+
     rp::value _map(const std::string& path) {
         const auto mapping = Mapping::open(path);
         if (!mapping) failFile("映射文件", path, std::strerror(errno));
@@ -239,7 +249,7 @@ namespace library {
 }  // namespace library
 
 exportrp library::input, library::read, library::readbytes, library::write, library::appendFile as append;
-exportrp library::stat, library::files, library::removeFile as delete, library::moveFile as move, library::mkdir, library::_map, library::_identity;
+exportrp library::stat, library::files, library::removeFile as delete, library::moveFile as move, library::mkdir, library::normpath, library::realpath, library::_map, library::_identity;
 }
 
 exists path ↓,r ↑{r=stat(path)!=none}

@@ -5,7 +5,7 @@
 #include "Cpp.h"
 
 // 构建时执行：把标准库嵌入程序。各个文件中 extern "cpp" 的内容合成一个 C++ 文件，与运行时库一起编译，其余的 rp 代码成为字符串。
-//   rpembed Bridge.h 源码.cpp 函数.cpp 基本的文件… -- 其余的文件…
+//   rpembed Bridge.h 源码.cpp 函数.cpp 基本的文件… -- 其余的文件… -- 用 rp 写的前端的文件…
 
 namespace {
 
@@ -73,17 +73,20 @@ int main(int count, char** arguments) {
         if (count < 4) throw std::runtime_error("参数不足");
         Library library;
         std::string source[2];
+        std::string frontend;
         int part = 0;
         for (int i = 4; i < count; ++i) {
             const std::string path = arguments[i];
             if (path == "--") {
-                part = 1;
+                ++part;
+            } else if (part == 2) {  // 前端的各个文件是互相导入的模块
+                frontend += "    {\"" + path.substr(path.find_last_of('/') + 1) + "\",\n" + literal(read(path)) + "    \"\"},\n";
             } else {
                 source[part] += literal(library.extract(path, read(path)));
             }
         }
         write(arguments[2], "#include \"Library.h\"\n\nconst std::string rp::librarySource =\n" + source[0] +
-                                "    \"\";\n\nconst std::string rp::extraLibrarySource =\n" + source[1] + "    \"\";\n");
+                                "    \"\";\n\nconst std::string rp::extraLibrarySource =\n" + source[1] + "    \"\";\n\nconst std::map<std::string, std::string> rp::frontendSources = {\n" + frontend + "};\n");
         write(arguments[3], "#define RP_LIBRARY\n#include \"Cpp.h\"\n#include \"Library.h\"\n" + library.code +
                                 "\nconst std::vector<rp::LibraryFunction> rp::libraryEntries = {\n" + library.entries +
                                 "};\n\nconst std::string rp::cppBridge =\n" + literal(read(arguments[1])) + "    \"\";\n");

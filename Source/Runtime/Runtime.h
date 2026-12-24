@@ -173,6 +173,9 @@ namespace rp {
         };
         Outcome attempt(const Value& function, const std::vector<Value>& arguments, bool needResult, Location location);
         std::function<std::function<void()>()> mark;
+        // 改到另一个线程中执行时，函数调用最多嵌套几层、占用多少栈空间
+        void useStack(size_t depth, std::intptr_t size);
+
         static Runtime* current;  // 最近建立的，供标准库的底层函数使用
         Value reflect(Invocation& invocation);
 
@@ -276,6 +279,8 @@ namespace rp {
         };
         std::deque<Frame> frames;  // 地址不变
         std::intptr_t stack;       // 建立时的栈位置
+        std::intptr_t stackSize = 5 << 20;  // 函数调用最多占用的栈空间，默认的栈是 8 MB，其余留给最内层的求值
+        size_t deepest = maxDepth;
         int scratchCount = 0;  // 正在使用的临时变量个数
 
         // 各层初始化改动的变量及其原来的单元，原来没有时为空
