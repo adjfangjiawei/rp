@@ -38,8 +38,8 @@ def wait(text, what, seconds=60):
         history += [word for node in seen for word in words(node) if word and word not in history]
         time.sleep(1)
     shown = ' | '.join(history)[:900]
-    log = adb('logcat', '-d', '-t', '4000', check=False)
-    trouble = ' / '.join(line for line in log.splitlines() if re.search(r'FATAL|AndroidRuntime: |chromium.*CONSOLE|avc: denied.*(rpc|adjfang)|librpc', line))[:1500]
+    log = adb('logcat', '-d', check=False)
+    trouble = ' / '.join(line for line in log.splitlines()[-20000:] if re.search(r'E AndroidRuntime|chromium.*CONSOLE|F DEBUG|(ActivityManager|ActivityTaskManager|am_).*adjfang', line)[-3000:]
     message = f'失败 {what}：等不到“{text}”。日志：{trouble}。出现过：{shown}'
     sys.exit('::error::' + ' '.join(message.split()))
 
@@ -92,7 +92,8 @@ time.sleep(1)
 picture('5')
 adb('shell', 'input', 'keyevent', 'BACK')
 wait('一共 3 笔', '关闭界面后程序继续')
-adb('shell', 'am', 'force-stop', PACKAGE)
-adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/rp.ide.MainActivity')
-wait('struct', '重新打开时恢复文件')
+for i in range(8):
+    adb('shell', 'am', 'force-stop', PACKAGE)
+    print(adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/rp.ide.MainActivity').split(), flush=True)
+    wait('struct', f'第 {i + 1} 次重新打开时恢复文件', 30)
 print('全部通过')
