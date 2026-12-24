@@ -39,7 +39,8 @@ def wait(text, what, seconds=60):
     shown = ' | '.join(history)[:900]
     log = adb('logcat', '-d', '-t', '4000', check=False)
     trouble = ' / '.join(line for line in log.splitlines() if re.search(r'FATAL|AndroidRuntime: |chromium.*CONSOLE|avc: denied.*(rpc|adjfang)|librpc', line))[:1500]
-    sys.exit(f'::error::失败 {what}：等不到“{text}”。屏幕上有：{shown}。日志：{trouble}')
+    message = f'失败 {what}：等不到“{text}”。日志：{trouble}。出现过：{shown}'
+    sys.exit('::error::' + ' '.join(message.split()))
 
 
 def tap(node):
