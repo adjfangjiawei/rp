@@ -479,9 +479,12 @@ namespace rp {
         return result;
     }
 
-    void Runtime::beginLocals() {
-        saved.push_back({{}, frames.size()});
+    bool Runtime::beginLocals(Scope* scope) {
+        saved.push_back({{}, frames.size(), scope});
         ++localizing;
+        if (!scope) return false;
+        invalidate();
+        return scope->start();
     }
 
     void Runtime::endLocals() {
@@ -514,7 +517,12 @@ namespace rp {
 
     // 函数中的变量默认是局部的，没有时补在 locals 中。临时变量总在 globals 中
     const Runtime::Variables& Runtime::scopeOf(const std::string& name) const {
-        if (frames.empty() || (!name.empty() && name.back() == '#')) return globals;
+        if (!name.empty() && name.back() == '#') return globals;
+        // 由内到外查找正在执行的语句专有的变量，调用者的语句不可见
+        for (auto level = saved.rbegin(); level != saved.rend() && level->depth == frames.size(); ++level) {
+            if (level->scope && level->scope->statics.count(name)) return level->scope->statics;
+        }
+        if (frames.empty()) return globals;
         const Frame& frame = frames.back();
         if (!frame.scope->statics.empty() && frame.scope->statics.count(name)) return frame.scope->statics;
         if (!frame.scope->outer.empty() && frame.scope->outer.count(name)) return globals;
@@ -565,6 +573,7 @@ namespace rp {
     void Runtime::localize(const std::string& name) {
         if (localizing == 0 || name.back() == '#') return;  // 临时变量不必保存
         Variables& scope = scopeOf(name);
+        if (&scope != &globals && (frames.empty() || &scope != &frames.back().locals)) return;  // 专有的变量
         // 找到最内层未结束的初始化。更内层的语句已保存过时，现在的单元本来就是副本
         auto level = saved.rbegin();
         for (;; ++level) {

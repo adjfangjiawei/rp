@@ -95,7 +95,7 @@ void rp_segment(Path* path, int kind, const char* text, long long size) {
     path->segments.push_back({static_cast<Segment::Kind>(kind), {text, static_cast<size_t>(size)}});
 }
 
-// 函数的作用域，也在程序开始时建立
+// 函数和语句的作用域，也在程序开始时建立
 Runtime::Scope* rp_scope() { return program->runtime.newScope(); }
 void rp_scope_outer(Runtime::Scope* scope, const char* name, long long size) {
     scope->outer.insert({name, static_cast<size_t>(size)});
@@ -103,6 +103,7 @@ void rp_scope_outer(Runtime::Scope* scope, const char* name, long long size) {
 void rp_scope_static(Runtime::Scope* scope, const char* name, long long size) {
     scope->statics.emplace(std::string(name, static_cast<size_t>(size)), nullptr);
 }
+int rp_scope_start(Runtime::Scope* scope) { return scope->start(); }
 
 // 操作数
 void rp_integer(Operand* out, long long value) { set(*out, {value}); }
@@ -188,7 +189,7 @@ void rp_leave(Operand* out, int needResult) {
 }
 
 // 初始化中的局部变量
-void rp_begin_locals() { program->runtime.beginLocals(); }
+int rp_begin_locals(Runtime::Scope* scope) { return program->runtime.beginLocals(scope); }
 void rp_end_locals() { program->runtime.endLocals(); }
 void rp_restore_locals() { program->runtime.restoreLocals(); }
 

@@ -94,6 +94,7 @@ namespace rp {
             std::vector<std::weak_ptr<Call>> calls;  // 退回重新解析时，作废的调用随之释放
             std::set<std::string> globals;           // 最外层已写过 global 的变量
             Function* current = nullptr;             // 正在解析的函数
+            Header* header = nullptr;                // 正在解析它的初始化
             int blocks = 0;                          // 所在的代码块层数，函数只能定义在最外层
             int inits = 0;                           // 大于0时正在尝试解析初始化
 
@@ -136,13 +137,14 @@ namespace rp {
                 while (true) {
                     if (accept(";") || accept(",")) continue;
                     if (peek().kind == TokenKind::End || peek().is("}")) return statements;
-                    if (peek().isWord("global") && parseGlobal()) continue;
-                    statements.push_back(parseStatement());
+                    const bool global = peek().isWord("global");
+                    if (global && parseGlobal()) continue;
+                    (global && current ? current->init : statements).push_back(parseStatement());
                 }
             }
 
-            // global a 只是声明；global a↑ 则在声明之后照常执行 a↑，此时返回 false。
-            // 只影响函数如何看待这个名字，与执行的次序无关
+            // global a 只是声明；global a↑ 则在声明之后还有语句 a↑，此时返回 false。
+            // 声明由书写的位置决定，与执行的次序无关
             bool parseGlobal() {
                 next();
                 if (!isVariable(peek()) || isCall()) fail("global 后应为变量");
@@ -154,6 +156,10 @@ namespace rp {
                     for (const Function::Parameter& parameter : current->parameters) {
                         if (parameter.name == name) throw Error(location, "'" + name + "' 已是参数，不能再声明为 global");
                     }
+                }
+                if (header) {
+                    header->statics.insert(name);
+                } else if (current) {
                     current->statics.insert(name);
                     current->outer.erase(name);
                 } else {
@@ -173,7 +179,6 @@ namespace rp {
             }
 
             Stmt parseStatement() {
-                if (peek().isWord("global")) fail("global 不能写在条件的初始化中");
                 if (peek().isWord("print")) {
                     next();
                     return {PrintStmt{parseExpression()}};
@@ -258,6 +263,7 @@ namespace rp {
                 if (blocks > 0) fail("函数只能定义在最外层，不能写在 '{}' 中");
                 auto function = std::make_shared<Function>();
                 function->name = peek().text;
+                function->location = peek().location;
                 if (!functions.emplace(function->name, function).second) {
                     fail("函数 '" + function->name + "' 已定义；若是调用，请写成 " + function->name + "(...)");
                 }
@@ -388,28 +394,41 @@ namespace rp {
             }
 
             // 尝试解析 "初始化;"，不是初始化时退回原处。返回其中的语法错误，确定有初始化时才需要报告
-            std::optional<Error> parseInit(Program& init) {
+            std::optional<Error> parseInit(Header& header) {
                 const size_t start = index;
                 Nesting nesting(inits);
                 std::optional<Error> error;
+                bool declaring = false;  // 条件中不会有 global，因此它的错误可以直接报告
+                this->header = &header;
                 try {
                     while (!peek().is("{") && !peek().is(")") && !peek().isWord("while") && !peek().isWord("if") &&
                            peek().kind != TokenKind::End) {
-                        if (accept(";")) return std::nullopt;
-                        if (!accept(",")) init.push_back(parseStatement());
+                        if (accept(";")) {
+                            this->header = nullptr;
+                            return std::nullopt;
+                        }
+                        if (accept(",")) continue;
+                        const bool global = declaring = peek().isWord("global");
+                        const bool complete = global && parseGlobal();
+                        declaring = false;
+                        if (complete) continue;
+                        header.init.push_back(parseStatement());
+                        header.once.push_back(global);
                     }
                 } catch (const Error& caught) {
+                    if (declaring) throw;
                     error = caught;
                 }
+                this->header = nullptr;
                 index = start;
-                init.clear();
+                header = {};
                 return error;
             }
 
             void parseHeader(Header& header, Mode mode) {
                 size_t wrapped = 0;
                 for (; isWrappedHeader(wrapped); ++wrapped) next();
-                std::optional<Error> initError = parseInit(header.init);
+                std::optional<Error> initError = parseInit(header);
                 for (; isWrappedHeader(wrapped); ++wrapped) next();
                 if (peek().is("{") || peek().is(")")) fail("缺少条件");
 
@@ -1164,7 +1183,7 @@ namespace rp {
                 if (token.isWord("false")) literal = Value{false};
                 if (token.isWord("null")) literal = Value{nullptr};
                 if (token.isWord("none")) literal = Value{None{}};
-                if (token.isWord("global")) fail("global 只能写在语句的开头");
+                if (token.isWord("global")) fail("global 只能写在语句的开头；写在条件中时，须在 ';' 之前");
                 if (!literal) fail("此处应为表达式");
                 next();
                 return makeExpr(token.location, LiteralExpr{std::move(*literal)});

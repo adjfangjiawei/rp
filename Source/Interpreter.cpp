@@ -5,53 +5,82 @@
 namespace rp {
 
     void Interpreter::run(const Program& program) {
-        for (const Stmt& stmt : program) {
-            if (auto* print = std::get_if<PrintStmt>(&stmt.node)) {
-                runtime.print(view(*print->value), print->value->location);
-            } else if (auto* assignment = std::get_if<AssignStmt>(&stmt.node)) {
-                assign(*assignment);
-            } else if (auto* binding = std::get_if<BindStmt>(&stmt.node)) {
-                bind(*binding);
-            } else if (auto* expression = std::get_if<ExprStmt>(&stmt.node)) {
-                const Expr& expr = *expression->value;
-                if (auto* flow = std::get_if<FlowExpr>(&expr.node)) {
-                    evaluateFlow(*flow, false);
-                } else if (std::holds_alternative<PairExpr>(expr.node)) {
-                    slotsOf(expr);  // 与自己的内部交换后，右侧可能已不在原处，因此不去读取
-                } else if (auto* chain = std::get_if<ArrowExpr>(&expr.node)) {
-                    evaluateArrow(*chain, false);
-                } else {
-                    evaluate(expr);
-                }
-            } else if (auto* loop = std::get_if<WhileStmt>(&stmt.node)) {
-                bool localized = initialize(loop->header.init);
-                if (const ExprPtr& condition = loop->header.condition) {
-                    while (runtime.truth(evaluate(*condition), condition->location)) run(loop->body);
-                } else {
-                    runRange(*loop);
-                }
-                if (localized) runtime.restoreLocals();
-            } else if (auto* branch = std::get_if<IfStmt>(&stmt.node)) {
-                // 前面条件中的初始化在后面的分支中仍有效
-                int localized = 0;
-                for (const IfStmt::Branch& candidate : branch->branches) {
-                    localized += initialize(candidate.header.init);
-                    const ExprPtr& condition = candidate.header.condition;
-                    if (condition && !runtime.truth(evaluate(*condition), condition->location)) continue;
-                    run(candidate.body);
-                    break;
-                }
-                for (; localized > 0; --localized) runtime.restoreLocals();
+        for (const Stmt& stmt : program) run(stmt);
+    }
+
+    void Interpreter::run(const Stmt& stmt) {
+        if (auto* print = std::get_if<PrintStmt>(&stmt.node)) {
+            runtime.print(view(*print->value), print->value->location);
+        } else if (auto* assignment = std::get_if<AssignStmt>(&stmt.node)) {
+            assign(*assignment);
+        } else if (auto* binding = std::get_if<BindStmt>(&stmt.node)) {
+            bind(*binding);
+        } else if (auto* expression = std::get_if<ExprStmt>(&stmt.node)) {
+            const Expr& expr = *expression->value;
+            if (auto* flow = std::get_if<FlowExpr>(&expr.node)) {
+                evaluateFlow(*flow, false);
+            } else if (std::holds_alternative<PairExpr>(expr.node)) {
+                slotsOf(expr);  // 与自己的内部交换后，右侧可能已不在原处，因此不去读取
+            } else if (auto* chain = std::get_if<ArrowExpr>(&expr.node)) {
+                evaluateArrow(*chain, false);
+            } else {
+                evaluate(expr);
             }
+        } else if (auto* loop = std::get_if<WhileStmt>(&stmt.node)) {
+            bool localized = initialize(loop->header);
+            if (const ExprPtr& condition = loop->header.condition) {
+                while (runtime.truth(evaluate(*condition), condition->location)) run(loop->body);
+            } else {
+                runRange(*loop);
+            }
+            if (localized) runtime.restoreLocals();
+        } else if (auto* branch = std::get_if<IfStmt>(&stmt.node)) {
+            // 前面条件中的初始化在后面的分支中仍有效
+            int localized = 0;
+            for (const IfStmt::Branch& candidate : branch->branches) {
+                localized += initialize(candidate.header);
+                const ExprPtr& condition = candidate.header.condition;
+                if (condition && !runtime.truth(evaluate(*condition), condition->location)) continue;
+                run(candidate.body);
+                break;
+            }
+            for (; localized > 0; --localized) runtime.restoreLocals();
+        } else {
+            declare(*std::get<FunctionStmt>(stmt.node).function);
         }
     }
 
-    bool Interpreter::initialize(const Program& init) {
-        if (init.empty()) return false;
-        runtime.beginLocals();
-        run(init);
+    bool Interpreter::initialize(const Header& header) {
+        if (header.init.empty() && header.statics.empty()) return false;
+        Runtime::Scope* scope = nullptr;
+        if (!header.statics.empty()) {
+            Runtime::Scope*& created = scopes[&header];
+            if (!created) {
+                created = runtime.newScope();
+                for (const std::string& name : header.statics) created->statics.emplace(name, nullptr);
+            }
+            scope = created;
+        }
+        const bool first = runtime.beginLocals(scope);
+        for (size_t i = 0; i < header.init.size(); ++i) {
+            if (first || !header.once[i]) run(header.init[i]);
+        }
         runtime.endLocals();
         return true;
+    }
+
+    Runtime::Scope* Interpreter::declare(const Function& function) {
+        Runtime::Scope*& created = scopes[&function];
+        if (created) return created;
+        Runtime::Scope* scope = created = runtime.newScope();
+        scope->outer.insert(function.outer.begin(), function.outer.end());
+        for (const std::string& name : function.statics) scope->statics.emplace(name, nullptr);
+        if (!function.init.empty()) {
+            runtime.enter(scope, {}, function.location);
+            run(function.init);
+            runtime.leave(false);
+        }
+        return scope;
     }
 
     void Interpreter::runRange(const WhileStmt& loop) {
@@ -210,6 +239,7 @@ namespace rp {
     }
 
     Value Interpreter::evaluateCall(const Call& call) {
+        Runtime::Scope* scope = declare(*call.function);
         std::vector<Runtime::Argument> arguments;
         size_t next = 0;
         for (const Function::Parameter& parameter : call.function->parameters) {
@@ -220,12 +250,6 @@ namespace rp {
             } else {
                 arguments.push_back(runtime.outputArgument(parameter.name, &reference(*call.args[next++]).ref()));
             }
-        }
-        Runtime::Scope*& scope = scopes[call.function];
-        if (!scope) {
-            scope = runtime.newScope();
-            scope->outer.insert(call.function->outer.begin(), call.function->outer.end());
-            for (const std::string& name : call.function->statics) scope->statics.emplace(name, nullptr);
         }
         runtime.enter(scope, std::move(arguments), call.location);
         run(call.function->body);

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <bit>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -28,6 +29,7 @@ namespace rp {
                 {"rp_scope", "ptr", {}},
                 {"rp_scope_outer", "void", {"ptr", "ptr", "i64"}},
                 {"rp_scope_static", "void", {"ptr", "ptr", "i64"}},
+                {"rp_scope_start", "i32", {"ptr"}},
                 {"rp_integer", "void", {"ptr", "i64"}},
                 {"rp_double", "void", {"ptr", "double"}},
                 {"rp_boolean", "void", {"ptr", "i32"}},
@@ -50,7 +52,7 @@ namespace rp {
                 {"rp_output", "void", {"ptr", "ptr", "i64"}},
                 {"rp_enter", "void", {"ptr", "i32", "i32"}},
                 {"rp_leave", "void", {"ptr", "i32"}},
-                {"rp_begin_locals", "void", {}},
+                {"rp_begin_locals", "i32", {"ptr"}},
                 {"rp_end_locals", "void", {}},
                 {"rp_restore_locals", "void", {}},
                 {"rp_append_slots", "void", {"ptr", "ptr"}},
@@ -94,8 +96,12 @@ namespace rp {
                 for (const Stmt& stmt : program) {
                     if (auto* definition = std::get_if<FunctionStmt>(&stmt.node)) {
                         const Function& function = *definition->function;
-                        prepareScope(function);
-                        functions += "\n; " + function.name + "\n" + generateFunction(functionName(function), function.body, "");
+                        const std::string name = functionName(function);
+                        prepareScope(scopeName(function), function.outer, function.statics);
+                        functions += "\n; " + function.name + "\n" + generateFunction(name, function.body);
+                        if (function.init.empty()) continue;
+                        functions += "\n" + generateFunction(name + ".init", function.init);
+                        functions += "\n" + generateFunction(name + ".declare", [&] { declare(function); });
                     }
                 }
                 functions += "\n" + generateFunction("@rp_main", program, "  call void @rp_prepare()\n");
@@ -130,6 +136,7 @@ namespace rp {
             std::string block = "start";  // 当前的基本块
             int registers = 0;
             int labels = 0;
+            int statements = 0;  // 有专有变量的 while、if 的个数
             std::set<std::string> used;
             std::map<std::string, std::string> constants;  // 内容相同的只写一次
             std::map<std::string, std::string> globalPaths;  // 存放路径的全局变量
@@ -138,14 +145,18 @@ namespace rp {
             std::vector<std::string> freeOperands;
             bool inlining = true;  // 正在生成回退的部分时为假，避免层层重复
 
+            std::string generateFunction(const std::string& name, const Program& body, const std::string& prologue = "") {
+                return generateFunction(name, [&] { run(body); }, prologue);
+            }
+
             // 错误以异常的形式穿过生成的函数，因此需要 uwtable
-            std::string generateFunction(const std::string& name, const Program& body, const std::string& prologue) {
+            std::string generateFunction(const std::string& name, const std::function<void()>& body, const std::string& prologue = "") {
                 entry = prologue;
                 code.clear();
                 block = "start";
                 paths.clear();
                 freeOperands.clear();
-                run(body);
+                body();
                 emit("ret void");
                 std::string text = "define internal void " + name + "() uwtable {\nentry:\n";
                 text += entry + "  br label %start\nstart:\n" + code + "}\n";
@@ -153,16 +164,34 @@ namespace rp {
                 return text;
             }
 
-            void prepareScope(const Function& function) {
-                const std::string global = "@.scope." + functionName(function).substr(1);
+            // 首次声明或调用时执行函数中的 global 语句
+            void declare(const Function& function) {
+                const std::string scope = define("load ptr, ptr " + scopeName(function));
+                const std::string first = newLabel("first");
+                const std::string end = newLabel("end");
+                branch(define("icmp ne i32 " + call("rp_scope_start", {scope}) + ", 0"), first, end);
+                startBlock(first);
+                Temporary ignored(*this);
+                call("rp_call_begin", {});
+                call("rp_enter", {scope, line(function.location), column(function.location)});
+                emit("call void " + functionName(function) + ".init()");
+                call("rp_leave", {ignored, "0"});
+                jump(end);
+                startBlock(end);
+            }
+
+            std::string scopeName(const Function& function) { return "@.scope." + functionName(function).substr(1); }
+
+            void prepareScope(const std::string& global, const std::set<std::string>& outer, const std::set<std::string>& statics) {
                 globals += global + " = internal global ptr null\n";
+                std::string body = std::move(code);
                 code.clear();
                 const std::string scope = call("rp_scope", {});
-                for (const std::string& name : function.outer) call("rp_scope_outer", {scope, constant(name), size(name)});
-                for (const std::string& name : function.statics) call("rp_scope_static", {scope, constant(name), size(name)});
+                for (const std::string& name : outer) call("rp_scope_outer", {scope, constant(name), size(name)});
+                for (const std::string& name : statics) call("rp_scope_static", {scope, constant(name), size(name)});
                 emit("store ptr " + scope + ", ptr " + global);
                 preparation += code;
-                code.clear();
+                code = std::move(body);
             }
 
             std::string functionName(const Function& function) {
@@ -395,10 +424,13 @@ namespace rp {
                 }
             }
 
-            void execute(const FunctionStmt&) {}  // 已单独生成
+            // 函数体已单独生成
+            void execute(const FunctionStmt& stmt) {
+                if (!stmt.function->init.empty()) emit("call void " + functionName(*stmt.function) + ".declare()");
+            }
 
             void execute(const WhileStmt& loop) {
-                bool localized = initialize(loop.header.init);
+                bool localized = initialize(loop.header);
                 if (const ExprPtr& condition = loop.header.condition) {
                     const std::string head = newLabel("while");
                     const std::string body = newLabel("body");
@@ -423,7 +455,7 @@ namespace rp {
                 };
                 const std::string end = newLabel("end");
                 for (const IfStmt::Branch& candidate : stmt.branches) {
-                    localized += initialize(candidate.header.init);
+                    localized += initialize(candidate.header);
                     if (!candidate.header.condition) {
                         run(candidate.body);
                         break;  // 不带条件的 else 在最后
@@ -442,10 +474,30 @@ namespace rp {
                 startBlock(end);
             }
 
-            bool initialize(const Program& init) {
-                if (init.empty()) return false;
-                call("rp_begin_locals", {});
-                run(init);
+            bool initialize(const Header& header) {
+                if (header.init.empty() && header.statics.empty()) return false;
+                std::string scope = "null";
+                if (!header.statics.empty()) {
+                    std::string global = "@.scope.s";
+                    global += std::to_string(statements++);
+                    prepareScope(global, {}, header.statics);
+                    scope = define("load ptr, ptr " + global);
+                }
+                const std::string started = call("rp_begin_locals", {scope});
+                for (size_t i = 0; i < header.init.size(); ++i) {
+                    auto generate = [&] { std::visit([this](const auto& node) { execute(node); }, header.init[i].node); };
+                    if (!header.once[i]) {
+                        generate();
+                        continue;
+                    }
+                    const std::string first = newLabel("first");
+                    const std::string next = newLabel("next");
+                    branch(define("icmp ne i32 " + started + ", 0"), first, next);
+                    startBlock(first);
+                    generate();
+                    jump(next);
+                    startBlock(next);
+                }
                 call("rp_end_locals", {});
                 return true;
             }
@@ -878,6 +930,7 @@ namespace rp {
             }
 
             void evaluateCall(const Call& target, const std::string& out) {
+                if (!target.function->init.empty()) emit("call void " + functionName(*target.function) + ".declare()");
                 call("rp_call_begin", {});
                 size_t next = 0;
                 for (const Function::Parameter& parameter : target.function->parameters) {
@@ -895,7 +948,7 @@ namespace rp {
                     }
                     call(parameter.output ? "rp_output" : "rp_input", {value, name, size(parameter.name)});
                 }
-                const std::string scope = define("load ptr, ptr @.scope." + functionName(*target.function).substr(1));
+                const std::string scope = define("load ptr, ptr " + scopeName(*target.function));
                 call("rp_enter", {scope, line(target.location), column(target.location)});
                 emit("call void " + functionName(*target.function) + "()");
                 call("rp_leave", {out, target.statement ? "0" : "1"});

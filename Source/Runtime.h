@@ -82,10 +82,14 @@ namespace rp {
             Ref cell = nullptr;        // 输出参数处的变量还不存在时为空，在函数内同样不存在
             std::optional<Path> path;  // 输出到调用处的变量
         };
-        // 函数中哪些名字不是局部变量，每个函数一份
+        // 哪些名字不是局部变量，每个函数一份。初始化中写有 global 的 while、if 也各有一份，只用 statics
         struct Scope {
             std::unordered_set<std::string> outer;           // 即函数外的变量
-            std::unordered_map<std::string, Ref> statics;  // 函数专有的变量，各次调用共用，还不存在的为空
+            std::unordered_map<std::string, Ref> statics;  // 专有的变量，各次执行共用，还不存在的为空
+            bool started = false;
+
+            // 只有第一次返回真，此时应执行其中的 global 语句
+            bool start() { return !std::exchange(started, true); }
         };
         Scope* newScope() { return &scopes.emplace_back(); }
 
@@ -94,8 +98,9 @@ namespace rp {
         void enter(Scope* scope, std::vector<Argument> arguments, Location location);
         Value leave(bool needResult);  // 结果为各输出参数的值，多个时是元组
 
-        // 初始化改动的变量在 endLocals 之前换成副本，restoreLocals 时恢复
-        void beginLocals();
+        // 初始化改动的变量在 endLocals 之前换成副本，restoreLocals 时恢复；专有的变量除外。
+        // scope 可以为空，在 restoreLocals 之前其中的变量可见；返回是否第一次执行
+        bool beginLocals(Scope* scope);
         void endLocals();
         void restoreLocals();
 
@@ -180,6 +185,7 @@ namespace rp {
             };
             std::vector<Entry> entries;
             size_t depth;        // 所在的函数层数
+            Scope* scope;        // 这条语句专有的变量，可以为空
             bool active = true;  // 初始化还没有结束
         };
         std::vector<Locals> saved;

@@ -239,6 +239,8 @@ namespace rp {
     // while、if 与 '{' 之间的部分：[初始化;] 条件。初始化改动的变量只在这条语句内有效
     struct Header {
         Program init;
+        std::vector<bool> once;         // init 中写有 global 的语句，只在第一次执行到时执行
+        std::set<std::string> statics;  // 写有 global、由这条语句专有的变量，下次执行时仍保留
         ExprPtr condition;  // 范围循环没有条件
         Range range;
     };
@@ -265,9 +267,11 @@ namespace rp {
             bool output;  // a↑ 与调用处的变量是同一个；a↓ 是副本
         };
         std::string name;
+        Location location;
         std::vector<Parameter> parameters;
         std::set<std::string> outer;    // 定义之前写过 global，与外面共用的变量
         std::set<std::string> statics;  // 函数内写有 global，函数专有、各次调用共用的变量
+        Program init;                   // 函数内写有 global 的语句，只在声明函数时执行一次
         Program body;
 
         size_t outputs() const {

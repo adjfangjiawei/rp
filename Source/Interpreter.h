@@ -18,9 +18,11 @@ namespace rp {
         using Operand = Runtime::Operand;
 
         Runtime runtime;
-        std::unordered_map<const Function*, Runtime::Scope*> scopes;
+        std::unordered_map<const void*, Runtime::Scope*> scopes;  // 以 Function 或 Header 的地址为键
 
-        bool initialize(const Program& init);  // 返回是否需要恢复
+        void run(const Stmt& stmt);
+        bool initialize(const Header& header);              // 返回是否需要恢复
+        Runtime::Scope* declare(const Function& function);  // 首次声明或调用时执行其中的 global 语句
         void runRange(const WhileStmt& loop);
         void assign(const AssignStmt& stmt);
         void bind(const BindStmt& stmt);

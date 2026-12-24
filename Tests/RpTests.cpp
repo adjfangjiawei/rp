@@ -1030,9 +1030,9 @@ y
 1
 )");
         check(R"(f{global n↑ print n} g{global n↑ n↑ print n} n=100 global n f f g g print n)", R"(1
+1
 2
 2
-4
 100
 )");
         check(R"(global a=5 f a↓{a↑ print a} f(1) print a)", R"(2
@@ -1045,9 +1045,9 @@ y
 10
 0
 )");
-        check(R"(g r↑{global n↑ r=n} if g(x);x=1{print x g(x) print x} print g())", R"(1
+        check(R"(g r↑{global n=0 n↑ r=n} if g(x);x=1{print x g(x) print x} print g())", R"(1
 2
-1
+3
 )");
         check(R"(global a.k=1 global b bind a f{a.k↑ b.z=2} f print a print b)", R"({"k":2,"z":2}
 {"k":2,"z":2}
@@ -1058,9 +1058,9 @@ y
 10
 0
 )");
-        check(R"(f k↓{c↑ if k{global c↑k} print c} f(1) f(0) f(2) a=5 a= global b=2 print a f=1 print f)", R"(2
+        check(R"(f k↓{c↑ if k{global c↑k} print c} f(1) f(0) f(2) a=5 a= global b=2 print a f=1 print f)", R"(1
+2
 3
-6
 0
 1
 )");
@@ -1072,7 +1072,95 @@ y
         checkError(R"(global)", R"(应为变量)");
         checkError(R"(global print)", R"(应为变量)");
         checkError(R"(global f(1))", R"(应为变量)");
-        checkError(R"(if global a=1;a{})", R"(语句的开头)");
+        check(R"(h{global a=0 a↑ print a} h h h print a)", R"(1
+2
+3
+0
+)");
+        check(R"(f{global n↑ print n} g{global n↑ n↑ print n} n=100 f f g g print n)", R"(1
+1
+2
+2
+100
+)");
+        check(R"(h() h{global a=5 a↑ print a} h())", R"(6
+7
+)");
+        check(R"(while k<4{k↑ if global n=10;n<13{n↑ print n} else{print "x"}} print n)", R"(11
+12
+13
+x
+0
+)");
+        check(R"(n=7 while k<3{k↑ if global n;n<2{n↑ print n} else if global m=n;m<9{m↑ print @m,n@}} print @n,m@)", R"(1
+2
+3,2
+7,0
+)");
+        check(R"(while k<2{k↑ while global i=0;i<3{i↑ print i}} print i)", R"(1
+2
+3
+0
+)");
+        check(R"(f k↓{if x=k, global n=x;n<7{n↑ print @n,x@}} f(5) f(1) f(1) print n)", R"(6,5
+7,1
+0
+)");
+        check(R"(g{print a a↑} global a h{print a a↑} if global a=5;a{a↑ g() h() print a} print a)", R"(0
+0
+6
+1
+)");
+        check(R"(f k↓{if global n=0;1{n↑ if k>0{f(k-1)} print n}} f(3) f(0))", R"(4
+4
+4
+4
+5
+)");
+        check(R"(if global a=1, global b=2, c=a+b, a↑;c=3{print @a,b,c@} print @a,b,c@)", R"(2,2,3
+0,0,0
+)");
+        check(R"(while j<2{j↑ while global t=2;0→t{print t t↑}})", R"(2
+3
+4
+5
+6
+7
+)");
+        check(R"(c r↑{global n=0 n↑ r=n} while k<3{k↑ if c(x);x{print x}} print c())", R"(1
+2
+3
+4
+)");
+        check(R"(c r↑{if global n=5;1{n↑ r=n}} if c(x);x{print x} print c())", R"(6
+7
+)");
+        check(R"(f k↓{if k{global a=3} print a a↑} f(0) f(0))", R"(3
+4
+)");
+        check(R"(f{global a={k:1} global b bind a a.k↑ print b} f f)", R"({" ":1}
+{"  ":1}
+)");
+        check(R"(global a=1 while i<3{i↑ if global a={"z":5};1{a.z↑ print a.z}} print a)", R"(6
+7
+8
+1
+)");
+
+        check(R"(f{global a=g() print a a↑} g r↑{global z=4 r=z z↑} f f print g())", R"(4
+5
+5
+)");
+        check(R"(if (global a=1;a){print a})", R"(1
+)");
+        check(R"(x=3 f{global a=x print a} f global x g{global a=x x=9 print a} g g)", R"(0
+3
+3
+)");
+        checkError(R"(f a↓{if global a=1;a{}})", R"(已是参数)");
+        checkError(R"(if global a{})", R"(须在 ';' 之前)");
+        checkError(R"(while global 1;a{})", R"(应为变量)");
+        checkError(R"(if b>0;global b{})", R"(语句的开头)");
         checkError(R"(print global)", R"(语句的开头)");
         checkError(R"(global=1)", R"(应为变量)");
         checkError(R"(f n↓{f(n+1)} f(0))", R"(1:6 函数调用嵌套过深)");
