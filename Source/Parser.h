@@ -44,4 +44,7 @@ namespace rp {
     // sources 中先放入主程序，用到的模块依次加在后面，出错时也是如此。模块的路径相对于 import 它的文件
     Program parse(Sources& sources);
 
+    // files 是同一个项目中的其他文件，不必写 import：主程序能直接使用所有文件的公有成员所在的模块，每个文件能使用排在它前面的
+    Program parse(Sources& sources, const std::vector<std::string>& files);
+
 }  // namespace rp

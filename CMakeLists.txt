@@ -26,9 +26,12 @@ set_target_properties(rpruntime PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(rpruntime PUBLIC Source)
 target_link_libraries(rpruntime PUBLIC ${CMAKE_DL_LIBS})  # 使用 HTTPS 时才加载系统的 OpenSSL
 
-# 用 rp 写成的标准库，嵌入解析器。网络、图像和界面较大，另成一部分，用到时才解析；基结构体所在的文件在前
+# 用 rp 写成的标准库，嵌入解析器。后面列出的较大，另成一部分，用到时才解析；基结构体所在的文件在前
 file(GLOB RP_BASIC_LIBRARY CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/Library/*.rp)
-set(RP_EXTRA_LIBRARY ${CMAKE_SOURCE_DIR}/Library/网络.rp ${CMAKE_SOURCE_DIR}/Library/图像.rp ${CMAKE_SOURCE_DIR}/Library/界面.rp)
+set(RP_EXTRA_LIBRARY)
+foreach(name 网络 图像 界面 语法 插件)
+    list(APPEND RP_EXTRA_LIBRARY ${CMAKE_SOURCE_DIR}/Library/${name}.rp)
+endforeach()
 list(REMOVE_ITEM RP_BASIC_LIBRARY ${RP_EXTRA_LIBRARY})
 foreach(part BASIC EXTRA)
     set(RP_${part}_TEXT "")
@@ -52,6 +55,7 @@ const std::string rp::extraLibrarySource =
 add_library(rp STATIC
     ${CMAKE_BINARY_DIR}/LibrarySource.cpp
     Source/CodeGenerator.cpp
+    Source/Frontend.cpp
     Source/Interpreter.cpp
     Source/Lexer.cpp
     Source/Parser.cpp

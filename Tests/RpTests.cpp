@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <iterator>
 #include <mutex>
@@ -20,7 +21,9 @@
 #include <vector>
 
 #include "CodeGenerator.h"
+#include "Frontend.h"
 #include "Interpreter.h"
+#include "Library.h"
 #include "Parser.h"
 
 namespace {
@@ -2025,6 +2028,82 @@ none
 )~");
     }
 
+    // 词法分析的结果，写成文字以便比较
+    std::string describe(const std::function<std::vector<rp::Token>()>& tokenize) {
+        std::ostringstream result;
+        try {
+            for (const rp::Token& token : tokenize()) {
+                result << static_cast<int>(token.kind) << ' ' << token.text << ' ' << token.location.line << ':' << token.location.column << ' ' << token.spaced << ' '
+                       << token.endLine << '\n';
+            }
+        } catch (const rp::Error& error) {
+            return "错误 " + std::to_string(error.location.line) + ":" + std::to_string(error.location.column) + " " + error.what();
+        }
+        return result.str();
+    }
+
+    void compareLexers(const std::string& source) {
+        ++total;
+        const std::string expected = describe([&] { return rp::tokenize(source); });
+        const std::string actual = describe([&] { return rp::tokenizeWithRp(source); });
+        if (actual == expected) return;
+        ++failures;
+        std::cerr << "失败: 两个词法分析器的结果不同: " << source.substr(0, 200) << "\n  C++: " << expected.substr(0, 1000) << "\n  rp: " << actual.substr(0, 1000) << '\n';
+    }
+
+    // 用 rp 写的词法分析器与 C++ 的结果相同：执行过的全部用例、标准库、随机拼成的文字
+    void testFrontend() {
+        for (const std::string& source : sources) compareLexers(source);
+        compareLexers(rp::librarySource);
+        compareLexers(rp::extraLibrarySource);
+        const std::vector<std::string> pieces = {"a", "b1", "变量", "，", "0", "1", "01", ".", "1.5", "e", "E+3", "\"", "\\", "\\n", "\\u4f60", "\\ud83d", "\\ude00", "/", "//", "/*", "*/", "*",
+                                                 " ", "\t", "\n", "\r\n", "\r", "\x01", "(", ")", "(//)", "]", "{", "}", "-", "=", "!", "<", "↑", "→", "extern", "\"cpp\"", "extern \"cpp\"{", "'", "#", "×", "😀", "\uFEFF"};
+        std::minstd_rand random(5);
+        for (int i = 0; i < 6000; ++i) {
+            std::string source;
+            for (size_t k = random() % 12; k-- > 0;) source += pieces[random() % pieces.size()];
+            compareLexers(source);
+        }
+
+        // 用它解析并执行，错误的位置也相同
+        rp::useRpFrontend = true;
+        check("import 几何 a=\"x\ny\" b↑2 print a print 几何.面积(b)//5", "x\ny\n2.0\n");
+        checkError("a=1\n b=)", "错误 2:4");
+        checkError("import 错误", "错误 2:7");
+        checkError("a=\"\\q\"", "错误 1:4 无效的转义序列");
+        rp::useRpFrontend = false;
+    }
+
+    std::string readFile(const std::filesystem::path& path) {
+        std::ifstream file(path, std::ios::binary);
+        return {std::istreambuf_iterator<char>(file), {}};
+    }
+
+    void testProject() {
+        writeFile("项目/主.rp", "import 甲 f r ↑{r=甲.加(1)+乙.加(1)} print f() print 甲.次数");
+        writeFile("项目/甲.rp", "↑ 次数 ↑ 加 x ↓,r ↑{次数↑ r=x+1}");
+        writeFile("项目/乙.rp", "↑ 加 x ↓,r ↑{r=甲.加(x)*10}");
+        writeFile("项目/丙.rp", "import 乙 ↑ 加 r ↑{r=乙.加(0)}");
+        const auto project = [](const std::vector<std::string>& files, const std::string& expected) {
+            ++total;
+            std::ostringstream output;
+            rp::Sources loaded{{files[0], readFile(files[0])}};
+            try {
+                rp::Interpreter(output).run(rp::parse(loaded, {files.begin() + 1, files.end()}));
+            } catch (const rp::Error& error) {
+                output << loaded[error.location.file].name << ":" << error.location.line << " " << error.what();
+            }
+            if (output.str().find(expected) != std::string::npos) return;
+            ++failures;
+            std::cerr << "失败: 项目 " << files[0] << "\n  期望: " << expected << "\n  实际: " << output.str() << '\n';
+        };
+        project({"项目/主.rp", "项目/甲.rp", "项目/乙.rp"}, "22\n2\n");
+        project({"项目/主.rp", "项目/甲.rp", "项目/主.rp", "项目/乙.rp", "项目/丙.rp"}, "22\n2\n");
+        project({"项目/主.rp", "项目/乙.rp", "项目/甲.rp"}, "项目/乙.rp:1 ");  // 乙在前面，看不到甲
+        project({"项目/主.rp", "项目/丙.rp", "项目/甲.rp", "项目/乙.rp"}, "22\n2\n");  // 丙先导入了乙
+        project({"项目/主.rp", "项目/甲.rp", "项目/没有.rp"}, "找不到模块 项目/没有.rp");
+    }
+
     void testModules() {
         writeFile("几何.rp", R"(import 常量 // 只在这个文件中可用
 ↑ 次数=0
@@ -2369,11 +2448,6 @@ set2({"c":7}) print t j={"k":["x"]} m.push(j.k) print j p=1 q=2 m.swap2(p,q) pri
         checkError("a↑b↑ )", "1:6 ");
         checkError("a=1\n变量 )", "2:4 ");
         checkError("a=\"\xff\"", "UTF-8");
-    }
-
-    std::string readFile(const std::filesystem::path& path) {
-        std::ifstream file(path, std::ios::binary);
-        return {std::istreambuf_iterator<char>(file), {}};
     }
 
     void testNetwork() {
@@ -2727,7 +2801,9 @@ int main(int argc, char* argv[]) {
     testInterface();
     testCpp();
     testSyntaxErrors();
+    testProject();
     if (argc > 1) testDocument(document);
+    testFrontend();
     if (argc > 3) {
         ::setenv("RP_CXXFLAGS", "-DRP_COMPILED", 1);  // 使 C++ 重新编译，其中的全局变量从头开始
         testCompiled(argv[2], argv[3]);

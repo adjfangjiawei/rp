@@ -552,6 +552,14 @@ namespace rp {
             return arrayOf({{None{}}, {std::string(outcome.failure->what())}, {static_cast<long long>(outcome.failure->location.line)}});
         }
 
+        // C++ 代码在第几个字符处遇到没有配对的 }，没有时为 none
+        Value cppEnd(Arguments& arguments, Location location) {
+            const std::string source = text(arguments[0], location);
+            const size_t end = findCppEnd(source, 0);
+            if (end == std::string::npos) return {None{}};
+            return {static_cast<long long>(std::count_if(source.begin(), source.begin() + static_cast<std::ptrdiff_t>(end), [](char c) { return (c & 0xC0) != 0x80; }))};
+        }
+
         // 字节变成字符串，不是 UTF-8 的部分成为 �，用于从网络来的内容
         Value decode(Arguments& arguments, Location location) {
             const std::string_view source = bytes(arguments[0], location).view();
@@ -797,6 +805,7 @@ namespace rp {
             {"_watched", 1, 1, true, watched},
 
             {"_try", 3, 3, false, tryCall},
+            {"_cppend", 1, 1, true, cppEnd},
             {"_decode", 1, 1, true, decode},
 
             {"_dial", 4, 4, true, dial},

@@ -1,0 +1,49 @@
+// 标准库：编辑器的插件。一个结构体就是一个插件：公有的函数是命令和各种事件，公有的变量说明它有哪些命令、快捷键等。
+// 插件是单独的进程，出错或停不下来都不影响编辑器。两者用标准输入输出通信，每行一个 JSON，写法见 Android/README.md
+
+struct 插件{
+    ↑
+    target; members={}
+    tell x ↓{print "@rp "+str([x])}
+    start x ↓{
+        target=x members=x.form().members
+        m={"title":x.name(),"functions":{}} a=pairs(members)
+        while i:0→len(a){
+            name=a[i][0] v=a[i][1]
+            if v.public==true{
+                if has(v,"params"){
+                    p=pairs(v.params) inputs=[] while j:0→len(p){if p[j][1]="↓"{inputs←←←p[j][0]}}
+                    m.functions[name]={"inputs":inputs,"output":len(p)>len(inputs)}
+                } else _in(name,{"title","commands","keys","snippets","files","theme"}){m[name]=x.member(name)}
+            }
+        }
+        tell(m)
+    }
+    // 直到编辑器不再发来请求
+    run{while going=1;going{line=input("") if line=none{going=0} else line!=""{answer(parse(line))}}}
+    // q 是 {"id":编号,"call":函数,"with":{参数名:值}}
+    answer q ↓{
+        r={"id":q.id} x=perform(q.call,q.with)
+        if x.ok{if x.value!=none{r.value=x.value}} else{r.error=x.error r.line=x.line}
+        tell(r)
+    }
+    perform name ↓,given ↓,r ↑{
+        if name="highlight"{r=paint(given.lines)} else has(members,name)=0{r={"ok":0,"error":"没有函数 "+name,"line":0}} else{r=apply(name,given)}
+    }
+    apply name ↓,given ↓,r ↑{
+        f=target.member(name) p=pairs(f.form().params) args=[]
+        while i:0→len(p){if p[i][1]="↓"{args←←←get(given,p[i][0])}}
+        r=attempt(f,args)
+    }
+    // 逐行着色，得到各行的 [[颜色,文字]…]
+    paint lines ↓,r ↑{
+        a=[] f=target.member("highlight") state=0 i=0 n=len(lines) two=count(values(f.form().params),"↑")>1
+        while i<n{
+            r=attempt(f,[lines[i],state]) v=r.value
+            if r.ok=0{i=n} else{if two{a[i]=v[0] state=v[1]} else{a[i]=v} i↑}
+        }
+        if n=0{r={"ok":1}} r.value=a
+    }
+    ↑
+}
+plugin x ↓{h=插件() h.start(_site(x)) h.run()}

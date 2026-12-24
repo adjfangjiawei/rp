@@ -115,6 +115,12 @@ _callable f ↓{if (type(f)!="meta")*(type(f)!="C++ 函数"){error("参数应为
 map x ↓,f ↓,r ↑{_callable(f) r=array(x) while i:0→len(r){r[i]=f.call(r[i])}}
 filter x ↓,f ↓,r ↑{_callable(f) a=array(x) r=[] while i:0→len(a){if f.call(a[i]){r←←←a[i]}}}
 reduce x ↓,f ↓,s ↓,r ↑{_callable(f) a=array(x) r=s while i:0→len(a){r=f.call(r,a[i])}}
+// 执行 f，出错时不停止程序。r.ok 为 1 时 r.value 是结果，否则 r.error 是原因，r.line 是出错的行；出错之前的修改保留
+attempt f ↓,r ↑{r=attempt(f,[])}
+attempt f ↓,x ↓,r ↑{
+    _callable(f) _items(x) out=1 if type(f)="meta"{out=has(values(f.form().params),"↑")}
+    a=_try(f,array(x),out) r={"ok":1,"value":a[0],"error":"","line":0} if len(a)→1{r.ok=0 r.error=a[1] r.line=a[2]}
+}
 
 // ---- 对象：{k:v} 以变量 k 的值为键，←←← 把它加入对象 ----
 

@@ -14,6 +14,7 @@
 
 #include "Cpp.h"
 #include "Lexer.h"
+#include "Frontend.h"
 #include "Library.h"
 
 namespace rp {
@@ -74,6 +75,7 @@ namespace rp {
             Sources& sources;
             std::map<std::filesystem::path, Module> loaded;
             Program pending;  // 建立实例的语句，被依赖的模块在前
+            std::vector<std::filesystem::path> files = {};  // 项目中的其他文件，不必写 import
         };
 
         class Parser {
@@ -83,10 +85,30 @@ namespace rp {
 
             explicit Parser(const std::string& source, Library* library = nullptr) : tokens(tokenize(source)), library(library) {}
             Parser(Modules& modules, size_t file)
-                : tokens(tokenize(modules.sources[file].text, static_cast<int>(file))), library(nullptr), modules(&modules), file(file) {}
+                : tokens((useRpFrontend ? tokenizeWithRp : tokenize)(modules.sources[file].text, static_cast<int>(file))), library(nullptr), modules(&modules), file(file) {}
+
+            static std::vector<FunctionForm> functionForms() {
+                std::vector<FunctionForm> result;
+                for (const Library* library : {&sharedLibrary<true>(), &sharedLibrary<false>()}) {
+                    for (const auto& [name, versions] : *library) {
+                        if (name[0] == '_') continue;
+                        for (const auto& [count, function] : versions) {
+                            FunctionForm form{name, {}};
+                            for (const Function::Parameter& parameter : function->parameters) {
+                                if (!parameter.output) form.inputs.push_back(parameter.name);
+                            }
+                            result.push_back(std::move(form));
+                        }
+                    }
+                }
+                return result;
+            }
 
             Program run() {
-                Program program = parseStatements();
+                importFiles();
+                Program program;
+                if (modules) program = std::exchange(modules->pending, {});
+                for (Stmt& stmt : parseStatements()) program.push_back(std::move(stmt));
                 if (peek().kind != TokenKind::End) fail("多余的 '}'");
                 finish();
                 return program;
@@ -98,6 +120,7 @@ namespace rp {
                 definition->name = definition->init.name = name;
                 definition->init.location = peek().location;
                 module = definition.get();
+                importFiles();
                 parseMembers(*definition);
                 finish();
                 return definition;
@@ -764,7 +787,27 @@ namespace rp {
                         throw Error(target.location, "'" + name + "' 不能作名字，应写作 名字=import \"" + target.text + "\"");
                     }
                 }
-                const Module& loaded = load(std::filesystem::path(modules->sources[file].name).parent_path() / path, target.location);
+                useModule(name, load(std::filesystem::path(modules->sources[file].name).parent_path() / path, target.location), location);
+            }
+
+            // 项目中的文件不必写 import；一个文件能使用排在它前面的，主程序能使用全部
+            std::set<std::string> implicit;
+            void importFiles() {
+                if (!modules) return;
+                std::error_code error;
+                for (const std::filesystem::path& path : modules->files) {
+                    if (std::filesystem::equivalent(path, modules->sources[file].name, error)) return;
+                    const auto entry = modules->loaded.find(std::filesystem::canonical(path, error));
+                    if (entry != modules->loaded.end() && !entry->second.structure) continue;  // 是它在导入这个文件
+                    const Module& loaded = load(path, {1, 1, static_cast<int>(file)});
+                    useModule(path.stem().string(), loaded, {1, 1, static_cast<int>(file)});
+                    implicit.insert(path.stem().string());
+                }
+            }
+
+            void useModule(const std::string& name, const Module& loaded, Location location) {
+                const auto existing = scope->names.find(name);
+                if (existing != scope->names.end() && existing->second.variable == loaded.variable && implicit.erase(name)) return;  // 项目中的文件又写了 import
                 define(name, {nullptr, loaded.structure, nullptr, {}, loaded.variable}, location);
                 // 此后定义的函数都能使用
                 globals.insert(loaded.variable);
@@ -2327,13 +2370,18 @@ namespace rp {
 
     }  // namespace
 
-    Program parse(Sources& sources) {
-        Modules modules{sources, {}, {}};
+    Program parse(Sources& sources) { return parse(sources, {}); }
+
+    Program parse(Sources& sources, const std::vector<std::string>& files) {
+        Modules modules{sources, {}, {}, std::vector<std::filesystem::path>(files.begin(), files.end())};
         std::error_code error;
         const std::filesystem::path main = std::filesystem::canonical(sources[0].name, error);
         if (!error) modules.loaded.try_emplace(main);  // 主程序不能作为模块
+        std::erase_if(modules.files, [&](const std::filesystem::path& path) { return std::filesystem::equivalent(path, main, error); });
         return Parser(modules, 0).run();
     }
+
+    std::vector<FunctionForm> libraryFunctions() { return Parser::functionForms(); }
 
     Program parse(const std::string& source) {
         Sources sources{{"", source}};

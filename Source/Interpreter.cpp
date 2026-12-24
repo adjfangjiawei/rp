@@ -26,6 +26,8 @@ namespace rp {
         }
     }
 
+    Value Interpreter::valueOf(const std::string& variable) { return evaluate(Expr{{}, Path{variable, {}, {}}}); }
+
     void Interpreter::execute(const Program& program) {
         for (const Stmt& stmt : program) execute(stmt);
     }

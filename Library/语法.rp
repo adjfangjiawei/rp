@@ -1,0 +1,164 @@
+// 标准库：rp 语言自己的语法。编译器前端从这里开始用 rp 写，编辑器的着色也用同一份规则。
+// 与 Source/Lexer.cpp 的结果必须完全相同，Tests/RpTests.cpp 用全部用例比较两者
+
+// ---- 字符 ----
+
+// 1 可用于名字，2 数字，3 空白，4 箭头，5 引号，6 斜线，7 换行，其余为 0
+_kinds r ↑{
+    global kinds={"\t":3,"\r":3," ":3,"↑":4,"↓":4,"←":4,"→":4,"\"":5,"/":6,"\n":7}
+    if len(kinds)=10{
+        while i:97→123{kinds[chr(i)]=1 kinds[chr(i-32)]=1} kinds["_"]=1 while i:48→58{kinds[chr(i)]=2}
+    }
+    r=kinds
+}
+// 标识符可以使用中文等文字，但不能含有箭头、数学符号和中文标点
+_isletter c ↓,r ↑{
+    k=0 if c!=""{k=ord(c)}
+    r=(k>=170)*(k!=215)*(k!=247)*(k!=65279) if r*(k>=8192){
+        r=((k<=11263)+(12288<=k<=12292)+(12296<=k<=12320)+(65280<=k<=65295)+(65306<=k<=65312)+(65339<=k<=65344)+(65371<=k<=65381))==0
+    }
+}
+
+// ---- 切分 ----
+
+// 把 text 切成 [[类别,文字]…]，连起来就是原文。类别为 词 数 串 注 空 符 箭 码；从状态 state 开始，结束时为 end：
+// 0 普通，1 在字符串中，2 在块注释中，3 以上在 extern "cpp"{…} 中，(state-3)//2 是花括号的层数减一，有余数时在块注释中。
+// whole 为 1 时 text 是整个文件，C++ 代码成为一段 码；否则是一行，C++ 代码也分成各种类别，其中的单词为 码
+_scan text ↓,state ↓,whole ↓,r ↑,end ↑{
+    global kinds={} if len(kinds)=0{kinds=_kinds()}
+    r=[] c=array(text) n=len(c) c←←←"" c←←←"" c←←←""
+    a="" b="" d=""           // 最近的三个 token
+    tight=0 dot=0            // 紧挨着的前一个是不是操作数；最近的 token 是不是点号
+    while i<n{
+        t=c[i]
+        if state=0{
+            k=kinds[t] if (k==0)*(t>"~"){k=_isletter(t) kinds[t]=k}
+            i↑
+            if k=1{
+                while going=1;going{q=c[i] going=0<kinds[q]<3 if (going==0)*(q>"~"){going=_isletter(q)} if going{t↑q i↑}}
+                r←←←["词",t] tight=1 a=b b=d d=t dot=0
+            } else k=3{
+                while kinds[c[i]]=3{t↑(c[i]) i↑} r←←←["空",t] tight=0
+            } else k=7{r←←←["空",t] tight=0} else k=2{
+                while kinds[c[i]]=2{t↑(c[i]) i↑}
+                if dot=0{  // 点号后是下标，a.0.1 不能把 0.1 当成小数
+                    if (c[i]==".")*(kinds[c[i+1]]==2){t↑"." i↑ while kinds[c[i]]=2{t↑(c[i]) i↑}}
+                    if (c[i]=="e")+(c[i]=="E"){
+                        s=(c[i+1]=="+")+(c[i+1]=="-")
+                        if kinds[c[i+1+s]]=2{while 0→s+1{t↑(c[i]) i↑} while kinds[c[i]]=2{t↑(c[i]) i↑}}
+                    }
+                }
+                r←←←["数",t] tight=1 a=b b=d d=t dot=0
+            } else k=4{r←←←["箭",t] tight=0 a=b b=d d=t dot=0} else k=5{
+                state=1 begin=1
+            } else k=6{
+                q=c[i]
+                if q="/"{
+                    // 紧跟在操作数之后，且后面紧接另一个操作数时是整除，否则是注释；(//) 是重载整除的函数
+                    q=c[i+1] divide=(d=="(")*(q==")")*(len(r)>0) if divide{divide=r[len(r)-1][1]=="("}
+                    if (divide==0)*tight{divide=(q=="(")+(q=="-")+(0<kinds[q]<3) if (divide==0)*(q>"~"){divide=_isletter(q)}}
+                    if divide{i↑ r←←←["符","//"] a=b b=d d="//" dot=0} else{
+                        while (i<n)*(c[i]!="\n"){t↑(c[i]) i↑} r←←←["注",t]
+                    }
+                    tight=0
+                } else q="*"{i↑ state=2 r←←←["注","/*"]} else{r←←←["符",t] tight=0 a=b b=d d=t dot=0}
+            } else{
+                q=c[i] if ((q=="=")*((t=="=")+(t=="!")+(t=="<")+(t==">")))+((t=="*")*(q=="*")){t↑q i↑}
+                if (t=="{")*(d=="\"")*(b=="extern")*(a!="."){
+                    r←←←["符",t]
+                    if whole{s=c s=join(s←←i) q=_cppend(s) if q=none{q=0-1 i=n r←←←["码",none]} else{r←←←["码",slice(s,0,q)] i↑q}} else{state=3}
+                } else{r←←←["符",t]}
+                tight=(t==")")+(t=="]") a=b b=d d=t dot=t=="."
+            }
+        } else state=1{
+            t="" if begin{t="\"" begin=0} while (i<n)*(c[i]!="\""){if c[i]="\\"{t↑(c[i]) i↑} if i<n{t↑(c[i]) i↑}}
+            if i<n{t↑"\"" i↑ state=0}
+            r←←←["串",t] if state=0{a=b b=d d="\"" tight=0 dot=0}  // 字符串只记作引号
+        } else (state==2)+(state>3)*(state%2==0){
+            t="" while (i<n)*((c[i]!="*")+(c[i+1]!="/")>0){t↑(c[i]) i↑}
+            if i<n{t↑"*/" i↑2 if state=2{state=0} else{state↓}}
+            r←←←["注",t] tight=0
+        } else{_scancpp(c,i,n,state,r)}
+    }
+    if begin{r←←←["串","\""]}
+    end=state
+}
+// 一行中的一段 C++ 代码
+_scancpp c ↑,i ↑,n ↑,state ↑,r ↑{
+    global kinds={} if len(kinds)=0{kinds=_kinds()}
+    t=c[i] k=kinds[t] i↑
+    if k=1{while 0<kinds[c[i]]<3{t↑(c[i]) i↑} r←←←["码",t]} else k=2{
+        while (0<kinds[c[i]]<3)+(c[i]==".")+(c[i]=="'"){t↑(c[i]) i↑} r←←←["数",t]
+    } else k=3{while kinds[c[i]]=3{t↑(c[i]) i↑} r←←←["空",t]} else (t=="\"")+(t=="'"){
+        q=t while (i<n)*(c[i]!=q){if c[i]="\\"{t↑(c[i]) i↑} t↑(c[i]) i↑} if i<n{t↑q i↑} r←←←["串",t]
+    } else (t=="/")*(c[i]=="/"){while i<n{t↑(c[i]) i↑} r←←←["注",t]} else (t=="/")*(c[i]=="*"){
+        i↑ state↑ r←←←["注","/*"]
+    } else t="{"{state↑2 r←←←["符",t]} else t="}"{state↓2 if state<3{state=0} r←←←["符",t]} else{r←←←["符",t]}
+}
+
+// ---- 词法分析 ----
+
+// 每个 token 是 [类别,内容,行,列,前面是否有空白,结尾的行]，类别为 词 数 串 符，最后一个是 尾。
+// 有错误时最后一个是 错，内容为原因
+tokens source ↓,r ↑{
+    _text(source)
+    global symbols=set("↑↓→←=<>+-*/%(){}[],:;.@")+{"==","!=","<=",">=","//","**"}
+    if starts(source,chr(65279)){source=slice(source,1)}
+    _scan(source,0,1,p,state)
+    r=[] line=1 column=1 n=len(p)
+    while i=0;i<n{
+        k=p[i][0] t=p[i][1] at=line from=column i↑
+        if k="空"{spaced=1 if t="\n"{line↑ column=1} else{column↑(len(t))}} else k="注"{
+            spaced=1
+            if t="/*"{  // 其余部分是下一段
+                t="" if i<n{t=p[i][1] i↑} column↑2 _advance(t,line,column)
+                if (i>=n)*(state==2){r←←←["错","注释没有结束",at,from,1,at] i=n k="错"}
+            } else{column↑(len(t))}
+        } else{
+            if k="串"{
+                _unquoted(t,line,column,bad,s) t=s
+                if bad!=""{k="错" t=bad if line=0{
+                    line=at column=from if spanning{t=t+"，也可能是第 "+str(spanning)+" 行开始的字符串漏写了结尾的引号"}
+                } at=line from=column} else line!=at{spanning=at}
+            } else k="码"{
+                if t=none{r=r→→ k="错" t="extern \"cpp\" 的 '{' 没有配对的 '}'" at=open[0] from=open[1]} else{k="串" spaced=0 _advance(t,line,column)}
+            } else k="数"{
+                column↑(len(t)) if len(t)→1{c=array(t) if (c[0]=="0")*("0"<=c[1]<="9")*(before!="."){k="错" t="数字不能以 0 开头"}}
+            } else k!="词"{
+                k="符" open=[at,from] column↑(len(t)) if _in(t,symbols)=0{k="错" t="无法识别的字符 '"+t+"'"}
+            } else{column↑(len(t))}
+            if k="错"{i=n} before="" if k="符"{before=t}
+            r←←←[k,t,at,from,spaced,line] spaced=0
+        }
+    }
+    if k!="错"{r←←←["尾","",line,column,spaced,line]}
+}
+_advance t ↓,line ↑,column ↑{p=split(t,"\n") n=len(p)-1 if n{line↑n column=1} column↑(len(p[n]))}
+// t 是带引号的原文，得到字符串的内容。有错误时 bad 是原因，line、column 是它的位置；没有结束时 line 为 0
+_unquoted t ↓,line ↑,column ↑,bad ↑,r ↑{
+    global plain={"\"":"\"","\\":"\\","/":"/","b":chr(8),"f":chr(12),"n":"\n","r":"\r","t":"\t"}
+    c=array(t) n=len(c) c←←←"" i=1 column↑ part=[] bad="" open=1
+    while (i<n)*(bad==""){
+        q=c[i]
+        if q="\""{open=0 i↑ column↑} else q="\\"{
+            e=c[i+1] size=2
+            if e="u"{
+                k=_hex4(c,i+2) size=6 if k←0{bad="\\u 后应为4位十六进制数"} else 55296<=k<56320{
+                    low=0-1 if (c[i+6]=="\\")*(c[i+7]=="u"){low=_hex4(c,i+8) size=12 if low←0{bad="\\u 后应为4位十六进制数"}}
+                    if 56320<=low<57344{k=65536+(k-55296)*1024+low-56320} else bad=""{bad="无效的 Unicode 代理对"}
+                } else 56320<=k<57344{bad="无效的 Unicode 代理对"}
+                if bad=""{part←←←chr(k)}
+            } else has(plain,e)*(e!=""){part←←←plain[e]} else{bad="无效的转义序列"}
+            if bad=""{i↑size column↑size}
+        } else q="\n"{part←←←q i↑ line↑ column=1} else (q=="\r")*(c[i+1]=="\n"){i↑ column↑} else q<" "{bad="字符串中的控制字符必须转义"} else{
+            part←←←q i↑ column↑
+        }
+    }
+    if open*(bad==""){bad="字符串没有结束" line=0}
+    r=join(part)
+}
+// 从 i 开始的 4 位十六进制数，不是时为 -1
+_hex4 c ↓,i ↓,r ↑{
+    global digits={"0":0,"1":1,"2":2,"3":3,"4":4,"5":5,"6":6,"7":7,"8":8,"9":9,"a":10,"b":11,"c":12,"d":13,"e":14,"f":15}
+    while j:0→4{q=lower(c[i+j]) if (q!="")*has(digits,q){r=r*16+digits[q]} else{r=0-10000000}} if r←0{r=0-1}
+}
