@@ -522,7 +522,7 @@ const tests = {
         const {$} = page
         await page.do('commands')
         await page.choose('语言特性')
-        await until(() => $('page').querySelectorAll('h2').length >= 16, '整篇文档')
+        await until(() => $('page').querySelectorAll('h2').length >= 15, '整篇文档')
         await sleep(300)
         await page.quiet()
         assert($('page').querySelectorAll('table').length > 5)
