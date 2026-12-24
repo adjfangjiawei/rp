@@ -42,3 +42,11 @@ jobs:
           arch: x86_64
           target: google_apis
           script: python3 Android/Tests/device.py
+        env: {SCREENSHOTS: Build/screenshots}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: screenshots, path: Build/screenshots, if-no-files-found: ignore}
+      - name: 临时
+        run: |
+          sudo apt-get install -y imagemagick > /dev/null
+          for i in 1 2 3 4 5; do convert Build/screenshots/$i.png -resize 420x -colors 24 PNG8:s.png; base64 -w0 s.png > s.txt; echo "::notice title=$i::$(cat s.txt)"; done

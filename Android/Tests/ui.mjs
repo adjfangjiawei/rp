@@ -19,7 +19,7 @@ async function until(condition, what) {
 // 打开界面；storage 为上次保存的设置
 function start(storage = {}) {
     const errors = []
-    const {window} = new JSDOM(fs.readFileSync(path.join(assets, 'index.html'), 'utf8').replace(/<script.*<\/script>\n/g, '').replace(/<link.*>/, ''),
+    const {window} = new JSDOM(fs.readFileSync(path.join(assets, 'index.html'), 'utf8').replace(/<script[^]*<\/script>\n/, '').replace(/<link.*>/, ''),
         {url: 'https://rp.test/', runScripts: 'outside-only', pretendToBeVisual: true})
     window.addEventListener('error', event => errors.push(event.error ?? event.message))
     window.matchMedia = () => ({matches: false, addEventListener() {}})

@@ -71,5 +71,9 @@
 <script src="editor.js"></script>
 <script src="markdown.js"></script>
 <script src="ide.js"></script>
+<script>
+// 过旧的 WebView 不能解析上面的文件
+if (!window.ide) document.body.textContent = '系统的 WebView 版本过低，请在应用商店更新“Android System WebView”或 Chrome 到 87 或更高版本。'
+</script>
 </body>
 </html>

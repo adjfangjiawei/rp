@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """在已连接的手机或模拟器上安装并操作应用：python3 Android/Tests/device.py [rp.apk]。会先卸载原有的应用，其中的程序也会删除。"""
+import os
 import re
 import subprocess
 import sys
@@ -48,10 +49,22 @@ def tap(node):
     adb('shell', 'input', 'tap', str((left + right) // 2), str((top + bottom) // 2))
 
 
+def picture(name):
+    """设置了 SCREENSHOTS 时，把屏幕保存到该目录"""
+    directory = os.environ.get('SCREENSHOTS')
+    if not directory:
+        return
+    os.makedirs(directory, exist_ok=True)
+    with open(os.path.join(directory, name + '.png'), 'wb') as output:
+        subprocess.run(['adb', 'exec-out', 'screencap', '-p'], check=True, stdout=output, timeout=60)
+
+
 adb('uninstall', PACKAGE, check=False)
 adb('install', '-r', sys.argv[1] if len(sys.argv) > 1 else 'Build/Android/rp.apk')
 adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/rp.ide.MainActivity')
 wait('main.rp', '打开编辑器')
+time.sleep(2)
+picture('1')
 tap(wait('▶', '运行按钮'))
 wait('运行中', '控制台')
 wait('main.rp', '程序名')
@@ -61,16 +74,22 @@ adb('shell', 'input', 'text', 'Tom')
 tap(wait('发送', '发送按钮'))
 wait('你好，Tom', '输入送到程序')
 wait('程序结束', '程序结束')
+picture('2')
 adb('shell', 'input', 'keyevent', 'BACK')
 time.sleep(1)
 if any('程序结束' in word for node in nodes() for word in words(node)):
     adb('shell', 'input', 'keyevent', 'BACK')  # 第一次只收起了键盘
 tap(wait('☰', '返回编辑器'))
 tap(wait('📁 示例', '文件列表'))
-tap(wait('界面.rp', '示例目录'))
+entry = wait('界面.rp', '示例目录')
+picture('3')
+tap(entry)
 wait('示例/界面.rp', '打开示例')
+picture('4')
 tap(wait('▶', '运行按钮'))
 wait('合计 96', '程序的界面')
+time.sleep(1)
+picture('5')
 adb('shell', 'input', 'keyevent', 'BACK')
 wait('一共 3 笔', '关闭界面后程序继续')
 adb('shell', 'am', 'force-stop', PACKAGE)
