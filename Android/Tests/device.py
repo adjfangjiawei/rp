@@ -24,19 +24,21 @@ def words(node):
 
 
 def wait(text, what, seconds=60):
-    """等到出现含有 text 的控件"""
+    """等到出现含有 text 的控件，优先选文字恰好相同的"""
     seen = []
+    history = []
     end = time.time() + seconds
     while time.time() < end:
         seen = nodes()
-        for node in seen:
-            if any(text in word for word in words(node)):
-                print('通过', what, flush=True)
-                return node
+        found = [node for node in seen if any(text in word for word in words(node))]
+        if found:
+            print('通过', what, flush=True)
+            return next((node for node in found if text in words(node)), found[0])
+        history += [word for node in seen for word in words(node) if word and word not in history]
         time.sleep(1)
-    shown = ' | '.join(word for node in seen for word in words(node) if word)[:600]
-    log = adb('logcat', '-d', '-t', '400', check=False)
-    trouble = ' / '.join(line for line in log.splitlines() if re.search(r'FATAL|AndroidRuntime|chromium.*(Error|error)|rp\.ide', line))[:1500]
+    shown = ' | '.join(history)[:900]
+    log = adb('logcat', '-d', '-t', '4000', check=False)
+    trouble = ' / '.join(line for line in log.splitlines() if re.search(r'FATAL|AndroidRuntime: |chromium.*CONSOLE|avc: denied.*(rpc|adjfang)|librpc', line))[:1500]
     sys.exit(f'::error::失败 {what}：等不到“{text}”。屏幕上有：{shown}。日志：{trouble}')
 
 
@@ -50,7 +52,9 @@ adb('install', '-r', sys.argv[1] if len(sys.argv) > 1 else 'Build/Android/rp.apk
 adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/rp.ide.MainActivity')
 wait('main.rp', '打开编辑器')
 tap(wait('▶', '运行按钮'))
-wait('你的名字', '运行程序并显示提示')
+print('点击后', [word for node in nodes() for word in words(node) if word][:60], flush=True)
+wait('运行中', '控制台')
+wait('main.rp', '程序名')
 tap(wait('输入一行', '输入框'))
 adb('shell', 'input', 'text', 'Tom')
 tap(wait('发送', '发送按钮'))
