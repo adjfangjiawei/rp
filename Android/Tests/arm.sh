@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # 没有 arm 的模拟器时，用 qemu-user 执行 APK 中 arm 的 rpc 和 g++：arm.sh <架构> <安卓 7 的 system.img>
-# 先运行 Android/build.sh。需要 qemu-user-static 和 debugfs
+# 先运行 Android/build.sh。需要 qemu-user 和 debugfs
 set -euo pipefail
 abi=$1
 root=$(cd "$(dirname "$0")/../.." && pwd)
 case $abi in
-    arm64-v8a) qemu=qemu-aarch64-static library=lib64 linker=linker64 ;;
-    *) qemu=qemu-arm-static library=lib linker=linker ;;
+    arm64-v8a) qemu=qemu-aarch64 library=lib64 linker=linker64 ;;
+    *) qemu=qemu-arm library=lib linker=linker ;;
 esac
+command -v $qemu > /dev/null || qemu=$qemu-static
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/system/bin" "$work/system/$library" "$work/lib" "$work/gcc" "$work/tmp"

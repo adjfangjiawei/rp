@@ -57,14 +57,14 @@ jobs:
           javac -encoding UTF-8 -d Build/java Android/java/rp/ide/{Compiler,Files,Host,Runner}.java Android/Tests/rp/ide/HostTest.java
           java -cp Build/java rp.ide.HostTest Build/bin/rpc | tee Build/host.log
       - uses: actions/download-artifact@v4
-        with: {path: Build/Android/gcc}  # 每个架构一个目录
+        with: {path: Build/Android/gcc, merge-multiple: true}
       - name: 构建 APK
         run: |
           sdkmanager=$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager
           ndk=$($sdkmanager --list | grep -o 'ndk;29\.[0-9.]*' | sort -V | tail -1)
           yes | $sdkmanager "$ndk" "platforms;android-34" > /dev/null
           echo "$ndk"
-          ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${ndk#ndk;} Android/build.sh > build.log 2>&1 && cat build.log || {
+          ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${ndk#ndk;} Android/build.sh > build.log 2>&1 && cat build.log && unzip -l Build/Android/rp.apk 'assets/gcc/*' || {
             cat build.log
             echo "::error::$(grep -E 'error|Error' -A3 build.log | head -40 | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g')"
             exit 1
@@ -73,7 +73,7 @@ jobs:
         with: {name: rp.apk, path: Build/Android/rp.apk}
       - name: 用 qemu 试用 arm 上的 g++
         run: |
-          sudo apt-get update -q && sudo apt-get install -qy qemu-user-static
+          sudo apt-get update -q && sudo apt-get install -qy qemu-user e2fsprogs || sudo apt-get install -qy qemu-user-static e2fsprogs
           for abi in arm64-v8a armeabi-v7a; do
             yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "system-images;android-24;default;$abi" > /dev/null
             Android/Tests/arm.sh $abi $ANDROID_HOME/system-images/android-24/default/$abi/system.img > arm.log 2>&1 && cat arm.log || {
