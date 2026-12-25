@@ -2,14 +2,23 @@
 // 两边的 C++ 标准库可能不同（如安卓上），所以中间只有 C 的类型：值以 RpValue* 表示，操作都在 RpHost 的函数表中，异常不越过边界
 #pragma once
 
+// 内部代码（编译器自身）只用前面的 C 结构体与 rp::error：定义 RP_BRIDGE_LIGHT 时只含核心段，
+// 后面的 rp::value 模板与重型标准头只供编入程序的 extern "cpp" 代码，内部每个文件不必重复解析1300多行模板
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <exception>
+#include <string>
+#include <string_view>
+#include <type_traits>
+#include <utility>
+
+#ifndef RP_BRIDGE_LIGHT
 #include <array>
 #include <cmath>
-#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <deque>
-#include <exception>
 #include <functional>
 #include <iostream>
 #include <limits>
@@ -19,16 +28,13 @@
 #include <optional>
 #include <set>
 #include <stdexcept>
-#include <string>
-#include <string_view>
 #include <tuple>
-#include <type_traits>
 #include <typeinfo>
 #include <unordered_map>
 #include <unordered_set>
-#include <utility>
 #include <variant>
 #include <vector>
+#endif
 
 // 编译选项可能定义了一个字母的宏，如 -DN=3，不能影响这里的模板参数
 #pragma push_macro("A")
@@ -147,6 +153,27 @@ namespace rp_bridge {
     struct Access;
     template <class T>
     concept Integer = std::is_integral_v<T> && !std::is_same_v<T, bool> && !std::is_same_v<T, char>;
+    // 开头的字符占几个字节，不是 UTF-8 时为 0（内部 Runtime.cpp 也要用，故放在核心段）
+    inline std::size_t characterSize(std::string_view text) {
+        const auto byte = [&](std::size_t i) { return static_cast<unsigned char>(text[i]); };
+        const unsigned lead = byte(0);
+        const std::size_t size = lead < 0x80 ? 1 : lead >= 0xC2 && lead < 0xE0 ? 2 : lead >= 0xE0 && lead < 0xF0 ? 3 : lead >= 0xF0 && lead < 0xF5 ? 4 : 0;
+        if (size > text.size()) return 0;
+        for (std::size_t k = 1; k < size; ++k) {
+            if ((byte(k) & 0xC0) != 0x80) return 0;
+        }
+        // 过长的写法、代理对、超出范围的编码
+        const bool isWrong = (lead == 0xE0 && byte(1) < 0xA0) || (lead == 0xED && byte(1) > 0x9F) || (lead == 0xF0 && byte(1) < 0x90) || (lead == 0xF4 && byte(1) > 0x8F);
+        return isWrong ? 0 : size;
+    }
+    inline bool isText(std::string_view text) {
+        while (!text.empty()) {
+            const std::size_t size = characterSize(text);
+            if (size == 0) return false;
+            text.remove_prefix(size);
+        }
+        return true;
+    }
 }  // namespace rp_bridge
 
 namespace rp {
@@ -162,6 +189,12 @@ namespace rp {
         explicit error(std::string message) : message(std::move(message)) {}
         const char* what() const noexcept override { return message.c_str(); }
     };
+
+}  // namespace rp
+
+#ifndef RP_BRIDGE_LIGHT
+
+namespace rp {
 
     // 值与 C++ 类型 T 之间的转换。可以为自己的类型特化
     template <class T>
@@ -1430,27 +1463,6 @@ namespace rp_bridge {
     inline std::size_t position(std::optional<std::int64_t> index, std::size_t missing, std::size_t size) {
         return index ? static_cast<std::size_t>(std::clamp<std::int64_t>(*index, 0, static_cast<std::int64_t>(size))) : missing;
     }
-    // 开头的字符占几个字节，不是 UTF-8 时为 0
-    inline std::size_t characterSize(std::string_view text) {
-        const auto byte = [&](std::size_t i) { return static_cast<unsigned char>(text[i]); };
-        const unsigned lead = byte(0);
-        const std::size_t size = lead < 0x80 ? 1 : lead >= 0xC2 && lead < 0xE0 ? 2 : lead >= 0xE0 && lead < 0xF0 ? 3 : lead >= 0xF0 && lead < 0xF5 ? 4 : 0;
-        if (size > text.size()) return 0;
-        for (std::size_t k = 1; k < size; ++k) {
-            if ((byte(k) & 0xC0) != 0x80) return 0;
-        }
-        // 过长的写法、代理对、超出范围的编码
-        const bool isWrong = (lead == 0xE0 && byte(1) < 0xA0) || (lead == 0xED && byte(1) > 0x9F) || (lead == 0xF0 && byte(1) < 0x90) || (lead == 0xF4 && byte(1) > 0x8F);
-        return isWrong ? 0 : size;
-    }
-    inline bool isText(std::string_view text) {
-        while (!text.empty()) {
-            const std::size_t size = characterSize(text);
-            if (size == 0) return false;
-            text.remove_prefix(size);
-        }
-        return true;
-    }
     inline void append(rp::value&) {}
     template <class First, class... Rest>
     inline void append(rp::value& list, const First& first, const Rest&... rest) {
@@ -1474,6 +1486,8 @@ namespace library {
     using rp_bridge::list;
     using rp_bridge::position;
 }
+
+#endif  // RP_BRIDGE_LIGHT
 
 #pragma pop_macro("A")
 #pragma pop_macro("C")

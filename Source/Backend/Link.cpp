@@ -154,24 +154,35 @@ namespace rp::backend {
             return mark;
         }
 
-        // 把每个桥编成目标文件，内容相同的只编一次，返回它们的位置。编译与运行时编译桥的方式相同，只是现在就编好并链接进程序
+        // 把每个桥编成目标文件，内容相同的只编一次，返回它们的位置。编译与运行时编译桥的方式相同，只是现在就编好并链接进程序。
+        // 各桥互不依赖（临时文件各用各的编号，日志也按编号分开），并行编译（线程上限与 compileIrModules 相同）：
+        // 已有 IR 的在进程内编译，只有源码的启外部编译器子进程。任一失败在汇合后抛出第一个异常,
+        // 与原来串行逐个抛出时报错的内容一致，只是其余桥可能已经编完（结果在临时目录里，不影响正确性）
         std::vector<fs::path> compileBridges(const std::vector<Bridge>& bridges, const fs::path& directory, int level) {
             std::vector<fs::path> objects;
             if (bridges.empty()) return objects;
             writeFile(directory / "bridge.h", rp::cppBridge);
-            const std::string log = directory / "bridge-log";
+            struct Job {
+                const Bridge* bridge;
+                std::string number;
+                fs::path object;
+            };
+            std::vector<Job> jobs;
             std::set<std::string> seen;
             for (const Bridge& bridge : bridges) {
                 if (!seen.insert(bridge.source + '\0' + bridge.flags + '\0' + bridge.directory + '\0' + bridge.ir).second) continue;
+                const std::string number = std::to_string(jobs.size());
+                jobs.push_back(Job{&bridge, number, directory / ("bridge" + number + ".o")});
+                objects.push_back(jobs.back().object);
+            }
+            const auto runJob = [&](const Job& job) {
+                const Bridge& bridge = *job.bridge;
                 if (!bridge.ir.empty()) {
-                    const fs::path object = directory / ("bridge" + std::to_string(objects.size()) + ".o");
-                    compile(bridge.ir, object, level);
-                    objects.push_back(object);
-                    continue;
+                    compile(bridge.ir, job.object, level);
+                    return;
                 }
-                const std::string number = std::to_string(objects.size());
-                const fs::path source = directory / ("bridge" + number + ".cpp");
-                const fs::path object = directory / ("bridge" + number + ".o");
+                const fs::path source = directory / ("bridge" + job.number + ".cpp");
+                const std::string log = (directory / ("bridge-log" + job.number)).string();
                 std::string text = "#include \"bridge.h\"\n"
                                   "extern \"C\" void rp_prebuilt_register(const char* source, std::size_t size, const RpEntry* entries, std::size_t count);\n"
                                   "extern \"C\" void rp_prebuilt_register_ex(const char* source, std::size_t size, std::size_t index, const char* key, std::size_t keySize, RpEntry entry);\n"
@@ -183,7 +194,7 @@ namespace rp::backend {
                 if (!bridge.directory.empty()) arguments.insert(arguments.end(), {"-iquote", bridge.directory});
                 const std::vector<std::string> extra = splitWords(bridge.flags.c_str());
                 arguments.insert(arguments.end(), extra.begin(), extra.end());
-                arguments.insert(arguments.end(), {"-c", source.string(), "-o", object.string()});
+                arguments.insert(arguments.end(), {"-c", source.string(), "-o", job.object.string()});
                 // 某一类实例化编不出来时去掉那一段再编：先去签名式通用实例化（//[[rp-generic-b]] …），
                 // 再去运行期特化的预编译实例化（//[[rp-common]] …），最后去编译时定的具体实例化（//[[rp-inst]] …），
                 // 留固定参数的函数和转发式通用实例化
@@ -219,7 +230,34 @@ namespace rp::backend {
                     if (!stripped) stripped = strip(text, "//[[rp-inst]]\n", "//[[rp-inst-end]]\n");
                     if (!stripped) throw Failure("编译 extern \"cpp\" 失败（" + compiler + "）：" + failure);
                 }
-                objects.push_back(object);
+            };
+            unsigned workers = std::thread::hardware_concurrency();
+            if (workers == 0) workers = 2;
+            if (workers > 4) workers = 4;
+            if (jobs.size() < workers) workers = static_cast<unsigned>(jobs.size());
+            if (workers > 1) {
+                std::atomic<size_t> next{0};
+                std::exception_ptr failure;
+                std::mutex mutex;
+                const auto run = [&] {
+                    for (;;) {
+                        const size_t index = next.fetch_add(1);
+                        if (index >= jobs.size()) break;
+                        try {
+                            runJob(jobs[index]);
+                        } catch (...) {
+                            std::lock_guard guard(mutex);
+                            if (!failure) failure = std::current_exception();
+                        }
+                    }
+                };
+                std::vector<std::thread> threads;
+                for (unsigned worker = 1; worker < workers; ++worker) threads.emplace_back(run);
+                run();
+                for (std::thread& thread : threads) thread.join();
+                if (failure) std::rethrow_exception(failure);
+            } else {
+                for (const Job& job : jobs) runJob(job);
             }
             return objects;
         }

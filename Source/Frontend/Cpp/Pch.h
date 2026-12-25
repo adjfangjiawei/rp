@@ -1,44 +1,28 @@
 #pragma once
-// 预编译头：前端各源文件共用的头文件，只解析一次，避免每个文件重复解析
+// 预编译头：前端各源文件共用的头文件，只解析一次，避免每个文件重复解析。
+// 只放各文件确实共用的项目头与常用标准头，其余由各 .cpp 自己包含（构建实测：
+// 全量标准头的大 PCH 在 g++ 下建起来比省下的解析更贵，故只在 clang 下用这个 PCH）
 
-// 项目自己的头文件
 #include "AST.h"
 #include "Bridge.h"
 #include "Bytes.h"
 #include "Cpp.h"
 #include "Error.h"
 #include "Path.h"
+#include "Runtime.h"
 #include "Value.h"
 
-// 标准头文件
 #include <algorithm>
-#include <array>
-#include <atomic>
-#include <bit>
-#include <cctype>
-#include <charconv>
-#include <cmath>
-#include <cstddef>
 #include <cstdint>
 #include <deque>
-#include <exception>
 #include <filesystem>
-#include <fstream>
 #include <functional>
-#include <initializer_list>
-#include <iostream>
-#include <iterator>
-#include <limits>
 #include <map>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <set>
-#include <sstream>
-#include <stdexcept>
 #include <string>
 #include <string_view>
-#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>

@@ -585,7 +585,7 @@ namespace rp {
             if (segment.kind == Segment::Word) {
                 if (Member* member = object.findVariable(segment.text)) return member;
             }
-            return object.findKey(segment.text);
+            return object.findKey(segment.shown());
         }
 
         // 路径以 ."hello" 结尾，或以匹配到已绑定的变量键的 .hello 结尾时，指的是键名本身
@@ -1990,16 +1990,21 @@ namespace rp {
         segment.index = nullptr;
         if (auto* text = std::get_if<std::string>(&index.data)) {
             segment.kind = Segment::Key;
+            segment.numbered = false;
             segment.text = *text;
             return;
         }
         auto* number = std::get_if<long long>(&index.data);
         auto* item = std::get_if<Enum>(&index.data);  // 枚举用它的整数值
         if (!number && !item) throw Error(location, std::string("数组下标不能是") + index.typeName());
-        segment.text = std::to_string(number ? *number : item->value());
+        segment.kind = Segment::Index;
+        segment.number = number ? *number : item->value();
+        segment.numbered = true;
+        segment.text.clear();
     }
 
     long long Runtime::indexOf(const Segment& segment, Location location) {
+        if (segment.numbered) return segment.number;
         const std::string& text = segment.text;
         if (segment.kind == Segment::Index) {
             long long number = 0;
@@ -2022,7 +2027,7 @@ namespace rp {
             if (position >= 0 && position < static_cast<long long>(tuple->items.size())) {
                 return {&tuple->items[static_cast<size_t>(position)], false, true};
             }
-            if (create) throw Error(location, "元组的项数固定，没有下标 '" + segment.text + "'");
+            if (create) throw Error(location, "元组的项数固定，没有下标 '" + segment.shown() + "'");
             return {};
         }
         if (Array* array = container.array()) {
@@ -2033,7 +2038,7 @@ namespace rp {
             if (overflow || offset < 0 || offset >= size) {
                 if (!create) return {};
                 if (overflow || offset < -maxArrayGap || offset - size > maxArrayGap) {
-                    throw Error(location, "数组下标 '" + segment.text + "' 离已有元素太远");
+                    throw Error(location, "数组下标 '" + segment.shown() + "' 离已有元素太远");
                 }
                 for (; offset < 0; ++offset, --array->first) array->items.push_front(makeCell());
                 while (static_cast<long long>(array->items.size()) <= offset) array->items.push_back(makeCell());
@@ -2051,15 +2056,15 @@ namespace rp {
             }
             return {&instance->fields.at(segment.text)};
         }
-        if (const Native* native = container.native(); native && !create) return {&native->part(segment.text, location)};  // x.名字
+        if (const Native* native = container.native(); native && !create) return {&native->part(segment.shown(), location)};  // x.名字
         Object* object = container.object();
         if (!object) {
-            throw Error(location, std::string("无法从") + container.typeName() + "中取 '" + segment.text + "'");
+            throw Error(location, std::string("无法从") + container.typeName() + "中取 '" + segment.shown() + "'");
         }
         Member* member = findMember(*object, segment);
         if (!member) {
             if (!create) return {};
-            member = &object->add({makeCell({segment.text}), "", makeCell()});
+            member = &object->add({makeCell({segment.shown()}), "", makeCell()});
         }
         return refersToKey(segment, *member) ? Place{&member->key, true, true} : Place{&member->value, false, true};
     }
@@ -2108,7 +2113,7 @@ namespace rp {
                 if (!last) throw Error(path.location, "单个字符后面不能再取下标");
                 if (position < 0 || static_cast<std::size_t>(position) >= textCharCount(*text)) {
                     if (!create) return {};
-                    throw Error(path.location, "字符串下标 '" + segment.text + "' 超出范围");
+                    throw Error(path.location, "字符串下标 '" + segment.shown() + "' 超出范围");
                 }
                 return {place.ref, false, false, true, position};
             }

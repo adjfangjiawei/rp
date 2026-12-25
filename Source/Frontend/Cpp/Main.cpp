@@ -6,7 +6,12 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <algorithm>
+#include <atomic>
+#include <exception>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <unistd.h>
 
 #include "Backend.h"
@@ -71,10 +76,10 @@ namespace {
             if (!command.empty() && command[0].find("clang") != std::string::npos) commands.push_back(command);
         }
         if (commands.empty()) commands = {{"clang++"}, {"clang"}};
-        static int number = 0;
+        static std::atomic<int> number = 0;  // 桥并行编译时各线程各用一个目录，计数须原子
         std::error_code error;
         const std::filesystem::path directory =
-            std::filesystem::temp_directory_path(error) / ("rp-bridge-" + std::to_string(::getpid()) + "-" + std::to_string(number++));
+            std::filesystem::temp_directory_path(error) / ("rp-bridge-" + std::to_string(::getpid()) + "-" + std::to_string(number.fetch_add(1)));
         if (error) return false;
         std::filesystem::create_directories(directory, error);
         if (error) return false;
@@ -137,18 +142,44 @@ namespace {
     // extern "cpp" 的块编入程序。标准库的块也一样（内容在 Library/，随程序编译），没有预编译的库
     std::vector<rp::backend::Bridge> bridgesOf(const std::vector<std::shared_ptr<const rp::CppBlock>>& blocks,
                                                const std::map<std::string, std::vector<rp::CppInstantiation>>& instantiations) {
+        // 先去重并生成源码（顺序不变），再并行把每个桥编成 IR：每块要启一个 clang++ 子进程，
+        // 各自独立，原来串行是整程序编译最慢的一段（demo 约六块、每块约一秒）。线程只做分发，
+        // 任一线程的异常在汇合后重新抛出，与原来串行时抛出的效果一致
         std::vector<rp::backend::Bridge> bridges;
         std::set<std::string> seen;
         const auto add = [&](const std::shared_ptr<const rp::CppBlock>& block) {
             if (!seen.insert(block->source).second) return;
             const auto found = instantiations.find(block->source);
-            rp::backend::Bridge bridge{rp::bridgeSource(*block, found == instantiations.end() ? std::vector<rp::CppInstantiation>{} : found->second),
-                                       block->flags, block->directory, ""};
-            bridgeIr(bridge);
-            bridges.push_back(std::move(bridge));
+            bridges.push_back(rp::backend::Bridge{rp::bridgeSource(*block, found == instantiations.end() ? std::vector<rp::CppInstantiation>{} : found->second),
+                                                  block->flags, block->directory, ""});
         };
         for (const auto& block : rp::libraryBlocks()) add(block);
         for (const auto& block : blocks) add(block);
+        std::atomic<size_t> next = 0;
+        std::exception_ptr failure;
+        std::mutex failureMutex;
+        const auto work = [&] {
+            try {
+                for (;;) {
+                    const size_t at = next.fetch_add(1);
+                    if (at >= bridges.size()) return;
+                    bridgeIr(bridges[at]);
+                }
+            } catch (...) {
+                std::lock_guard<std::mutex> lock(failureMutex);
+                if (!failure) failure = std::current_exception();
+            }
+        };
+        const size_t workers = bridges.size() > 1 ? std::min<size_t>(4, std::max(1u, std::thread::hardware_concurrency())) : 1;
+        if (workers > 1) {
+            std::vector<std::thread> pool;
+            for (size_t i = 1; i < workers; ++i) pool.emplace_back(work);
+            work();
+            for (auto& thread : pool) thread.join();
+        } else {
+            work();
+        }
+        if (failure) std::rethrow_exception(failure);
         return bridges;
     }
 

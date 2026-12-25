@@ -10,6 +10,7 @@
 #include <map>
 #include <set>
 #include <stdexcept>
+#include <tuple>
 #include <vector>
 
 namespace rp {
@@ -1872,7 +1873,7 @@ namespace rp {
                 return std::nullopt;
             }
 
-            std::optional<ScanRef> bySegment(const ScanRef& ref, const std::vector<Segment>& segments) {
+            template <typename List> std::optional<ScanRef> bySegment(const ScanRef& ref, const List& segments) { // List 或为装段的 vector 或为支撑层的 Segments
                 if (segments.empty() || segments.size() > 1) return std::nullopt;
                 const auto name = segmentName(segments.front());
                 if (!name) return std::nullopt;

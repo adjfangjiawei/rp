@@ -4,6 +4,9 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include <cstddef>
+#include <new>
+#include <utility>
 
 #include "Error.h"
 #include "Value.h"
@@ -20,12 +23,111 @@ namespace rp {
         enum Kind { Word, Quoted, Index, Key } kind;  // Key 是 [表达式] 求得的字符串，指这个键的值
         std::string text;
         std::shared_ptr<const Expr> index = nullptr;  // 需要求值的下标，此时 text 为空
+        long long number = 0;                          // kind 为 Index 且下标已求值时直接放整数，免去 text 的转换
+        bool numbered = false;
+        std::string shown() const { return numbered ? std::to_string(number) : text; }  // 报错时显示的下标
+    };
+
+    // 路径的段。段数不超过 4 时放在对象内，避免每次访问变量复制 Path 时分配，超过时与 vector 相同
+    struct Segments {
+        static constexpr size_t inlineCapacity = 4;
+        Segment* heap = nullptr;
+        size_t count = 0;
+        size_t cap = inlineCapacity;
+        alignas(Segment) unsigned char buffer[inlineCapacity * sizeof(Segment)];
+
+        Segments() = default;
+        Segments(const Segments& other) { copyFrom(other); }
+        Segments(Segments&& other) noexcept { moveFrom(other); }
+        Segments& operator=(const Segments& other) {
+            if (this != &other) { destroy(); copyFrom(other); }
+            return *this;
+        }
+        Segments& operator=(Segments&& other) noexcept {
+            if (this != &other) { destroy(); moveFrom(other); }
+            return *this;
+        }
+        ~Segments() { destroy(); }
+
+        Segment* data() { return heap ? heap : reinterpret_cast<Segment*>(buffer); }
+        const Segment* data() const { return heap ? heap : reinterpret_cast<const Segment*>(buffer); }
+        bool empty() const { return count == 0; }
+        size_t size() const { return count; }
+        Segment& operator[](size_t i) { return data()[i]; }
+        const Segment& operator[](size_t i) const { return data()[i]; }
+        Segment& back() { return data()[count - 1]; }
+        const Segment& back() const { return data()[count - 1]; }
+        Segment& front() { return data()[0]; }
+        const Segment& front() const { return data()[0]; }
+        Segment* begin() { return data(); }
+        const Segment* begin() const { return data(); }
+        Segment* end() { return data() + count; }
+        const Segment* end() const { return data() + count; }
+        void push_back(const Segment& segment) { growIfFull(); new (data() + count) Segment(segment); ++count; }
+        void push_back(Segment&& segment) { growIfFull(); new (data() + count) Segment(std::move(segment)); ++count; }
+        template <typename... Args> Segment& emplace_back(Args&&... args) {
+            growIfFull();
+            new (data() + count) Segment{std::forward<Args>(args)...};
+            return data()[count++];
+        }
+        void pop_back() { data()[--count].~Segment(); }
+        void clear() { destroyElements(); count = 0; }
+
+    private:
+        void destroyElements() {
+            Segment* p = data();
+            for (size_t i = 0; i < count; ++i) p[i].~Segment();
+        }
+        void destroy() {
+            destroyElements();
+            if (heap) { ::operator delete(heap); heap = nullptr; }
+            count = 0;
+            cap = inlineCapacity;
+        }
+        void growIfFull() {
+            if (count < cap) return;
+            size_t next = cap * 2;
+            Segment* fresh = static_cast<Segment*>(::operator new(next * sizeof(Segment)));
+            Segment* old = data();
+            for (size_t i = 0; i < count; ++i) new (fresh + i) Segment(std::move(old[i]));
+            destroyElements();
+            if (heap) ::operator delete(heap);
+            heap = fresh;
+            cap = next;
+        }
+        void copyFrom(const Segments& other) {
+            if (other.count > inlineCapacity) {
+                heap = static_cast<Segment*>(::operator new(other.count * sizeof(Segment)));
+                cap = other.count;
+            }
+            const Segment* p = other.data();
+            Segment* q = data();
+            for (size_t i = 0; i < other.count; ++i) new (q + i) Segment(p[i]);
+            count = other.count;
+        }
+        void moveFrom(Segments& other) noexcept {
+            if (other.heap) {
+                heap = other.heap;
+                cap = other.cap;
+                count = other.count;
+                other.heap = nullptr;
+                other.count = 0;
+                other.cap = inlineCapacity;
+            } else {
+                Segment* p = other.data();
+                Segment* q = data();
+                for (size_t i = 0; i < other.count; ++i) new (q + i) Segment(std::move(p[i]));
+                other.destroyElements();
+                count = other.count;
+                other.count = 0;
+            }
+        }
     };
 
     // 变量或其内部元素：a、a.b.0，可读可写
     struct Path {
         std::string name;
-        std::vector<Segment> segments;
+        Segments segments;
         Location location;
         int derefDepth = 0;  // 前面的 * 个数：*p 为 1，**pp 为 2
         bool unsafe = false;  // unsafe *p：与 *p; 相同，只登记层级，分配等到用时

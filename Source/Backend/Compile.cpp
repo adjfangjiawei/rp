@@ -39,6 +39,7 @@ namespace rp::backend {
         __attribute__((weak)) void LLVMInitializeAllTargets();
         __attribute__((weak)) void LLVMInitializeAllTargetMCs();
         __attribute__((weak)) void LLVMInitializeAllAsmPrinters();
+        __attribute__((weak)) void LLVMInitializeAllAsmParsers();
         __attribute__((weak)) void LLVMInitializeAllTargetInfos();
 #endif
         }
@@ -66,12 +67,15 @@ namespace rp::backend {
 
         void initialize() {
             static const bool done = [] {
-                bool native = !LLVMInitializeNativeTarget() && !LLVMInitializeNativeAsmPrinter();
+                // 还要初始化汇编解析器：对象文件发射遇到模块级 asm（如 <iostream> 的 ios_base_library_init）
+                // 时，流媒体需要解析器，否则 LLVM 19 报 "Inline asm not supported by this streamer"
+                bool native = !LLVMInitializeNativeTarget() && !LLVMInitializeNativeAsmPrinter() && !LLVMInitializeNativeAsmParser();
 #if defined(__GNUC__) || defined(__clang__)
                 // 交叉生成其他架构时（如本机生成安卓的目标文件），把链接进来的目标都初始化
                 if (LLVMInitializeAllTargets) LLVMInitializeAllTargets();
                 if (LLVMInitializeAllTargetMCs) LLVMInitializeAllTargetMCs();
                 if (LLVMInitializeAllAsmPrinters) LLVMInitializeAllAsmPrinters();
+                if (LLVMInitializeAllAsmParsers) LLVMInitializeAllAsmParsers();
                 if (LLVMInitializeAllTargetInfos) LLVMInitializeAllTargetInfos();
 #endif
                 return native;

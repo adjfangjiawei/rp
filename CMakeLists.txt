@@ -1,4 +1,12 @@
 cmake_minimum_required(VERSION 3.16)
+# 本机构建默认用 clang++（若有）：它编译这些模板密集的大文件远快于 g++，且生成支持代码 IR
+# 本来就需要 clang++。交叉编译、工具链文件、Windows（默认 MSVC）与已指定编译器时不改默认。
+if(NOT CMAKE_CXX_COMPILER AND NOT CMAKE_CROSSCOMPILING AND NOT CMAKE_TOOLCHAIN_FILE AND NOT WIN32)
+    find_program(RP_DEFAULT_CXX NAMES clang++)
+    if(RP_DEFAULT_CXX)
+        set(CMAKE_CXX_COMPILER ${RP_DEFAULT_CXX})
+    endif()
+endif()
 project(rp LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
@@ -9,6 +17,52 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 
+# 合并编译（unity build）：把一组 .cpp 依次 #include 进一个翻译单元，项目头与标准头只解析一次，
+# 每个 .cpp 里的匿名名字空间随之合并——现有的同名助手签名都不同（findOperator/splice/take），
+# 靠参数区分重载，后包含的文件看不见先包含文件之后才声明的名字，没有歧义。RuntimeApi.cpp 有全局
+# using 声明，放在最后包含。生成的合并文件只含 #include 行，改任一被包含的 .cpp 都会触发重编。
+function(rp_unity output)
+    set(content "")
+    foreach(source IN LISTS ARGN)
+        string(APPEND content "#include \"${source}\"\n")
+    endforeach()
+    # 内容没变就不写：无条件 file(WRITE) 每次配置都会更新时间戳，逼所有 unity 单元重编
+    set(existing "")
+    if(EXISTS ${output})
+        file(READ ${output} existing)
+    endif()
+    if(NOT existing STREQUAL content)
+        file(WRITE ${output} "${content}")
+    endif()
+endfunction()
+rp_unity(${CMAKE_BINARY_DIR}/RpUnityEmbed.cpp
+    ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/CppParser.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Error.cpp
+    ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Embed.cpp)
+# Lexer.cpp 不与 Parser.cpp 合并：实测合并后该翻译单元 -O0 编译约 10s，分开是 0.94s+3.93s
+rp_unity(${CMAKE_BINARY_DIR}/RpUnityParser.cpp
+    ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Parser.cpp)
+# 有 clang 生成支持 IR 时，CppParser/Error 由支持原生对象提供（见 lib 的条件），这里只编生成器与解释器；
+# 没有支持对象时用 Full 版自带这两个文件，运行时两组也只在那种情况下才编
+rp_unity(${CMAKE_BINARY_DIR}/RpUnityCodegen.cpp
+    ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/CodeGenerator.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Interpreter.cpp)
+rp_unity(${CMAKE_BINARY_DIR}/RpUnityCodegenFull.cpp
+    ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/CodeGenerator.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Interpreter.cpp
+    ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/CppParser.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Error.cpp)
+rp_unity(${CMAKE_BINARY_DIR}/RpUnityRuntimeA.cpp
+    ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Bytes.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Value.cpp
+    ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Runtime.cpp)
+rp_unity(${CMAKE_BINARY_DIR}/RpUnityRuntimeB.cpp
+    ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Host.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Cpp.cpp
+    ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/RuntimeApi.cpp)
+rp_unity(${CMAKE_BINARY_DIR}/RpUnityBackend.cpp
+    ${CMAKE_SOURCE_DIR}/Source/Backend/Compile.cpp ${CMAKE_SOURCE_DIR}/Source/Backend/Link.cpp
+    ${CMAKE_SOURCE_DIR}/Source/Backend/Process.cpp)
+rp_unity(${CMAKE_BINARY_DIR}/RpSupportUnity.cpp
+    ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Bytes.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Cpp.cpp
+    ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/CppParser.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Error.cpp
+    ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Host.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Runtime.cpp
+    ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Value.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/RuntimeApi.cpp)
+
 # 标准库用 rp 和 extern "cpp" 写成，由 rpembed 嵌入。后面列出的较大，另成一部分，用到时才解析；
 # 基结构体所在的文件在前，C++ 部分只能使用排在前面的
 set(RP_EMBED_SOURCES ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Embed.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/CppParser.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Error.cpp)
@@ -16,11 +70,12 @@ if(CMAKE_CROSSCOMPILING)
     # rpembed 在构建的机器上执行，不能用目标机器的编译器
     find_program(RP_HOST_CXX NAMES c++ g++ clang++ DOC "本机的 C++ 编译器" NO_CMAKE_FIND_ROOT_PATH REQUIRED)
     set(RP_EMBED ${CMAKE_BINARY_DIR}/rpembed)
-    add_custom_command(OUTPUT ${RP_EMBED} COMMAND ${RP_HOST_CXX} -std=c++20 -O1 -I${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp -I${CMAKE_SOURCE_DIR}/Source/Backend ${RP_EMBED_SOURCES} -o ${RP_EMBED}
-        DEPENDS ${RP_EMBED_SOURCES} Source/Frontend/Cpp/Cpp.h Source/Frontend/Cpp/Value.h Source/Frontend/Cpp/Bridge.h VERBATIM)
+    add_custom_command(OUTPUT ${RP_EMBED} COMMAND ${RP_HOST_CXX} -std=c++20 -O0 -DRP_BRIDGE_LIGHT=1 -I${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp -I${CMAKE_SOURCE_DIR}/Source/Backend ${CMAKE_BINARY_DIR}/RpUnityEmbed.cpp -o ${RP_EMBED}
+        DEPENDS ${CMAKE_BINARY_DIR}/RpUnityEmbed.cpp ${RP_EMBED_SOURCES} Source/Frontend/Cpp/Cpp.h Source/Frontend/Cpp/Value.h Source/Frontend/Cpp/Bridge.h VERBATIM)
 else()
-    add_executable(rpembed ${RP_EMBED_SOURCES})
+    add_executable(rpembed ${CMAKE_BINARY_DIR}/RpUnityEmbed.cpp)
     target_include_directories(rpembed PRIVATE Source/Frontend/Cpp Source/Backend)
+    target_compile_definitions(rpembed PRIVATE RP_BRIDGE_LIGHT=1)
     set(RP_EMBED rpembed)
 endif()
 # C++ 前端的支持代码（解释执行时用；编译用户程序时前端把它生成好的 IR 交给后端一起编译）：
@@ -31,7 +86,7 @@ set(RP_CPP_SUPPORT_SOURCES
     ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Host.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Runtime.cpp
     ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/RuntimeApi.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Value.cpp)
 set(RP_CPP_SUPPORT_HEADERS
-    ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Bridge.h ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Bytes.h
+    ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/AST.h ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Bridge.h ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Bytes.h
     ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Compiled.h ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Cpp.h
     ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Error.h ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Library.h
     ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/LiveOutput.h ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Path.h
@@ -43,15 +98,21 @@ if(NOT RP_EMIT_CLANG AND RP_CLANG)
 endif()
 set(RP_SUPPORT_IR_FILES)
 if(RP_EMIT_CLANG)
-    foreach(source IN LISTS RP_CPP_SUPPORT_SOURCES)
-        get_filename_component(name ${source} NAME_WE)
-        set(ir ${CMAKE_BINARY_DIR}/support/${name}.ll)
-        list(APPEND RP_SUPPORT_IR_FILES ${ir})
-        add_custom_command(OUTPUT ${ir}
-            COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/support
-            COMMAND ${RP_EMIT_CLANG} -std=c++20 -O0 -w -emit-llvm -S -I${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp -I${CMAKE_SOURCE_DIR}/Source/Backend ${source} -o ${ir}
-            DEPENDS ${source} ${RP_CPP_SUPPORT_HEADERS} VERBATIM)
-    endforeach()
+    # 八个文件合并为一个翻译单元编 IR：头文件只解析一次，标准库模板实例也只生成一份
+    # （原来每个模块各带一份相同的 weak_odr 实例，IR 共 32MB；合并后模块间自动去重）
+    set(ir ${CMAKE_BINARY_DIR}/support/RpSupport.ll)
+    list(APPEND RP_SUPPORT_IR_FILES ${ir})
+    add_custom_command(OUTPUT ${ir}
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/support
+        COMMAND ${RP_EMIT_CLANG} -std=c++20 -O0 -w -fPIC -DRP_BRIDGE_LIGHT=1 -emit-llvm -S -I${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp -I${CMAKE_SOURCE_DIR}/Source/Backend ${CMAKE_BINARY_DIR}/RpSupportUnity.cpp -o ${ir}
+        DEPENDS ${CMAKE_BINARY_DIR}/RpSupportUnity.cpp ${RP_CPP_SUPPORT_SOURCES} ${RP_CPP_SUPPORT_HEADERS} VERBATIM)
+    # 种子库里的支持代码原生对象直接由同一份 IR 编译：前端只解析一次（实测 IR 到对象约 1.7s，
+    # 而原生编译这组文件约 6.7s）。IR 带 -fPIC，编入用户程序时按位置无关代码生成，无语义差别
+    set(RP_SUPPORT_OBJECT ${CMAKE_BINARY_DIR}/support/RpSupport.o)
+    add_custom_command(OUTPUT ${RP_SUPPORT_OBJECT}
+        COMMAND ${RP_EMIT_CLANG} -O0 -fPIC -c ${ir} -o ${RP_SUPPORT_OBJECT}
+        DEPENDS ${ir} VERBATIM)
+    set_source_files_properties(${RP_SUPPORT_OBJECT} PROPERTIES GENERATED TRUE)
 endif()
 add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/SupportIR.cpp
     COMMAND ${RP_EMBED} --support-ir ${CMAKE_BINARY_DIR}/SupportIR.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Bridge.h ${RP_SUPPORT_IR_FILES}
@@ -60,32 +121,39 @@ add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/SupportIR.cpp
 find_package(Threads REQUIRED)
 
 # 用 C++ 写的前端：把 rp 的源码变成 LLVM IR，或者解释执行
-add_library(rp STATIC
-    Source/Frontend/Cpp/CodeGenerator.cpp
-    Source/Frontend/Cpp/Interpreter.cpp
-    Source/Frontend/Cpp/Lexer.cpp
-    Source/Frontend/Cpp/Parser.cpp
-    Source/Frontend/Cpp/Bytes.cpp
-    Source/Frontend/Cpp/Cpp.cpp
-    Source/Frontend/Cpp/CppParser.cpp
-    Source/Frontend/Cpp/Error.cpp
-    Source/Frontend/Cpp/Host.cpp
-    Source/Frontend/Cpp/Runtime.cpp
-    Source/Frontend/Cpp/RuntimeApi.cpp
-    Source/Frontend/Cpp/Value.cpp
-    ${CMAKE_BINARY_DIR}/SupportIR.cpp
-)
+if(RP_SUPPORT_OBJECT AND NOT CMAKE_CROSSCOMPILING)
+    add_library(rp STATIC
+        Source/Frontend/Cpp/Lexer.cpp
+        ${CMAKE_BINARY_DIR}/RpUnityParser.cpp
+        ${CMAKE_BINARY_DIR}/RpUnityCodegen.cpp
+        ${RP_SUPPORT_OBJECT}
+        ${CMAKE_BINARY_DIR}/SupportIR.cpp
+    )
+else()
+    add_library(rp STATIC
+        Source/Frontend/Cpp/Lexer.cpp
+        ${CMAKE_BINARY_DIR}/RpUnityParser.cpp
+        ${CMAKE_BINARY_DIR}/RpUnityCodegenFull.cpp
+        ${CMAKE_BINARY_DIR}/RpUnityRuntimeA.cpp
+        ${CMAKE_BINARY_DIR}/RpUnityRuntimeB.cpp
+        ${CMAKE_BINARY_DIR}/SupportIR.cpp
+    )
+endif()
 set_target_properties(rp PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(rp PUBLIC Source/Frontend/Cpp)
 target_include_directories(rp PRIVATE Source/Backend)
 target_link_libraries(rp PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
-target_precompile_headers(rp PRIVATE Source/Frontend/Cpp/Pch.h)
+# 编译器自身的源文件不用桥的1300行模板，只用核心结构体（见 Bridge.h）。
+# 不用预编译头：unity 后每个翻译单元只解析一次头文件，PCH 的构建（约1.7s 串行）
+# 还会挡住所有 lib 翻译单元的并行启动，抵消收益
+target_compile_definitions(rp PRIVATE RP_BRIDGE_LIGHT=1)
+# SupportIR.cpp 只是把支持代码 IR 原文以字符串字面量编进二进制，-O0 编译远比 -O3 快
+set_source_files_properties(${CMAKE_BINARY_DIR}/SupportIR.cpp PROPERTIES COMPILE_OPTIONS -O0)
 
 # 后端：用 LLVM 把 IR 编译为机器码。两个版本的 rpc 共用
 option(RP_LLVM "把 LLVM 链接进 rpc，使它能够编译；没有时只能解释执行" ON)
-add_library(rpbackend STATIC Source/Backend/Compile.cpp Source/Backend/Link.cpp Source/Backend/Process.cpp)
+add_library(rpbackend STATIC ${CMAKE_BINARY_DIR}/RpUnityBackend.cpp)
 target_include_directories(rpbackend PUBLIC Source/Backend)
-target_precompile_headers(rpbackend PRIVATE Source/Backend/Pch.h)
 if(RP_LLVM)
     if(CMAKE_CROSSCOMPILING AND NOT LLVM_DIR)
         message(FATAL_ERROR "交叉编译时把 LLVM 链接进来必须用 -DLLVM_DIR=目录 指定为目标架构编译的 LLVM（见 Android/llvm/build.sh），避免误用本机的 LLVM；"
@@ -141,13 +209,44 @@ endfunction()
 
 # rpc：用 C++ 写的版本
 add_executable(rpc Source/Frontend/Cpp/Main.cpp)
-target_precompile_headers(rpc PRIVATE Source/Frontend/Cpp/Pch.h)
+target_compile_definitions(rpc PRIVATE RP_BRIDGE_LIGHT=1)
 target_link_libraries(rpc PRIVATE rp rpbackend)
 rp_exports(rpc)
 add_executable(rprun Source/Frontend/Cpp/Run.cpp)
-target_precompile_headers(rprun PRIVATE Source/Frontend/Cpp/Pch.h)
+target_compile_definitions(rprun PRIVATE RP_BRIDGE_LIGHT=1)
 target_link_libraries(rprun PRIVATE rp rpbackend Threads::Threads)
 rp_exports(rprun)
+
+# 种子翻译单元共用一份 -O0 预编译头（项目头与常用标准头只解析一次，每个单元约省 0.3~0.6s，
+# Main.cpp 亦然）；clang 按 __OPTIMIZE__ 校验，故只给统一用 -O0 的种子目标，Debug 与 MSVC 不用。
+# PCH 带 -fPIC 构建：lib 的源文件本就是 PIC 的；Main/Run 与 rpembed 是可执行文件目标，
+# 给它们的源文件补上 -fPIC 与 PCH 对齐。后端翻译单元不用（要引 LLVM 的 C 头，PCH 盖不住）
+if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND NOT MSVC AND NOT CMAKE_CROSSCOMPILING AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
+    set(RP_SEED_PCH ${CMAKE_BINARY_DIR}/RpSeedPch.h.pch)
+    add_custom_command(OUTPUT ${RP_SEED_PCH}
+        COMMAND ${CMAKE_CXX_COMPILER} -std=c++20 -O0 -fPIC -DRP_BRIDGE_LIGHT=1 -x c++-header
+            -I${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp -I${CMAKE_SOURCE_DIR}/Source/Backend
+            ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Pch.h -o ${RP_SEED_PCH}
+        DEPENDS ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Pch.h ${RP_CPP_SUPPORT_HEADERS} VERBATIM)
+    add_custom_target(rp_seed_pch DEPENDS ${RP_SEED_PCH})
+    foreach(rp_pch_source
+        Source/Frontend/Cpp/Lexer.cpp
+        ${CMAKE_BINARY_DIR}/RpUnityParser.cpp ${CMAKE_BINARY_DIR}/RpUnityCodegen.cpp
+        ${CMAKE_BINARY_DIR}/RpUnityCodegenFull.cpp
+        ${CMAKE_BINARY_DIR}/RpUnityRuntimeA.cpp ${CMAKE_BINARY_DIR}/RpUnityRuntimeB.cpp)
+        set_property(SOURCE ${rp_pch_source} PROPERTY COMPILE_OPTIONS -include-pch ${RP_SEED_PCH})
+    endforeach()
+    set_property(SOURCE ${CMAKE_BINARY_DIR}/SupportIR.cpp APPEND PROPERTY COMPILE_OPTIONS -include-pch ${RP_SEED_PCH})
+    foreach(rp_pch_source Source/Frontend/Cpp/Main.cpp Source/Frontend/Cpp/Run.cpp ${CMAKE_BINARY_DIR}/RpUnityEmbed.cpp)
+        set_property(SOURCE ${rp_pch_source} PROPERTY COMPILE_OPTIONS -fPIC -include-pch ${RP_SEED_PCH})
+    endforeach()
+    add_dependencies(rp rp_seed_pch)
+    add_dependencies(rpc rp_seed_pch)
+    add_dependencies(rprun rp_seed_pch)
+    if(TARGET rpembed)
+        add_dependencies(rpembed rp_seed_pch)
+    endif()
+endif()
 
 # rpc-rp：用 rp 写的版本，不含 C++ 写的前端。先由 rpc 编译出 rpc-rp0，再由 rpc-rp0 编译出 rpc-rp，因此它是由自己编译的。
 # 没有把 LLVM 链接进来时，IR 由 clang++ 编译。交叉编译时用 -DRP_BOOT= 指定在本机执行的、已由自己编译过的 rpc-rp，
@@ -201,6 +300,11 @@ function(add_rp_program target compiler main)
     endif()
     target_link_libraries(${target} PRIVATE rp rpbackend Threads::Threads)
     rp_exports(${target})
+    # 生成的 native.cpp 含全量 Bridge 模板，Release 的 -O3 编它要几秒（实测 -O3 超过 9s、-O0 约 4.4s）；
+    # 它是各 extern 块的 C++ 实现进最终可执行文件，等级只影响运行速度、不影响生成的 IR
+    if(NOT MSVC AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
+        target_compile_options(${target} PRIVATE -O0)
+    endif()
 endfunction()
 if(RP_BOOT AND ((RP_LLVM AND NOT CMAKE_CROSSCOMPILING) OR RP_IR_COMPILER))
     if(CMAKE_CROSSCOMPILING)
@@ -220,7 +324,7 @@ endif()
 enable_testing()
 add_executable(RpTests Tests/RpTests.cpp)
 target_link_libraries(RpTests PRIVATE rp rpbackend)
-target_compile_definitions(RpTests PRIVATE RP_SOURCE="${CMAKE_SOURCE_DIR}")
+target_compile_definitions(RpTests PRIVATE RP_SOURCE="${CMAKE_SOURCE_DIR}" RP_BRIDGE_LIGHT=1)
 rp_exports(RpTests)
 set(RP_COMPARE -)
 if(TARGET rpc-rp0)
@@ -231,6 +335,26 @@ if(TARGET rpc-rp0)
     add_test(NAME RpBootstrap COMMAND ${CMAKE_COMMAND} -E compare_files ${CMAKE_BINARY_DIR}/rpc-rp0.ll ${CMAKE_BINARY_DIR}/rpc-rp.ll)
 endif()
 add_test(NAME RpTests COMMAND RpTests ${CMAKE_SOURCE_DIR}/docs/语言特性.md ${RP_COMPARE})
+
+# 编译器自身以构建速度优先：Release 的 -O3 编大文件（Parser/Runtime/CodeGenerator）又慢又吃内存；
+# -O1 实测 Parser、CodeGenerator 翻译单元各要约 9s（模板密集代码的优化器开销超线性），是 -O0 的两倍多。
+# 种子库用 -O0：编译用户程序时支持运行时来自嵌入的 IR 由后端编译，不走种子库的原生对象；
+# 种子前端的检查速度靠算法（作用域查找与实例化扫描），不靠优化等级。Debug 与 MSVC 不加。
+if(NOT MSVC AND NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
+    foreach(rp_fast_target RpTests)
+        if(TARGET ${rp_fast_target})
+            target_compile_options(${rp_fast_target} PRIVATE -O1)
+        endif()
+    endforeach()
+    foreach(rp_slow_target rp rpbackend rpc rprun)
+        if(TARGET ${rp_slow_target})
+            target_compile_options(${rp_slow_target} PRIVATE -O0)
+        endif()
+    endforeach()
+    if(TARGET rpembed)
+        target_compile_options(rpembed PRIVATE -O0)
+    endif()
+endif()
 
 # 安装时只装默认的 rp（用 rp 写的 rpc-rp）和执行编译后程序的 rprun；rpc 是自举的种子，不装
 if(TARGET rpc-rp)

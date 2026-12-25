@@ -72,10 +72,18 @@ int main(int count, char** arguments) {
         if (count < 4) throw std::runtime_error("参数不足");
         Library library;
         if (std::string(arguments[1]) == "--support-ir") {
-            // 把支持代码的 IR 模块（构建时由 clang++ -emit-llvm 生成）和 Bridge.h 嵌入
-            std::string out = "#include <string>\n#include <vector>\n\n"
-                              "namespace rp {\n\nextern const std::vector<std::string> cppSupportIr;\nconst std::vector<std::string> cppSupportIr = {\n";
+            // 把支持代码的 IR 模块（构建时由 clang++ -emit-llvm 生成）和 Bridge.h 嵌入。
+            // 内容按 64KB 分块以原始字符串字面量拼进 std::string：单个十几MB的字面量词法处理极慢
+            // （实测 clang -O0 编 18MB 单字面量 5s，分块 0.6s），分块后 reserve 一次再逐块 append
+            const auto embedded = [](const std::string& content) {
+                std::string text = "std::string result; result.reserve(" + std::to_string(content.size()) + ");\n";
+                for (size_t at = 0; at < content.size(); at += 65536)
+                    text += "result += R\"rpSrc(" + content.substr(at, 65536) + ")rpSrc\";\n";
+                return text;
+            };
+            std::string out = "#include <string>\n#include <vector>\n\nnamespace rp {\n\nnamespace {\n";
             std::string bridge;
+            std::vector<std::string> builders;
             for (int i = 3; i < count; ++i) {
                 const std::string path = arguments[i];
                 const size_t slash = path.find_last_of('/');
@@ -86,10 +94,15 @@ int main(int count, char** arguments) {
                     bridge = content;
                     continue;
                 }
-                out += "    std::string(R\"rpSrc(" + content + ")rpSrc\"),\n";
+                const std::string function = "rpEmbedded" + std::to_string(builders.size());
+                builders.push_back(function);
+                out += "std::string " + function + "() {\n" + embedded(content) + "return result;\n}\n";
             }
             if (bridge.empty()) throw std::runtime_error("--support-ir 的文件里要有 Bridge.h");
-            out += "};\n\nextern const std::string cppBridge;\nconst std::string cppBridge = std::string(R\"rpSrc(" + bridge + ")rpSrc\");\n\n}  // namespace rp\n";
+            out += "std::string rpEmbeddedBridge() {\n" + embedded(bridge) + "return result;\n}\n\n}  // namespace\n\n"
+                   "extern const std::vector<std::string> cppSupportIr;\nconst std::vector<std::string> cppSupportIr = {";
+            for (const std::string& function : builders) out += function + "(), ";
+            out += "};\n\nextern const std::string cppBridge;\nconst std::string cppBridge = rpEmbeddedBridge();\n\n}  // namespace rp\n";
             write(arguments[2], out);
             return 0;
         }
