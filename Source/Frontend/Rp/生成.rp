@@ -188,7 +188,7 @@ enumeration id ↓,r ↑{
 }
 
 // 路径在程序开始时建立一次。需要求值的下标先留空
-pathof id ↓,r ↑{t=树.nodes[id] a=[] if t[0]="取"{r=pathwith("",t[5],at(t[1],t[6]),str(t[7]),str(t[6]),"0","0","0","0")} else{dr="0" us="0" uq="0" wk="0" if len(t)>8{dr=str(t[8]) us=str(t[9])} if len(t)>10{uq=str(t[10])} if len(t)>11{wk=str(t[11])} r=pathwith(t[4],t[5],lineof(t),columnof(t),str(t[2]),dr,us,uq,wk)}}
+pathof id ↓,r ↑{t=树.nodes[id] a=[] if t[0]="取"{r=pathwith("",t[5],str(t[6]),str(t[7]),str(t[6]),"0","0","0","0")} else{dr="0" us="0" uq="0" wk="0" if len(t)>8{dr=str(t[8]) us=str(t[9])} if len(t)>10{uq=str(t[10])} if len(t)>11{wk=str(t[11])} r=pathwith(t[4],t[5],str(t[2]),columnof(t),str(t[2]),dr,us,uq,wk)}}
 pathwith name ↓,a ↓,line ↓,from ↓,row ↓,deref ↓,unsafe ↓,unique ↓,weak ↓,r ↑{
     k=row+":"+from+":"+name+":"+deref+":"+unsafe+":"+unique+":"+weak while i:0→len(a){s=a[i] mark=":" if s[2]>=0{mark="*"} k=k+"\n"+str(s[0])+mark+s[1]}
     if has(paths,k){r=paths[k]} else{
@@ -248,7 +248,7 @@ ismember id ↓,r ↑{t=树.nodes[id] r=false if t[0]=="调"{r=t[12]&&(t[13]>=0)
 
 loop t ↓{
     h=t[4] localized=initialize(h) a=t[6] if len(a){run2("rp_begin_loop",[])}
-    while i:0→len(a){x=pathwith(a[i][0],[],at(t[1],a[i][1]),str(a[i][2]),str(a[i][1]),"0","0","0","0") run2("rp_add_fresh",[x])}
+    while i:0→len(a){x=pathwith(a[i][0],[],str(a[i][1]),str(a[i][2]),str(a[i][1]),"0","0","0","0") run2("rp_add_fresh",[x])}
     if h[3]>=0{
         head=newlabel("while") inner=newlabel("body") end=newlabel("end") jump(head) enter(head) x=test(h[3]) fork(x,inner,end)
         enter(inner) statements(t[5]) if len(a){run2("rp_next_turn",[])} jump(head) enter(end)

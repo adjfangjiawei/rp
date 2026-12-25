@@ -680,7 +680,7 @@ struct 解析{
     importing{
         if (blocks+inits>0)||(current>=0)||(owner!=module){fail("import 只能写在文件的最外层")}
         row=rows[p] column=columns[p] name="" if names[p]{name=texts[p] p↑2} p↑
-        at=rows[p] from=columns[p] target=texts[p]
+        at=rows[p] from=columns[p] target=texts[p] quoted=kinds[p]=="串"
         if ((kinds[p]!="串")&&(names[p]==false))||(target==""){stop(at,from,"import 后应为模块的名字，或加引号的路径")}
         if kinds[p]!="尾"{p↑} path=target if extname(path)!=".rp"{path=path+".rp"}
         if name=""{
@@ -688,7 +688,8 @@ struct 解析{
             if ok==false{stop(at,from,"'"+name+"' 不能作名字，应写作 名字=import \""+target+"\"")}
         }
         folder=dirname(树.files[file][0]) if (folder!=".")&&(starts(path,"/")==false){path=folder+"/"+path}
-        usemodule(name,loadmodule(path,at,from),row,column)
+        x=0 if quoted{x=loadmodule(path,at,from)} else{x=loadmodule(path,row,column)}
+        usemodule(name,x,row,column)
     }
     stem path ↓,r ↑{r=basename(path) r=slice(r,0,len(r)-len(extname(r)))}
     // 项目中的文件不必写 import；一个文件能使用排在它前面的，主程序能使用全部
