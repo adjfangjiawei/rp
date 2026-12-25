@@ -44,9 +44,37 @@ def wait(text, what, seconds=60):
     sys.exit('::error::' + ' '.join(message.split()))
 
 
+def bounds(node):
+    return list(map(int, re.findall(r'\d+', node.get('bounds'))))
+
+
+def find(text):
+    """当前界面中含有 text 的控件，没有时为 None"""
+    for node in nodes():
+        if any(text in word for word in words(node)):
+            return node
+    return None
+
+
 def tap(node):
-    left, top, right, bottom = map(int, re.findall(r'\d+', node.get('bounds')))
+    left, top, right, bottom = bounds(node)
     adb('shell', 'input', 'tap', str((left + right) // 2), str((top + bottom) // 2))
+
+
+def scroll_into_view(text, what, seconds=60):
+    """示例多了以后目录比屏幕高：把列表向上滑动，直到含有 text 的一项完整在屏幕内再返回它"""
+    width, height = map(int, re.findall(r'(\d+)x(\d+)', adb('shell', 'wm', 'size'))[-1])
+    end = time.time() + seconds
+    while time.time() < end:
+        node = find(text)
+        if node:
+            left, top, right, bottom = bounds(node)
+            if 0 <= top and bottom <= height and 0 <= left and right <= width:
+                print('通过', what, flush=True)
+                return node
+        adb('shell', 'input', 'swipe', str(width // 4), str(height * 3 // 4), str(width // 4), str(height // 4), '300')
+        time.sleep(1)
+    sys.exit('::error::' + ' '.join((what + '：滑动列表后仍看不到“' + text + '”').split()))
 
 
 def picture(name):
@@ -82,7 +110,7 @@ if any('程序结束' in word for node in nodes() for word in words(node)):
     adb('shell', 'input', 'keyevent', 'BACK')  # 第一次只收起了键盘
 tap(wait('☰', '返回编辑器'))
 tap(wait('📁 示例', '文件列表'))
-entry = wait('界面.rp', '示例目录')
+entry = scroll_into_view('界面.rp', '示例目录')
 picture('3')
 tap(entry)
 wait('struct', '打开示例')
@@ -109,7 +137,7 @@ adb('shell', 'input', 'keyevent', 'BACK')
 time.sleep(1)
 tap(wait('☰', '返回编辑器'))
 tap(wait('📁 示例', '文件列表'))
-tap(wait('词频统计.rp', '示例目录'))
+tap(scroll_into_view('词频统计.rp', '示例目录'))
 wait('ranking', '打开词频统计')
 tap(wait('▶', '运行按钮'))
 wait('示例/词频统计.rp', '运行的是正在编辑的文件')
@@ -118,12 +146,12 @@ picture('6')
 adb('shell', 'input', 'keyevent', 'BACK')
 time.sleep(1)
 tap(wait('⋮', '菜单'))
-wait('代码折行：开', '菜单的内容')
+wait('设置', '菜单的内容')  # 折行、增加缩进和减少缩进已移到设置里，清单中只剩常用的
 picture('7')
 adb('shell', 'input', 'keyevent', 'BACK')
 time.sleep(1)
 tap(wait('☰', '返回编辑器'))
-tap(wait('混编.rp', '示例目录'))
+tap(scroll_into_view('混编.rp', '示例目录'))
 wait('exportrp', '打开混编')
 tap(wait('▶', '运行按钮'))
 start = time.time()

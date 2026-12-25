@@ -10,6 +10,8 @@ jobs:
   gcc:
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    permissions:
+      contents: write  # 产物存入发布，其他分支和缓存过期后也能直接复用
     strategy:
       matrix: {abi: [arm64-v8a, armeabi-v7a, x86_64]}
     steps:
@@ -21,8 +23,21 @@ jobs:
             gcc/*/lib
             gcc/*/gcc.zip
           key: gcc-${{ matrix.abi }}-${{ hashFiles('Android/gcc/**') }}
-      - name: 编译在安卓上运行的 g++
+      # 缓存只在本分支有效，发布中的产物则不限分支；名字带 Android/gcc 内容的散列，内容不同不会拿错
+      - id: release
         if: steps.cache.outputs.cache-hit != 'true'
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: |
+          name=gcc-${{ matrix.abi }}-${{ hashFiles('Android/gcc/**') }}.zip
+          if gh release download gcc --pattern "$name" --dir asset 2>/dev/null; then
+            mkdir -p "gcc/${{ matrix.abi }}"
+            unzip -q "asset/$name" -d "gcc/${{ matrix.abi }}"
+            echo "hit=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "hit=" >> "$GITHUB_OUTPUT"
+          fi
+      - name: 编译在安卓上运行的 g++
+        if: steps.cache.outputs.cache-hit != 'true' && steps.release.outputs.hit != 'true'
         run: |
           sudo apt-get update -q && sudo apt-get install -qy flex bison m4 zip
           sdkmanager=$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager
@@ -34,6 +49,15 @@ jobs:
             echo "::error::$(tail -40 gcc.log | cut -c1-300 | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g')"
             exit 1
           }
+      - name: 把产物存入发布
+        if: steps.cache.outputs.cache-hit != 'true' && steps.release.outputs.hit != 'true'
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: |
+          name=gcc-${{ matrix.abi }}-${{ hashFiles('Android/gcc/**') }}.zip
+          (cd "gcc/${{ matrix.abi }}" && zip -qr9 "$GITHUB_WORKSPACE/$name" lib gcc.zip)
+          gh release view gcc > /dev/null 2>&1 || gh release create gcc --title "安卓上的 g++ 的产物" \
+            --notes "Android/gcc 的产物，按内容的散列命名，供各个分支的 CI 直接复用" || true
+          gh release upload gcc "$name" --clobber || echo "::warning::不能存入发布，下次仍要重新编译"
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.abi }}
