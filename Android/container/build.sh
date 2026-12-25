@@ -62,6 +62,20 @@ fetch() {
     touch "$sources/$name.done"
 }
 
+# talloc 在 GitLab 上的仓库对匿名 git 拉取返回 401（机房 IP 还会触发人机验证页），改用 Samba 官方发布服务器的 tarball
+fetch_talloc() {
+    [ -f "$sources/talloc.done" ] && return
+    rm -rf "${sources:?}/talloc"
+    mkdir -p "$sources/talloc"
+    local url=https://download.samba.org/pub/talloc/talloc-$talloc_version.tar.gz
+    if command -v curl >/dev/null; then
+        curl -fsL "$url" | tar -xz -C "$sources/talloc" --strip-components=1
+    else
+        wget -qO- "$url" | tar -xz -C "$sources/talloc" --strip-components=1
+    fi
+    touch "$sources/talloc.done"
+}
+
 download() {
     local file=ubuntu-base-$version-base-$arch.tar.gz
     [ -f "$cache/$file" ] || {
@@ -120,7 +134,7 @@ package() {
 
 step download download
 step fetch-proot fetch proot https://github.com/proot-me/proot "v$proot_version"
-step fetch-talloc fetch talloc https://gitlab.com/samba-project/talloc "talloc-$talloc_version"
+step fetch-talloc fetch_talloc
 step talloc talloc
 step proot proot
 step package package
