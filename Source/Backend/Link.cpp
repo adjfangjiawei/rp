@@ -112,31 +112,51 @@ namespace rp::backend {
                 const std::string number = std::to_string(objects.size());
                 const fs::path source = directory / ("bridge" + number + ".cpp");
                 const fs::path object = directory / ("bridge" + number + ".o");
-                writeFile(source, "#include \"bridge.h\"\n"
+                std::string text = "#include \"bridge.h\"\n"
                                   "extern \"C\" void rp_prebuilt_register(const char* source, std::size_t size, const RpEntry* entries, std::size_t count);\n"
+                                  "extern \"C\" void rp_prebuilt_register_ex(const char* source, std::size_t size, std::size_t index, const char* key, std::size_t keySize, RpEntry entry);\n"
                                   "#if !defined(_WIN32)  // 直接用 ld 链接动态库时没有 crt 提供它；与 crtbegin 的强定义同时存在时以它为准\n"
                                   "extern \"C\" __attribute__((weak, visibility(\"hidden\"))) void* __dso_handle = nullptr;\n"
                                   "#endif\n" +
-                                      bridge.source);
+                                      bridge.source;
                 std::vector<std::string> arguments = {"-std=c++20", "-O2", "-w", "-DRP_LIBRARY", "-fPIC", "-I" + directory.string()};
                 if (!bridge.directory.empty()) arguments.insert(arguments.end(), {"-iquote", bridge.directory});
                 const std::vector<std::string> extra = splitWords(bridge.flags.c_str());
                 arguments.insert(arguments.end(), extra.begin(), extra.end());
                 arguments.insert(arguments.end(), {"-c", source.string(), "-o", object.string()});
-                bool done = false;
-                for (std::vector<std::string>& command : compilerCommands()) {
-                    command.insert(command.end(), arguments.begin(), arguments.end());
-                    const int status = runProgram(command, log);
-                    if (status == 127) continue;
-                    if (status != 0) {
-                        std::string output = readFile(log);
-                        while (!output.empty() && output.back() == '\n') output.pop_back();
-                        throw Failure("编译 extern \"cpp\" 失败（" + command[0] + "）：" + output);
+                // 某一类实例化编不出来时去掉那一段再编：先去签名式通用实例化（//[[rp-generic-b]] …），
+                // 再去编译时定的具体实例化（//[[rp-inst]] …），留固定参数的函数和转发式通用实例化
+                const auto strip = [](std::string& target, const std::string& begin, const std::string& end) {
+                    const size_t at = target.find(begin);
+                    if (at == std::string::npos) return false;
+                    const size_t stop = target.find(end, at);
+                    if (stop == std::string::npos) return false;
+                    target.erase(at, stop + end.size() - at);
+                    return true;
+                };
+                for (;;) {
+                    writeFile(source, text);
+                    std::string failure;
+                    std::string compiler;
+                    bool found = false;
+                    for (std::vector<std::string>& command : compilerCommands()) {
+                        command.insert(command.end(), arguments.begin(), arguments.end());
+                        const int status = runProgram(command, log);
+                        if (status == 127) continue;
+                        found = true;
+                        compiler = command[0];
+                        if (status != 0) {
+                            failure = readFile(log);
+                            while (!failure.empty() && failure.back() == '\n') failure.pop_back();
+                        }
+                        break;
                     }
-                    done = true;
-                    break;
+                    if (!found) throw Failure("没有找到 C++ 编译器，编译 extern \"cpp\" 需要 c++、g++ 或 clang++，或用环境变量 RP_CXX 指定");
+                    if (failure.empty()) break;
+                    bool stripped = strip(text, "//[[rp-generic-b]]\n", "//[[rp-generic-b-end]]\n");
+                    if (!stripped) stripped = strip(text, "//[[rp-inst]]\n", "//[[rp-inst-end]]\n");
+                    if (!stripped) throw Failure("编译 extern \"cpp\" 失败（" + compiler + "）：" + failure);
                 }
-                if (!done) throw Failure("没有找到 C++ 编译器，编译 extern \"cpp\" 需要 c++、g++ 或 clang++，或用环境变量 RP_CXX 指定");
                 objects.push_back(object);
             }
             return objects;
@@ -196,12 +216,15 @@ namespace rp::backend {
         linkProgram(directory.path / "program.o", output, compileBridges(bridges, directory.path));
     }
 
-    Built::Built(const std::string& ir, int level) {
+    Built::Built(const std::string& ir, int level, const std::vector<Bridge>& bridges) {
         // 运行时库的接口随 rpc 改变，因此换了 rpc 就要重新编译
         struct stat self {};
         ::stat("/proc/self/exe", &self);
         const char* target = std::getenv("RP_TARGET");
+        std::string bridgeMark = bridges.empty() ? "n" : "b";
+        for (const Bridge& bridge : bridges) bridgeMark += bridge.source + bridge.flags + bridge.directory;
         const std::string name = "程序-" + std::to_string(hashOf(ir)) + "-" + std::to_string(hashOf(std::to_string(ir.size()) + ir)) + "-" +
+                                 std::to_string(hashOf(bridgeMark)) + "-" +
                                  std::to_string(hashOf(std::to_string(self.st_mtime) + "." + std::to_string(self.st_size) + "." + std::to_string(level) + "." +
                                                        (target ? target : ""))) +
                                  ".so";
@@ -219,7 +242,7 @@ namespace rp::backend {
         const fs::path object = directory.path / "program.o";
         const fs::path output = directory.path / "program.so";
         compile(ir, object, level);
-        linkShared(object, output, {});
+        linkShared(object, output, compileBridges(bridges, directory.path));
         if (!cache.empty()) {
             // 先写到别的名字再改名，其他程序不会读到一半
             const fs::path partial = cache / (name + "." + std::to_string(::getpid()));

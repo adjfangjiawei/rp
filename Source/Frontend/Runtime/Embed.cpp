@@ -79,7 +79,7 @@ namespace {
             for (size_t i = text.find(mark); i != std::string::npos; i = text.find(mark, i)) text.replace(i, mark.size(), " \"" + path + "\"\n");
             code += text + "\n#line 1 \"bridge\"\n";
             for (const rp::CppFunction& function : block.functions) {
-                code += rp::cppEntry(function, count, "", !function.isDeduced, "");
+                code += rp::cppEntry(function, count, "", !function.isDeduced, "", "");
                 entries += "    {\"" + function.name + "\", {";
                 for (const std::string& input : function.inputs) entries += "\"" + input + "\", ";
                 entries += "}, " + std::to_string(function.least) + ", rp_call_" + std::to_string(count++) + "},\n";

@@ -167,7 +167,9 @@ namespace rp {
     class value {
       public:
         value() : handle(rp_bridge::host->create()), owned(true) {}
-        value(const value& other) : value() { check(rp_bridge::host->assign(handle, other.handle)); }
+        value(const value& other) : value() {
+            if (other.handle) check(rp_bridge::host->assign(handle, other.handle));
+        }
         value(value&& other) noexcept : handle(other.handle), owned(other.owned) {
             if (owned) other.handle = nullptr;
         }
@@ -192,12 +194,28 @@ namespace rp {
         }
 
         value& operator=(const value& other) {
-            if (handle != other.handle) check(rp_bridge::host->assign(handle, other.handle));
+            if (handle == other.handle) return *this;
+            if (!handle) {
+                handle = rp_bridge::host->create();
+                owned = true;
+            }
+            if (other.handle) {
+                check(rp_bridge::host->assign(handle, other.handle));
+            } else {
+                value empty;
+                check(rp_bridge::host->assign(handle, empty.handle));
+            }
             return *this;
         }
         value& operator=(value&& other) {
             if (!other.owned) return *this = static_cast<const value&>(other);
-            rp_bridge::host->take(handle, other.handle);
+            if (!handle) {  // 被移动过的空句柄直接接管对方的
+                handle = other.handle;
+                owned = true;
+                other.handle = nullptr;
+            } else {
+                rp_bridge::host->take(handle, other.handle);
+            }
             return *this;
         }
         template <class T>
@@ -323,6 +341,33 @@ namespace rp {
 
         bool operator==(const value& other) const { return rp_bridge::host->equal(handle, other.handle); }
 
+        // 以 rp::value 通用实例化模板时用得到的运算，按值本身的类型运行（见 runGeneric）
+        friend std::ostream& operator<<(std::ostream& out, const value& object) { return out << object.print(); }
+        explicit operator bool() const {
+            switch (kind()) {
+                case 'u': return false;
+                case 'i': case 'b': return integer() != 0;
+                case 'd': return real() != 0;
+                case 's': case 'y': return size() != 0;
+                default: return true;
+            }
+        }
+        value operator+(const value& other) const { return arith(other, '+'); }
+        value operator-(const value& other) const { return arith(other, '-'); }
+        value operator*(const value& other) const { return arith(other, '*'); }
+        value operator/(const value& other) const { return arith(other, '/'); }
+        value operator%(const value& other) const { return arith(other, '%'); }
+        value operator-() const {
+            if (isInteger()) return value{-integer()};
+            if (isNumber()) return value{-real()};
+            throw error("不能对" + type() + "取负");
+        }
+        bool operator!=(const value& other) const { return !(*this == other); }
+        bool operator<(const value& other) const { return compare(other) < 0; }
+        bool operator<=(const value& other) const { return compare(other) <= 0; }
+        bool operator>(const value& other) const { return compare(other) > 0; }
+        bool operator>=(const value& other) const { return compare(other) >= 0; }
+
       private:
         friend rp_bridge::Access;
         RpValue* handle;
@@ -336,6 +381,42 @@ namespace rp {
         }
         static void check(const char* message) {
             if (message) throw error(message);
+        }
+        value arith(const value& other, char op) const {
+            if (isNumber() && other.isNumber()) {
+                if (isInteger() && other.isInteger()) {
+                    long long a = integer(), b = other.integer(), r = 0;
+                    switch (op) {
+                        case '+': r = a + b; break;
+                        case '-': r = a - b; break;
+                        case '*': r = a * b; break;
+                        case '/': if (!b) throw error("除数为 0"); r = a / b; break;
+                        default: if (!b) throw error("除数为 0"); r = a % b; break;
+                    }
+                    return value{r};
+                }
+                double a = real(), b = other.real();
+                switch (op) {
+                    case '+': return value{a + b};
+                    case '-': return value{a - b};
+                    case '*': return value{a * b};
+                    case '/': return value{a / b};
+                    default: return value{std::fmod(a, b)};
+                }
+            }
+            if (op == '+' && (isText() || other.isText())) return value{print() + other.print()};
+            throw error(std::string("不能用 '") + op + "' 运算" + type() + "和" + other.type());
+        }
+        int compare(const value& other) const {
+            if (isNumber() && other.isNumber()) {
+                double a = real(), b = other.real();
+                return a < b ? -1 : a > b ? 1 : 0;
+            }
+            if (isText() && other.isText()) {
+                std::string_view a = text(), b = other.text();
+                return a < b ? -1 : a > b ? 1 : 0;
+            }
+            throw error("不能比较" + type() + "和" + other.type());
         }
     };
 
@@ -1219,6 +1300,35 @@ namespace rp_bridge {
             (update(I, std::get<I>(holders), std::get<I>(before)), ...);
             return status;
         }(std::index_sequence_for<T...>());
+    }
+
+    template <std::size_t>
+    struct GenericValue {
+        using type = rp::value;
+    };
+
+    // 运行期特化：实参都按 rp::value 传给转发的函数（模板参数取 rp::value，或由实参推断），
+    // 函数体不能接受这样的参数时是运行期错误而不是编译错误
+    template <class F, std::size_t arity>
+    int runGenericArity(F& function, const Call& call) {
+        if constexpr (arity > 8) {
+            throw Failure{"不能用 " + std::to_string(call.count) + " 个这样的参数调用"};
+        } else if (call.count != arity) {
+            return runGenericArity<F, arity + 1>(function, call);
+        } else {
+            return [&]<std::size_t... I>(std::index_sequence<I...>) -> int {
+                if constexpr (std::is_invocable_v<F&, typename GenericValue<I>::type&...>) {
+                    return runDeduced<F, typename GenericValue<I>::type...>(function, call);
+                } else {
+                    throw Failure{"这个模板不能用运行期的通用方式调用，要在编译时代入具体的类型"};
+                }
+            }(std::make_index_sequence<arity>());
+        }
+    }
+
+    template <class F>
+    int runGeneric(F function, const Call& call) {
+        return runGenericArity<F, 0>(function, call);
     }
 
     // 变量：没有参数时读取，有一个参数时赋值；有 operator() 时是函数

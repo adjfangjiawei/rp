@@ -180,40 +180,154 @@ namespace rp {
             static std::map<std::string, std::vector<RpEntry>> blocks;
             return blocks;
         }
+
+        // 一个实例化的入口：原文 + 次序 + key（见 Cpp.h 中 rp_prebuilt_register_ex 的说明）
+        std::map<std::string, RpEntry>& prebuiltExtra() {
+            static std::map<std::string, RpEntry> extra;
+            return extra;
+        }
+
+        std::string extraKey(const std::string& source, size_t index, const std::string& key) {
+            return source + '\0' + std::to_string(index) + '\0' + key;
+        }
+
+        RpEntry prebuiltAt(const std::string& source, size_t index, const std::string& key) {
+            if (const auto found = prebuiltExtra().find(extraKey(source, index, key)); found != prebuiltExtra().end()) return found->second;
+            if (key.empty()) {  // 兼容只登记了入口表（标准库嵌入）的情况
+                if (const auto found = prebuilt().find(source); found != prebuilt().end() && index < found->second.size()) return found->second[index];
+            }
+            return nullptr;
+        }
+
+        // key 写成 C++ 字符串字面量
+        std::string quote(const std::string& text) {
+            std::string result = "\"";
+            for (const char c : text) {
+                if (c == '"' || c == '\\') result += '\\';
+                result += c;
+            }
+            return result + '"';
+        }
     }  // namespace
 
-    Prebuilt::Prebuilt(const std::string& source, std::vector<RpEntry> entries) { prebuilt()[source] = std::move(entries); }
+    Prebuilt::Prebuilt(const std::string& source, std::vector<RpEntry> entries) {
+        for (size_t i = 0; i < entries.size(); ++i) {
+            if (entries[i]) prebuiltExtra()[extraKey(source, i, "")] = entries[i];
+        }
+        prebuilt()[source] = std::move(entries);
+    }
 
     // 编入程序的桥在程序加载时登记自己：动态库只能用宿主导出的 rp_* 符号，见 Backend.h
     extern "C" void rp_prebuilt_register(const char* source, std::size_t size, const RpEntry* entries, std::size_t count) {
-        prebuilt()[{source, size}] = {entries, entries + count};
+        const std::string text{source, size};
+        for (size_t i = 0; i < count; ++i) {
+            if (entries[i]) prebuiltExtra()[extraKey(text, i, "")] = entries[i];
+        }
+        prebuilt()[text] = {entries, entries + count};
+    }
+
+    extern "C" void rp_prebuilt_register_ex(const char* source, std::size_t size, std::size_t index, const char* key, std::size_t keySize, RpEntry entry) {
+        if (entry) prebuiltExtra()[extraKey({source, size}, index, {key, keySize})] = entry;
     }
 
     bool isPrebuilt(const std::string& source) {
+        const std::string prefix = source + '\0';
+        for (const auto& [key, entry] : prebuiltExtra()) {
+            if (entry && key.size() > prefix.size() && key.compare(0, prefix.size(), prefix) == 0) return true;
+        }
         const auto found = prebuilt().find(source);
         if (found == prebuilt().end()) return false;
         for (const RpEntry entry : found->second) if (entry) return true;
         return false;
     }
 
-    std::string bridgeSource(const CppBlock& block) {
+    std::string bridgeSource(const CppBlock& block, const std::vector<CppInstantiation>& instantiations) {
         std::string code = block.text + "\n#line 1 \"bridge\"\n";
         std::string entries;
-        for (size_t i = 0; i < block.functions.size(); ++i) {
-            const CppFunction& function = block.functions[i];
-            if (function.isTemplate || function.isDeduced) {
-                entries += "nullptr, ";  // 模板和参数类型不定的只能按调用编译，见 Native::compile
-            } else {
-                code += cppEntry(function, i, "", true, "");
-                entries += "rp_call_" + std::to_string(i) + ", ";
-            }
-        }
-        // 原文放进 C++ 字符串字面量；选一个不出现在原文中的定界符。登记走 rp_prebuilt_register（见上面），动态库加载时执行
+        // 原文放进 C++ 字符串字面量；选一个不出现在原文中的定界符。登记在动态库加载时执行（见上面）
         std::string delimiter = "rplib";
         for (int suffix = 0; block.source.find(")" + delimiter + "\"") != std::string::npos; ++suffix) delimiter = "rplib" + std::to_string(suffix);
         const std::string literal = "R\"" + delimiter + "(" + block.source + ")" + delimiter + "\"";
+        const auto regist = [&](size_t index, const std::string& key, const std::string& entry) {
+            return "rp_prebuilt_register_ex(" + literal + ", sizeof(" + literal + ") - 1, " + std::to_string(index) + ", " + quote(key) + ", " +
+                   std::to_string(key.size()) + ", " + entry + ");\n";
+        };
+        std::string registrations;
+        for (size_t i = 0; i < block.functions.size(); ++i) {
+            const CppFunction& function = block.functions[i];
+            if (function.isTemplate || function.isDeduced) {
+                entries += "nullptr, ";  // 模板和参数类型不定的在下面的具体/通用实例化中登记
+            } else {
+                code += cppEntry(function, i, "", true, "", "");
+                entries += "rp_call_" + std::to_string(i) + ", ";
+                registrations += regist(i, "", "rp_call_" + std::to_string(i));
+            }
+        }
+        // 编译时能定的实例化：已特化的模板、字面实参能推断的调用。这一段（//[[rp-inst]] … //[[rp-inst-end]]）
+        // 编不出来时后端会去掉它重试（见 Link.cpp），登记也放在段内，段去掉后不留悬空引用
+        {
+            std::set<std::string> seen;
+            std::string inst, instRegistrations;
+            size_t number = 0;
+            for (const CppInstantiation& item : instantiations) {
+                if (item.function >= block.functions.size()) continue;
+                const std::string key = item.isFixed ? "S:" + item.arguments : "D:" + item.deduced;
+                if (!seen.insert(std::to_string(item.function) + '\0' + key).second) continue;
+                const std::string tag = "c" + std::to_string(number++);
+                inst += cppEntry(block.functions[item.function], item.function, item.arguments.empty() ? "" : "<" + item.arguments + ">", item.isFixed, item.deduced, tag);
+                instRegistrations += regist(item.function, key, "rp_call_" + std::to_string(item.function) + tag);
+            }
+            code += "//[[rp-inst]]\n" + inst + "[[maybe_unused]] static const bool rp_registered_inst = [] { " + instRegistrations + "return true; }();\n//[[rp-inst-end]]\n";
+        }
+        // 转发式通用实例化（A）：参数都取 rp::value，函数体不接受时运行期报错，这一段本身总能编出来
+        for (size_t i = 0; i < block.functions.size(); ++i) {
+            const CppFunction& function = block.functions[i];
+            if (function.kind != CppFunction::Function || function.isOverloaded || (!function.isTemplate && !function.isDeduced)) continue;
+            const std::string name = "::" + function.qualified;
+            code += "struct rp_gfunction_" + std::to_string(i) + " { template <class... X> auto operator()(X&&... x) const -> decltype(" + name +
+                    "(static_cast<X&&>(x)...)) { return " + name + "(static_cast<X&&>(x)...); } };\n";
+            code += "RP_EXPORT int rp_call_" + std::to_string(i) + "a(RP_PARAMETERS) { return RP_GUARD(return ::rp_bridge::runGeneric(rp_gfunction_" +
+                    std::to_string(i) + "{}, call);); }\n";
+            registrations += regist(i, "A", "rp_call_" + std::to_string(i) + "a");
+        }
         code += "static const RpEntry rp_entries_block[] = {" + entries + "};\n";
         code += "[[maybe_unused]] static const bool rp_registered_block = [] { rp_prebuilt_register(" + literal + ", sizeof(" + literal + ") - 1, rp_entries_block, sizeof(rp_entries_block) / sizeof(rp_entries_block[0])); return true; }();\n";
+        if (!registrations.empty()) code += "[[maybe_unused]] static const bool rp_registered_ex = [] { " + registrations + "return true; }();\n";
+        // 签名式通用实例化（B）：模板参数都取 rp::value，按声明的签名转换参数（容器参数也适用）；
+        // 函数体用不到 rp::value 的运算时编不出来，后端会去掉这一段重试（见 Link.cpp），其余实例化不受影响
+        {
+            std::string generic = "//[[rp-generic-b]]\n";
+            std::string genericRegistrations;
+            for (size_t i = 0; i < block.functions.size(); ++i) {
+                const CppFunction& function = block.functions[i];
+                if (function.isOverloaded || function.hasPack()) continue;
+                std::string suffix, deduced;
+                bool fixed = true;
+                if (function.isTemplate) {
+                    suffix = "<";
+                    bool usable = true;
+                    for (size_t position = 0; position < function.parameters.size(); ++position) {
+                        const CppFunction::Parameter& parameter = function.parameters[position];
+                        if (position) suffix += ',';
+                        if (parameter.isType) suffix += "rp::value";
+                        else usable = false;  // 非类型参数不能用通用实例化冒充，缺省时转发式（A）按推断处理
+                    }
+                    suffix += '>';
+                    if (!usable) continue;
+                } else if (function.isDeduced && function.kind == CppFunction::Function) {
+                    if (function.inputs.empty()) continue;  // 参数个数不知道，用 A
+                    fixed = false;
+                    for (size_t argument = 0; argument < function.inputs.size(); ++argument) deduced += (argument ? "," : "") + std::string("rp::value");
+                } else {
+                    continue;
+                }
+                generic += cppEntry(function, i, suffix, fixed, deduced, "b");
+                genericRegistrations += regist(i, "B", "rp_call_" + std::to_string(i) + "b");
+            }
+            generic += "[[maybe_unused]] static const bool rp_registered_generic_b = [] { " + genericRegistrations + "return true; }();\n";
+            generic += "//[[rp-generic-b-end]]\n";
+            code += generic;
+        }
         return code;
     }
 
@@ -357,15 +471,21 @@ namespace rp {
 
     Native::Entry Native::compile(const std::string& deduced, bool isFixed, const std::string& arguments, Location location) const {
         if (const auto found = entries.find(deduced); found != entries.end()) return found->second;
-        if (const auto found = prebuilt().find(block->source); found != prebuilt().end() && found->second[index]) return found->second[index];
+        // 编入程序的具体实例化、通用实例化（B 签名式、A 转发式），都没有才即时编译（只在解释运行时，见 Native::call）
+        const std::string exact = isFixed ? (function().isTemplate ? "S:" + arguments : "") : "D:" + deduced;
+        if (RpEntry entry = prebuiltAt(block->source, index, exact)) return entries.emplace(deduced, entry).first->second;
+        if (function().isTemplate || function().isDeduced) {
+            if (RpEntry entry = prebuiltAt(block->source, index, "B")) return entries.emplace(deduced, entry).first->second;
+            if (RpEntry entry = prebuiltAt(block->source, index, "A")) return entries.emplace(deduced, entry).first->second;
+        }
         std::string source = cppBridge + block->text + "\n#line 1 \"bridge\"\n";
         if (function().isTemplate || !isFixed) {
-            source += cppEntry(function(), index, specialized ? "<" + arguments + ">" : "", isFixed, deduced);
+            source += cppEntry(function(), index, specialized ? "<" + arguments + ">" : "", isFixed, deduced, "");
         } else {
             // 不是模板的函数、类和变量一起编译，共用 C++ 中的变量
             for (size_t i = 0; i < block->functions.size(); ++i) {
                 const CppFunction& item = block->functions[i];
-                if (!item.isTemplate && !item.isDeduced) source += cppEntry(item, i, "", true, "");
+                if (!item.isTemplate && !item.isDeduced) source += cppEntry(item, i, "", true, "", "");
             }
         }
 #ifdef _WIN32

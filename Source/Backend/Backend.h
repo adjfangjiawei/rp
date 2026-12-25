@@ -34,10 +34,11 @@ namespace rp::backend {
     // 编译为可以独立执行的程序，需要系统中有 C++ 编译器，与 librpruntime.a 链接
     void buildProgram(const std::string& ir, const std::filesystem::path& output, int level, const std::vector<Bridge>& bridges = {});
 
-    // 编译为动态库，返回它的位置。相同的程序只编译一次，结果留在缓存目录中
+    // 编译为动态库，返回它的位置。相同的程序只编译一次，结果留在缓存目录中。
+    // bridges 给定时编入程序（编译运行）；为空时 extern "cpp" 在运行时才编译（解释运行），两者的缓存按桥的内容分开
     class Built {
       public:
-        Built(const std::string& ir, int level);
+        Built(const std::string& ir, int level, const std::vector<Bridge>& bridges = {});
         ~Built();
         Built(const Built&) = delete;
 

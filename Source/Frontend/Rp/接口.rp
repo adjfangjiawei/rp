@@ -84,6 +84,28 @@ namespace compiler {
         return {};
     }
 
+    // extern 块导出函数的信息（编译时扫描实例化用）：依次是名字、类别（0 函数 1 类 2 变量）、是否模板、是否只能按实参推断、
+    // 参数个数(inputs)、模板参数个数，之后每个模板参数四项：名字、是否类型、缺省值、是否参数包
+    std::vector<std::string> cppinfo(const std::string& text, const std::string& flags, const std::string& directory, int line, int column) {
+        const auto block = rp::parseCpp(text, flags, directory, {line, column, 0});
+        std::vector<std::string> result;
+        for (const rp::CppFunction& function : block->functions) {
+            result.push_back(function.name);
+            result.push_back(std::to_string(static_cast<int>(function.kind)));
+            result.push_back(function.isTemplate ? "1" : "0");
+            result.push_back(function.isDeduced ? "1" : "0");
+            result.push_back(std::to_string(function.inputs.size()));
+            result.push_back(std::to_string(function.parameters.size()));
+            for (const rp::CppFunction::Parameter& parameter : function.parameters) {
+                result.push_back(parameter.name);
+                result.push_back(parameter.isType ? "1" : "0");
+                result.push_back(parameter.fallback);
+                result.push_back(parameter.pack ? "1" : "0");
+            }
+        }
+        return result;
+    }
+
     // 浮点数的位模式，写成十六进制
     std::string bits(const std::string& text) {
         double number = 0;
@@ -153,8 +175,9 @@ namespace compiler {
     // ---- 后端 ----
 
     std::optional<rp::backend::Built> built;
-    std::string build(const std::string& ir, int level) {
-        built.emplace(ir, level);
+    std::vector<rp::backend::Bridge> bridges(const rp::value& blocks);
+    std::string build(const std::string& ir, int level, const rp::value& blocks) {
+        built.emplace(ir, level, bridges(blocks));
         return built->path().string();
     }
     // 执行编译好的程序，得到退出码
@@ -166,25 +189,39 @@ namespace compiler {
         return code;
     }
     void compile(const std::string& ir, const std::string& output, int level) { rp::backend::compile(ir, output, level); }
-    // extern "cpp" 的块编入程序：每项是 [原文,选项,目录,行,列]。宿主已预编译的（标准库）不用再编，执行时在宿主的预编译中找
-    std::vector<rp::backend::Bridge> bridges(const std::vector<std::vector<std::string>>& blocks) {
+    // extern "cpp" 的块编入程序：每项是 [原文,选项,目录,行,列,编译时定的实例化]，实例化每项是 [函数次序,是否固定,实参,推断]。
+    // 宿主已预编译的（标准库）不用再编，执行时在宿主的预编译中找
+    std::vector<rp::backend::Bridge> bridges(const rp::value& blocks) {
         std::vector<rp::backend::Bridge> result;
-        for (const std::vector<std::string>& block : blocks) {
-            if (rp::isPrebuilt(block[0])) continue;
-            const auto parsed = rp::parseCpp(block[0], block[1], block[2], {std::stoi(block[3]), std::stoi(block[4]), 0});
-            result.push_back({rp::bridgeSource(*parsed), block[1], block[2]});
+        for (size_t b = 0; b < blocks.size(); ++b) {
+            const rp::value block = blocks[b];
+            const std::string source = block[0].as<std::string>();
+            if (rp::isPrebuilt(source)) continue;
+            std::vector<rp::CppInstantiation> instantiations;
+            if (block.size() > 5) {
+                for (size_t i = 0; i < block[5].size(); ++i) {
+                    const rp::value row = block[5][i];
+                    instantiations.push_back({static_cast<size_t>(row[0].as<long long>()), row[1].as<long long>() != 0,
+                                              row[2].as<std::string>(), row[3].as<std::string>()});
+                }
+            }
+            const std::string flags = block[1].as<std::string>();
+            const std::string directory = block[2].as<std::string>();
+            const auto parsed = rp::parseCpp(source, flags, directory,
+                                             {std::stoi(block[3].as<std::string>()), std::stoi(block[4].as<std::string>()), 0});
+            result.push_back({rp::bridgeSource(*parsed, instantiations), flags, directory});
         }
         return result;
     }
-    void linkshared(const std::string& ir, const std::string& output, int level, const std::vector<std::vector<std::string>>& blocks) {
+    void linkshared(const std::string& ir, const std::string& output, int level, const rp::value& blocks) {
         rp::backend::buildShared(ir, output, level, bridges(blocks));
     }
-    void linkprogram(const std::string& ir, const std::string& output, int level, const std::vector<std::vector<std::string>>& blocks) {
+    void linkprogram(const std::string& ir, const std::string& output, int level, const rp::value& blocks) {
         rp::backend::buildProgram(ir, output, level, bridges(blocks));
     }
     std::string version() { return rp::backend::version(); }
 }
-exportrp compiler::arguments, compiler::readsource, compiler::natives, compiler::librarysource, compiler::folder, compiler::checkcpp;
+exportrp compiler::arguments, compiler::readsource, compiler::natives, compiler::librarysource, compiler::folder, compiler::checkcpp, compiler::cppinfo;
 exportrp compiler::bits, compiler::deep, compiler::put, compiler::complain, compiler::report, compiler::finish;
 exportrp compiler::build, compiler::execute, compiler::compile, compiler::linkshared, compiler::linkprogram, compiler::version;
 }

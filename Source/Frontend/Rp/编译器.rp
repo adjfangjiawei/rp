@@ -39,7 +39,7 @@ struct 编译{
     }
     ↑ deliver{
         kind=extname(output) if output=""{
-            if mode="emit"{接口.系统.put(ir)} else{path=接口.系统.build(ir,level) if mode=""{ir=; status=接口.系统.execute(path,live)}}
+            if mode="emit"{接口.系统.put(ir)} else{path=接口.系统.build(ir,level,生成.blocks()) if mode=""{ir=; status=接口.系统.execute(path,live)}}
         } else kind=".ll"{write(output,ir)} else kind=".o"{接口.系统.compile(ir,output,level)} else kind=".so"{接口.系统.linkshared(ir,output,level,生成.blocks())}
         else{接口.系统.linkprogram(ir,output,level,生成.blocks())}
     }

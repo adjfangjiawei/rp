@@ -3,6 +3,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <map>
 #include <optional>
 #include <string>
 
@@ -58,22 +59,26 @@ namespace {
     }
 
     // extern "cpp" 的块编入程序。宿主已经预编译的（标准库）不用再编，执行时在宿主的预编译中找
-    std::vector<rp::backend::Bridge> bridgesOf(const std::vector<std::shared_ptr<const rp::CppBlock>>& blocks) {
+    std::vector<rp::backend::Bridge> bridgesOf(const std::vector<std::shared_ptr<const rp::CppBlock>>& blocks,
+                                               const std::map<std::string, std::vector<rp::CppInstantiation>>& instantiations) {
         std::vector<rp::backend::Bridge> bridges;
         for (const auto& block : blocks) {
             if (rp::isPrebuilt(block->source)) continue;
-            bridges.push_back({rp::bridgeSource(*block), block->flags, block->directory});
+            const auto found = instantiations.find(block->source);
+            bridges.push_back({rp::bridgeSource(*block, found == instantiations.end() ? std::vector<rp::CppInstantiation>{} : found->second),
+                               block->flags, block->directory});
         }
         return bridges;
     }
 
-    void compile(const std::string& ir, const Options& options, const std::vector<std::shared_ptr<const rp::CppBlock>>& blocks) {
+    void compile(const std::string& ir, const Options& options, const std::vector<std::shared_ptr<const rp::CppBlock>>& blocks,
+                 const std::map<std::string, std::vector<rp::CppInstantiation>>& instantiations) {
         const std::filesystem::path output = options.output;
         const std::string kind = output.extension().string();
         if (kind == ".ll") return write(options.output, ir);
         if (kind == ".o") return rp::backend::compile(ir, output, options.level);
-        if (kind == ".so") return rp::backend::buildShared(ir, output, options.level, bridgesOf(blocks));
-        rp::backend::buildProgram(ir, output, options.level, bridgesOf(blocks));
+        if (kind == ".so") return rp::backend::buildShared(ir, output, options.level, bridgesOf(blocks, instantiations));
+        rp::backend::buildProgram(ir, output, options.level, bridgesOf(blocks, instantiations));
     }
 
     int execute(const Options& options, rp::Sources& sources) {
@@ -86,16 +91,17 @@ namespace {
             return 0;
         }
         std::vector<std::shared_ptr<const rp::CppBlock>> blocks;
-        const std::string ir = rp::generateIR(program, sources, &blocks);
+        std::map<std::string, std::vector<rp::CppInstantiation>> instantiations;
+        const std::string ir = rp::generateIR(program, sources, &blocks, &instantiations);
         if (!options.output.empty()) {
-            compile(ir, options, blocks);
+            compile(ir, options, blocks, instantiations);
             return 0;
         }
         if (options.emit) {
             std::cout << ir;
             return 0;
         }
-        const rp::backend::Built built(ir, options.level);
+        const rp::backend::Built built(ir, options.level, bridgesOf(blocks, instantiations));
         if (options.build) return 0;
         if (options.live) live.emplace();
         return rp::runCompiled(built.path());

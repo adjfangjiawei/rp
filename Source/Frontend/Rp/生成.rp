@@ -36,9 +36,14 @@ inlining=1                           // 正在生成回退的部分时为 0，�
 cppblocks=[]                         // 这次生成用到的 extern "cpp" 块：[原文,选项,目录,行,列]，编入程序时一并编译
 
 // 各个语句 body 在解析后得到，整个程序的入口是 main
-↑ blocks r ↑{r=cppblocks}  // 这次生成用到的 extern "cpp" 块，见上面的声明
+↑ blocks r ↑{
+    r=[] i=0 while i<len(cppblocks){
+        e=cppblocks[i] a=[e[0],e[1],e[2],e[3],e[4],[]] if has(cppinsts,e[0]){a[5]=cppinsts[e[0]]}
+        r←←←a i=i+1
+    }
+}  // 这次生成用到的 extern "cpp" 块（每项第 6 项是编译时扫描到的实例化，见文件末尾的扫描），见上面的声明
 ↑ generate body ↓,r ↑{
-    cppblocks=[]
+    cppblocks=[] cppinsts={} cppforms={} scan()
     while i:0→len(order){
         a=split(order[i]," ") global types={"p":"ptr","i":"i32","l":"i64","d":"double","v":"void"}
         b=[] if len(a)→2{c=array(a[2]) while j:0→len(c){b[j]=types[c[j]]}} signatures[a[0]]=["call "+types[a[1]]+" @"+a[0]+"(",b,a[1]!="v",types[a[1]]]
@@ -509,4 +514,434 @@ element id ↓,linking ↓{
         }
         release(x)
     }
+}
+
+
+// ---- 编译时扫描 extern "cpp" 的实例化 ----
+// 与 C++ 前端 CodeGenerator.cpp 中的 InstantiationScan 做相同的事：specialize 的实参在编译时是常量时
+// 生成具体实例化编进程序；运行期才定的留给预编译的通用实例化，也不报错。变量的绑定规则见那边。
+cppinsts={}                      // {块原文: [[函数次序,是否固定,实参,推断]…]}，blocks() 每一项的第 6 项
+cppforms={}                      // {块原文: cppinfo 解析出的函数信息}
+scanassigns=[]                   // [[变量名,值的节点]…]，值为 -1 是缺省赋值 a=
+scannatives={}; scanconsts={}; scantyped={}        // 变量名 → 绑定（引用、常量值、推断出的类型）
+scannonative={}; scannoconst={}; scannotyped={}    // 放弃集：键存在即这个绑定不再承认
+scanseen={}                      // 已记录的实例化 {键:1}
+scanrecording=0                  // 为 1 时扫描记录实例化
+
+scanpoison name ↓{scannonative[name]=1 scannoconst[name]=1 scannotyped[name]=1}
+scannames x ↓,r ↑{r=x if type(x)="对象"{r=keys(x)}}
+
+// 块原文对应的函数信息：每项 [名字,类别(0 函数 1 类 2 变量),是否模板,是否推断,实参数,[[参数名,是否类型,缺省,是否包]…]]
+scanform source ↓,flags ↓,dir ↓,line ↓,col ↓,r ↑{
+    if has(cppforms,source){r=cppforms[source]} else{
+        a=接口.系统.cppinfo(source,flags,dir,line,col) f=[] p=0
+        while p<len(a){
+            count=int(a[p+5]) ps=[] q=p+6
+            while q<p+6+count*4{ps←←←[a[q],int(a[q+1]),a[q+2],int(a[q+3])] q=q+4}
+            f←←←[a[p],int(a[p+1]),int(a[p+2]),int(a[p+3]),int(a[p+4]),ps]
+            p=q
+        }
+        cppforms[source]=f r=f
+    }
+}
+scanformof ref ↓,r ↑{r=scanform(ref[0],ref[5],ref[6],ref[7],ref[8])}
+scanfind form ↓,name ↓,r ↑{r=-1 while i:0→len(form){if form[i][0]=name{r=i}}}
+
+// 引用 [原文,函数次序(-1 整块),是否特化,类型是否已知,模板实参,选项,目录,行,列]；换函数时特化不保留，与 Native::member 相同
+scanmemref ref ↓,index ↓,r ↑{
+    r=[ref[0],index,ref[2],ref[3],ref[4],ref[5],ref[6],ref[7],ref[8]]
+    if ref[1]!=index{r[2]=0 r[3]=0 r[4]=[]}
+}
+
+scanrecord source ↓,index ↓,fixed ↓,arguments ↓,deduced ↓{
+    if fixed{key=source+"S:"+arguments} else{key=source+"D:"+deduced}
+    if has(scanseen,key+str(index))=0{
+        scanseen[key+str(index)]=1 if has(cppinsts,source)=0{cppinsts[source]=[]}
+        cppinsts[source]←←←[index,fixed,arguments,deduced]
+    }
+}
+
+// 模板实参的写法与是否完整，与 CppFunction::argumentsOf 相同
+scanarguments function ↓,types ↓,r ↑{
+    s="" ok=1 ps=function[5] i=0
+    while i<len(ps){
+        given=0 if i<len(types){given=types[i]!=""}
+        if ps[i][3]=1{ok=0}
+        if (given+(ps[i][2]!=""))=0{ok=0}
+        if given{if s!=""{s=s+","} s=s+types[i]}
+        i=i+1
+    }
+    r=[s,ok]
+}
+
+// 与 Cpp.cpp 中没有特化时由值得到的 C++ 类型相同（commonType、deducedType）
+scancommonof types ↓,r ↑{
+    r="" i=0
+    while i<len(types){
+        t=types[i]
+        if r=""{r=t} else (r="long long")*(t="double"){r=t} else (r!=t)*((r="double")*(t="long long")=0){r="rp::value"}
+        i=i+1
+    }
+    if r=""{r="long long"}
+}
+
+scandeducevalue v ↓,r ↑{
+    k=type(v) r="rp::value"
+    if k="整数"{r="long long"} else k="浮点数"{r="double"} else k="布尔值"{r="bool"} else k="字符串"{r="std::string"}
+    else k="null"{r="std::nullptr_t"} else k="字节"{r="std::vector<unsigned char>"} else k="数组"{
+        ts=[] while i:0→len(v){ts[len(ts)]=scandeducevalue(v[i])} r="std::vector<"+scancommonof(ts)+">"
+    } else k="集合"{
+        ts=[] while i:0→len(v){ts[len(ts)]=scandeducevalue(v[i])} r="std::set<"+scancommonof(ts)+">"
+    } else k="对象"{
+        ts=[] a=keys(v) while i:0→len(a){ts[len(ts)]=scandeducevalue(v[a[i]])} r="std::map<std::string,"+scancommonof(ts)+">"
+    } else k="元组"{
+        ts=[] while i:0→len(v){ts[len(ts)]=scandeducevalue(v[i])} r="std::tuple<"+join(ts,",")+">"
+    }
+}
+
+// 编译时已知的常量值 [是否知道,值]
+scanconst id ↓,r ↑{
+    t=树.nodes[id] k=t[0] r=[0,none]
+    if k="值"{
+        s=t[4]
+        if s="整"{r=[1,int(t[5])]} else s="串"{r=[1,t[5]]} else s="浮"{r=[1,float(t[5])]} else s="真"{r=[1,true]} else s="假"{r=[1,false]} else s="空"{r=[1,null]} else{r=[1,none]}
+    } else k="名"{
+        if len(t[5])=0{
+            if has(scanconsts,t[4])*(has(scannoconst,t[4])=0){r=[1,scanconsts[t[4]]]}
+        }
+    } else k="负"{
+        a=scanconst(t[4]) if a[0]{
+            if (type(a[1])="整数")+(type(a[1])="浮点数")>0{r=[1,-a[1]]}
+        }
+    }
+}
+
+// 编译时能推断的 C++ 类型 [是否知道,类型]
+scantypeall ids ↓,r ↑{
+    r=[1,[]] i=0
+    while (i<len(ids))*r[0]{
+        a=scantype(ids[i]) if a[0]{r[1][len(r[1])]=a[1]} else{r[0]=0}
+        i=i+1
+    }
+}
+
+scantype id ↓,r ↑{
+    a=scanconst(id) r=[0,""]
+    if a[0]{r=[1,scandeducevalue(a[1])]} else{
+        t=树.nodes[id] k=t[0]
+        if k="名"{
+            if len(t[5])=0{
+                if has(scantyped,t[4])*(has(scannotyped,t[4])=0){r=[1,scantyped[t[4]]]}
+            }
+        } else k="负"{
+            b=scantype(t[4]) if b[0]*(((b[1]="long long")+(b[1]="double"))>0){r=b}
+        } else k="数组"{
+            b=scantypeall(t[4]) if b[0]{r=[1,"std::vector<"+scancommonof(b[1])+">"]}
+        } else k="集合"{
+            b=scantypeall(t[4]) if b[0]{r=[1,"std::set<"+scancommonof(b[1])+">"]}
+        } else k="对象"{
+            ids=[] while i:0→len(t[4]){ids[len(ids)]=t[4][i][5]}
+            b=scantypeall(ids) if b[0]{r=[1,"std::map<std::string,"+scancommonof(b[1])+">"]}
+        } else k="元组"{
+            b=scantypeall(t[4]) if b[0]{r=[1,"std::tuple<"+join(b[1],",")+">"]}
+        }
+    }
+}
+
+// 路径的一段是不是导出函数的名字 [是否知道,名字]
+scanseg seg ↓,r ↑{
+    r=[0,""]
+    if seg[0]=0{r=[1,seg[1]]} else seg[0]=1{r=[1,seg[1]]} else seg[0]=2{
+        if seg[2]>=0{a=scanconst(seg[2]) if a[0]*(type(a[1])="字符串"){r=[1,a[1]]}} else{r=[1,seg[1]]}
+    }
+}
+
+scanbyseg ref ↓,segs ↓,r ↑{
+    r=[0]
+    if len(segs)=1{
+        a=scanseg(segs[0]) if a[0]{
+            index=scanfind(scanformof(ref),a[1])
+            if index>=0{r=[1,scanmemref(ref,index)]}
+        }
+    }
+}
+
+// 与 Native::specialize 相同，但只接受编译时已知的实参
+scanspecialize base ↓,t ↓,r ↑{
+    form=scanformof(base) function=form[base[1]] r=[0]
+    if function[2]{
+        types=[] while i:0→len(base[4]){types[len(types)]=base[4][i]}
+        ps=function[5] while len(types)<len(ps){types[len(types)]=""}
+        known=1 next=0 args=t[5] names=t[6] i=0
+        while (i<len(args))*known{
+            nm="" if i<len(names){nm=names[i]}
+            pos=next
+            if nm=""{
+                while (pos<len(ps))*(types[pos]!="")*(ps[pos][3]=0){pos=pos+1}
+                next=pos if pos>=len(ps){known=0}
+            } else{
+                pos=0 while (pos<len(ps))*(ps[pos][0]!=nm){pos=pos+1}
+                if pos>=len(ps){known=0}
+            }
+            if known{
+                a=scanconst(args[i]) ty=""
+                if a[0]{
+                    v=a[1]
+                    if type(v)="字符串"{ty=v if v="string"{ty="std::string"}}
+                    else (ps[pos][1]=0)*(((type(v)="整数")+(type(v)="布尔值"))>0){ty=str(v)}
+                }
+                bad=(ty=="")+(len(split(ty,"\n"))>1)+(len(split(ty,";"))>1)+(len(split(ty,"{"))>1)+(len(split(ty,"}"))>1)
+                if bad>0{known=0}
+                if known*(types[pos]!="")*(ps[pos][3]=0){known=0}
+                if known{
+                    if types[pos]!=""{types[pos]=types[pos]+","+ty} else{types[pos]=ty}
+                }
+            }
+            i=i+1
+        }
+        if known{
+            count=len(types) while (count>0)*(types[count-1]=""){count=count-1}
+            i=0 while i<count{
+                if (types[i]="")*(ps[i][3]=0){
+                    if ps[i][2]=""{known=0} else{types[i]=ps[i][2]}
+                }
+                i=i+1
+            }
+        }
+        if known*scanrecording{
+            a=scanarguments(function,types)
+            if a[1]*(function[3]=0){scanrecord(base[0],base[1],1,a[0],"")}
+        }
+        r=[1,[base[0],base[1],1,known,types,base[5],base[6],base[7],base[8]]]
+    }
+}
+
+// 表达式是不是 extern 块（或其中的函数、特化后的函数）[是否有,引用]
+scanresolve id ↓,r ↑{
+    t=树.nodes[id] k=t[0] r=[0]
+    if k="外"{
+        form=scanform(t[4],t[5],t[8],t[6],t[7]) fn=-1 if len(form)=1{fn=0}  // 与 Native::create 相同：只有一个函数时直接是它
+        r=[1,[t[4],fn,0,0,[],t[5],t[8],t[6],t[7]]]
+    }
+    else k="名"{
+        if has(scannatives,t[4])*(has(scannonative,t[4])=0){
+            ref=scannatives[t[4]]
+            if len(t[5])=0{r=[1,ref]} else{r=scanbyseg(ref,t[5])}
+        }
+    } else k="取"{
+        a=scanresolve(t[4]) if a[0]{r=scanbyseg(a[1],t[5])}
+    } else (k="调")*(t[12]=1)*(t[13]>=0){
+        if t[4]="member"{
+            a=scanresolve(t[13])
+            if a[0]*(len(t[5])>0){
+                v=scanconst(t[5][0])
+                if v[0]*(type(v[1])="字符串"){
+                    index=scanfind(scanformof(a[1]),v[1])
+                    if index>=0{r=[1,scanmemref(a[1],index)]}
+                }
+            }
+        } else t[4]="specialize"{
+            a=scanresolve(t[13]) if a[0]*(a[1][1]>=0){r=scanspecialize(a[1],t)}
+        }
+    }
+}
+
+// 一次调用若是 extern 函数、且编译时能定下实例化，记下来
+scancall id ↓{
+    t=树.nodes[id] r=[0]
+    if (t[12]=1)*(t[13]>=0){
+        if ((t[4]="specialize")+(t[4]="member"))=0{
+            a=scanresolve(t[13])
+            if a[0]{
+                if a[1][1]<0{
+                    if t[4]!="call"{
+                        index=scanfind(scanformof(a[1]),t[4])
+                        if index>=0{r=[1,scanmemref(a[1],index)]}
+                    }
+                } else{
+                    r=[1,a[1]]
+                    if t[4]!="call"{
+                        index=scanfind(scanformof(a[1]),t[4])
+                        if index<0{r=[0]} else index!=a[1][1]{r=[1,scanmemref(a[1],index)]}
+                    }
+                }
+            }
+        }
+    } else (t[12]=0)*(t[8]<0)*(t[9]=0)*(t[11]<0){
+        if has(scannatives,t[4])*(has(scannonative,t[4])=0){
+            if scannatives[t[4]][1]>=0{r=[1,scannatives[t[4]]]}
+        }
+    }
+    if r[0]{
+        callee=r[1] form=scanformof(callee) function=form[callee[1]]
+        if function[1]=0{
+            if callee[2]{
+                if callee[3]{
+                    a=scanarguments(function,callee[4])
+                    if a[1]*function[2]*(function[3]=0){scanrecord(callee[0],callee[1],1,a[0],"")}
+                }
+            } else ((function[2]+function[3]>0)*function[4]>0)*(len(t[5])=function[4]){
+                deduced="" ok=1 i=0
+                while (i<len(t[5]))*ok{
+                    a=scantype(t[5][i])
+                    if a[0]{if i>0{deduced=deduced+","} deduced=deduced+a[1]} else{ok=0}
+                    i=i+1
+                }
+                if ok{scanrecord(callee[0],callee[1],0,"",deduced)}
+            }
+        }
+    }
+}
+
+// ---- 收集赋值、放弃不确定的名字 ----
+
+scanpoisonname node ↓{
+    if type(node)="数组"{
+        if node[0]="名"{
+            if len(node[5])=0{scanpoison(node[4])} else{scannotyped[node[4]]=1}
+        }
+    }
+}
+
+scantargets id ↓{
+    t=树.nodes[id] k=t[0]
+    if k="名"{scanpoisonname(t)}
+    else k="对"{
+        scantargets(t[4]) while i:0→len(t[5]){scantargets(t[5][i][1])}
+    } else k="元组"{while i:0→len(t[4]){scantargets(t[4][i])}}
+}
+
+scanheader h ↓{
+    while i:0→len(h[2]){scanpoison(h[2][i])}
+    if h[4]>=0{scanpoisonname(树.nodes[h[4]])}
+}
+
+scancollect{
+    i=0 while i<len(树.nodes){
+        t=树.nodes[i] k=t[0]
+        if k="函数"{
+            scanpoison(t[4])
+            while j:0→len(t[5]){scanpoison(t[5][j][0])}
+            a=scannames(t[7]) while j:0→len(a){scanpoison(a[j])}
+            a=scannames(t[8]) while j:0→len(a){scanpoison(a[j])}
+            a=scannames(t[10]) while j:0→len(a){scanpoison(a[j])}
+        } else k="赋"{
+            target=树.nodes[t[4]]
+            if target[0]="名"{
+                if len(target[5])=0{scanassigns[len(scanassigns)]=[target[4],t[5]]} else{scannotyped[target[4]]=1}
+            }
+        } else k="绑句"{
+            scanpoisonname(树.nodes[t[4]])
+        } else k="箭"{
+            while j:0→len(t[4]){if t[4][j][0]>=0{scanpoisonname(树.nodes[t[4][j][0]])}}  // s[0] 为 -1 时这一步改的是基表达式，没有目标变量
+        } else k="流"{
+            if 树.nodes[t[4]][0]="对"{scantargets(t[4])}
+            while j:0→len(t[6]){if t[6][j][1]>=0{scantargets(t[6][j][1])}}
+        } else k="对"{
+            scantargets(i)
+        } else k="调"{
+            if (t[12]=1)*(((t[4]="member")+(t[4]="specialize"))=0){
+                if t[8]>=0{
+                    f=树.nodes[t[8]] j=0
+                    while (j<len(t[5]))*(j<len(f[5])){
+                        if f[5][j][1]{
+                            a=树.nodes[t[5][j]]
+                            if a[0]="名"{
+                                if len(a[5])=0{scanpoison(a[4])}
+                            }
+                        }
+                        j=j+1
+                    }
+                }
+            }
+        } else k="若"{
+            while j:0→len(t[4]){scanheader(t[4][j][0])}
+        } else k="当"{
+            scanheader(t[4]) while j:0→len(t[6]){scanpoison(t[6][j][0])}
+        } else k="构"{
+            if type(t[4])="字符串"{scanpoison(t[4])}
+        } else k="结构"{
+            if type(t[4])="字符串"{scanpoison(t[4])}
+        }
+        i=i+1
+    }
+}
+
+// ---- 绑定：反复处理赋值，冲突时放弃这个名字 ----
+
+scansameref a ↓,b ↓,r ↑{
+    r=(a[0]==b[0])*(a[1]==b[1])*(a[2]==b[2])*(a[3]==b[3])
+    if r*(len(a[4])!=len(b[4])){r=0}
+    if r{while i:0→len(a[4]){if a[4][i]!=b[4][i]{r=0}}}
+}
+
+scansettle{
+    again=1
+    while again{
+        again=0 changed=1 guard=0
+        while changed*(guard<len(scanassigns)*2+8){
+            changed=0 guard=guard+1 i=0
+            while i<len(scanassigns){
+                a=scanassigns[i] name=a[0] vid=a[1]
+                if has(scannonative,name)=0{
+                    r=[0] if vid>=0{r=scanresolve(vid)}
+                    if r[0]{
+                        if has(scannatives,name)=0{scannatives[name]=r[1] changed=1}
+                        else{
+                            if has(scannonative,name)=0{
+                                if scansameref(scannatives[name],r[1])=0{scannonative[name]=1 scannatives[name]=none changed=1}
+                            }
+                        }
+                    }
+                }
+                if has(scannoconst,name)=0{
+                    r=[0,none] if vid>=0{r=scanconst(vid)}
+                    if r[0]{
+                        if has(scanconsts,name)=0{scanconsts[name]=r[1] changed=1}
+                        else (has(scannoconst,name)=0)*(scanconsts[name]!=r[1]){scannoconst[name]=1 scanconsts[name]=none changed=1}
+                    }
+                }
+                if has(scannotyped,name)=0{
+                    r=[0,""] if vid>=0{r=scantype(vid)}
+                    if r[0]{
+                        if has(scantyped,name)=0{scantyped[name]=r[1] changed=1}
+                        else (has(scannotyped,name)=0)*(scantyped[name]!=r[1]){scannotyped[name]=1 scantyped[name]=none changed=1}
+                    }
+                }
+                i=i+1
+            }
+        }
+        i=0 while i<len(scanassigns){
+            a=scanassigns[i] name=a[0] vid=a[1]
+            if has(scannatives,name)*(scannatives[name]!=none)*(has(scannonative,name)=0){
+                r=[0] if vid>=0{r=scanresolve(vid)}
+                bad=0
+                if r[0]=0{bad=1}
+                else{
+                    if scansameref(scannatives[name],r[1])=0{bad=1}
+                }
+                if bad{scannonative[name]=1 scannatives[name]=none again=1}
+            }
+            if has(scanconsts,name)*(scanconsts[name]!=none)*(has(scannoconst,name)=0){
+                r=[0,none] if vid>=0{r=scanconst(vid)}
+                if (r[0]=0)+(scanconsts[name]!=r[1])>0{scannoconst[name]=1 scanconsts[name]=none again=1}
+            }
+            if has(scantyped,name)*(scantyped[name]!=none)*(has(scannotyped,name)=0){
+                r=[0,""] if vid>=0{r=scantype(vid)}
+                if (r[0]=0)+(scantyped[name]!=r[1])>0{scannotyped[name]=1 scantyped[name]=none again=1}
+            }
+            i=i+1
+        }
+    }
+}
+
+scan{
+    scanassigns=[] scannatives={} scanconsts={} scantyped={}
+    scannonative={} scannoconst={} scannotyped={} scanseen={}
+    scancollect() scansettle()
+    scanrecording=1 i=0 while i<len(树.nodes){
+        if 树.nodes[i][0]="调"{scanresolve(i) scancall(i)}
+        i=i+1
+    }
+    scanrecording=0
 }
