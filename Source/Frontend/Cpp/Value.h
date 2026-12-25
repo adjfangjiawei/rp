@@ -106,10 +106,10 @@ namespace rp {
     using Ref = std::shared_ptr<Cell>;
 
     // 堆指针：target 是所指的单元（堆单元，或被 address() 取址的单元），多处共用时与 shared_ptr 相同；
-    // 为空表示空指针（声明过但还没分配）。derefDepth 还要解引用几次到达值
+    // 为空表示空指针（声明过但还没分配）。bound 为 1 表示绑定，0 是地址值
     struct Pointer {
         Ref target;
-        int derefDepth = 1;  // 0 是地址值（getaddress 的结果，只是普通值），1 是绑定（赋值后变量一体于所指单元）
+        int bound = 1;  // 0 是地址值（getaddress 的结果，只是普通值），1 是绑定（赋值后变量一体于所指单元）
         bool allocated = false;
         long long raw = 0;   // address(整数) 转换来的原始地址：没有所指单元，解引用报非法地址
         bool isRaw = false;
@@ -123,7 +123,7 @@ namespace rp {
         bool isNull() const { return !isRaw && !locked(); }
         bool operator==(const Pointer& other) const {
             return target == other.target && weakTarget.lock() == other.weakTarget.lock() &&
-                   derefDepth == other.derefDepth && allocated == other.allocated && raw == other.raw &&
+                   bound == other.bound && allocated == other.allocated && raw == other.raw &&
                    isRaw == other.isRaw && array == other.array && index == other.index && isWeak == other.isWeak;
         }
         bool operator!=(const Pointer& other) const { return !(*this == other); }

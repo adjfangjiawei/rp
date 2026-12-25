@@ -129,8 +129,8 @@ namespace rp {
         std::string name;
         Segments segments;
         Location location;
-        int derefDepth = 0;  // 前面的 * 个数：*p 为 1，**pp 为 2
-        bool unsafe = false;  // unsafe *p：与 *p; 相同，只登记层级，分配等到用时
+        int stars = 0;  // 前面的 * 个数：*p 为 1，**pp 为 2（写几个都一样，运行时只看是否为 0）
+        bool unsafe = false;  // unsafe *p：与 *p; 相同，只登记，分配等到用时
         bool unique = false;  // unique *p：独占指针变量；h=p 是移动（所有权转移，p 变为 none）
         bool weak = false;    // weak *p：弱引用；从别的指针变量赋值时不延长所指单元的寿命
 

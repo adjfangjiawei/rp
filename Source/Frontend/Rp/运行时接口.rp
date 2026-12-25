@@ -98,18 +98,18 @@ exportrp compiler::bits, compiler::deep, compiler::dblpow, compiler::dbltext, co
 }
 
 // 运行时函数的返回类型和参数，与 Source/Frontend/Cpp/RuntimeApi.cpp 一一对应。p 指针、i 32 位整数、l 64 位整数、d 浮点数、v 没有
-order=["rp_run i pppl","rp_source v plpl","rp_operand p","rp_path p pliiiiii","rp_segment v pipl","rp_scope p","rp_scope_outer v ppl",
-    "rp_scope_static v ppl","rp_scope_library v p","rp_scope_member v ppl","rp_scope_capture v pplp","rp_scope_type v pp","rp_scope_start i p",
-    "rp_type p plp","rp_type_field v ppli","rp_type_init v ppp","rp_type_method v pplippp","rp_type_parameter v ppli","rp_create v ppii",
-    "rp_method_begin v ppllpiii","rp_method_argument v pplii","rp_meta v pii","rp_member_cell v p","rp_bind_member v pp","rp_method_call v pi",
-    "rp_enum_type p pl","rp_enum_member v ppll","rp_enum v ppl","rp_cpp v pplplplii","rp_check_struct v ppii","rp_check_enum v ppii","rp_library p pl",
-    "rp_library_begin v p","rp_library_argument v p","rp_library_call v pii","rp_integer v pl","rp_double v pd","rp_boolean v pi","rp_null v p",
-    "rp_none v p","rp_string v ppl","rp_variable v pp","rp_variable_copy v pp","rp_index v plpii","rp_integer_cell p pi","rp_load v p",
-    "rp_print v pii","rp_negate v pii","rp_arithmetic v pipii","rp_compare i pipii","rp_truth i pii","rp_switch_matches i ppiii","rp_range_bound l pii","rp_call_begin v",
-    "rp_view_input v ppl","rp_input v ppl","rp_output v ppl","rp_enter v piii","rp_leave v pi","rp_begin_locals i p","rp_end_locals v",
-    "rp_restore_locals v","rp_begin_loop v","rp_add_fresh v p","rp_next_turn v","rp_end_loop v","rp_append_slots v pp","rp_append_swapped v pp",
-    "rp_tuple v p","rp_append_value v pp","rp_set v p","rp_set_add v ppii","rp_arrow_begin v pplii","rp_arrow_end v ppi","rp_flow_clear v p",
-    "rp_flow_alone v piii","rp_flow_assign v ppii","rp_flow_take v ppii","rp_access v pp","rp_item v pii","rp_link v pi","rp_cell v p",
-    "rp_array v pl","rp_object_begin v","rp_object_key v pliiii","rp_object_value v","rp_object_end v p","rp_write_integer v pl","rp_reset v pi",
-    "rp_assign_path v ppi","rp_is_fresh i p","rp_assign v ppii","rp_bind v pp","rp_unbind v p","rp_bind_cell v p",
-    "rp_declare v p","rp_delete v p","rp_new v pii","rp_address_path v pii","rp_address_value v pii"]
+order=["rp_run i pppl", "rp_source v plpl", "rp_operand p", "rp_path p pliiiiii", "rp_segment v pipl", "rp_init_paths v ppl", "rp_scope p",
+    "rp_scope_outer v ppl", "rp_scope_static v ppl", "rp_scope_library v p", "rp_scope_member v ppl", "rp_scope_capture v pplp", "rp_scope_type v pp",
+    "rp_scope_start i p", "rp_type p plp", "rp_type_field v ppli", "rp_type_init v ppp", "rp_type_method v pplippp", "rp_type_parameter v ppli",
+    "rp_create v ppii", "rp_method_begin v ppllpiii", "rp_method_argument v pplii", "rp_meta v pii", "rp_member_cell v p", "rp_bind_member v pp",
+    "rp_method_call v pi", "rp_enum_type p pl", "rp_enum_member v ppll", "rp_enum v ppl", "rp_cpp v pplplplii", "rp_check_struct v ppii", "rp_check_enum v ppii",
+    "rp_library p pl", "rp_library_begin v p", "rp_library_argument v p", "rp_library_call v pii", "rp_integer v pl", "rp_double v pd", "rp_boolean v pi",
+    "rp_null v p", "rp_none v p", "rp_string v ppl", "rp_variable v pp", "rp_variable_copy v pp", "rp_index v plpii", "rp_integer_cell p pi",
+    "rp_load v p", "rp_print v pii", "rp_negate v pii", "rp_arithmetic v pipii", "rp_compare i pipii", "rp_switch_matches i ppiii", "rp_truth i pii", "rp_range_bound l pii",
+    "rp_call_begin v", "rp_view_input v ppl", "rp_input v ppl", "rp_output v ppl", "rp_enter v piii", "rp_leave v pi", "rp_begin_locals i p",
+    "rp_end_locals v", "rp_restore_locals v", "rp_begin_loop v", "rp_add_fresh v p", "rp_next_turn v", "rp_end_loop v", "rp_append_slots v pp",
+    "rp_append_swapped v pp", "rp_tuple v p", "rp_append_value v pp", "rp_set v p", "rp_set_add v ppii", "rp_arrow_begin v pplii", "rp_arrow_end v ppi",
+    "rp_flow_clear v p", "rp_flow_alone v piii", "rp_flow_assign v ppii", "rp_flow_take v ppii", "rp_access v pp", "rp_item v pii", "rp_link v pi",
+    "rp_cell v p", "rp_array v pl", "rp_object_begin v", "rp_object_key v pliiii", "rp_object_value v", "rp_object_end v p", "rp_write_integer v pl",
+    "rp_reset v pi", "rp_assign_path v ppi", "rp_is_fresh i p", "rp_assign v ppii", "rp_bind v pp", "rp_unbind v p",
+    "rp_bind_cell v p", "rp_declare v p", "rp_delete v p", "rp_new v pii", "rp_address_path v pii", "rp_address_value v pii", "rp_address_cast v pii"]

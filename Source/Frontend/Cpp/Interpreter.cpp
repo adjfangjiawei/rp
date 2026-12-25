@@ -339,13 +339,13 @@ namespace rp {
     }
 
     bool Interpreter::adjustInteger(const ArrowStep& step, Value* result) {
-        if (step.target.derefDepth > 0) return false;  // 解引用的路径走通用箭头
+        if (step.target.stars > 0) return false;  // 解引用的路径走通用箭头
         if (step.base || step.ops.size() != 1 || (step.ops[0] != 1 && step.ops[0] != arrow::down)) return false;
         long long amount = 1;
         if (step.amount) {
             const long long* source = nullptr;
             if (auto* path = std::get_if<Path>(&step.amount->node)) {
-                if (path->derefDepth > 0) return false;
+                if (path->stars > 0) return false;
                 source = runtime.integerCell(*path, false);
             }
             if (auto* literal = std::get_if<LiteralExpr>(&step.amount->node)) source = std::get_if<long long>(&literal->value.data);

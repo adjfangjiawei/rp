@@ -2086,23 +2086,23 @@ namespace rp {
                 if (peek().is("{") || peek().is(")")) throw Error(arrow.location, "条件中的 '" + arrow.text + "' 缺少右侧");
             }
 
-            // 星号加路径，返回时 derefs 是星的个数（** 记 2）
-            Path parseStarPath(int& derefs) {
-                derefs = 0;
+            // 星号加路径，返回时 stars 是星的个数（** 记 2）
+            Path parseStarPath(int& stars) {
+                stars = 0;
                 while (peek().is("*") || peek().is("**")) {
-                    derefs += peek().is("**") ? 2 : 1;
+                    stars += peek().is("**") ? 2 : 1;
                     next();
                 }
                 if (!isVariable(peek()) && !isWrapped()) fail("* 后应为变量名");
                 Path path = parsePath();
-                path.derefDepth = derefs;
+                path.stars = stars;
                 return path;
             }
 
             // *p=…（写到堆上）或 *p;（只登记堆变量）
             Stmt parsePointerAssign() {
-                int derefs = 0;
-                Path target = parseStarPath(derefs);
+                int stars = 0;
+                Path target = parseStarPath(stars);
                 if (peek().is("=")) return parseAssignment(std::move(target));
                 if (peek().is(";") || endsStatement()) {
                     if (peek().is(";")) next();
@@ -2123,8 +2123,8 @@ namespace rp {
                 if (kind == 3 && peek().isWord("unique")) fail("weak 不能与 unique 同时声明");
                 Path target;
                 if (peek().is("*") || peek().is("**")) {
-                    int derefs = 0;
-                    target = parseStarPath(derefs);
+                    int stars = 0;
+                    target = parseStarPath(stars);
                 } else {
                     if (!isVariable(peek()) && !isWrapped()) fail(std::string(word) + " 后应为变量名");
                     target = parsePath();
@@ -2133,7 +2133,7 @@ namespace rp {
                 else if (kind == 2) target.unique = true;
                 else target.weak = true;
                 if (peek().is("=")) {
-                    if (target.derefDepth == 0) target.derefDepth = 1;  // unsafe p=… 与 *p=… 相同
+                    if (target.stars == 0) target.stars = 1;  // unsafe p=… 与 *p=… 相同
                     return parseAssignment(std::move(target));
                 }
                 if (peek().is(";") || endsStatement()) {
@@ -2889,16 +2889,16 @@ namespace rp {
 
             // 右结合，优先于取负：-2**2 为 -4
             ExprPtr parsePower() {
-                int derefs = 0;
+                int stars = 0;
                 while (peek().is("*") || peek().is("**")) {
-                    derefs += peek().is("**") ? 2 : 1;
+                    stars += peek().is("**") ? 2 : 1;
                     next();
                 }
                 ExprPtr base = parsePrimary();
-                if (derefs > 0) {
+                if (stars > 0) {
                     Path* path = std::get_if<Path>(&base->node);
                     if (!path) fail("* 只能放在变量前面，如 *p");
-                    path->derefDepth += derefs;
+                    path->stars += stars;
                 }
                 if (isPointerWriteHere()) return base;  // **p=… 是下一条写指针语句，不当作乘方
                 if (!isPower(0)) return base;

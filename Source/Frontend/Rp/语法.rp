@@ -34,6 +34,7 @@ struct 解析{
     ↑
     // 各个 token：类别、内容、行、列、前面是否有空白、结尾的行。符号、单词的内容另放一份，不是时为空
     kinds=[]; texts=[]; rows=[]; columns=[]; spaces=[]; ends=[]; signs=[]; words=[]
+    reservedwords=["print","json","while","if","else","bind","unbind","global","struct","enum","import","meta","extern","true","false","null","none"]
     names=[]; arrows=[]; flows=[]        // 是不是变量名、↑ ↓、→ ←
     p=0                                  // 正在看第几个 token
     mode=0                               // 1 在 while 的条件中，2 在 if 的条件中：'=' 是比较，单个的 → ← 有别的意义
@@ -66,11 +67,8 @@ struct 解析{
     }
     // 标准库的一部分：只找出各个函数、结构体在哪里，用到时才解析
     standard text ↓{
-        prepare(text) 树.tokens[library]=[texts,signs,names,spaces] i=0
-        while kinds[i]!="尾"{
-            start=i name=texts[i] if name="struct"{name=texts[i+1]} a=[] if has(later,name){a=later[name]} a←←←start later[name]=a
-            while signs[i]!="{"{i↑} level=1 while level{i↑ if signs[i]="{"{level↑} else signs[i]="}"{level↓}} i↑
-        }
+        prepare(text) 树.tokens[library]=[texts,signs,names,spaces]
+        pairs=lexIndex(texts,signs,kinds) while i:0→len(pairs){name=pairs[i][0] a=[] if has(later,name){a=later[name]} a←←←pairs[i][1] later[name]=a}
     }
     demand name ↓{if has(later,name){late(name) while len(calls){a=calls calls=[] while i:0→len(a){resolvecall(a[i][0],a[i][1])}}}}
     pending r ↑{r=sort(keys(later))}
@@ -78,7 +76,7 @@ struct 解析{
     // 读取标准库第 k 部分的全部文件并拼成一段（extern "cpp" 块已在接口那边登记并抹去）
     读标准库 k ↓,r ↑{
         f=库.系统.libraryfiles(k) r="" i=0 while i<len(f){
-            r=r+库.系统.librarytext(k,i)+"\n" i↑
+            t=库.系统.librarytext(k,i) r=r+t if (len(t)>0)&&(t[len(t)-1]!="\n"){r=r+"\n"} i↑
         }
     }
     // 读取文件，加入 树.files。不能打开时为 none
@@ -103,14 +101,10 @@ struct 解析{
     }
     prepare text ↓{
         t=词法.tokens(text) n=len(t) x=t[n-1] if x[0]="错"{stop(x[2],x[3],x[1])} while 0→16{t←←←x}  // 向后看时不必检查是否越界
-        while i:0→len(t){
-            k=t[i][0] s=t[i][1] kinds[i]=k texts[i]=s rows[i]=t[i][2] columns[i]=t[i][3] spaces[i]=t[i][4] ends[i]=t[i][5]
-            signs[i]="" words[i]="" names[i]=false arrows[i]=false flows[i]=false
-            if k="词"{words[i]=s names[i]=isreserved(s)==false} else k=="符"{signs[i]=s arrows[i]=(s=="↑")||(s=="↓") flows[i]=(s=="→")||(s=="←")}
-        }
+        cols=lexColumns(t,reservedwords) kinds=cols[0] texts=cols[1] rows=cols[2] columns=cols[3] spaces=cols[4] ends=cols[5] signs=cols[6] words=cols[7] names=cols[8] arrows=cols[9] flows=cols[10]
         scope=space(-1,-1)
     }
-    isreserved s ↓,r ↑{global reserved=set(["print","json","while","if","else","bind","unbind","global","struct","enum","import","meta","extern","true","false","null","none"]) r=has(reserved,s)}
+    isreserved s ↓,r ↑{global reserved=set(reservedwords) r=has(reserved,s)}
     space parent ↓,structure ↓,r ↑{r=len(tables) parents[r]=parent owners[r]=structure tables[r]={}}
 
     stop row ↓,column ↓,reason ↓{if library{reason="标准库第 "+str(library)+" 部分第 "+str(row)+" 行："+reason} 树.fail(file,row,column,reason)}
@@ -280,11 +274,11 @@ struct 解析{
             }
         }
     }
-    body r ↑{blocks↑ expect("{") r=statements() expect("}") blocks↓}
+    body r ↑{blocks↑ if signs[p]=="{"{p↑} else{fail("此处应为 '{'")} r=statements() if signs[p]=="}"{p↑} else{fail("此处应为 '}'")} blocks↓}
     // global a 只是声明；global a↑ 则在声明之后还有语句 a↑，此时结果为 0
     declared r ↑{
         p↑ start=p type=typelength() p↑type
-        if (names[p]==false)||iscall(){fail("global 后应为变量")}
+        ok=names[p] if ok{ok=(signs[p+1]=="(")&&(spaces[p+1]==0)&&(words[p]!="variable") if ok{ok=isarrowgroup(p+1)==false} ok=ok==false} if ok==false{fail("global 后应为变量")}
         if isunnamed(){fail("结构体的定义不能写 global")}
         x=leftname() row=rows[p] column=columns[p] if x!=none{name=x[0]} else{name=树.nodes[word()][4]}
         if current>=0{if isparameter(name){stop(row,column,"'"+name+"' 已是参数，不能再声明为 global")}}
@@ -305,7 +299,7 @@ struct 解析{
         else (w=="struct")||isunnamed(){r=make("构",row,column,structured())}
         else w="enum"{r=make("枚句",row,column,enumerated())}
         else w="while"{
-            p↑ deeper() h=headed(1) n=len(order) b=body() a=forget(n)
+            p↑ if depth>=1000{fail("嵌套过深")} depth↑ h=headed(1) n=len(order) b=body() a=forget(n)
             if current<0{q=a a=[] while i:0→len(q){if has(globals,q[i][0])=0{a←←←q[i]}}}
             depth↓ r=树.add(["当",file,row,column,h,b,a])
         } else w="if"{
@@ -357,24 +351,24 @@ struct 解析{
         reset=(rows[p]!=row)||(kinds[p]=="尾")||(s==";")||(s==",")||(s=="}")||(s==":")
         reset=reset||(w=="print")||(w=="json")||(w=="while")||(w=="if")||(w=="global")||(w=="struct")||(w=="enum")
         if reset==false{value=expression()}
-        whole=0 if len(树.nodes[target][5]){whole=accept(":")}
+        whole=0 if len(树.nodes[target][5]){if signs[p]==":"{p↑ whole=1}}
         r=树.add(["赋",file,row,column,target,value,whole])
     }
     // 星号的个数，** 记作 2，并吃掉它们
     stars r ↑{r=0 while (signs[p]=="*")||(signs[p]=="**"){if signs[p]=="**"{r↑2} else{r↑} p↑}}
-    // “名”节点不足 8 项时补上位置，解引用层数与 unsafe 记在第 8、9 项
-    derefpad id ↓{t=树.nodes[id] while len(t)<8{if len(t)==6{t←←←t[2]} else{t←←←t[3]}}}
-    setderef id ↓,n ↓{derefpad(id) t=树.nodes[id] if len(t)==8{t←←←n t←←←0} else{t[8]=t[8]+n}}
-    setunsafe id ↓{derefpad(id) t=树.nodes[id] if len(t)==8{t←←←0 t←←←1} else{t[9]=1}}
-    setunique id ↓{derefpad(id) t=树.nodes[id] while len(t)<11{t←←←0} t[10]=1}
-    setweak id ↓{derefpad(id) t=树.nodes[id] while len(t)<12{t←←←0} t[11]=1}
-    nodederef id ↓,r ↑{t=树.nodes[id] r=0 if len(t)>8{r=t[8]}}
-    // 星号加路径，得到记好层数的“名”节点
+    // “名”节点不足 8 项时补上位置，星号个数与 unsafe 记在第 8、9 项
+    starpad id ↓{t=树.nodes[id] while len(t)<8{if len(t)==6{t←←←t[2]} else{t←←←t[3]}} 树.nodes[id]=t}
+    setstars id ↓,n ↓{starpad(id) t=树.nodes[id] if len(t)==8{t←←←n t←←←0} else{t[8]=t[8]+n} 树.nodes[id]=t}
+    setunsafe id ↓{starpad(id) t=树.nodes[id] if len(t)==8{t←←←0 t←←←1} else{t[9]=1} 树.nodes[id]=t}
+    setunique id ↓{starpad(id) t=树.nodes[id] while len(t)<11{t←←←0} t[10]=1 树.nodes[id]=t}
+    setweak id ↓{starpad(id) t=树.nodes[id] while len(t)<12{t←←←0} t[11]=1 树.nodes[id]=t}
+    nodestars id ↓,r ↑{t=树.nodes[id] r=0 if len(t)>8{r=t[8]}}
+    // 星号加路径，得到记好星号个数的“名”节点
     starpathed r ↑{
         n=stars()
         if (names[p]==false)&&(iswrapped()==false){fail("* 后应为变量名")}
         r=pathed() t=树.nodes[r] if t[0]!="名"{fail("* 后应为变量名")}
-        setderef(r,n)
+        setstars(r,n)
     }
     // *p=…（写到堆上）或 *p;（只登记堆变量）
     pointerassign r ↑{
@@ -405,7 +399,7 @@ struct 解析{
         }
         if kind==1{setunsafe(t)} else kind==2{setunique(t)} else{setweak(t)}
         if signs[p]=="="{
-            if nodederef(t)==0{setderef(t,1)}
+            if nodestars(t)==0{setstars(t,1)}
             r=assignment(t)
         } else (signs[p]==";")||ending(0){
             if signs[p]==";"{p↑}
@@ -1125,13 +1119,13 @@ struct 解析{
     }
     binary least ↓,r ↑{
         global levels={"||":0,"&&":1,"==":2,"!=":2,"<":3,"<=":3,">":3,">=":3,"+":4,"-":4,"*":5,"/":5,"//":5,"%":5}
-        r=unary() op=operatorhere() level=-1 if has(levels,op){level=levels[op]}
+        r=unary() op=signs[p] if mode{if op=="="{op="=="} if (mode==2)&&flows[p]&&((flows[p+1]==false)||spaces[p+1]){if op=="→"{op=">"} else{op="<"}}} level=-1 if has(levels,op){level=levels[op]}
         while level>=least{
             row=rows[p] column=columns[p] p↑ if flows[p-1]{rightside()}
             if (op=="/")&&(signs[p]=="↑"){p↑ op="//"}  // a/↑b：↑ 把 '/' 再重复一次，即 a//b
-            x=binary(level+1) y=operatorhere() following=-1 if has(levels,y){following=levels[y]}
+            x=binary(level+1) y=signs[p] if mode{if y=="="{y="=="} if (mode==2)&&flows[p]&&((flows[p+1]==false)||spaces[p+1]){if y=="→"{y=">"} else{y="<"}}} following=-1 if has(levels,y){following=levels[y]}
             if (level==3)&&(following==3){  // 连续的大小比较
-                a=[r,x] b=[op] while following=3{b←←←y p↑ if flows[p-1]{rightside()} x=binary(4) a←←←x y=operatorhere() following=-1 if has(levels,y){following=levels[y]}}
+                a=[r,x] b=[op] while following=3{b←←←y p↑ if flows[p-1]{rightside()} x=binary(4) a←←←x y=signs[p] if mode{if y=="="{y="=="} if (mode==2)&&flows[p]&&((flows[p+1]==false)||spaces[p+1]){if y=="→"{y=">"} else{y="<"}}} following=-1 if has(levels,y){following=levels[y]}}
                 r=树.add(["比",file,row,column,a,b])
             } else{r=树.add(["算",file,row,column,op,r,x])}
             op=y level=following
@@ -1147,24 +1141,24 @@ struct 解析{
         if isnew{
             row=rows[p] column=columns[p] p↑ r=make("新",row,column,unary())
         } else signs[p]="-"{
-            deeper() row=rows[p] column=columns[p] p↑ alone=0
-            if kinds[p]="数"{alone=((istight(p+1,0)||ispair(p+1)||ispower(p+1))==false)}  // 负数直接解析，否则无法表示最小的64位整数
+            if depth>=1000{fail("嵌套过深")} depth↑ row=rows[p] column=columns[p] p↑ alone=0
+            if kinds[p]="数"{alone=((istight(p+1,0)||ispair(p+1)||(signs[p+1]=="**")||((signs[p+1]=="*")&&(signs[p+2]=="↑")))==false)}  // 负数直接解析，否则无法表示最小的64位整数
             if alone{r=number("-")} else{x=unary() r=make("负",row,column,x)} depth↓
         } else{  // 乘方右结合，优先于取负：-2**2 为 -4
-            derefs=stars() r=primary()
-            if derefs>0{
+            starcount=stars() r=primary()
+            if starcount>0{
                 t=树.nodes[r] if t[0]!="名"{fail("* 只能放在变量前面，如 *p")}
-                setderef(r,derefs)
+                setstars(r,starcount)
             }
-            if ispower(p){
-                deeper() row=rows[p] column=columns[p] p↑ if signs[p-1]="*"{p↑} x=unary() r=树.add(["算",file,row,column,"**",r,x]) depth↓
+            if (signs[p]=="**")||((signs[p]=="*")&&(signs[p+1]=="↑")){
+                if depth>=1000{fail("嵌套过深")} depth↑ row=rows[p] column=columns[p] p↑ if signs[p-1]="*"{p↑} x=unary() r=树.add(["算",file,row,column,"**",r,x]) depth↓
             }
         }
     }
     // a**b，也可写作 a*↑b
     ispower i ↓,r ↑{r=signs[i]=="**" if signs[i]="*"{r=signs[i+1]=="↑"}}
     primary r ↑{
-        deeper() r=atom() going=1
+        if depth>=1000{fail("嵌套过深")} depth↑ r=atom() going=1
         while going{
             going=0 if arrows[p]||flows[p]||(signs[p]=="("){
                 r=pairs(r) k=树.nodes[r][0] going=istight(p,(k=="名")||(k=="对")) if going{r=chain(r,0)}
@@ -1175,33 +1169,36 @@ struct 解析{
     atom r ↑{
         global values={"true":"真","false":"假","null":"空","none":"无"}
         k=kinds[p] s=signs[p] w=words[p] row=rows[p] column=columns[p]
-        if k="数"{r=number("")} else names[p]{
+        if k="数"{r=suffix(number(""))} else names[p]{
             if (w=="address")&&(signs[p+1]=="(")&&(spaces[p+1]==0){
-                p↑2 x=expression() expect(")") r=make("址",row,column,x)
-            } else iscall(){deeper() x=called(p) p↑ arguments(x) calls←←←[x,scope] r=suffix(x) depth↓}
-            else isstatic(){r=static()} else{x=pathed() r=suffix(x)}
-        } else k="串"{r=树.add(["值",file,row,column,"串",texts[p]]) p↑} else s="{"{if isobject(){r=object()} else{r=sets()}} else s="["{r=arrays()}
-        else s="@"{r=tuples()} else arrows[p]{fail("'"+s+"' 不能写在变量前面")} else flows[p]{fail("'"+s+"' 不能写在这里")} else s="("{
-            p↑ t=tuple tuple=0 closed↑ r=expression() closed↓ tuple=t expect(")")
+                p↑2 x=expression() if signs[p]==")"{p↑} else{fail("此处应为 ')'")} r=make("址",row,column,x)
+            } else{
+                ok=(signs[p+1]=="(")&&(spaces[p+1]==0)&&(words[p]!="variable") if ok{ok=isarrowgroup(p+1)==false}
+                if ok{if depth>=1000{fail("嵌套过深")} depth↑ x=called(p) p↑ arguments(x) calls←←←[x,scope] r=suffix(x) depth↓}
+                else isstatic(){r=static()} else{x=pathed() r=suffix(x)}
+            }
+        } else k="串"{x=树.add(["值",file,row,column,"串",texts[p]]) p↑ r=suffix(x)} else s="{"{if isobject(){r=suffix(object())} else{r=suffix(sets())}} else s="["{r=suffix(arrays())}
+        else s="@"{r=suffix(tuples())} else arrows[p]{fail("'"+s+"' 不能写在变量前面")} else flows[p]{fail("'"+s+"' 不能写在这里")} else s="("{
+            p↑ t=tuple tuple=0 closed↑ r=expression() closed↓ tuple=t if signs[p]==")"{p↑} else{fail("此处应为 ')'")} r=suffix(r)
         } else w="meta"{r=metas()} else w="extern"{r=externs()} else w="struct"{fail("没有名字的结构体只能写作 名字=struct{...}")}
-        else w="global"{fail("global 只能写在语句的开头；写在条件中时，须在 ';' 之前")} else has(values,w)&&(w!=""){r=树.add(["值",file,row,column,values[w],""]) p↑}
+        else w="global"{fail("global 只能写在语句的开头；写在条件中时，须在 ';' 之前")} else has(values,w)&&(w!=""){x=树.add(["值",file,row,column,values[w],""]) p↑ r=suffix(x)}
         else{fail("此处应为表达式")}
     }
     // extern "cpp"{…}：C++ 代码，得到其中用 exportrp 导出的函数。"cpp" 后还可以有给编译器的选项。代码由 Cpp/CppParser.cpp 检查
     externs r ↑{
         row=rows[p] column=columns[p] p↑ if (kinds[p]!="串")||(texts[p]!="cpp"){fail("extern 后应为 \"cpp\"")}
-        p↑ flags="" if kinds[p]="串"{flags=texts[p] p↑} expect("{")
+        p↑ flags="" if kinds[p]="串"{flags=texts[p] p↑} if signs[p]=="{"{p↑} else{fail("此处应为 '{'")}
         folder="" if 树.files[file][0]!=""{folder=接口.系统.folder(树.files[file][0])}
         e=解析系统.系统.checkcpp(texts[p],flags,folder,rows[p],columns[p]) if len(e){stop(int(e[0]),int(e[1]),e[2])}
-        x=树.add(["外",file,row,column,texts[p],flags,rows[p],columns[p],folder]) p↑ expect("}") r=suffix(x)
+        x=树.add(["外",file,row,column,texts[p],flags,rows[p],columns[p],folder]) p↑ if signs[p]=="}"{p↑} else{fail("此处应为 '}'")} r=suffix(x)
     }
     // meta{g}：g 是实例，或结构体的名字，后者新建一个实例
     metas r ↑{
-        row=rows[p] column=columns[p] p↑ expect("{") e=entity(p) i=p+e[5]
+        row=rows[p] column=columns[p] p↑ if signs[p]=="{"{p↑} else{fail("此处应为 '{'")} e=entity(p) i=p+e[5]
         if (e[4]!="")&&(signs[i]=="}"){x=树.add(["名",file,rows[p],columns[p],e[4],[]]) p=i} else (e[1]>=0)&&(signs[i]=="}"){x=typedvalue(e,-1,rows[p],columns[p]) p=i} else{
             m=mode t=tuple mode=0 tuple=0 x=expression() tuple=t mode=m
         }
-        expect("}") x=make("元",row,column,x) r=suffix(x)
+        if signs[p]=="}"{p↑} else{fail("此处应为 '}'")} x=make("元",row,column,x) r=suffix(x)
     }
     // 枚举的一项，或 p.q()
     static r ↑{
@@ -1220,20 +1217,20 @@ struct 解析{
         r=树.add(["值",file,row,column,kind,t])
     }
     tuples r ↑{
-        row=rows[p] column=columns[p] p↑ t=tuple tuple=1 x=expression() a=[x] while accept(","){x=expression() a←←←x} tuple=t
-        if len(a)<2{fail("元组至少要有两项")} expect("@") r=make("元组",row,column,a)
+        row=rows[p] column=columns[p] p↑ t=tuple tuple=1 x=expression() a=[x] while signs[p]==","{p↑ x=expression() a←←←x} tuple=t
+        if len(a)<2{fail("元组至少要有两项")} if signs[p]=="@"{p↑} else{fail("此处应为 '@'")} r=make("元组",row,column,a)
     }
     // 数组元素或对象的值
     element r ↑{if words[p]="bind"{row=rows[p] column=columns[p] p↑ x=bindsource() r=make("绑",row,column,x)} else{r=expression()}}
     arrays r ↑{
-        row=rows[p] column=columns[p] p↑ a=[] if accept("]")=0{x=element() a←←←x while accept(","){x=element() a←←←x} expect("]")}
+        row=rows[p] column=columns[p] p↑ a=[] if signs[p]=="]"{p↑} else{x=element() a←←←x while signs[p]==","{p↑ x=element() a←←←x} if signs[p]=="]"{p↑} else{fail("此处应为 ']'")}}
         r=make("数组",row,column,a)
     }
     // '{' 开头的是对象而不是集合
     isobject r ↑{r=(signs[p+1]=="}")||(words[p+1]=="bind")||(signs[p+2]==":")}
     sets r ↑{
-        row=rows[p] column=columns[p] p↑ a=[] if accept(",")=0{x=expression() a←←←x while accept(","){x=expression() a←←←x}}
-        expect("}") r=make("集合",row,column,a)
+        row=rows[p] column=columns[p] p↑ a=[] if signs[p]==","{p↑} else{x=expression() a←←←x while signs[p]==","{p↑ x=expression() a←←←x}}
+        if signs[p]=="}"{p↑} else{fail("此处应为 '}'")} r=make("集合",row,column,a)
     }
     // 各项是 [键,是否带引号,是否写作 bind 变量,行,列,值]
     object r ↑{
@@ -1242,7 +1239,7 @@ struct 解析{
             bound=(words[p]=="bind")&&(kinds[p+1]=="词") if bound{p↑} quoted=kinds[p]=="串"
             if (quoted==false)&&(names[p]==false){if kinds[p]="词"{fail("保留字作键名时必须加引号")} fail("此处应为键名")}
             k=texts[p] at=rows[p] from=columns[p] p↑ expect(":") if quoted==false{mention(k,at,from)}
-            x=element() a←←←[k,quoted,bound,at,from,x] going=accept(",")
+            x=element() a←←←[k,quoted,bound,at,from,x] going=0 if signs[p]==","{p↑ going=1}
         }
         expect("}") r=make("对象",row,column,a)
     }

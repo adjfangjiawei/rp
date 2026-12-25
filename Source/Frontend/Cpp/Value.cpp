@@ -149,7 +149,7 @@ namespace rp {
             } else if (const Foreign* foreign = value.foreign()) {
                 out += "cpp{" + foreign->name() + "}";
             } else if (const Pointer* pointer = value.pointer()) {
-                if (pointer->derefDepth == 0) {  // getaddress 得到的地址值，打印地址本身
+                if (pointer->bound == 0) {  // getaddress 得到的地址值，打印地址本身
                     out += "P" + std::to_string(reinterpret_cast<std::uintptr_t>(pointer->locked().get())) + ":0";
                     return;
                 }
@@ -211,8 +211,8 @@ namespace rp {
             if (const Native* native = value.native()) return native->identity() += 'c';
             if (const Foreign* foreign = value.foreign()) return std::to_string(reinterpret_cast<std::uintptr_t>(foreign->object.pointer)) + 'p';
             if (const Pointer* pointer = value.pointer()) {
-                if (pointer->isRaw) return "P" + std::to_string(pointer->raw) + ":" + std::to_string(pointer->derefDepth);
-                return "P" + std::to_string(reinterpret_cast<std::uintptr_t>(pointer->locked().get())) + ":" + std::to_string(pointer->derefDepth);
+                if (pointer->isRaw) return "P" + std::to_string(pointer->raw) + ":" + std::to_string(pointer->bound);
+                return "P" + std::to_string(reinterpret_cast<std::uintptr_t>(pointer->locked().get())) + ":" + std::to_string(pointer->bound);
             }
             if (Tuple* tuple = value.tuple()) {
                 for (const Ref& item : tuple->items) parts.push_back(identityOf(item->value, depth, location));
@@ -263,23 +263,23 @@ namespace rp {
                 if (lhs.pointer() || rhs.pointer()) {
                     if (lhs.pointer() && rhs.pointer()) {
                         const Pointer *l = lhs.pointer(), *r = rhs.pointer();
-                        if (l->isRaw || r->isRaw) return l->isRaw && r->isRaw && l->raw == r->raw && l->derefDepth == r->derefDepth;
+                        if (l->isRaw || r->isRaw) return l->isRaw && r->isRaw && l->raw == r->raw && l->bound == r->bound;
                         Ref sameL = l->locked(), sameR = r->locked();
                         if (sameL && sameL == sameR) return true;  // 同一单元的地址值与绑定
                         // 层级对齐（升等）：深的一方沿所指单元逐层向下，直到同层；途中不是指针、为空或步数太多则不相等
                         int steps = 0;
                         Ref holdL, holdR;  // 沿链取单元时持有它们，l/r 指向其中的指针值
-                        while (l->derefDepth > r->derefDepth) {
+                        while (l->bound > r->bound) {
                             holdL = l->locked();
                             if (!holdL || !holdL->value.pointer() || ++steps > 128) return false;
                             l = holdL->value.pointer();
                         }
-                        while (r->derefDepth > l->derefDepth) {
+                        while (r->bound > l->bound) {
                             holdR = r->locked();
                             if (!holdR || !holdR->value.pointer() || ++steps > 128) return false;
                             r = holdR->value.pointer();
                         }
-                        return l->locked() == r->locked() && l->derefDepth == r->derefDepth;
+                        return l->locked() == r->locked() && l->bound == r->bound;
                     }
                     const Pointer* pointer = lhs.pointer() ? lhs.pointer() : rhs.pointer();
                     const Value& other = lhs.pointer() ? rhs : lhs;

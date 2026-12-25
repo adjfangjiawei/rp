@@ -363,7 +363,7 @@ namespace rp {
         static int pointerDepthOf(const Cell& cell);
         // 沿指针链落到最终单元的 Ref：返回的指针指向链上最后一个 Ref 字段（或根单元本身），调用期间稳定
         Ref* ultimateRef(Ref* ref, bool makePointer, Location location);
-        // 只跟绑定（derefDepth>0 的指针）落到的单元：存着地址值的单元停下，返回该单元本身
+        // 只跟绑定（stars>0 的指针）落到的单元：存着地址值的单元停下，返回该单元本身
         Ref* followBindings(Ref* ref, bool makePointer, Location location);
         // 直接的堆单元（只跟一层绑定；没有时包一个）：地址值写进堆单元时用
         Ref* directHeapRef(Ref* ref, Location location);
@@ -371,8 +371,8 @@ namespace rp {
         void markPtr(const Path& path, Cell& cell);
         // 给单元赋值：层级为 0 时普通存入（指针值使它成为指针变量）；指针值重新绑定，普通值写到最里层
         void assignCell(const Ref& cell, Value value, Location location);
-        // 完全解引用得到普通值，空指针得到 none（升等时用）
-        Value derefValue(const Value& value, Location location);
+        // 跟到终点单元得到普通值，空指针得到 none（升等时用）
+        Value plainValue(const Value& value, Location location);
         // 用箭头修改映射到文件的字节时，改的是文件，而不是换成另一个值
         Value keepMapping(const Path& target, Value value, Location location);
 

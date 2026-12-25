@@ -169,9 +169,9 @@ void rp_source(const char* name, long long nameSize, const char* text, long long
 // 临时值在函数开始时建立，路径在程序开始时建立
 Operand* rp_operand() { return &program->operands.emplace_back(); }
 
-Path* rp_path(const char* name, long long size, int line, int column, int derefDepth, int unsafe, int unique, int weak) {
+Path* rp_path(const char* name, long long size, int line, int column, int stars, int unsafe, int unique, int weak) {
     Path& path = program->paths.emplace_back(Path{{name, static_cast<size_t>(size)}, {}, at(line, column)});
-    path.derefDepth = derefDepth;
+    path.stars = stars;
     path.unsafe = unsafe != 0;
     path.unique = unique != 0;
     path.weak = weak != 0;
@@ -196,7 +196,7 @@ struct RpPathDesc {
     long long size;
     int line;
     int column;
-    int derefDepth;
+    int stars;
     int unsafe;
     int unique;
     int weak;
@@ -206,7 +206,7 @@ struct RpPathDesc {
 void rp_init_paths(const RpPathDesc* paths, Path*** slots, long long count) {
     for (long long i = 0; i < count; ++i) {
         const RpPathDesc& desc = paths[i];
-        Path* path = rp_path(desc.name, desc.size, desc.line, desc.column, desc.derefDepth, desc.unsafe, desc.unique, desc.weak);
+        Path* path = rp_path(desc.name, desc.size, desc.line, desc.column, desc.stars, desc.unsafe, desc.unique, desc.weak);
         for (long long j = 0; j < desc.segmentCount; ++j)
             rp_segment(path, desc.segments[j].kind, desc.segments[j].text, desc.segments[j].size);
         *slots[i] = path;

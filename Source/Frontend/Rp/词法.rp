@@ -140,36 +140,8 @@ cppnote c ↑,i ↑,n ↑{  // i 移到注释之后
 ↑ scan line ↓,state ↓,r ↑{r=cut(line,state,0)}
 
 ↑ tokens source ↓,r ↑{
-    global symbols=set("↑↓→←=<>+-*/%(){}[],:;.@")+{"==","!=","<=",">=","//","**","|","||","&&"}
     if starts(source,chr(65279)){source=slice(source,1)}
-    p=cut(source,0,1) state=p[1] p=p[0]
-    r=[] line=1 column=1 n=len(p) k="" spaced=0 spanning=0 before="" open=[]
-    while i=0;i<n{
-        k=p[i][0] t=p[i][1] at=line from=column i↑
-        if k="空"{spaced=1 if t="\n"{line↑ column=1} else{column↑(len(t))}} else k="注"{
-            spaced=1
-            if t="/*"{  // 其余部分是下一段
-                t="" if i<n{t=p[i][1] i↑} column↑2 advance(t,line,column)
-                if (i>=n)&&(state==2){r←←←["错","注释没有结束",at,from,1,at] i=n k="错"}
-            } else{column↑(len(t))}
-        } else{
-            if k="串"{
-                unquoted(t,line,column,bad,s) t=s
-                if bad!=""{k="错" t=bad if line=0{
-                    line=at column=from if spanning{t=t+"，也可能是第 "+str(spanning)+" 行开始的字符串漏写了结尾的引号"}
-                } at=line from=column} else line!=at{spanning=at}
-            } else k="码"{
-                if t=none{r=r→→ k="错" t="extern \"cpp\" 的 '{' 没有配对的 '}'" at=open[0] from=open[1]} else{k="串" spaced=0 advance(t,line,column)}
-            } else k="数"{
-                column↑(len(t)) if len(t)→1{c=array(t) if (c[0]=="0")&&("0"<=c[1]<="9")&&(before!="."){k="错" t="数字不能以 0 开头"}}
-            } else k!="词"{
-                k="符" open=[at,from] column↑(len(t)) if has(symbols,t)==false{k="错" t="无法识别的字符 '"+t+"'"}
-            } else{column↑(len(t))}
-            if k="错"{i=n} before="" if k="符"{before=t}
-            r←←←[k,t,at,from,spaced,line] spaced=0
-        }
-    }
-    if k!="错"{r←←←["尾","",line,column,spaced,line]}
+    r=lexTokens(source)
 }
 advance t ↓,line ↑,column ↑{p=split(t,"\n") n=len(p)-1 if n{line↑n column=1} column↑(len(p[n]))}
 // t 是带引号的原文，得到字符串的内容。有错误时 bad 是原因，line、column 是它的位置；没有结束时 line 为 0

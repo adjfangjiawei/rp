@@ -169,7 +169,7 @@ namespace rp {
                             segptr = segOffset ? "ptr getelementptr inbounds (%rp.segdesc, ptr @rp.pathsegs, i64 " + std::to_string(segOffset) + ")"
                                                : "ptr @rp.pathsegs";
                         descs += "%rp.pathdesc {ptr " + desc.name + ", i64 " + std::to_string(desc.size) + ", i32 " + std::to_string(desc.line) +
-                                 ", i32 " + std::to_string(desc.column) + ", i32 " + std::to_string(desc.deref) + ", i32 " +
+                                 ", i32 " + std::to_string(desc.column) + ", i32 " + std::to_string(desc.stars) + ", i32 " +
                                  std::to_string(desc.unsafe) + ", i32 " + std::to_string(desc.unique) + ", i32 " + std::to_string(desc.weak) +
                                  ", " + segptr + ", i64 " + std::to_string(desc.segments.size()) + "}, ";
                         for (const auto& [kind, text, textSize] : desc.segments) {
@@ -228,7 +228,7 @@ namespace rp {
                 std::string global;
                 std::string name;
                 long long size = 0;
-                int line = 0, column = 0, deref = 0;
+                int line = 0, column = 0, stars = 0;
                 bool unsafe = false, unique = false, weak = false;
                 std::vector<std::tuple<int, std::string, long long>> segments;
             };
@@ -538,7 +538,7 @@ namespace rp {
             // 路径在程序开始时建立一次。需要求值的下标先留空
             std::string pathOf(const Path& path) {
                 std::string key = number(path.location.line) + ":" + number(path.location.column) + ":" + path.name + ":" +
-                                  number(path.derefDepth) + (path.unsafe ? "u" : "") + (path.unique ? "U" : "") + (path.weak ? "w" : "");
+                                  number(path.stars) + (path.unsafe ? "u" : "") + (path.unique ? "U" : "") + (path.weak ? "w" : "");
                 for (const Segment& segment : path.segments) {
                     key += '\n';
                     key += number(segment.kind) + (segment.index ? "*" : ":") + segment.text;
@@ -557,7 +557,7 @@ namespace rp {
                     desc.size = static_cast<long long>(path.name.size());
                     desc.line = path.location.line;
                     desc.column = path.location.column;
-                    desc.deref = path.derefDepth;
+                    desc.stars = path.stars;
                     desc.unsafe = path.unsafe;
                     desc.unique = path.unique;
                     desc.weak = path.weak;
@@ -617,7 +617,7 @@ namespace rp {
                     return;
                 }
                 std::string done;
-                if (inlining && isInteger(*stmt.value) && stmt.target.segments.empty() && stmt.target.derefDepth == 0) {
+                if (inlining && isInteger(*stmt.value) && stmt.target.segments.empty() && stmt.target.stars == 0) {
                     done = newLabel("done");
                     const std::string slow = newLabel("slow");
                     const std::string result = integer(*stmt.value, slow);

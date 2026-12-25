@@ -94,7 +94,7 @@ struct 扩展↑路径.路径{
         else k=="cpp"{r=接口.系统.cppvalue(v["id"])}
         else k=="foreign"{r=v["value"]}
         else k=="opaque"{r=v["value"]}
-        else k=="ptr"{r=exportv2(derefvalueop(v,loc),loc)}  // 指针跨到 C++ 侧时传解引用后的值
+        else k=="ptr"{r=exportv2(derefvalueop(v,loc),loc)}  // 指针跨到 C++ 侧时传终点单元的值
     }
 
 

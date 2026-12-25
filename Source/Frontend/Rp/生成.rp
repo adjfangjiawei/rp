@@ -10,7 +10,9 @@ signatures={}                        // {名字:[call 之后的部分,各个参�
 codes={"+":0,"-":1,"*":2,"/":3,"//":4,"%":5,"**":6,"==":7,"!=":8,"<":9,"<=":10,">":11,">=":12,"&&":13,"||":14}  // 与 AST.h 的 BinaryOp 相同
 predicates={"==":"eq","!=":"ne","<":"slt","<=":"sle",">":"sgt",">=":"sge"}
 
-globals=[]; preparation=[]           // 全局变量；rp_prepare 的内容，建立路径和函数的作用域
+globals=[]; preparation=[]           // 全局变量；rp_prepare 当前块的内容
+chunks=[]; pathdescs=[]              // 已满的块；全部路径的描述（与 CodeGenerator.cpp 相同）
+preparelines=0; preparemark=0        // 当前块行数；本批开始时 preparation 的长度
 prologue=[]; code=[]; preparing=0    // 当前函数的开头和内容，各行一项；preparing 时写到 preparation 中
 functions=[]                         // 已生成的函数
 block="start"                        // 当前的基本块
@@ -30,11 +32,30 @@ inlining=1                           // 正在生成回退的部分时为 0，�
         b=[] if len(a)→2{c=array(a[2]) while j:0→len(c){b[j]=types[c[j]]}} signatures[a[0]]=["call "+types[a[1]]+" @"+a[0]+"(",b,a[1]!="v",types[a[1]]]
     }
     a=树.files file=constant(a[0][0]) text=constant(a[0][1])
-    preparing=1 while i:1→len(a){t=constant(a[i][0]) q=constant(a[i][1]) run2("rp_source",[t,size(a[i][0]),q,size(a[i][1])])} preparing=0
+    preparing=1 while i:1→len(a){t=constant(a[i][0]) q=constant(a[i][1]) run2("rp_source",[t,size(a[i][0]),q,size(a[i][1])])} preparing=0 flushprepare()
     definitions(body) functions←←←"\n" begin() prologue=["  call void @rp_prepare()\n"] statements(body) finish("@rp_main")
     // 只生成用到的标准库函数，其中又会用到别的
     while i=0;i<len(wanted){t=wanted[i] i↑ if t[1]{structure(t[0])} else{definition(t[0])}}
-    functions←←←("\ndefine internal void @rp_prepare() uwtable {\n"+join(preparation)+"  ret void\n}\n")
+    if len(preparation){chunks←←←join(preparation)}
+    prepbody=""
+    if len(pathdescs){
+        segparts=[] descparts=[] slotparts=[] segOffset=0
+        while i:0→len(pathdescs){
+            d=pathdescs[i] slotparts←←←("ptr "+d[0])
+            segptr="ptr null" if len(d[9]){segptr="ptr @rp.pathsegs" if segOffset{segptr="ptr getelementptr inbounds (%rp.segdesc, ptr @rp.pathsegs, i64 "+str(segOffset)+")"}}
+            descparts←←←("%rp.pathdesc {ptr "+d[1]+", i64 "+d[2]+", i32 "+d[3]+", i32 "+d[4]+", i32 "+d[5]+", i32 "+d[6]+", i32 "+d[7]+", i32 "+d[8]+", "+segptr+", i64 "+str(len(d[9]))+"}")
+            while j:0→len(d[9]){s=d[9][j] segparts←←←("%rp.segdesc {ptr "+s[1]+", i64 "+s[2]+", i32 "+s[0]+", i32 0}") segOffset↑}
+        }
+        globals←←←"%rp.pathdesc = type { ptr, i64, i32, i32, i32, i32, i32, i32, ptr, i64 }\n"
+        globals←←←"%rp.segdesc = type { ptr, i64, i32, i32 }\n"
+        if segOffset{globals←←←("@rp.pathsegs = internal constant ["+str(segOffset)+" x %rp.segdesc] ["+join(segparts,", ")+"]\n")}
+        globals←←←("@rp.pathdescs = internal constant ["+str(len(pathdescs))+" x %rp.pathdesc] ["+join(descparts,", ")+"]\n")
+        globals←←←("@rp.pathslots = internal constant ["+str(len(pathdescs))+" x ptr] ["+join(slotparts,", ")+"]\n")
+        used["rp_init_paths"]=1
+        prepbody="  call void @rp_init_paths(ptr @rp.pathdescs, ptr @rp.pathslots, i64 "+str(len(pathdescs))+")\n"
+    }
+    while i:0→len(chunks){functions←←←("\ndefine internal void @rp_prepare_"+str(i)+"() uwtable {\n"+chunks[i]+"  ret void\n}\n") prepbody↑("  call void @rp_prepare_"+str(i)+"()\n")}
+    functions←←←("\ndefine internal void @rp_prepare() uwtable {\n"+prepbody+"  ret void\n}\n")
     code=[] t=run("rp_run",["@rp_main",file,text,size(a[0][1])]) emit("ret i32 "+t)
     r=["; 由 rpc 生成，支持代码随 IR 一起编译\n\n"] r=concat(r,globals) r←←←"\n"
     while i:0→len(运行时接口.order){
@@ -47,6 +68,11 @@ inlining=1                           // 正在生成回退的部分时为 0，�
 // ---- 输出 ----
 
 emit t ↓{if preparing{preparation←←←("  "+t+"\n")} else{code←←←("  "+t+"\n")}}
+// rp_prepare 每满 1200 行就另开一个函数，否则单个函数太长、编译极慢
+flushprepare{
+    preparelines=preparelines+len(preparation)-preparemark preparemark=len(preparation)
+    if preparelines>1200{chunks←←←join(preparation) preparation=[] preparemark=0 preparelines=0}
+}
 register r ↑{r="%v"+str(registers) registers↑}
 define t ↓,r ↑{r=register() emit(r+" = "+t)}
 newlabel prefix ↓,r ↑{r=prefix+str(labels) labels↑}
@@ -127,7 +153,7 @@ preparescope name ↓,statics ↓,id ↓{
         }
         if t[9]>=0{x=define("load ptr, ptr "+typename(t[9])) run2("rp_scope_type",[scope,x])}
     }
-    preparing=0
+    preparing=0 flushprepare()
 }
 scopenames function ↓,scope ↓,object ↓{a=object if type(a)=="对象"{a=sorted(a)} while i:0→len(a){run2(function,[scope,constant(a[i]),size(a[i])])}}
 
@@ -139,18 +165,18 @@ structure id ↓{
     t=树.nodes[id] name=typename(id) globals←←←(name+" = internal global ptr null\n")
     preparing=1 base="null" if t[5]>=0{base=define("load ptr, ptr "+typename(t[5]))}
     x=constant(t[4]) x=run("rp_type",[x,size(t[4]),base]) emit("store ptr "+x+", ptr "+name)
-    a=t[6] while i:0→len(a){run2("rp_type_field",[x,constant(a[i][0]),size(a[i][0]),str(a[i][1])])}
-    preparing=0
+    a=t[6] while i:0→len(a){run2("rp_type_field",[x,constant(a[i][0]),size(a[i][0]),str(b01(a[i][1]))])}
+    preparing=0 flushprepare()
     a=t[8] while i:0→len(a){structure(a[i])}
     init=t[10] initialized=len(树.nodes[init][12]) if initialized{definition(init)} a=t[7] while i:0→len(a){definition(a[i])}
     preparing=1 x=define("load ptr, ptr "+name)
     if initialized{y=define("load ptr, ptr "+scopename(init)) run2("rp_type_init",[x,y,functionname(init)])}
     while i:0→len(a){
         f=树.nodes[a[i]] y=define("load ptr, ptr "+scopename(a[i])) z="null" if len(f[11]){z=functionname(a[i])+".declare"}
-        run2("rp_type_method",[x,constant(f[4]),size(f[4]),str(f[13]),y,functionname(a[i]),z])
+        run2("rp_type_method",[x,constant(f[4]),size(f[4]),str(b01(f[13])),y,functionname(a[i]),z])
         b=f[5] while j:0→len(b){run2("rp_type_parameter",[x,constant(b[j][0]),size(b[j][0]),str(b01(b[j][1]))])}
     }
-    preparing=0
+    preparing=0 flushprepare()
 }
 // 程序开始时由 function 得到的指针，存放在全局变量中，得到当前函数中取出的寄存器
 prepared name ↓,function ↓,t ↓,r ↑{
@@ -159,7 +185,7 @@ prepared name ↓,function ↓,t ↓,r ↑{
         if function="rp_enum_type"{
             a=树.nodes[listed][5] while i:0→len(a){run2("rp_enum_member",[x,constant(a[i][0]),size(a[i][0]),str(a[i][1])])}
         }
-        emit("store ptr "+x+", ptr "+name) preparing=0
+        emit("store ptr "+x+", ptr "+name) preparing=0 flushprepare()
     }
     r=define("load ptr, ptr "+name)
 }
@@ -174,9 +200,8 @@ pathwith name ↓,a ↓,line ↓,from ↓,row ↓,deref ↓,unsafe ↓,unique �
     if has(paths,k){r=paths[k]} else{
         if has(places,k)=0{
             places[k]="@.p"+str(count) count↑ globals←←←(places[k]+" = internal global ptr null\n")
-            before=preparing preparing=1 x=run("rp_path",[constant(name),size(name),line,from,deref,unsafe,unique,weak])
-            while i:0→len(a){run2("rp_segment",[x,str(a[i][0]),constant(a[i][1]),size(a[i][1])])}
-            emit("store ptr "+x+", ptr "+places[k]) preparing=before
+            nc=constant(name) segs=[] while i:0→len(a){s=a[i] segs←←←[str(s[0]),constant(s[1]),size(s[1])]}
+            pathdescs←←←[places[k],nc,size(name),line,from,deref,unsafe,unique,weak,segs]
         }
         r=register() paths[k]=r prologue←←←("  "+r+" = load ptr, ptr "+places[k]+"\n")
     }
@@ -209,7 +234,7 @@ assignment t ↓{
                 done=newlabel("done") slow=newlabel("slow") y=integer(value,slow) z=cellof(t[4],"1",slow)
                 emit("store i64 "+y+", ptr "+z) jump(done) enter(slow) inlining=0
             }
-            fresh="0" if simple{fresh=run("rp_is_fresh",[pathof(t[4])])}
+            fresh="0" if len(tn[5])==0{fresh=run("rp_is_fresh",[pathof(t[4])])}
             evaluate(value,x) resolve(t[4],target) run2("rp_assign",[target,x,tovalue,fresh])
             if fast{inlining=1 jump(done) enter(done)}
         }
@@ -254,7 +279,7 @@ switchgen t ↓{
         nextlabel=newlabel("swnext") conds=c[0] j=0
         while j<len(conds){
             cand=temporary() evaluate(conds[j],cand)
-            matched=istrue(run("rp_switch_matches",[operand,cand,str(c[1]),lineof(树.nodes[conds[j]]),columnof(树.nodes[conds[j]])]))
+            matched=istrue(run("rp_switch_matches",[operand,cand,str(b01(c[1])),lineof(树.nodes[conds[j]]),columnof(树.nodes[conds[j]])]))
             faillabel=nextlabel if j+1<len(conds){faillabel=newlabel("swnext")}
             fork(matched,bodylabel,faillabel)
             if faillabel!=nextlabel{enter(faillabel)}
@@ -517,7 +542,7 @@ called t ↓,out ↓{
 items a ↓,out ↓,linking ↓{while i:0→len(a){element(a[i],linking)} run2("rp_array",[out,str(len(a))])}
 members t ↓,out ↓,linking ↓{
     run2("rp_object_begin",[]) a=t[4] while i:0→len(a){
-        s=a[i] run2("rp_object_key",[constant(s[0]),size(s[0]),str(s[1]),str(s[2]),at(t[1],s[3]),str(s[4])]) element(s[5],linking) run2("rp_object_value",[])
+        s=a[i] run2("rp_object_key",[constant(s[0]),size(s[0]),str(b01(s[1])),str(b01(s[2])),at(t[1],s[3]),str(s[4])]) element(s[5],linking) run2("rp_object_value",[])
     }
     run2("rp_object_end",[out])
 }
