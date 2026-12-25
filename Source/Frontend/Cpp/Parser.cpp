@@ -2280,8 +2280,37 @@ namespace rp {
                 }
             }
 
+            // *p=…、**p.x=… 是写指针语句的开头：不当作乘法/乘方续到前面的表达式里（条件中 '=' 是 '=='，不算）
+            bool isPointerWriteHere() const {
+                if (inHeader()) return false;
+                size_t length = 0;
+                int depth = 0;
+                while (peek(length).is("*") || peek(length).is("**")) {
+                    depth += peek(length).is("**") ? 2 : 1;
+                    if (depth > 2) return false;
+                    ++length;
+                }
+                if (depth == 0) return false;
+                const bool wrapped = peek(length).isWord("variable") && peek(length + 1).is("(") && !peek(length + 1).spaced;
+                if (wrapped) {
+                    ++length;
+                    int open = 0;
+                    do {
+                        if (peek(length).kind == TokenKind::End) return false;
+                        if (peek(length).is("(")) ++open;
+                        if (peek(length).is(")")) --open;
+                        ++length;
+                    } while (open > 0);
+                } else {
+                    if (!isVariable(peek(length))) return false;
+                    ++length;
+                }
+                return peek(pathLength(length)).is("=");
+            }
+
             const OperatorInfo* operatorHere() const {
                 const Token& token = peek();
+                if ((token.is("*") || token.is("**")) && isPointerWriteHere()) return nullptr;
                 if (inHeader() && token.is("=")) return findOperator(Token{TokenKind::Symbol, "==", token.location, false});
                 if (mode == Mode::Branch && isFlow(token) && (!isFlow(peek(1)) || peek(1).spaced)) {
                     return findOperator(Token{TokenKind::Symbol, token.is("→") ? ">" : "<", token.location, false});

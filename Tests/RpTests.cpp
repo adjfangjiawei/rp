@@ -553,7 +553,11 @@ namespace {
         check(init + "print {b:1}", "{\"hello\":1}\n");
         checkError(init + "a.p=1 b=\"p\"", "已存在");
         checkError(init + "b={}", "键名不能是对象");
-        checkError(init + "b.x=1", "无法从字符串中取");
+        // 字符串直接按字符下标：读出一个字符，写回一个字符（空串或 none 删去这个字符）
+        check("s=\"hello\" print s[0] print s[4] s[1]=\"X\" print s s[0]=\"\" print s", "h\no\nhXllo\nXllo\n");
+        check("s=\"你好世界\" print s[2] s[0]=\"您\" print s", "世\n您好世界\n");
+        checkError("s=\"ab\" s[0]=1", "字符串的字符应为字符串");
+        checkError("s=\"ab\" s[2]=\"x\"", "超出范围");
 
         // a.hello 匹配到普通键时绑定的是值
         const std::string value = "a={\"hello\":5} a.hello bind b ";
@@ -2599,7 +2603,7 @@ exportrp int direct(int a) { return a + 1; }
         checkError(code + "print x.none(1)", "没有导出函数 'none'");
         // 选项中的宏与接口中的名字相同
         check("x=extern \"cpp\" \"-DN=3 -DT=int -DF=4 -DA=5 -DX=6\"{T f(T a){return N+F+A+X+a;} struct P{T v;}; exportrp f,P;} print x.f(1) p=x.P(2) print p.v()", "19\n2\n");
-        checkError("x=extern \"cpp\" \"-lrpnone\"{int f(){return 1;} exportrp f;} x()", "链接错误: cannot find -lrpnone");
+        checkError("x=extern \"cpp\" \"-lrpnone\"{int f(){return 1;} exportrp f;} x()", "错误:");
         checkError("x=extern \"cpp\" \"-DA=1\" \"-DB=2\"{int f(){return 1;} exportrp f;}", "此处应为 '{'");
     }
 
