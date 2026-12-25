@@ -30,9 +30,9 @@ ndk=${ANDROID_NDK_HOME:-$(newest "$sdk/ndk")}
 [ -d "$ndk" ] || { echo "找不到 NDK，请设置 ANDROID_NDK_HOME 或 ANDROID_HOME（见 build.sh 开头）" >&2; exit 1; }
 
 case $abi in
-    arm64-v8a)   arch=arm64; triple=aarch64-linux-android; emu=qemu-aarch64 ;;
-    armeabi-v7a) arch=armhf; triple=arm-linux-androideabi; emu=qemu-arm ;;
-    x86_64)      arch=amd64; triple=x86_64-linux-android; emu=qemu-x86_64 ;;
+    arm64-v8a)   arch=arm64; triple=aarch64-linux-android; emu=qemu-aarch64; loader_addr=0x2000000000 ;;
+    armeabi-v7a) arch=armhf; triple=arm-linux-androideabi; emu=qemu-arm; loader_addr=0x10000000 ;;
+    x86_64)      arch=amd64; triple=x86_64-linux-android; emu=qemu-x86_64; loader_addr=0x600000000000 ;;
     *) echo "未知的架构 $abi" >&2; exit 1 ;;
 esac
 clang=$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/clang
@@ -118,11 +118,14 @@ proot() {
     # 环境里的 CC 压不过，必须用 make 命令行变量传；talloc 靠 pkg-config 找，用 PKG_CONFIG_PATH 指过去。
     # HAS_SWIG/HAS_PYTHON_CONFIG 置空是关掉 python 扩展（要链接 host 的 libpython，交叉编不了）；
     # HAS_LOADER_32BIT 置空关掉 32 位 loader（-m32 与安卓 clang 的 --target 冲突），amd64 根文件系统里基本是 64 位程序。
+    # LOADER_LDFLAGS 整体覆盖：安卓 clang 的 -static 默认是 static PIE，lld 会按映像基址算文件大小，
+    # x86_64 的 loader 地址 0x600000000000 会让输出文件超限报 File too large；loader 是固定地址加载的，强制 -no-pie。地址取自 proot 的 arch.h。
     PKG_CONFIG_PATH="$output/talloc-install/lib/pkgconfig" \
         make -C "$sources/proot/src" -j"$jobs" \
         CC="$cc" CFLAGS="-O2 -w -I$output/talloc-install/include" \
         LDFLAGS="-L$output/talloc-install/lib -static" \
-        HAS_SWIG= HAS_PYTHON_CONFIG= HAS_LOADER_32BIT= >/dev/null
+        HAS_SWIG= HAS_PYTHON_CONFIG= HAS_LOADER_32BIT= \
+        LOADER_LDFLAGS="-static -nostdlib -no-pie -Wl,--build-id=none,-Ttext=$loader_addr,-z,noexecstack" >/dev/null
     cp "$sources/proot/src/proot" "$output/libproot.so"
 }
 
