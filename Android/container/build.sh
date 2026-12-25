@@ -80,7 +80,7 @@ download() {
         if command -v curl >/dev/null; then curl -fsL "$sums" -o "$cache/SHA256SUMS-$version" || true;
         else wget -q -O "$cache/SHA256SUMS-$version" "$sums" || true; fi
         if [ -f "$cache/SHA256SUMS-$version" ]; then
-            grep " $file\$" "$cache/SHA256SUMS-$version" | (cd "$cache" && sha256sum -c -) || { echo "$file 的校验和不对，请删除 $cache/$file 重新来" >&2; exit 1; }
+            grep "[* ]$file\$" "$cache/SHA256SUMS-$version" | (cd "$cache" && sha256sum -c -) || { echo "$file 的校验和不对，请删除 $cache/$file 重新来" >&2; exit 1; }
         fi
         touch "$cache/sha256-$version-$arch.done"
     fi
