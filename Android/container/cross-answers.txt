@@ -1,0 +1,5 @@
+# talloc configure 的交叉编译预答（--cross-answers）：某些检查要运行交叉编译出的测试程序，
+# 动态链接的安卓二进制在 qemu 里缺动态链接器跑不起来，结果全是失败。
+# 这里只预答必须通过的 LFS 检查：bionic 下定义 _FILE_OFFSET_BITS=64 时 off_t 是 64 位，这点可确认。
+# 其余检查仍由 --cross-execute 交给 qemu 执行并自动记录答案。
+Checking for -D_FILE_OFFSET_BITS=64: OK
