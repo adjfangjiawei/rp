@@ -459,9 +459,13 @@ namespace rp {
                     next();
                     SwitchStmt::Case instance;
                     const Mode before = std::exchange(mode, Mode::Branch);
-                    instance.condition = parseExpression();
+                    instance.conditions.push_back(parseExpression());
+                    while (peek().is("||") || peek().is("|")) {  // case a || b: 任意一个与操作数相等即匹配
+                        next();
+                        instance.conditions.push_back(parseExpression());
+                    }
                     mode = before;
-                    instance.conditional = isBooleanExpr(*instance.condition);
+                    instance.conditional = instance.conditions.size() == 1 && isBooleanExpr(*instance.conditions.front());
                     expect(":");
                     instance.body = parseStatements(true);
                     stmt.cases.push_back(std::move(instance));
@@ -558,7 +562,13 @@ namespace rp {
                 if (peek().isWord("switch")) return parseSwitch();
                 if (peek().is("↓") && switchCases > 0) return parseFall();
                 if (peek().is("*") || peek().is("**")) return parsePointerAssign();
-                if (peek().isWord("unsafe") && (isVariable(peek(1)) || peek(1).is("*") || peek(1).is("**"))) return parseUnsafe();
+                if (peek().isWord("unsafe") || peek().isWord("unique") || peek().isWord("weak")) {
+                    // 后接 *、另一个声明词，或“变量名后接 = / 语句结尾”才是声明；否则是普通标识符（如名为 unique 的方法、变量）
+                    const Token& after = peek(1);
+                    const bool decl = after.is("*") || after.is("**") || after.isWord("unsafe") || after.isWord("unique") || after.isWord("weak") ||
+                                      (isVariable(after) && (peek(2).is("=") || endsStatement(2)));
+                    if (decl) return parsePtrDecl(peek().isWord("unsafe") ? 1 : peek().isWord("unique") ? 2 : 3);
+                }
                 if (peek().isWord("delete") && isVariable(peek(1))) return parseDelete();
                 if (!isVariable(peek())) {
                     // 5→a 这样的语句以值开头，此外只写一个值没有意义
@@ -1663,18 +1673,27 @@ namespace rp {
                 fail("*a 语句应为 '*a = 表达式' 或 '*a;'");
             }
 
-            // unsafe **p; 或 unsafe *p=…：登记堆变量，真正的分配等到赋值、读取或写入时
-            Stmt parseUnsafe() {
-                next();  // 吃掉 unsafe
+            // unsafe **p; 或 unsafe *p=…：登记堆变量，真正的分配等到赋值、读取或写入时（kind: 1=unsafe, 2=unique, 3=weak）
+            // 写几个 * 都一样；unique 不能与 unsafe（或 weak）写在同一声明里
+            Stmt parsePtrDecl(int kind) {
+                const char* word = kind == 1 ? "unsafe" : kind == 2 ? "unique" : "weak";
+                next();  // 吃掉声明词
+                if (kind != 1 && peek().isWord("unsafe")) fail(std::string(word) + " 不能与 unsafe 同时声明");
+                if (kind == 1 && peek().isWord("unique")) fail("unique 不能与 unsafe 同时声明");
+                if (kind == 1 && peek().isWord("weak")) fail("weak 不能与 unsafe 同时声明");
+                if (kind == 2 && peek().isWord("weak")) fail("unique 不能与 weak 同时声明");
+                if (kind == 3 && peek().isWord("unique")) fail("weak 不能与 unique 同时声明");
                 Path target;
                 if (peek().is("*") || peek().is("**")) {
                     int derefs = 0;
                     target = parseStarPath(derefs);
                 } else {
-                    if (!isVariable(peek()) && !isWrapped()) fail("unsafe 后应为变量名");
+                    if (!isVariable(peek()) && !isWrapped()) fail(std::string(word) + " 后应为变量名");
                     target = parsePath();
                 }
-                target.unsafe = true;
+                if (kind == 1) target.unsafe = true;
+                else if (kind == 2) target.unique = true;
+                else target.weak = true;
                 if (peek().is("=")) {
                     if (target.derefDepth == 0) target.derefDepth = 1;  // unsafe p=… 与 *p=… 相同
                     return parseAssignment(std::move(target));
@@ -1683,7 +1702,7 @@ namespace rp {
                     if (peek().is(";")) next();
                     return {DeclStmt{std::move(target)}};
                 }
-                fail("unsafe 语句应为 'unsafe *a;' 或 'unsafe *a = 表达式'");
+                fail(std::string(word) + " 语句应为 '" + word + " *a;' 或 '" + word + " *a = 表达式'");
             }
 
             // delete p;：释放指针，之后再给 p 赋值会重新分配；p 从未声明时无事发生
@@ -2440,6 +2459,7 @@ namespace rp {
                     if (!path) fail("* 只能放在变量前面，如 *p");
                     path->derefDepth += derefs;
                 }
+                if (isPointerWriteHere()) return base;  // **p=… 是下一条写指针语句，不当作乘方
                 if (!isPower(0)) return base;
                 DepthGuard guard(*this);
                 Location location = peek().location;
@@ -2460,12 +2480,13 @@ namespace rp {
             ExprPtr parseAtom() {
                 const Token& token = peek();
                 if (token.kind == TokenKind::Number) return parseSuffix(parseNumber(""));
-                if (token.isWord("address") && peek(1).is("(") && !peek(1).spaced) {
+                if ((token.isWord("address") || token.isWord("getaddress")) && peek(1).is("(") && !peek(1).spaced) {
+                    const bool take = token.isWord("getaddress");  // getaddress：取所指单元的地址；address：把值当指针
                     const Location location = next().location;
                     next();
                     ExprPtr operand = parseExpression();
                     expect(")");
-                    return makeExpr(location, AddressExpr{std::move(operand)});
+                    return makeExpr(location, AddressExpr{std::move(operand), take});
                 }
                 if (isCall()) return parseCall();
                 if (isStatic()) return parseStatic();

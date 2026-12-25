@@ -356,26 +356,62 @@ namespace {
         // 指针与堆
         check("*p=10 print *p", "10\n");
         check("*p=10 p=20 print *p", "20\n");
-        check("p=10 *p=5 print p print *p", "*5\n5\n");
+        check("p=10 *p=5 print p print *p print **p", "5\n5\n5\n");  // * 个数不影响含义
         check("p=new 10 print *p p=30 print *p", "10\n30\n");
         check("*p=[1,2] print *p", "[1,2]\n");
         check("*p={{,},{1}} print *p", "{{,},{1}}\n");
-        check("unsafe **p print p print **p", "none\nnone\n");
-        check("**p=7 print *p print **p print p", "*7\n7\n**7\n");
-        check("*p=address(10) print **p", "10\n");
-        check("x=5 p=address(x) *p=9 print x", "9\n");
+        check("unsafe **p print p print *p print **p", "none\nnone\nnone\n");
+        check("**p=7 print *p print **p print p", "7\n7\n7\n");
+        check("*p=new 10 print **p print p", "10\n10\n");
+        check("*p=getaddress(10) print p", "10\n");
+        checkError("x=5 p=address(x) *p=9 print x", "非法地址 '5'");  // address(5) 是原始地址 5，不能写入
+        check("**p=10 print getaddress(*p)==getaddress(*p) print getaddress(p)==getaddress(*p)", "1\n0\n");
+        check("q=5 p=getaddress(q) p=99 print q print p==99", "5\n1\n");  // 地址只是普通值，改它不动 q
+        check("q=5 p=getaddress(q) r=address(p) print r r=7 print q", "5\n7\n");  // address() 把地址绑到 r 上
+        check("*q=5 p=address(q) print p p=8 print q", "5\n8\n");  // address(堆变量) 绑到它存的地址
+        check("a=[10,20,30] x=address(a[0]) print x x↑ print a", "10\n[11,20,30]\n");  // 绑到元素位置
+        check("a=[10,20,30] x=address(getaddress(a[0])↑) print x x↑ print a", "20\n[10,21,30]\n");
         check("*p=10 delete p print p print *p", "none\nnone\n");
         check("delete q print 1", "1\n");
         check("*p=1 delete p p=2 print *p", "2\n");
         check("p=new [1,2,3] print *p", "[1,2,3]\n");
         check("*p=array(10) print *p", "[0,0,0,0,0,0,0,0,0,0]\n");
         check("*p=10 print p+1 print p==10", "11\n1\n");
-        check("*p=10 r=p *r=3 print *p", "3\n");
+        check("*p=10 r=getaddress(p) *r=3 print *p print *r", "3\n3\n");  // getaddress(p) 是 p 单元的地址，经 address() 语义由 *r 写穿
+        check("*p=10 r=p *r=3 print *p print r", "10\n3\n");              // 直接赋值读的是终点值，拷的是值
+        check("*q=10 **p=getaddress(q) *w=getaddress(p) print w print q", "10\n10\n");  // 双重指针
+        check("*q=10 **p=getaddress(q) *w=getaddress(p) p=new 20 print w print q", "20\n10\n");  // w 经 p 的单元看终点
+        check("*p={\"x\":5} print p print p.x print *p.x", "{\"x\":5}\n5\n5\n");
         check("p=new bytes(3) print len(*p)", "3\n");
-        check("unsafe **p p=5 print **p print *p", "5\n*5\n");
+        check("unsafe **p p=5 print **p print *p", "5\n5\n");
         check("*p=10 if p{print 1}", "1\n");
         check("unsafe *p if p{print 1} else{print 2}", "2\n");
-        checkError("p=new 1 q=new 2 print p+q", "指针不能进行算术运算");
+        check("p=new 1 q=new 2 print p+q print p==1", "3\n1\n");  // 读堆变量得到终点值
+        checkError("p=new 1 print getaddress(p)+getaddress(p)", "指针不能进行算术运算");
+        // unique：独占指针变量，声明与赋值
+        check("unique *p=10 print *p print p", "10\n10\n");
+        check("unique *ptr=\"hello\" print *ptr print ptr", "hello\nhello\n");
+        check("unique *p; *p=7 print *p", "7\n");
+        check("unique *p=10 *p=20 print *p", "20\n");
+        // h=p 是移动：所有权转给 h，p 变为 none
+        check("unique *p=10 h=p print *h print p", "10\nnone\n");
+        check("unique *p=10 h=p *h=30 print *h print p", "30\nnone\n");
+        check("unique *p=10 unique *h h=p print *h print p", "10\nnone\n");
+        check("unique *p=10 h=p p=20 print *p print *h", "20\n10\n");  // p 移动后可重新赋值，得到新堆单元
+        check("unique *p=10 p=p print *p", "10\n");                    // 自己移动给自己无事发生
+        check("*p=10 h=p *h=30 print *p print *h", "10\n30\n");       // 非 unique 仍是拷值
+        checkError("unique unsafe *p=10", "unique 不能与 unsafe 同时声明");
+        checkError("unsafe unique *p=10", "unique 不能与 unsafe 同时声明");
+        checkError("unique *p=10 unsafe *p=20", "unique 不能与 unsafe 同时声明");
+        checkError("unique weak *p=10", "unique 不能与 weak 同时声明");
+        // weak：弱引用，不延长所指单元的寿命
+        check("weak *p=10 print *p", "10\n");  // 自己分配时是强链接，能读回
+        check("*q=10 weak *p=q print *p print p", "10\n10\n");
+        check("*q=10 weak **p=q print **p", "10\n");  // 写几个 * 都一样
+        check("*q=10 weak *p=q *q=20 print *p", "20\n");  // 观察同一个单元
+        check("*q=10 weak *p=q q=20 print *p", "20\n");
+        check("*q=10 weak *p=q delete q print *p print p", "none\nnone\n");  // 过期后读到 none
+        check("*q=10 weak *p=q delete q; *p=5 print *p", "5\n");              // 过期后写入重新分配
         checkError("x=*f()", "只能放在变量前面");
         check("c=\"x\"→←1.5 c=;print c", "\"\",0.0\n");
         checkError("c=1→←2 c[2]=1", "项数固定");
@@ -682,6 +718,14 @@ namespace {
         check("b=false switch 5{case b: print 1 case 5: print 2}", "2\n");
         // 嵌套的 switch 里 ↓ 只影响内层
         check("switch 1{case 1: switch 2{case 2: print 1\n↓\ncase 3: print 2} print 3}", "1\n2\n3\n");
+        // || 多匹配：候选逐个与操作数相等比较，任意一个相等即匹配（不是真值或）
+        check("h=\"world\" switch h{case \"hello\" || \"world\": print 1 case \"hello\": print 2}", "1\n");
+        check("h=\"hello\" switch h{case \"hello\" || \"world\": print 1}", "1\n");
+        check("h=\"x\" switch h{case \"hello\" || \"world\": print 1} print 2", "2\n");
+        check("n=2 switch n{case 1 || 2 || 3: print 1 case 2: print 2}", "1\n");
+        check("switch 5{case 5 | 6: print 1}", "1\n");  // 单 | 也可写
+        // 多匹配时布尔式按相等比较：5 与 true 不相等，不匹配，落到下一个 case
+        check("switch 5{case 5>1 || 6: print 1 case 5: print 2}", "2\n");
         checkError("switch 1{print 1}", "应为 'case");
         checkError("switch 1{case 1: print 1; ↓ print 2}", "单独写在一行");
     }
@@ -3066,66 +3110,21 @@ int main(int argc, char* argv[]) {
     std::filesystem::create_directory(directory);
     std::filesystem::current_path(directory);
     ::setenv("XDG_CACHE_HOME", directory.c_str(), 1);  // extern "cpp" 的编译结果，编译后的用例也使用它
-    testBasics();
-    testSwitch();
-    testExpressions();
-    testArrowStatement();
-    testArrowExpression();
-    testMultiValue();
-    testDivision();
-    testReset();
-    testDownArrow();
-    testPowers();
-    testNames();
-    testVariable();
-    testFlow();
-    testTuple();
-    testCombinedArrows();
-    testJson();
-    testKeys();
-    testBind();
-    testBindInside();
-    testLoops();
-    testFresh();
-    testHeaders();
-    testPriority();
-    testElse();
-    testSets();
-    testElements();
-    testIntegers();
-    testFunctions();
-    testStructs();
-    testMembers();
-    testMeta();
-    testNested();
-    testEnums();
-    testSteps();
-    testLowerings();
-    testModules();
-    testLibrary();
-    testRpLibrary();
-    testKeyIndex();
-    testBytes();
-    testFiles();
-    testWorkbook();
-    testOperators();
-    testCursor();
-    testNetwork();
-    testFetch();
-    testImages();
-    testInterface();
-    testCpp();
-    testUnbind();
-    testSyntaxErrors();
-    testProject();
-    testAttempt();
-    if (argc > 1) testDocument(document);
+    const std::string only = argc > 4 ? argv[4] : "";  // 第四个参数指定只运行一个测试函数
+    const struct {
+        const char* name;
+        void (*fn)();
+    } all[] = {{"testBasics", testBasics}, {"testSwitch", testSwitch}, {"testExpressions", testExpressions}, {"testArrowStatement", testArrowStatement}, {"testArrowExpression", testArrowExpression}, {"testMultiValue", testMultiValue}, {"testDivision", testDivision}, {"testReset", testReset}, {"testDownArrow", testDownArrow}, {"testPowers", testPowers}, {"testNames", testNames}, {"testVariable", testVariable}, {"testFlow", testFlow}, {"testTuple", testTuple}, {"testCombinedArrows", testCombinedArrows}, {"testJson", testJson}, {"testKeys", testKeys}, {"testBind", testBind}, {"testBindInside", testBindInside}, {"testLoops", testLoops}, {"testFresh", testFresh}, {"testHeaders", testHeaders}, {"testPriority", testPriority}, {"testElse", testElse}, {"testSets", testSets}, {"testElements", testElements}, {"testIntegers", testIntegers}, {"testFunctions", testFunctions}, {"testStructs", testStructs}, {"testMembers", testMembers}, {"testMeta", testMeta}, {"testNested", testNested}, {"testEnums", testEnums}, {"testSteps", testSteps}, {"testLowerings", testLowerings}, {"testModules", testModules}, {"testLibrary", testLibrary}, {"testRpLibrary", testRpLibrary}, {"testKeyIndex", testKeyIndex}, {"testBytes", testBytes}, {"testFiles", testFiles}, {"testWorkbook", testWorkbook}, {"testOperators", testOperators}, {"testCursor", testCursor}, {"testNetwork", testNetwork}, {"testFetch", testFetch}, {"testImages", testImages}, {"testInterface", testInterface}, {"testCpp", testCpp}, {"testUnbind", testUnbind}, {"testSyntaxErrors", testSyntaxErrors}, {"testProject", testProject}, {"testAttempt", testAttempt}};
+    for (const auto& item : all) {
+        if (only.empty() || only == item.name) item.fn();
+    }
+    if (only.empty() && argc > 1) testDocument(document);
     if (const char* count = std::getenv("RP_FUZZ")) {
         mutations = std::atoi(count);
         argumentSeed = static_cast<unsigned>(mutations);
     }
-    if (argc > 2 && argv[2] != std::string("-")) testVersions(comparer);
-    if (argc > 3) {
+    if (only.empty() && argc > 2 && argv[2] != std::string("-")) testVersions(comparer);
+    if (only.empty() && argc > 3) {
         ::setenv("RP_CXXFLAGS", "-DRP_COMPILED", 1);  // 使 C++ 重新编译，其中的全局变量从头开始
         testCompiled(argv[3]);
     }

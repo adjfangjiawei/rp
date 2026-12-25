@@ -29,6 +29,8 @@ namespace rp {
         Location location;
         int derefDepth = 0;  // 前面的 * 个数：*p 为 1，**pp 为 2
         bool unsafe = false;  // unsafe *p：与 *p; 相同，只登记层级，分配等到用时
+        bool unique = false;  // unique *p：独占指针变量；h=p 是移动（所有权转移，p 变为 none）
+        bool weak = false;    // weak *p：弱引用；从别的指针变量赋值时不延长所指单元的寿命
 
         // 运行时查到的变量，epoch 相符时有效，免去再次按名字查找
         mutable Ref* cached = nullptr;

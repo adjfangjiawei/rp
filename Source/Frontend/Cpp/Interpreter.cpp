@@ -95,13 +95,16 @@ namespace rp {
         bool falling = false;  // 上一个 case 中写了单独的 ↓，直接落进这个 case，不再判断
         for (const SwitchStmt::Case& instance : stmt.cases) {
             if (!falling) {
-                const Value candidate = evaluate(*instance.condition);
-                bool matched;
-                if (instance.conditional) {
-                    matched = runtime.truth(candidate, instance.condition->location);
-                } else {
-                    matched = runtime.truth(runtime.arithmetic(BinaryOp::Equal, operand, candidate, instance.condition->location),
-                                            instance.condition->location);
+                bool matched = false;
+                for (const ExprPtr& condition : instance.conditions) {  // 多匹配时逐个与操作数相等比较
+                    const Value candidate = evaluate(*condition);
+                    if (instance.conditional) {
+                        matched = runtime.truth(candidate, condition->location);
+                    } else {
+                        matched = runtime.truth(runtime.arithmetic(BinaryOp::Equal, operand, candidate, condition->location),
+                                                condition->location);
+                    }
+                    if (matched) break;
                 }
                 if (!matched) continue;
             }
@@ -281,6 +284,10 @@ namespace rp {
         }
         if (auto* created = std::get_if<NewExpr>(&expr.node)) return runtime.makeNew(evaluate(*created->operand), expr.location);
         if (auto* address = std::get_if<AddressExpr>(&expr.node)) {
+            if (!address->take) {
+                if (auto* path = std::get_if<Path>(&address->operand->node)) return runtime.castAddressPath(resolve(*path).ref());
+                return runtime.castAddress(evaluate(*address->operand), expr.location);
+            }
             if (auto* path = std::get_if<Path>(&address->operand->node)) return runtime.addressOf(resolve(*path).ref());
             return runtime.addressOfValue(evaluate(*address->operand), expr.location);
         }

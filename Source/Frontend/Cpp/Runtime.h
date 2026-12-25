@@ -254,12 +254,14 @@ namespace rp {
         void bind(const Path& left, const Path& right);
         void unbind(const Path& target);  // 从此有自己的一份内容，不再与别处共用
 
-        // 指针：*p、**p、new、address()、delete 与 unsafe 声明。堆单元与 shared_ptr 相同，不用回收；变量的层级登记在 Cell::ptrDepth
-        void declare(const Path& path);                         // *p; 或 unsafe **p;：只登记层级，不分配
+        // 指针：* 号个数不影响含义，访问指针变量一律落到最终单元；层级只登记在 Cell::ptrDepth（0/1）
+        void declare(const Path& path);                         // *p、unsafe *p：只登记层级，不分配
         void release(const Path& path);                         // delete p;：释放指针，层级保留；变量不存在时无事发生
         Value makeNew(Value value, Location location);          // new 操作数：在堆上建单元装入它，得到指针
-        Value addressOf(const Path& path);                      // address(变量)：指向变量的单元
-        Value addressOfValue(Value value, Location location);   // address(其他表达式)：指向临时单元
+        Value addressOf(const Path& path);                      // getaddress(变量)：按写出的 * 个数逐层进入，指向该单元
+        Value addressOfValue(Value value, Location location);   // getaddress(其他表达式)：指向一个临时单元
+        Value castAddress(const Value& value, Location location);  // address(值)：地址转绑定，整数成为原始地址
+        Value castAddressPath(const Path& path);                   // address(变量)：堆变量取它存的地址转绑定，栈变量取其值
 
       private:
         // 路径所指的单元；ref 为空表示不存在。key 表示指向的是键名而不是值
@@ -273,6 +275,8 @@ namespace rp {
 
         std::ostream& output;
         CellTracker tracker;
+        std::vector<std::weak_ptr<Pointer>> weakCaches;   // 所有登记过的弱指针缓存（见 ensureWeakCache）
+        void 清除弱缓存();
         using Variables = std::unordered_map<std::string, Ref>;
         Variables globals;
         std::vector<std::vector<Ref*>> loops;  // 正在执行的各个循环，变量在 globals 或 Frame::locals 中的地址不变
@@ -354,7 +358,15 @@ namespace rp {
         void store(Cell& cell, Value value, Location location);
         void storeValue(Cell& cell, Value value, Location location);  // 与 write 相同的存入方式
         // 从 cell 沿指针走 steps 步到达的单元：空指针分配新单元，普通值包到一个新单元里
-        Ref followPointer(const Ref& cell, int steps);
+        Ref followPointer(const Ref& cell, int steps, Location location = {});
+        // 单元是不是指针变量（声明过层级或装着指针值）；层级只分 0 与 1，写几个 * 都一样
+        static int pointerDepthOf(const Cell& cell);
+        // 沿指针链落到最终单元的 Ref：返回的指针指向链上最后一个 Ref 字段（或根单元本身），调用期间稳定
+        Ref* ultimateRef(Ref* ref, bool makePointer, Location location);
+        // 直接的堆单元（只跟一层绑定；没有时包一个）：地址值写进堆单元时用
+        Ref* directHeapRef(Ref* ref, Location location);
+        // 把路径上的声明标志（unique/weak/unsafe，写几个 * 都一样）记到单元上；unique 与 unsafe 不能同单元
+        void markPtr(const Path& path, Cell& cell);
         // 给单元赋值：层级为 0 时普通存入（指针值使它成为指针变量）；指针值重新绑定，普通值写到最里层
         void assignCell(const Ref& cell, Value value, Location location);
         // 完全解引用得到普通值，空指针得到 none（升等时用）
