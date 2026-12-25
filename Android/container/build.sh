@@ -19,7 +19,7 @@ cache=$(dirname "$output")/cache
 sources=${SOURCES:-$(dirname "$output")/sources}
 jobs=${JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu)}
 api=${API:-24}
-version=${UBUNTU_VERSION:-24.04.2}
+version=${UBUNTU_VERSION:-24.04.3}
 proot_version=${PROOT_VERSION:-5.4.0}
 talloc_version=${TALLOC_VERSION:-2.4.2}
 
