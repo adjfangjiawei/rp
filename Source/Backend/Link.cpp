@@ -12,7 +12,6 @@
 
 namespace rp {
     extern const std::string cppBridge;  // Bridge.h 的内容，编译 extern "cpp" 的桥时写到临时目录
-    extern const std::vector<std::pair<std::string, std::string>> cppRuntime;  // 运行时的源码，编译用户程序时当作普通代码编进去
 }
 
 namespace rp::backend {
@@ -93,74 +92,42 @@ namespace rp::backend {
             if (!file) throw Failure("不能写入临时文件来编译 extern \"cpp\"");
         }
 
-        // 运行时源码的内容指纹：源码变了，编好的目标文件和缓存中的程序都失效
-        std::string runtimeMark() {
-            std::string mark = "v1";
-            for (const auto& [name, text] : cppRuntime) {
-                mark += name;
-                mark += std::to_string(text.size());
-                mark += text;
-            }
-            return mark;
-        }
-
-        // 把运行时源码编成目标文件。只编一次，结果留在缓存目录中（按源码内容和编译器分开），
-        // 以后每个程序都直接链接这些目标文件——编译出的程序自包含，不需要执行它的程序提供任何符号。
-        // 源码和头文件写在同一目录，相互之间的 #include 按同目录查找。
-        std::vector<fs::path> compileRuntime(const fs::path& fallback) {
-            const std::vector<std::string> first = compilerCommands().front();
-            const std::string compiler = first.empty() ? "" : first[0];
-            const fs::path cache = cacheDirectory();
-            const fs::path base = cache.empty() ? fallback : cache / ("运行时-" + std::to_string(hashOf(runtimeMark() + compiler)));
-            std::error_code error;
-            fs::create_directories(base, error);
+        // 把前端生成的 IR 模块逐个编成目标文件。后端只编译 IR，不编译核心源码、也不链接核心库
+        std::vector<fs::path> compileIrModules(const std::vector<std::string>& irs, const fs::path& directory, const char* prefix, int level) {
             std::vector<fs::path> objects;
-            bool complete = !cache.empty();
-            for (const auto& [name, text] : cppRuntime) {
-                if (!name.ends_with(".cpp")) continue;
-                const fs::path object = base / (name.substr(0, name.size() - 4) + ".o");
+            for (const std::string& ir : irs) {
+                if (ir.empty()) continue;
+                const fs::path object = directory / (std::string(prefix) + std::to_string(objects.size()) + ".o");
+                compile(ir, object, level);
                 objects.push_back(object);
-                if (!fs::exists(object, error)) complete = false;
-            }
-            if (complete) return objects;
-            for (const auto& [name, text] : cppRuntime) writeFile(base / name, text);
-            const std::string log = base / "runtime-log";
-            for (const auto& [name, text] : cppRuntime) {
-                if (!name.ends_with(".cpp")) continue;
-                const fs::path object = base / (name.substr(0, name.size() - 4) + ".o");
-                if (fs::exists(object, error)) continue;
-                const fs::path temporary = object.string() + "-" + std::to_string(::getpid()) + ".tmp";
-                const std::vector<std::string> arguments = {"-std=c++20", "-O2", "-w", "-fPIC", "-fvisibility=hidden",
-                                                            "-I" + base.string(), "-c", (base / name).string(), "-o", temporary.string()};
-                bool found = false;
-                for (std::vector<std::string>& command : compilerCommands()) {
-                    command.insert(command.end(), arguments.begin(), arguments.end());
-                    const int status = runProgram(command, log);
-                    if (status == 127) continue;
-                    found = true;
-                    if (status != 0) {
-                        std::string failure = readFile(log);
-                        while (!failure.empty() && failure.back() == '\n') failure.pop_back();
-                        throw Failure("编译运行时失败（" + command[0] + "）：" + failure);
-                    }
-                    break;
-                }
-                if (!found) throw Failure("没有找到 C++ 编译器，编译程序需要 c++、g++ 或 clang++，或用环境变量 RP_CXX 指定");
-                fs::rename(temporary, object, error);
-                if (error) fs::remove(temporary, error);
             }
             return objects;
         }
 
+        std::string supportMark(const std::vector<std::string>& supportIr) {
+            std::string mark = "ir1";
+            for (const std::string& ir : supportIr) {
+                mark += std::to_string(ir.size());
+                mark += ir;
+            }
+            return mark;
+        }
+
         // 把每个桥编成目标文件，内容相同的只编一次，返回它们的位置。编译与运行时编译桥的方式相同，只是现在就编好并链接进程序
-        std::vector<fs::path> compileBridges(const std::vector<Bridge>& bridges, const fs::path& directory) {
+        std::vector<fs::path> compileBridges(const std::vector<Bridge>& bridges, const fs::path& directory, int level) {
             std::vector<fs::path> objects;
             if (bridges.empty()) return objects;
             writeFile(directory / "bridge.h", rp::cppBridge);
             const std::string log = directory / "bridge-log";
             std::set<std::string> seen;
             for (const Bridge& bridge : bridges) {
-                if (!seen.insert(bridge.source + '\0' + bridge.flags + '\0' + bridge.directory).second) continue;
+                if (!seen.insert(bridge.source + '\0' + bridge.flags + '\0' + bridge.directory + '\0' + bridge.ir).second) continue;
+                if (!bridge.ir.empty()) {
+                    const fs::path object = directory / ("bridge" + std::to_string(objects.size()) + ".o");
+                    compile(bridge.ir, object, level);
+                    objects.push_back(object);
+                    continue;
+                }
                 const std::string number = std::to_string(objects.size());
                 const fs::path source = directory / ("bridge" + number + ".cpp");
                 const fs::path object = directory / ("bridge" + number + ".o");
@@ -214,11 +181,10 @@ namespace rp::backend {
             return objects;
         }
 
-        void linkShared(const fs::path& object, const fs::path& output, const std::vector<fs::path>& bridges, const std::vector<fs::path>& runtime) {
+        void linkShared(const fs::path& object, const fs::path& output, const std::vector<fs::path>& extra) {
             std::vector<std::vector<std::string>> commands;
             std::vector<std::string> options = {"-shared", "--eh-frame-hdr", "-z", "noexecstack", "-z", "max-page-size=16384", "-s", object};
-            for (const fs::path& one : runtime) options.push_back(one.string());
-            for (const fs::path& bridge : bridges) options.push_back(bridge.string());
+            for (const fs::path& one : extra) options.push_back(one.string());
             options.insert(options.end(), {"-o", output});
             std::vector<std::string> linkers;
             if (const std::string linker = chosen("RP_LD"); !linker.empty()) {
@@ -243,12 +209,11 @@ namespace rp::backend {
             link(commands, "没有找到链接器 ld，可以用环境变量 RP_LD 指定；安卓版从自带的 gcc 中取得");
         }
 
-        void linkProgram(const fs::path& object, const fs::path& output, const std::vector<fs::path>& bridges, const std::vector<fs::path>& runtime) {
+        void linkProgram(const fs::path& object, const fs::path& output, const std::vector<fs::path>& extra) {
             std::vector<std::vector<std::string>> commands = compilerCommands();
             for (std::vector<std::string>& command : commands) {
                 command.insert(command.end(), object.string());
-                for (const fs::path& one : runtime) command.push_back(one.string());
-                for (const fs::path& bridge : bridges) command.push_back(bridge.string());
+                for (const fs::path& one : extra) command.push_back(one.string());
                 command.insert(command.end(), {"-ldl", "-o", output.string()});
             }
             link(commands, "没有找到 C++ 编译器，生成独立的程序需要用它链接");
@@ -256,27 +221,33 @@ namespace rp::backend {
 
     }  // namespace
 
-    void buildShared(const std::string& ir, const fs::path& output, int level, const std::vector<Bridge>& bridges) {
+    void buildShared(const std::string& ir, const fs::path& output, int level, const std::vector<Bridge>& bridges,
+                     const std::vector<std::string>& supportIr) {
         WorkingDirectory directory;
         compile(ir, directory.path / "program.o", level);
-        linkShared(directory.path / "program.o", output, compileBridges(bridges, directory.path), compileRuntime(directory.path));
+        std::vector<fs::path> extra = compileIrModules(supportIr, directory.path, "support", level);
+        for (const fs::path& one : compileBridges(bridges, directory.path, level)) extra.push_back(one);
+        linkShared(directory.path / "program.o", output, extra);
     }
 
-    void buildProgram(const std::string& ir, const fs::path& output, int level, const std::vector<Bridge>& bridges) {
+    void buildProgram(const std::string& ir, const fs::path& output, int level, const std::vector<Bridge>& bridges,
+                      const std::vector<std::string>& supportIr) {
         WorkingDirectory directory;
         compile(ir, directory.path / "program.o", level);
-        linkProgram(directory.path / "program.o", output, compileBridges(bridges, directory.path), compileRuntime(directory.path));
+        std::vector<fs::path> extra = compileIrModules(supportIr, directory.path, "support", level);
+        for (const fs::path& one : compileBridges(bridges, directory.path, level)) extra.push_back(one);
+        linkProgram(directory.path / "program.o", output, extra);
     }
 
-    Built::Built(const std::string& ir, int level, const std::vector<Bridge>& bridges) {
+    Built::Built(const std::string& ir, int level, const std::vector<Bridge>& bridges, const std::vector<std::string>& supportIr) {
         // 运行时库的接口随 rpc 改变，因此换了 rpc 就要重新编译
         struct stat self {};
         ::stat("/proc/self/exe", &self);
         const char* target = std::getenv("RP_TARGET");
         std::string bridgeMark = bridges.empty() ? "n" : "b";
-        for (const Bridge& bridge : bridges) bridgeMark += bridge.source + bridge.flags + bridge.directory;
+        for (const Bridge& bridge : bridges) bridgeMark += bridge.source + bridge.flags + bridge.directory + bridge.ir;
         const std::string name = "程序-" + std::to_string(hashOf(ir)) + "-" + std::to_string(hashOf(std::to_string(ir.size()) + ir)) + "-" +
-                                 std::to_string(hashOf(bridgeMark)) + "-" + std::to_string(hashOf(runtimeMark())) + "-" +
+                                 std::to_string(hashOf(bridgeMark)) + "-" + std::to_string(hashOf(supportMark(supportIr))) + "-" +
                                  std::to_string(hashOf(std::to_string(self.st_mtime) + "." + std::to_string(self.st_size) + "." + std::to_string(level) + "." +
                                                        (target ? target : ""))) +
                                  ".so";
@@ -294,7 +265,9 @@ namespace rp::backend {
         const fs::path object = directory.path / "program.o";
         const fs::path output = directory.path / "program.so";
         compile(ir, object, level);
-        linkShared(object, output, compileBridges(bridges, directory.path), compileRuntime(directory.path));
+        std::vector<fs::path> extra = compileIrModules(supportIr, directory.path, "support", level);
+        for (const fs::path& one : compileBridges(bridges, directory.path, level)) extra.push_back(one);
+        linkShared(object, output, extra);
         if (!cache.empty()) {
             // 先写到别的名字再改名，其他程序不会读到一半
             const fs::path partial = cache / (name + "." + std::to_string(::getpid()));

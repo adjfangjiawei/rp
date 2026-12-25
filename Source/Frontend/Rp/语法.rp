@@ -73,6 +73,12 @@ struct 解析{
     demand name ↓{if has(later,name){late(name) while len(calls){a=calls calls=[] while i:0→len(a){resolvecall(a[i][0],a[i][1])}}}}
     pending r ↑{r=sort(keys(later))}
     ↑
+    // 读取标准库第 k 部分的全部文件并拼成一段（extern "cpp" 块已在接口那边登记并抹去）
+    读标准库 k ↓,r ↑{
+        f=接口.系统.libraryfiles(k) r="" i=0 while i<len(f){
+            r=r+接口.系统.librarytext(k,i)+"\n" i=i+1
+        }
+    }
     // 读取文件，加入 树.files。不能打开时为 none
     readfile name ↓,r ↑{
         a=接口.系统.readsource(name) r=none if len(a){
@@ -124,7 +130,7 @@ struct 解析{
     ↑ guarded self ↓,name ↓,a ↓,r ↑{t=attempt(self.member(name),a) if (t.ok==0)*(树.trouble==none){error(str(t.line)+"："+t.error)} r=t.value}
     ↑ loadpart k ↓{
         if 树.shared[k]=none{
-            树.shared[k]={} 树.parts[k]=解析() 树.parts[k].library=k 树.parts[k].self=meta{树.parts[k]} 树.parts[k].standard(接口.系统.librarysource(k))
+            树.shared[k]={} 树.parts[k]=解析() 树.parts[k].library=k 树.parts[k].self=meta{树.parts[k]} 树.parts[k].standard(读标准库(k))
         }
     }
     // 解析标准库中的 name。可能正在解析别的内容，因此先记下现在的状态
@@ -1066,7 +1072,7 @@ struct 解析{
         else w="global"{fail("global 只能写在语句的开头；写在条件中时，须在 ';' 之前")} else has(values,w)*(w!=""){r=树.add(["值",file,row,column,values[w],""]) p↑}
         else{fail("此处应为表达式")}
     }
-    // extern "cpp"{…}：C++ 代码，得到其中用 exportrp 导出的函数。"cpp" 后还可以有给编译器的选项。代码由 Runtime/CppParser.cpp 检查
+    // extern "cpp"{…}：C++ 代码，得到其中用 exportrp 导出的函数。"cpp" 后还可以有给编译器的选项。代码由 Cpp/CppParser.cpp 检查
     externs r ↑{
         row=rows[p] column=columns[p] p↑ if (kinds[p]!="串")+(texts[p]!="cpp"){fail("extern 后应为 \"cpp\"")}
         p↑ flags="" if kinds[p]="串"{flags=texts[p] p↑} expect("{")

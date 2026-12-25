@@ -11,64 +11,53 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 
 # 标准库用 rp 和 extern "cpp" 写成，由 rpembed 嵌入。后面列出的较大，另成一部分，用到时才解析；
 # 基结构体所在的文件在前，C++ 部分只能使用排在前面的
-set(RP_BASIC_LIBRARY 基础 压缩 数学 字符串 容器 JSON 时间 文件 工作簿)
-set(RP_EXTRA_LIBRARY 网络 图像 界面 插件 数据库)
-list(TRANSFORM RP_BASIC_LIBRARY REPLACE "(.+)" "${CMAKE_SOURCE_DIR}/Library/\\1.rp")
-list(TRANSFORM RP_EXTRA_LIBRARY REPLACE "(.+)" "${CMAKE_SOURCE_DIR}/Library/\\1.rp")
-set(RP_EMBED_SOURCES ${CMAKE_SOURCE_DIR}/Source/Frontend/Runtime/Embed.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Runtime/CppParser.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Runtime/Error.cpp)
+set(RP_EMBED_SOURCES ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Embed.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/CppParser.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Error.cpp)
 if(CMAKE_CROSSCOMPILING)
     # rpembed 在构建的机器上执行，不能用目标机器的编译器
     find_program(RP_HOST_CXX NAMES c++ g++ clang++ DOC "本机的 C++ 编译器" NO_CMAKE_FIND_ROOT_PATH REQUIRED)
     set(RP_EMBED ${CMAKE_BINARY_DIR}/rpembed)
-    add_custom_command(OUTPUT ${RP_EMBED} COMMAND ${RP_HOST_CXX} -std=c++20 -O1 -I${CMAKE_SOURCE_DIR}/Source/Frontend/Runtime ${RP_EMBED_SOURCES} -o ${RP_EMBED}
-        DEPENDS ${RP_EMBED_SOURCES} Source/Frontend/Runtime/Cpp.h Source/Frontend/Runtime/Value.h Source/Frontend/Runtime/Bridge.h VERBATIM)
+    add_custom_command(OUTPUT ${RP_EMBED} COMMAND ${RP_HOST_CXX} -std=c++20 -O1 -I${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp -I${CMAKE_SOURCE_DIR}/Source/Backend ${RP_EMBED_SOURCES} -o ${RP_EMBED}
+        DEPENDS ${RP_EMBED_SOURCES} Source/Frontend/Cpp/Cpp.h Source/Frontend/Cpp/Value.h Source/Frontend/Cpp/Bridge.h VERBATIM)
 else()
     add_executable(rpembed ${RP_EMBED_SOURCES})
-    target_include_directories(rpembed PRIVATE Source/Frontend/Runtime)
+    target_include_directories(rpembed PRIVATE Source/Frontend/Cpp Source/Backend)
     set(RP_EMBED rpembed)
 endif()
-add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/LibrarySource.cpp ${CMAKE_BINARY_DIR}/LibraryNative.cpp
-    COMMAND ${RP_EMBED} ${CMAKE_SOURCE_DIR}/Source/Frontend/Runtime/Bridge.h ${CMAKE_BINARY_DIR}/LibrarySource.cpp ${CMAKE_BINARY_DIR}/LibraryNative.cpp
-        ${RP_BASIC_LIBRARY} -- ${RP_EXTRA_LIBRARY}
-    DEPENDS ${RP_EMBED} Source/Frontend/Runtime/Bridge.h ${RP_BASIC_LIBRARY} ${RP_EXTRA_LIBRARY} VERBATIM)
-
-# 编译程序时，运行时是随程序一起编译的源码（没有单独的运行时库）：生成时把它们嵌入，链接程序时写出并编译
-set(RP_RUNTIME_SOURCES
-    ${CMAKE_SOURCE_DIR}/Source/Frontend/Runtime/Bridge.h ${CMAKE_SOURCE_DIR}/Source/Frontend/Runtime/Bytes.h ${CMAKE_SOURCE_DIR}/Source/Frontend/Runtime/Compiled.h
-    ${CMAKE_SOURCE_DIR}/Source/Frontend/Runtime/Cpp.h ${CMAKE_SOURCE_DIR}/Source/Frontend/Runtime/Error.h ${CMAKE_SOURCE_DIR}/Source/Frontend/Runtime/Library.h
-    ${CMAKE_SOURCE_DIR}/Source/Frontend/Runtime/LiveOutput.h ${CMAKE_SOURCE_DIR}/Source/Frontend/Runtime/Path.h ${CMAKE_SOURCE_DIR}/Source/Frontend/Runtime/Process.h
-    ${CMAKE_SOURCE_DIR}/Source/Frontend/Runtime/Runtime.h ${CMAKE_SOURCE_DIR}/Source/Frontend/Runtime/Value.h
-    ${CMAKE_SOURCE_DIR}/Source/Frontend/Runtime/Bytes.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Runtime/Cpp.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Runtime/CppParser.cpp
-    ${CMAKE_SOURCE_DIR}/Source/Frontend/Runtime/Error.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Runtime/Host.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Runtime/Process.cpp
-    ${CMAKE_SOURCE_DIR}/Source/Frontend/Runtime/Runtime.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Runtime/RuntimeApi.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Runtime/Value.cpp
-    ${CMAKE_BINARY_DIR}/LibraryNative.cpp)
-add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/RuntimeSource.cpp
-    COMMAND ${RP_EMBED} --runtime ${CMAKE_BINARY_DIR}/RuntimeSource.cpp ${RP_RUNTIME_SOURCES}
-    DEPENDS ${RP_EMBED} ${RP_RUNTIME_SOURCES} VERBATIM)
-
-# 运行时：编译出的程序运行时需要的代码。编译 rpc 时供 rpc 自己运行使用；
-# 编译用户程序时，后端把上面的源码（RP_RUNTIME_SOURCES）当作普通代码编进程序，不再有单独的运行时库文件
-add_library(rpruntime STATIC
-    ${CMAKE_BINARY_DIR}/LibraryNative.cpp
-    Source/Frontend/Runtime/Bytes.cpp
-    Source/Frontend/Runtime/Cpp.cpp
-    Source/Frontend/Runtime/CppParser.cpp
-    Source/Frontend/Runtime/Error.cpp
-    Source/Frontend/Runtime/Host.cpp
-    Source/Frontend/Runtime/Process.cpp
-    Source/Frontend/Runtime/Runtime.cpp
-    Source/Frontend/Runtime/RuntimeApi.cpp
-    Source/Frontend/Runtime/Value.cpp
-)
-set_target_properties(rpruntime PROPERTIES POSITION_INDEPENDENT_CODE ON)
-target_include_directories(rpruntime PUBLIC Source/Frontend/Runtime)
-target_link_libraries(rpruntime PUBLIC ${CMAKE_DL_LIBS})  # 使用 HTTPS 时才加载系统的 OpenSSL
+# C++ 前端的支持代码（解释执行时用；编译用户程序时前端把它生成好的 IR 交给后端一起编译）：
+# 没有单独的 Runtime 目录和运行时库。构建时用 clang++ 把这些源文件编成 LLVM IR，嵌入编译器二进制。
+set(RP_CPP_SUPPORT_SOURCES
+    ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Bytes.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Cpp.cpp
+    ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/CppParser.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Error.cpp
+    ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Host.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Runtime.cpp
+    ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/RuntimeApi.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Value.cpp)
+set(RP_CPP_SUPPORT_HEADERS
+    ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Bridge.h ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Bytes.h
+    ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Compiled.h ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Cpp.h
+    ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Error.h ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Library.h
+    ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/LiveOutput.h ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Path.h
+    ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Runtime.h ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/SupportIR.h
+    ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Value.h ${CMAKE_SOURCE_DIR}/Source/Backend/Process.h)
+find_program(RP_EMIT_CLANG NAMES clang++ clang DOC "用来把 C++ 支持代码编成 LLVM IR 的 clang++")
+if(NOT RP_EMIT_CLANG AND RP_CLANG)
+    set(RP_EMIT_CLANG ${RP_CLANG})
+endif()
+set(RP_SUPPORT_IR_FILES)
+if(RP_EMIT_CLANG)
+    foreach(source IN LISTS RP_CPP_SUPPORT_SOURCES)
+        get_filename_component(name ${source} NAME_WE)
+        set(ir ${CMAKE_BINARY_DIR}/support/${name}.ll)
+        list(APPEND RP_SUPPORT_IR_FILES ${ir})
+        add_custom_command(OUTPUT ${ir}
+            COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/support
+            COMMAND ${RP_EMIT_CLANG} -std=c++20 -O0 -w -emit-llvm -S -I${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp -I${CMAKE_SOURCE_DIR}/Source/Backend ${source} -o ${ir}
+            DEPENDS ${source} ${RP_CPP_SUPPORT_HEADERS} VERBATIM)
+    endforeach()
+endif()
+add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/SupportIR.cpp
+    COMMAND ${RP_EMBED} --support-ir ${CMAKE_BINARY_DIR}/SupportIR.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Bridge.h ${RP_SUPPORT_IR_FILES}
+    DEPENDS ${RP_EMBED} ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Bridge.h ${RP_SUPPORT_IR_FILES} VERBATIM)
 
 find_package(Threads REQUIRED)
-
-# 标准库中用 rp 写的部分，编译时才用到
-add_library(rplibrary STATIC ${CMAKE_BINARY_DIR}/LibrarySource.cpp)
-target_link_libraries(rplibrary PUBLIC rpruntime)
 
 # 用 C++ 写的前端：把 rp 的源码变成 LLVM IR，或者解释执行
 add_library(rp STATIC
@@ -76,15 +65,25 @@ add_library(rp STATIC
     Source/Frontend/Cpp/Interpreter.cpp
     Source/Frontend/Cpp/Lexer.cpp
     Source/Frontend/Cpp/Parser.cpp
+    Source/Frontend/Cpp/Bytes.cpp
+    Source/Frontend/Cpp/Cpp.cpp
+    Source/Frontend/Cpp/CppParser.cpp
+    Source/Frontend/Cpp/Error.cpp
+    Source/Frontend/Cpp/Host.cpp
+    Source/Frontend/Cpp/Runtime.cpp
+    Source/Frontend/Cpp/RuntimeApi.cpp
+    Source/Frontend/Cpp/Value.cpp
+    ${CMAKE_BINARY_DIR}/SupportIR.cpp
 )
+set_target_properties(rp PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(rp PUBLIC Source/Frontend/Cpp)
-target_link_libraries(rp PUBLIC rplibrary Threads::Threads)
+target_include_directories(rp PRIVATE Source/Backend)
+target_link_libraries(rp PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
 
 # 后端：用 LLVM 把 IR 编译为机器码。两个版本的 rpc 共用
 option(RP_LLVM "把 LLVM 链接进 rpc，使它能够编译；没有时只能解释执行" ON)
-add_library(rpbackend STATIC Source/Backend/Compile.cpp Source/Backend/Link.cpp ${CMAKE_BINARY_DIR}/RuntimeSource.cpp)
+add_library(rpbackend STATIC Source/Backend/Compile.cpp Source/Backend/Link.cpp Source/Backend/Process.cpp)
 target_include_directories(rpbackend PUBLIC Source/Backend)
-target_link_libraries(rpbackend PUBLIC rpruntime)
 if(RP_LLVM)
     if(CMAKE_CROSSCOMPILING AND NOT LLVM_DIR)
         message(FATAL_ERROR "交叉编译时把 LLVM 链接进来必须用 -DLLVM_DIR=目录 指定为目标架构编译的 LLVM（见 Android/llvm/build.sh），避免误用本机的 LLVM；"
@@ -109,7 +108,7 @@ if(RP_LLVM)
 endif()
 
 if(NOT MSVC)
-    foreach(target rpruntime rplibrary rp rpbackend)
+    foreach(target rp rpbackend)
         target_compile_options(${target} PRIVATE -Wall -Wextra)
     endforeach()
 endif()
@@ -125,8 +124,8 @@ endfunction()
 add_executable(rpc Source/Frontend/Cpp/Main.cpp)
 target_link_libraries(rpc PRIVATE rp rpbackend)
 rp_exports(rpc)
-add_executable(rprun Source/Frontend/Runtime/Run.cpp)
-target_link_libraries(rprun PRIVATE rpruntime Threads::Threads)
+add_executable(rprun Source/Frontend/Cpp/Run.cpp)
+target_link_libraries(rprun PRIVATE rp rpbackend Threads::Threads)
 rp_exports(rprun)
 
 # rpc-rp：用 rp 写的版本，不含 C++ 写的前端。先由 rpc 编译出 rpc-rp0，再由 rpc-rp0 编译出 rpc-rp，因此它是由自己编译的。
@@ -175,7 +174,7 @@ function(add_rp_program target compiler main)
     add_custom_command(OUTPUT ${native} COMMAND ${RP_EMBED} --program ${native} ${ARGN} DEPENDS ${RP_EMBED} ${ARGN} VERBATIM)
     add_executable(${target} ${object} ${native})
     set_target_properties(${target} PROPERTIES LINKER_LANGUAGE CXX)
-    target_link_libraries(${target} PRIVATE rplibrary rpbackend Threads::Threads)
+    target_link_libraries(${target} PRIVATE rp rpbackend Threads::Threads)
     rp_exports(${target})
 endfunction()
 if(RP_BOOT AND ((RP_LLVM AND NOT CMAKE_CROSSCOMPILING) OR RP_IR_COMPILER))

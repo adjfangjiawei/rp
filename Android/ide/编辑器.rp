@@ -312,7 +312,7 @@ struct 编辑器{
             f=slice(name,8) x=failure(e.text,磁盘.parent(f)) if e.code=0{
                 if exporting!=""{label=exporting exporting="" say(["call","exportapk",f,label])} else{
                 what="手机上可直接运行；导出到电脑上需要相同架构。\n如果要在其他架构上编译，请在设置里把编译改为 LLVM IR。"
-                if ends(f,".ll"){what="在电脑上用 clang++ 和 rp 的运行库 librpruntime.a 可以得到本机架构的独立程序。"}
+                if ends(f,".ll"){what="在电脑上把 .ll 编成 .so 后即可得到本机架构的程序。"}
                 subject=f menu("已编译为 "+f+"。\n"+what,[["export",f,"导出"],["share",f,"分享"],["cancel","","完成"]])
                 }
             } else{exporting="" if x!=none{goto(x)} else{toast(e.text)}}

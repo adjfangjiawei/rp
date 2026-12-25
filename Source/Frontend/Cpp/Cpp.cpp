@@ -292,6 +292,13 @@ namespace rp {
         }
         code += "static const RpEntry rp_entries_block[] = {" + entries + "};\n";
         code += "[[maybe_unused]] static const bool rp_registered_block = [] { rp_prebuilt_register(" + literal + ", sizeof(" + literal + ") - 1, rp_entries_block, sizeof(rp_entries_block) / sizeof(rp_entries_block[0])); return true; }();\n";
+        if (block.library) {
+            std::string named;
+            for (size_t i = 0; i < block.functions.size(); ++i)
+                named += "rp_library_register(" + quote(block.functions[i].name) + ", " + literal + ", sizeof(" + literal + ") - 1, " +
+                         std::to_string(i) + ", " + std::to_string(block.functions[i].least) + ");\n";
+            if (!named.empty()) code += "[[maybe_unused]] static const bool rp_registered_library = [] { " + named + "return true; }();\n";
+        }
         if (!registrations.empty()) code += "[[maybe_unused]] static const bool rp_registered_ex = [] { " + registrations + "return true; }();\n";
         // 签名式通用实例化（B）：模板参数都取 rp::value，按声明的签名转换参数（容器参数也适用）；
         // 函数体用不到 rp::value 的运算时编不出来，后端会去掉这一段重试（见 Link.cpp），其余实例化不受影响

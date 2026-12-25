@@ -121,6 +121,9 @@ struct RpHost {
 // 返回 0 有结果，1 没有结果，2 参数或结果不合适，3 C++ 的异常，4 rp::error
 using RpEntry = int (*)(const RpHost*, void* self, RpValue* const* arguments, char* flags, std::size_t count, RpValue* result, RpFailure*);
 
+// 编入程序的标准库桥在加载时把导出的函数按名字登记（见 Host.cpp），程序运行时按名字调用
+extern "C" void rp_library_register(const char* name, const char* source, std::size_t size, std::size_t index, std::size_t least);
+
 struct RpMethod {
     const char* name;
     RpEntry entry;

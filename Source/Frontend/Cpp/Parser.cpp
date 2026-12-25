@@ -1379,20 +1379,28 @@ namespace rp {
                 return library ? nullptr : find(sharedLibrary<false>());
             }
 
-            // 第一次用到时解析，之后各个程序共用
+            // 第一次用到时解析，之后各个程序共用。内容在 Library 目录中，按清单逐个文件解析
             template <bool isBasic>
             static const Library& sharedLibrary() {
                 static const auto parsed = [] {
-                    const std::string& source = isBasic ? librarySource : extraLibrarySource;
                     auto result = std::make_unique<std::pair<Library, Program>>();
-                    try {
-                        Parser parser(source, &result->first);
-                        parser.basic = isBasic;
-                        result->second = parser.run();
-                    } catch (const Error& error) {
-                        std::ostringstream message;
-                        report(message, {{"标准库", source}}, error);
-                        throw std::logic_error(message.str());
+                    const std::filesystem::path directory = libraryDirectory();
+                    for (const std::string& file : isBasic ? basicLibraryFiles : extraLibraryFiles) {
+                        const std::filesystem::path path = directory / file;
+                        std::ifstream input(path, std::ios::binary);
+                        if (!input) throw std::logic_error("找不到标准库文件 " + path.string() + "，可以用环境变量 RP_LIBRARY_DIR 指定 Library 目录");
+                        const std::string source{std::istreambuf_iterator<char>(input), {}};
+                        const std::string cleaned = registerLibraryText(source, directory.string());
+                        try {
+                            Parser parser(cleaned, &result->first);
+                            parser.basic = isBasic;
+                            Program chunk = parser.run();
+                            result->second.insert(result->second.end(), std::make_move_iterator(chunk.begin()), std::make_move_iterator(chunk.end()));
+                        } catch (const Error& error) {
+                            std::ostringstream message;
+                            report(message, {{path.string(), source}}, error);
+                            throw std::logic_error(message.str());
+                        }
                     }
                     return result;
                 }();
@@ -2454,6 +2462,8 @@ namespace rp {
         std::erase_if(modules.files, [&](const std::filesystem::path& path) { return std::filesystem::equivalent(path, main, error); });
         return Parser(modules, 0).run();
     }
+
+    std::vector<std::shared_ptr<const CppBlock>> libraryBlocks() { return libraryBlockPtrs(); }
 
     std::vector<FunctionForm> libraryFunctions() { return Parser::functionForms(); }
 

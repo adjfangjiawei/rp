@@ -49,13 +49,14 @@ namespace rp {
         std::vector<CppFunction> functions;
         std::string directory;  // #include "…" 从这里查找
         bool includes = false;  // 用到了这样的头文件，内容可能改变，编译结果不能留到下次
+        bool library = false;   // 标准库的块：导出的函数按名字登记，程序调用时按名字找到
         Location location;      // 内容开始处
         std::string source;     // 原文
         std::string flags;      // 给编译器的选项
     };
 
     // 找出 exportrp 导出的函数。location 是 text 开始处的位置
-    std::shared_ptr<const CppBlock> parseCpp(const std::string& text, const std::string& flags, const std::string& directory, Location location);
+    std::shared_ptr<const CppBlock> parseCpp(const std::string& text, const std::string& flags, const std::string& directory, Location location, bool library = false);
 
     // 导出的函数、类或变量的入口 rp_call_次序。suffix 是模板实参；deduced 是推断出的参数类型，isFixed 时不用。
     // tag 加在次序后，使同一个函数的多个实例化入口不重名（构建时的通用实例化与具体实例化）
@@ -120,11 +121,12 @@ namespace rp {
         Value call(std::vector<Value>& arguments, const std::vector<bool>& writable, bool needResult, std::vector<Update>& updates,
                    Location location) const;
 
+        // 得到入口：标准库登记时用（Host.cpp），其余调用走 call()
+        Entry compile(const std::string& types, bool isFixed, const std::string& arguments, Location location) const;
+
       private:
         mutable std::map<std::string, Ref> parts;
         mutable std::map<std::string, Entry> entries;  // 已编译的函数，按实参的类型区分；类型已确定时只有一项
-
-        Entry compile(const std::string& types, bool isFixed, const std::string& arguments, Location location) const;
     };
 
     // C++ 的对象，由 C++ 建立和释放；各处用的是同一个

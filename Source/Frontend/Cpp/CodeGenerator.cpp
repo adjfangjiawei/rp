@@ -145,7 +145,7 @@ namespace rp {
                 std::string status = call("rp_run", {"@rp_main", file, text, size(source)});
                 emit("ret i32 " + status);
 
-                std::string result = "; 由 rpc 生成，须与运行时库 rpruntime 链接\n\n" + globals + "\n";
+                std::string result = "; 由 rpc 生成，支持代码随 IR 一起编译\n\n" + globals + "\n";
                 for (const Signature& signature : signatures()) {
                     if (!used.count(signature.name)) continue;
                     result += std::string("declare ") + signature.result + " @" + signature.name + "(";

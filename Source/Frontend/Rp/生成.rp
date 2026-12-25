@@ -3,7 +3,7 @@ import 接口
 import 树
 import 语法
 
-// 运行时函数的返回类型和参数，与 Source/Frontend/Runtime/RuntimeApi.cpp 一一对应。p 指针、i 32 位整数、l 64 位整数、d 浮点数、v 没有
+// 运行时函数的返回类型和参数，与 Source/Frontend/Cpp/RuntimeApi.cpp 一一对应。p 指针、i 32 位整数、l 64 位整数、d 浮点数、v 没有
 order=["rp_run i pppl","rp_source v plpl","rp_operand p","rp_path p plii","rp_segment v pipl","rp_scope p","rp_scope_outer v ppl",
     "rp_scope_static v ppl","rp_scope_library v p","rp_scope_member v ppl","rp_scope_capture v pplp","rp_scope_type v pp","rp_scope_start i p",
     "rp_type p plp","rp_type_field v ppli","rp_type_init v ppp","rp_type_method v pplippp","rp_type_parameter v ppli","rp_create v ppii",
@@ -37,8 +37,10 @@ cppblocks=[]                         // 这次生成用到的 extern "cpp" 块�
 
 // 各个语句 body 在解析后得到，整个程序的入口是 main
 ↑ blocks r ↑{
-    r=[] i=0 while i<len(cppblocks){
-        e=cppblocks[i] a=[e[0],e[1],e[2],e[3],e[4],[]] if has(cppinsts,e[0]){a[5]=cppinsts[e[0]]}
+    r=[] i=0 while i<len(系统.libraryblocks()){
+        e=系统.libraryblocks()[i] a=[e[0],e[1],e[2],e[3],e[4],[],"1"] r←←←a i=i+1
+    } i=0 while i<len(cppblocks){
+        e=cppblocks[i] a=[e[0],e[1],e[2],e[3],e[4],[],"0"] if has(cppinsts,e[0]){a[5]=cppinsts[e[0]]}
         r←←←a i=i+1
     }
 }  // 这次生成用到的 extern "cpp" 块（每项第 6 项是编译时扫描到的实例化，见文件末尾的扫描），见上面的声明
@@ -55,7 +57,7 @@ cppblocks=[]                         // 这次生成用到的 extern "cpp" 块�
     while i=0;i<len(wanted){t=wanted[i] i↑ if t[1]{structure(t[0])} else{definition(t[0])}}
     functions←←←("\ndefine internal void @rp_prepare() uwtable {\n"+join(preparation)+"  ret void\n}\n")
     code=[] t=run("rp_run",["@rp_main",file,text,size(a[0][1])]) emit("ret i32 "+t)
-    r=["; 由 rpc 生成，须与运行时库 rpruntime 链接\n\n"] r=concat(r,globals) r←←←"\n"
+    r=["; 由 rpc 生成，支持代码随 IR 一起编译\n\n"] r=concat(r,globals) r←←←"\n"
     while i:0→len(order){
         a=split(order[i]," ") if has(used,a[0]){t=signatures[a[0]] r←←←("declare "+t[3]+" @"+a[0]+"("+join(t[1],", ")+")\n")}
     }
@@ -72,7 +74,7 @@ newlabel prefix ↓,r ↑{r=prefix+str(labels) labels↑}
 enter name ↓{code←←←(name+":\n") block=name}
 jump name ↓{emit("br label %"+name)}
 fork condition ↓,yes ↓,no ↓{emit("br i1 "+condition+", label %"+yes+", label %"+no)}
-// 调用运行时函数，按签名补上参数类型，得到放着结果的寄存器
+// 调用支持函数，按签名补上参数类型，得到放着结果的寄存器
 run name ↓,a ↓,r ↑{
     s=signatures[name] b=s[1] if len(b)!=len(a){error("运行时函数的参数不符: "+name)}
     used[name]=1 t=s[0] while i:0→len(a){if i{t↑", "} t↑(b[i]) t↑" " t↑(a[i])} t↑")" if s[2]{r=define(t)} else{emit(t)}

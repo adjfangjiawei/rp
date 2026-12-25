@@ -77,7 +77,7 @@ LLVM 不在默认的位置时，用 `-DLLVM_DIR=目录` 指定 `LLVMConfig.cmake
 | --- | --- |
 | `Source/Frontend/Cpp` | 用 C++ 写的版本：词法、语法、代码生成、解释器和命令行 |
 | `Source/Frontend/Rp` | 用 rp 写的版本：`词法.rp`、`语法.rp`、`生成.rp`、`编译器.rp`（命令行），`接口.rp` 是它用到的 C++ 函数 |
-| `Source/Frontend/Runtime` | 运行时库，编译出的程序和两个版本都与它链接 |
+| `Source/Frontend/Cpp` 中的 Runtime/Value 等 | C++ 前端解释执行用的支持代码；编译用户程序时前端把它生成 IR 一起交给后端，后端只编译 IR |
 | `Source/Backend` | 用 LLVM 把 IR 编译为机器码并链接 |
 | `Library` | 标准库 |
 
@@ -89,11 +89,11 @@ LLVM 不在默认的位置时，用 `-DLLVM_DIR=目录` 指定 `LLVMConfig.cmake
 
 ## LLVM IR
 
-两个版本都自己生成文本形式的 IR。循环、分支和 64 位整数运算直接用 IR 表示，其余的值（实数、字符串、JSON、元组、集合等）和变量存取调用运行时库；整数运算溢出或变量不是整数时也转到运行时库。IR 也可以自己编译，与 `librpruntime.a` 链接：
+两个版本都自己生成文本形式的 IR。循环、分支和 64 位整数运算直接用 IR 表示，其余的值（实数、字符串、JSON、元组、集合等）和变量存取调用前端生成的支持代码；整数运算溢出或变量不是整数时也转到支持代码。后端只把前端生成的 IR 编译成 `.so`，不链接任何核心库：
 
 ```bash
 ./Build/bin/rpc-rp --emit-llvm Example/demo.rp -o demo.ll   # 不写 -o 时输出到标准输出
-clang++ -O2 demo.ll Build/librpruntime.a -o demo
+./Build/bin/rpc-rp Example/demo.rp -o demo   # 后端只编译 IR，不链接核心库
 ```
 
 语法错误在编译时报告，运行时错误在执行时报告。

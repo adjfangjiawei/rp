@@ -383,8 +383,9 @@ namespace rp {
         return result;
     }
 
-    std::shared_ptr<const CppBlock> parseCpp(const std::string& text, const std::string& flags, const std::string& directory, Location location) {
+    std::shared_ptr<const CppBlock> parseCpp(const std::string& text, const std::string& flags, const std::string& directory, Location location, bool library) {
         auto block = std::make_shared<CppBlock>();
+        block->library = library;
         block->source = text;
         block->flags = flags;
         block->directory = directory;

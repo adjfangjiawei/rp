@@ -5,7 +5,9 @@
 #include <iterator>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
+#include <unistd.h>
 
 #include "Backend.h"
 #include "CodeGenerator.h"
@@ -14,6 +16,8 @@
 #include "Interpreter.h"
 #include "LiveOutput.h"
 #include "Parser.h"
+#include "Process.h"
+#include "SupportIR.h"
 
 namespace {
 
@@ -58,16 +62,92 @@ namespace {
         if (!target) throw std::runtime_error("无法写入文件 " + path);
     }
 
-    // extern "cpp" 的块编入程序。宿主已经预编译的（标准库）不用再编，执行时在宿主的预编译中找
+    // 把一个桥的 C++ 源码生成 LLVM IR（前端的工作）。找不到能生成 IR 的编译器时返回假，
+    // 这时桥仍是源码，后端才用系统编译器编它。某一类实例化编不出来时去掉那一段重试
+    bool bridgeIr(rp::backend::Bridge& bridge) {
+        std::vector<std::vector<std::string>> commands;
+        if (const char* chosen = std::getenv("RP_CXX"); chosen && *chosen) {
+            std::vector<std::string> command = rp::splitWords(chosen);
+            if (!command.empty() && command[0].find("clang") != std::string::npos) commands.push_back(command);
+        }
+        if (commands.empty()) commands = {{"clang++"}, {"clang"}};
+        static int number = 0;
+        std::error_code error;
+        const std::filesystem::path directory =
+            std::filesystem::temp_directory_path(error) / ("rp-bridge-" + std::to_string(::getpid()) + "-" + std::to_string(number++));
+        if (error) return false;
+        std::filesystem::create_directories(directory, error);
+        if (error) return false;
+        struct Cleanup {
+            std::filesystem::path path;
+            ~Cleanup() {
+                std::error_code ignored;
+                std::filesystem::remove_all(path, ignored);
+            }
+        } cleanup{directory};
+        write(directory / "bridge.h", rp::cppBridge);
+        std::string text = "#include \"bridge.h\"\n"
+                           "extern \"C\" void rp_prebuilt_register(const char* source, std::size_t size, const RpEntry* entries, std::size_t count);\n"
+                           "extern \"C\" void rp_prebuilt_register_ex(const char* source, std::size_t size, std::size_t index, const char* key, std::size_t keySize, RpEntry entry);\n"
+                           "#if !defined(_WIN32)\n"
+                           "extern \"C\" __attribute__((weak, visibility(\"hidden\"))) void* __dso_handle = nullptr;\n"
+                           "#endif\n" +
+                           bridge.source;
+        const auto strip = [](std::string& target, const std::string& begin, const std::string& end) {
+            const size_t at = target.find(begin);
+            if (at == std::string::npos) return false;
+            const size_t stop = target.find(end, at);
+            if (stop == std::string::npos) return false;
+            target.erase(at, stop + end.size() - at);
+            return true;
+        };
+        std::vector<std::string> options;
+        for (const std::string& flag : rp::splitWords(bridge.flags.c_str())) {
+            if (flag.starts_with("-l") || flag.starts_with("-L") || flag.starts_with("-Wl,")) continue;
+            options.push_back(flag);
+        }
+        const std::filesystem::path source = directory / "bridge.cpp";
+        const std::filesystem::path ir = directory / "bridge.ll";
+        const std::string log = (directory / "log").string();
+        for (;;) {
+            write(source, text);
+            bool found = false;
+            for (std::vector<std::string> command : commands) {
+                command.insert(command.end(), {"-std=c++20", "-O0", "-w", "-emit-llvm", "-S", "-DRP_LIBRARY", "-fPIC", "-I" + directory.string()});
+                if (!bridge.directory.empty()) command.insert(command.end(), {"-iquote", bridge.directory});
+                command.insert(command.end(), options.begin(), options.end());
+                command.insert(command.end(), {"-c", source.string(), "-o", ir.string()});
+                const int status = rp::runProgram(command, log);
+                if (status == 127) continue;
+                found = true;
+                if (status == 0) {
+                    bridge.ir = rp::readFile(ir);
+                    return !bridge.ir.empty();
+                }
+                break;
+            }
+            if (!found) return false;
+            if (!strip(text, "//[[rp-generic-b]]\n", "//[[rp-generic-b-end]]\n") &&
+                !strip(text, "//[[rp-inst]]\n", "//[[rp-inst-end]]\n"))
+                return false;
+        }
+    }
+
+    // extern "cpp" 的块编入程序。标准库的块也一样（内容在 Library/，随程序编译），没有预编译的库
     std::vector<rp::backend::Bridge> bridgesOf(const std::vector<std::shared_ptr<const rp::CppBlock>>& blocks,
                                                const std::map<std::string, std::vector<rp::CppInstantiation>>& instantiations) {
         std::vector<rp::backend::Bridge> bridges;
-        for (const auto& block : blocks) {
-            if (rp::isPrebuilt(block->source)) continue;
+        std::set<std::string> seen;
+        const auto add = [&](const std::shared_ptr<const rp::CppBlock>& block) {
+            if (!seen.insert(block->source).second) return;
             const auto found = instantiations.find(block->source);
-            bridges.push_back({rp::bridgeSource(*block, found == instantiations.end() ? std::vector<rp::CppInstantiation>{} : found->second),
-                               block->flags, block->directory});
-        }
+            rp::backend::Bridge bridge{rp::bridgeSource(*block, found == instantiations.end() ? std::vector<rp::CppInstantiation>{} : found->second),
+                                       block->flags, block->directory, ""};
+            bridgeIr(bridge);
+            bridges.push_back(std::move(bridge));
+        };
+        for (const auto& block : rp::libraryBlocks()) add(block);
+        for (const auto& block : blocks) add(block);
         return bridges;
     }
 
@@ -77,8 +157,8 @@ namespace {
         const std::string kind = output.extension().string();
         if (kind == ".ll") return write(options.output, ir);
         if (kind == ".o") return rp::backend::compile(ir, output, options.level);
-        if (kind == ".so") return rp::backend::buildShared(ir, output, options.level, bridgesOf(blocks, instantiations));
-        rp::backend::buildProgram(ir, output, options.level, bridgesOf(blocks, instantiations));
+        if (kind == ".so") return rp::backend::buildShared(ir, output, options.level, bridgesOf(blocks, instantiations), rp::cppSupportIr);
+        rp::backend::buildProgram(ir, output, options.level, bridgesOf(blocks, instantiations), rp::cppSupportIr);
     }
 
     int execute(const Options& options, rp::Sources& sources) {
@@ -101,7 +181,7 @@ namespace {
             std::cout << ir;
             return 0;
         }
-        const rp::backend::Built built(ir, options.level, bridgesOf(blocks, instantiations));
+        const rp::backend::Built built(ir, options.level, bridgesOf(blocks, instantiations), rp::cppSupportIr);
         if (options.build) return 0;
         if (options.live) live.emplace();
         return rp::runCompiled(built.path());

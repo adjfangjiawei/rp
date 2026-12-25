@@ -1,12 +1,15 @@
 #pragma once
 
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "AST.h"
 
 namespace rp {
+
+    struct CppBlock;
 
     // 语句   := print 表达式 | 左侧 '=' [表达式] [':'] | 左侧 绑定 | 表达式
     //         | json 名字 (对象 | 数组 | '{' 表达式 '}') | while [初始化] 循环头 '{' 语句* '}'
@@ -48,6 +51,9 @@ namespace rp {
 
     // files 是同一个项目中的其他文件，不必写 import：主程序能直接使用所有文件的公有成员所在的模块，每个文件能使用排在它前面的
     Program parse(Sources& sources, const std::vector<std::string>& files);
+
+    // 标准库文件中全部 extern "cpp" 块，编译程序时编入程序
+    std::vector<std::shared_ptr<const CppBlock>> libraryBlocks();
 
     // 标准库中可以直接使用的、用 rp 写的函数
     struct FunctionForm {
