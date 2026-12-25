@@ -27,12 +27,13 @@ namespace rp {
         std::vector<std::string> inputs;
         size_t least;  // 参数的个数，inputs 中其余的有缺省值
         RpEntry entry;
+        int part = 0;  // 所在的分部：1 基本，2 其余
     };
 
     // 把一个标准库块中导出的函数按名字登记（解析标准库时调用）。函数体第一次用到时才编译，之后留着
     void registerLibraryBlock(const std::shared_ptr<const CppBlock>& block);
     // 从一段 rp 源码中找出全部 extern "cpp" 块并登记，返回抹掉这些块之后的源码（块里只剩换行，行号不变）
-    std::string registerLibraryText(const std::string& source, const std::string& directory);
+    std::string registerLibraryText(const std::string& source, const std::string& directory, int part = 0);
     // 已登记的标准库块本身
     std::vector<std::shared_ptr<const CppBlock>> libraryBlockPtrs();
     // 已登记的标准库函数，按名字排序

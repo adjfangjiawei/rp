@@ -33,14 +33,14 @@ namespace compiler {
     void ensureLibrary() {
         static const bool done = [] {
             const std::filesystem::path directory = rp::libraryDirectory();
-            const auto read = [&](const std::string& file) {
+            const auto read = [&](const std::string& file, int part) {
                 std::ifstream input(directory / file, std::ios::binary);
                 if (!input) throw std::runtime_error("找不到标准库文件 " + (directory / file).string());
                 const std::string source{std::istreambuf_iterator<char>(input), {}};
-                rp::registerLibraryText(source, directory.string());
+                rp::registerLibraryText(source, directory.string(), part);
             };
-            for (const std::string& file : rp::basicLibraryFiles) read(file);
-            for (const std::string& file : rp::extraLibraryFiles) read(file);
+            for (const std::string& file : rp::basicLibraryFiles) read(file, 1);
+            for (const std::string& file : rp::extraLibraryFiles) read(file, 2);
             return true;
         }();
         (void)done;
@@ -51,7 +51,7 @@ namespace compiler {
         ensureLibrary();
         std::vector<std::vector<std::string>> result;
         for (const rp::LibraryFunction* function : rp::libraryList()) {
-            result.push_back({function->name, std::to_string(function->least), std::to_string(function->inputs.size())});
+            result.push_back({function->name, std::to_string(function->least), std::to_string(function->inputs.size()), std::to_string(function->part)});
         }
         return result;
     }
@@ -64,7 +64,7 @@ namespace compiler {
         std::ifstream input(path, std::ios::binary);
         if (!input) throw std::runtime_error("找不到标准库文件 " + path.string());
         const std::string source{std::istreambuf_iterator<char>(input), {}};
-        return rp::registerLibraryText(source, rp::libraryDirectory().string());
+        return rp::registerLibraryText(source, rp::libraryDirectory().string(), part);
     }
 
     // 标准库文件的名字，1 是基本的部分，2 是其余的

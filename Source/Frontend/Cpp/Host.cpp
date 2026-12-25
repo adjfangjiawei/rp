@@ -381,6 +381,7 @@ namespace rp {
             entry.prototype.index = index;
             entry.function.inputs = block->functions[index].inputs;
             entry.function.least = least;
+            entry.function.part = block->part;
             auto& registry = libraryRegistry();
             if (registry.find(name) == registry.end()) {
                 auto inserted = registry.emplace(name, std::move(entry));
@@ -397,7 +398,7 @@ namespace rp {
         for (size_t i = 0; i < block->functions.size(); ++i) addLibraryEntry(block, i, block->functions[i].name, block->functions[i].least);
     }
 
-    std::string registerLibraryText(const std::string& source, const std::string& directory) {
+    std::string registerLibraryText(const std::string& source, const std::string& directory, int part) {
         std::string result = source;
         const std::string opening = "extern \"cpp\"";
         for (size_t begin = result.find(opening); begin != std::string::npos; begin = result.find(opening, begin)) {
@@ -425,7 +426,10 @@ namespace rp {
                 if (result[i] == '\n') location.column = 1;
                 else ++location.column;
             }
-            registerLibraryBlock(parseCpp(result.substr(at + 1, end - at - 1), flags, directory, location, true));
+            const auto parsedBlock = parseCpp(result.substr(at + 1, end - at - 1), flags, directory, location, true);
+            auto block = std::make_shared<CppBlock>(*parsedBlock);  // 副本才能标上分部（parseCpp 返回 const）
+            block->part = part;
+            registerLibraryBlock(block);
             for (size_t i = begin; i <= end; ++i)
                 if (result[i] != '\n') result[i] = ' ';
             begin = end;
@@ -444,7 +448,7 @@ namespace rp {
     std::vector<std::vector<std::string>> libraryBlockTexts() {
         std::vector<std::vector<std::string>> result;
         for (const auto& block : libraryBlockList())
-            result.push_back({block->source, block->flags, block->directory, std::to_string(block->location.line), std::to_string(block->location.column)});
+            result.push_back({block->source, block->flags, block->directory, std::to_string(block->location.line), std::to_string(block->location.column), std::to_string(block->part)});
         return result;
     }
 
@@ -470,12 +474,14 @@ namespace rp {
             // 先把标准库文件的 extern 块登记一次（与库.rp 里 ensureLibrary 相同），登记过的不会重复加
             static const bool loaded = [&] {
                 const std::filesystem::path directory = libraryDirectory();
-                for (const std::vector<std::string>* files : {&basicLibraryFiles, &extraLibraryFiles}) {
+                int part = 0;
+            for (const std::vector<std::string>* files : {&basicLibraryFiles, &extraLibraryFiles}) {
+                ++part;
                     for (const std::string& file : *files) {
                         std::ifstream input(directory / file, std::ios::binary);
                         if (!input) throw std::runtime_error("找不到标准库文件 " + (directory / file).string() + "，可以用环境变量 RP_LIBRARY_DIR 指定 Library 目录");
                         const std::string source{std::istreambuf_iterator<char>(input), {}};
-                        registerLibraryText(source, directory.string());
+                        registerLibraryText(source, directory.string(), part);
                     }
                 }
                 return true;

@@ -112,7 +112,6 @@ namespace rp::backend {
                 jobs.push_back(job);
                 objects.push_back(job.object);
             }
-#ifndef RP_LLVM
             unsigned workers = std::thread::hardware_concurrency();
             if (workers == 0) workers = 2;
             if (workers > 4) workers = 4;
@@ -140,7 +139,6 @@ namespace rp::backend {
                 if (failure) std::rethrow_exception(failure);
                 return objects;
             }
-#endif
             for (const Job& job : jobs) compile(*job.ir, job.object, level, true);
             return objects;
         }

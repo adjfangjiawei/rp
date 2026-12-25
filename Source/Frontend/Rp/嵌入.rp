@@ -4,6 +4,8 @@
 #include <pthread.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -14,9 +16,12 @@
 #include <iostream>
 #include <iterator>
 #include <map>
+#include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <vector>
 
 #include "Backend.h"
@@ -39,10 +44,10 @@ namespace compiler {
             if (!command.empty() && command[0].find("clang") != std::string::npos) commands.push_back(command);
         }
         if (commands.empty()) commands = {{"clang++"}, {"clang"}};
-        static int number = 0;
+        static std::atomic<int> number{0};  // 桥并行编译时各线程各用一个目录，计数须原子
         std::error_code error;
         const std::filesystem::path directory =
-            std::filesystem::temp_directory_path(error) / ("rp-bridge-" + std::to_string(::getpid()) + "-" + std::to_string(number++));
+            std::filesystem::temp_directory_path(error) / ("rp-bridge-" + std::to_string(::getpid()) + "-" + std::to_string(number.fetch_add(1)));
         if (error) return false;
         std::filesystem::create_directories(directory, error);
         if (error) return false;
@@ -123,9 +128,11 @@ namespace compiler {
     // 标准库的块也一样（内容在 Library/），桥在加载时按名字登记导出的函数
     std::vector<rp::backend::Bridge> bridges(const rp::value& blocks) {
         std::vector<rp::backend::Bridge> result;
+        std::set<std::string> seen;  // 与 Main.cpp 的 bridgesOf 相同：先去重再编 IR，重复的块不重复起 clang
         for (size_t b = 0; b < blocks.size(); ++b) {
             const rp::value block = blocks[b];
             const std::string source = block[0].as<std::string>();
+            if (!seen.insert(source).second) continue;
             std::vector<rp::CppInstantiation> instantiations;
             if (block.size() > 5) {
                 for (size_t i = 0; i < block[5].size(); ++i) {
@@ -139,10 +146,34 @@ namespace compiler {
             const bool library = block.size() > 6 && block[6].as<std::string>() == "1";
             const auto parsed = rp::parseCpp(source, flags, directory,
                                              {std::stoi(block[3].as<std::string>()), std::stoi(block[4].as<std::string>()), 0}, library);
-            rp::backend::Bridge bridge{rp::bridgeSource(*parsed, instantiations), flags, directory, ""};
-            bridgeIr(bridge);
-            result.push_back(std::move(bridge));
+            result.push_back(rp::backend::Bridge{rp::bridgeSource(*parsed, instantiations), flags, directory, ""});
         }
+        // 每块要启一个 clang++ 子进程，各自独立，并行生成 IR（与 Main.cpp 的 bridgesOf 相同）
+        std::atomic<size_t> next{0};
+        std::exception_ptr failure;
+        std::mutex failureMutex;
+        const auto work = [&] {
+            try {
+                for (;;) {
+                    const size_t at = next.fetch_add(1);
+                    if (at >= result.size()) return;
+                    bridgeIr(result[at]);
+                }
+            } catch (...) {
+                std::lock_guard<std::mutex> lock(failureMutex);
+                if (!failure) failure = std::current_exception();
+            }
+        };
+        const size_t workers = result.size() > 1 ? std::min<size_t>(4, std::max(1u, std::thread::hardware_concurrency())) : 1;
+        if (workers > 1) {
+            std::vector<std::thread> pool;
+            for (size_t i = 1; i < workers; ++i) pool.emplace_back(work);
+            work();
+            for (auto& thread : pool) thread.join();
+        } else {
+            work();
+        }
+        if (failure) std::rethrow_exception(failure);
         return result;
     }
 

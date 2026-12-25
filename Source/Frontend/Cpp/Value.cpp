@@ -484,8 +484,13 @@ namespace rp {
     }
 
     const StructType::Field* StructType::findField(const std::string& name) const {
-        auto it = std::find_if(fields.begin(), fields.end(), [&](const Field& field) { return field.name == name; });
-        return it == fields.end() ? nullptr : &*it;
+        if (fieldIndexSize != fields.size()) {
+            fieldIndex.clear();
+            for (const Field& field : fields) fieldIndex.emplace(field.name, &field);
+            fieldIndexSize = fields.size();
+        }
+        auto it = fieldIndex.find(name);
+        return it == fieldIndex.end() ? nullptr : it->second;
     }
 
     Member& Object::add(Member member) {

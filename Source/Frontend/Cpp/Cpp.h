@@ -51,6 +51,7 @@ namespace rp {
         bool includes = false;  // 用到了这样的头文件，内容可能改变，编译结果不能留到下次
         bool library = false;   // 标准库的块：导出的函数按名字登记，程序调用时按名字找到
         Location location;      // 内容开始处
+        int part = 0;           // 标准库的分部：1 基本，2 其余，用户块为 0
         std::string source;     // 原文
         std::string flags;      // 给编译器的选项
     };

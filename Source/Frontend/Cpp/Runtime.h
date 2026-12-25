@@ -123,6 +123,9 @@ namespace rp {
             std::vector<Method> methods;  // 不含基结构体的
             Scope* scope = nullptr;       // 为变量赋初值的函数，没有时为空
             std::uintptr_t code = 0;
+            mutable std::unordered_map<std::string, std::vector<const Method*>> methodIndex;
+            mutable size_t methodIndexSize = 0;  // 方法数变化时重建索引
+            const std::vector<const Method*>& methodsNamed(const std::string& name) const;
         };
         Type* newType(std::string name, const Type* base);
         static void addField(Type* type, std::string name, bool isPublic);
@@ -284,7 +287,8 @@ namespace rp {
         Variables globals;
         std::vector<std::vector<Ref*>> loops;  // 正在执行的各个循环，变量在 globals 或 Frame::locals 中的地址不变
         unsigned long long epoch;    // 移除变量或进出函数时更换，使各路径中的缓存失效
-        unsigned long long removals = 0;  // 移除变量的次数
+        unsigned long long removals = 0;
+        unsigned long long savedVersion = 0;  // 语句静态层的变化次数，路径缓存据此跳过已确认过的检查  // 移除变量的次数
 
         Ref reflected;             // 刚由 member() 取得的变量
 

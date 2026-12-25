@@ -1901,7 +1901,7 @@ namespace rp {
                         std::ifstream input(path, std::ios::binary);
                         if (!input) throw std::logic_error("找不到标准库文件 " + path.string() + "，可以用环境变量 RP_LIBRARY_DIR 指定 Library 目录");
                         std::string source{std::istreambuf_iterator<char>(input), {}};
-                        const std::string cleaned = registerLibraryText(source, directory.string());
+                        const std::string cleaned = registerLibraryText(source, directory.string(), isBasic ? 1 : 2);
                         originals.push_back({path.string(), source});
                         starts.push_back(line);
                         int lines = 0;

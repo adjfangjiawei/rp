@@ -144,6 +144,8 @@ namespace rp {
         mutable const void* cachedScope = nullptr;
         mutable std::weak_ptr<Struct> cachedSelf;  // 字段的宿主可能先没了，用弱引用持有
         mutable int cachedKind = 0;
+        mutable unsigned long long savedVersion = 0;  // 上次确认没有被语句静态挡住时的 savedVersion 与帧深，两者不变时跳过检查
+        mutable unsigned long long savedDepth = 0;
 
         bool hasComputedIndex() const {
             return std::any_of(segments.begin(), segments.end(), [](const Segment& s) { return s.index != nullptr; });

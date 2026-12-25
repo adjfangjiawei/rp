@@ -661,6 +661,16 @@ namespace rp {
         if (op == BinaryOp::And) return {truth(lhs, location) && truth(rhs, location)};
         if (op == BinaryOp::Or) return {truth(lhs, location) || truth(rhs, location)};
         if (op == BinaryOp::Equal || op == BinaryOp::NotEqual) {
+            // 同类型的整数、文本、布尔直接比较：解析器对标记文本的相等判断很多，省掉 Comparer 的访问分发
+            if (const auto* li = std::get_if<long long>(&lhs.data); li) {
+                if (const auto* ri = std::get_if<long long>(&rhs.data); ri) return {op == BinaryOp::Equal ? *li == *ri : *li != *ri};
+            } else if (const auto* ls = std::get_if<std::string>(&lhs.data); ls) {
+                if (const auto* rs = std::get_if<std::string>(&rhs.data); rs) return {op == BinaryOp::Equal ? *ls == *rs : *ls != *rs};
+            } else if (const auto* lb = std::get_if<bool>(&lhs.data); lb) {
+                if (const auto* rb = std::get_if<bool>(&rhs.data); rb) return {op == BinaryOp::Equal ? *lb == *rb : *lb != *rb};
+            }
+        }
+        if (op == BinaryOp::Equal || op == BinaryOp::NotEqual) {
             const bool leftBool = std::holds_alternative<bool>(lhs.data), rightBool = std::holds_alternative<bool>(rhs.data);
             const bool leftNumber = std::holds_alternative<long long>(lhs.data) || std::holds_alternative<double>(lhs.data);
             const bool rightNumber = std::holds_alternative<long long>(rhs.data) || std::holds_alternative<double>(rhs.data);
@@ -708,9 +718,8 @@ namespace rp {
         const Runtime::Method* findOperator(const Value& value, const std::string& name) {
             if (!value.instance()) return nullptr;
             for (const StructType* type = value.instance()->type; type; type = type->base) {
-                for (const Runtime::Method& method : static_cast<const Runtime::Type*>(type)->methods) {
-                    if (method.name == name) return &method;
-                }
+                const auto& candidates = static_cast<const Runtime::Type*>(type)->methodsNamed(name);
+                if (!candidates.empty()) return candidates.front();
             }
             return nullptr;
         }
@@ -993,8 +1002,10 @@ namespace rp {
         const Meta* meta = std::get_if<Meta>(&function.data);
         if (!meta) return true;
         for (const StructType* type = meta->instance->type; type; type = type->base) {
-            for (const Method& method : static_cast<const Type*>(type)->methods) {
-                if (method.name == meta->method) return std::any_of(method.parameters.begin(), method.parameters.end(), [](const Method::Parameter& p) { return p.output; });
+            const auto& candidates = static_cast<const Type*>(type)->methodsNamed(meta->method);
+            if (!candidates.empty()) {
+                const Method& method = *candidates.front();
+                return std::any_of(method.parameters.begin(), method.parameters.end(), [](const Method::Parameter& p) { return p.output; });
             }
         }
         return false;
@@ -1005,6 +1016,17 @@ namespace rp {
     Value* Runtime::global(const std::string& name) {
         const auto found = globals.find(name);
         return found == globals.end() || !found->second ? nullptr : &found->second->value;
+    }
+
+    const std::vector<const Runtime::Method*>& Runtime::Type::methodsNamed(const std::string& name) const {
+        if (methodIndexSize != methods.size()) {
+            methodIndex.clear();
+            for (const Method& method : methods) methodIndex[method.name].push_back(&method);
+            methodIndexSize = methods.size();
+        }
+        static const std::vector<const Method*> none;
+        auto it = methodIndex.find(name);
+        return it == methodIndex.end() ? none : it->second;
     }
 
     Runtime::Type* Runtime::newType(std::string name, const Type* base) {
@@ -1106,10 +1128,11 @@ namespace rp {
         const StructType* introduced = nullptr;  // 最初声明它的结构体，决定私有的范围
         const StructType* type = fixed ? fixed : invocation.self->type;
         for (const StructType* current = type; current; current = current->base) {
-            for (const Method& method : static_cast<const Type*>(current)->methods) {
-                if (method.name != target) continue;
-                if (!invocation.method) invocation.method = &method;
+            const auto& candidates = static_cast<const Type*>(current)->methodsNamed(target);
+            if (!candidates.empty()) {
+                invocation.method = candidates.front();
                 introduced = current;
+                break;
             }
         }
         if (!invocation.method) {
@@ -1272,10 +1295,10 @@ namespace rp {
             const Type* introduced = nullptr;
             bool isPublic = false;
             for (const Type* part : parts) {
-                for (const Method& method : part->methods) {
-                    if (method.name != *text) continue;
+                const auto& candidates = part->methodsNamed(*text);
+                if (!candidates.empty()) {
                     if (!introduced) introduced = part;
-                    isPublic = method.isPublic;
+                    isPublic = candidates.back()->isPublic;
                 }
             }
             const StructType::Field* field = introduced ? nullptr : type->findField(*text);
@@ -1295,9 +1318,8 @@ namespace rp {
         if (!meta.method.empty()) {
             const Method* found = nullptr;
             for (const Type* part : parts) {
-                for (const Method& method : part->methods) {
-                    if (method.name == name) found = &method;
-                }
+                const auto& candidates = part->methodsNamed(name);
+                if (!candidates.empty()) found = candidates.back();
             }
             addMethodForm(*form, *found);
             return {std::move(form)};
@@ -1350,6 +1372,7 @@ namespace rp {
 
     bool Runtime::beginLocals(Scope* scope) {
         saved.push_back({{}, frames.size(), scope});
+        ++savedVersion;
         ++localizing;
         if (!scope) return false;
         invalidate();
@@ -1370,6 +1393,7 @@ namespace rp {
             }
         }
         saved.pop_back();
+        ++savedVersion;
         invalidate();
     }
 
@@ -1427,6 +1451,17 @@ namespace rp {
                 const Frame& frame = frames.back();
                 if (path.cachedKind == 5) {
                     ok = path.cachedFrame == frame.id;  // 同一次激活里的局部变量
+                    if (!ok && path.cachedScope == frame.scope) {
+                        // 同一函数作用域的另一次激活：解析到 locals 不变，只在本次激活里找它的单元，
+                        // 省掉 scopeOf 依次查语句静态、函数静态、字段、捕获的多次哈希查找
+                        auto it = frames.back().locals.find(path.name);
+                        if (it != frames.back().locals.end() && it->second) {
+                            path.cached = &it->second;
+                            path.epoch = epoch;
+                            path.cachedFrame = frame.id;
+                            ok = true;
+                        }
+                    }
                 } else if (path.cachedScope == frame.scope) {
                     if (path.cachedKind == 3) {
                         const auto held = path.cachedSelf.lock();
@@ -1437,8 +1472,14 @@ namespace rp {
                 ok = path.cachedKind == 1 && path.cachedScope == nullptr;
             }
             if (ok && *path.cached) {
-                for (auto level = saved.rbegin(); level != saved.rend() && level->depth == frames.size(); ++level) {
-                    if (level->scope && level->scope->statics.count(path.name)) { ok = false; break; }
+                if (path.savedVersion != savedVersion || path.savedDepth != frames.size()) {
+                    for (auto level = saved.rbegin(); level != saved.rend() && level->depth == frames.size(); ++level) {
+                        if (level->scope && level->scope->statics.count(path.name)) { ok = false; break; }
+                    }
+                    if (ok) {
+                        path.savedVersion = savedVersion;
+                        path.savedDepth = frames.size();
+                    }
                 }
                 if (ok) return path.cached;
             }
@@ -1469,6 +1510,7 @@ namespace rp {
             if (&scope == &frame.locals) {
                 path.cachedKind = 5;  // 只在同一次激活里有效（按 frame.id 认）
                 path.cachedFrame = frame.id;
+                path.cachedScope = frame.scope;
             } else if (frame.self && &scope == &frame.self->fields) {
                 path.cachedKind = 3;
                 path.cachedScope = frame.scope;

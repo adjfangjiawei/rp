@@ -205,6 +205,8 @@ namespace rp {
         std::string name;
         const StructType* base = nullptr;
         std::vector<Field> fields;  // 基结构体的在前，名字不重复
+        mutable std::unordered_map<std::string, const Field*> fieldIndex;
+        mutable size_t fieldIndexSize = 0;  // 字段数变化时重建索引
 
         const Field* findField(const std::string& name) const;
     };
