@@ -489,10 +489,10 @@ exportrp library::_dial, library::_listen, library::_accept, library::_receive, 
 _quoteurl s ↓,keep ↓,r ↑{
     global hexes=array("0123456789ABCDEF")
     b=bytes(str(s)) a=[]
-    while i:0→len(b){c=b[i] a[i]=chr(c%128) if (c>127)+(has(keep,a[i])==0){a[i]="%"+hexes[c/↑16]+hexes[c%16]}}
+    while i:0→len(b){c=b[i] a[i]=chr(c%128) if (c>127)||(has(keep,a[i])==false){a[i]="%"+hexes[c/↑16]+hexes[c%16]}}
     r=join(a)
 }
-_plainurl r ↑{global keep={"-":1,"_":1,".":1,"~":1} if len(keep)=4{while i:0→128{c=chr(i) if isalpha(c)+isdigit(c){keep[c]=1}}} r=keep}
+_plainurl r ↑{global keep={"-":1,"_":1,".":1,"~":1} if len(keep)=4{while i:0→128{c=chr(i) if isalpha(c)||isdigit(c){keep[c]=1}}} r=keep}
 // 网址中有意义的字符也保留
 _safeurl r ↑{global safe={} if len(safe)=0{a=array("!#$%&'()*+,-./:;=?@_~[]") safe=merge(_plainurl(),object(zip(a,a)))} r=safe}
 _unquote s ↓,r ↑{
@@ -500,7 +500,7 @@ _unquote s ↓,r ↑{
     p=split(s,"%") a=[] while i:0→len(p){a[i]=bytes(p[i])}
     r=a[0] while i:1→len(a){
         b=a[i] high=get(digits,lower(_decode(slice(b,0,1)))) low=get(digits,lower(_decode(slice(b,1,2))))
-        if (high==none)+(low==none){r←←←"%" r←←←b} else{r←←←(high*16+low) r←←←slice(b,2)}
+        if (high==none)||(low==none){r←←←"%" r←←←b} else{r←←←(high*16+low) r←←←slice(b,2)}
     }
     r=_decode(r)
 }
@@ -521,12 +521,12 @@ parseurl url ↓,r ↑{
     _text(url) url=split(url,"#")[0]
     k=find(url,"://") scheme="http" if k!=none{scheme=lower(slice(url,0,k)) url=slice(url,k+3)}
     if _in(scheme,{"http","https"})=0{error("只支持 http 和 https，不能是 '"+scheme+"'")}
-    a=array(url) while (i<len(a))*(get(a,i)!="/")*(get(a,i)!="?"){i↑}
+    a=array(url) while (i<len(a))&&(get(a,i)!="/")&&(get(a,i)!="?"){i↑}
     host=slice(url,0,i) path=_quoteurl(slice(url,i),_safeurl()) if starts(path,"/")=0{path="/"+path}
     port=80 if scheme="https"{port=443}
     name=host rest=last(split(host,"]")) k=find(rest,":")  // [::1]:80 中方括号之后的才是端口
     if k!=none{k=k+len(host)-len(rest) name=slice(host,0,k) port=number(slice(host,k+1))}
-    if (name=="")+(type(port)!="整数"){error("网址 '"+url+"' 不正确")}
+    if (name=="")||(type(port)!="整数"){error("网址 '"+url+"' 不正确")}
     r={"scheme":scheme,"host":name,"port":port,"path":path}
 }
 
@@ -551,7 +551,7 @@ struct 连接{
         while x!=none{
             k=_find(x,"\n") if k=none{b←←←x x=more()} else{b←←←_slice(x,0,k) _unread(id,_slice(x,k+1,len(x))) x=none ended=1}
         }
-        r=none if ended+len(b){r=_decode(b) if ends(r,"\r"){r=slice(r,0,len(r)-1)}}
+        r=none if ended||len(b){r=_decode(b) if ends(r,"\r"){r=slice(r,0,len(r)-1)}}
     }
     ↑ take n ↓,r ↑{  // n 个字节，断开时可能不足
         r=bytes(0) while len(r)<n{x=_receive(id,n-len(r),timeout) if x==0{error("等待超时")} if x=none{n=0} else{r←←←x}}
@@ -632,14 +632,14 @@ struct _http{
     }
     ↑ feed x ↓{
         if x=none{
-            if at==none{bad="连接已断开"} else (size==none)*(chunked==0){body=_slice(data,at,len(data)) ready=1} else{bad="内容不完整，连接已断开"}
+            if at==none{bad="连接已断开"} else (size==none)&&(chunked==0){body=_slice(data,at,len(data)) ready=1} else{bad="内容不完整，连接已断开"}
         } else{data←←←x advance()}
     }
     advance{
         if at=none{
             k=_find(data,"\r\n\r\n") if k!=none{head(_decode(_slice(data,0,k))) data=_slice(data,k+4,len(data)) at=0} else len(data)>65536{bad="首部过长"}
         }
-        if (at!=none)*(ready==0)*(bad==""){
+        if (at!=none)&&(ready==0)&&(bad==""){
             if chunked{chunks()} else size!=none{if len(data)>=size{body=_slice(data,0,size) finish(size)}} else len(data)>limit{bad="内容过长"}
         }
     }
@@ -653,11 +653,11 @@ struct _http{
         if response=0{size=0}
         chunked=ends(lower(get(headers,"transfer-encoding","")),"chunked")
         if chunked{size=none} else has(headers,"content-length"){
-            size=headers["content-length"] if isdigit(size)*(len(size)<16){size=int(size)} else{bad="content-length 不正确" size=0}
+            size=headers["content-length"] if isdigit(size)&&(len(size)<16){size=int(size)} else{bad="content-length 不正确" size=0}
             if size>limit{bad="内容过长"}
         }
         if response{
-            code=get(split(first),1,"") if _in(code,{"204","304"})+bodyless{size=0 chunked=0}
+            code=get(split(first),1,"") if _in(code,{"204","304"})||bodyless{size=0 chunked=0}
             if starts(code,"1"){size=0 chunked=0}
         }
     }
@@ -666,7 +666,7 @@ struct _http{
             more=0 k=_find(data,"\r\n",at)
             if k!=none{
                 n=lower(trim(split(_decode(_slice(data,at,k)),";")[0]))
-                if (n=="")+(len(n)>8)+(set(n)-set("0123456789abcdef")!={,}){bad="分段的长度不正确"} else{
+                if (n=="")||(len(n)>8)||(set(n)-set("0123456789abcdef")!={,}){bad="分段的长度不正确"} else{
                     n=frombase(n,16)
                     if n=0{k=_find(data,"\r\n\r\n",k) if k!=none{finish(k+4)}} else len(body)+n>limit{bad="内容过长"} else len(data)>=k+n+4{
                         body←←←_slice(data,k+2,k+2+n) at=k+n+4 more=1
@@ -707,14 +707,14 @@ fetch url ↓,options ↓,r ↑{
     left=get(options,"redirects",10) timeout=get(options,"timeout",30)
     while going=1;going{
         going=0 u=parseurl(url)
-        host=u.host if u.port!=80+363*(u.scheme=="https"){host=host+":"+str(u.port)}
+        host=u.host defport=80 if u.scheme=="https"{defport=443} if u.port!=defport{host=host+":"+str(u.port)}
         x=_dial(replace(replace(u.host,"[",""),"]",""),u.port,u.scheme=="https",timeout)
         if type(x)="字符串"{error("无法连接 "+host+"："+x)}
         send=merge({"host":host,"user-agent":"rp","accept":"*/*","accept-encoding":"identity","connection":"close"},headers)
         size=0 if sent{size=len(bytes(body))} if sent+_in(method,{"POST","PUT","PATCH"}){send["content-length"]=size}
         id=x[0] _send(id,method+" "+u.path+" HTTP/1.1\r\n"+_headers(send)+"\r\n",timeout) if sent{_send(id,body,timeout)}
         m=_http() m.response=1 m.bodyless=method=="HEAD"
-        while (m.ready==0)*(m.bad==""){
+        while (m.ready==0)&&(m.bad==""){
             x=_receive(id,1048576,timeout) if x==0{m.bad="等待 "+str(timeout)+" 秒后仍没有收到内容"} else{m.feed(x)}
             if m.ready{if starts(get(split(m.first),1,""),"1"){m.next()}}  // 100 Continue 之后还有真正的响应
         }
@@ -722,13 +722,13 @@ fetch url ↓,options ↓,r ↑{
         r=响应() r.url=url r.headers=m.headers r.body=m.body r.status=number(get(split(m.first),1,""))
         if type(r.status)!="整数"{error("无法取得 "+url+"：对方不是 HTTP 服务")}
         to=get(m.headers,"location")
-        if (300<r.status<400)*(r.status!=304)*(to!=none)*(left>0){
+        if (300<r.status<400)&&(r.status!=304)&&(to!=none)&&(left>0){
             left↓ going=1
             if starts(to,"//"){to=u.scheme+":"+to} else has(to,"://")=0{
                 if starts(to,"/")=0{to=join(split(split(u.path,"?")[0],"/")→→,"/")+"/"+to} to=u.scheme+"://"+host+to
             }
             v=parseurl(to) if @v.host,v.port,v.scheme@!=@u.host,u.port,u.scheme@{headers→→→"authorization" headers→→→"cookie"}  // 不把凭证交给别的网站
-            url=to if (r.status<304)*(method!="HEAD"){method="GET" sent=0 headers→→→"content-type"}
+            url=to if (r.status<304)&&(method!="HEAD"){method="GET" sent=0 headers→→→"content-type"}
         }
     }
 }
@@ -797,9 +797,9 @@ struct 网站{
     answer k ↓{
         a=split(clients[k].first," ") p=split(get(a,1,"/"),"?") h=clients[k].headers
         q=请求() q.method=a[0] q.path=_unquote(p[0]) q.query=query(join(p←←1,"?")) q.headers=h q.body=clients[k].body
-        close=(lower(get(h,"connection",""))=="close")+(last(a)=="HTTP/1.0") clients[k].next()
+        close=(lower(get(h,"connection",""))=="close")||(last(a)=="HTTP/1.0") clients[k].next()
         r=route(q) if log{print format("{} {} {}",[q.method,q.path,r.status])}
-        if keep(k,r){clients[k].active=9999999999} else{if (_reply(int(k),q.method,close,r)==0)+close{drop(k)}}
+        if keep(k,r){clients[k].active=9999999999} else{if (_reply(int(k),q.method,close,r)==0)||close{drop(k)}}
     }
     keep k ↓,x ↓,r ↑{r=0}  // 供 界面.rp 重写：连接留下来，以后再发送
     route q ↓,r ↑{
@@ -807,7 +807,7 @@ struct 网站{
         if callable(name)=0{q.rest=join(p←←1,"/") name="other"}
         if callable(name){r=perform(name,q)} else{r=reply(404,"没有这个页面")}
     }
-    callable name ↓,r ↑{r=0 m=get(members,name) if m!=none{if starts(name,"(")=0{r=has(m,"params")*(m.public==true)}}}
+    callable name ↓,r ↑{r=false m=get(members,name) if m!=none{if starts(name,"(")=false{r=has(m,"params")&&(m.public==true)}}}
     // 按名字给出参数：request 是整个请求，其余取自 ? 之后和正文
     perform name ↓,q ↓,r ↑{
         f=target.member(name) p=pairs(f.form().params) given=q.query args=[] out=0
@@ -822,7 +822,7 @@ struct 网站{
 _reply c ↓,method ↓,close ↓,x ↓,ok ↑{
     body=bytes(x.body) h=merge({"content-length":len(body)},x.headers) if close{h.connection="close"}
     ok=_send(c,"HTTP/1.1 "+str(x.status)+" "+get({"200":"OK","404":"Not Found","500":"Internal Server Error"},x.status,"-")+"\r\n"+_headers(h)+"\r\n",10)
-    if ok*(method!="HEAD")*len(body){ok=_send(c,body,10)}
+    if ok&&(method!="HEAD")&&len(body){ok=_send(c,body,10)}
 }
 _site x ↓,r ↑{if type(x)="meta"{r=x} else type(x)="对象"{error("应为结构体，不能是对象")} else{r=meta{x}}}
 website host ↓,port ↓,x ↓,r ↑{r=网站() r.start(host,port,_site(x))}

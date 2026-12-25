@@ -13,7 +13,7 @@ namespace rp {
 
     struct Expr;  // 只有解释器用到
 
-    enum class BinaryOp { Add, Sub, Mul, Div, IntDiv, Mod, Pow, Equal, NotEqual, Less, LessEqual, Greater, GreaterEqual };
+    enum class BinaryOp { Add, Sub, Mul, Div, IntDiv, Mod, Pow, Equal, NotEqual, Less, LessEqual, Greater, GreaterEqual, And, Or };
 
     // 点号后的一段：单词 .hello、带引号的键名 ."hello"、下标 .0 或 [表达式]
     struct Segment {

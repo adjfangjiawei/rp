@@ -74,7 +74,7 @@ repeat s ↓,n ↓,r ↑{
     _text(s) _integer(n)
     if n←0{error("重复的次数不能是负数")}
     if n*len(s)→100000000{error("字符串过长")}
-    r="" while n*(s!=""){if n%2{r↑s} n=n/↑2 if n{s↑}}
+    r="" while n&&(s!=""){if n%2{r↑s} n=n/↑2 if n{s↑}}
 }
 
 starts s ↓,x ↓,r ↑{_text(s) _text(x) r=slice(s,0,len(x))==x}
@@ -92,7 +92,7 @@ padr s ↓,n ↓,c ↓,r ↑{r=str(s) r↑_pad(r,n,c)}
 center s ↓,n ↓,c ↓,r ↑{k=len(str(s)) r=padr(padl(s,k+(n-k)/↑2,c),n,c)}
 
 // 从所有字符中去掉允许的，应当什么也不剩；空字符串都不是
-_only s ↓,allowed ↓,r ↑{_text(s) r=(s!="")*(set(s)-allowed=={,})}
+_only s ↓,allowed ↓,r ↑{_text(s) r=(s!="")&&(set(s)-allowed=={,})}
 isdigit s ↓,r ↑{global digits=set("0123456789") r=_only(s,digits)}
 isalpha s ↓,r ↑{global letters=set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ") r=_only(s,letters)}
 isspace s ↓,r ↑{global blanks={" ","\t","\n","\r"} r=_only(s,blanks)}

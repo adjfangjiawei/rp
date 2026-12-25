@@ -101,7 +101,7 @@ struct 扩展↑路径.路径{
 
     ↑ derefvalueop v ↓,loc ↓,r ↑{
         r=v steps=0
-        while (kindof(r)=="ptr")*(steps<128){
+        while (kindof(r)=="ptr")&&(steps<128){
             if r["target"]==none{r=none steps=999}
             else{
                 holder=newcell(r)

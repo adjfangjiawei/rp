@@ -5,7 +5,7 @@
 // ---- 单元格的位置，行和列从 0 开始 ----
 
 cell row ↓,col ↓,r ↑{
-    _integer(row) _integer(col) if (row<0)+(col<0){error("行和列不能是负数")}
+    _integer(row) _integer(col) if (row<0)||(col<0){error("行和列不能是负数")}
     r="" n=col+1 while n{n↓ r=chr(65+n%26)+r n=n/↑26}
     r=r+str(row+1)
 }
@@ -13,9 +13,9 @@ cell row ↓,col ↓,r ↑{
 _position name ↓,row ↑,col ↑{
     b=bytes(name) n=len(b) i=0 col=0 row=0
     while 65<=b[i]<=90{col=col*26+b[i]-64 i↑}
-    good=(1<=i<=3)*(b[i]!=48)*(1<=n-i<=7)
+    good=(1<=i<=3)&&(b[i]!=48)&&(1<=n-i<=7)
     while i<n{if 48<=b[i]<=57{row=row*10+b[i]-48} else{good=0} i↑}
-    if good*(row<=1048576)*(col<=16384)=0{row=0 col=0}
+    if (good&&(row<=1048576)&&(col<=16384))==false{row=0 col=0}
     row↓ col↓
 }
 position name ↓,row ↑,col ↑{_at(name,row,col)}
@@ -35,7 +35,7 @@ struct 光标{
     ↑ name r ↑{r=cell(row,col)}
     go i ↓,j ↓{
         _integer(i) _integer(j)
-        if (0<=i<1048576)*(0<=j<16384)=0{error("从 "+cell(row,col)+" 移到了工作表之外")}
+        if ((0<=i<1048576)&&(0<=j<16384))==false{error("从 "+cell(row,col)+" 移到了工作表之外")}
         row=i col=j
     }
 }
@@ -111,7 +111,7 @@ _plain d ↓,root ↓,r ↑{
     r=d
     if _find(d,"<"+root)=none{
         e=_find(d,":"+root) if e=none{error("缺少 <"+root+">")}
-        i=e while (i>0)*(d[i-1]!=60){i↓}
+        i=e while (i>0)&&(d[i-1]!=60){i↓}
         x=str(_slice(d,i,e))
         r=bytes(replace(replace(replace(str(d),"<"+x+":","<"),"</"+x+":","</"),"xmlns:"+x+"=","xmlns="))
     }
@@ -152,11 +152,11 @@ _translate f ↓,down ↓,right ↓,r ↑{
     while i<n{
         c=b[i]
         if _in(c,{34,39}){  // 引号之内是文字或表名
-            i↑ while (i<n)*(b[i]!=c){i↑} i↑
+            i↑ while (i<n)&&(b[i]!=c){i↑} i↑
         } else _in(c,words){
-            j=i while _in(b[j],words)*(j<n){j↑}
-            if (b[j]!=40)*(b[j]!=33){
-                r=r+str(_slice(b,from,i))+_moveref(_slice(b,i,j),down,right,(b[j]==58)+((i>0)*(b[i-1]==58))) from=j
+            j=i while _in(b[j],words)&&(j<n){j↑}
+            if (b[j]!=40)&&(b[j]!=33){
+                r=r+str(_slice(b,from,i))+_moveref(_slice(b,i,j),down,right,(b[j]==58)||((i>0)&&(b[i-1]==58))) from=j
             }
             i=j
         } else{i↑}
@@ -167,12 +167,12 @@ _translate f ↓,down ↓,right ↓,r ↑{
 _moveref b ↓,down ↓,right ↓,ranged ↓,r ↑{
     r=str(b) i=b[0]==36 fixed=i col=0 row=0 a=i
     while 65<=b[i]<=90{col=col*26+b[i]-64 i↑} letters=i-a
-    pinned=b[i]==36 if letters=0{pinned=fixed} else{i=i+pinned}
+    pinned=b[i]==36 if letters=0{pinned=fixed} else if pinned{i↑}
     a=i while 48<=b[i]<=57{row=row*10+b[i]-48 i↑} digits=i-a
-    if (i==len(b))*(letters<=3)*(digits<=7)*((letters>0)*(digits>0)+(ranged>0)*(letters+digits>0)){
+    if (i==len(b))&&(letters<=3)&&(digits<=7)&&(((letters>0)&&(digits>0))||(ranged&&(letters+digits>0))){
         if fixed=0{col=col+right} if pinned=0{row=row+down}
         r="" if letters{if fixed{r="$"} if col←1{r="#REF!"} else{r=r+replace(cell(0,col-1),"1","")}}
-        if digits*(r!="#REF!"){if pinned{r=r+"$"} if row←1{r="#REF!"} else{r=r+str(row)}}
+        if digits&&(r!="#REF!"){if pinned{r=r+"$"} if row←1{r="#REF!"} else{r=r+str(row)}}
     }
 }
 
@@ -217,7 +217,7 @@ struct _book{
             if has(parts,name)=0{bad()}
             p=parts[name] r=_slice(data,p.at,p.at+p.packed)
             if p.method=8{r=inflate(r)} else p.method!=0{error("不支持的压缩方式")}
-            if (len(r)!=p.size)+(crc32(r)!=p.crc){bad()}
+            if (len(r)!=p.size)||(crc32(r)!=p.crc){bad()}
         }
     }
     discard name ↓{parts→→→name fresh→→→name}
@@ -228,7 +228,7 @@ struct _book{
         k=keys(merge(parts,fresh)) names=[] while i:0→len(k){if has(plain,k[i])=0{names←←←k[i]}}
         names=concat(names,plain) r=bytes(0) list=bytes(0) after={}
         while i:0→len(names){
-            name=names[i] text=bytes(name) utf=2048*(len(text)!=len(name))
+            name=names[i] text=bytes(name) utf=0 if len(text)!=len(name){utf=2048}
             if has(fresh,name){
                 raw=fresh[name] p={"method":0,"crc":crc32(raw),"packed":len(raw),"size":len(raw)}
                 if has(plain,name)=0{small=deflate(raw) if len(small)←len(raw){raw=small p.method=8 p.packed=len(raw)}}
@@ -315,7 +315,7 @@ struct _book{
                 while i!=none{
                     e=_find(d,">",i) t=none name=none col↑
                     // 通常依次是 r、s、t 三个属性
-                    if (d[i+3]==114)*(d[i+4]==61)*(d[i+5]==34){
+                    if (d[i+3]==114)&&(d[i+4]==61)&&(d[i+5]==34){
                         k=_find(d,"\"",i+6) name=str(_slice(d,i+6,k)) if e-k→2{t=_attribute(d,k,e,"t")}
                     } else{
                         plain=0 t=_attribute(d,i,e,"t") name=_attribute(d,i,e,"r") if name=none{name=cell(row,col)}
@@ -325,8 +325,8 @@ struct _book{
                         close=_find(d,"</c>",e) if close=none{bad()}
                         x=none
                         if t="inlineStr"{x=_texts(d,e,close)} else{
-                            a=e+1 if (d[a+1]!=118)+(d[a+2]!=62){a=_find(d,"<v>",e,close)}
-                            if a!=none{x=_slice(d,a+3,_find(d,"</v>",a)) if t="s"{x=strings[int(str(x))]} else (t==none)+(t=="n"){x=number(str(x))} else t="b"{k=x[0] x=false if k=49{x=true}} else{x=_unescape(x)}}
+                            a=e+1 if (d[a+1]!=118)||(d[a+2]!=62){a=_find(d,"<v>",e,close)}
+                            if a!=none{x=_slice(d,a+3,_find(d,"</v>",a)) if t="s"{x=strings[int(str(x))]} else (t==none)||(t=="n"){x=number(str(x))} else t="b"{k=x[0] x=false if k=49{x=true}} else{x=_unescape(x)}}
                         }
                         a=_find(d,"<f",e,close)
                         if a!=none{
@@ -354,12 +354,12 @@ struct _book{
         r="<c r=\""+name+"\"" if style!=none{r=r+" s=\""+style+"\""} t=type(v)
         if t="字符串"{
             if len(v)→32767{error("单元格 "+name+" 中的文字超过 32767 个字符")}
-            if starts(v,"=")*(v!="="){r=r+"><f>"+_escape(slice(v,1))+"</f></c>"} else{
+            if starts(v,"=")&&(v!="="){r=r+"><f>"+_escape(slice(v,1))+"</f></c>"} else{
                 r=r+" t=\"inlineStr\"><is><t xml:space=\"preserve\">"+_escape(v)+"</t></is></c>"
             }
-        } else (t=="整数")+(t=="浮点数"){r=r+"><v>"+str(v)+"</v></c>"} else t="布尔值"{
+        } else (t=="整数")||(t=="浮点数"){r=r+"><v>"+str(v)+"</v></c>"} else t="布尔值"{
             x="0" if v{x="1"} r=r+" t=\"b\"><v>"+x+"</v></c>"
-        } else (t=="none")+(t=="null"){r=r+"/>" if style=none{r=""}} else{error("单元格 "+name+" 中不能是"+t)}
+        } else (t=="none")||(t=="null"){r=r+"/>" if style=none{r=""}} else{error("单元格 "+name+" 中不能是"+t)}
     }
 
     // 把改动并入工作表的 XML：没有改动的行原样复制，其余的逐个单元格重写
@@ -375,7 +375,7 @@ struct _book{
             e=_find(d,">",i) n=_attribute(d,i,e,"r") row↑ if n!=none{row=int(n)-1}
             end=e+1 inside=e if d[e-1]!=47{inside=_find(d,"</row>",e) end=inside+6}
             n=str(row) numbers←←←row
-            if plain*(has(added,n)==0){lines←←←_slice(d,i,end)} else{
+            if plain&&has(added,n)==0{lines←←←_slice(d,i,end)} else{
                 tag=_setattribute(_setattribute(str(_slice(d,i,e+1)),"spans",none),"r",none) if ends(tag,"/>"){tag=slice(tag,0,len(tag)-2)+">"}
                 old=[] cols=[] taken={} col=-1 j=_find(d,"<c",e,inside)
                 while j!=none{
@@ -426,7 +426,7 @@ struct _book{
             d=_plain(fetch(main),"workbook") t=_tags(d,"calcPr")
             if len(t){@a,b@←t[0] d=_put(d,a,b+1,_setattribute(str(_slice(d,a,b+1)),"fullCalcOnLoad","1"))} else{
                 at=none names=["</definedNames>","</externalReferences>","</functionGroups>","</sheets>","<sheets/>"]
-                while i:0→len(names){k=_find(d,names[i]) if (k!=none)*(at==none){at=k+len(names[i])}}
+                while i:0→len(names){k=_find(d,names[i]) if (k!=none)&&(at==none){at=k+len(names[i])}}
                 d=_put(d,at,at,"<calcPr calcId=\"0\" fullCalcOnLoad=\"1\"/>")
             }
             fresh[main]=d
@@ -439,21 +439,21 @@ struct _book{
         while i:0→len(k){
             name=str(k[i]) id=none o=_watched(v[i]) checkname(name) low=lower(name)
             if has(names,low){error("工作表 '"+name+"' 与另一个只有大小写不同")} names[low]=1
-            if o!=none{if (o[1][0]==serial)*(type(o[1][1])=="整数"){id=o[1][1] if has(used,id){id=none}}}
+            if o!=none{if (o[1][0]==serial)&&(type(o[1][1])=="整数"){id=o[1][1] if has(used,id){id=none}}}
             if id=none{
                 if type(v[i])!="对象"{error("工作表 '"+name+"' 应为对象，不能是"+type(v[i]))}
                 id=len(sheets) changed=1 s=merge({},v[i]) _watch(s,w[0],[serial,id]) x[name]=s
-                n=1 while has(parts,sheetpart(n))+has(fresh,sheetpart(n)){n↑}
+                n=1 while has(parts,sheetpart(n))||has(fresh,sheetpart(n)){n↑}
                 sheets[id]=blank(name,sheetpart(n)) sheets[id].whole=1
                 fresh[sheetpart(n)]=bytes("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData/></worksheet>")
             } else sheets[id].name!=name{sheets[id].name=name changed=1}
             used[str(id)]=1 now←←←id
         }
-        if changed+(now!=order){rewrite(now)}
+        if changed||(now!=order){rewrite(now)}
     }
     sheetpart n ↓,r ↑{r=resolve(dirname(main),"worksheets/sheet"+str(n)+".xml")}
     checkname name ↓{
-        if (name=="")+(len(name)>31){error("工作表的名字应为 1 到 31 个字符")}
+        if (name=="")||(len(name)>31){error("工作表的名字应为 1 到 31 个字符")}
         if set(name)*set("[]:*?/\\")!={,}{error("工作表的名字 '"+name+"' 中不能有 [ ] : * ? / \\")}
     }
     rewrite now ↓{
@@ -514,7 +514,7 @@ struct _book{
         p.crc=crc p.size=size p.packed=size parts[name]=p
         if more{
             directory=directory+more
-            while i:0→len(order){other=sheets[order[i]].part if sheets[order[i]].stored*(other!=name){q=parts[other] if q.head→p.head{
+            while i:0→len(order){other=sheets[order[i]].part if sheets[order[i]].stored&&(other!=name){q=parts[other] if q.head→p.head{
                 q.head=q.head+more q.at=q.at+more parts[other]=q _splice(data,directory+q.entry+42,4,_pack([q.head,4]))
             }}}
             _splice(data,directory+tail+16,4,_pack([directory,4]))
@@ -526,7 +526,7 @@ struct _book{
         seek(begin,end,"<row r=\"",row,at,found)
         if found=0{x=xml(name,v,none) if x!=""{replacepart(id,at,0,"<row r=\""+str(row+1)+"\">"+x+"</row>")}} else{
             e=_find(data,">",at) tag=str(_slice(data,at,e+1))
-            if (data[e-1]==47)+(_find(data," spans=",at,e)!=none){  // 展开没有内容的行；spans 限定了列的范围
+            if (data[e-1]==47)||(_find(data," spans=",at,e)!=none){  // 展开没有内容的行；spans 限定了列的范围
                 tag=_setattribute(tag,"spans",none) if ends(tag,"/>"){tag=slice(tag,0,len(tag)-2)+"></row>"}
                 replacepart(id,at,e+1-at,tag) e=_find(data,">",at)
             }
@@ -544,7 +544,7 @@ struct _book{
     gather x ↓{
         if len(order)=0{error("工作簿中至少要有一个工作表")}
         v=values(x) while i:0→len(order){
-            s=sheets[order[i]] if s.whole+len(s.changed){fresh[s.part]=render(order[i],v[i]) sheets[order[i]].stored=live}
+            s=sheets[order[i]] if s.whole||len(s.changed){fresh[s.part]=render(order[i],v[i]) sheets[order[i]].stored=live}
         }
     }
     flush x ↓{gather(x) _splice(data,0,len(data),zip())}
@@ -559,7 +559,7 @@ struct _book{
                 _at(key,row,col) sheets[id].cached→→→key
                 if sheets[id].stored=0{sheets[id].changed[key]=1}
             }
-            if live{if sheets[id].stored*(key!=none){poke(id,key,get(x,key,none))} else{
+            if live{if sheets[id].stored&&(key!=none){poke(id,key,get(x,key,none))} else{
                 fresh[sheets[id].part]=render(id,x) sheets[id].stored=1 _splice(data,0,len(data),zip())
             }}
         }
@@ -571,7 +571,7 @@ struct _book{
     }
     computed x ↓,id ↓,r ↑{
         c=sheets[id].cached k=keys(x) v=values(x) r={}
-        while i:0→len(k){y=v[i] if type(y)="字符串"{if starts(y,"=")*(y!="="){y=get(c,k[i],none)}} r[k[i]]=y}
+        while i:0→len(k){y=v[i] if type(y)="字符串"{if starts(y,"=")&&(y!="="){y=get(c,k[i],none)}} r[k[i]]=y}
     }
 }
 

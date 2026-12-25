@@ -31,13 +31,13 @@ struct 值↑错误.错误{
     ↑ isdbl v ↓,r ↑{r=type(v)=="浮点数"}
 
 
-    ↑ isnum v ↓,r ↑{r=(type(v)=="整数")+(type(v)=="浮点数")}
+    ↑ isnum v ↓,r ↑{r=(type(v)=="整数")||(type(v)=="浮点数")}
 
 
     ↑ isstr v ↓,r ↑{r=type(v)=="字符串"}
 
 
-    ↑ iscontainer v ↓,r ↑{k=kindof(v) r=(k=="arr")+(k=="obj")+(k=="tuple")+(k=="set")+(k=="bytes")+(k=="struct")+(k=="ptr")}
+    ↑ iscontainer v ↓,r ↑{k=kindof(v) r=(k=="arr")||(k=="obj")||(k=="tuple")||(k=="set")||(k=="bytes")||(k=="struct")||(k=="ptr")}
 
 
     ↑ typenameof v ↓,r ↑{
@@ -98,7 +98,7 @@ struct 值↑错误.错误{
 
 
     ↑ keytext v ↓,loc ↓,r ↑{
-        if iscontainer(v)+(v==null){fail(loc,"键名不能是"+typenameof(v))}
+        if iscontainer(v)||(v==null){fail(loc,"键名不能是"+typenameof(v))}
         r=totext(v,loc)
     }
 
@@ -121,7 +121,7 @@ struct 值↑错误.错误{
 
 
     ↑ copycell src ↓,tok ↓,depth ↓,loc ↓,r ↑{
-        if (src[5]!=none)*(src[5][0]==tok){r=src[5][1]} else{r=newcell(0) src[5]=[tok,r] r[0]=copyval(src[0],tok,depth,loc)}
+        if (src[5]!=none)&&(src[5][0]==tok){r=src[5][1]} else{r=newcell(0) src[5]=[tok,r] r[0]=copyval(src[0],tok,depth,loc)}
     }
 
 
@@ -186,17 +186,17 @@ struct 值↑错误.错误{
 
 
     ↑ contains2 items ↓,v ↓,loc ↓,tok ↓,depth ↓,r ↑{
-        r=0 i=0 while i<len(items){if equal2(items[i],v,loc,tok,depth){r=1} i↑}
+        r=false i=0 while i<len(items){if equal2(items[i],v,loc,tok,depth){r=true} i↑}
     }
 
 
     // 弱引用是否还活着：owner 单元当前存的指针仍指向同一个所指单元；owner 本身是弱引用时先看它是否还活着
     ↑ weakalive v ↓,r ↑{
-        r=0 owner=v["owner"] target=v["target"]
-        if (owner!=none)*(target!=none){
+        r=false owner=v["owner"] target=v["target"]
+        if (owner!=none)&&(target!=none){
             o=owner[0]
-            if (kindof(o)=="ptr")*(o["target"]!=none)*(o["target"][6]==target[6]){
-                if has(o,"weak")*(weakalive(o)){r=1} else has(o,"weak")==0{r=1}
+            if (kindof(o)=="ptr")&&(o["target"]!=none)&&(o["target"][6]==target[6]){
+                if has(o,"weak")&&(weakalive(o)){r=true} else has(o,"weak")==0{r=true}
             }
         }
     }
@@ -205,80 +205,80 @@ struct 值↑错误.错误{
     // 指针是否为空（含已过期的弱引用）
     ↑ ptrempty v ↓,r ↑{
         r=v["target"]==none
-        if has(v,"weak")*(weakalive(v)==0){r=1}
+        if has(v,"weak")&&(weakalive(v)==false){r=true}
     }
 
 
     ↑ equal2 a ↓,b ↓,loc ↓,tok ↓,depth ↓,r ↑{
-        ka=kindof(a) kb=kindof(b) r=0
+        ka=kindof(a) kb=kindof(b) r=false
         if ka!=kb{
-            if (ka=="ptr")+(kb=="ptr")>0{  // 指针只与 none 比较（空指针与之相等）
+            if (ka=="ptr")||(kb=="ptr"){  // 指针只与 none 比较（空指针与之相等）
                 pp=a oo=b if kb=="ptr"{pp=b oo=a}
-                r=(oo==none)*ptrempty(pp)
-            } else (ka=="整数")*(kb=="浮点数"){r=float(a)==b} else (ka=="浮点数")*(kb=="整数"){r=a==float(b)}
+                r=(oo==none)&&ptrempty(pp)
+            } else (ka=="整数")&&(kb=="浮点数"){r=float(a)==b} else (ka=="浮点数")&&(kb=="整数"){r=a==float(b)}
         } else ka=="ptr"{
             // 层级对齐（升等）：深的一方沿所指单元逐层向下，直到同层；途中不是指针、为空或步数太多则不相等
             aa=a bb=b da=a["depth"] db=b["depth"] steps=0 ok=1
             while da>db{
-                if (ptrempty(aa))+(kindof(aa["target"][0])!="ptr")+(steps>128)>0{ok=0 da=db} else{aa=aa["target"][0] da=aa["depth"]}
+                if (ptrempty(aa))||(kindof(aa["target"][0])!="ptr")||(steps>128){ok=0 da=db} else{aa=aa["target"][0] da=aa["depth"]}
                 steps↑
             }
             while db>da{
-                if (ptrempty(bb))+(kindof(bb["target"][0])!="ptr")+(steps>128)>0{ok=0 db=da} else{bb=bb["target"][0] db=bb["depth"]}
+                if (ptrempty(bb))||(kindof(bb["target"][0])!="ptr")||(steps>128){ok=0 db=da} else{bb=bb["target"][0] db=bb["depth"]}
                 steps↑
             }
             if ok{
-                r=0
-                if ptrempty(aa){r=ptrempty(bb)} else ptrempty(bb)==0{r=aa["target"][6]==bb["target"][6]}
+                r=false
+                if ptrempty(aa){r=ptrempty(bb)} else ptrempty(bb)==false{r=aa["target"][6]==bb["target"][6]}
             }
         } else ka=="tuple"{
             if len(a["items"])==len(b["items"]){
-                r=1 i=0 while i<len(a["items"]){if equal2(a["items"][i][0],b["items"][i][0],loc,tok,depth)==0{r=0} i↑}
+                r=true i=0 while i<len(a["items"]){if equal2(a["items"][i][0],b["items"][i][0],loc,tok,depth)==false{r=false} i↑}
             }
         } else ka=="set"{
             if len(a["items"])==len(b["items"]){
-                r=1 i=0 while i<len(a["items"]){if contains2(b["items"],a["items"][i],loc,tok,depth+1)==0{r=0} i↑}
+                r=true i=0 while i<len(a["items"]){if contains2(b["items"],a["items"][i],loc,tok,depth+1)==false{r=false} i↑}
             }
         } else ka=="bytes"{r=str(a["data"])==str(b["data"])}
         else ka=="cpp"{r=接口.系统.cppidentity(a["id"])==接口.系统.cppidentity(b["id"])}
         else ka=="foreign"{r=接口.系统.foreignid(a["value"])==接口.系统.foreignid(b["value"])}
-        else ka=="meta"{r=(a["instance"]["#uid"]==b["instance"]["#uid"])*(a["method"]==b["method"])}
-        else ka=="enum"{r=(a["type"]["id"]==b["type"]["id"])*(a["type"]["members"][a["index"]][1]==b["type"]["members"][b["index"]][1])}
+        else ka=="meta"{r=(a["instance"]["#uid"]==b["instance"]["#uid"])&&(a["method"]==b["method"])}
+        else ka=="enum"{r=(a["type"]["id"]==b["type"]["id"])&&(a["type"]["members"][a["index"]][1]==b["type"]["members"][b["index"]][1])}
         else ka=="opaque"{r=接口.系统.hostequal(a["value"],b["value"])}
         else ka=="arr"{
-            if has(a,"#比")*(a["#比"]==tok){r=1} else{
+            if has(a,"#比")&&(a["#比"]==tok){r=true} else{
                 if depth>1000{fail(loc,"JSON 嵌套过深")}
                 a["#比"]=tok
                 if len(a["items"])==len(b["items"]){
-                    r=1 i=0 while i<len(a["items"]){if equal2(a["items"][i][0],b["items"][i][0],loc,tok,depth+1)==0{r=0} i↑}
+                    r=true i=0 while i<len(a["items"]){if equal2(a["items"][i][0],b["items"][i][0],loc,tok,depth+1)==false{r=false} i↑}
                 }
                 kk="#比" a→→→kk
             }
         } else ka=="obj"{
-            if has(a,"#比")*(a["#比"]==tok){r=1} else{
+            if has(a,"#比")&&(a["#比"]==tok){r=true} else{
                 if depth>1000{fail(loc,"JSON 嵌套过深")}
                 a["#比"]=tok
                 if len(a["members"])==len(b["members"]){
-                    r=1 rest=slice(b["members"],0) i=0
+                    r=true rest=slice(b["members"],0) i=0
                     while i<len(a["members"]){
                         kt=keytext(a["members"][i][0][0],loc) found=-1 j=0
-                        while (j<len(rest))*(found<0){
-                            if (keytext(rest[j][0][0],loc)==kt)*equal2(a["members"][i][1][0],rest[j][1][0],loc,tok,depth+1){found=j}
+                        while (j<len(rest))&&(found<0){
+                            if (keytext(rest[j][0][0],loc)==kt)&&equal2(a["members"][i][1][0],rest[j][1][0],loc,tok,depth+1){found=j}
                             j↑
                         }
-                        if found<0{r=0} else{arrdel(rest,found)}
+                        if found<0{r=false} else{arrdel(rest,found)}
                         i↑
                     }
                 }
                 kk="#比" a→→→kk
             }
         } else ka=="struct"{
-            if has(a,"#比")*(a["#比"]==tok){r=1} else{
+            if has(a,"#比")&&(a["#比"]==tok){r=true} else{
                 if a["type"]["id"]==b["type"]["id"]{
                     if depth>1000{fail(loc,"JSON 嵌套过深")}
-                    a["#比"]=tok r=1
+                    a["#比"]=tok r=true
                     fa=keys(a["fields"]) i=0
-                    while i<len(fa){if fa[i]!="#编号"{if equal2(a["fields"][fa[i]][0],b["fields"][fa[i]][0],loc,tok,depth+1)==0{r=0}} i↑}
+                    while i<len(fa){if fa[i]!="#编号"{if equal2(a["fields"][fa[i]][0],b["fields"][fa[i]][0],loc,tok,depth+1)==false{r=false}} i↑}
                     kk="#比" a→→→kk
                 }
             }
@@ -365,7 +365,7 @@ struct 值↑错误.错误{
         else k=="foreign"{r="cpp{"+v["name"]+"}"}
         else k=="opaque"{r=接口.系统.hosttext(v["value"])}
         else k=="ptr"{
-            if (ptrempty(v))+(depth>64)>0{r="*none"} else{r="*"+writejson(v["target"][0],depth+1,loc)}
+            if (ptrempty(v))||(depth>64){r="*none"} else{r="*"+writejson(v["target"][0],depth+1,loc)}
         }
         else k=="tuple"{
             r="@" i=0 while i<len(v["items"]){if i{r=r+","} r=r+writejson(v["items"][i][0],depth,loc) i↑} r=r+"@"
@@ -386,19 +386,19 @@ struct 值↑错误.错误{
 
     ↑ subok a ↓,b ↓,r ↑{
         r=[1,a-b]
-        if (b<0)*(a>9223372036854775807+b){r=[0,0]} else (b>0)*(a<-9223372036854775807-1+b){r=[0,0]}
+        if (b<0)&&(a>9223372036854775807+b){r=[0,0]} else (b>0)&&(a<-9223372036854775807-1+b){r=[0,0]}
     }
 
 
     ↑ addok a ↓,b ↓,r ↑{
         r=[1,a+b]
-        if (b>0)*(a>9223372036854775807-b){r=[0,0]}
-        else (b<0)*(a<-9223372036854775807-1-b){r=[0,0]}
+        if (b>0)&&(a>9223372036854775807-b){r=[0,0]}
+        else (b<0)&&(a<-9223372036854775807-1-b){r=[0,0]}
     }
 
     ↑ mulok a ↓,b ↓,r ↑{
         r=[1,a*b]
-        if (a!=0)*(b!=0){
+        if (a!=0)&&(b!=0){
             overflow=0
             if a>0{
                 if b>0{overflow=a>9223372036854775807//b} else{overflow=b<(-9223372036854775807-1)//a}
@@ -410,5 +410,5 @@ struct 值↑错误.错误{
     }
 
 
-    ↑ neutralop v ↓,r ↑{r=(v==none)+(isstr(v)*(v=="")>0)>0}
+    ↑ neutralop v ↓,r ↑{r=(v==none)||(isstr(v)&&(v==""))}
 }

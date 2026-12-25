@@ -236,8 +236,15 @@ namespace rp {
         }
 
         Value binary(BinaryOp op, const Value& lhs, const Value& rhs, Location location) {
-            if (op == BinaryOp::Equal) return {equal(lhs, rhs, location)};
-            if (op == BinaryOp::NotEqual) return {!equal(lhs, rhs, location)};
+            if (op == BinaryOp::Equal || op == BinaryOp::NotEqual) {
+                // 布尔与数值不能比较：静默返回假会掩盖类型错误（如 has(字典)==false）
+                const bool leftBool = std::holds_alternative<bool>(lhs.data), rightBool = std::holds_alternative<bool>(rhs.data);
+                const bool leftNumber = std::holds_alternative<long long>(lhs.data) || std::holds_alternative<double>(lhs.data);
+                const bool rightNumber = std::holds_alternative<long long>(rhs.data) || std::holds_alternative<double>(rhs.data);
+                if ((leftBool && rightNumber) || (rightBool && leftNumber))
+                    throw Error(location, std::string("无法对") + lhs.typeName() + "和" + rhs.typeName() + "进行比较大小");
+                return {op == BinaryOp::Equal ? equal(lhs, rhs, location) : !equal(lhs, rhs, location)};
+            }
 
             bool arithmetic = op <= BinaryOp::Mod;
             auto* li = std::get_if<long long>(&lhs.data);
@@ -651,6 +658,15 @@ namespace rp {
     void Runtime::print(const Value& value, Location location) { output << toText(value, location) << '\n'; }
 
     Value Runtime::arithmetic(BinaryOp op, const Value& lhs, const Value& rhs, Location location) {
+        if (op == BinaryOp::And) return {truth(lhs, location) && truth(rhs, location)};
+        if (op == BinaryOp::Or) return {truth(lhs, location) || truth(rhs, location)};
+        if (op == BinaryOp::Equal || op == BinaryOp::NotEqual) {
+            const bool leftBool = std::holds_alternative<bool>(lhs.data), rightBool = std::holds_alternative<bool>(rhs.data);
+            const bool leftNumber = std::holds_alternative<long long>(lhs.data) || std::holds_alternative<double>(lhs.data);
+            const bool rightNumber = std::holds_alternative<long long>(rhs.data) || std::holds_alternative<double>(rhs.data);
+            if ((leftBool && rightNumber) || (rightBool && leftNumber))
+                throw Error(location, std::string("无法对") + lhs.typeName() + "和" + rhs.typeName() + "进行比较大小");
+        }
         if (lhs.pointer() || rhs.pointer()) {
             if (lhs.pointer() && rhs.pointer()) {
                 if (op == BinaryOp::Equal) return {equal(lhs, rhs, location)};

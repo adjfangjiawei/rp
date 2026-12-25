@@ -30,6 +30,7 @@ namespace rp {
                 {"rp_operand", "ptr", {}},
                 {"rp_path", "ptr", {"ptr", "i64", "i32", "i32", "i32", "i32", "i32", "i32"}},
                 {"rp_segment", "void", {"ptr", "i32", "ptr", "i64"}},
+                {"rp_init_paths", "void", {"ptr", "ptr", "i64"}},
                 {"rp_scope", "ptr", {}},
                 {"rp_scope_outer", "void", {"ptr", "ptr", "i64"}},
                 {"rp_scope_static", "void", {"ptr", "ptr", "i64"}},
@@ -148,7 +149,50 @@ namespace rp {
                 for (size_t i = 0; i < library.size(); ++i) {
                     functions += library[i].function ? generateFunction(*library[i].function) : generateStruct(*library[i].structure);
                 }
-                functions += "\ndefine internal void @rp_prepare() uwtable {\n" + preparation + "  ret void\n}\n";
+                if (!prepareChunk.empty()) {
+                    prepareChunks.push_back(std::move(prepareChunk));
+                    prepareChunk.clear();
+                }
+                std::string prepareBody;
+                if (!pathDescs.empty()) {
+                    prepareBody += "  call void @rp_init_paths(ptr @rp.pathdescs, ptr @rp.pathslots, i64 " +
+                                   std::to_string(pathDescs.size()) + ")\n";
+                    std::string segments;
+                    std::string descs;
+                    std::string slots;
+                    long long segOffset = 0;
+                    for (const PathDesc& desc : pathDescs) {
+                        slots += "ptr " + desc.global + ", ";
+                        std::string segptr = "ptr null";
+                        if (!desc.segments.empty())
+                            segptr = segOffset ? "ptr getelementptr inbounds (%rp.segdesc, ptr @rp.pathsegs, i64 " + std::to_string(segOffset) + ")"
+                                               : "ptr @rp.pathsegs";
+                        descs += "%rp.pathdesc {ptr " + desc.name + ", i64 " + std::to_string(desc.size) + ", i32 " + std::to_string(desc.line) +
+                                 ", i32 " + std::to_string(desc.column) + ", i32 " + std::to_string(desc.deref) + ", i32 " +
+                                 std::to_string(desc.unsafe) + ", i32 " + std::to_string(desc.unique) + ", i32 " + std::to_string(desc.weak) +
+                                 ", " + segptr + ", i64 " + std::to_string(desc.segments.size()) + "}, ";
+                        for (const auto& [kind, text, textSize] : desc.segments) {
+                            segments += "%rp.segdesc {ptr " + text + ", i64 " + std::to_string(textSize) + ", i32 " + std::to_string(kind) + ", i32 0}, ";
+                            ++segOffset;
+                        }
+                    }
+                    auto trim = [](std::string& s) { if (!s.empty()) s.pop_back(), s.pop_back(); };
+                    trim(slots);
+                    trim(descs);
+                    trim(segments);
+                    globals += "%rp.pathdesc = type { ptr, i64, i32, i32, i32, i32, i32, i32, ptr, i64 }\n";
+                    globals += "%rp.segdesc = type { ptr, i64, i32, i32 }\n";
+                    if (segOffset > 0)
+                        globals += "@rp.pathsegs = internal constant [" + std::to_string(segOffset) + " x %rp.segdesc] [" + segments + "]\n";
+                    globals += "@rp.pathdescs = internal constant [" + std::to_string(pathDescs.size()) + " x %rp.pathdesc] [" + descs + "]\n";
+                    globals += "@rp.pathslots = internal constant [" + std::to_string(pathDescs.size()) + " x ptr] [" + slots + "]\n";
+                    used.insert("rp_init_paths");
+                }
+                for (size_t i = 0; i < prepareChunks.size(); ++i) {
+                    functions += "\ndefine internal void @rp_prepare_" + std::to_string(i) + "() uwtable {\n" + prepareChunks[i] + "  ret void\n}\n";
+                    prepareBody += "  call void @rp_prepare_" + std::to_string(i) + "()\n";
+                }
+                functions += "\ndefine internal void @rp_prepare() uwtable {\n" + prepareBody + "  ret void\n}\n";
                 std::string status = call("rp_run", {"@rp_main", file, text, size(source)});
                 emit("ret i32 " + status);
 
@@ -176,7 +220,18 @@ namespace rp {
 
           private:
             std::string globals;
-            std::string preparation;  // 建立路径和函数的作用域
+            std::vector<std::string> prepareChunks;  // 建立函数作用域的代码，分块放入不同函数，避免单个函数过长编译极慢
+            std::string prepareChunk;
+            int prepareLines = 0;
+            struct PathDesc {
+                std::string global;
+                std::string name;
+                long long size = 0;
+                int line = 0, column = 0, deref = 0;
+                bool unsafe = false, unique = false, weak = false;
+                std::vector<std::tuple<int, std::string, long long>> segments;
+            };
+            std::vector<PathDesc> pathDescs;  // 全部路径的描述，程序开始时由 rp_init_paths 一次建立
             std::string entry;     // 当前函数的开头，建立临时值、取出路径
             std::string code;
             std::string block = "start";  // 当前的基本块
@@ -267,7 +322,14 @@ namespace rp {
                 std::string body = std::move(code);
                 code.clear();
                 generate();
-                preparation += code;
+                prepareChunk += code;
+                for (char c : code)
+                    if (c == '\n') ++prepareLines;
+                if (prepareLines > 1200) {
+                    prepareChunks.push_back(std::move(prepareChunk));
+                    prepareChunk.clear();
+                    prepareLines = 0;
+                }
                 code = std::move(body);
             }
 
@@ -488,17 +550,20 @@ namespace rp {
                     global = "@.p";
                     global += std::to_string(globalPaths.size() - 1);
                     globals += global + " = internal global ptr null\n";
-                    std::string body = std::move(code);
-                    code.clear();
-                    std::string created = call("rp_path", {constant(path.name), size(path.name), line(path.location),
-                                                           column(path.location), number(path.derefDepth), path.unsafe ? "1" : "0",
-                                                           path.unique ? "1" : "0", path.weak ? "1" : "0"});
-                    for (const Segment& segment : path.segments) {
-                        call("rp_segment", {created, number(segment.kind), constant(segment.text), size(segment.text)});
-                    }
-                    emit("store ptr " + created + ", ptr " + global);
-                    preparation += code;
-                    code = std::move(body);
+                    PathDesc desc;
+                    desc.global = global;
+                    desc.name = constant(path.name);
+                    desc.size = static_cast<long long>(path.name.size());
+                    desc.line = path.location.line;
+                    desc.column = path.location.column;
+                    desc.deref = path.derefDepth;
+                    desc.unsafe = path.unsafe;
+                    desc.unique = path.unique;
+                    desc.weak = path.weak;
+                    for (const Segment& segment : path.segments)
+                        desc.segments.emplace_back(static_cast<int>(segment.kind), constant(segment.text),
+                                                    static_cast<long long>(segment.text.size()));
+                    pathDescs.push_back(std::move(desc));
                 }
                 it->second = newRegister();
                 entry += "  " + it->second + " = load ptr, ptr " + global + "\n";
@@ -507,10 +572,26 @@ namespace rp {
 
             // ---- 语句 ----
 
-            void run(const Program& program) {
-                for (const Stmt& stmt : program) {
-                    std::visit([this](const auto& node) { execute(node); }, stmt.node);
+            void executeStmt(const Stmt& stmt) {  // 按 variant 下标分派，避免 std::visit 为访问表做的模板实例化
+                switch (stmt.node.index()) {
+                    case 0: execute(std::get<PrintStmt>(stmt.node)); break;
+                    case 1: execute(std::get<AssignStmt>(stmt.node)); break;
+                    case 2: execute(std::get<BindStmt>(stmt.node)); break;
+                    case 3: execute(std::get<ExprStmt>(stmt.node)); break;
+                    case 4: execute(std::get<WhileStmt>(stmt.node)); break;
+                    case 5: execute(std::get<IfStmt>(stmt.node)); break;
+                    case 6: execute(std::get<FunctionStmt>(stmt.node)); break;
+                    case 7: execute(std::get<StructStmt>(stmt.node)); break;
+                    case 8: execute(std::get<EnumStmt>(stmt.node)); break;
+                    case 9: execute(std::get<DeclStmt>(stmt.node)); break;
+                    case 10: execute(std::get<DeleteStmt>(stmt.node)); break;
+                    case 11: execute(std::get<FallStmt>(stmt.node)); break;
+                    default: execute(std::get<SwitchStmt>(stmt.node)); break;
                 }
+            }
+
+            void run(const Program& program) {
+                for (const Stmt& stmt : program) executeStmt(stmt);
             }
 
             void execute(const PrintStmt& stmt) {
@@ -658,7 +739,7 @@ namespace rp {
                             fell = true;
                             break;
                         }
-                        std::visit([this](const auto& node) { execute(node); }, statement.node);
+                        executeStmt(statement);
                     }
                     if (!fell) {
                         jump(end);
@@ -731,7 +812,7 @@ namespace rp {
                 }
                 const std::string started = call("rp_begin_locals", {scope});
                 for (size_t i = 0; i < header.init.size(); ++i) {
-                    auto generate = [&] { std::visit([this](const auto& node) { execute(node); }, header.init[i].node); };
+                    auto generate = [&] { executeStmt(header.init[i]); };
                     if (!header.once[i]) {
                         generate();
                         continue;
@@ -828,11 +909,11 @@ namespace rp {
                 if (auto* literal = std::get_if<LiteralExpr>(&expr.node)) return std::holds_alternative<long long>(literal->value.data);
                 if (auto* path = std::get_if<Path>(&expr.node)) return path->segments.empty();
                 if (auto* operation = std::get_if<BinaryExpr>(&expr.node)) {
-                    if (operation->op == BinaryOp::Div || operation->op == BinaryOp::Pow) return false;
+                    if (operation->op == BinaryOp::Div || operation->op == BinaryOp::Pow || operation->op == BinaryOp::And || operation->op == BinaryOp::Or) return false;
+                    if (isComparison(operation->op)) return false;  // 比较的结果是布尔值，不是整数
                     return isInteger(*operation->lhs) && isInteger(*operation->rhs);
                 }
-                auto* compare = std::get_if<CompareExpr>(&expr.node);
-                return compare && std::all_of(compare->operands.begin(), compare->operands.end(), [](const ExprPtr& operand) { return isInteger(*operand); });
+                return false;  // 比较的结果是布尔值，不是整数
             }
 
             static bool isOperation(const Expr& expr) {
@@ -913,7 +994,7 @@ namespace rp {
 
             // ---- 表达式 ----
 
-            static bool isComparison(BinaryOp op) { return op >= BinaryOp::Equal; }
+            static bool isComparison(BinaryOp op) { return op >= BinaryOp::Equal && op <= BinaryOp::GreaterEqual; }
 
             static std::string opcode(BinaryOp op) { return number(static_cast<int>(op)); }
 
@@ -1007,7 +1088,7 @@ namespace rp {
                     operands(*operation, out, rhs);
                     call("rp_arithmetic", {out, opcode(operation->op), rhs, row, col});
                 } else if (auto* compare = std::get_if<CompareExpr>(&expr.node)) {
-                    call("rp_integer", {out, define("zext i1 " + evaluateCompare(*compare) + " to i64")});
+                    call("rp_boolean", {out, define("zext i1 " + evaluateCompare(*compare) + " to i32")});
                 } else if (auto* chain = std::get_if<ArrowExpr>(&expr.node)) {
                     evaluateArrow(*chain, out, true);
                 } else if (auto* flow = std::get_if<FlowExpr>(&expr.node)) {

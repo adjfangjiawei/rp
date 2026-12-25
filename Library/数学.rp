@@ -30,7 +30,7 @@ exportrp library::seed, library::random;
 
 // x 是否在集合 s 中：从 {x} 中去掉 s 的各项，应当什么也不剩
 _in x ↓,s ↓,r ↑{r={x}-s=={,}}
-_number x ↓{t=type(x) if (t!="整数")*(t!="浮点数"){error("参数应为数字，不能是"+type(x))}}
+_number x ↓{t=type(x) if (t!="整数")&&(t!="浮点数"){error("参数应为数字，不能是"+type(x))}}
 _integer x ↓{if type(x)!="整数"{error("参数应为整数，不能是"+type(x))}}
 
 pi r ↑{r=3.14159265358979323846}
@@ -52,7 +52,7 @@ hypot a ↓,b ↓,r ↑{r=sqrt(a*a+b*b)}
 // 以 b 为底的对数
 log x ↓,b ↓,r ↑{
     _number(x) _number(b)
-    if (x<=0)+(b<=0)+(b=1){error("对数的底必须是不为1的正数，真数必须是正数")}
+    if (x<=0)||(b<=0)||(b=1){error("对数的底必须是不为1的正数，真数必须是正数")}
     r=ln(x)/ln(b)
 }
 divmod a ↓,b ↓,q ↑,r ↑{q=a/↑b r=a%b}
@@ -67,14 +67,14 @@ perm n ↓,k ↓,r ↑{_counts(n,k) r=1 while i:n→n-k{r↑↑i}}
 comb n ↓,k ↓,r ↑{_counts(n,k) if k<=n{r=1 while k=min(k,n-k);i:1→k+1{r=r*(n-k+i)/↑i}}}
 powmod a ↓,n ↓,m ↓,r ↑{
     _integer(a) _integer(n) _integer(m)
-    if (n<0)+(m<1){error("指数不能是负数，模须大于 0")}
+    if (n<0)||(m<1){error("指数不能是负数，模须大于 0")}
     r=1%m a=(a%m+m)%m
     while n{if n%2{r=r*a%m} a=a*a%m n=n/↑2}
 }
 // 交换后把 b 加到 r 上，就是下一项
 fib n ↓,r ↑{_integer(n) if n←0{error("项数不能是负数")} b=1 while 0→n{r←→↑b}}
 
-isprime n ↓,r ↑{_integer(n) r=(n==2)+(n>2)*(n%2) while i=3;r*(i<=n/↑i){r=n%i!=0 i↑2}}
+isprime n ↓,r ↑{_integer(n) r=(n==2)||((n>2)&&(n%2!=0)) while i=3;r&&(i<=n/↑i){r=n%i!=0 i↑2}}
 // 小于 n 的所有质数：合数在 composite 中为 1，没有写过的就是 0
 primes n ↓,r ↑{
     _integer(n)
@@ -89,7 +89,7 @@ factors n ↓,r ↑{
     if n→1{r←←←n}
 }
 
-_base b ↓{_integer(b) if (b<2)+(b>36){error("进制应为 2 到 36")}}
+_base b ↓{_integer(b) if (b<2)||(b>36){error("进制应为 2 到 36")}}
 tobase n ↓,b ↓,r ↑{
     global digits=array("0123456789abcdefghijklmnopqrstuvwxyz")
     _integer(n) _base(b)
@@ -102,7 +102,7 @@ frombase s ↓,b ↓,r ↑{
     c=array(lower(s)) unit=1 if c[0]="-"{unit=-1 c←←}
     if len(c)=0{c=["?"]}
     while i:0→len(c){
-        d=0 while (d<b)*(digits[d]!=c[i]){d↑}
+        d=0 while (d<b)&&(digits[d]!=c[i]){d↑}
         if d=b{error("无法把 \""+s+"\" 转换为数字")}
         r=r*b+d*unit
     }

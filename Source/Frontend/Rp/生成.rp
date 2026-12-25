@@ -7,7 +7,7 @@ import 运行时接口
 import 解析
 
 signatures={}                        // {名字:[call 之后的部分,各个参数的类型,有没有结果]}
-codes={"+":0,"-":1,"*":2,"/":3,"//":4,"%":5,"**":6,"==":7,"!=":8,"<":9,"<=":10,">":11,">=":12}  // 与 AST.h 的 BinaryOp 相同
+codes={"+":0,"-":1,"*":2,"/":3,"//":4,"%":5,"**":6,"==":7,"!=":8,"<":9,"<=":10,">":11,">=":12,"&&":13,"||":14}  // 与 AST.h 的 BinaryOp 相同
 predicates={"==":"eq","!=":"ne","<":"slt","<=":"sle",">":"sgt",">=":"sge"}
 
 globals=[]; preparation=[]           // 全局变量；rp_prepare 的内容，建立路径和函数的作用域
@@ -72,7 +72,7 @@ globalof t ↓,r ↑{
 // 以零字节结尾的字符串
 constant t ↓,r ↑{
     global escapes=[] if len(escapes)=0{
-        d=array("0123456789ABCDEF") while i:0→256{escapes[i]=chr(i) if (i<32)+(i>=127)+(i==34)+(i==92){escapes[i]="\\"+d[i//16]+d[i%16]}}
+        d=array("0123456789ABCDEF") while i:0→256{escapes[i]=chr(i) if (i<32)||(i>=127)||(i==34)||(i==92){escapes[i]="\\"+d[i//16]+d[i%16]}}
     }
     if has(texts,t){r=texts[t]} else{
         b=array(bytes(t)) n=len(b) a=[] while i:0→n{a[i]=escapes[b[i]]}
@@ -133,7 +133,7 @@ scopenames function ↓,scope ↓,object ↓{a=object if type(a)=="对象"{a=sor
 
 // 标准库的结构体用到时才生成，基结构体须在前面
 request id ↓{
-    t=树.nodes[id] if t[12]*(has(requested,str(id))==0){if t[5]>=0{request(t[5])} requested[str(id)]=1 wanted←←←[id,1]}
+    t=树.nodes[id] if t[12]&&(has(requested,str(id))==0){if t[5]>=0{request(t[5])} requested[str(id)]=1 wanted←←←[id,1]}
 }
 structure id ↓{
     t=树.nodes[id] name=typename(id) globals←←←(name+" = internal global ptr null\n")
@@ -148,7 +148,7 @@ structure id ↓{
     while i:0→len(a){
         f=树.nodes[a[i]] y=define("load ptr, ptr "+scopename(a[i])) z="null" if len(f[11]){z=functionname(a[i])+".declare"}
         run2("rp_type_method",[x,constant(f[4]),size(f[4]),str(f[13]),y,functionname(a[i]),z])
-        b=f[5] while j:0→len(b){run2("rp_type_parameter",[x,constant(b[j][0]),size(b[j][0]),str(b[j][1])])}
+        b=f[5] while j:0→len(b){run2("rp_type_parameter",[x,constant(b[j][0]),size(b[j][0]),str(b01(b[j][1]))])}
     }
     preparing=0
 }
@@ -204,7 +204,7 @@ assignment t ↓{
     if value<0{resolve(t[4],target) run2("rp_reset",[target,tovalue])} else{
         x=temporary()
         if 树.nodes[value][0]="名"{resolve(value,x) resolve(t[4],target) run2("rp_assign_path",[target,x,tovalue])} else{
-            tn=树.nodes[t[4]] done="" simple=(len(tn[5])==0)*((len(tn)<=8)+(tn[8]==0)>0) if len(tn)>10{simple=simple*(tn[10]==0)} if len(tn)>11{simple=simple*(tn[11]==0)} fast=inlining*simple if fast{fast=isinteger(value)}
+            tn=树.nodes[t[4]] done="" simple=(len(tn[5])==0)&&((len(tn)<=8)||(tn[8]==0)) if len(tn)>10{simple=simple&&(tn[10]==0)} if len(tn)>11{simple=simple&&(tn[11]==0)} fast=inlining&&simple if fast{fast=isinteger(value)}
             if fast{
                 done=newlabel("done") slow=newlabel("slow") y=integer(value,slow) z=cellof(t[4],"1",slow)
                 emit("store i64 "+y+", ptr "+z) jump(done) enter(slow) inlining=0
@@ -225,7 +225,7 @@ binding t ↓{
     release(target)
 }
 // k.member("a")：取得的可以是变量本身，因此能用在 bind 之后
-ismember id ↓,r ↑{t=树.nodes[id] r=0 if t[0]="调"{r=t[12]*(t[13]>=0)*(t[4]=="member")}}
+ismember id ↓,r ↑{t=树.nodes[id] r=false if t[0]=="调"{r=t[12]&&(t[13]>=0)&&(t[4]=="member")}}
 
 loop t ↓{
     h=t[4] localized=initialize(h) a=t[6] if len(a){run2("rp_begin_loop",[])}
@@ -277,11 +277,11 @@ switchgen t ↓{
     release(operand)
 }
 initialize h ↓,r ↑{
-    r=len(h[0])+len(h[2])>0 if r{
+    r=0 if len(h[0])+len(h[2])>0{r=1} if r{
         scope="null" if len(h[2]){name="@.scope.s"+str(conditions) conditions↑ preparescope(name,sort(h[2]),-1) scope=define("load ptr, ptr "+name)}
         started=run("rp_begin_locals",[scope]) a=h[0]
         while i:0→len(a){
-            if h[1][i]=0{statement(a[i])} else{
+            if h[1][i]==false{statement(a[i])} else{
                 yes=newlabel("first") following=newlabel("next") x=define("icmp ne i32 "+started+", 0") fork(x,yes,following)
                 enter(yes) statement(a[i]) jump(following) enter(following)
             }
@@ -297,7 +297,7 @@ ranges t ↓{
     name=temporary() if h[4]>=0{resolve(h[4],name)}
     // 连续同向的箭头合为一段，每段从箭尾到箭头
     f=h[6] parts=[] while i=0;i<len(f){
-        j=i+1 while (j<len(f))*(f[j]==f[i]){j↑} if f[i]{parts←←←[bounds[i],bounds[j]]} else{parts←←←[bounds[j],bounds[i]]} i=j
+        j=i+1 same=1 while same{same=j<len(f) if same{if f[j]!=f[i]{same=0}} if same{j↑}} if f[i]{parts←←←[bounds[i],bounds[j]]} else{parts←←←[bounds[j],bounds[i]]} i=j
     }
     several=len(parts)>1 n=str(len(parts)) end=newlabel("end") from=parts[0][0] stop=parts[0][1] outer=newlabel("segment") leave=end
     if several{
@@ -323,10 +323,10 @@ ranges t ↓{
 // 由运行时重新计算并报告错误；这些运算没有副作用，可以重来
 
 isinteger id ↓,r ↑{
-    t=树.nodes[id] k=t[0] r=0
+    t=树.nodes[id] k=t[0] r=false
     if k="名"{r=len(t[5])==0} else k="值"{r=t[4]=="整"} else k="算"{
-        if (t[4]!="/")*(t[4]!="**"){r=isinteger(t[5]) if r{r=isinteger(t[6])}}
-    } else k="比"{r=1 a=t[4] while i:0→len(a){if r{r=isinteger(a[i])}}}
+        if (t[4]!="/")&&(t[4]!="**")&&(t[4]!="&&")&&(t[4]!="||")&&(iscomparison(t)==false){r=isinteger(t[5]) if r{r=isinteger(t[6])}}  // 比较与逻辑运算的结果是布尔值，不是整数
+    }  // "比"（比较）的结果是布尔值，不是整数
 }
 // 条件 failed 成立时转到 slow
 guard failed ↓,slow ↓{x=newlabel("fast") fork(failed,slow,x) enter(x)}
@@ -336,7 +336,8 @@ checked operation ↓,a ↓,b ↓,slow ↓,r ↑{
     y=define("extractvalue {i64, i1} "+x+", 1") guard(y,slow) r=define("extractvalue {i64, i1} "+x+", 0")
 }
 compared op ↓,a ↓,b ↓,r ↑{r=define("icmp "+predicates[op]+" i64 "+a+", "+b)}
-iscomparison t ↓,r ↑{r=0 if t[0]="算"{r=has(predicates,t[4])}}
+iscomparison t ↓,r ↑{r=false if t[0]="算"{r=has(predicates,t[4])!=0}}
+b01 x ↓,r ↑{r=0 if x{r=1}}  // 布尔转 0/1 文本参数
 // 比较的结果，为 i1
 integertest id ↓,slow ↓,r ↑{
     t=树.nodes[id] if t[0]="比"{
@@ -347,7 +348,7 @@ integertest id ↓,slow ↓,r ↑{
 integer id ↓,slow ↓,r ↑{
     t=树.nodes[id] k=t[0]
     if k="值"{r=str(int(t[5]))} else k="名"{x=cellof(id,"0",slow) r=define("load i64, ptr "+x)}
-    else (k=="比")+iscomparison(t)>0{x=integertest(id,slow) r=define("zext i1 "+x+" to i64")} else{
+    else (k=="比")||iscomparison(t){x=integertest(id,slow) r=define("zext i1 "+x+" to i64")} else{
         global fast={"+":"sadd","-":"ssub","*":"smul"} op=t[4] x=integer(t[5],slow) y=integer(t[6],slow)
         if has(fast,op){r=checked(fast[op],x,y,slow)} else{  // 除数为 0 会出错，为 -1 可能溢出
             z=define("add i64 "+y+", 1") z=define("icmp ult i64 "+z+", 2") guard(z,slow) z="srem i64 " if op="//"{z="sdiv i64 "}
@@ -360,8 +361,8 @@ integer id ↓,slow ↓,r ↑{
 
 // 条件，结果为 i1
 test id ↓,r ↑{
-    fast=inlining if fast{fast=isinteger(id)}
-    if fast=0{r=testvalue(id)} else{
+    fast=inlining!=0 if fast{fast=isinteger(id)}
+    if fast==false{r=testvalue(id)} else{
         slow=newlabel("slow") done=newlabel("done") x=integertest(id,slow) from=block jump(done) enter(slow)
         inlining=0 y=testvalue(id) inlining=1 to=block jump(done) enter(done) r=define("phi i1 ["+x+", %"+from+"], ["+y+", %"+to+"]")
     }
@@ -377,7 +378,7 @@ testvalue id ↓,r ↑{
 istrue x ↓,r ↑{r=define("icmp ne i32 "+x+", 0")}
 // 右侧可能用箭头修改左侧的变量，只有确定不会时，左侧才免去复制
 operands t ↓,a ↓,b ↓{
-    s=树.nodes[t[6]] view=(s[0]=="值")+(s[0]=="枚")+(s[0]=="外") if s[0]="名"{view=iscomputed(s[5])==0}
+    s=树.nodes[t[6]] view=(s[0]=="值")||(s[0]=="枚")||(s[0]=="外") if s[0]=="名"{view=iscomputed(s[5])==0}
     if view{refer(t[5],a)} else{evaluate(t[5],a)} refer(t[6],b)
 }
 iscomputed a ↓,r ↑{r=0 while i:0→len(a){if a[i][2]>=0{r=1}}}
@@ -391,7 +392,7 @@ comparison t ↓,r ↑{
     release(x)
 }
 evaluate id ↓,out ↓{
-    t=树.nodes[id] k=t[0] fast=inlining*((k=="算")+(k=="比")) if fast{fast=isinteger(id)}
+    t=树.nodes[id] k=t[0] fast=inlining&&((k=="算")||(k=="比")) if fast{fast=isinteger(id)}
     if fast{
         slow=newlabel("slow") done=newlabel("done") x=integer(id,slow) run2("rp_integer",[out,x]) jump(done) enter(slow)
         inlining=0 evaluate(id,out) inlining=1 jump(done) enter(done)
@@ -400,7 +401,7 @@ evaluate id ↓,out ↓{
     } else k="箭"{arrow(t,out,1)} else k="数组"{items(t[4],out,0)} else k="对象"{members(t,out,0)}
     else k="枚"{x=enumeration(t[4]) run2("rp_enum",[out,x,str(t[5])])} else k="对"{slots(id,out) run2("rp_load",[out])}
     else k="负"{evaluate(t[4],out) run2("rp_negate",[out,lineof(t),columnof(t)])}
-    else k="比"{x=comparison(t) x=define("zext i1 "+x+" to i64") run2("rp_integer",[out,x])} else k="流"{flow(t,out,1)} else k="集合"{
+    else k="比"{x=comparison(t) x=define("zext i1 "+x+" to i32") run2("rp_boolean",[out,x])} else k="流"{flow(t,out,1)} else k="集合"{
         run2("rp_set",[out]) a=t[4]
         while i:0→len(a){x=temporary() evaluate(a[i],x) e=exact(树.nodes[a[i]]) run2("rp_set_add",[out,x,lineof(e),columnof(e)]) release(x)}
     } else k="元组"{
@@ -445,10 +446,10 @@ addslots id ↓,out ↓,function ↓{x=temporary() slots(id,x) run2(function,[ou
 
 // 整数变量的 a↑、a↑b、a↓、a↓b
 isintegerstep s ↓,r ↑{
-    r=(s[1]<0)*(len(s[2])==1) if r{r=(s[2][0]==1)+(s[2][0]==0)} if r{tn=树.nodes[s[0]] r=(len(tn[5])==0)*((len(tn)<=8)+(tn[8]==0)>0)} if r*(s[3]>=0){r=isinteger(s[3])}
+    r=(s[1]<0)&&(len(s[2])==1) if r{r=(s[2][0]==1)||(s[2][0]==0)} if r{tn=树.nodes[s[0]] r=(len(tn[5])==0)&&((len(tn)<=8)||(tn[8]==0))} if r&&(s[3]>=0){r=isinteger(s[3])}
 }
 arrow t ↓,out ↓,need ↓{
-    a=t[4] multiple=need*(len(a)>1) if multiple{run2("rp_tuple",[out])}
+    a=t[4] multiple=need&&(len(a)>1) if multiple{run2("rp_tuple",[out])}
     while i:0→len(a){
         s=a[i] x=temporary() y=temporary() result=out if multiple{result=y}
         ops=s[2] line=at(t[1],s[4]) from=str(s[5]) fast=inlining if fast{fast=isintegerstep(s)}
@@ -460,15 +461,15 @@ arrow t ↓,out ↓,need ↓{
         if s[1]<0{resolve(s[0],x)} else 树.nodes[s[1]][0]=="对"{slots(s[1],x)} else{evaluate(s[1],x)}
         n=str(len(ops)) b=[] while j:0→len(ops){b[j]="i32 "+str(ops[j])}
         run2("rp_arrow_begin",[x,globalof("["+n+" x i32] ["+join(b,", ")+"]"),n,line,from]) z="null" if s[3]>=0{slots(s[3],x) z=x}
-        run2("rp_arrow_end",[result,z,str(need)]) if fast{inlining=1 jump(done) enter(done)}
+        run2("rp_arrow_end",[result,z,str(b01(need))]) if fast{inlining=1 jump(done) enter(done)}
         if multiple{run2("rp_append_value",[out,y])} release(y) release(x)
     }
 }
 flow t ↓,out ↓,need ↓{
-    a=t[6] targets=树.nodes[t[4]][0]=="对" if len(a){targets=targets+(a[0][0]==2)+(a[0][0]==3)} if targets{slots(t[4],out)} else{refer(t[4],out)}
+    a=t[6] targets=树.nodes[t[4]][0]=="对" if len(a){targets=targets||(a[0][0]==2)||(a[0][0]==3)} if targets{slots(t[4],out)} else{refer(t[4],out)}
     if t[5]{run2("rp_flow_clear",[out])}
     while i:0→len(a){
-        s=a[i] if s[1]<0{if s[2]{run2("rp_flow_alone",[out,str(s[0]==0),at(t[1],s[2]),str(s[3])])}} else{
+        s=a[i] if s[1]<0{if s[2]{run2("rp_flow_alone",[out,str(b01(s[0]==0)),at(t[1],s[2]),str(s[3])])}} else{
             x=temporary() e=exact(树.nodes[s[1]])
             if s[0]=1{slots(s[1],x) run2("rp_flow_assign",[out,x,lineof(e),columnof(e)])} else{refer(s[1],x) run2("rp_flow_take",[out,x,lineof(e),columnof(e)])}
             release(x)
@@ -480,7 +481,7 @@ flow t ↓,out ↓,need ↓{
 // ---- 调用 ----
 
 methodcall t ↓,out ↓{
-    need=str(t[7]==0) x=temporary() base="null" if t[13]>=0{refer(t[13],x) base=x}
+    need=str(b01(t[7]==0)) x=temporary() base="null" if t[13]>=0{refer(t[13],x) base=x}
     fixed="null" if t[14]>=0{fixed=define("load ptr, ptr "+typename(t[14]))}
     a=t[5] b=t[6] n="-1" if len(b)=0{n=str(len(a))}
     run2("rp_method_begin",[base,constant(t[4]),size(t[4]),n,fixed,need,lineof(t),columnof(t)]) release(x)
@@ -497,17 +498,17 @@ called t ↓,out ↓{
         x=prepared("@.library."+t[4],"rp_library",t[4]) run2("rp_library_begin",[x])
         while i:0→len(a){x=temporary() refer(a[i],x) run2("rp_library_argument",[x]) release(x)} run2("rp_library_call",[out,lineof(t),columnof(t)])
     } else{
-        id=t[8] f=树.nodes[id] if f[16]*(f[14]==0){if has(requested,str(id))=0{requested[str(id)]=1 wanted←←←[id,0]}}
+        id=t[8] f=树.nodes[id] if f[16]&&(f[14]==false){if has(requested,str(id))=0{requested[str(id)]=1 wanted←←←[id,0]}}
         if len(f[11]){emit("call void "+functionname(id)+".declare()")} run2("rp_call_begin",[])
         b=f[5] omitted=len(a)!=len(b) seen=[] if f[16]{seen=语法.viewed(id)} n=0
         while i:0→len(b){
-            name=constant(b[i][0]) if b[i][1]*omitted{run2("rp_output",["null",name,size(b[i][0])])} else{
+            name=constant(b[i][0]) if b[i][1]&&omitted{run2("rp_output",["null",name,size(b[i][0])])} else{
                 x=temporary() view=0 if len(seen){view=seen[i]} k="rp_input" if view{k="rp_view_input"} if b[i][1]{k="rp_output"}
-                if b[i][1]+view{refer(a[n],x)} else{evaluate(a[n],x)} n↑ run2(k,[x,name,size(b[i][0])]) release(x)
+                if b[i][1]||view{refer(a[n],x)} else{evaluate(a[n],x)} n↑ run2(k,[x,name,size(b[i][0])]) release(x)
             }
         }
-        x=define("load ptr, ptr "+scopename(id)) run2("rp_enter",[x,str(f[9]>=0),lineof(t),columnof(t)])
-        emit("call void "+functionname(id)+"()") run2("rp_leave",[out,str(t[7]==0)])
+        x=define("load ptr, ptr "+scopename(id)) run2("rp_enter",[x,str(b01(f[9]>=0)),lineof(t),columnof(t)])
+        emit("call void "+functionname(id)+"()") run2("rp_leave",[out,str(b01(t[7]==0))])
     }
 }
 
@@ -526,7 +527,7 @@ element id ↓,linking ↓{
         x=temporary() member=0 if linking{member=ismember(id)}
         if k="数组"{items(t[4],x,linking) run2("rp_cell",[x])} else k="对象"{members(t,x,linking) run2("rp_cell",[x])}
         else member{evaluate(id,x) run2("rp_member_cell",[x])} else{
-            refer(id,x) if linking*(k=="名"){run2("rp_link",[x,"1"])} else{e=exact(t) run2("rp_item",[x,lineof(e),columnof(e)])}
+            refer(id,x) if linking&&(k=="名"){run2("rp_link",[x,"1"])} else{e=exact(t) run2("rp_item",[x,lineof(e),columnof(e)])}
         }
         release(x)
     }
@@ -581,7 +582,7 @@ scanarguments function ↓,types ↓,r ↑{
     while i<len(ps){
         given=0 if i<len(types){given=types[i]!=""}
         if ps[i][3]=1{ok=0}
-        if (given+(ps[i][2]!=""))=0{ok=0}
+        if given==0&&(ps[i][2]==""){ok=0}
         if given{if s!=""{s=s+","} s=s+types[i]}
         i↑
     }
@@ -593,7 +594,7 @@ scancommonof types ↓,r ↑{
     r="" i=0
     while i<len(types){
         t=types[i]
-        if r=""{r=t} else (r="long long")*(t="double"){r=t} else (r!=t)*((r="double")*(t="long long")=0){r="rp::value"}
+        if r==""{r=t} else (r=="long long")&&(t=="double"){r=t} else (r!=t)&&((r=="double")&&(t=="long long"))==false{r="rp::value"}
         i↑
     }
     if r=""{r="long long"}
@@ -621,11 +622,11 @@ scanconst id ↓,r ↑{
         if s="整"{r=[1,int(t[5])]} else s="串"{r=[1,t[5]]} else s="浮"{r=[1,float(t[5])]} else s="真"{r=[1,true]} else s="假"{r=[1,false]} else s="空"{r=[1,null]} else{r=[1,none]}
     } else k="名"{
         if len(t[5])=0{
-            if has(scanconsts,t[4])*(has(scannoconst,t[4])=0){r=[1,scanconsts[t[4]]]}
+            if has(scanconsts,t[4])&&(has(scannoconst,t[4])==0){r=[1,scanconsts[t[4]]]}
         }
     } else k="负"{
         a=scanconst(t[4]) if a[0]{
-            if (type(a[1])="整数")+(type(a[1])="浮点数")>0{r=[1,-a[1]]}
+            if (type(a[1])=="整数")||(type(a[1])=="浮点数"){r=[1,-a[1]]}
         }
     }
 }
@@ -633,7 +634,7 @@ scanconst id ↓,r ↑{
 // 编译时能推断的 C++ 类型 [是否知道,类型]
 scantypeall ids ↓,r ↑{
     r=[1,[]] i=0
-    while (i<len(ids))*r[0]{
+    while (i<len(ids))&&r[0]{
         a=scantype(ids[i]) if a[0]{r[1][len(r[1])]=a[1]} else{r[0]=0}
         i↑
     }
@@ -645,10 +646,10 @@ scantype id ↓,r ↑{
         t=树.nodes[id] k=t[0]
         if k="名"{
             if len(t[5])=0{
-                if has(scantyped,t[4])*(has(scannotyped,t[4])=0){r=[1,scantyped[t[4]]]}
+                if has(scantyped,t[4])&&(has(scannotyped,t[4])==0){r=[1,scantyped[t[4]]]}
             }
         } else k="负"{
-            b=scantype(t[4]) if b[0]*(((b[1]="long long")+(b[1]="double"))>0){r=b}
+            b=scantype(t[4]) if b[0]&&((b[1]=="long long")||(b[1]=="double")){r=b}
         } else k="数组"{
             b=scantypeall(t[4]) if b[0]{r=[1,"std::vector<"+scancommonof(b[1])+">"]}
         } else k="集合"{
@@ -666,7 +667,7 @@ scantype id ↓,r ↑{
 scanseg seg ↓,r ↑{
     r=[0,""]
     if seg[0]=0{r=[1,seg[1]]} else seg[0]=1{r=[1,seg[1]]} else seg[0]=2{
-        if seg[2]>=0{a=scanconst(seg[2]) if a[0]*(type(a[1])="字符串"){r=[1,a[1]]}} else{r=[1,seg[1]]}
+        if seg[2]>=0{a=scanconst(seg[2]) if a[0]&&(type(a[1])=="字符串"){r=[1,a[1]]}} else{r=[1,seg[1]]}
     }
 }
 
@@ -687,14 +688,14 @@ scanspecialize base ↓,t ↓,r ↑{
         types=[] while i:0→len(base[4]){types←←←base[4][i]}
         ps=function[5] while len(types)<len(ps){types←←←""}
         known=1 next=0 args=t[5] names=t[6] i=0
-        while (i<len(args))*known{
+        while (i<len(args))&&known{
             nm="" if i<len(names){nm=names[i]}
             pos=next
             if nm=""{
-                while (pos<len(ps))*(types[pos]!="")*(ps[pos][3]=0){pos↑}
+                while (pos<len(ps))&&(types[pos]!="")&&(ps[pos][3]==0){pos↑}
                 next=pos if pos>=len(ps){known=0}
             } else{
-                pos=0 while (pos<len(ps))*(ps[pos][0]!=nm){pos↑}
+                pos=0 while (pos<len(ps))&&(ps[pos][0]!=nm){pos↑}
                 if pos>=len(ps){known=0}
             }
             if known{
@@ -702,11 +703,11 @@ scanspecialize base ↓,t ↓,r ↑{
                 if a[0]{
                     v=a[1]
                     if type(v)="字符串"{ty=v if v="string"{ty="std::string"}}
-                    else (ps[pos][1]=0)*(((type(v)="整数")+(type(v)="布尔值"))>0){ty=str(v)}
+                    else (ps[pos][1]==0)&&((type(v)=="整数")||(type(v)=="布尔值")){ty=str(v)}
                 }
-                bad=(ty=="")+(len(split(ty,"\n"))>1)+(len(split(ty,";"))>1)+(len(split(ty,"{"))>1)+(len(split(ty,"}"))>1)
+                bad=(ty=="")||(len(split(ty,"\n"))>1)||(len(split(ty,";"))>1)||(len(split(ty,"{"))>1)||(len(split(ty,"}"))>1)
                 if bad>0{known=0}
-                if known*(types[pos]!="")*(ps[pos][3]=0){known=0}
+                if known&&(types[pos]!="")&&(ps[pos][3]==0){known=0}
                 if known{
                     if types[pos]!=""{types[pos]=types[pos]+","+ty} else{types[pos]=ty}
                 }
@@ -714,16 +715,16 @@ scanspecialize base ↓,t ↓,r ↑{
             i↑
         }
         if known{
-            count=len(types) while (count>0)*(types[count-1]=""){count↓}
+            count=len(types) while (count>0)&&(types[count-1]==""){count↓}
             while i:0→count{
-                if (types[i]="")*(ps[i][3]=0){
+                if (types[i]=="")&&(ps[i][3]==0){
                     if ps[i][2]=""{known=0} else{types[i]=ps[i][2]}
                 }
                 }
         }
         if known*scanrecording{
             a=scanarguments(function,types)
-            if a[1]*(function[3]=0){scanrecord(base[0],base[1],1,a[0],"")}
+            if a[1]&&(function[3]==0){scanrecord(base[0],base[1],1,a[0],"")}
         }
         r=[1,[base[0],base[1],1,known,types,base[5],base[6],base[7],base[8]]]
     }
@@ -737,24 +738,24 @@ scanresolve id ↓,r ↑{
         r=[1,[t[4],fn,0,0,[],t[5],t[8],t[6],t[7]]]
     }
     else k="名"{
-        if has(scannatives,t[4])*(has(scannonative,t[4])=0){
+        if has(scannatives,t[4])&&(has(scannonative,t[4])==0){
             ref=scannatives[t[4]]
             if len(t[5])=0{r=[1,ref]} else{r=scanbyseg(ref,t[5])}
         }
     } else k="取"{
         a=scanresolve(t[4]) if a[0]{r=scanbyseg(a[1],t[5])}
-    } else (k="调")*(t[12]=1)*(t[13]>=0){
+    } else (k=="调")&&(t[12]==1)&&(t[13]>=0){
         if t[4]="member"{
             a=scanresolve(t[13])
-            if a[0]*(len(t[5])>0){
+            if a[0]&&(len(t[5])>0){
                 v=scanconst(t[5][0])
-                if v[0]*(type(v[1])="字符串"){
+                if v[0]&&(type(v[1])=="字符串"){
                     index=scanfind(scanformof(a[1]),v[1])
                     if index>=0{r=[1,scanmemref(a[1],index)]}
                 }
             }
         } else t[4]="specialize"{
-            a=scanresolve(t[13]) if a[0]*(a[1][1]>=0){r=scanspecialize(a[1],t)}
+            a=scanresolve(t[13]) if a[0]&&(a[1][1]>=0){r=scanspecialize(a[1],t)}
         }
     }
 }
@@ -762,8 +763,8 @@ scanresolve id ↓,r ↑{
 // 一次调用若是 extern 函数、且编译时能定下实例化，记下来
 scancall id ↓{
     t=树.nodes[id] r=[0]
-    if (t[12]=1)*(t[13]>=0){
-        if ((t[4]="specialize")+(t[4]="member"))=0{
+    if (t[12]==1)&&(t[13]>=0){
+        if ((t[4]=="specialize")||(t[4]=="member"))==false{
             a=scanresolve(t[13])
             if a[0]{
                 if a[1][1]<0{
@@ -780,8 +781,8 @@ scancall id ↓{
                 }
             }
         }
-    } else (t[12]=0)*(t[8]<0)*(t[9]=0)*(t[11]<0){
-        if has(scannatives,t[4])*(has(scannonative,t[4])=0){
+    } else (t[12]==0)&&(t[8]<0)&&(t[9]==0)&&(t[11]<0){
+        if has(scannatives,t[4])&&(has(scannonative,t[4])==0){
             if scannatives[t[4]][1]>=0{r=[1,scannatives[t[4]]]}
         }
     }
@@ -791,11 +792,11 @@ scancall id ↓{
             if callee[2]{
                 if callee[3]{
                     a=scanarguments(function,callee[4])
-                    if a[1]*function[2]*(function[3]=0){scanrecord(callee[0],callee[1],1,a[0],"")}
+                    if a[1]&&function[2]&&(function[3]==0){scanrecord(callee[0],callee[1],1,a[0],"")}
                 }
-            } else ((function[2]+function[3]>0)*function[4]>0)*(len(t[5])=function[4]){
+            } else (((function[2]+function[3]>0)&&function[4]>0)&&(len(t[5])==function[4])){
                 deduced="" ok=1 i=0
-                while (i<len(t[5]))*ok{
+                while (i<len(t[5]))&&ok{
                     a=scantype(t[5][i])
                     if a[0]{if i>0{deduced=deduced+","} deduced=deduced+a[1]} else{ok=0}
                     i↑
@@ -854,10 +855,10 @@ scancollect{
         } else k="对"{
             scantargets(i)
         } else k="调"{
-            if (t[12]=1)*(((t[4]="member")+(t[4]="specialize"))=0){
+            if (t[12]==1)&&((t[4]=="member")||(t[4]=="specialize"))==false{
                 if t[8]>=0{
                     f=树.nodes[t[8]] j=0
-                    while (j<len(t[5]))*(j<len(f[5])){
+                    while (j<len(t[5]))&&(j<len(f[5])){
                         if f[5][j][1]{
                             a=树.nodes[t[5][j]]
                             if a[0]="名"{
@@ -883,8 +884,8 @@ scancollect{
 // ---- 绑定：反复处理赋值，冲突时放弃这个名字 ----
 
 scansameref a ↓,b ↓,r ↑{
-    r=(a[0]==b[0])*(a[1]==b[1])*(a[2]==b[2])*(a[3]==b[3])
-    if r*(len(a[4])!=len(b[4])){r=0}
+    r=(a[0]==b[0])&&(a[1]==b[1])&&(a[2]==b[2])&&(a[3]==b[3])
+    if r&&(len(a[4])!=len(b[4])){r=false}
     if r{while i:0→len(a[4]){if a[4][i]!=b[4][i]{r=0}}}
 }
 
@@ -892,7 +893,7 @@ scansettle{
     again=1
     while again{
         again=0 changed=1 guard=0
-        while changed*(guard<len(scanassigns)*2+8){
+        while changed&&(guard<len(scanassigns)*2+8){
             changed=0 guard↑ i=0
             while i<len(scanassigns){
                 a=scanassigns[i] name=a[0] vid=a[1]
@@ -911,14 +912,14 @@ scansettle{
                     r=[0,none] if vid>=0{r=scanconst(vid)}
                     if r[0]{
                         if has(scanconsts,name)=0{scanconsts[name]=r[1] changed=1}
-                        else (has(scannoconst,name)=0)*(scanconsts[name]!=r[1]){scannoconst[name]=1 scanconsts[name]=none changed=1}
+                        else (has(scannoconst,name)==0)&&(scanconsts[name]!=r[1]){scannoconst[name]=1 scanconsts[name]=none changed=1}
                     }
                 }
                 if has(scannotyped,name)=0{
                     r=[0,""] if vid>=0{r=scantype(vid)}
                     if r[0]{
                         if has(scantyped,name)=0{scantyped[name]=r[1] changed=1}
-                        else (has(scannotyped,name)=0)*(scantyped[name]!=r[1]){scannotyped[name]=1 scantyped[name]=none changed=1}
+                        else (has(scannotyped,name)==0)&&(scantyped[name]!=r[1]){scannotyped[name]=1 scantyped[name]=none changed=1}
                     }
                 }
                 i↑
@@ -926,7 +927,7 @@ scansettle{
         }
         while i:0→len(scanassigns){
             a=scanassigns[i] name=a[0] vid=a[1]
-            if has(scannatives,name)*(scannatives[name]!=none)*(has(scannonative,name)=0){
+            if has(scannatives,name)&&(scannatives[name]!=none)&&(has(scannonative,name)==0){
                 r=[0] if vid>=0{r=scanresolve(vid)}
                 bad=0
                 if r[0]=0{bad=1}
@@ -935,13 +936,13 @@ scansettle{
                 }
                 if bad{scannonative[name]=1 scannatives[name]=none again=1}
             }
-            if has(scanconsts,name)*(scanconsts[name]!=none)*(has(scannoconst,name)=0){
+            if has(scanconsts,name)&&(scanconsts[name]!=none)&&(has(scannoconst,name)==0){
                 r=[0,none] if vid>=0{r=scanconst(vid)}
-                if (r[0]=0)+(scanconsts[name]!=r[1])>0{scannoconst[name]=1 scanconsts[name]=none again=1}
+                if (r[0]==0)||(scanconsts[name]!=r[1]){scannoconst[name]=1 scanconsts[name]=none again=1}
             }
-            if has(scantyped,name)*(scantyped[name]!=none)*(has(scannotyped,name)=0){
+            if has(scantyped,name)&&(scantyped[name]!=none)&&(has(scannotyped,name)==0){
                 r=[0,""] if vid>=0{r=scantype(vid)}
-                if (r[0]=0)+(scantyped[name]!=r[1])>0{scannotyped[name]=1 scantyped[name]=none again=1}
+                if (r[0]==0)||(scantyped[name]!=r[1]){scannotyped[name]=1 scantyped[name]=none again=1}
             }
             }
     }

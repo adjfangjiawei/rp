@@ -27,13 +27,14 @@ namespace rp {
         };
 
         constexpr OperatorInfo operators[] = {
-            {"==", BinaryOp::Equal, 1},     {"!=", BinaryOp::NotEqual, 1}, {"<", BinaryOp::Less, 2},
-            {"<=", BinaryOp::LessEqual, 2}, {">", BinaryOp::Greater, 2},   {">=", BinaryOp::GreaterEqual, 2},
-            {"+", BinaryOp::Add, 3}, {"-", BinaryOp::Sub, 3}, {"*", BinaryOp::Mul, 4},
-            {"/", BinaryOp::Div, 4},        {"//", BinaryOp::IntDiv, 4},   {"%", BinaryOp::Mod, 4},
+            {"||", BinaryOp::Or, 0},         {"&&", BinaryOp::And, 1},
+            {"==", BinaryOp::Equal, 2},     {"!=", BinaryOp::NotEqual, 2}, {"<", BinaryOp::Less, 3},
+            {"<=", BinaryOp::LessEqual, 3}, {">", BinaryOp::Greater, 3},   {">=", BinaryOp::GreaterEqual, 3},
+            {"+", BinaryOp::Add, 4}, {"-", BinaryOp::Sub, 4}, {"*", BinaryOp::Mul, 5},
+            {"/", BinaryOp::Div, 5},        {"//", BinaryOp::IntDiv, 5},   {"%", BinaryOp::Mod, 5},
         };
 
-        constexpr int comparison = 2;  // < <= > >= 的优先级
+        constexpr int comparison = 3;  // < <= > >= 的优先级
 
         const OperatorInfo* findOperator(const Token& token) {
             for (const OperatorInfo& info : operators) {
@@ -48,7 +49,7 @@ namespace rp {
 
         bool isVariable(const Token& token) {
             if (token.kind != TokenKind::Word) return false;
-            for (const char* reserved : {"print", "json", "while", "if", "else", "bind", "unbind", "global", "struct", "enum", "import", "meta", "extern", "true", "false", "null", "none", "module", "as", "unimport"}) {
+            for (const char* reserved : {"print", "json", "while", "if", "else", "bind", "unbind", "global", "struct", "enum", "import", "meta", "extern", "true", "false", "null", "none"}) {
                 if (token.text == reserved) return false;
             }
             return true;
@@ -440,7 +441,7 @@ namespace rp {
                         parseUnimport();
                         continue;
                     }
-                    if (peek().isWord("module")) {
+                    if (isModuleDecl()) {
                         if (blocks > 0 || inits > 0 || current || structure || !modules) fail("module 只能写在文件的最外层");
                         parseModuleDecl(nullptr, false);
                         for (Stmt& stmt : modules->pending) statements.push_back(std::move(stmt));
@@ -544,7 +545,7 @@ namespace rp {
             }
 
             Stmt parseStatement() {
-                if (peek().isWord("module")) fail("module 只能写在文件的最外层");
+                if (isModuleDecl()) fail("module 只能写在文件的最外层");
                 if (peek().isWord("unimport")) fail("unimport 只能写在文件的最外层");
                 if (peek().isWord("print")) {
                     next();
@@ -837,7 +838,7 @@ namespace rp {
                             if (nested->name == type->name) throw Error(location, "枚举 '" + type->name + "' 已定义");
                         for (const StructDef::Field& field : outer->fields)
                             if (field.name == type->name) throw Error(location, "'" + type->name + "' 已是结构体的成员");
-                        if (outer->findOwn(type->name)) throw Error(location, "'" + type->name + "' 已是函数的名字");
+                        if (outer->findOwn(type->name)) throw Error(location, "'" + type->name + (outer != module && !outer->isModule ? "' 已是结构体的成员" : "' 已是函数的名字"));
                     }
                     define(type->name, {nullptr, nullptr, type, {}}, location);
                 }
@@ -893,7 +894,7 @@ namespace rp {
                         if (nested->name == definition->name) throw Error(peek().location, "'" + definition->name + "' 已是枚举的名字");
                     for (const StructDef::Field& field : outer->fields)
                         if (field.name == definition->name) throw Error(peek().location, "'" + definition->name + "' 已是结构体的成员");
-                    if (outer->findOwn(definition->name)) throw Error(peek().location, "'" + definition->name + "' 已是函数的名字");
+                    if (outer->findOwn(definition->name)) throw Error(peek().location, "'" + definition->name + (outer != module && !outer->isModule ? "' 已是结构体的成员" : "' 已是函数的名字"));
                 }
                 define(definition->name, {nullptr, definition, nullptr, {}}, peek().location);
                 index += unnamed ? 3 : 1;
@@ -1229,7 +1230,10 @@ namespace rp {
             }
 
             // unimport hello：此后 hello 失效；unimport hello.hello：只让内层的 hello 失效，外层的其他成员仍可用
-            bool isUnimport() const { return peek().isWord("unimport"); }
+            bool isUnimport() const { return peek().isWord("unimport") && isVariable(peek(1)); }
+
+            // module 名{...} 的形态才算模块声明；其余位置的 module 仍是普通变量名
+            bool isModuleDecl() const { return peek().isWord("module") && isVariable(peek(1)) && peek(2).is("{"); }
 
             void parseUnimport() {
                 if (blocks > 0 || inits > 0 || current || structure != module || !modules) fail("unimport 只能写在文件的最外层");
@@ -1434,7 +1438,7 @@ namespace rp {
                         throw Error(arrow.location, "定义在结构体中的结构体和枚举总是公有的");
                     }
                 }
-                if (peek().isWord("module")) {
+                if (isModuleDecl()) {
                     if (&definition == module) return parseModuleDecl(nullptr, isPublic);
                     if (!definition.isModule) fail("module 只能写在模块中");
                     return parseModuleDecl(&definition, isPublic);
@@ -2727,7 +2731,7 @@ namespace rp {
                 if (isFlow(peek())) {
                     parsePrefix(flow);
                 } else {
-                    flow.first = parseBinary(1);
+                    flow.first = parseBinary(0);
                 }
                 bool path = std::holds_alternative<Path>(flow.first->node);
                 bool targets = isTargets(*flow.first);
@@ -2741,7 +2745,7 @@ namespace rp {
                         bool operand = sameLine && startsOperand();
                         if (!path && !targets) throw Error(location, "'←' 的左侧必须是变量");
                         if (operand) {
-                            flow.steps.push_back({FlowStep::Take, parseBinary(1)});
+                            flow.steps.push_back({FlowStep::Take, parseBinary(0)});
                             path = std::holds_alternative<Path>(flow.steps.back().operand->node);
                             targets = false;
                         } else {

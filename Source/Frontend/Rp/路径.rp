@@ -11,7 +11,7 @@ struct 路径↑字节.字节{
         r=-1
         if kindof(v)=="struct"{
             cur=v["type"]
-            while (cur!=none)*(r<0){if has(cur["methods"],name){r=cur["methods"][name]} cur=cur["base"]}
+            while (cur!=none)&&(r<0){if has(cur["methods"],name){r=cur["methods"][name]} cur=cur["base"]}
         }
     }
 
@@ -32,7 +32,7 @@ struct 路径↑字节.字节{
         if seg[0]==2{
             s=seg[1] neg=starts(s,"-") digits=s if neg{digits=slice(s,1,len(s))}
             limit="9223372036854775807" if neg{limit="9223372036854775808"}
-            big=(len(digits)>19)+((len(digits)==19)*(digits>limit)>0)>0
+            big=(len(digits)>19)||((len(digits)==19)&&(digits>limit))
             if len(digits)==0{big=1}
             if big{
                 if neg{r=-9223372036854775807-1} else{r=9223372036854775807}
@@ -49,16 +49,16 @@ struct 路径↑字节.字节{
         if place["byte"]{
             b=place["cell"][0]
             t=subok(place["pos"],b["first"]) r=0
-            if (t[0]!=0)*((t[1]>=0)*(t[1]<len(b["data"]))>0){r=b["data"][t[1]]}
+            if (t[0]!=0)&&((t[1]>=0)&&(t[1]<len(b["data"]))){r=b["data"][t[1]]}
         } else place["cell"]!=none{r=place["cell"][0]}
         else{
             segs=pth["segs"]
-            if (len(segs)>0)*(segs[len(segs)-1][0]==1){r=""} else{r=0}
+            if (len(segs)>0)&&(segs[len(segs)-1][0]==1){r=""} else{r=0}
         }
     }
 
 
-    ↑ referstokey seg ↓,mbr ↓,r ↑{r=(seg[0]==1)+((seg[0]==0)*(mbr[3]!=0)*(mbr[2]==seg[1]))>0}
+    ↑ referstokey seg ↓,mbr ↓,r ↑{r=(seg[0]==1)||((seg[0]==0)&&(mbr[3]!=0)&&(mbr[2]==seg[1]))}
 
 
     ↑ findmember obj ↓,seg ↓,loc ↓,r ↑{
@@ -78,14 +78,14 @@ struct 路径↑字节.字节{
         k=kindof(cont) r=noneplace()
         if k=="tuple"{
             pos=indexof(seg,loc)
-            if (pos>=0)*(pos<len(cont["items"])){r={"cell":cont["items"][pos],"key":0,"json":1,"byte":0,"pos":0,"slot":["item",cont["items"],pos]}}
+            if (pos>=0)&&(pos<len(cont["items"])){r={"cell":cont["items"][pos],"key":0,"json":1,"byte":0,"pos":0,"slot":["item",cont["items"],pos]}}
             else create{fail(loc,"元组的项数固定，没有下标 '"+seg[1]+"'")}
         } else k=="arr"{
             pos=indexof(seg,loc) size=len(cont["items"]) first=cont["first"]
             t=subok(pos,first) offset=t[1] overflow=t[0]==0
-            if (overflow)+(offset<0)+(offset>=size)>0{
+            if overflow||(offset<0)||(offset>=size){
                 if create==0{r=noneplace()} else{
-                    if (overflow)+(offset<-1000000)+(offset-size>1000000)>0{fail(loc,"数组下标 '"+seg[1]+"' 离已有元素太远")}
+                    if overflow||(offset<-1000000)||(offset-size>1000000){fail(loc,"数组下标 '"+seg[1]+"' 离已有元素太远")}
                     items=cont["items"]
                     while offset<0{
                         items←←←none j=len(items)-1
@@ -101,9 +101,9 @@ struct 路径↑字节.字节{
             if seg[0]!=0{fail(loc,"结构体 "+ty["name"]+" 的变量应写作 '.名字'")}
             f=findfield(ty,seg[1])
             if f==none{fail(loc,"结构体 "+ty["name"]+" 没有变量 '"+seg[1]+"'")}
-            if (f[1]==0)*sametype(f[2],currenttype())==0{fail(loc,"'"+seg[1]+"' 是结构体 "+f[2]["name"]+" 的私有变量")}
+            if (f[1]==false||f[1]==0)&&sametype(f[2],currenttype())==false{fail(loc,"'"+seg[1]+"' 是结构体 "+f[2]["name"]+" 的私有变量")}
             r={"cell":cont["fields"][seg[1]],"key":0,"json":0,"byte":0,"pos":0,"slot":["field",cont["fields"],seg[1]]}
-        } else (k=="cpp")*(create==0){
+        } else (k=="cpp")&&(create==0){
             ckey=str(cont["id"])+":"+seg[1] cell=none
             if has(cppcells,ckey){cell=cppcells[ckey]}
             if cell==none{cell=newcell(0) cppcells[ckey]=cell cppserial[str(cell[6])]=[cont["id"],seg[1]]}
@@ -124,10 +124,10 @@ struct 路径↑字节.字节{
 
     ↑ walk place ↓,created ↓,pth ↓,create ↓,toValue ↓,r ↑{
         segs=pth["segs"] loc=pth["loc"] r=place i=0 bad=0
-        while (i<len(segs))*(bad==0){
+        while (i<len(segs))&&(bad==0){
             seg=segs[i] last=i==len(segs)-1
             cell=r["cell"]
-            if ((created!=0)+(cell[0]==none)>0){
+            if ((created!=0)||(cell[0]==none)){
                 if create==0{bad=1}
                 else{
                     if seg[0]==2{cell[0]=newarrv(0)} else{cell[0]=newobjv()}
@@ -137,10 +137,10 @@ struct 路径↑字节.字节{
                 cont=cell[0]
                 if kindof(cont)=="bytes"{
                     pos=indexof(seg,loc)
-                    if last==0{fail(loc,"单个字节是整数，没有下标")}
+                    if last==false{fail(loc,"单个字节是整数，没有下标")}
                     t=subok(pos,cont["first"])
-                    outside=(t[0]==0)+((t[1]<0)+(t[1]>=len(cont["data"]))>0)
-                    if (outside>0)*(create==0){bad=1}
+                    outside=(t[0]==0)||((t[1]<0)||(t[1]>=len(cont["data"])))
+                    if outside&&(create==0){bad=1}
                     else{r={"cell":cell,"key":0,"json":0,"byte":1,"pos":pos,"slot":["none",none,none]}}
                 } else{
                     nxt=descend(cont,seg,loc,0)
@@ -150,18 +150,18 @@ struct 路径↑字节.字节{
                     }
                     created=creatednow
                     if bad==0{
-                        if (create!=0)*(kindof(cont)=="obj")*has(cont,"watch"){
+                        if (create!=0)&&(kindof(cont)=="obj")&&has(cont,"watch"){
                             mbr=findmember(cont,seg,loc)
                             inner=none
-                            if (mbr!=none)*(kindof(mbr[1][0])=="obj"){inner=mbr[1][0]}
+                            if (mbr!=none)&&(kindof(mbr[1][0])=="obj"){inner=mbr[1][0]}
                             live=[cont,totext(mbr[0][0],loc)]
                             show=0
-                            if last!=0{show=1}
-                            if inner==none{show=1} else has(inner,"watch")==0{show=1}
-                            if (nxt["key"]!=0)*(last!=0)*(toValue==0){noteobj(cont,none,loc)}
+                            if last{show=1}
+                            if inner==none{show=1} else has(inner,"watch")==false{show=1}
+                            if (nxt["key"]!=0)&&last&&(toValue==0){noteobj(cont,none,loc)}
                             else show{noteobj(cont,live[1],loc)}
                         }
-                        if (nxt["key"]!=0)*((toValue!=0)+(last==0)>0){
+                        if (nxt["key"]!=0)&&((toValue!=0)||(last==false)){
                             mbr=findmember(cont,seg,loc)
                             nxt={"cell":mbr[1],"key":0,"json":1,"byte":0,"pos":0,"slot":["member",mbr,1]}
                         }
@@ -189,7 +189,7 @@ struct 路径↑字节.字节{
 
     ↑ readpath pth ↓,r ↑{
         place=locate(pth,0,0)
-        if (pathderef(pth)>0)*(place["cell"]!=none)*(place["byte"]==0)*(place["key"]==0){
+        if (pathderef(pth)>0)&&(place["cell"]!=none)&&(place["byte"]==0)&&(place["key"]==0){
             cell=place["cell"] ensureptrfields(cell)
             if pathderef(pth)>cell[7]{cell[7]=pathderef(pth)}
             r=followpointerop(cell,pathderef(pth))[0]
@@ -199,14 +199,14 @@ struct 路径↑字节.字节{
 
     ↑ copyofpath pth ↓,r ↑{
         place=locate(pth,0,0)
-        if (pathderef(pth)>0)*(place["cell"]!=none)*(place["byte"]==0)*(place["key"]==0){
+        if (pathderef(pth)>0)&&(place["cell"]!=none)&&(place["byte"]==0)&&(place["key"]==0){
             cell=place["cell"] ensureptrfields(cell)
             if pathderef(pth)>cell[7]{cell[7]=pathderef(pth)}
             cl=followpointerop(cell,pathderef(pth))
-            if iscontainer(cl[0])==0{r=cl[0]} else{cp=newcell(0) copyinto(cp,cl,pth["loc"]) r=cp[0]}
+            if iscontainer(cl[0])==false{r=cl[0]} else{cp=newcell(0) copyinto(cp,cl,pth["loc"]) r=cp[0]}
         } else{
             v=valueat(place,pth)
-            if (place["cell"]==none)+(place["byte"])+(iscontainer(v)==0){r=v}
+            if (place["cell"]==none)||(place["byte"])||(iscontainer(v)==false){r=v}
             else{cl=newcell(0) copyinto(cl,place["cell"],pth["loc"]) r=cl[0]}
         }
     }
@@ -220,7 +220,7 @@ struct 路径↑字节.字节{
     ↑ slotlistop s ↓,r ↑{r={"pth":none,"val":0,"slots":s}}
 
 
-    ↑ hasslotsop op ↓,r ↑{r=0 if op["slots"]!=none{r=len(op["slots"])>0}}
+    ↑ hasslotsop op ↓,r ↑{r=false if op["slots"]!=none{r=len(op["slots"])>0}}
 
 
     ↑ iscomputedop segs ↓,r ↑{
@@ -237,7 +237,7 @@ struct 路径↑字节.字节{
     }
 
 
-    ↑ sametype a ↓,b ↓,r ↑{r=0 if (a==none)==(b==none){r=1 if a!=none{r=a["id"]==b["id"]}}}
+    ↑ sametype a ↓,b ↓,r ↑{r=false if (a==none)==(b==none){r=true if a!=none{r=a["id"]==b["id"]}}}
 
 
     ↑ currenttype r ↑{r=none if len(frames){r=frames[len(frames)-1]["scope"]["type"]}}
@@ -248,12 +248,12 @@ struct 路径↑字节.字节{
         // 返回 [变量表,表种类]，种类：g 全局、l 局部、f 实例字段、s 专有
         if ends(name,"#"){r=[globals,"g"]} else{
             r=none i=len(saved)
-            while (r==none)*(i>0){ i↓ lv=saved[i] if (lv["depth"]==len(frames))*(lv["scope"]!=none)*has(lv["scope"]["staticnames"],name){r=[lv["scope"]["statics"],"s"]} }
+            while (r==none)&&(i>0){ i↓ lv=saved[i] if (lv["depth"]==len(frames))&&(lv["scope"]!=none)&&has(lv["scope"]["staticnames"],name){r=[lv["scope"]["statics"],"s"]} }
             if r==none{
                 if len(frames)==0{r=[globals,"g"]} else{
                     fr=frames[len(frames)-1] sc=fr["scope"]
                     if has(sc["staticnames"],name){r=[sc["statics"],"s"]}
-                    else (fr["self"]!=none)*has(sc["members"],name){r=[fr["self"]["fields"],"f"]}
+                    else (fr["self"]!=none)&&has(sc["members"],name){r=[fr["self"]["fields"],"f"]}
                     else has(sc["captured"],name){r=[sc["captured"][name]["statics"],"s"]}
                     else has(sc["outer"],name){r=[globals,"g"]}
                     else{r=[fr["locals"],"l"]}
@@ -273,7 +273,7 @@ struct 路径↑字节.字节{
     ↑ noteobj obj ↓,key ↓,loc ↓{
         if notifying==0{
             same=0
-            if len(changes)>0{lc=changes[len(changes)-1] if (lc[0]["#uid"]==obj["#uid"])*(lc[1]==key){same=1}}
+            if len(changes)>0{lc=changes[len(changes)-1] if (lc[0]["#uid"]==obj["#uid"])&&(lc[1]==key){same=1}}
             if same==0{changes←←←[obj,key,loc]}
         }
     }
@@ -292,14 +292,14 @@ struct 路径↑字节.字节{
         while i<steps{
             v=r[0]
             if kindof(v)=="ptr"{
-                if has(v,"weak")*(weakalive(v)==0){
+                if has(v,"weak")&&(weakalive(v)==false){
                     fresh=newcell(none) r[0]={"#类":"ptr","target":fresh,"depth":v["depth"],"alloc":1} r=fresh
                 }
                 else if v["target"]!=none{r=v["target"]}
                 else{
                     fresh=newcell(none) r[0]={"#类":"ptr","target":fresh,"depth":v["depth"],"alloc":1} r=fresh
                 }
-            } else (v==none)*(celldepth(r)>0){
+            } else (v==none)&&(celldepth(r)>0){
                 fresh=newcell(none) r[0]={"#类":"ptr","target":fresh,"depth":r[7],"alloc":1} r=fresh
             } else{
                 fresh=newcell(v) r[0]={"#类":"ptr","target":fresh,"depth":1,"alloc":1}
@@ -313,15 +313,15 @@ struct 路径↑字节.字节{
 
 
     ↑ localize name ↓{
-        if (localizing>0)*(ends(name,"#")==0){
+        if (localizing>0)&&(ends(name,"#")==false){
             s=varscope(name) scope=s[0] kind=s[1]
-            proceed=(kind=="g")+(kind=="l")+(kind=="f")
+            proceed=(kind=="g")||(kind=="l")||(kind=="f")
             if proceed>0{
                 level=-1 idx=len(saved)-1 found=0
-                while (idx>=0)*(found==0){
+                while (idx>=0)&&(found==0){
                     entries=saved[idx]["entries"] j=0
                     while j<len(entries){
-                        if (entries[j][1]==name)*(接口.系统.samehandle(entries[j][0],scope)){found=1}
+                        if (entries[j][1]==name)&&(接口.系统.samehandle(entries[j][0],scope)){found=1}
                         j↑
                     }
                     if found==0{
@@ -331,14 +331,14 @@ struct 路径↑字节.字节{
                 }
                 if level>=0{
                     skip=0
-                    if (len(frames)>saved[level]["depth"])*(kind=="l"){skip=1}
-                    if (len(frames)>saved[level]["depth"])*(kind=="f"){
+                    if (len(frames)>saved[level]["depth"])&&(kind=="l"){skip=1}
+                    if (len(frames)>saved[level]["depth"])&&(kind=="f"){
                         if saved[level]["depth"]==0{skip=1}
                         else{
                             os=frames[saved[level]["depth"]-1]["self"]
                             cs=frames[len(frames)-1]["self"]
                             same=0
-                            if (os!=none)*(cs!=none){if os["#uid"]==cs["#uid"]{same=1}}
+                            if (os!=none)&&(cs!=none){if os["#uid"]==cs["#uid"]{same=1}}
                             if same==0{skip=1}
                         }
                     }
@@ -422,7 +422,7 @@ struct 路径↑字节.字节{
         ff=接口.系统.structfields(v) i=0
         while i<len(ff){
             got=接口.系统.memberof(v,ff[i][0])
-            if (len(got)>1)*got[0]{r["fields"][ff[i][0]]=newcell(importv2(got[1]))}
+            if (len(got)>1)&&got[0]{r["fields"][ff[i][0]]=newcell(importv2(got[1]))}
             i↑
         }
     }
@@ -434,9 +434,9 @@ struct 路径↑字节.字节{
         if has(structnames,nm){r=structnames[nm]}
         else{
             ids=keys(树.nodes) i=0
-            while (i<len(ids))*(r==none){
+            while (i<len(ids))&&(r==none){
                 t=树.nodes[ids[i]]
-                if (t[0]=="构")*(t[4]==nm){r=typeofstruct(int(ids[i]))}
+                if (t[0]=="构")&&(t[4]==nm){r=typeofstruct(int(ids[i]))}
                 i↑
             }
             if r!=none{structnames[nm]=r}
@@ -466,7 +466,7 @@ struct 路径↑字节.字节{
             while i:0→len(t[6]){ty["fields"][len(ty["fields"])]=[t[6][i][0],t[6][i][1],ty]}
             init=t[10] if len(树.nodes[init][12]){ty["init"]=init ty["scope"]=scopeof(init)}
             while i:0→len(t[7]){ty["methods"][树.nodes[t[7][i]][4]]=t[7][i]}
-            if (t[4]!="")*(has(structnames,t[4])==0){structnames[t[4]]=ty}
+            if (t[4]!="")&&(has(structnames,t[4])==false){structnames[t[4]]=ty}
         }
     }
 

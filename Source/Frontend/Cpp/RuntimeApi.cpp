@@ -182,6 +182,37 @@ void rp_segment(Path* path, int kind, const char* text, long long size) {
     path->segments.push_back({static_cast<Segment::Kind>(kind), {text, static_cast<size_t>(size)}});
 }
 
+// 路径描述表（必须是下面的布局，与生成器输出的 %rp.pathdesc / %rp.segdesc 一致）：
+// 程序里成千上万条路径若逐条生成构造代码会让一个函数膨胀到难以编译，
+// 改为数据表，程序开始时一次建好，依次存入各自的全局变量槽。
+struct RpPathSegmentDesc {
+    const char* text;
+    long long size;
+    int kind;
+    int reserved;
+};
+struct RpPathDesc {
+    const char* name;
+    long long size;
+    int line;
+    int column;
+    int derefDepth;
+    int unsafe;
+    int unique;
+    int weak;
+    const RpPathSegmentDesc* segments;
+    long long segmentCount;
+};
+void rp_init_paths(const RpPathDesc* paths, Path*** slots, long long count) {
+    for (long long i = 0; i < count; ++i) {
+        const RpPathDesc& desc = paths[i];
+        Path* path = rp_path(desc.name, desc.size, desc.line, desc.column, desc.derefDepth, desc.unsafe, desc.unique, desc.weak);
+        for (long long j = 0; j < desc.segmentCount; ++j)
+            rp_segment(path, desc.segments[j].kind, desc.segments[j].text, desc.segments[j].size);
+        *slots[i] = path;
+    }
+}
+
 // 函数和语句的作用域，也在程序开始时建立
 Runtime::Scope* rp_scope() { return program->runtime.newScope(); }
 void rp_scope_outer(Runtime::Scope* scope, const char* name, long long size) {

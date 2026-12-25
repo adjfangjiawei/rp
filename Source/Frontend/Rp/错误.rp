@@ -5,7 +5,7 @@ struct 错误{
     ↑
     bad=none            // 第一个错误 [文件,行,列,原因]
 
-    ↑ locof id ↓,r ↑{t=树.nodes[id] r=[t[1],t[2],t[3]] if (t[0]=="名")*(len(t)>6){r=[t[1],t[6],t[7]]}}  // 名节点的位置重写见 生成.exact
+    ↑ locof id ↓,r ↑{t=树.nodes[id] r=[t[1],t[2],t[3]] if (t[0]=="名")&&(len(t)>6){r=[t[1],t[6],t[7]]}}  // 名节点的位置重写见 生成.exact
 
 
     ↑ nodeloc t ↓,r ↑{r=[t[1],t[2],t[3]]}
