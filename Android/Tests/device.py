@@ -140,6 +140,9 @@ adb('shell', 'input', 'keyevent', 'BACK')
 time.sleep(1)
 if any('程序结束' in word for node in nodes() for word in words(node)):
     adb('shell', 'input', 'keyevent', 'BACK')  # 第一次只收起了键盘
+    time.sleep(1)
+if not find('☰'):  # 两次返回把应用关了的话，重新打开（文件会恢复）
+    adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/rp.ide.MainActivity')
 tap(wait('☰', '返回编辑器'))
 tap(wait('📁 示例', '文件列表'))
 entry = scroll_into_view('界面.rp', '示例目录')
