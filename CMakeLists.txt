@@ -12,7 +12,7 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 # 标准库用 rp 和 extern "cpp" 写成，由 rpembed 嵌入。后面列出的较大，另成一部分，用到时才解析；
 # 基结构体所在的文件在前，C++ 部分只能使用排在前面的
 set(RP_BASIC_LIBRARY 基础 压缩 数学 字符串 容器 JSON 时间 文件 工作簿)
-set(RP_EXTRA_LIBRARY 网络 图像 界面 插件)
+set(RP_EXTRA_LIBRARY 网络 图像 界面 插件 数据库)
 list(TRANSFORM RP_BASIC_LIBRARY REPLACE "(.+)" "${CMAKE_SOURCE_DIR}/Library/\\1.rp")
 list(TRANSFORM RP_EXTRA_LIBRARY REPLACE "(.+)" "${CMAKE_SOURCE_DIR}/Library/\\1.rp")
 set(RP_EMBED_SOURCES ${CMAKE_SOURCE_DIR}/Source/Frontend/Runtime/Embed.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Runtime/CppParser.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Runtime/Error.cpp)
