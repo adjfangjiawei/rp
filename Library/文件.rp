@@ -263,15 +263,15 @@ copy from ↓,to ↓{write(to,readbytes(from))}
 
 // 路径规范化（只在字符串上化简，不看磁盘）：去掉冗余的 / 与 .，.. 往回消，相对路径开头的 .. 保留
 normpath path ↓,r ↑{
-    _text(path) c=array(path) p=split(path,"/") out=[] abs=0 trail=0
-    if len(c){abs=c[0]=="/" trail=c[len(c)-1]=="/"}
+    _text(path) p=split(path,"/") out=[] abs=0 trail=0
+    if len(path){abs=path[0]=="/" trail=path[len(path)-1]=="/"}
     if len(p)>1{if p[len(p)-1]=="."{trail=1}}
     while i:0→len(p){
         if (p[i]!=".")*(p[i]!=""){
             if p[i]==".."{if (len(out)>0)*(last(out)!=".."){out→→} else abs==0{out←←←".."}} else{out←←←p[i]}
         }
     }
-    r=join(out,"/") if abs{r="/"+r} ra=array(r) if trail*(len(ra)>0)*(ra[len(ra)-1]!="/"){r=r+"/"}
+    r=join(out,"/") if abs{r="/"+r} if trail*(len(r)>0)*(r[len(r)-1]!="/"){r=r+"/"}
 }
 
 // 路径的各个部分：最后一个 / 之前和之后，以及扩展名（含点号）

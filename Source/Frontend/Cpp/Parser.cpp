@@ -2375,7 +2375,7 @@ namespace rp {
 
             ExprPtr parseAtom() {
                 const Token& token = peek();
-                if (token.kind == TokenKind::Number) return parseNumber("");
+                if (token.kind == TokenKind::Number) return parseSuffix(parseNumber(""));
                 if (token.isWord("address") && peek(1).is("(") && !peek(1).spaced) {
                     const Location location = next().location;
                     next();
@@ -2386,9 +2386,9 @@ namespace rp {
                 if (isCall()) return parseCall();
                 if (isStatic()) return parseStatic();
                 if (isVariable(token)) return parseSuffix(makeExpr(token.location, parsePath()));
-                if (token.is("{")) return isObject() ? parseObject() : parseSet();
-                if (token.is("[")) return parseArray();
-                if (token.is("@")) return parseTuple();
+                if (token.is("{")) return parseSuffix(isObject() ? parseObject() : parseSet());
+                if (token.is("[")) return parseSuffix(parseArray());
+                if (token.is("@")) return parseSuffix(parseTuple());
                 if (isArrow(token)) fail("'" + token.text + "' 不能写在变量前面");
                 if (isFlow(token)) fail("'" + token.text + "' 不能写在这里");
                 if (accept("(")) {
@@ -2397,7 +2397,7 @@ namespace rp {
                     ExprPtr inner = parseExpression();
                     inTuple = outer;
                     expect(")");
-                    return inner;
+                    return parseSuffix(std::move(inner));
                 }
 
                 if (token.isWord("meta")) return parseMeta();
@@ -2413,7 +2413,7 @@ namespace rp {
                 if (token.isWord("global")) fail("global 只能写在语句的开头；写在条件中时，须在 ';' 之前");
                 if (!literal) fail("此处应为表达式");
                 next();
-                return makeExpr(token.location, LiteralExpr{std::move(*literal)});
+                return parseSuffix(makeExpr(token.location, LiteralExpr{std::move(*literal)}));
             }
 
             // extern "cpp"{…}：C++ 代码，得到其中用 exportrp 导出的函数。"cpp" 后还可以有给编译器的选项

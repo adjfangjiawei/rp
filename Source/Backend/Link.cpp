@@ -185,8 +185,41 @@ namespace rp::backend {
 
         void linkShared(const fs::path& object, const fs::path& output, const std::vector<fs::path>& extra) {
             std::vector<std::vector<std::string>> commands;
-            std::vector<std::string> options = {"-shared", "--eh-frame-hdr", "-z", "noexecstack", "-z", "max-page-size=16384", "-s", object};
+            if (!std::getenv("RP_LD")) {
+                // 先用编译器驱动链接：它提供 crtbegin 的 __dso_handle，生成的程序卸载时能正常析构全局量
+                for (std::vector<std::string>& command : compilerCommands()) {
+                    std::vector<std::string> withVersion = command;
+                    // zig 这类驱动默认不链 C++ 标准库（还把 -lstdc++ 换成自备的 libc++），生成的程序里要有它：用带版本的库名先试
+                    for (const char* library : {"-l:libstdc++.so.6", "-lstdc++"}) {
+                        std::vector<std::string> attempt = withVersion;
+                        attempt.push_back("-shared");
+                        attempt.push_back(object.string());
+                        for (const fs::path& one : extra) attempt.push_back(one.string());
+                        attempt.push_back(library);
+                        attempt.insert(attempt.end(), {"-o", output.string()});
+                        commands.push_back(std::move(attempt));
+                    }
+                }
+            }
+            // 再直接用 ld 链接：这时没有 crt 提供 __dso_handle，补一个弱定义的对象（能链能跑，但程序的析构可能不跑）
+            WorkingDirectory stubDirectory;
+            fs::path stubObject;
+            {
+                writeFile(stubDirectory.path / "handle.cpp",
+                          "extern \"C\" __attribute__((weak, visibility(\"hidden\"))) void* __dso_handle = nullptr;\n");
+                stubObject = stubDirectory.path / "handle.o";
+                auto stubCommands = compilerCommands();
+                bool built = false;
+                if (!stubCommands.empty()) {
+                    auto& command = stubCommands[0];
+                    command.insert(command.end(), {"-c", (stubDirectory.path / "handle.cpp").string(), "-o", stubObject.string()});
+                    built = runProgram(command, (stubDirectory.path / "log").string()) == 0;
+                }
+                if (!built) stubObject.clear();
+            }
+            std::vector<std::string> options = {"-shared", "--eh-frame-hdr", "-z", "noexecstack", "-z", "max-page-size=16384", "-s", object, "-lstdc++"};
             for (const fs::path& one : extra) options.push_back(one.string());
+            if (!stubObject.empty()) options.push_back(stubObject.string());
             options.insert(options.end(), {"-o", output});
             std::vector<std::string> linkers;
             if (const std::string linker = chosen("RP_LD"); !linker.empty()) {

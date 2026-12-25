@@ -115,9 +115,9 @@ endif()
 
 # 编译出的程序是动态库，使用执行它的程序中的 rp_*
 set(RP_EXPORTS ${CMAKE_BINARY_DIR}/exports.txt)
-file(WRITE ${RP_EXPORTS} "{ rp_*; _ZN2rp*; _ZNK2rp*; };\n")
+file(WRITE ${RP_EXPORTS} "{ rp_*; _ZN2rp*; _ZNK2rp*; _ZGV*; _ZTV*; _ZTI*; _ZTS*; _ZTT*; };\n")
 set(RP_EXPORTS_VERSION ${CMAKE_BINARY_DIR}/exports-version.txt)
-file(WRITE ${RP_EXPORTS_VERSION} "{ global: rp_*; _ZN2rp*; _ZNK2rp*; local: *; };\n")
+file(WRITE ${RP_EXPORTS_VERSION} "{ global: rp_*; _ZN2rp*; _ZNK2rp*; _ZGV*; _ZTV*; _ZTI*; _ZTS*; _ZTT*; local: *; };\n")
 # 探测链接器是否支持 --dynamic-list（zig 的链接器不支持，改用版本脚本达到同样限制）
 set(RP_DYNAMIC_LIST_OK ON)
 if(NOT CMAKE_CROSSCOMPILING)

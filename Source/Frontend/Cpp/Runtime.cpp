@@ -182,6 +182,43 @@ namespace rp {
             bytes.set(static_cast<size_t>(offset), byte);
         }
 
+        // ---- 字符串的字符：按字符下标，与 array() 的元素一致 ----
+
+        std::size_t textCharSize(std::string_view text) {
+            const std::size_t size = rp_bridge::characterSize(text);
+            return size == 0 ? 1 : size;  // 不是 UTF-8 时按单个字节算
+        }
+
+        std::size_t textCharCount(std::string_view text) {
+            std::size_t count = 0;
+            while (!text.empty()) {
+                text.remove_prefix(textCharSize(text));
+                ++count;
+            }
+            return count;
+        }
+
+        // 第 position 个字符的字节范围（假设在范围内）
+        std::pair<std::size_t, std::size_t> textCharRange(std::string_view text, std::size_t position) {
+            std::size_t at = 0;
+            for (std::size_t i = 0; i < position; ++i) at += textCharSize(text.substr(at));
+            return {at, at + textCharSize(text.substr(at))};
+        }
+
+        // 把第 position 个字符换成 value 的第一个字符；value 是字符串的第一个字符，空则删去该字符，none 也删去
+        void setTextChar(std::string& text, long long position, const Value& value, Location location) {
+            std::string replacement;
+            if (!value.isNone()) {
+                auto* other = std::get_if<std::string>(&value.data);
+                if (!other) {
+                    throw Error(location, std::string("字符串的字符应为字符串，不能是") + value.typeName());
+                }
+                if (!other->empty()) replacement = other->substr(0, textCharSize(*other));
+            }
+            const auto [begin, end] = textCharRange(text, static_cast<std::size_t>(position));
+            text.replace(begin, end - begin, replacement);
+        }
+
         // 字节，以及可以接在字节后面的字符串，none 是空的
         std::optional<std::string_view> contentOf(const Value& value) {
             if (Bytes* bytes = value.bytes()) return bytes->view();
@@ -853,7 +890,11 @@ namespace rp {
             const bool existing = locate(*argument.path, false).ref;
             const Place place = locate(*argument.path, true);
             if (place.byte) {
-                setByte(*(*place.ref)->value.bytes(), place.position, current->value, frame.location);
+                if (Bytes* bytes = (*place.ref)->value.bytes()) {
+                    setByte(*bytes, place.position, current->value, frame.location);
+                } else {
+                    setTextChar(std::get<std::string>((*place.ref)->value.data), place.position, current->value, frame.location);
+                }
                 continue;
             }
             if (isInside(place)) current->value = toJsonItem(current->value);
@@ -1240,7 +1281,7 @@ namespace rp {
         // 与 bind 字面量一样，总是取右侧的值
         live = nullptr;
         const Place place = locate(target, true);
-        if (place.byte) throw Error(target.location, "单个字节不能绑定");
+        if (place.byte) throw Error(target.location, std::holds_alternative<std::string>((*place.ref)->value.data) ? "单个字符不能绑定" : "单个字节不能绑定");
         const Ref cell = memberCell(std::move(value), place.json);
         checkKey(**place.ref, cell->value, target.location);
         *place.ref = cell;
@@ -1839,7 +1880,7 @@ namespace rp {
     Value Runtime::access(Value base, const Path& path) {
         // 元组按数组取其中一项
         Ref root = makeCell(toJsonItem(std::move(base)));
-        if (!root->value.isContainer()) {
+        if (!root->value.isContainer() && !std::holds_alternative<std::string>(root->value.data)) {
             throw Error(path.location, std::string("无法从") + root->value.typeName() +
                                            "中取元素。'↑' 优先于 '.'，要加上元素请写成 a↑(b.x)");
         }
@@ -2023,6 +2064,15 @@ namespace rp {
                 if (outside && !create) return {};
                 return {place.ref, false, false, true, position};
             }
+            if (auto* text = std::get_if<std::string>(&(*place.ref)->value.data)) {
+                const long long position = indexOf(segment, path.location);
+                if (!last) throw Error(path.location, "单个字符后面不能再取下标");
+                if (position < 0 || static_cast<std::size_t>(position) >= textCharCount(*text)) {
+                    if (!create) return {};
+                    throw Error(path.location, "字符串下标 '" + segment.text + "' 超出范围");
+                }
+                return {place.ref, false, false, true, position};
+            }
 
             Value container = (*place.ref)->value;  // 持有容器
             Place next = descend(container, segment, path.location, false);
@@ -2055,7 +2105,7 @@ namespace rp {
     Ref Runtime::link(const Path& path, bool json) {
         live = nullptr;
         const Place place = locate(path, true);
-        if (place.byte) throw Error(path.location, "单个字节不能绑定");
+        if (place.byte) throw Error(path.location, std::holds_alternative<std::string>((*place.ref)->value.data) ? "单个字符不能绑定" : "单个字节不能绑定");
         share(place);
         const Ref& cell = *place.ref;
         if (json) {
@@ -2202,9 +2252,14 @@ namespace rp {
 
     Value Runtime::valueAt(const Place& place, const Path& path) {
         if (place.byte) {
-            const Bytes& bytes = *(*place.ref)->value.bytes();
-            const long long offset = place.position - bytes.first;
-            return {offset >= 0 && offset < static_cast<long long>(bytes.size()) ? static_cast<long long>(bytes.at(static_cast<size_t>(offset))) : 0};
+            if (const Bytes* bytes = (*place.ref)->value.bytes()) {
+                const long long offset = place.position - bytes->first;
+                return {offset >= 0 && offset < static_cast<long long>(bytes->size()) ? static_cast<long long>(bytes->at(static_cast<size_t>(offset))) : 0};
+            }
+            const std::string& text = std::get<std::string>((*place.ref)->value.data);
+            if (place.position < 0 || static_cast<std::size_t>(place.position) >= textCharCount(text)) return {std::string()};
+            const auto [begin, end] = textCharRange(text, static_cast<std::size_t>(place.position));
+            return {text.substr(begin, end - begin)};
         }
         if (place.ref) return (*place.ref)->value;
         bool key = !path.segments.empty() && path.segments.back().kind == Segment::Quoted;
@@ -2216,7 +2271,11 @@ namespace rp {
         const Ref& cell = *place.ref;
         if (place.byte) {
             if (path.derefDepth > 0) cell->ptrDepth = std::max(cell->ptrDepth, path.derefDepth);
-            setByte(*cell->value.bytes(), place.position, value, path.location);
+            if (Bytes* bytes = cell->value.bytes()) {
+                setByte(*bytes, place.position, value, path.location);
+            } else {
+                setTextChar(std::get<std::string>(cell->value.data), place.position, value, path.location);
+            }
             return;
         }
         if (path.derefDepth > 0 && !place.key) {  // 写到所指的单元
@@ -2345,7 +2404,7 @@ namespace rp {
         live = nullptr;
         Place place = locate(follower, true);
         if (place.key) throw Error(follower.location, "bind 的右侧不能是键名");
-        if (place.byte) throw Error(follower.location, "单个字节不能绑定");
+        if (place.byte) throw Error(follower.location, std::holds_alternative<std::string>((*place.ref)->value.data) ? "单个字符不能绑定" : "单个字节不能绑定");
         std::swap(*place.ref, cell);
         share(place);
         sync();
