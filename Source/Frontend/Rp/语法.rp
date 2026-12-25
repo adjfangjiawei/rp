@@ -111,7 +111,7 @@ struct 解析{
     accept s ↓,r ↑{r=0 if signs[p]=s{p↑ r=1}}
     expect s ↓{if signs[p]=s{p↑} else{fail("此处应为 '"+s+"'")}}
 
-    mention name ↓,row ↓,column ↓{used[name]=1 if has(known,name)=0{known[name]=1 order←←←[name,row,column]}}
+    mention name ↓,row ↓,column ↓{used[name]=1 if known[name]{} else{known[name]=1 order←←←[name,row,column]}}
     // 去掉第 n 个以后出现的变量，返回它们
     forget n ↓,r ↑{r=[] if len(order)→n{r=slice(order,n) order=slice(order,0,n) while i:0→len(r){known→→→(r[i][0])}}}
 
@@ -176,7 +176,8 @@ struct 解析{
     lookup name ↓,s ↓,r ↑{
         r=[-1,-1,-1,-1,""] if library{if has(later,name){if texts[later[name][0]]="struct"{late(name)}}}
         while s>=0{
-            if has(tables[s],name){r=tables[s][name] s=-1} else{
+            e=tables[s][name]
+            if type(e)=="数组"{r=e s=-1} else{
                 t=owners[s] s=parents[s] if t>=0{e=nested(t,name) if e!=none{r=e s=-1}}
             }
         }
@@ -222,8 +223,8 @@ struct 解析{
     describe e ↓,r ↑{r="枚举" if e[3]>=0{r="枚举中一项"} else e[4]!=""{r="模块"} else e[0]>=0{r="函数"} else e[1]>=0{r="结构体"}}
     // 在当前作用域中加入一个定义
     define name ↓,e ↓,row ↓,column ↓{
-        if has(tables[scope],name){
-            old=tables[scope][name]
+        old=tables[scope][name]
+        if type(old)=="数组"{
             if (old[0]>=0)&&(e[0]>=0){stop(row,column,"函数 '"+name+"' 已定义；若是调用，请写成 "+name+"(...)")}
             if (old[1]>=0)&&(e[1]>=0)&&(old[4]=="")&&(e[4]==""){stop(row,column,"结构体 '"+name+"' 已定义")}
             stop(row,column,"'"+name+"' 已是"+describe(old)+"的名字")
@@ -481,7 +482,7 @@ struct 解析{
         wrapped=accept("(") a=[] outputs=0 seen={}
         while names[p]{
             x=scanname() if x[2]!=""{fail(x[2])} name=x[0]
-            if has(seen,name){fail("参数 '"+name+"' 重复")} seen[name]=1
+            if seen[name]{fail("参数 '"+name+"' 重复")} seen[name]=1
             rejectenum(name,rows[p],columns[p]) p↑(x[1])
             if arrows[p]==false{
                 hint="" if x[1]→1{hint="；紧挨着名字的 '↑' 是名字的一部分，要用空格隔开"}
@@ -610,7 +611,7 @@ struct 解析{
     // 从名字开始的变量或函数，e 是它的类型
     memberbody id ↓,public ↓,leading ↓,e ↓{
         name=texts[p] row=rows[p] column=columns[p] p↑ rejectenum(name,row,column)
-        if has(tables[scope],name){stop(row,column,"'"+name+"' 已是"+describe(tables[scope][name])+"的名字")}
+        existing=tables[scope][name] if type(existing)=="数组"{stop(row,column,"'"+name+"' 已是"+describe(existing)+"的名字")}
         overriding=(signs[p]=="↑")&&(spaces[p]==0)
         if overriding{
             if isdefinition(1,1)==false{fail("名字与 '↑' 之间要有空格，如 "+name+" ↑；'a↑{...}' 是重写基结构体的函数 a")} p↑
@@ -927,7 +928,9 @@ struct 解析{
             } else{going=0}
         }
     }
-    isfloat t ↓,r ↑{r=(has(t,".")||has(t,"e")||has(t,"E"))}
+    isfloat t ↓,r ↑{
+        r=false a=array(t) i=0 while i<len(a){if (a[i]==".")||(a[i]=="e")||(a[i]=="E"){r=true} i↑}
+    }
 
     // ---- 箭头 ----
 
@@ -1118,15 +1121,19 @@ struct 解析{
             if r="="{r="=="} else (mode==2)&&flows[p]{if (flows[p+1]==false)||spaces[p+1]{if r="→"{r=">"} else{r="<"}}}
         }
     }
+    levelof op ↓,r ↑{
+        global levelkeys=["||","&&","==","!=","<","<=",">",">=","+","-","*","/","//","%"]
+        global levelvals=[0,1,2,2,3,3,3,3,4,4,5,5,5,5]
+        r=-1 i=0 while i<len(levelkeys){if levelkeys[i]==op{r=levelvals[i]} i↑}
+    }
     binary least ↓,r ↑{
-        global levels={"||":0,"&&":1,"==":2,"!=":2,"<":3,"<=":3,">":3,">=":3,"+":4,"-":4,"*":5,"/":5,"//":5,"%":5}
-        r=unary() op=signs[p] if mode{if op=="="{op="=="} if (mode==2)&&flows[p]&&((flows[p+1]==false)||spaces[p+1]){if op=="→"{op=">"} else{op="<"}}} level=-1 if has(levels,op){level=levels[op]}
+        r=unary() op=signs[p] if mode{if op=="="{op="=="} if (mode==2)&&flows[p]&&((flows[p+1]==false)||spaces[p+1]){if op=="→"{op=">"} else{op="<"}}} level=levelof(op)
         while level>=least{
             row=rows[p] column=columns[p] p↑ if flows[p-1]{rightside()}
             if (op=="/")&&(signs[p]=="↑"){p↑ op="//"}  // a/↑b：↑ 把 '/' 再重复一次，即 a//b
-            x=binary(level+1) y=signs[p] if mode{if y=="="{y="=="} if (mode==2)&&flows[p]&&((flows[p+1]==false)||spaces[p+1]){if y=="→"{y=">"} else{y="<"}}} following=-1 if has(levels,y){following=levels[y]}
+            x=binary(level+1) y=signs[p] if mode{if y=="="{y="=="} if (mode==2)&&flows[p]&&((flows[p+1]==false)||spaces[p+1]){if y=="→"{y=">"} else{y="<"}}} following=levelof(y)
             if (level==3)&&(following==3){  // 连续的大小比较
-                a=[r,x] b=[op] while following=3{b←←←y p↑ if flows[p-1]{rightside()} x=binary(4) a←←←x y=signs[p] if mode{if y=="="{y="=="} if (mode==2)&&flows[p]&&((flows[p+1]==false)||spaces[p+1]){if y=="→"{y=">"} else{y="<"}}} following=-1 if has(levels,y){following=levels[y]}}
+                a=[r,x] b=[op] while following=3{b←←←y p↑ if flows[p-1]{rightside()} x=binary(4) a←←←x y=signs[p] if mode{if y=="="{y="=="} if (mode==2)&&flows[p]&&((flows[p+1]==false)||spaces[p+1]){if y=="→"{y=">"} else{y="<"}}} following=levelof(y)}
                 r=树.add(["比",file,row,column,a,b])
             } else{r=树.add(["算",file,row,column,op,r,x])}
             op=y level=following
@@ -1182,7 +1189,7 @@ struct 解析{
         else s="@"{r=suffix(tuples())} else arrows[p]{fail("'"+s+"' 不能写在变量前面")} else flows[p]{fail("'"+s+"' 不能写在这里")} else s="("{
             p↑ t=tuple tuple=0 closed↑ r=expression() closed↓ tuple=t if signs[p]==")"{p↑} else{fail("此处应为 ')'")} r=suffix(r)
         } else w="meta"{r=metas()} else w="extern"{r=externs()} else w="struct"{fail("没有名字的结构体只能写作 名字=struct{...}")}
-        else w="global"{fail("global 只能写在语句的开头；写在条件中时，须在 ';' 之前")} else has(values,w)&&(w!=""){x=树.add(["值",file,row,column,values[w],""]) p↑ r=suffix(x)}
+        else w="global"{fail("global 只能写在语句的开头；写在条件中时，须在 ';' 之前")} else type(values[w])=="字符串"{x=树.add(["值",file,row,column,values[w],""]) p↑ r=suffix(x)}
         else{fail("此处应为表达式")}
     }
     // extern "cpp"{…}：C++ 代码，得到其中用 exportrp 导出的函数。"cpp" 后还可以有给编译器的选项。代码由 Cpp/CppParser.cpp 检查
@@ -1328,7 +1335,7 @@ struct 解析{
         t=树.nodes[id] name=t[4] inside=t[10] bound=t[12] fixed=t[14] row=t[2] column=t[3]
         e=lookup(name,s) found=(e[0]>=0)||(e[1]>=0)||(e[2]>=0)
         // y(5) 中的 y 不是函数的名字，而是放着函数的变量，与 y.call(5) 相同
-        if (bound==0)&&(fixed<0)&&(found==false)&&(t[11]<0)&&has(used,name){
+        if (bound==0)&&(fixed<0)&&(found==false)&&(t[11]<0)&&used[name]{
             x=method(inside,name) if x[0]<0{shared=0 if (library>0)||(starts(name,"_")==false){fillnatives() shared=has(树.natives,name) if shared==0{shared=len(versions(name,library))}}
             if shared==0{
                 x=树.add(["名",file,row,column,name,[]]) name="call" 树.nodes[id][4]=name 树.nodes[id][13]=x bound=1 树.nodes[id][12]=1
@@ -1336,7 +1343,7 @@ struct 解析{
         }
         if (len(t[6])>0)&&(bound==0){stop(row,column,"按名字传入参数只能用于 x.函数(...) 和 f.call(...)")}
         // 在结构体的函数中定义的同名函数更近
-        near=0 q=s if bound{q=-1} while q>=0{if owners[q]<0{if has(tables[q],name){near=1} q=parents[q]} else{q=-1}}
+        near=0 q=s if bound{q=-1} while q>=0{if owners[q]<0{if type(tables[q][name])=="数组"{near=1} q=parents[q]} else{q=-1}}
         if (fixed>=0)||(bound==0&&(near==0||inside<0)){
             x=inside if fixed>=0{x=fixed} x=method(x,name)
             if x[0]>=0{

@@ -907,6 +907,9 @@ scansameref a ↓,b ↓,r ↑{
     if r&&(len(a[4])!=len(b[4])){r=false}
     if r{while i:0→len(a[4]){if a[4][i]!=b[4][i]{r=0}}}
 }
+scansameconst a ↓,b ↓,r ↑{
+    r=0 if (type(a)==type(b))&&(a==b){r=1}
+}
 
 scansettle{
     again=1
@@ -931,14 +934,14 @@ scansettle{
                     r=[0,none] if vid>=0{r=scanconst(vid)}
                     if r[0]{
                         if has(scanconsts,name)=0{scanconsts[name]=r[1] changed=1}
-                        else (has(scannoconst,name)==0)&&(scanconsts[name]!=r[1]){scannoconst[name]=1 scanconsts[name]=none changed=1}
+                        else (has(scannoconst,name)==0)&&(scansameconst(scanconsts[name],r[1])=0){scannoconst[name]=1 scanconsts[name]=none changed=1}
                     }
                 }
                 if has(scannotyped,name)=0{
                     r=[0,""] if vid>=0{r=scantype(vid)}
                     if r[0]{
                         if has(scantyped,name)=0{scantyped[name]=r[1] changed=1}
-                        else (has(scannotyped,name)==0)&&(scantyped[name]!=r[1]){scannotyped[name]=1 scantyped[name]=none changed=1}
+                        else (has(scannotyped,name)==0)&&(scansameconst(scantyped[name],r[1])=0){scannotyped[name]=1 scantyped[name]=none changed=1}
                     }
                 }
                 i↑
@@ -957,11 +960,11 @@ scansettle{
             }
             if has(scanconsts,name)&&(scanconsts[name]!=none)&&(has(scannoconst,name)==0){
                 r=[0,none] if vid>=0{r=scanconst(vid)}
-                if (r[0]==0)||(scanconsts[name]!=r[1]){scannoconst[name]=1 scanconsts[name]=none again=1}
+                if (r[0]==0)||(scansameconst(scanconsts[name],r[1])=0){scannoconst[name]=1 scanconsts[name]=none again=1}
             }
             if has(scantyped,name)&&(scantyped[name]!=none)&&(has(scannotyped,name)==0){
                 r=[0,""] if vid>=0{r=scantype(vid)}
-                if (r[0]==0)||(scantyped[name]!=r[1]){scannotyped[name]=1 scantyped[name]=none again=1}
+                if (r[0]==0)||(scansameconst(scantyped[name],r[1])=0){scannotyped[name]=1 scantyped[name]=none again=1}
             }
             }
     }
