@@ -2,6 +2,9 @@
 # 动态链接的安卓二进制在 qemu 里缺动态链接器跑不起来，结果全是失败。
 # 这里只预答必须通过的检查：LFS（bionic 下定义 _FILE_OFFSET_BITS=64 时 off_t 是 64 位）、
 # secure mkstemp（在真机上跑的运行期检查，bionic 的 mkstemp 本来就符合——建文件 0600 且带 O_EXCL）。
+# C99 vsnprintf（bionic 的 vsnprintf 是 C99 的；该定义还决定 replace.h 里 snprintf 家族的宏开关，
+# 跑失败会让宏与实现不一致、链接时缺 rep_snprintf/rep_fprintf）。
 # 其余检查仍由 --cross-execute 交给 qemu 执行并自动记录答案。
 Checking for -D_FILE_OFFSET_BITS=64: OK
 Checking for HAVE_SECURE_MKSTEMP: OK
+Checking for C99 vsnprintf: OK
