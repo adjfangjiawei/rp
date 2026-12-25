@@ -1,14 +1,11 @@
 #include "Cpp.h"
 
 #include <algorithm>
-#include <cerrno>
-#include <cstdint>
+#include <cstddef>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
-#include <iostream>
-#include <iterator>
 #include <sstream>
 
 #include "Bytes.h"
