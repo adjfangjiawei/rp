@@ -660,6 +660,32 @@ namespace {
         }
     }
 
+    void testSwitch() {
+        // 值相等：第一个匹配的 case 执行完结束，不会落入下一个
+        check("switch \"hello\"{case \"hello\": print 1 case \"bye\": print 2}", "1\n");
+        check("x=2 switch x{case 1: print 1 case 2: print 2 case 3: print 3}", "2\n");
+        // 没有一个匹配时什么都不做
+        check("switch 9{case 1: print 1 case 2: print 2} print 3", "3\n");
+        // 布尔表达式当条件：值为真时匹配，与操作数无关
+        check("x=5 switch x{case x>3: print 1 case x>10: print 2}", "1\n");
+        check("x=1 switch x{case x>3: print 1 case x>10: print 2} print 3", "3\n");
+        // case true/false 是布尔值，与操作数相等才匹配
+        check("switch true{case false: print 0 case true: print 1}", "1\n");
+        check("switch false{case true: print 1 case false: print 0}", "0\n");
+        check("switch 1{case true: print 1 case false: print 0} print 2", "2\n");
+        // ↓ 单独一行落入下一个 case，不再判断它的条件
+        check("switch 9{case 1: print 1 case 9: print 2\n↓\ncase 10: print 3}", "2\n3\n");
+        check("switch 9{case 9: print 1\n↓\ncase 2: print 2\n↓\ncase 3: print 3}", "1\n2\n3\n");
+        // 最后一个 case 的 ↓ 后面没有了，就结束
+        check("switch 1{case 1: print 1\n↓\n} print 2", "1\n2\n");
+        // case 的值是变量且为布尔时仍当条件（假时不匹配）
+        check("b=false switch 5{case b: print 1 case 5: print 2}", "2\n");
+        // 嵌套的 switch 里 ↓ 只影响内层
+        check("switch 1{case 1: switch 2{case 2: print 1\n↓\ncase 3: print 2} print 3}", "1\n2\n3\n");
+        checkError("switch 1{print 1}", "应为 'case");
+        checkError("switch 1{case 1: print 1; ↓ print 2}", "单独写在一行");
+    }
+
     void testLoops() {
         // 循环条件中的 '=' 是比较
         check("a=1 while(a=1){a=2} print a", "2\n");
@@ -3041,6 +3067,7 @@ int main(int argc, char* argv[]) {
     std::filesystem::current_path(directory);
     ::setenv("XDG_CACHE_HOME", directory.c_str(), 1);  // extern "cpp" 的编译结果，编译后的用例也使用它
     testBasics();
+    testSwitch();
     testExpressions();
     testArrowStatement();
     testArrowExpression();

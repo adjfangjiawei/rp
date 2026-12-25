@@ -261,6 +261,20 @@ int rp_compare(Operand* lhs, int op, Operand* rhs, int line, int column) {
 
 int rp_truth(Operand* value, int line, int column) { return Runtime::truth(takeView(*value), at(line, column)); }
 
+// 不清除操作数的读法（takeView 会把操作数清掉）
+Value peekView(const Operand& operand) {
+    return operand.isPath() ? program->runtime.read(operand.ref()) : operand.value;
+}
+
+// switch 的一个 case 是否匹配：case 是比较（布尔）表达式时真值匹配，否则与操作数相等才匹配。不改动两个操作数
+int rp_switch_matches(Operand* operand, Operand* candidate, int conditional, int line, int column) {
+    Value value = peekView(*candidate);
+    if (conditional) {
+        return Runtime::truth(value, at(line, column)) ? 1 : 0;
+    }
+    return Runtime::truth(program->runtime.arithmetic(rp::BinaryOp::Equal, peekView(*operand), value, at(line, column)), at(line, column));
+}
+
 long long rp_range_bound(Operand* value, int line, int column) {
     return Runtime::rangeBound(takeView(*value), at(line, column));
 }

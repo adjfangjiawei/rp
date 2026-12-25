@@ -8,6 +8,9 @@
 
 namespace rp {
 
+    // switch 的 case 体中单独一行的 ↓ 落入下一个 case 的内部信号
+    struct Fallthrough {};
+
     // 直接遍历 AST 执行程序
     class Interpreter {
       public:
@@ -32,6 +35,7 @@ namespace rp {
         Runtime::Scope* declare(const Function& function);  // 首次声明或调用时执行其中的 global 语句
         void runRange(const WhileStmt& loop);
         void assign(const AssignStmt& stmt);
+        void runSwitch(const SwitchStmt& stmt);
         void bind(const BindStmt& stmt);
 
         Value evaluate(const Expr& expr);

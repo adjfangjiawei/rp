@@ -335,8 +335,23 @@ namespace rp {
         Path target;
     };
 
+    // 单独一行的 ↓：落入下一个 case，继续执行它的语句体（不重新判断条件）
+    struct FallStmt {};
+
+    // switch v{case …: …}：从上到下判断，第一个匹配的 case 执行；
+    // case 是比较（布尔）表达式时真值匹配，为 true/false 字面量或其他值时与 v 相等才匹配
+    struct SwitchStmt {
+        struct Case {
+            ExprPtr condition;
+            bool conditional = false;  // 比较表达式：真值匹配；否则与操作数相等比较（true/false 字面量也走相等）
+            Program body;
+        };
+        ExprPtr value;
+        std::vector<Case> cases;
+    };
+
     struct Stmt {
-        std::variant<PrintStmt, AssignStmt, BindStmt, ExprStmt, WhileStmt, IfStmt, FunctionStmt, StructStmt, EnumStmt, DeclStmt, DeleteStmt> node;
+        std::variant<PrintStmt, AssignStmt, BindStmt, ExprStmt, WhileStmt, IfStmt, FunctionStmt, StructStmt, EnumStmt, DeclStmt, DeleteStmt, FallStmt, SwitchStmt> node;
     };
 
     inline bool Call::omitsOutputs() const { return args.size() != function->parameters.size(); }

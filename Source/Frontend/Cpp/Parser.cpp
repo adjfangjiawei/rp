@@ -187,6 +187,7 @@ namespace rp {
             enum class Mode { Normal, Loop, Branch };
             Mode mode = Mode::Normal;
             bool inTuple = false;  // 正在解析元组的一项，且不在其中的括号内
+            int switchCases = 0;   // 解析 switch 的 case 体时为 1，体中单独一行的 ↓ 是落入下一个 case
             int parentheses = 0;  // 所在的括号层数
             bool inMember = false;  // 正在解析结构体变量的初值
 
@@ -399,11 +400,16 @@ namespace rp {
             [[noreturn]] void fail(const std::string& message) const { throw Error(peek().location, message); }
 
             // 解析到 '}' 或文件结尾为止
-            Program parseStatements() {
+            Program parseStatements(bool inSwitch = false) {
+                const int outer = switchCases;
+                switchCases = inSwitch ? 1 : 0;
                 Program statements;
                 while (true) {
                     if (accept(";") || accept(",")) continue;
-                    if (peek().kind == TokenKind::End || peek().is("}")) return statements;
+                    if (peek().kind == TokenKind::End || peek().is("}") || (inSwitch && peek().isWord("case"))) {
+                        switchCases = outer;
+                        return statements;
+                    }
                     if (isImport()) {
                         parseImport();
                         for (Stmt& stmt : modules->pending) statements.push_back(std::move(stmt));
@@ -414,6 +420,53 @@ namespace rp {
                     if (global && parseGlobal()) continue;
                     (global && current ? current->init : statements).push_back(parseStatement());
                 }
+            }
+
+            // 单独一行的 ↓：落入下一个 case
+            Stmt parseFall() {
+                const Location at = next().location;
+                if (peek().is(";")) next();
+                if (peek().kind != TokenKind::End && !peek().is("}") && !peek().isWord("case") && peek().location.line == at.line) {
+                    fail("'↓' 应单独写在一行，表示落到下一个 case");
+                }
+                return {FallStmt{}};
+            }
+
+            // case 的表达式是不是比较（布尔）表达式：是时真值匹配，否则与操作数相等才匹配
+            bool isBooleanExpr(const Expr& expr) const {
+                if (std::holds_alternative<CompareExpr>(expr.node)) return true;
+                if (auto* operation = std::get_if<BinaryExpr>(&expr.node)) {
+                    if (operation->op >= BinaryOp::Equal) return true;
+                    if (operation->op == BinaryOp::Mul || operation->op == BinaryOp::Add || operation->op == BinaryOp::Sub) {
+                        return isBooleanExpr(*operation->lhs) && isBooleanExpr(*operation->rhs);
+                    }
+                }
+                return false;
+            }
+
+            // switch 操作数{case 表达式: 语句…}：第一个匹配的 case 执行，↓ 落入下一个
+            Stmt parseSwitch() {
+                next();  // switch
+                const Mode outerMode = std::exchange(mode, Mode::Branch);
+                ExprPtr value = parseExpression();
+                mode = outerMode;
+                expect("{");
+                SwitchStmt stmt;
+                stmt.value = std::move(value);
+                while (!accept("}")) {
+                    if (peek().kind == TokenKind::End) fail("switch 中应为 'case 表达式:' 或 '}'");
+                    if (!peek().isWord("case")) fail("switch 中应为 'case 表达式:'");
+                    next();
+                    SwitchStmt::Case instance;
+                    const Mode before = std::exchange(mode, Mode::Branch);
+                    instance.condition = parseExpression();
+                    mode = before;
+                    instance.conditional = isBooleanExpr(*instance.condition);
+                    expect(":");
+                    instance.body = parseStatements(true);
+                    stmt.cases.push_back(std::move(instance));
+                }
+                return {std::move(stmt)};
             }
 
             // global a 只是声明；global a↑ 则在声明之后还有语句 a↑，此时返回 false。
@@ -502,6 +555,8 @@ namespace rp {
                     if (!path) throw Error(target->location, "unbind 后应为变量，或变量中的一项，如 unbind a.k");
                     return {BindStmt{std::move(*path), nullptr}};
                 }
+                if (peek().isWord("switch")) return parseSwitch();
+                if (peek().is("↓") && switchCases > 0) return parseFall();
                 if (peek().is("*") || peek().is("**")) return parsePointerAssign();
                 if (peek().isWord("unsafe") && (isVariable(peek(1)) || peek(1).is("*") || peek(1).is("**"))) return parseUnsafe();
                 if (peek().isWord("delete") && isVariable(peek(1))) return parseDelete();

@@ -75,6 +75,7 @@ namespace rp {
                 {"rp_negate", "void", {"ptr", "i32", "i32"}},
                 {"rp_arithmetic", "void", {"ptr", "i32", "ptr", "i32", "i32"}},
                 {"rp_compare", "i32", {"ptr", "i32", "ptr", "i32", "i32"}},
+                {"rp_switch_matches", "i32", {"ptr", "ptr", "i32", "i32", "i32"}},
                 {"rp_truth", "i32", {"ptr", "i32", "i32"}},
                 {"rp_range_bound", "i64", {"ptr", "i32", "i32"}},
                 {"rp_call_begin", "void", {}},
@@ -618,6 +619,52 @@ namespace rp {
             }
 
             void execute(const EnumStmt&) {}
+
+            void execute(const FallStmt&) {  // 单独的 ↓ 在 switch 的生成中处理（落入下一个 case），这里不生成代码
+            }
+
+            void execute(const SwitchStmt& stmt) {
+                Temporary operand(*this);  // 操作数只求值一次，下面各 case 都是它
+                evaluate(*stmt.value, operand);
+                const std::string end = newLabel("swend");
+                std::vector<std::string> bodies;
+                // 先依次判断（都不匹配就到 end），判定通过跳到相应 case 的语句体
+                for (const SwitchStmt::Case& instance : stmt.cases) {
+                    const std::string body = newLabel("case");
+                    bodies.push_back(body);
+                    const std::string next = newLabel("swnext");
+                    const std::string matched = [&] {
+                        Temporary candidate(*this);
+                        evaluate(*instance.condition, candidate);
+                        return isTrue(call("rp_switch_matches",
+                                           {operand, candidate, instance.conditional ? "1" : "0",
+                                            line(instance.condition->location), column(instance.condition->location)}));
+                    }();
+                    branch(matched, body, next);
+                    startBlock(next);
+                }
+                jump(end);
+                // 各 case 的语句体依次相连：没有设置 jump(end) 的（写了 ↓）直接落入下一个
+                for (size_t i = 0; i < stmt.cases.size(); ++i) {
+                    startBlock(bodies[i]);
+                    bool fell = false;  // ↓ 之后不再生成这个 case 的代码
+                    for (const Stmt& statement : stmt.cases[i].body) {
+                        if (std::holds_alternative<FallStmt>(statement.node)) {
+                            fell = true;
+                            break;
+                        }
+                        std::visit([this](const auto& node) { execute(node); }, statement.node);
+                    }
+                    if (!fell) {
+                        jump(end);
+                    } else if (i + 1 < bodies.size()) {
+                        jump(bodies[i + 1]);  // ↓：落入下一个 case（LLVM 的块必须以结尾指令结束）
+                    } else {
+                        jump(end);  // 最后一个 case 的 ↓：没有下一个了
+                    }
+                }
+                startBlock(end);
+            }
 
             void execute(const WhileStmt& loop) {
                 bool localized = initialize(loop.header);

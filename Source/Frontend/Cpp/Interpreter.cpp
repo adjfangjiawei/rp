@@ -83,6 +83,36 @@ namespace rp {
             runtime.declare(resolve(declaration->target).ref());
         } else if (auto* deletion = std::get_if<DeleteStmt>(&stmt.node)) {
             runtime.release(resolve(deletion->target).ref());
+        } else if (auto* switching = std::get_if<SwitchStmt>(&stmt.node)) {
+            runSwitch(*switching);
+        } else if (std::holds_alternative<FallStmt>(stmt.node)) {
+            throw Fallthrough{};
+        }
+    }
+
+    void Interpreter::runSwitch(const SwitchStmt& stmt) {
+        Value operand = evaluate(*stmt.value);
+        bool falling = false;  // 上一个 case 中写了单独的 ↓，直接落进这个 case，不再判断
+        for (const SwitchStmt::Case& instance : stmt.cases) {
+            if (!falling) {
+                const Value candidate = evaluate(*instance.condition);
+                bool matched;
+                if (instance.conditional) {
+                    matched = runtime.truth(candidate, instance.condition->location);
+                } else {
+                    matched = runtime.truth(runtime.arithmetic(BinaryOp::Equal, operand, candidate, instance.condition->location),
+                                            instance.condition->location);
+                }
+                if (!matched) continue;
+            }
+            falling = false;
+            try {
+                execute(instance.body);
+            } catch (const Fallthrough&) {
+                falling = true;  // ↓：继续执行下一个 case 的语句体
+                continue;
+            }
+            break;  // 第一个匹配的 case 执行完即结束（没有 ↓ 不落入下一个）
         }
     }
 
