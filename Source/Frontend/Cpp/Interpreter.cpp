@@ -394,10 +394,20 @@ namespace rp {
         if (call.method) return evaluateMethod(call);
         if (call.library) {
             std::vector<Value> values;
+            std::vector<Operand> operands;
+            std::vector<bool> writable;
             for (const ExprPtr& argument : call.args) {
-                values.push_back(runtime.view(reference(*argument)));
+                operands.push_back(reference(*argument));
+                values.push_back(runtime.view(operands.back()));
+                writable.push_back(operands.back().isPath());
             }
-            return callEntry(call.library->entry, nullptr, "", values, {}, false, nullptr, call.location);
+            std::vector<Native::Update> updates;
+            Value result = callEntry(call.library->entry, nullptr, "", values, writable, false, &updates, call.location);
+            for (Native::Update& update : updates) {
+                const Path& target = operands[update.index].ref();
+                runtime.writeNative(target, std::move(update.value));
+            }
+            return result;
         }
         Runtime::Scope* scope = declare(*call.function);
         std::vector<Runtime::Argument> arguments;

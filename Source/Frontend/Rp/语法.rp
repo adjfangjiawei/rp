@@ -100,8 +100,8 @@ struct 解析{
         }
     }
     prepare text ↓{
-        t=词法.tokens(text) n=len(t) x=t[n-1] if x[0]="错"{stop(x[2],x[3],x[1])} while 0→16{t←←←x}  // 向后看时不必检查是否越界
-        cols=lexColumns(t,reservedwords) kinds=cols[0] texts=cols[1] rows=cols[2] columns=cols[3] spaces=cols[4] ends=cols[5] signs=cols[6] words=cols[7] names=cols[8] arrows=cols[9] flows=cols[10]
+        kinds=[] texts=[] rows=[] columns=[] spaces=[] ends=[] signs=[] words=[] names=[] arrows=[] flows=[]
+        e=lexInto(text,reservedwords,kinds,texts,rows,columns,spaces,ends,signs,words,names,arrows,flows) if len(e){stop(e[1],e[2],e[0])}
         scope=space(-1,-1)
     }
     isreserved s ↓,r ↑{global reserved=set(reservedwords) r=has(reserved,s)}

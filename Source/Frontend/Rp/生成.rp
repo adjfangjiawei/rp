@@ -97,13 +97,7 @@ globalof t ↓,r ↑{
 }
 // 以零字节结尾的字符串
 constant t ↓,r ↑{
-    global escapes=[] if len(escapes)=0{
-        d=array("0123456789ABCDEF") while i:0→256{escapes[i]=chr(i) if (i<32)||(i>=127)||(i==34)||(i==92){escapes[i]="\\"+d[i//16]+d[i%16]}}
-    }
-    if has(texts,t){r=texts[t]} else{
-        b=array(bytes(t)) n=len(b) a=[] while i:0→n{a[i]=escapes[b[i]]}
-        r=globalof("["+str(n+1)+" x i8] c\""+join(a)+"\\00\"") texts[t]=r
-    }
+    if has(texts,t){r=texts[t]} else{r=globalof(escapedText(t)) texts[t]=r}
 }
 
 // 一个临时值，用完放回，可以再次使用。每次调用函数各有一份，因此可以递归

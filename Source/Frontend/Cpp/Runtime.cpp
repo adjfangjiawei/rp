@@ -1218,9 +1218,7 @@ namespace rp {
         std::vector<Native::Update> updates;
         const auto finish = [&](Value result) {
             for (Native::Update& update : updates) {
-                const Path& target = invocation.targets[update.index].ref();
-                localize(target.name);
-                write(target, std::move(update.value), false);
+                writeNative(invocation.targets[update.index].ref(), std::move(update.value));
             }
             return result;
         };
@@ -2555,6 +2553,22 @@ namespace rp {
         if (place.ref) return (*place.ref)->value;
         bool key = !path.segments.empty() && path.segments.back().kind == Segment::Quoted;
         return key ? Value{std::string()} : Value{};
+    }
+
+    void Runtime::writeNative(const Path& path, Value value) {
+        localize(path.name);
+        // 原生函数直接改了参数所指的同一个容器时内容已到位，不必再拷贝写回
+        const Place place = locate(path, false);
+        if (place.ref && !place.key && !place.byte) {
+            const Value& current = (**place.ref).value;
+            bool identical = (current.array() && value.array() && current.array() == value.array()) ||
+                             (current.tuple() && value.tuple() && current.tuple() == value.tuple()) ||
+                             (current.set() && value.set() && current.set() == value.set()) ||
+                             (current.instance() && value.instance() && current.instance() == value.instance()) ||
+                             (current.bytes() && value.bytes() && current.bytes() == value.bytes());
+            if (identical) return;
+        }
+        write(path, std::move(value), false);
     }
 
     void Runtime::write(const Path& path, Value value, bool toValue) {

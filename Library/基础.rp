@@ -874,6 +874,65 @@ namespace library {
     }
 
 
+    // 一次填好 prepare 需要的 11 列数组，避免先建 tokens 再逐列拷贝；出错时返回 [消息,行,列]，否则返回空字符串
+    rp::value _into(const rp::value& source, const rp::value& reserved, rp::value& kinds, rp::value& texts,
+                    rp::value& rows, rp::value& columns, rp::value& spaces, rp::value& ends, rp::value& signs,
+                    rp::value& words, rp::value& names, rp::value& arrows, rp::value& flows) {
+        if (!source.isText()) reject("字符串", source);
+        std::unordered_set<std::string> reservedWords;
+        if (reserved.isArray()) {
+            for (std::size_t i = 0; i < reserved.size(); ++i) reservedWords.emplace(reserved[i].text());
+        }
+        LexSource ls;
+        ls.text = source.text();
+        ls.chars = decodeChars(ls.text);
+        const std::vector<LexTok> toks = lexTokens(ls);
+        for (const LexTok& tok : toks) {
+            if (tok.kind == "错") {
+                rp::value bad = rp::value::array();
+                bad.push() = tok.text;
+                bad.push() = tok.row;
+                bad.push() = tok.column;
+                return bad;
+            }
+            kinds.push() = tok.kind;
+            texts.push() = tok.text;
+            rows.push() = tok.row;
+            columns.push() = tok.column;
+            spaces.push() = tok.spaced;
+            ends.push() = tok.endrow;
+            std::string sign, word;
+            bool name = false, arrow = false, flow = false;
+            if (tok.kind == "词") {
+                word = tok.text;
+                name = reservedWords.count(tok.text) == 0;
+            } else if (tok.kind == "符") {
+                sign = tok.text;
+                arrow = tok.text == "↑" || tok.text == "↓";
+                flow = tok.text == "←" || tok.text == "→";
+            }
+            signs.push() = sign;
+            words.push() = word;
+            names.push() = name;
+            arrows.push() = arrow;
+            flows.push() = flow;
+        }
+        return rp::value(std::string(""));
+    }
+    // LLVM 字符串常量的定义文字（与 CodeGenerator.cpp 的 constant 相同）
+    rp::value _escaped(const rp::value& source) {
+        if (!source.isText()) reject("字符串", source);
+        const std::string text(source.text());
+        std::string out = "[" + std::to_string(text.size() + 1) + " x i8] c\"";
+        const char* digits = "0123456789ABCDEF";
+        for (char ch : text) {
+            unsigned char c = static_cast<unsigned char>(ch);
+            if (c >= ' ' && c < 127 && c != '"' && c != '\\') out += ch;
+            else { out += '\\'; out += digits[c >> 4]; out += digits[c & 15]; }
+        }
+        out += "\\00\"";
+        return rp::value(out);
+    }
     // 标准库索引：找出每个顶层定义的开始位置（与 语法.standard 的扫描相同）
     rp::value _index(const rp::value& texts, const rp::value& signs, const rp::value& kinds) {
         if (!texts.isArray() || !signs.isArray() || !kinds.isArray()) reject("数组", texts);
@@ -944,5 +1003,5 @@ namespace library {
 exportrp library::toInteger as int, library::toFloat as float, library::number, library::str, library::bytes, library::type, library::array, library::set;
 exportrp library::chr, library::ord, library::len, library::low, library::keys, library::values, library::error;
 exportrp library::_has, library::_decode, library::_slice, library::_find, library::_splice, library::_watch, library::_watched, library::_try;
-exportrp library::_tokens as lexTokens, library::_columns as lexColumns, library::_index as lexIndex;
+exportrp library::_tokens as lexTokens, library::_columns as lexColumns, library::_index as lexIndex, library::_into as lexInto, library::_escaped as escapedText;
 }

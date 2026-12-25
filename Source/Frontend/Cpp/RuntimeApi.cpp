@@ -45,6 +45,7 @@ namespace {
         struct LibraryCall {
             const rp::LibraryFunction* function;
             std::vector<Value> arguments;
+            std::vector<Operand> targets;  // 各参数的路径（原生函数的输出参数要写回）
         };
         std::vector<LibraryCall> libraryCalls;  // 正在求参数的标准库函数
         std::vector<size_t> marks;  // 各层函数开始时 operands 的个数
@@ -437,16 +438,25 @@ void rp_check_enum(const Operand* value, const rp::EnumType* type, int line, int
 
 // 标准库中不用 rp 写成的函数：begin，依次求出参数，call
 const rp::LibraryFunction* rp_library(const char* name, long long size) { return rp::findLibrary({name, static_cast<size_t>(size)}); }
-void rp_library_begin(const rp::LibraryFunction* function) { program->libraryCalls.push_back({function, {}}); }
+void rp_library_begin(const rp::LibraryFunction* function) { program->libraryCalls.push_back({function, {}, {}}); }
 void rp_library_argument(Operand* value) {
     auto& call = program->libraryCalls.back();
+    call.targets.push_back(*value);
     call.arguments.push_back(program->runtime.view(*value));
     clear(*value);
 }
 void rp_library_call(Operand* out, int line, int column) {
     auto call = std::move(program->libraryCalls.back());
     program->libraryCalls.pop_back();
-    set(*out, rp::callEntry(call.function->entry, nullptr, "", call.arguments, {}, false, nullptr, at(line, column)));
+    std::vector<bool> writable;
+    for (const Operand& target : call.targets) writable.push_back(target.isPath());
+    std::vector<rp::Native::Update> updates;
+    Value result = rp::callEntry(call.function->entry, nullptr, "", call.arguments, writable, false, &updates, at(line, column));
+    for (rp::Native::Update& update : updates) {
+        const Path& target = call.targets[update.index].ref();
+        program->runtime.writeNative(target, std::move(update.value));
+    }
+    set(*out, std::move(result));
 }
 
 // 初始化中的局部变量
