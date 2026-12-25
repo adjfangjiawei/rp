@@ -336,7 +336,250 @@ namespace compiler {
     }
     std::string version() { return rp::backend::version(); }
 }
+    // ---- 解释器（解释.rp）用的值操作 ----
+    // rp::value 的句柄就是 rp::Value 本身（见 Host.cpp 的 unwrap），这里可以直接互转
+    rp::Value& asValue(RpValue* handle) { return *reinterpret_cast<rp::Value*>(handle); }
+    const rp::Value& asValue(const RpValue* handle) { return *reinterpret_cast<const rp::Value*>(handle); }
+    rp::Value& asValue(const rp::value& value) { return asValue(rp_bridge::Access::handle(value)); }
+    rp::value asHandle(rp::Value value) {
+        rp::value result;
+        asValue(rp_bridge::Access::handle(result)) = std::move(value);
+        return result;
+    }
+    rp::Location noloc() { return {0, 0, 0}; }
+
+    // extern "cpp" 块在解释时的编号表（Native 对象）
+    std::vector<std::shared_ptr<const rp::Native>> cppall;
+    int cppstore(rp::Value value) {
+        cppall.push_back(std::get<std::shared_ptr<const rp::Native>>(value.data));
+        return static_cast<int>(cppall.size());
+    }
+    int cppblock(const std::string& text, const std::string& flags, const std::string& directory, long long line, long long column) {
+        return cppstore(rp::Native::create(rp::parseCpp(text, flags, directory, {static_cast<int>(line), static_cast<int>(column), 0})));
+    }
+    bool cppexports(int id, const std::string& name) {
+        const rp::Native& native = *cppall[id - 1];
+        return native.index == rp::Native::whole ? native.find(name) != rp::Native::whole : native.function().name == name;
+    }
+    int cppmember(int id, const std::string& name) { return cppstore(cppall[id - 1]->member(rp::Value{std::string(name)}, noloc())); }
+    int cppwrap(const rp::value& value) {
+        if (!asValue(value).native()) return -1;
+        return cppstore(asValue(value));
+    }
+    rp::value cppvalue(int id) { return asHandle(rp::Value{cppall[id - 1]}); }
+    std::string cpptext(int id) { return cppall[id - 1]->text(); }
+    std::string cppidentity(int id) { return cppall[id - 1]->identity(); }
+    rp::value cppname(int id) { return asHandle(cppall[id - 1]->name(noloc())); }
+    rp::value cppform(int id) { return asHandle(cppall[id - 1]->form()); }
+    rp::value cpppart(int id, const std::string& name) { return asHandle(cppall[id - 1]->part(name, noloc())->value); }
+    void cppsetpart(int id, const std::string& name, const rp::value& value) { cppall[id - 1]->part(name, noloc())->value = asValue(value); }
+
+    std::vector<rp::Value> valuesOf(const rp::value& args) {
+        std::vector<rp::Value> result;
+        for (size_t i = 0; i < args.size(); ++i) result.push_back(asValue(args[i]));
+        return result;
+    }
+    rp::value pack(rp::Value& result, std::vector<rp::Native::Update>& updates) {
+        rp::value made = rp::value::array();
+        made.push() = asHandle(result);
+        rp::value list = rp::value::array();
+        for (const rp::Native::Update& update : updates) {
+            rp::value row = rp::value::array();
+            row.push() = update.index;
+            row.push() = asHandle(update.value);
+            list.push() = row;
+        }
+        made.push() = list;
+        return made;
+    }
+    rp::value cppcall(int id, const rp::value& args, const rp::value& writable, bool needResult) {
+        std::vector<rp::Value> arguments = valuesOf(args);
+        std::vector<bool> flags;
+        for (size_t i = 0; i < writable.size(); ++i) flags.push_back(writable[i].as<bool>());
+        std::vector<rp::Native::Update> updates;
+        rp::Value result = cppall[id - 1]->call(arguments, flags, needResult, updates, noloc());
+        return pack(result, updates);
+    }
+    int cppspecialize(int id, const rp::value& args, const rp::value& names) {
+        std::vector<std::string> given;
+        for (size_t i = 0; i < names.size(); ++i) given.push_back(names[i].as<std::string>());
+        return cppstore(cppall[id - 1]->specialize(valuesOf(args), given, noloc()));
+    }
+    rp::value foreigncall(const rp::value& target, const std::string& name, const rp::value& args, const rp::value& writable, bool needResult) {
+        const rp::Foreign* foreign = asValue(target).foreign();
+        if (!foreign) throw rp::error("只有结构体才能调用 '." + name + "()'，这里是" + std::string(asValue(target).typeName()));
+        std::vector<rp::Value> arguments = valuesOf(args);
+        std::vector<bool> flags;
+        for (size_t i = 0; i < writable.size(); ++i) flags.push_back(writable[i].as<bool>());
+        std::vector<rp::Native::Update> updates;
+        rp::Value result = foreign->call(name, arguments, flags, needResult, updates, noloc());
+        return pack(result, updates);
+    }
+    rp::value librarycall(const std::string& name, const rp::value& args, const rp::value& writable, bool needResult) {
+        const rp::LibraryFunction* function = rp::findLibrary(name);
+        if (!function) throw rp::error("没有定义函数 '" + name + "'");
+        std::vector<rp::Value> arguments = valuesOf(args);
+        std::vector<bool> flags;
+        for (size_t i = 0; i < writable.size(); ++i) flags.push_back(writable[i].as<bool>());
+        std::vector<rp::Native::Update> updates;
+        rp::Value result = rp::callEntry(function->entry, nullptr, "", arguments, flags, needResult, &updates, noloc());
+        return pack(result, updates);
+    }
+
+    bool isstruct(const rp::value& value) { return asValue(value).instance() != nullptr; }
+    bool isenum(const rp::value& value) { return std::get_if<rp::Enum>(&asValue(value).data) != nullptr; }
+    bool isforeign(const rp::value& value) { return asValue(value).foreign() != nullptr; }
+    std::string structname(const rp::value& value) {
+        const rp::Struct* instance = asValue(value).instance();
+        return instance ? instance->type->name : "";
+    }
+    std::string foreignname(const rp::value& value) {
+        const rp::Foreign* foreign = asValue(value).foreign();
+        return foreign ? foreign->name() : "";
+    }
+    long long foreignid(const rp::value& value) { return static_cast<long long>(reinterpret_cast<std::uintptr_t>(asValue(value).foreign())); }
+    std::string vtypename(const rp::value& value) { return asValue(value).typeName(); }
+    std::string hosttext(const rp::value& value) { return rp::toText(asValue(value), noloc()); }
+    bool hostequal(const rp::value& first, const rp::value& second) { return rp::equal(asValue(first), asValue(second), noloc()); }
+
+    rp::value memberof(const rp::value& value, const std::string& name) {
+        rp::value made = rp::value::array();
+        const rp::Value& current = asValue(value);
+        if (const rp::Struct* instance = current.instance()) {
+            const auto found = instance->fields.find(name);
+            if (found != instance->fields.end()) {
+                made.push() = true;
+                made.push() = asHandle(found->second->value);
+                return made;
+            }
+        } else if (rp::Object* object = current.object()) {
+            if (rp::Member* member = object->findKey(name)) {
+                made.push() = true;
+                made.push() = asHandle(member->value->value);
+                return made;
+            }
+        }
+        made.push() = false;
+        return made;
+    }
+
+    std::map<std::string, std::shared_ptr<const rp::EnumType>> enumtypes;
+    std::map<std::string, rp::Runtime::Type*> structtypes;
+    rp::value enumof(const std::string& name, const rp::value& members, long long index) {
+        auto found = enumtypes.find(name);
+        if (found == enumtypes.end()) {
+            auto type = std::make_shared<rp::EnumType>();
+            type->name = name;
+            for (size_t i = 0; i < members.size(); ++i) {
+                const rp::value row = members[i];
+                type->members.push_back({row[0].as<std::string>(), row[1].as<long long>()});
+            }
+            found = enumtypes.emplace(name, type).first;
+        }
+        return asHandle(rp::Value{rp::Enum{found->second.get(), static_cast<size_t>(index)}});
+    }
+    rp::value enuminfo(const rp::value& value) {
+        rp::value made = rp::value::array();
+        const rp::Enum* item = std::get_if<rp::Enum>(&asValue(value).data);
+        if (!item) return made;
+        made.push() = item->type->name;
+        made.push() = static_cast<long long>(item->index);
+        rp::value list = rp::value::array();
+        for (const rp::EnumType::Member& member : item->type->members) {
+            rp::value row = rp::value::array();
+            row.push() = member.name;
+            row.push() = member.value;
+            list.push() = row;
+        }
+        made.push() = list;
+        made.push() = item->value();
+        return made;
+    }
+    void structof(const std::string& name, const rp::value& fields) {
+        if (structtypes.count(name)) return;
+        rp::Runtime::Type* type = rp::Runtime::current->newType(name, nullptr);
+        structtypes[name] = type;
+        for (size_t i = 0; i < fields.size(); ++i) rp::Runtime::addField(type, fields[i].as<std::string>(), true);
+    }
+    rp::value structvalue(const std::string& name, const rp::value& fields) {
+        if (!structtypes.count(name)) {
+            rp::value names = rp::value::array();
+            for (size_t i = 0; i < fields.size(); ++i) names.push() = fields.key(i).as<std::string>();
+            structof(name, names);
+        }
+        std::shared_ptr<rp::Struct> instance = rp::Runtime::create(structtypes[name]);
+        for (size_t i = 0; i < fields.size(); ++i) {
+            const std::string key = fields.key(i).as<std::string>();
+            instance->fields[key]->value = asValue(fields[key]);
+        }
+        return asHandle(rp::Value{instance});
+    }
+    rp::value metaval(const rp::value& instance, const std::string& method) {
+        const rp::Value& value = asValue(instance);
+        if (!value.instance()) throw rp::error("meta{} 中应为结构体，不能是" + std::string(value.typeName()));
+        return asHandle(rp::Value{rp::Meta{value.instance(), method}});
+    }
+    rp::value metainfo(const rp::value& value) {
+        rp::value made = rp::value::array();
+        const rp::Meta* meta = std::get_if<rp::Meta>(&asValue(value).data);
+        if (!meta) return made;
+        made.push() = asHandle(rp::Value{meta->instance});
+        made.push() = meta->method;
+        return made;
+    }
+    rp::value watchedof(const rp::value& value) {
+        rp::value made = rp::value::array();
+        rp::Object* object = asValue(value).object();
+        if (!object || !object->watch) return made;
+        made.push() = asHandle(rp::Value{object->watch->function});
+        made.push() = asHandle(object->watch->id);
+        return made;
+    }
+
+    long long valfirst(const rp::value& value) {
+        const rp::Value& current = asValue(value);
+        if (rp::Array* array = current.array()) return array->first;
+        if (rp::Bytes* bytes = current.bytes()) return bytes->first;
+        return 0;
+    }
+    bool ismapped(const rp::value& value) {
+        rp::Bytes* bytes = asValue(value).bytes();
+        return bytes && bytes->isMapped();
+    }
+    bool samehandle(const rp::value& first, const rp::value& second) {
+        return rp_bridge::Access::handle(first) == rp_bridge::Access::handle(second);
+    }
+    void bytesplice(const rp::value& value, long long position, long long count, const std::string& text) {
+        try {
+            asValue(value).bytes()->splice(static_cast<size_t>(position), static_cast<size_t>(count), text);
+        } catch (const std::exception& error) {
+            throw rp::error("无法写入映射的文件：" + std::string(error.what()));
+        }
+    }
+    void byteset(const rp::value& value, long long position, long long byte) {
+        asValue(value).bytes()->set(static_cast<size_t>(position), static_cast<unsigned char>(byte));
+    }
+    long long bytefind(const rp::value& value, const std::string& text) {
+        const std::string_view view = asValue(value).bytes()->view();
+        const size_t at = view.find(text);
+        return at == std::string_view::npos ? -1 : static_cast<long long>(at);
+    }
+    rp::value setof(const rp::value& items) {
+        auto set = std::make_shared<rp::Set>();
+        for (size_t i = 0; i < items.size(); ++i) set->add(asValue(items[i]), noloc());
+        return asHandle(rp::Value{set});
+    }
+    rp::value tupleof(const rp::value& items) {
+        rp::Tuple tuple;
+        for (size_t i = 0; i < items.size(); ++i) tuple.items.push_back(rp::makeCell(asValue(items[i])));
+        return asHandle(rp::Value{std::make_shared<rp::Tuple>(std::move(tuple))});
+    }
+
 exportrp compiler::arguments, compiler::readsource, compiler::natives, compiler::libraryfiles, compiler::librarydirectory, compiler::libraryblocks, compiler::librarytext, compiler::folder, compiler::checkcpp, compiler::cppinfo;
+exportrp compiler::cppblock, compiler::cppexports, compiler::cppmember, compiler::cppwrap, compiler::cppvalue, compiler::cpptext, compiler::cppidentity, compiler::cppname, compiler::cppform, compiler::cpppart;
+exportrp compiler::cppcall, compiler::cppspecialize, compiler::foreigncall, compiler::librarycall, compiler::isstruct, compiler::isenum, compiler::isforeign, compiler::structname, compiler::foreignname, compiler::foreignid;
+exportrp compiler::vtypename, compiler::hosttext, compiler::hostequal, compiler::memberof, compiler::enumof, compiler::enuminfo, compiler::structof, compiler::structvalue, compiler::metaval, compiler::metainfo;
+exportrp compiler::watchedof, compiler::valfirst, compiler::ismapped, compiler::samehandle, compiler::bytesplice, compiler::byteset, compiler::bytefind, compiler::setof, compiler::tupleof;
 exportrp compiler::bits, compiler::deep, compiler::put, compiler::complain, compiler::report, compiler::finish;
 exportrp compiler::build, compiler::execute, compiler::compile, compiler::linkshared, compiler::linkprogram, compiler::version;
 }
