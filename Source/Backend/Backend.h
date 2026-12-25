@@ -17,8 +17,9 @@ namespace rp::backend {
     bool isAvailable();
     std::string version();  // LLVM 的版本和目标，如 "20.1.8 x86_64-unknown-linux-gnu"
 
-    // IR 编译为目标文件，level 为 0 到 3。生成的目标由环境变量 RP_TARGET 指定，默认是本机；安卓上按架构和 API 等级得到
-    void compile(const std::string& ir, const std::filesystem::path& object, int level);
+    // IR 编译为目标文件，level 为 0 到 3。生成的目标由环境变量 RP_TARGET 指定，默认是本机；安卓上按架构和 API 等级得到。
+    // keep 为真时（支持代码等内容不变的 IR），没有链接 LLVM 时编成的目标文件按内容缓存在缓存目录里供以后复用，RP_NO_CACHE 可关掉
+    void compile(const std::string& ir, const std::filesystem::path& object, int level, bool keep = false);
 
     // 程序中一个 extern "cpp" 块的桥：source 是桥源码（见 Cpp.h 的 bridgeSource），
     // flags 是写给编译器的选项，directory 是源文件所在目录（#include "…" 从这里查找）。

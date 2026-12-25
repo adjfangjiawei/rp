@@ -2,9 +2,13 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
+#include <exception>
 #include <fstream>
+#include <mutex>
 #include <set>
+#include <thread>
 #include <utility>
 
 #include "Backend.h"
@@ -64,7 +68,8 @@ namespace rp::backend {
             std::vector<std::pair<fs::file_time_type, fs::path>> files;
             std::error_code error;
             for (const fs::directory_entry& entry : fs::directory_iterator(cache, error)) {
-                if (entry.path().filename().string().starts_with("程序-")) files.push_back({entry.last_write_time(error), entry.path()});
+                const std::string file = entry.path().filename().string();
+                if (file.starts_with("程序-") || file.starts_with("支持-")) files.push_back({entry.last_write_time(error), entry.path()});
             }
             constexpr size_t limit = 100;
             if (files.size() <= limit) return;
@@ -92,15 +97,51 @@ namespace rp::backend {
             if (!file) throw Failure("不能写入临时文件来编译 extern \"cpp\"");
         }
 
-        // 把前端生成的 IR 模块逐个编成目标文件。后端只编译 IR，不编译核心源码、也不链接核心库
+        // 把前端生成的 IR 模块逐个编成目标文件。后端只编译 IR，不编译核心源码、也不链接核心库。
+        // 各模块互不依赖：没有链接 LLVM 时用外部 clang 并行编译（compiler 选项相同、实例不变的模块由 compile 的内容缓存复用）
         std::vector<fs::path> compileIrModules(const std::vector<std::string>& irs, const fs::path& directory, const char* prefix, int level) {
+            struct Job {
+                const std::string* ir;
+                fs::path object;
+            };
+            std::vector<Job> jobs;
             std::vector<fs::path> objects;
             for (const std::string& ir : irs) {
                 if (ir.empty()) continue;
-                const fs::path object = directory / (std::string(prefix) + std::to_string(objects.size()) + ".o");
-                compile(ir, object, level);
-                objects.push_back(object);
+                Job job{&ir, directory / (std::string(prefix) + std::to_string(jobs.size()) + ".o")};
+                jobs.push_back(job);
+                objects.push_back(job.object);
             }
+#ifndef RP_LLVM
+            unsigned workers = std::thread::hardware_concurrency();
+            if (workers == 0) workers = 2;
+            if (workers > 4) workers = 4;
+            if (jobs.size() < workers) workers = static_cast<unsigned>(jobs.size());
+            if (workers > 1) {
+                std::atomic<size_t> next{0};
+                std::exception_ptr failure;
+                std::mutex mutex;
+                const auto run = [&] {
+                    for (;;) {
+                        const size_t index = next.fetch_add(1);
+                        if (index >= jobs.size()) break;
+                        try {
+                            compile(*jobs[index].ir, jobs[index].object, level, true);
+                        } catch (...) {
+                            std::lock_guard guard(mutex);
+                            if (!failure) failure = std::current_exception();
+                        }
+                    }
+                };
+                std::vector<std::thread> threads;
+                for (unsigned worker = 1; worker < workers; ++worker) threads.emplace_back(run);
+                run();
+                for (std::thread& thread : threads) thread.join();
+                if (failure) std::rethrow_exception(failure);
+                return objects;
+            }
+#endif
+            for (const Job& job : jobs) compile(*job.ir, job.object, level, true);
             return objects;
         }
 

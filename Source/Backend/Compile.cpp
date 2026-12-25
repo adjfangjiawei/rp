@@ -89,7 +89,7 @@ namespace rp::backend {
         return std::to_string(major) + "." + std::to_string(minor) + "." + std::to_string(patch) + " " + targetTriple();
     }
 
-    void compile(const std::string& ir, const std::filesystem::path& object, int level) {
+    void compile(const std::string& ir, const std::filesystem::path& object, int level, bool) {
         initialize();
         const Owner<LLVMOpaqueContext, LLVMContextDispose> context(LLVMContextCreate());
         // LLVMParseIRInContext 取走 buffer。文本形式的 IR 要求末尾有 0，std::string 正好如此
@@ -134,13 +134,37 @@ namespace rp::backend {
 
         // 没有把 LLVM 链接进来时，用外部的 clang++（也是 LLVM）编译 IR。
         // 本机交叉编译时构建 rpc-rp 就靠它，手机上没有 clang++，仍然需要链接进来的 LLVM
-        void compileWithClang(const std::string& ir, const std::filesystem::path& object, int level) {
+        void compileWithClang(const std::string& ir, const std::filesystem::path& object, int level, bool keep) {
 #ifdef _WIN32
             (void)ir;
             (void)object;
             (void)level;
             throw Failure("这个 rpc 构建时没有链接 LLVM，不能编译");
 #else
+            std::vector<std::vector<std::string>> commands;
+            if (const char* chosen = std::getenv("RP_CLANG"); chosen && *chosen) {
+                commands = {splitWords(chosen)};
+            } else {
+                commands = {{"clang++"}, {"clang"}};
+            }
+            const std::string optimization = "-O" + std::to_string(level < 0 ? 0 : level > 3 ? 3 : level);
+            const char* chosenTarget = std::getenv("RP_TARGET");
+            const std::string triple = chosenTarget && *chosenTarget ? chosenTarget : "";
+            // 内容不变的 IR（如支持代码）编一次存进缓存目录：文件名由 IR 内容、优化等级、目标和编译器命令定，
+            // 与 Built 的整程序缓存用同一个目录，trim 一起管。0.5 秒的哈希省掉每次十几秒的重复编译
+            std::filesystem::path cached;
+            if (keep && std::getenv("RP_NO_CACHE") == nullptr) {
+                if (const std::filesystem::path cache = cacheDirectory(); !cache.empty()) {
+                    std::string material = optimization + "|" + triple;
+                    for (const std::string& word : commands[0]) material += "|" + word;
+                    cached = cache / ("支持-" + std::to_string(hashOf(ir)) + "-" + std::to_string(hashOf(material)) + ".o");
+                    std::error_code ignored;
+                    if (std::filesystem::exists(cached, ignored) && std::filesystem::file_size(cached, ignored) > 0) {
+                        std::filesystem::last_write_time(cached, std::filesystem::file_time_type::clock::now(), ignored);
+                        if (std::filesystem::copy_file(cached, object, std::filesystem::copy_options::overwrite_existing, ignored)) return;
+                    }
+                }
+            }
             struct Directory {
                 std::filesystem::path path;
                 ~Directory() {
@@ -158,21 +182,24 @@ namespace rp::backend {
                 file << ir;
                 if (!file) throw Failure("不能写入临时文件来编译 IR");
             }
-            std::vector<std::vector<std::string>> commands;
-            if (const char* chosen = std::getenv("RP_CLANG"); chosen && *chosen) {
-                commands = {splitWords(chosen)};
-            } else {
-                commands = {{"clang++"}, {"clang"}};
-            }
-            const std::string optimization = "-O" + std::to_string(level < 0 ? 0 : level > 3 ? 3 : level);
             const std::string log = (directory.path / "log").string();
             for (std::vector<std::string>& command : commands) {
                 command.insert(command.end(), {"-w", optimization, "-fPIC"});
-                if (const char* triple = std::getenv("RP_TARGET"); triple && *triple) command.push_back(std::string("--target=") + triple);
+                if (!triple.empty()) command.push_back(std::string("--target=") + triple);
                 command.insert(command.end(), {"-c", input.string(), "-o", object.string()});
                 const int status = runProgram(command, log);
                 if (status == 127) continue;
-                if (status == 0) return;
+                if (status == 0) {
+                    if (!cached.empty()) {
+                        // 先写到别的名字再改名，其他程序不会读到一半
+                        const std::filesystem::path partial = cached.string() + "." + std::to_string(::getpid());
+                        std::error_code ignored;
+                        if (std::filesystem::copy_file(object, partial, std::filesystem::copy_options::overwrite_existing, ignored)) {
+                            std::filesystem::rename(partial, cached, ignored);
+                        }
+                    }
+                    return;
+                }
                 std::string output = readFile(log);
                 while (!output.empty() && output.back() == '\n') output.pop_back();
                 throw Failure("LLVM 编译失败（" + command[0] + "）：" + output);
@@ -185,7 +212,7 @@ namespace rp::backend {
 
     bool isAvailable() { return false; }
     std::string version() { return "无"; }
-    void compile(const std::string& ir, const std::filesystem::path& object, int level) { compileWithClang(ir, object, level); }
+    void compile(const std::string& ir, const std::filesystem::path& object, int level, bool keep) { compileWithClang(ir, object, level, keep); }
 
 }  // namespace rp::backend
 
