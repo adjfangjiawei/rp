@@ -114,11 +114,15 @@ talloc() {
 }
 
 proot() {
-    local build=$output/proot
-    mkdir -p "$build"
-    cd "$build"
-    CC="$cc" CFLAGS="-O2 -w -I$output/talloc-install/include" LDFLAGS="-L$output/talloc-install/lib -static" \
-        make -C "$sources/proot" -j"$jobs" >/dev/null
+    # proot 5.4.0 没有顶层 Makefile，入口是 src/GNUmakefile；它硬赋值 CC=$(CROSS_COMPILE)gcc，
+    # 环境里的 CC 压不过，必须用 make 命令行变量传；talloc 靠 pkg-config 找，用 PKG_CONFIG_PATH 指过去。
+    # HAS_SWIG/HAS_PYTHON_CONFIG 置空是关掉 python 扩展（要链接 host 的 libpython，交叉编不了）；
+    # HAS_LOADER_32BIT 置空关掉 32 位 loader（-m32 与安卓 clang 的 --target 冲突），amd64 根文件系统里基本是 64 位程序。
+    PKG_CONFIG_PATH="$output/talloc-install/lib/pkgconfig" \
+        make -C "$sources/proot/src" -j"$jobs" \
+        CC="$cc" CFLAGS="-O2 -w -I$output/talloc-install/include" \
+        LDFLAGS="-L$output/talloc-install/lib -static" \
+        HAS_SWIG= HAS_PYTHON_CONFIG= HAS_LOADER_32BIT= >/dev/null
     cp "$sources/proot/src/proot" "$output/libproot.so"
 }
 
