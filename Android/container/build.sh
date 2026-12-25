@@ -112,6 +112,8 @@ talloc() {
         ./configure --prefix="$output/talloc-install" --cross-compile --cross-execute=$emu --cross-answers="$output/cross-answers.txt" --disable-python --disable-rpath < /dev/null
     make -j"$jobs" >/dev/null
     make install >/dev/null
+    # standalone talloc 的 waf 只构建共享库不产 .a，但 proot 的静态链接需要它；把刚编出的目标文件（去掉测试那几个）自己打成 libtalloc.a
+    find "$sources/talloc/bin/default" -name '*.o' ! -path '*/tests/*' ! -name 'testsuite*.o' ! -name 'test_*.o' | sort | xargs "$llvmbin/llvm-ar" rcs "$output/talloc-install/lib/libtalloc.a"
 }
 
 proot() {
