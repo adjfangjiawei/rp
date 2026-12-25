@@ -61,7 +61,8 @@ rp_unity(${CMAKE_BINARY_DIR}/RpSupportUnity.cpp
     ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Bytes.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Cpp.cpp
     ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/CppParser.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Error.cpp
     ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Host.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Runtime.cpp
-    ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Value.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/RuntimeApi.cpp)
+    ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Value.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/RuntimeApi.cpp
+    ${CMAKE_SOURCE_DIR}/Source/Backend/Process.cpp ${CMAKE_BINARY_DIR}/BridgeText.cpp)
 
 # 标准库用 rp 和 extern "cpp" 写成，由 rpembed 嵌入。后面列出的较大，另成一部分，用到时才解析；
 # 基结构体所在的文件在前，C++ 部分只能使用排在前面的
@@ -84,7 +85,8 @@ set(RP_CPP_SUPPORT_SOURCES
     ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Bytes.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Cpp.cpp
     ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/CppParser.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Error.cpp
     ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Host.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Runtime.cpp
-    ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/RuntimeApi.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Value.cpp)
+    ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/RuntimeApi.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Value.cpp
+    ${CMAKE_SOURCE_DIR}/Source/Backend/Process.cpp ${CMAKE_BINARY_DIR}/BridgeText.cpp)
 set(RP_CPP_SUPPORT_HEADERS
     ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/AST.h ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Bridge.h ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Bytes.h
     ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Compiled.h ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Cpp.h
@@ -98,7 +100,11 @@ if(NOT RP_EMIT_CLANG AND RP_CLANG)
 endif()
 set(RP_SUPPORT_IR_FILES)
 if(RP_EMIT_CLANG)
-    # 八个文件合并为一个翻译单元编 IR：头文件只解析一次，标准库模板实例也只生成一份
+    # 支持代码里 cppBridge 的定义（真实 Bridge.h 内容），由 rpembed 生成，编进用户程序时保证自包含
+    add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/BridgeText.cpp
+        COMMAND ${RP_EMBED} --bridge-text ${CMAKE_BINARY_DIR}/BridgeText.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Bridge.h
+        DEPENDS ${RP_EMBED} ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Bridge.h VERBATIM)
+    # 支持文件（含 Process.cpp 与生成的 BridgeText.cpp）合并为一个翻译单元编 IR：头文件只解析一次，标准库模板实例也只生成一份
     # （原来每个模块各带一份相同的 weak_odr 实例，IR 共 32MB；合并后模块间自动去重）
     set(ir ${CMAKE_BINARY_DIR}/support/RpSupport.ll)
     list(APPEND RP_SUPPORT_IR_FILES ${ir})
@@ -114,8 +120,15 @@ if(RP_EMIT_CLANG)
         DEPENDS ${ir} VERBATIM)
     set_source_files_properties(${RP_SUPPORT_OBJECT} PROPERTIES GENERATED TRUE)
 endif()
+# 宿主用支持代码原生对象（RP_SUPPORT_OBJECT）时，cppBridge 由支持代码里的 BridgeText.cpp 定义，
+# 这里不再传 Bridge.h，避免重复定义；其余情况仍由 SupportIR.cpp 定义
+if(RP_SUPPORT_OBJECT AND NOT CMAKE_CROSSCOMPILING)
+    set(RP_SUPPORT_IR_BRIDGE)
+else()
+    set(RP_SUPPORT_IR_BRIDGE ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Bridge.h)
+endif()
 add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/SupportIR.cpp
-    COMMAND ${RP_EMBED} --support-ir ${CMAKE_BINARY_DIR}/SupportIR.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Bridge.h ${RP_SUPPORT_IR_FILES}
+    COMMAND ${RP_EMBED} --support-ir ${CMAKE_BINARY_DIR}/SupportIR.cpp ${RP_SUPPORT_IR_BRIDGE} ${RP_SUPPORT_IR_FILES}
     DEPENDS ${RP_EMBED} ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Bridge.h ${RP_SUPPORT_IR_FILES} VERBATIM)
 
 find_package(Threads REQUIRED)

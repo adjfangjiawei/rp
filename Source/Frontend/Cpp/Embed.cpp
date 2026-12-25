@@ -25,6 +25,14 @@ namespace {
         if (!file) throw std::runtime_error("无法写入 " + path);
     }
 
+    // 把任意文本编成代码：按 64KB 分块以原始字符串字面量拼进 std::string，单个十几MB 的字面量词法处理极慢
+    std::string embeddedText(const std::string& content) {
+        std::string text = "std::string result; result.reserve(" + std::to_string(content.size()) + ");\n";
+        for (size_t at = 0; at < content.size(); at += 65536)
+            text += "result += R\"rpSrc(" + content.substr(at, 65536) + ")rpSrc\";\n";
+        return text;
+    }
+
     std::string literal(const std::string& content) {
         if (content.find(")rplib\"") != std::string::npos) throw std::runtime_error("标准库中不能含有 )rplib\"");
         return "    std::string(R\"rplib(" + content + ")rplib\") +\n";
@@ -71,16 +79,21 @@ int main(int count, char** arguments) {
     try {
         if (count < 4) throw std::runtime_error("参数不足");
         Library library;
+        if (std::string(arguments[1]) == "--bridge-text") {
+            // 生成编进支持代码的 cppBridge 定义：内容与 --support-ir 给宿主的那份相同。
+            // 宿主用支持代码原生对象时 cppBridge 由这份定义（SupportIR.cpp 里不再定义），
+            // 编进用户程序时支持代码靠这份才能即时编译桥（见 Cpp.cpp 的 Native::compile）
+            const std::string bridge = read(arguments[3]);
+            if (bridge.find(")rpSrc\"") != std::string::npos) throw std::runtime_error("Bridge.h 中不能含有 )rpSrc\"");
+            write(arguments[2],
+                  "#include <string>\n\nnamespace rp {\n\nnamespace {\n\nstd::string rpBridgeText() {\n" +
+                      embeddedText(bridge) +
+                      "return result;\n}\n\n}  // namespace\n\n"
+                      "const std::string cppBridge = rpBridgeText();\n\n}  // namespace rp\n");
+            return 0;
+        }
         if (std::string(arguments[1]) == "--support-ir") {
-            // 把支持代码的 IR 模块（构建时由 clang++ -emit-llvm 生成）和 Bridge.h 嵌入。
-            // 内容按 64KB 分块以原始字符串字面量拼进 std::string：单个十几MB的字面量词法处理极慢
-            // （实测 clang -O0 编 18MB 单字面量 5s，分块 0.6s），分块后 reserve 一次再逐块 append
-            const auto embedded = [](const std::string& content) {
-                std::string text = "std::string result; result.reserve(" + std::to_string(content.size()) + ");\n";
-                for (size_t at = 0; at < content.size(); at += 65536)
-                    text += "result += R\"rpSrc(" + content.substr(at, 65536) + ")rpSrc\";\n";
-                return text;
-            };
+            // 把支持代码的 IR 模块（构建时由 clang++ -emit-llvm 生成）和 Bridge.h 嵌入（分块见 embeddedText）
             std::string out = "#include <string>\n#include <vector>\n\nnamespace rp {\n\nnamespace {\n";
             std::string bridge;
             std::vector<std::string> builders;
@@ -96,13 +109,18 @@ int main(int count, char** arguments) {
                 }
                 const std::string function = "rpEmbedded" + std::to_string(builders.size());
                 builders.push_back(function);
-                out += "std::string " + function + "() {\n" + embedded(content) + "return result;\n}\n";
+                out += "std::string " + function + "() {\n" + embeddedText(content) + "return result;\n}\n";
             }
-            if (bridge.empty()) throw std::runtime_error("--support-ir 的文件里要有 Bridge.h");
-            out += "std::string rpEmbeddedBridge() {\n" + embedded(bridge) + "return result;\n}\n\n}  // namespace\n\n"
+            // 传了 Bridge.h 才在这里定义 cppBridge；宿主用支持代码原生对象时由 BridgeText.cpp 定义，避免重复定义
+            if (!bridge.empty())
+                out += "std::string rpEmbeddedBridge() {\n" + embeddedText(bridge) + "return result;\n}\n\n";
+            out += "}  // namespace\n\n"
                    "extern const std::vector<std::string> cppSupportIr;\nconst std::vector<std::string> cppSupportIr = {";
             for (const std::string& function : builders) out += function + "(), ";
-            out += "};\n\nextern const std::string cppBridge;\nconst std::string cppBridge = rpEmbeddedBridge();\n\n}  // namespace rp\n";
+            out += "};\n";
+            if (!bridge.empty())
+                out += "\nextern const std::string cppBridge;\nconst std::string cppBridge = rpEmbeddedBridge();\n";
+            out += "\n}  // namespace rp\n";
             write(arguments[2], out);
             return 0;
         }
@@ -111,7 +129,7 @@ int main(int count, char** arguments) {
             write(arguments[2], "#define RP_LIBRARY\n#include \"Cpp.h\"\n#include \"Library.h\"\n" + library.code);
             return 0;
         }
-        throw std::runtime_error("用法：rpembed --program <输出> <文件>…，或 --support-ir <输出> <文件>…");
+        throw std::runtime_error("用法：rpembed --program <输出> <文件>…，或 --support-ir <输出> <文件>…，或 --bridge-text <输出> Bridge.h");
         return 0;
     } catch (const rp::Error& error) {
         std::cerr << "第 " << error.location.line << " 行：" << error.what() << '\n';
