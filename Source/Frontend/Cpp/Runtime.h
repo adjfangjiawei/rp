@@ -246,6 +246,8 @@ namespace rp {
         // 赋值与绑定。toValue 为真时总是指向值而不是键名
         void write(const Path& path, Value value, bool toValue);
         void writeNative(const Path& path, Value value);  // 原生函数的输出参数写回
+        static bool sameTarget(const Operand& left, const Operand& right);  // 是否指同一个变量（路径相同）
+        static void shareNativeArguments(std::vector<Value>& values, const std::vector<Operand>& targets);  // 同一变量给多个输出参数时后面的共用前面的值
         void reset(const Path& path, bool toValue);                             // path=
         void assignPath(const Path& target, const Path& source, bool toValue);  // target=source，保留内部的绑定关系
         bool isFresh(const Path& target) const;  // 求右侧之前调用，结果传给 assign

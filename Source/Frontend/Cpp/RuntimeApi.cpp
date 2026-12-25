@@ -450,6 +450,7 @@ void rp_library_call(Operand* out, int line, int column) {
     program->libraryCalls.pop_back();
     std::vector<bool> writable;
     for (const Operand& target : call.targets) writable.push_back(target.isPath());
+    rp::Runtime::shareNativeArguments(call.arguments, call.targets);
     std::vector<rp::Native::Update> updates;
     Value result = rp::callEntry(call.function->entry, nullptr, "", call.arguments, writable, false, &updates, at(line, column));
     for (rp::Native::Update& update : updates) {

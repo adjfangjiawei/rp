@@ -401,6 +401,7 @@ namespace rp {
                 values.push_back(runtime.view(operands.back()));
                 writable.push_back(operands.back().isPath());
             }
+            Runtime::shareNativeArguments(values, operands);
             std::vector<Native::Update> updates;
             Value result = callEntry(call.library->entry, nullptr, "", values, writable, false, &updates, call.location);
             for (Native::Update& update : updates) {

@@ -1211,6 +1211,29 @@ namespace rp {
         form.add({makeCell({std::string("params")}), "", makeCell({std::move(params)})});
     }
 
+    bool Runtime::sameTarget(const Operand& left, const Operand& right) {
+        if (!left.isPath() || !right.isPath()) return false;
+        if (!left.storage && !right.storage && left.path == right.path) return true;
+        const Path& a = left.ref();
+        const Path& b = right.ref();
+        if (a.name != b.name || a.stars != b.stars || a.unsafe != b.unsafe || a.unique != b.unique || a.weak != b.weak) return false;
+        if (a.segments.size() != b.segments.size()) return false;
+        for (size_t i = 0; i < a.segments.size(); ++i) {
+            const Segment& x = a.segments[i];
+            const Segment& y = b.segments[i];
+            if (x.kind != y.kind || x.text != y.text || x.number != y.number || x.numbered != y.numbered || x.index != y.index) return false;
+        }
+        return true;
+    }
+
+    void Runtime::shareNativeArguments(std::vector<Value>& values, const std::vector<Operand>& targets) {
+        for (size_t i = 0; i < targets.size(); ++i) {
+            for (size_t j = 0; j < i; ++j) {
+                if (sameTarget(targets[j], targets[i])) { values[i] = values[j]; break; }
+            }
+        }
+    }
+
     Value Runtime::callNative(Invocation& invocation) {
         const Location location = invocation.location;
         std::vector<bool> writable;
@@ -1222,6 +1245,7 @@ namespace rp {
             }
             return result;
         };
+        shareNativeArguments(invocation.values, invocation.targets);
         if (invocation.foreign) return finish(invocation.foreign->call(invocation.name, invocation.values, writable, invocation.needResult, updates, location));
         const Native& native = *invocation.native;
         if (invocation.name == "name") return native.name(location);
