@@ -55,7 +55,7 @@ LLVM 不在默认的位置时，用 `-DLLVM_DIR=目录` 指定 `LLVMConfig.cmake
 ./Build/bin/rpc-rp Example/界面.rp        # 在浏览器中显示
 ./Build/bin/rpc-rp Example/网页服务.rp    # http://127.0.0.1:8080/
 ./Build/bin/rpc-rp 主.rp 甲.rp 乙.rp      # 几个文件一起编译，主.rp 直接使用 甲.函数()，不必写 import
-./Build/bin/rpc-rp Example/混编.rp        # 使用 C++ 的函数，需要系统中有 C++ 编译器
+./Build/bin/rpc-rp Example/混编.rp        # 使用 C++ 函数的例子（编译时需要 C++ 编译器，编出的程序运行时不再需要）
 ```
 
 `-o` 后的文件名决定得到什么：`.ll` 是 LLVM IR，`.o` 是目标文件，`.so` 可以用 `rpc` 或小得多的 `rprun` 执行，其余是独立的程序。`-O0` 到 `-O3` 是优化的程度。`--interpret` 不编译，由解释器执行；输出、错误信息和退出码都相同。

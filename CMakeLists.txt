@@ -32,7 +32,22 @@ add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/LibrarySource.cpp ${CMAKE_BINARY_D
         ${RP_BASIC_LIBRARY} -- ${RP_EXTRA_LIBRARY}
     DEPENDS ${RP_EMBED} Source/Frontend/Runtime/Bridge.h ${RP_BASIC_LIBRARY} ${RP_EXTRA_LIBRARY} VERBATIM)
 
-# 运行时库，编译出的 LLVM IR 也与它链接，因此可用于位置无关的程序
+# 编译程序时，运行时是随程序一起编译的源码（没有单独的运行时库）：生成时把它们嵌入，链接程序时写出并编译
+set(RP_RUNTIME_SOURCES
+    ${CMAKE_SOURCE_DIR}/Source/Frontend/Runtime/Bridge.h ${CMAKE_SOURCE_DIR}/Source/Frontend/Runtime/Bytes.h ${CMAKE_SOURCE_DIR}/Source/Frontend/Runtime/Compiled.h
+    ${CMAKE_SOURCE_DIR}/Source/Frontend/Runtime/Cpp.h ${CMAKE_SOURCE_DIR}/Source/Frontend/Runtime/Error.h ${CMAKE_SOURCE_DIR}/Source/Frontend/Runtime/Library.h
+    ${CMAKE_SOURCE_DIR}/Source/Frontend/Runtime/LiveOutput.h ${CMAKE_SOURCE_DIR}/Source/Frontend/Runtime/Path.h ${CMAKE_SOURCE_DIR}/Source/Frontend/Runtime/Process.h
+    ${CMAKE_SOURCE_DIR}/Source/Frontend/Runtime/Runtime.h ${CMAKE_SOURCE_DIR}/Source/Frontend/Runtime/Value.h
+    ${CMAKE_SOURCE_DIR}/Source/Frontend/Runtime/Bytes.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Runtime/Cpp.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Runtime/CppParser.cpp
+    ${CMAKE_SOURCE_DIR}/Source/Frontend/Runtime/Error.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Runtime/Host.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Runtime/Process.cpp
+    ${CMAKE_SOURCE_DIR}/Source/Frontend/Runtime/Runtime.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Runtime/RuntimeApi.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Runtime/Value.cpp
+    ${CMAKE_BINARY_DIR}/LibraryNative.cpp)
+add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/RuntimeSource.cpp
+    COMMAND ${RP_EMBED} --runtime ${CMAKE_BINARY_DIR}/RuntimeSource.cpp ${RP_RUNTIME_SOURCES}
+    DEPENDS ${RP_EMBED} ${RP_RUNTIME_SOURCES} VERBATIM)
+
+# 运行时：编译出的程序运行时需要的代码。编译 rpc 时供 rpc 自己运行使用；
+# 编译用户程序时，后端把上面的源码（RP_RUNTIME_SOURCES）当作普通代码编进程序，不再有单独的运行时库文件
 add_library(rpruntime STATIC
     ${CMAKE_BINARY_DIR}/LibraryNative.cpp
     Source/Frontend/Runtime/Bytes.cpp
@@ -67,7 +82,7 @@ target_link_libraries(rp PUBLIC rplibrary Threads::Threads)
 
 # 后端：用 LLVM 把 IR 编译为机器码。两个版本的 rpc 共用
 option(RP_LLVM "把 LLVM 链接进 rpc，使它能够编译；没有时只能解释执行" ON)
-add_library(rpbackend STATIC Source/Backend/Compile.cpp Source/Backend/Link.cpp)
+add_library(rpbackend STATIC Source/Backend/Compile.cpp Source/Backend/Link.cpp ${CMAKE_BINARY_DIR}/RuntimeSource.cpp)
 target_include_directories(rpbackend PUBLIC Source/Backend)
 target_link_libraries(rpbackend PUBLIC rpruntime)
 if(RP_LLVM)

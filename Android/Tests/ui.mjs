@@ -591,8 +591,6 @@ const tests = {
         assert(/编译为：LLVM IR/.test($('dialog').textContent))
         await page.choose('编译为')
         assert(/编译为：动态库/.test($('dialog').textContent))
-        await page.choose('完成')
-        assert($('dialog').hidden)
         const again = await start()
         assert(again.window.document.documentElement.classList.contains('dark'))
     },

@@ -186,7 +186,7 @@ final class HostTest {
     private static void testExport(String interpreter, File directory, Files files) throws Exception {
         files.write("导出程序.rp", "x=extern \"cpp\"{int f(int a){return a*2;} exportrp f;} print x(21)");
         files.write("数据.txt", "数据内容");
-        ProcessBuilder compile = new ProcessBuilder(interpreter, "导出程序.rp", "-o", "导出程序.so").directory(files.root);
+        ProcessBuilder compile = new ProcessBuilder(new File(interpreter).getAbsolutePath(), "导出程序.rp", "-o", "导出程序.so").directory(files.root);  // 相对路径会在子进程目录中找，找不到
         compile.environment().put("RP_CXX", "c++");
         Process process = compile.redirectErrorStream(true).start();
         String log = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);

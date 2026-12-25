@@ -15,6 +15,11 @@ for (const [name, target] of [['ide', 'Android/ide'], ['插件', 'Android/插件
 }
 process.on('exit', () => fs.rmSync(resources, {recursive: true, force: true}))
 
+// rpc-rp 把编译好的程序放在 ~/.cache/rp（按内容寻址）。用一个固定的家目录复用它，
+// 每个用例都用临时 root 的话，编辑器程序每次测试都要重新编译（几十秒）；用例之间互不影响，因为缓存只按内容取用
+const cacheHome = path.join(os.tmpdir(), 'rp-ui-cache')
+fs.mkdirSync(path.join(cacheHome, '.cache'), {recursive: true})
+
 const types = {png: 'png', jpg: 'jpeg', jpeg: 'jpeg', gif: 'gif', webp: 'webp', bmp: 'bmp', svg: 'svg+xml'}
 
 // root 为程序目录，rpc 为 rpc-rp，emit(事件, 参数…) 通知界面
@@ -38,7 +43,7 @@ export function createBridge({root, rpc, emit}) {
             const extra = {}
             for (const name of ['RP_CLANG', 'RP_LD', 'RP_CXX', 'RP_CXXFLAGS']) if (process.env[name]) extra[name] = process.env[name]
             const child = spawn(rpc, [...options, ...files.map(file => file.startsWith('@') ? path.join(resources, file.slice(1)) : file)],
-                {cwd: at(directory), env: {PATH: process.env.PATH, HOME: root, ...extra}})
+                {cwd: at(directory), env: {PATH: process.env.PATH, HOME: cacheHome, ...extra}})
             running.set(name, child)
             for (const stream of [child.stdout, child.stderr]) stream.setEncoding('utf8').on('data', text => emit('output', name, text))
             child.stdin.on('error', () => {})

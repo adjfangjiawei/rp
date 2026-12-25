@@ -93,6 +93,23 @@ int main(int count, char** arguments) {
     try {
         if (count < 4) throw std::runtime_error("参数不足");
         Library library;
+        if (std::string(arguments[1]) == "--runtime") {
+            // 把运行时源码嵌入，后端编译用户程序时写出来当作普通代码编进程序
+            std::string out = "#include <string>\n#include <utility>\n#include <vector>\n\n"
+                              "// 运行时源码（构建时嵌入）。编译程序时随程序一起编译，没有单独的运行时库\n"
+                              "namespace rp {\n\nextern const std::vector<std::pair<std::string, std::string>> cppRuntime;\nconst std::vector<std::pair<std::string, std::string>> cppRuntime = {\n";
+            for (int i = 3; i < count; ++i) {
+                const std::string path = arguments[i];
+                const size_t slash = path.find_last_of('/');
+                const std::string name = slash == std::string::npos ? path : path.substr(slash + 1);
+                const std::string content = read(path);
+                if (content.find(")rpSrc\"") != std::string::npos) throw std::runtime_error("运行时源码中不能含有 )rpSrc\"：" + path);
+                out += "    {\"" + name + "\", std::string(R\"rpSrc(" + content + ")rpSrc\")},\n";
+            }
+            out += "};\n\n}  // namespace rp\n";
+            write(arguments[2], out);
+            return 0;
+        }
         if (std::string(arguments[1]) == "--program") {
             for (int i = 3; i < count; ++i) library.compile(arguments[i], read(arguments[i]));
             write(arguments[2], "#define RP_LIBRARY\n#include \"Cpp.h\"\n#include \"Library.h\"\n" + library.code);

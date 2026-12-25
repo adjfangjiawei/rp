@@ -1257,19 +1257,23 @@ namespace rp_bridge {
         }
     }
 
-    // 建立对象：参数由构造函数决定，没有构造函数时依次是各个变量
+    // 建立对象：参数由构造函数决定，没有构造函数时依次是各个变量。抽象类不能建立对象，调用时报错，而不是编不出来
     template <class T>
     int construct(const Call& call) {
-        const auto function = [](auto&&... x) -> decltype(T(static_cast<decltype(x)&&>(x)...), std::shared_ptr<T>()) {
-            return std::shared_ptr<T>(new T(static_cast<decltype(x)&&>(x)...));
-        };
-        if constexpr (std::is_copy_constructible_v<T>) {
-            const RpObject* object = call.count == 1 ? host->object(call.values[0]) : nullptr;
-            if (object && castTo(object->type, object->pointer, classOf<T>()->id)) {
-                return writeResult(call, [&] { return std::make_shared<T>(*objectPointer<T>(call.at(0))); });
+        if constexpr (std::is_abstract_v<T>) {
+            throw Failure{"不能建立抽象类 " + std::string(classOf<T>()->name ? classOf<T>()->name : typeid(T).name()) + " 的对象"};
+        } else {
+            const auto function = [](auto&&... x) -> decltype(T(static_cast<decltype(x)&&>(x)...), std::shared_ptr<T>()) {
+                return std::shared_ptr<T>(new T(static_cast<decltype(x)&&>(x)...));
+            };
+            if constexpr (std::is_copy_constructible_v<T>) {
+                const RpObject* object = call.count == 1 ? host->object(call.values[0]) : nullptr;
+                if (object && castTo(object->type, object->pointer, classOf<T>()->id)) {
+                    return writeResult(call, [&] { return std::make_shared<T>(*objectPointer<T>(call.at(0))); });
+                }
             }
+            return runAny<T>(function, call);
         }
-        return runAny<T>(function, call);
     }
 
     template <class T>

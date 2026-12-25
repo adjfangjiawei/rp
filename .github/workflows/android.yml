@@ -36,8 +36,11 @@ jobs:
           else
             echo "hit=" >> "$GITHUB_OUTPUT"
           fi
+      - id: ready
+        run: |
+          if [ -s "gcc/${{ matrix.abi }}/gcc.zip" ] && [ -d "gcc/${{ matrix.abi }}/lib" ]; then echo "ready=true" >> "$GITHUB_OUTPUT"; else echo "ready=false" >> "$GITHUB_OUTPUT"; fi
       - name: 编译在安卓上运行的 g++
-        if: steps.cache.outputs.cache-hit != 'true' && steps.release.outputs.hit != 'true'
+        if: steps.ready.outputs.ready != 'true'
         run: |
           sudo apt-get update -q && sudo apt-get install -qy flex bison m4 zip
           sdkmanager=$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager
@@ -50,7 +53,7 @@ jobs:
             exit 1
           }
       - name: 把产物存入发布
-        if: steps.cache.outputs.cache-hit != 'true' && steps.release.outputs.hit != 'true'
+        if: steps.ready.outputs.ready != 'true'
         env: {GH_TOKEN: "${{ github.token }}"}
         run: |
           name=gcc-${{ matrix.abi }}-${{ hashFiles('Android/gcc/**') }}.zip
@@ -94,8 +97,11 @@ jobs:
           else
             echo "hit=" >> "$GITHUB_OUTPUT"
           fi
+      - id: ready
+        run: |
+          if [ -f "llvm/${{ matrix.abi }}/install/lib/cmake/llvm/LLVMConfig.cmake" ]; then echo "ready=true" >> "$GITHUB_OUTPUT"; else echo "ready=false" >> "$GITHUB_OUTPUT"; fi
       - name: 编译在安卓上运行的 LLVM
-        if: steps.cache.outputs.cache-hit != 'true' && steps.release.outputs.hit != 'true'
+        if: steps.ready.outputs.ready != 'true'
         run: |
           sudo apt-get update -q && sudo apt-get install -qy cmake ninja-build zip
           sdkmanager=$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager
@@ -107,7 +113,7 @@ jobs:
             exit 1
           }
       - name: 把产物存入发布
-        if: steps.cache.outputs.cache-hit != 'true' && steps.release.outputs.hit != 'true'
+        if: steps.ready.outputs.ready != 'true'
         env: {GH_TOKEN: "${{ github.token }}"}
         run: |
           name=llvm-${{ matrix.abi }}-${{ hashFiles('Android/llvm/**') }}.zip
@@ -135,6 +141,7 @@ jobs:
         shell: bash
         run: |
           trap 'echo "::error::$(grep -A3 -h 失败 Build/*.log | tr "\n" " ")"' ERR
+          set -o pipefail
           sudo apt-get update -q && sudo apt-get install -qy llvm-dev libzstd-dev zlib1g-dev
           cmake -S . -B Build && cmake --build Build --target rpc-rp --parallel
           npm install --no-save jsdom && node Android/Tests/ui.mjs Build/bin/rpc-rp | tee Build/ui.log

@@ -28,10 +28,10 @@ namespace rp::backend {
         std::string directory;
     };
 
-    // IR 编译为动态库。其中 rp_ 开头的函数由执行它的程序提供，见 Compiled.h。
+    // IR 编译为动态库。运行时代码与 extern "cpp" 的桥都编进程序，动态库不依赖执行它的程序。
     // bridges 是程序用到的 extern "cpp" 块，先编成目标文件一并链接，使编译出的程序自己带着这些 C++ 代码
     void buildShared(const std::string& ir, const std::filesystem::path& output, int level, const std::vector<Bridge>& bridges = {});
-    // 编译为可以独立执行的程序，需要系统中有 C++ 编译器，与 librpruntime.a 链接
+    // 编译为可以独立执行的程序，需要系统中有 C++ 编译器
     void buildProgram(const std::string& ir, const std::filesystem::path& output, int level, const std::vector<Bridge>& bridges = {});
 
     // 编译为动态库，返回它的位置。相同的程序只编译一次，结果留在缓存目录中。
