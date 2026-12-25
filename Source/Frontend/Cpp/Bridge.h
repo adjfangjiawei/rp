@@ -2,6 +2,7 @@
 // 两边的 C++ 标准库可能不同（如安卓上），所以中间只有 C 的类型：值以 RpValue* 表示，操作都在 RpHost 的函数表中，异常不越过边界
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -1414,7 +1415,65 @@ namespace rp_bridge {
         return &type;
     }
 
+
+    // 标准库各文件共用的助手：各块单独编译后互相看不见对方的定义，故放在这里，
+    // 并在下面的 library 名字空间里以 using 引进来（原在基础.rp）
+    // 字节的内容；字符串为它的 UTF-8 编码
+    inline std::string_view bytesIn(const rp::value& x) {
+        if (!x.isBytes()) throw rp::error("参数应为字节，不能是" + describe(x));
+        return x.text();
+    }
+    inline std::string_view contentOf(const rp::value& x) {
+        if (!x.isBytes() && !x.isText()) throw rp::error("参数应为字节或字符串，不能是" + describe(x));
+        return x.text();
+    }
+    inline std::size_t position(std::optional<std::int64_t> index, std::size_t missing, std::size_t size) {
+        return index ? static_cast<std::size_t>(std::clamp<std::int64_t>(*index, 0, static_cast<std::int64_t>(size))) : missing;
+    }
+    // 开头的字符占几个字节，不是 UTF-8 时为 0
+    inline std::size_t characterSize(std::string_view text) {
+        const auto byte = [&](std::size_t i) { return static_cast<unsigned char>(text[i]); };
+        const unsigned lead = byte(0);
+        const std::size_t size = lead < 0x80 ? 1 : lead >= 0xC2 && lead < 0xE0 ? 2 : lead >= 0xE0 && lead < 0xF0 ? 3 : lead >= 0xF0 && lead < 0xF5 ? 4 : 0;
+        if (size > text.size()) return 0;
+        for (std::size_t k = 1; k < size; ++k) {
+            if ((byte(k) & 0xC0) != 0x80) return 0;
+        }
+        // 过长的写法、代理对、超出范围的编码
+        const bool isWrong = (lead == 0xE0 && byte(1) < 0xA0) || (lead == 0xED && byte(1) > 0x9F) || (lead == 0xF0 && byte(1) < 0x90) || (lead == 0xF4 && byte(1) > 0x8F);
+        return isWrong ? 0 : size;
+    }
+    inline bool isText(std::string_view text) {
+        while (!text.empty()) {
+            const std::size_t size = characterSize(text);
+            if (size == 0) return false;
+            text.remove_prefix(size);
+        }
+        return true;
+    }
+    inline void append(rp::value&) {}
+    template <class First, class... Rest>
+    inline void append(rp::value& list, const First& first, const Rest&... rest) {
+        list.push(rp::value(first));
+        append(list, rest...);
+    }
+    template <class... Items>
+    inline rp::value list(const Items&... items) {
+        rp::value result = rp::value::array();
+        append(result, items...);
+        return result;
+    }
 }  // namespace rp_bridge
+
+namespace library {
+    using rp_bridge::bytesIn;
+    using rp_bridge::characterSize;
+    using rp_bridge::contentOf;
+    using rp_bridge::append;
+    using rp_bridge::isText;
+    using rp_bridge::list;
+    using rp_bridge::position;
+}
 
 #pragma pop_macro("A")
 #pragma pop_macro("C")

@@ -115,9 +115,26 @@ endif()
 
 # 编译出的程序是动态库，使用执行它的程序中的 rp_*
 set(RP_EXPORTS ${CMAKE_BINARY_DIR}/exports.txt)
-file(WRITE ${RP_EXPORTS} "{ rp_*; };\n")
+file(WRITE ${RP_EXPORTS} "{ rp_*; _ZN2rp*; _ZNK2rp*; };\n")
+set(RP_EXPORTS_VERSION ${CMAKE_BINARY_DIR}/exports-version.txt)
+file(WRITE ${RP_EXPORTS_VERSION} "{ global: rp_*; _ZN2rp*; _ZNK2rp*; local: *; };\n")
+# 探测链接器是否支持 --dynamic-list（zig 的链接器不支持，改用版本脚本达到同样限制）
+set(RP_DYNAMIC_LIST_OK ON)
+if(NOT CMAKE_CROSSCOMPILING)
+    file(WRITE ${CMAKE_BINARY_DIR}/rp-probe.cpp "int main() { return 0; }\n")
+    execute_process(COMMAND ${CMAKE_CXX_COMPILER} ${CMAKE_CXX_COMPILER_ARG1} -std=c++20 ${CMAKE_BINARY_DIR}/rp-probe.cpp
+                    -Wl,--dynamic-list=${RP_EXPORTS} -o ${CMAKE_BINARY_DIR}/rp-probe
+                    OUTPUT_QUIET ERROR_QUIET RESULT_VARIABLE _rp_probe)
+    if(NOT _rp_probe EQUAL 0)
+        set(RP_DYNAMIC_LIST_OK OFF)
+    endif()
+endif()
 function(rp_exports target)
-    target_link_options(${target} PRIVATE -Wl,--dynamic-list=${RP_EXPORTS})
+    if(RP_DYNAMIC_LIST_OK)
+        target_link_options(${target} PRIVATE -Wl,--dynamic-list=${RP_EXPORTS})
+    else()
+        target_link_options(${target} PRIVATE -Wl,--export-dynamic -Wl,--version-script=${RP_EXPORTS_VERSION})
+    endif()
 endfunction()
 
 # rpc：用 C++ 写的版本
