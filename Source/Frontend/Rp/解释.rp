@@ -61,7 +61,7 @@ struct 解释↑运行{
             while (i<len(ids))*(r==none){
                 t=树.nodes[ids[i]]
                 if (t[0]=="构")*(t[4]==nm){r=typeofstruct(int(ids[i]))}
-                i=i+1
+                i↑
             }
             if r!=none{structnames[nm]=r}
         }
@@ -83,7 +83,7 @@ struct 解释↑运行{
         r=newstructrep(ty)
         parts=[] cur=ty
         while cur!=none{
-            if cur["init"]>=0{parts[len(parts)]=[cur["scope"],cur["init"]]}
+            if cur["init"]>=0{parts←←←[cur["scope"],cur["init"]]}
             cur=cur["base"]
         }
         i=len(parts)-1
@@ -91,7 +91,7 @@ struct 解释↑运行{
             enterframe(parts[i][0],r,loc,{},[])
             execstmts(树.nodes[parts[i][1]][12])
             leaveframe(0,loc)
-            i=i-1
+            i↓
         }
     }
 
@@ -121,12 +121,12 @@ struct 解释↑运行{
             while i<len(t[5]){
                 op=slotsofop(t[5][i][1])
                 if t[5][i][0]!=0{appendswappedop(slots,op)} else{appendslotsop(slots,op)}
-                i=i+1
+                i↑
             }
             r=slotlistop(slots)
         } else t[0]=="元组"{
             slots=[] i=0
-            while i<len(t[4]){appendslotsop(slots,slotsofop(t[4][i])) i=i+1}
+            while i<len(t[4]){appendslotsop(slots,slotsofop(t[4][i])) i↑}
             r=slotlistop(slots)
         } else{r=referenceop(id)}
     }
@@ -209,7 +209,7 @@ struct 解释↑运行{
         t=树.nodes[id] r=newarrv(0) i=0
         while i<len(t[4]){
             r["items"][len(r["items"])]=evaluateitemop(t[4][i],linking)
-            i=i+1
+            i↑
         }
     }
 
@@ -217,13 +217,11 @@ struct 解释↑运行{
     ↑ evaluateobjectop id ↓,linking ↓,r ↑{
         t=树.nodes[id] obj=newobjv()
         b={"obj":obj,"stable":1,"index":{},"pending":none,"loc":none}
-        i=0
-        while i<len(t[4]){
+        while i:0→len(t[4]){
             e=t[4][i] eloc=[t[1],e[3],e[4]]
             objectkeyop(b,e[0],e[1]!=0,e[2]!=0,eloc)
             objectvalueop(b,evaluateitemop(e[5],linking))
-            i=i+1
-        }
+            }
         r=obj
     }
 
@@ -256,7 +254,7 @@ struct 解释↑运行{
                 v=arithop(opcodes[ops[i]],lhs,rhs,locof(operands[i+1]))
                 if isint(v)*(v==0){res=0}
                 lhs=rhs
-                i=i+1
+                i↑
             }
             r=res
         } else k=="箭"{r=arrowop(id,1)}
@@ -265,14 +263,14 @@ struct 解释↑运行{
             s2=newset() i=0
             while i<len(t[4]){
                 insertop(s2,evaluateexpr(t[4][i]),locof(t[4][i]))
-                i=i+1
+                i↑
             }
             r=s2
         } else k=="元组"{
             tp=newtuple() i=0
             while i<len(t[4]){
                 appendval(tp,evaluateexpr(t[4][i]))
-                i=i+1
+                i↑
             }
             r=tp
         } else k=="枚"{
@@ -355,7 +353,7 @@ struct 解释↑运行{
                 if (need!=0)*(len(steps)==1){out=vres done=1}
                 else need!=0{appendval(results,vres)}
             }
-            i=i+1
+            i↑
         }
         r=out
         if multi{r=results}
@@ -373,8 +371,7 @@ struct 解释↑运行{
         state=referenceop(t[4])
         if targets{state=slotsofop(t[4])}
         if t[5]!=0{flowclearop(state)}
-        i=0
-        while i<len(steps){
+        while i:0→len(steps){
             s=steps[i] sloc=[t[1],s[2],s[3]]
             if s[1]<0{
                 if s[2]!=0{state=flowaloneop(state,s[0]==0,sloc)}
@@ -383,8 +380,7 @@ struct 解释↑运行{
             } else{
                 state=flowtakeop(state,referenceop(s[1]),locof(s[1]))
             }
-            i=i+1
-        }
+            }
         r=0
         if need!=0{r=loadop(state,locof(id))}
     }
@@ -402,13 +398,11 @@ struct 解释↑运行{
         if len(t[6])>0{count=-1}
         inv=beginmethod(baseop,t[4],count,fixed,need,loc)
         if inv["method"]>=0{declarefn(inv["method"])}
-        i=0
-        while i<len(t[5]){
+        while i:0→len(t[5]){
             nm=""
             if len(t[6])>0{nm=t[6][i]}
             addargument(inv,referenceop(t[5][i]),locof(t[5][i]),nm)
-            i=i+1
-        }
+            }
         res=invokeop(inv,need)
     }
 
@@ -424,27 +418,27 @@ struct 解释↑运行{
         while i<len(params){
             p=params[i]
             if (p[1]!=0)*omitted{
-                iargs[len(iargs)]=outputarg(p[0],none)
+                iargs←←←outputarg(p[0],none)
             } else{
-                a=args[n] n=n+1
+                a=args[n] n↑
                 if p[1]!=0{
                     op=referenceop(a)
-                    iargs[len(iargs)]=outputarg(p[0],op["pth"])
+                    iargs←←←outputarg(p[0],op["pth"])
                 } else{
                     view=0
                     if len(seen)>0{view=seen[i]!=0}
                     v=evaluateexpr(a)
                     if view{v=viewexpr(a)}
-                    iargs[len(iargs)]=inputarg(p[0],v)
+                    iargs←←←inputarg(p[0],v)
                 }
             }
-            i=i+1
+            i↑
         }
         locals={} outputs=[] i=0
         while i<len(params){
             locals[iargs[i][0]]=iargs[i][1]
-            if params[i][1]{outputs[len(outputs)]=iargs[i]}
-            i=i+1
+            if params[i][1]{outputs←←←iargs[i]}
+            i↑
         }
         selfv=none
         if f[9]>=0{selfv=currentself()}
@@ -457,11 +451,11 @@ struct 解释↑运行{
     ↑ librarycallop t ↓,res ↑{
         vals=[] i=0
         while i<len(t[5]){
-            vals[len(vals)]=viewop(referenceop(t[5][i]))
-            i=i+1
+            vals←←←viewop(referenceop(t[5][i]))
+            i↑
         }
         w=接口.系统.mkarray() i=0
-        while i<len(vals){接口.系统.arrpush(w,0) i=i+1}
+        while i<len(vals){接口.系统.arrpush(w,0) i↑}
         tk=接口.系统.librarycall(t[4],exportargs(vals,nodeloc(t)),w,0)
         res=importv(tk[0])
     }
@@ -514,9 +508,8 @@ struct 解释↑运行{
 
     ↑ declareall id ↓{
         t=树.nodes[id] i=0
-        while i<len(t[8]){declareall(t[8][i]) i=i+1}
-        i=0
-        while i<len(t[7]){declarefn(t[7][i]) i=i+1}
+        while i<len(t[8]){declareall(t[8][i]) i↑}
+        while i:0→len(t[7]){declarefn(t[7][i]) }
     }
 
 
@@ -529,18 +522,16 @@ struct 解释↑运行{
                 if has(headerscopes,key){scope=headerscopes[key]}
                 else{
                     scope={"outer":{},"members":{},"captured":{},"staticnames":nameset(h[2]),"statics":{},"started":0,"library":0,"type":none}
-                    i=0
-                    while i<len(h[2]){
+                    while i:0→len(h[2]){
                         scope["statics"][h[2][i]]=none
-                        i=i+1
-                    }
+                        }
                     headerscopes[key]=scope
                 }
             }
             first=beginlocals(scope) i=0
             while i<len(h[0]){
                 if (first!=0)+(h[1][i]==0)>0{execstmt(h[0][i])}
-                i=i+1
+                i↑
             }
             endlodals()
             r=1
@@ -552,7 +543,7 @@ struct 解释↑运行{
         localized=0 branches=t[4] done=0 i=0
         while (i<len(branches))*(done==0){
             h=branches[i][0]
-            if initializeop(h){localized=localized+1}
+            if initializeop(h){localized↑}
             cond=h[3] take=0
             if cond<0{take=1}
             else truth(evaluateexpr(cond),locof(cond)){take=1}
@@ -560,11 +551,11 @@ struct 解释↑运行{
                 execstmts(branches[i][1])
                 done=1
             }
-            i=i+1
+            i↑
         }
         while localized>0{
             restorelocals()
-            localized=localized-1
+            localized↓
         }
     }
 
@@ -572,15 +563,15 @@ struct 解释↑运行{
     ↑ runrangeop t ↓,h ↓,fresh ↓{
         bounds=[] i=0
         while i<len(h[5]){
-            bounds[len(bounds)]=rangebound(evaluateexpr(h[5][i]),locof(h[5][i]))
-            i=i+1
+            bounds←←←rangebound(evaluateexpr(h[5][i]),locof(h[5][i]))
+            i↑
         }
         namep=none
         if h[4]>=0{namep=resolvepath(h[4])}
         dirs=h[6] i=0
         while i<len(dirs){
             j=i+1
-            while (j<len(dirs))*(dirs[j]==dirs[i]){j=j+1}
+            while (j<len(dirs))*(dirs[j]==dirs[i]){j↑}
             fromv=bounds[i] stopv=bounds[j]
             if dirs[i]==0{fromv=bounds[j] stopv=bounds[i]}
             step=-1
@@ -603,7 +594,7 @@ struct 解释↑运行{
             beginloop() i=0
             while i<len(fresh){
                 addfreshpth({"name":fresh[i][0],"segs":[],"loc":[t[1],fresh[i][1],fresh[i][2]]})
-                i=i+1
+                i↑
             }
         }
         if h[3]>=0{

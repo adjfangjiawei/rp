@@ -10,13 +10,13 @@ struct 值↑错误{
     cellserial=0        // 单元编号分配
     zerocell=[]         // integercell 读不存在变量时的静态零单元
 
-    ↑ nextserial r ↑{serial=serial+1 r=serial}
+    ↑ nextserial r ↑{serial↑ r=serial}
 
 
-    ↑ newcell v ↓,r ↑{cellserial=cellserial+1 r=[v,0,[],none,0,none,cellserial,0,0]}  // 第8项指针层级，第9项 unsafe
+    ↑ newcell v ↓,r ↑{cellserial↑ r=[v,0,[],none,0,none,cellserial,0,0]}  // 第8项指针层级，第9项 unsafe
 
 
-    ↑ newmap r ↑{r={} serial=serial+1 r["#编号"]=serial}
+    ↑ newmap r ↑{r={} serial↑ r["#编号"]=serial}
 
 
     ↑ mapid m ↓,r ↑{r=m["#编号"]}
@@ -48,7 +48,7 @@ struct 值↑错误{
     }
 
 
-    ↑ arrdel a ↓,idx ↓{i=idx while i<len(a)-1{a[i]=a[i+1] i=i+1} a→→→}
+    ↑ arrdel a ↓,idx ↓{i=idx while i<len(a)-1{a[i]=a[i+1] i↑} a→→→}
 
 
     ↑ newarrv first ↓,r ↑{r={"#类":"arr","first":first,"items":[]} r["#uid"]=nextserial()}
@@ -69,15 +69,15 @@ struct 值↑错误{
     }
 
 
-    ↑ newmember keycell ↓,valcell ↓,varname ↓,linked ↓,r ↑{serial=serial+1 r=[keycell,valcell,varname,linked,serial]}
+    ↑ newmember keycell ↓,valcell ↓,varname ↓,linked ↓,r ↑{serial↑ r=[keycell,valcell,varname,linked,serial]}
 
 
-    ↑ addowner keycell ↓,obj ↓{a=keycell[2] a[len(a)]=obj}
+    ↑ addowner keycell ↓,obj ↓{a=keycell[2] a←←←obj}
 
 
     ↑ removeowner keycell ↓,obj ↓{
         a=keycell[2] i=0 while i<len(a){
-            if a[i]["#uid"]==obj["#uid"]{arrdel(a,i)} else{i=i+1}
+            if a[i]["#uid"]==obj["#uid"]{arrdel(a,i)} else{i↑}
         }
     }
 
@@ -87,7 +87,7 @@ struct 值↑错误{
 
     ↑ removemember obj ↓,mbr ↓{
         removeowner(mbr[0],obj,mbr) a=obj["members"] i=0
-        while i<len(a){if a[i][4]==mbr[4]{arrdel(a,i)} else{i=i+1}}
+        while i<len(a){if a[i][4]==mbr[4]{arrdel(a,i)} else{i↑}}
     }
 
 
@@ -105,19 +105,19 @@ struct 值↑错误{
 
     ↑ findkeymember obj ↓,text ↓,loc ↓,r ↑{
         r=none a=obj["members"] i=0
-        while i<len(a){if keytext(a[i][0][0],loc)==text{if r==none{r=a[i]}} i=i+1}
+        while i<len(a){if keytext(a[i][0][0],loc)==text{if r==none{r=a[i]}} i↑}
     }
 
 
     ↑ findvarmember obj ↓,name ↓,r ↑{
         r=none a=obj["members"] i=0
-        while i<len(a){if a[i][2]==name{if r==none{r=a[i]}} i=i+1}
+        while i<len(a){if a[i][2]==name{if r==none{r=a[i]}} i↑}
     }
 
     // ---- 复制（copyInto/detach/copyOf） ----
 
 
-    ↑ copyinto dst ↓,src ↓,loc ↓{serial=serial+1 src[5]=[serial,dst] dst[0]=copyval(src[0],serial,0,loc)}
+    ↑ copyinto dst ↓,src ↓,loc ↓{serial↑ src[5]=[serial,dst] dst[0]=copyval(src[0],serial,0,loc)}
 
 
     ↑ copycell src ↓,tok ↓,depth ↓,loc ↓,r ↑{
@@ -136,7 +136,7 @@ struct 值↑错误{
             if has(v,"watch"){r=v} else{
                 if depth+1>1000{fail(loc,"JSON 嵌套过深")}
                 r=newobjv() while i:0→len(v["members"]){
-                    m=v["members"][i] serial=serial+1
+                    m=v["members"][i] serial↑
                     addmember(r,[copycell(m[0],tok,depth+1,loc),copycell(m[1],tok,depth+1,loc),m[2],m[3],serial])
                 }
             }
@@ -182,11 +182,11 @@ struct 值↑错误{
     // ---- 相等 ----
 
 
-    ↑ equal a ↓,b ↓,loc ↓,r ↑{serial=serial+1 r=equal2(a,b,loc,serial,0)}
+    ↑ equal a ↓,b ↓,loc ↓,r ↑{serial↑ r=equal2(a,b,loc,serial,0)}
 
 
     ↑ contains2 items ↓,v ↓,loc ↓,tok ↓,depth ↓,r ↑{
-        r=0 i=0 while i<len(items){if equal2(items[i],v,loc,tok,depth){r=1} i=i+1}
+        r=0 i=0 while i<len(items){if equal2(items[i],v,loc,tok,depth){r=1} i↑}
     }
 
 
@@ -202,11 +202,11 @@ struct 值↑错误{
             aa=a bb=b da=a["depth"] db=b["depth"] steps=0 ok=1
             while da>db{
                 if (aa["target"]==none)+(kindof(aa["target"][0])!="ptr")+(steps>128)>0{ok=0 da=db} else{aa=aa["target"][0] da=aa["depth"]}
-                steps=steps+1
+                steps↑
             }
             while db>da{
                 if (bb["target"]==none)+(kindof(bb["target"][0])!="ptr")+(steps>128)>0{ok=0 db=da} else{bb=bb["target"][0] db=bb["depth"]}
-                steps=steps+1
+                steps↑
             }
             if ok{
                 r=0
@@ -214,11 +214,11 @@ struct 值↑错误{
             }
         } else ka=="tuple"{
             if len(a["items"])==len(b["items"]){
-                r=1 i=0 while i<len(a["items"]){if equal2(a["items"][i][0],b["items"][i][0],loc,tok,depth)==0{r=0} i=i+1}
+                r=1 i=0 while i<len(a["items"]){if equal2(a["items"][i][0],b["items"][i][0],loc,tok,depth)==0{r=0} i↑}
             }
         } else ka=="set"{
             if len(a["items"])==len(b["items"]){
-                r=1 i=0 while i<len(a["items"]){if contains2(b["items"],a["items"][i],loc,tok,depth+1)==0{r=0} i=i+1}
+                r=1 i=0 while i<len(a["items"]){if contains2(b["items"],a["items"][i],loc,tok,depth+1)==0{r=0} i↑}
             }
         } else ka=="bytes"{r=str(a["data"])==str(b["data"])}
         else ka=="cpp"{r=接口.系统.cppidentity(a["id"])==接口.系统.cppidentity(b["id"])}
@@ -231,7 +231,7 @@ struct 值↑错误{
                 if depth>1000{fail(loc,"JSON 嵌套过深")}
                 a["#比"]=tok
                 if len(a["items"])==len(b["items"]){
-                    r=1 i=0 while i<len(a["items"]){if equal2(a["items"][i][0],b["items"][i][0],loc,tok,depth+1)==0{r=0} i=i+1}
+                    r=1 i=0 while i<len(a["items"]){if equal2(a["items"][i][0],b["items"][i][0],loc,tok,depth+1)==0{r=0} i↑}
                 }
                 kk="#比" a→→→kk
             }
@@ -245,10 +245,10 @@ struct 值↑错误{
                         kt=keytext(a["members"][i][0][0],loc) found=-1 j=0
                         while (j<len(rest))*(found<0){
                             if (keytext(rest[j][0][0],loc)==kt)*equal2(a["members"][i][1][0],rest[j][1][0],loc,tok,depth+1){found=j}
-                            j=j+1
+                            j↑
                         }
                         if found<0{r=0} else{arrdel(rest,found)}
-                        i=i+1
+                        i↑
                     }
                 }
                 kk="#比" a→→→kk
@@ -259,7 +259,7 @@ struct 值↑错误{
                     if depth>1000{fail(loc,"JSON 嵌套过深")}
                     a["#比"]=tok r=1
                     fa=keys(a["fields"]) i=0
-                    while i<len(fa){if fa[i]!="#编号"{if equal2(a["fields"][fa[i]][0],b["fields"][fa[i]][0],loc,tok,depth+1)==0{r=0}} i=i+1}
+                    while i<len(fa){if fa[i]!="#编号"{if equal2(a["fields"][fa[i]][0],b["fields"][fa[i]][0],loc,tok,depth+1)==0{r=0}} i↑}
                     kk="#比" a→→→kk
                 }
             }
@@ -282,7 +282,7 @@ struct 值↑错误{
             else c<" "{
                 h="0123456789abcdef" n=bytes(c)[0] r=r+"\\u00"+h[n//16]+h[n%16]
             } else{r=r+c}
-            i=i+1
+            i↑
         }
         r=r+"\""
     }
@@ -291,7 +291,7 @@ struct 值↑错误{
     ↑ totext v ↓,loc ↓,r ↑{
         if isstr(v){r=v}
         else kindof(v)=="tuple"{
-            r="" i=0 while i<len(v["items"]){if i{r=r+","} r=r+writejson(v["items"][i][0],0,loc) i=i+1}
+            r="" i=0 while i<len(v["items"]){if i{r=r+","} r=r+writejson(v["items"][i][0],0,loc) i↑}
         } else{r=writejson(v,0,loc)}
     }
 
@@ -305,7 +305,7 @@ struct 值↑错误{
         else k=="arr"{
             if has(v,"#vis"){r="[...]"} else{
                 if depth+1>1000{f"JSON 嵌套过深")}
-                v["#vis"]=1 r="[" i=0 while i<len(v["items"]){if i{r=r+","} r=r+writejson(v["items"][i][0],depth+1,loc) i=i+1}
+                v["#vis"]=1 r="[" i=0 while i<len(v["items"]){if i{r=r+","} r=r+writejson(v["items"][i][0],depth+1,loc) i↑}
                 r=r+"]" kk="#vis" v→→→kk
             }
         } else k=="obj"{
@@ -314,7 +314,7 @@ struct 值↑错误{
                 v["#vis"]=1 r="{" i=0 while i<len(v["members"]){
                     if i{r=r+","}
                     r=r+quotestr(totext(v["members"][i][0][0],loc))+":"+writejson(v["members"][i][1][0],depth+1,loc)
-                    i=i+1
+                    i↑
                 }
                 r=r+"}" kk="#vis" v→→→kk
             }
@@ -326,16 +326,16 @@ struct 值↑错误{
                 while i<len(v["type"]["fields"]){
                     f=v["type"]["fields"][i]
                     if f[1]{if first==0{r=r+","} first=0 r=r+f[0]+":"+writejson(v["fields"][f[0]][0],depth+1,loc)}
-                    i=i+1
+                    i↑
                 }
                 r=r+"}" kk="#vis" v→→→kk
             }
         } else k=="bytes"{
-            r="bytes([" i=0 while i<len(v["data"]){if i{r=r+","} r=r+str(v["data"][i]) i=i+1} r=r+"])"
+            r="bytes([" i=0 while i<len(v["data"]){if i{r=r+","} r=r+str(v["data"][i]) i↑} r=r+"])"
         } else k=="set"{
             if depth+1>1000{fail(loc,"JSON 嵌套过深")}
             r="{" if len(v["items"])==0{r=r+","}
-            i=0 while i<len(v["items"]){if i{r=r+","} r=r+writejson(v["items"][i],depth+1,loc) i=i+1}
+            while i:0→len(v["items"]){if i{r=r+","} r=r+writejson(v["items"][i],depth+1,loc) }
             r=r+"}"
         } else k=="enum"{r=enumtext(v)}
         else k=="meta"{
@@ -349,7 +349,7 @@ struct 值↑错误{
             if (v["target"]==none)+(depth>64)>0{r="*none"} else{r="*"+writejson(v["target"][0],depth+1,loc)}
         }
         else k=="tuple"{
-            r="@" i=0 while i<len(v["items"]){if i{r=r+","} r=r+writejson(v["items"][i][0],depth,loc) i=i+1} r=r+"@"
+            r="@" i=0 while i<len(v["items"]){if i{r=r+","} r=r+writejson(v["items"][i][0],depth,loc) i↑} r=r+"@"
         } else v==none{r="none"}
         else{r="null"}
     }

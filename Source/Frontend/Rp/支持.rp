@@ -76,7 +76,7 @@ struct 支持↑扩展{
         while i<len(ff){
             got=接口.系统.memberof(v,ff[i][0])
             if (len(got)>1)*got[0]{r["fields"][ff[i][0]]=newcell(importv2(got[1]))}
-            i=i+1
+            i↑
         }
     }
 

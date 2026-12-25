@@ -522,7 +522,7 @@ scanform source ↓,flags ↓,dir ↓,line ↓,col ↓,r ↑{
         a=解析.系统.cppinfo(source,flags,dir,line,col) f=[] p=0
         while p<len(a){
             count=int(a[p+5]) ps=[] q=p+6
-            while q<p+6+count*4{ps←←←[a[q],int(a[q+1]),a[q+2],int(a[q+3])] q=q+4}
+            while q<p+6+count*4{ps←←←[a[q],int(a[q+1]),a[q+2],int(a[q+3])] q↑4}
             f←←←[a[p],int(a[p+1]),int(a[p+2]),int(a[p+3]),int(a[p+4]),ps]
             p=q
         }
@@ -553,7 +553,7 @@ scanarguments function ↓,types ↓,r ↑{
         if ps[i][3]=1{ok=0}
         if (given+(ps[i][2]!=""))=0{ok=0}
         if given{if s!=""{s=s+","} s=s+types[i]}
-        i=i+1
+        i↑
     }
     r=[s,ok]
 }
@@ -564,7 +564,7 @@ scancommonof types ↓,r ↑{
     while i<len(types){
         t=types[i]
         if r=""{r=t} else (r="long long")*(t="double"){r=t} else (r!=t)*((r="double")*(t="long long")=0){r="rp::value"}
-        i=i+1
+        i↑
     }
     if r=""{r="long long"}
 }
@@ -573,13 +573,13 @@ scandeducevalue v ↓,r ↑{
     k=type(v) r="rp::value"
     if k="整数"{r="long long"} else k="浮点数"{r="double"} else k="布尔值"{r="bool"} else k="字符串"{r="std::string"}
     else k="null"{r="std::nullptr_t"} else k="字节"{r="std::vector<unsigned char>"} else k="数组"{
-        ts=[] while i:0→len(v){ts[len(ts)]=scandeducevalue(v[i])} r="std::vector<"+scancommonof(ts)+">"
+        ts=[] while i:0→len(v){ts←←←scandeducevalue(v[i])} r="std::vector<"+scancommonof(ts)+">"
     } else k="集合"{
-        ts=[] while i:0→len(v){ts[len(ts)]=scandeducevalue(v[i])} r="std::set<"+scancommonof(ts)+">"
+        ts=[] while i:0→len(v){ts←←←scandeducevalue(v[i])} r="std::set<"+scancommonof(ts)+">"
     } else k="对象"{
-        ts=[] a=keys(v) while i:0→len(a){ts[len(ts)]=scandeducevalue(v[a[i]])} r="std::map<std::string,"+scancommonof(ts)+">"
+        ts=[] a=keys(v) while i:0→len(a){ts←←←scandeducevalue(v[a[i]])} r="std::map<std::string,"+scancommonof(ts)+">"
     } else k="元组"{
-        ts=[] while i:0→len(v){ts[len(ts)]=scandeducevalue(v[i])} r="std::tuple<"+join(ts,",")+">"
+        ts=[] while i:0→len(v){ts←←←scandeducevalue(v[i])} r="std::tuple<"+join(ts,",")+">"
     }
 }
 
@@ -605,7 +605,7 @@ scantypeall ids ↓,r ↑{
     r=[1,[]] i=0
     while (i<len(ids))*r[0]{
         a=scantype(ids[i]) if a[0]{r[1][len(r[1])]=a[1]} else{r[0]=0}
-        i=i+1
+        i↑
     }
 }
 
@@ -624,7 +624,7 @@ scantype id ↓,r ↑{
         } else k="集合"{
             b=scantypeall(t[4]) if b[0]{r=[1,"std::set<"+scancommonof(b[1])+">"]}
         } else k="对象"{
-            ids=[] while i:0→len(t[4]){ids[len(ids)]=t[4][i][5]}
+            ids=[] while i:0→len(t[4]){ids←←←t[4][i][5]}
             b=scantypeall(ids) if b[0]{r=[1,"std::map<std::string,"+scancommonof(b[1])+">"]}
         } else k="元组"{
             b=scantypeall(t[4]) if b[0]{r=[1,"std::tuple<"+join(b[1],",")+">"]}
@@ -654,17 +654,17 @@ scanbyseg ref ↓,segs ↓,r ↑{
 scanspecialize base ↓,t ↓,r ↑{
     form=scanformof(base) function=form[base[1]] r=[0]
     if function[2]{
-        types=[] while i:0→len(base[4]){types[len(types)]=base[4][i]}
-        ps=function[5] while len(types)<len(ps){types[len(types)]=""}
+        types=[] while i:0→len(base[4]){types←←←base[4][i]}
+        ps=function[5] while len(types)<len(ps){types←←←""}
         known=1 next=0 args=t[5] names=t[6] i=0
         while (i<len(args))*known{
             nm="" if i<len(names){nm=names[i]}
             pos=next
             if nm=""{
-                while (pos<len(ps))*(types[pos]!="")*(ps[pos][3]=0){pos=pos+1}
+                while (pos<len(ps))*(types[pos]!="")*(ps[pos][3]=0){pos↑}
                 next=pos if pos>=len(ps){known=0}
             } else{
-                pos=0 while (pos<len(ps))*(ps[pos][0]!=nm){pos=pos+1}
+                pos=0 while (pos<len(ps))*(ps[pos][0]!=nm){pos↑}
                 if pos>=len(ps){known=0}
             }
             if known{
@@ -681,16 +681,15 @@ scanspecialize base ↓,t ↓,r ↑{
                     if types[pos]!=""{types[pos]=types[pos]+","+ty} else{types[pos]=ty}
                 }
             }
-            i=i+1
+            i↑
         }
         if known{
-            count=len(types) while (count>0)*(types[count-1]=""){count=count-1}
-            i=0 while i<count{
+            count=len(types) while (count>0)*(types[count-1]=""){count↓}
+            while i:0→count{
                 if (types[i]="")*(ps[i][3]=0){
                     if ps[i][2]=""{known=0} else{types[i]=ps[i][2]}
                 }
-                i=i+1
-            }
+                }
         }
         if known*scanrecording{
             a=scanarguments(function,types)
@@ -769,7 +768,7 @@ scancall id ↓{
                 while (i<len(t[5]))*ok{
                     a=scantype(t[5][i])
                     if a[0]{if i>0{deduced=deduced+","} deduced=deduced+a[1]} else{ok=0}
-                    i=i+1
+                    i↑
                 }
                 if ok{scanrecord(callee[0],callee[1],0,"",deduced)}
             }
@@ -801,7 +800,7 @@ scanheader h ↓{
 }
 
 scancollect{
-    i=0 while i<len(树.nodes){
+    while i:0→len(树.nodes){
         t=树.nodes[i] k=t[0]
         if k="函数"{
             scanpoison(t[4])
@@ -812,7 +811,7 @@ scancollect{
         } else k="赋"{
             target=树.nodes[t[4]]
             if target[0]="名"{
-                if len(target[5])=0{scanassigns[len(scanassigns)]=[target[4],t[5]]} else{scannotyped[target[4]]=1}
+                if len(target[5])=0{scanassigns←←←[target[4],t[5]]} else{scannotyped[target[4]]=1}
             }
         } else k="绑句"{
             scanpoisonname(树.nodes[t[4]])
@@ -835,7 +834,7 @@ scancollect{
                                 if len(a[5])=0{scanpoison(a[4])}
                             }
                         }
-                        j=j+1
+                        j↑
                     }
                 }
             }
@@ -848,8 +847,7 @@ scancollect{
         } else k="结构"{
             if type(t[4])="字符串"{scanpoison(t[4])}
         }
-        i=i+1
-    }
+        }
 }
 
 // ---- 绑定：反复处理赋值，冲突时放弃这个名字 ----
@@ -865,7 +863,7 @@ scansettle{
     while again{
         again=0 changed=1 guard=0
         while changed*(guard<len(scanassigns)*2+8){
-            changed=0 guard=guard+1 i=0
+            changed=0 guard↑ i=0
             while i<len(scanassigns){
                 a=scanassigns[i] name=a[0] vid=a[1]
                 if has(scannonative,name)=0{
@@ -893,10 +891,10 @@ scansettle{
                         else (has(scannotyped,name)=0)*(scantyped[name]!=r[1]){scannotyped[name]=1 scantyped[name]=none changed=1}
                     }
                 }
-                i=i+1
+                i↑
             }
         }
-        i=0 while i<len(scanassigns){
+        while i:0→len(scanassigns){
             a=scanassigns[i] name=a[0] vid=a[1]
             if has(scannatives,name)*(scannatives[name]!=none)*(has(scannonative,name)=0){
                 r=[0] if vid>=0{r=scanresolve(vid)}
@@ -915,8 +913,7 @@ scansettle{
                 r=[0,""] if vid>=0{r=scantype(vid)}
                 if (r[0]=0)+(scantyped[name]!=r[1])>0{scannotyped[name]=1 scantyped[name]=none again=1}
             }
-            i=i+1
-        }
+            }
     }
 }
 
@@ -926,7 +923,7 @@ scan{
     scancollect() scansettle()
     scanrecording=1 i=0 while i<len(树.nodes){
         if 树.nodes[i][0]="调"{scanresolve(i) scancall(i)}
-        i=i+1
+        i↑
     }
     scanrecording=0
 }

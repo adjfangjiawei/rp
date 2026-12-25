@@ -35,8 +35,8 @@ struct 路径↑字节{
     ↑ resolvesegs segs ↓,r ↑{
         r=[] while i:0→len(segs){
             s=segs[i]
-            if s[2]>=0{w=setindexv(viewexpr(s[2]),locof(s[2])) r[len(r)]=[w[0],w[1]]}
-            else{r[len(r)]=[s[0],s[1]]}
+            if s[2]>=0{w=setindexv(viewexpr(s[2]),locof(s[2])) r←←←[w[0],w[1]]}
+            else{r←←←[s[0],s[1]]}
         }
     }
 
@@ -116,11 +116,11 @@ struct 路径↑字节{
                     if (overflow)+(offset<-1000000)+(offset-size>1000000)>0{fail(loc,"数组下标 '"+seg[1]+"' 离已有元素太远")}
                     items=cont["items"]
                     while offset<0{
-                        items[len(items)]=none j=len(items)-1
-                        while j>0{items[j]=items[j-1] j=j-1}
-                        items[0]=newcell(0) cont["first"]=cont["first"]-1 offset=offset+1
+                        items←←←none j=len(items)-1
+                        while j>0{items[j]=items[j-1] j↓}
+                        items[0]=newcell(0) cont["first"]=cont["first"]-1 offset↑
                     }
-                    while len(items)<=offset{items[len(items)]=newcell(0)}
+                    while len(items)<=offset{items←←←newcell(0)}
                     r={"cell":items[offset],"key":0,"json":1,"byte":0,"pos":0,"slot":["item",items,offset]}
                 }
             } else{r={"cell":cont["items"][offset],"key":0,"json":1,"byte":0,"pos":0,"slot":["item",cont["items"],offset]}}
@@ -197,7 +197,7 @@ struct 路径↑字节{
                     }
                 }
             }
-            i=i+1
+            i↑
         }
         if bad{r=noneplace()}
     }
@@ -253,7 +253,7 @@ struct 路径↑字节{
 
     ↑ iscomputedop segs ↓,r ↑{
         r=0 i=0
-        while i<len(segs){if segs[i][2]>=0{r=1} i=i+1}
+        while i<len(segs){if segs[i][2]>=0{r=1} i↑}
     }
 
 

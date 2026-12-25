@@ -13,7 +13,7 @@ struct 错误{
 
     ↑ fail loc ↓,reason ↓{
         l=loc i=len(frames)
-        while i>0{ i=i-1 if frames[i]["scope"]["library"]{l=frames[i]["loc"]} else{i=0} }
+        while i>0{ i↓ if frames[i]["scope"]["library"]{l=frames[i]["loc"]} else{i=0} }
         bad=[l[0],l[1],l[2],reason] error(reason)
     }
 

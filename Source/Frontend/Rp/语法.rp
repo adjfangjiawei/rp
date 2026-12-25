@@ -78,7 +78,7 @@ struct 解析{
     // 读取标准库第 k 部分的全部文件并拼成一段（extern "cpp" 块已在接口那边登记并抹去）
     读标准库 k ↓,r ↑{
         f=库.系统.libraryfiles(k) r="" i=0 while i<len(f){
-            r=r+库.系统.librarytext(k,i)+"\n" i=i+1
+            r=r+库.系统.librarytext(k,i)+"\n" i↑
         }
     }
     // 读取文件，加入 树.files。不能打开时为 none
@@ -359,7 +359,7 @@ struct 解析{
         r=树.add(["赋",file,row,column,target,value,whole])
     }
     // 星号的个数，** 记作 2，并吃掉它们
-    stars r ↑{r=0 while (signs[p]=="*")+(signs[p]=="**")>0{if signs[p]=="**"{r=r+2} else{r=r+1} p↑}}
+    stars r ↑{r=0 while (signs[p]=="*")+(signs[p]=="**")>0{if signs[p]=="**"{r↑2} else{r↑} p↑}}
     // “名”节点不足 8 项时补上位置，解引用层数与 unsafe 记在第 8、9 项
     derefpad id ↓{t=树.nodes[id] while len(t)<8{if len(t)==6{t←←←t[2]} else{t←←←t[3]}}}
     setderef id ↓,n ↓{derefpad(id) t=树.nodes[id] if len(t)==8{t←←←n t←←←0} else{t[8]=t[8]+n}}
