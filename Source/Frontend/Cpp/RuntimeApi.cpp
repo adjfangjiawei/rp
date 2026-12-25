@@ -169,8 +169,11 @@ void rp_source(const char* name, long long nameSize, const char* text, long long
 // 临时值在函数开始时建立，路径在程序开始时建立
 Operand* rp_operand() { return &program->operands.emplace_back(); }
 
-Path* rp_path(const char* name, long long size, int line, int column) {
-    return &program->paths.emplace_back(Path{{name, static_cast<size_t>(size)}, {}, at(line, column)});
+Path* rp_path(const char* name, long long size, int line, int column, int derefDepth, int unsafe) {
+    Path& path = program->paths.emplace_back(Path{{name, static_cast<size_t>(size)}, {}, at(line, column)});
+    path.derefDepth = derefDepth;
+    path.unsafe = unsafe != 0;
+    return &path;
 }
 
 void rp_segment(Path* path, int kind, const char* text, long long size) {
@@ -227,6 +230,18 @@ void rp_load(Operand* operand) { set(*operand, program->runtime.load(*operand));
 
 // 运算
 void rp_print(Operand* value, int line, int column) { program->runtime.print(takeView(*value), at(line, column)); }
+
+void rp_new(Operand* out, int line, int column) {
+    set(*out, program->runtime.makeNew(std::move(out->value), at(line, column)));
+}
+
+void rp_address_path(Operand* out, int line, int column) {
+    set(*out, program->runtime.addressOf(out->ref()));
+}
+
+void rp_address_value(Operand* out, int line, int column) {
+    set(*out, program->runtime.addressOfValue(std::move(out->value), at(line, column)));
+}
 
 void rp_negate(Operand* value, int line, int column) {
     set(*value, program->runtime.negate(takeView(*value), at(line, column)));
@@ -502,6 +517,16 @@ void rp_bind(Operand* left, Operand* right) {
     program->runtime.bind(left->ref(), right->ref());
     clear(*right);
     clear(*left);
+}
+
+void rp_declare(Operand* target) {
+    program->runtime.declare(target->ref());
+    clear(*target);
+}
+
+void rp_delete(Operand* target) {
+    program->runtime.release(target->ref());
+    clear(*target);
 }
 
 void rp_unbind(Operand* target) {

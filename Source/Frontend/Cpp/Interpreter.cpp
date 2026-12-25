@@ -79,6 +79,10 @@ namespace rp {
             declare(*definition->function);
         } else if (auto* definition = std::get_if<StructStmt>(&stmt.node)) {
             declare(*definition->structure);
+        } else if (auto* declaration = std::get_if<DeclStmt>(&stmt.node)) {
+            runtime.declare(resolve(declaration->target).ref());
+        } else if (auto* deletion = std::get_if<DeleteStmt>(&stmt.node)) {
+            runtime.release(resolve(deletion->target).ref());
         }
     }
 
@@ -245,6 +249,11 @@ namespace rp {
             if (typed->enumeration) Runtime::checkType(value, typed->enumeration, expr.location);
             return value;
         }
+        if (auto* created = std::get_if<NewExpr>(&expr.node)) return runtime.makeNew(evaluate(*created->operand), expr.location);
+        if (auto* address = std::get_if<AddressExpr>(&expr.node)) {
+            if (auto* path = std::get_if<Path>(&address->operand->node)) return runtime.addressOf(resolve(*path).ref());
+            return runtime.addressOfValue(evaluate(*address->operand), expr.location);
+        }
         if (auto* array = std::get_if<ArrayExpr>(&expr.node)) return evaluateArray(*array, false);
         return evaluateObject(std::get<ObjectExpr>(expr.node), false);
     }
@@ -293,11 +302,15 @@ namespace rp {
     }
 
     bool Interpreter::adjustInteger(const ArrowStep& step, Value* result) {
+        if (step.target.derefDepth > 0) return false;  // 解引用的路径走通用箭头
         if (step.base || step.ops.size() != 1 || (step.ops[0] != 1 && step.ops[0] != arrow::down)) return false;
         long long amount = 1;
         if (step.amount) {
             const long long* source = nullptr;
-            if (auto* path = std::get_if<Path>(&step.amount->node)) source = runtime.integerCell(*path, false);
+            if (auto* path = std::get_if<Path>(&step.amount->node)) {
+                if (path->derefDepth > 0) return false;
+                source = runtime.integerCell(*path, false);
+            }
             if (auto* literal = std::get_if<LiteralExpr>(&step.amount->node)) source = std::get_if<long long>(&literal->value.data);
             if (!source) return false;
             amount = *source;

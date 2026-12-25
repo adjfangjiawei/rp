@@ -502,6 +502,9 @@ namespace rp {
                     if (!path) throw Error(target->location, "unbind 后应为变量，或变量中的一项，如 unbind a.k");
                     return {BindStmt{std::move(*path), nullptr}};
                 }
+                if (peek().is("*") || peek().is("**")) return parsePointerAssign();
+                if (peek().isWord("unsafe") && (isVariable(peek(1)) || peek(1).is("*") || peek(1).is("**"))) return parseUnsafe();
+                if (peek().isWord("delete") && isVariable(peek(1))) return parseDelete();
                 if (!isVariable(peek())) {
                     // 5→a 这样的语句以值开头，此外只写一个值没有意义
                     const Token& first = peek();
@@ -1580,6 +1583,63 @@ namespace rp {
                 if (peek().is("{") || peek().is(")")) throw Error(arrow.location, "条件中的 '" + arrow.text + "' 缺少右侧");
             }
 
+            // 星号加路径，返回时 derefs 是星的个数（** 记 2）
+            Path parseStarPath(int& derefs) {
+                derefs = 0;
+                while (peek().is("*") || peek().is("**")) {
+                    derefs += peek().is("**") ? 2 : 1;
+                    next();
+                }
+                if (!isVariable(peek()) && !isWrapped()) fail("* 后应为变量名");
+                Path path = parsePath();
+                path.derefDepth = derefs;
+                return path;
+            }
+
+            // *p=…（写到堆上）或 *p;（只登记堆变量）
+            Stmt parsePointerAssign() {
+                int derefs = 0;
+                Path target = parseStarPath(derefs);
+                if (peek().is("=")) return parseAssignment(std::move(target));
+                if (peek().is(";") || endsStatement()) {
+                    if (peek().is(";")) next();
+                    return {DeclStmt{std::move(target)}};
+                }
+                fail("*a 语句应为 '*a = 表达式' 或 '*a;'");
+            }
+
+            // unsafe **p; 或 unsafe *p=…：登记堆变量，真正的分配等到赋值、读取或写入时
+            Stmt parseUnsafe() {
+                next();  // 吃掉 unsafe
+                Path target;
+                if (peek().is("*") || peek().is("**")) {
+                    int derefs = 0;
+                    target = parseStarPath(derefs);
+                } else {
+                    if (!isVariable(peek()) && !isWrapped()) fail("unsafe 后应为变量名");
+                    target = parsePath();
+                }
+                target.unsafe = true;
+                if (peek().is("=")) {
+                    if (target.derefDepth == 0) target.derefDepth = 1;  // unsafe p=… 与 *p=… 相同
+                    return parseAssignment(std::move(target));
+                }
+                if (peek().is(";") || endsStatement()) {
+                    if (peek().is(";")) next();
+                    return {DeclStmt{std::move(target)}};
+                }
+                fail("unsafe 语句应为 'unsafe *a;' 或 'unsafe *a = 表达式'");
+            }
+
+            // delete p;：释放指针，之后再给 p 赋值会重新分配；p 从未声明时无事发生
+            Stmt parseDelete() {
+                next();  // 吃掉 delete
+                Path target = parsePath();
+                if (!peek().is(";") && !endsStatement()) fail("delete 语句应为 'delete 变量;'");
+                if (peek().is(";")) next();
+                return {DeleteStmt{std::move(target)}};
+            }
+
             Stmt parseAssignment(Path target) {
                 Token equals = next();
                 ExprPtr value;
@@ -2260,6 +2320,10 @@ namespace rp {
             }
 
             ExprPtr parseUnary() {
+                if (peek().isWord("new")) {
+                    const Location location = next().location;
+                    return makeExpr(location, NewExpr{parseUnary()});
+                }
                 if (!peek().is("-")) return parsePower();
                 DepthGuard guard(*this);
                 Location location = next().location;
@@ -2276,7 +2340,17 @@ namespace rp {
 
             // 右结合，优先于取负：-2**2 为 -4
             ExprPtr parsePower() {
+                int derefs = 0;
+                while (peek().is("*") || peek().is("**")) {
+                    derefs += peek().is("**") ? 2 : 1;
+                    next();
+                }
                 ExprPtr base = parsePrimary();
+                if (derefs > 0) {
+                    Path* path = std::get_if<Path>(&base->node);
+                    if (!path) fail("* 只能放在变量前面，如 *p");
+                    path->derefDepth += derefs;
+                }
                 if (!isPower(0)) return base;
                 DepthGuard guard(*this);
                 Location location = peek().location;
@@ -2297,6 +2371,13 @@ namespace rp {
             ExprPtr parseAtom() {
                 const Token& token = peek();
                 if (token.kind == TokenKind::Number) return parseNumber("");
+                if (token.isWord("address") && peek(1).is("(") && !peek(1).spaced) {
+                    const Location location = next().location;
+                    next();
+                    ExprPtr operand = parseExpression();
+                    expect(")");
+                    return makeExpr(location, AddressExpr{std::move(operand)});
+                }
                 if (isCall()) return parseCall();
                 if (isStatic()) return parseStatic();
                 if (isVariable(token)) return parseSuffix(makeExpr(token.location, parsePath()));

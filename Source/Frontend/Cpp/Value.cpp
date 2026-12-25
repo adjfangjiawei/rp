@@ -148,6 +148,13 @@ namespace rp {
                 out += native->text();
             } else if (const Foreign* foreign = value.foreign()) {
                 out += "cpp{" + foreign->name() + "}";
+            } else if (const Pointer* pointer = value.pointer()) {
+                if (!pointer->target || depth > 64) {
+                    out += "*none";
+                    return;
+                }
+                out += '*';
+                writeJson(out, pointer->target->value, depth + 1, location);
             } else if (Tuple* tuple = value.tuple()) {  // 在结构体中
                 out += '@';
                 for (const Ref& item : tuple->items) {
@@ -194,6 +201,9 @@ namespace rp {
             }
             if (const Native* native = value.native()) return native->identity() += 'c';
             if (const Foreign* foreign = value.foreign()) return std::to_string(reinterpret_cast<std::uintptr_t>(foreign->object.pointer)) + 'p';
+            if (const Pointer* pointer = value.pointer()) {
+                return "P" + std::to_string(reinterpret_cast<std::uintptr_t>(pointer->target.get())) + ":" + std::to_string(pointer->derefDepth);
+            }
             if (Tuple* tuple = value.tuple()) {
                 for (const Ref& item : tuple->items) parts.push_back(identityOf(item->value, depth, location));
                 return join('@', std::move(parts), '@', false);
@@ -240,6 +250,25 @@ namespace rp {
             explicit Comparer(Location location) : location(location) {}
 
             bool equal(const Value& lhs, const Value& rhs) {
+                if (lhs.pointer() || rhs.pointer()) {
+                    if (lhs.pointer() && rhs.pointer()) {
+                        const Pointer *l = lhs.pointer(), *r = rhs.pointer();
+                        // 层级对齐（升等）：深的一方沿所指单元逐层向下，直到同层；途中不是指针、为空或步数太多则不相等
+                        int steps = 0;
+                        while (l->derefDepth > r->derefDepth) {
+                            if (!l->target || !l->target->value.pointer() || ++steps > 128) return false;
+                            l = l->target->value.pointer();
+                        }
+                        while (r->derefDepth > l->derefDepth) {
+                            if (!r->target || !r->target->value.pointer() || ++steps > 128) return false;
+                            r = r->target->value.pointer();
+                        }
+                        return l->target == r->target && l->derefDepth == r->derefDepth;
+                    }
+                    const Pointer* pointer = lhs.pointer() ? lhs.pointer() : rhs.pointer();
+                    const Value& other = lhs.pointer() ? rhs : lhs;
+                    return other.isNone() && pointer->isNull();
+                }
                 if (lhs.data.index() != rhs.data.index()) {
                     auto* li = std::get_if<long long>(&lhs.data);
                     auto* ri = std::get_if<long long>(&rhs.data);
@@ -362,6 +391,7 @@ namespace rp {
                     result->first = bytes->first;
                     return {std::move(result)};
                 }
+                if (value.pointer()) return value;  // 指针与C++的shared_ptr相同：复制共享所指单元，不深拷贝
                 return value;
             }
 
@@ -572,7 +602,7 @@ namespace rp {
     }
 
     const char* Value::typeName() const {
-        static const char* names[] = {"整数", "浮点数", "布尔值", "null", "字符串", "数组", "对象", "元组", "none", "集合", "结构体", "枚举", "meta", "字节", "C++ 函数", "C++ 对象"};
+        static const char* names[] = {"整数", "浮点数", "布尔值", "null", "字符串", "数组", "对象", "元组", "none", "集合", "结构体", "枚举", "meta", "字节", "C++ 函数", "C++ 对象", "指针"};
         return names[data.index()];
     }
 

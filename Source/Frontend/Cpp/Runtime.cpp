@@ -112,6 +112,9 @@ namespace rp {
                 instance->visiting = false;
                 return {std::move(result)};
             }
+            if (const Pointer* pointer = value.pointer()) {
+                return {std::make_shared<Pointer>(Pointer{nullptr, pointer->derefDepth, false})};
+            }
             if (std::holds_alternative<long long>(value.data)) return {};
             return value;  // null、none
         }
@@ -484,6 +487,7 @@ namespace rp {
             if (auto* boolean = std::get_if<bool>(&value.data)) return *boolean;
             if (auto* number = std::get_if<double>(&value.data)) return *number != 0;
             if (value.isNone()) return false;
+            if (const Pointer* pointer = value.pointer()) return pointer->target != nullptr;
             throw Error(location, std::string("条件不能是") + value.typeName());
         }
 
@@ -593,6 +597,34 @@ namespace rp {
     void Runtime::print(const Value& value, Location location) { output << toText(value, location) << '\n'; }
 
     Value Runtime::arithmetic(BinaryOp op, const Value& lhs, const Value& rhs, Location location) {
+        if (lhs.pointer() || rhs.pointer()) {
+            if (lhs.pointer() && rhs.pointer()) {
+                if (op == BinaryOp::Equal) return {static_cast<long long>(equal(lhs, rhs, location))};
+                if (op == BinaryOp::NotEqual) return {static_cast<long long>(!equal(lhs, rhs, location))};
+                if (op > BinaryOp::Pow) {  // 比较大小：层级对齐（升等）后按所指单元的地址
+                    const Pointer *l = lhs.pointer(), *r = rhs.pointer();
+                    int steps = 0;
+                    while (l->derefDepth > r->derefDepth) {
+                        if (!l->target || !l->target->value.pointer() || ++steps > 128) throw Error(location, "指针层级不同，不能比较大小");
+                        l = l->target->value.pointer();
+                    }
+                    while (r->derefDepth > l->derefDepth) {
+                        if (!r->target || !r->target->value.pointer() || ++steps > 128) throw Error(location, "指针层级不同，不能比较大小");
+                        r = r->target->value.pointer();
+                    }
+                    const auto a = reinterpret_cast<std::uintptr_t>(l->target.get());
+                    const auto b = reinterpret_cast<std::uintptr_t>(r->target.get());
+                    const long long cmp = a == b ? 0 : a < b ? -1 : 1;
+                    return {static_cast<long long>(op == BinaryOp::Less ? cmp < 0 : op == BinaryOp::LessEqual ? cmp <= 0
+                                                                                                      : op == BinaryOp::Greater
+                                                                                                          ? cmp > 0
+                                                                                                          : cmp >= 0)};
+                }
+                throw Error(location, "指针不能进行算术运算");
+            }
+            // 一边是指针：完全解引用后再运算，空指针按 none
+            return arithmetic(op, derefValue(lhs, location), derefValue(rhs, location), location);
+        }
         if (lhs.instance() || rhs.instance() || lhs.tuple() || rhs.tuple()) {
             if (auto result = overload(op, lhs, rhs, location)) return *result;
         }
@@ -730,6 +762,7 @@ namespace rp {
     }
 
     Value Runtime::negate(const Value& value, Location location) {
+        if (value.pointer()) return negate(derefValue(value, location), location);
         if (const Method* method = value.instance() ? findOperator(value, "(-x)") : nullptr) return callOperator(Operand(detach(value, location)), *method, nullptr, location);
         // 0-x 无法得到 -0.0，浮点数单独处理
         if (auto* number = std::get_if<double>(&value.data)) return {-*number};
@@ -1308,7 +1341,7 @@ namespace rp {
     }
 
     long long* Runtime::integerCell(const Path& path, bool writable) {
-        if (!path.segments.empty()) return nullptr;
+        if (!path.segments.empty() || path.derefDepth > 0) return nullptr;
         Ref* variable = findVariable(path);
         if (!variable) {
             static long long missing;
@@ -1319,6 +1352,7 @@ namespace rp {
             *variable = makeCell(Value{0LL});
         }
         Cell& cell = **variable;
+        if (cell.ptrDepth > 0) return nullptr;  // 指针变量不走整数直写
         if (writable && (localizing || cell.watched || !cell.owners.empty())) return nullptr;
         return std::get_if<long long>(&cell.value.data);
     }
@@ -2026,7 +2060,139 @@ namespace rp {
         return cell;
     }
 
-    Value Runtime::read(const Path& path) { return valueAt(locate(path, false), path); }
+    void Runtime::storeValue(Cell& cell, Value value, Location location) {
+        if (cell.owners.empty() && !cell.watched) {
+            cell.value.data = std::move(value.data);
+        } else {
+            store(cell, std::move(value), location);
+        }
+    }
+
+    Ref Runtime::followPointer(const Ref& cell, int steps) {
+        Ref current = cell;
+        for (int step = 0; step < steps; ++step) {
+            if (Pointer* pointer = current->value.pointer()) {
+                if (pointer->target) {
+                    current = pointer->target;
+                    continue;
+                }
+                // 空指针：分配所指单元，内容为 none
+                Ref fresh = makeCell(Value{None{}});
+                tracker.track(fresh);
+                const int depth = pointer->derefDepth;
+                current->value = Value{std::make_shared<Pointer>(Pointer{fresh, depth, true})};
+                current = std::move(fresh);
+                continue;
+            }
+            if (current->value.isNone() && current->ptrDepth > 0) {  // unsafe 声明后还没分配
+                Ref fresh = makeCell(Value{None{}});
+                tracker.track(fresh);
+                current->value = Value{std::make_shared<Pointer>(Pointer{fresh, current->ptrDepth, true})};
+                current = std::move(fresh);
+                continue;
+            }
+            // 普通值：包到一个新单元里，跟着它的变量从此是指针变量
+            Ref fresh = makeCell(current->value);
+            tracker.track(fresh);
+            current->value = Value{std::make_shared<Pointer>(Pointer{fresh, 1, true})};
+            current->ptrDepth = std::max(current->ptrDepth, 1);
+            current = std::move(fresh);
+        }
+        return current;
+    }
+
+    void Runtime::assignCell(const Ref& cell, Value value, Location location) {
+        if (cell->ptrDepth == 0) {
+            storeValue(*cell, std::move(value), location);
+            if (const Pointer* pointer = cell->value.pointer()) cell->ptrDepth = pointer->derefDepth;
+            return;
+        }
+        if (Pointer* pointer = value.pointer()) {  // 同层或浅于声明层级：重新绑定
+            Pointer bound = *pointer;
+            while (bound.derefDepth < cell->ptrDepth) {
+                Ref wrap = makeCell(Value{std::make_shared<Pointer>(bound)});
+                tracker.track(wrap);
+                wrap->ptrDepth = bound.derefDepth;
+                bound = Pointer{std::move(wrap), bound.derefDepth + 1, true};
+            }
+            cell->ptrDepth = std::max(cell->ptrDepth, bound.derefDepth);
+            storeValue(*cell, Value{std::make_shared<Pointer>(std::move(bound))}, location);
+            return;
+        }
+        // 普通值：写到最里层的单元，缺失的中间层一并分配
+        Ref target = followPointer(cell, cell->ptrDepth);
+        storeValue(*target, std::move(value), location);
+    }
+
+    Value Runtime::derefValue(const Value& value, Location location) {
+        (void)location;
+        Value current = value;
+        for (int steps = 0; steps < 128 && current.pointer(); ++steps) {
+            const Pointer* pointer = current.pointer();
+            if (!pointer->target) return {None{}};
+            Ref holder = makeCell(current);
+            current = followPointer(holder, pointer->derefDepth)->value;
+        }
+        return current;
+    }
+
+    void Runtime::declare(const Path& path) {
+        const bool existed = locate(path, false).ref != nullptr;
+        Place place = locate(path, true);
+        if (place.byte) return;
+        Cell& cell = **place.ref;
+        cell.ptrDepth = std::max(cell.ptrDepth, std::max(path.derefDepth, path.unsafe ? 1 : 0));
+        if (path.unsafe) cell.ptrUnsafe = true;
+        if (!existed && !place.key) cell.value = Value{None{}};  // 从未赋值的指针变量是 none，真正的分配等到用时
+    }
+
+    void Runtime::release(const Path& path) {
+        Place place = locate(path, false);
+        if (!place.ref || place.byte) return;  // 从未声明的变量：无事发生
+        Cell& cell = **place.ref;
+        if (cell.ptrDepth > 0 || cell.value.pointer()) store(cell, Value{None{}}, path.location);
+    }
+
+    Value Runtime::makeNew(Value value, Location location) {
+        Ref cell = makeCell();
+        store(*cell, std::move(value), location);
+        tracker.track(cell);
+        if (const Pointer* pointer = cell->value.pointer()) cell->ptrDepth = pointer->derefDepth;
+        return {std::make_shared<Pointer>(Pointer{std::move(cell), 1, true})};
+    }
+
+    Value Runtime::addressOf(const Path& path) {
+        Place place = locate(path, true);
+        if (place.byte) {
+            Ref cell = makeCell(valueAt(place, path));
+            tracker.track(cell);
+            return {std::make_shared<Pointer>(Pointer{std::move(cell), 1, true})};
+        }
+        Ref cell = *place.ref;
+        if (path.derefDepth > 0) {
+            cell->ptrDepth = std::max(cell->ptrDepth, path.derefDepth);
+            cell = followPointer(cell, path.derefDepth);
+        }
+        return {std::make_shared<Pointer>(Pointer{std::move(cell), 1, true})};
+    }
+
+    Value Runtime::addressOfValue(Value value, Location location) {
+        Ref cell = makeCell();
+        store(*cell, std::move(value), location);
+        tracker.track(cell);
+        if (const Pointer* pointer = cell->value.pointer()) cell->ptrDepth = pointer->derefDepth;
+        return {std::make_shared<Pointer>(Pointer{std::move(cell), 1, true})};
+    }
+
+    Value Runtime::read(const Path& path) {
+        Place place = locate(path, false);
+        if (path.derefDepth > 0 && place.ref && !place.byte && !place.key) {
+            Ref cell = *place.ref;
+            cell->ptrDepth = std::max(cell->ptrDepth, path.derefDepth);
+            return followPointer(cell, path.derefDepth)->value;
+        }
+        return valueAt(place, path);
+    }
 
     Value Runtime::valueAt(const Place& place, const Path& path) {
         if (place.byte) {
@@ -2043,15 +2209,24 @@ namespace rp {
         const Place place = locate(path, true, toValue);
         const Ref& cell = *place.ref;
         if (place.byte) {
+            if (path.derefDepth > 0) cell->ptrDepth = std::max(cell->ptrDepth, path.derefDepth);
             setByte(*cell->value.bytes(), place.position, value, path.location);
             return;
         }
-        if (isInside(place) && value.tuple()) value = toJsonItem(std::move(value));
-        if (cell->owners.empty() && !cell->watched) {
-            cell->value.data = std::move(value.data);
-        } else {
-            store(*cell, std::move(value), path.location);
+        if (path.derefDepth > 0 && !place.key) {  // 写到所指的单元
+            cell->ptrDepth = std::max(cell->ptrDepth, path.derefDepth);
+            Ref target = followPointer(cell, path.derefDepth);
+            assignCell(target, std::move(value), path.location);
+            if (!changes.empty()) sync();
+            return;
         }
+        if (cell->ptrDepth > 0 && !place.key) {  // 指针变量直接赋值：普通值写穿到堆上，指针值重新绑定
+            assignCell(cell, std::move(value), path.location);
+            if (!changes.empty()) sync();
+            return;
+        }
+        if (isInside(place) && value.tuple()) value = toJsonItem(std::move(value));
+        storeValue(*cell, std::move(value), path.location);
         if (!changes.empty()) sync();
     }
 
@@ -2060,13 +2235,30 @@ namespace rp {
         Place place = locate(path, true, toValue);
         if (place.byte) return write(path, Value{}, toValue);
         Cell& cell = **place.ref;
-        Value value = place.key ? Value{std::string()} : existing ? emptyOf(cell.value) : Value{None{}};
-        store(cell, std::move(value), path.location);
+        if (!place.key && path.derefDepth > 0) {  // *p=：清空所指单元的内容
+            cell.ptrDepth = std::max(cell.ptrDepth, path.derefDepth);
+            Ref target = followPointer(*place.ref, path.derefDepth);
+            store(*target, emptyOf(target->value), path.location);
+        } else if (!place.key && cell.ptrDepth > 0) {  // p=：释放指针，层级保留，以后再赋值会重新分配
+            store(cell, Value{None{}}, path.location);
+        } else {
+            Value value = place.key ? Value{std::string()} : existing ? emptyOf(cell.value) : Value{None{}};
+            store(cell, std::move(value), path.location);
+        }
         sync();
     }
 
     Value Runtime::copyOf(const Path& path) {
         Place place = locate(path, false);
+        if (path.derefDepth > 0 && place.ref && !place.byte && !place.key) {
+            Ref cell = *place.ref;
+            cell->ptrDepth = std::max(cell->ptrDepth, path.derefDepth);
+            Ref target = followPointer(cell, path.derefDepth);
+            if (!target->value.isContainer()) return target->value;
+            Ref copy = makeCell();
+            copyInto(copy, target, tracker, path.location);
+            return copy->value;
+        }
         if (!place.ref || place.byte || !(*place.ref)->value.isContainer()) return valueAt(place, path);
         Ref copy = makeCell();
         copyInto(copy, *place.ref, tracker, path.location);
@@ -2076,6 +2268,10 @@ namespace rp {
     bool Runtime::isFresh(const Path& target) const { return target.segments.empty() && !exists(target.name); }
 
     void Runtime::assign(const Path& target, Value value, bool toValue, bool fresh) {
+        if (target.derefDepth > 0) {  // *p=… 直接写所指单元，不做“刚声明”处理
+            write(target, std::move(value), toValue);
+            return;
+        }
         // a={a:1} 中的键刚声明了 a，随即被整个对象取代，不再与键名绑定
         if (fresh && value.isContainer()) {
             Variables& scope = scopeOf(target.name);
@@ -2091,6 +2287,13 @@ namespace rp {
     void Runtime::assignPath(const Path& target, const Path& source, bool toValue) {
         localize(target.name);
         Place origin = locate(source, false);
+        // 指针参与时走普通赋值：目标的解引用与写穿、来源的解引用都在 write/copyOf 里处理
+        Place targetPlace = locate(target, false, toValue);
+        if (target.derefDepth > 0 || source.derefDepth > 0 || (targetPlace.ref && (*targetPlace.ref)->ptrDepth > 0) ||
+            (origin.ref && (*origin.ref)->value.pointer())) {
+            write(target, copyOf(source), toValue);
+            return;
+        }
         if (!origin.ref || origin.byte || !(*origin.ref)->value.isContainer()) {
             write(target, valueAt(origin, source), toValue);
             return;

@@ -254,6 +254,13 @@ namespace rp {
         void bind(const Path& left, const Path& right);
         void unbind(const Path& target);  // 从此有自己的一份内容，不再与别处共用
 
+        // 指针：*p、**p、new、address()、delete 与 unsafe 声明。堆单元与 shared_ptr 相同，不用回收；变量的层级登记在 Cell::ptrDepth
+        void declare(const Path& path);                         // *p; 或 unsafe **p;：只登记层级，不分配
+        void release(const Path& path);                         // delete p;：释放指针，层级保留；变量不存在时无事发生
+        Value makeNew(Value value, Location location);          // new 操作数：在堆上建单元装入它，得到指针
+        Value addressOf(const Path& path);                      // address(变量)：指向变量的单元
+        Value addressOfValue(Value value, Location location);   // address(其他表达式)：指向临时单元
+
       private:
         // 路径所指的单元；ref 为空表示不存在。key 表示指向的是键名而不是值
         struct Place {
@@ -345,6 +352,13 @@ namespace rp {
         void share(const Place& place);  // place 刚由 locate 得到，它的单元将与别处共用
         void sync();
         void store(Cell& cell, Value value, Location location);
+        void storeValue(Cell& cell, Value value, Location location);  // 与 write 相同的存入方式
+        // 从 cell 沿指针走 steps 步到达的单元：空指针分配新单元，普通值包到一个新单元里
+        Ref followPointer(const Ref& cell, int steps);
+        // 给单元赋值：层级为 0 时普通存入（指针值使它成为指针变量）；指针值重新绑定，普通值写到最里层
+        void assignCell(const Ref& cell, Value value, Location location);
+        // 完全解引用得到普通值，空指针得到 none（升等时用）
+        Value derefValue(const Value& value, Location location);
         // 用箭头修改映射到文件的字节时，改的是文件，而不是换成另一个值
         Value keepMapping(const Path& target, Value value, Location location);
 

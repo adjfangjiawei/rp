@@ -28,7 +28,7 @@ namespace rp {
                 {"rp_run", "i32", {"ptr", "ptr", "ptr", "i64"}},
                 {"rp_source", "void", {"ptr", "i64", "ptr", "i64"}},
                 {"rp_operand", "ptr", {}},
-                {"rp_path", "ptr", {"ptr", "i64", "i32", "i32"}},
+                {"rp_path", "ptr", {"ptr", "i64", "i32", "i32", "i32", "i32"}},
                 {"rp_segment", "void", {"ptr", "i32", "ptr", "i64"}},
                 {"rp_scope", "ptr", {}},
                 {"rp_scope_outer", "void", {"ptr", "ptr", "i64"}},
@@ -119,6 +119,11 @@ namespace rp {
                 {"rp_bind", "void", {"ptr", "ptr"}},
                 {"rp_unbind", "void", {"ptr"}},
                 {"rp_bind_cell", "void", {"ptr"}},
+                {"rp_declare", "void", {"ptr"}},
+                {"rp_delete", "void", {"ptr"}},
+                {"rp_new", "void", {"ptr", "i32", "i32"}},
+                {"rp_address_path", "void", {"ptr", "i32", "i32"}},
+                {"rp_address_value", "void", {"ptr", "i32", "i32"}},
             };
             return table;
         }
@@ -467,7 +472,8 @@ namespace rp {
 
             // 路径在程序开始时建立一次。需要求值的下标先留空
             std::string pathOf(const Path& path) {
-                std::string key = number(path.location.line) + ":" + number(path.location.column) + ":" + path.name;
+                std::string key = number(path.location.line) + ":" + number(path.location.column) + ":" + path.name + ":" +
+                                  number(path.derefDepth) + (path.unsafe ? "u" : "");
                 for (const Segment& segment : path.segments) {
                     key += '\n';
                     key += number(segment.kind) + (segment.index ? "*" : ":") + segment.text;
@@ -482,8 +488,8 @@ namespace rp {
                     globals += global + " = internal global ptr null\n";
                     std::string body = std::move(code);
                     code.clear();
-                    std::string created =
-                        call("rp_path", {constant(path.name), size(path.name), line(path.location), column(path.location)});
+                    std::string created = call("rp_path", {constant(path.name), size(path.name), line(path.location),
+                                                           column(path.location), number(path.derefDepth), path.unsafe ? "1" : "0"});
                     for (const Segment& segment : path.segments) {
                         call("rp_segment", {created, number(segment.kind), constant(segment.text), size(segment.text)});
                     }
@@ -526,7 +532,7 @@ namespace rp {
                     return;
                 }
                 std::string done;
-                if (inlining && isInteger(*stmt.value) && stmt.target.segments.empty()) {
+                if (inlining && isInteger(*stmt.value) && stmt.target.segments.empty() && stmt.target.derefDepth == 0) {
                     done = newLabel("done");
                     const std::string slow = newLabel("slow");
                     const std::string result = integer(*stmt.value, slow);
@@ -545,6 +551,18 @@ namespace rp {
                     jump(done);
                     startBlock(done);
                 }
+            }
+
+            void execute(const DeclStmt& stmt) {
+                Temporary target(*this);
+                resolve(stmt.target, target);
+                call("rp_declare", {target});
+            }
+
+            void execute(const DeleteStmt& stmt) {
+                Temporary target(*this);
+                resolve(stmt.target, target);
+                call("rp_delete", {target});
             }
 
             void execute(const BindStmt& stmt) {
@@ -972,6 +990,17 @@ namespace rp {
                                                               : enumeration(*typed->enumeration);
                     this->call(typed->structure ? "rp_check_struct" : "rp_check_enum",
                                {out, type, line(expr.location), column(expr.location)});
+                } else if (auto* created = std::get_if<NewExpr>(&expr.node)) {
+                    evaluate(*created->operand, out);
+                    call("rp_new", {out, row, col});
+                } else if (auto* address = std::get_if<AddressExpr>(&expr.node)) {
+                    const bool isPath = std::holds_alternative<Path>(address->operand->node);
+                    if (isPath) {
+                        reference(*address->operand, out);
+                    } else {
+                        evaluate(*address->operand, out);
+                    }
+                    call(isPath ? "rp_address_path" : "rp_address_value", {out, row, col});
                 } else if (auto* array = std::get_if<ArrayExpr>(&expr.node)) {
                     evaluateArray(*array, out, false);
                 } else {

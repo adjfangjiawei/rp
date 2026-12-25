@@ -35,7 +35,7 @@ namespace rp {
         }
 
         char kind(const RpValue* handle) {
-            static const char kinds[] = {'i', 'd', 'b', 'n', 's', 'a', 'o', 't', 'u', 'e', 'x', 'i', 'f', 'y', 'f', 'c'};
+            static const char kinds[] = {'i', 'd', 'b', 'n', 's', 'a', 'o', 't', 'u', 'e', 'x', 'i', 'f', 'y', 'f', 'c', 'p'};
             return kinds[unwrap(handle).data.index()];
         }
         std::int64_t integer(const RpValue* handle) {

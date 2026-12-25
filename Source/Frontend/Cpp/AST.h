@@ -138,6 +138,16 @@ namespace rp {
         const EnumType* enumeration;
     };
 
+    // new 操作数：在堆上建一个单元装入求值结果，得到指向它的指针
+    struct NewExpr {
+        ExprPtr operand;
+    };
+
+    // address(操作数)：得到指向操作数单元的指针；操作数不是变量时指向临时单元
+    struct AddressExpr {
+        ExprPtr operand;
+    };
+
     struct Function;
     struct LibraryFunction;
 
@@ -166,7 +176,7 @@ namespace rp {
 
     struct Expr {
         Location location;
-        std::variant<LiteralExpr, Path, NegateExpr, BinaryExpr, CompareExpr, ArrowExpr, AccessExpr, PairExpr, FlowExpr, TupleExpr, ArrayExpr, SetExpr, ObjectExpr, BindExpr, CallExpr, TypedExpr, MetaExpr> node;
+        std::variant<LiteralExpr, Path, NegateExpr, BinaryExpr, CompareExpr, ArrowExpr, AccessExpr, PairExpr, FlowExpr, TupleExpr, ArrayExpr, SetExpr, ObjectExpr, BindExpr, CallExpr, TypedExpr, MetaExpr, NewExpr, AddressExpr> node;
     };
 
     // k.member("a")：取得的可以是变量本身，因此能用在 bind 之后
@@ -315,8 +325,18 @@ namespace rp {
         std::shared_ptr<EnumType> type;
     };
 
+    // *p; 或 unsafe **p;：只登记堆变量的指针层级，不读写它的值，真正的分配等到用时
+    struct DeclStmt {
+        Path target;
+    };
+
+    // delete p;：释放 p 的指针（引用计数到零时单元消失）；p 未声明或不是指针时无事发生
+    struct DeleteStmt {
+        Path target;
+    };
+
     struct Stmt {
-        std::variant<PrintStmt, AssignStmt, BindStmt, ExprStmt, WhileStmt, IfStmt, FunctionStmt, StructStmt, EnumStmt> node;
+        std::variant<PrintStmt, AssignStmt, BindStmt, ExprStmt, WhileStmt, IfStmt, FunctionStmt, StructStmt, EnumStmt, DeclStmt, DeleteStmt> node;
     };
 
     inline bool Call::omitsOutputs() const { return args.size() != function->parameters.size(); }

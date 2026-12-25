@@ -27,6 +27,8 @@ namespace rp {
         std::string name;
         std::vector<Segment> segments;
         Location location;
+        int derefDepth = 0;  // 前面的 * 个数：*p 为 1，**pp 为 2
+        bool unsafe = false;  // unsafe *p：与 *p; 相同，只登记层级，分配等到用时
 
         // 运行时查到的变量，epoch 相符时有效，免去再次按名字查找
         mutable Ref* cached = nullptr;
