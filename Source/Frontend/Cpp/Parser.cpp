@@ -2320,9 +2320,14 @@ namespace rp {
             }
 
             ExprPtr parseUnary() {
-                if (peek().isWord("new")) {
-                    const Location location = next().location;
-                    return makeExpr(location, NewExpr{parseUnary()});
+                if (peek().isWord("new")) {  // 后面能开始一个操作数时才是关键字，否则是名为 new 的变量
+                    const Token& after = peek(1);
+                    const bool operand = after.kind == TokenKind::Number || after.kind == TokenKind::String || after.kind == TokenKind::Word ||
+                                         after.is("(") || after.is("[") || after.is("{") || after.is("@") || after.is("-") || after.is("*") || after.is("**");
+                    if (operand) {
+                        const Location location = next().location;
+                        return makeExpr(location, NewExpr{parseUnary()});
+                    }
                 }
                 if (!peek().is("-")) return parsePower();
                 DepthGuard guard(*this);

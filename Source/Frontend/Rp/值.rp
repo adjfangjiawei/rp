@@ -13,7 +13,7 @@ struct 值↑错误{
     ↑ nextserial r ↑{serial=serial+1 r=serial}
 
 
-    ↑ newcell v ↓,r ↑{cellserial=cellserial+1 r=[v,0,[],none,0,none,cellserial]}
+    ↑ newcell v ↓,r ↑{cellserial=cellserial+1 r=[v,0,[],none,0,none,cellserial,0,0]}  // 第8项指针层级，第9项 unsafe
 
 
     ↑ newmap r ↑{r={} serial=serial+1 r["#编号"]=serial}
@@ -37,13 +37,13 @@ struct 值↑错误{
     ↑ isstr v ↓,r ↑{r=type(v)=="字符串"}
 
 
-    ↑ iscontainer v ↓,r ↑{k=kindof(v) r=(k=="arr")+(k=="obj")+(k=="tuple")+(k=="set")+(k=="bytes")+(k=="struct")}
+    ↑ iscontainer v ↓,r ↑{k=kindof(v) r=(k=="arr")+(k=="obj")+(k=="tuple")+(k=="set")+(k=="bytes")+(k=="struct")+(k=="ptr")}
 
 
     ↑ typenameof v ↓,r ↑{
         k=kindof(v) r=k
         if k=="arr"{r="数组"} else k=="obj"{r="对象"} else k=="tuple"{r="元组"} else k=="set"{r="集合"} else k=="bytes"{r="字节"}
-        else k=="struct"{r="结构体"} else k=="enum"{r="枚举"} else k=="meta"{r="meta"} else k=="cpp"{r="C++ 函数"}
+        else k=="struct"{r="结构体"} else k=="enum"{r="枚举"} else k=="meta"{r="meta"} else k=="ptr"{r="指针"} else k=="cpp"{r="C++ 函数"}
         else k=="foreign"{r="C++ 对象"} else k=="opaque"{r=接口.系统.vtypename(v["value"])}
     }
 
@@ -159,6 +159,7 @@ struct 值↑错误{
         if isdbl(v){r=0.0} else type(v)=="布尔值"{r=false} else isstr(v){r=""}
         else k=="arr"{r=newarrv(0)} else k=="obj"{r=newobjv()} else k=="set"{r=newset()}
         else k=="bytes"{r=newbytesrep(bytes(""),0,0)}
+        else k=="ptr"{r={"#类":"ptr","target":none,"depth":v["depth"],"alloc":0}}
         else k=="tuple"{r=newtuple() while i:0→len(v["items"]){r["items"][len(r["items"])]=newcell(emptyof(v["items"][i][0],loc))}}
         else k=="struct"{r=emptystruct(v,loc)}
         else isint(v){r=0}
@@ -192,7 +193,25 @@ struct 值↑错误{
     ↑ equal2 a ↓,b ↓,loc ↓,tok ↓,depth ↓,r ↑{
         ka=kindof(a) kb=kindof(b) r=0
         if ka!=kb{
-            if (ka=="整数")*(kb=="浮点数"){r=float(a)==b} else (ka=="浮点数")*(kb=="整数"){r=a==float(b)}
+            if (ka=="ptr")+(kb=="ptr")>0{  // 指针只与 none 比较（空指针与之相等）
+                pp=a oo=b if kb=="ptr"{pp=b oo=a}
+                r=(oo==none)*(pp["target"]==none)
+            } else (ka=="整数")*(kb=="浮点数"){r=float(a)==b} else (ka=="浮点数")*(kb=="整数"){r=a==float(b)}
+        } else ka=="ptr"{
+            // 层级对齐（升等）：深的一方沿所指单元逐层向下，直到同层；途中不是指针、为空或步数太多则不相等
+            aa=a bb=b da=a["depth"] db=b["depth"] steps=0 ok=1
+            while da>db{
+                if (aa["target"]==none)+(kindof(aa["target"][0])!="ptr")+(steps>128)>0{ok=0 da=db} else{aa=aa["target"][0] da=aa["depth"]}
+                steps=steps+1
+            }
+            while db>da{
+                if (bb["target"]==none)+(kindof(bb["target"][0])!="ptr")+(steps>128)>0{ok=0 db=da} else{bb=bb["target"][0] db=bb["depth"]}
+                steps=steps+1
+            }
+            if ok{
+                r=0
+                if aa["target"]==none{r=bb["target"]==none} else bb["target"]!=none{r=aa["target"][6]==bb["target"][6]}
+            }
         } else ka=="tuple"{
             if len(a["items"])==len(b["items"]){
                 r=1 i=0 while i<len(a["items"]){if equal2(a["items"][i][0],b["items"][i][0],loc,tok,depth)==0{r=0} i=i+1}
@@ -326,6 +345,9 @@ struct 值↑错误{
         } else k=="cpp"{r=接口.系统.cpptext(v["id"])}
         else k=="foreign"{r="cpp{"+v["name"]+"}"}
         else k=="opaque"{r=接口.系统.hosttext(v["value"])}
+        else k=="ptr"{
+            if (v["target"]==none)+(depth>64)>0{r="*none"} else{r="*"+writejson(v["target"][0],depth+1,loc)}
+        }
         else k=="tuple"{
             r="@" i=0 while i<len(v["items"]){if i{r=r+","} r=r+writejson(v["items"][i][0],depth,loc) i=i+1} r=r+"@"
         } else v==none{r="none"}

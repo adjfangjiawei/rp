@@ -168,13 +168,13 @@ enumeration id ↓,r ↑{
 }
 
 // 路径在程序开始时建立一次。需要求值的下标先留空
-pathof id ↓,r ↑{t=树.nodes[id] a=[] if t[0]="取"{r=pathwith("",t[5],at(t[1],t[6]),str(t[7]),str(t[6]))} else{r=pathwith(t[4],t[5],lineof(t),columnof(t),str(t[2]))}}
-pathwith name ↓,a ↓,line ↓,from ↓,row ↓,r ↑{
-    k=row+":"+from+":"+name while i:0→len(a){s=a[i] mark=":" if s[2]>=0{mark="*"} k=k+"\n"+str(s[0])+mark+s[1]}
+pathof id ↓,r ↑{t=树.nodes[id] a=[] if t[0]="取"{r=pathwith("",t[5],at(t[1],t[6]),str(t[7]),str(t[6]),"0","0")} else{dr="0" us="0" if len(t)>8{dr=str(t[8]) us=str(t[9])} r=pathwith(t[4],t[5],lineof(t),columnof(t),str(t[2]),dr,us)}}
+pathwith name ↓,a ↓,line ↓,from ↓,row ↓,deref ↓,unsafe ↓,r ↑{
+    k=row+":"+from+":"+name+":"+deref+":"+unsafe while i:0→len(a){s=a[i] mark=":" if s[2]>=0{mark="*"} k=k+"\n"+str(s[0])+mark+s[1]}
     if has(paths,k){r=paths[k]} else{
         if has(places,k)=0{
             places[k]="@.p"+str(count) count↑ globals←←←(places[k]+" = internal global ptr null\n")
-            before=preparing preparing=1 x=run("rp_path",[constant(name),size(name),line,from])
+            before=preparing preparing=1 x=run("rp_path",[constant(name),size(name),line,from,deref,unsafe])
             while i:0→len(a){run2("rp_segment",[x,str(a[i][0]),constant(a[i][1]),size(a[i][1])])}
             emit("store ptr "+x+", ptr "+places[k]) preparing=before
         }
@@ -193,6 +193,7 @@ statement id ↓{
     } else k="若"{choice(t)} else k="当"{loop(t)} else k="印"{
         x=temporary() refer(t[4],x) e=exact(树.nodes[t[4]]) run2("rp_print",[x,lineof(e),columnof(e)]) release(x)
     } else k="绑句"{binding(t)} else k="函"{if declared(t[4]){emit("call void "+functionname(t[4])+".declare()")}} else k="构"{declare(t[4])}
+    else k="声明"{x=temporary() resolve(t[4],x) run2("rp_declare",[x]) release(x)} else k="删"{x=temporary() resolve(t[4],x) run2("rp_delete",[x]) release(x)}
 }
 declare id ↓{
     t=树.nodes[id] a=t[8] while i:0→len(a){declare(a[i])}
@@ -203,7 +204,7 @@ assignment t ↓{
     if value<0{resolve(t[4],target) run2("rp_reset",[target,tovalue])} else{
         x=temporary()
         if 树.nodes[value][0]="名"{resolve(value,x) resolve(t[4],target) run2("rp_assign_path",[target,x,tovalue])} else{
-            done="" simple=len(树.nodes[t[4]][5])==0 fast=inlining*simple if fast{fast=isinteger(value)}
+            tn=树.nodes[t[4]] done="" simple=(len(tn[5])==0)*((len(tn)<=8)+(tn[8]==0)>0) fast=inlining*simple if fast{fast=isinteger(value)}
             if fast{
                 done=newlabel("done") slow=newlabel("slow") y=integer(value,slow) z=cellof(t[4],"1",slow)
                 emit("store i64 "+y+", ptr "+z) jump(done) enter(slow) inlining=0
@@ -228,7 +229,7 @@ ismember id ↓,r ↑{t=树.nodes[id] r=0 if t[0]="调"{r=t[12]*(t[13]>=0)*(t[4]
 
 loop t ↓{
     h=t[4] localized=initialize(h) a=t[6] if len(a){run2("rp_begin_loop",[])}
-    while i:0→len(a){x=pathwith(a[i][0],[],at(t[1],a[i][1]),str(a[i][2]),str(a[i][1])) run2("rp_add_fresh",[x])}
+    while i:0→len(a){x=pathwith(a[i][0],[],at(t[1],a[i][1]),str(a[i][2]),str(a[i][1]),"0","0") run2("rp_add_fresh",[x])}
     if h[3]>=0{
         head=newlabel("while") inner=newlabel("body") end=newlabel("end") jump(head) enter(head) x=test(h[3]) fork(x,inner,end)
         enter(inner) statements(t[5]) if len(a){run2("rp_next_turn",[])} jump(head) enter(end)
@@ -381,6 +382,10 @@ evaluate id ↓,out ↓{
     } else k="外"{
         s=t[8] run2("rp_cpp",[out,constant(t[4]),size(t[4]),constant(t[5]),size(t[5]),constant(s),size(s),at(t[1],t[6]),str(t[7])])
         桥.addblock([t[4],t[5],s,str(t[6]),str(t[7])])
+    } else k="新"{evaluate(t[4],out) run2("rp_new",[out,lineof(t),columnof(t)])}
+    else k="址"{
+        fn="rp_address_value" if 树.nodes[t[4]][0]=="名"{fn="rp_address_path" refer(t[4],out)} else{evaluate(t[4],out)}
+        run2(fn,[out,lineof(t),columnof(t)])
     } else{error("语法树中有未知的表达式 "+k)}
 }
 literal t ↓,out ↓{
@@ -410,7 +415,7 @@ addslots id ↓,out ↓,function ↓{x=temporary() slots(id,x) run2(function,[ou
 
 // 整数变量的 a↑、a↑b、a↓、a↓b
 isintegerstep s ↓,r ↑{
-    r=(s[1]<0)*(len(s[2])==1) if r{r=(s[2][0]==1)+(s[2][0]==0)} if r{r=len(树.nodes[s[0]][5])==0} if r*(s[3]>=0){r=isinteger(s[3])}
+    r=(s[1]<0)*(len(s[2])==1) if r{r=(s[2][0]==1)+(s[2][0]==0)} if r{tn=树.nodes[s[0]] r=(len(tn[5])==0)*((len(tn)<=8)+(tn[8]==0)>0)} if r*(s[3]>=0){r=isinteger(s[3])}
 }
 arrow t ↓,out ↓,need ↓{
     a=t[4] multiple=need*(len(a)>1) if multiple{run2("rp_tuple",[out])}
@@ -811,7 +816,8 @@ scancollect{
             }
         } else k="绑句"{
             scanpoisonname(树.nodes[t[4]])
-        } else k="箭"{
+        } else k="声明"{scanpoisonname(树.nodes[t[4]])} else k="删"{scanpoisonname(树.nodes[t[4]])}
+        else k="箭"{
             while j:0→len(t[4]){if t[4][j][0]>=0{scanpoisonname(树.nodes[t[4][j][0]])}}  // s[0] 为 -1 时这一步改的是基表达式，没有目标变量
         } else k="流"{
             if 树.nodes[t[4]][0]="对"{scantargets(t[4])}

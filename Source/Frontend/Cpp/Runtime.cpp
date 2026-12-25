@@ -1804,6 +1804,12 @@ namespace rp {
     }
 
     void Runtime::swap(const Path& left, const Path& right) {
+        if (left.derefDepth > 0 || right.derefDepth > 0) {  // 解引用时交换所指单元的内容
+            Value value = read(left);
+            write(left, read(right), false);
+            write(right, std::move(value), false);
+            return;
+        }
         // 交换单元的内容而不是单元本身，绑定到两处的变量随之看到新内容
         locate(right, true);  // 先补上，否则补上 right 时 left 的位置可能改变
         const Place leftPlace = locate(left, true);

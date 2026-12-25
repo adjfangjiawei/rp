@@ -42,10 +42,17 @@ struct 路径↑字节{
 
 
     ↑ resolvepath id ↓,r ↑{
-        t=树.nodes[id]
-        if t[0]=="取"{r={"name":"","segs":resolvesegs(t[5]),"loc":[t[1],t[6],t[7]]}}
-        else{r={"name":t[4],"segs":resolvesegs(t[5]),"loc":[t[1],t[2],t[3]]}}
+        t=树.nodes[id] dr=0 us=0
+        if len(t)>8{dr=t[8] us=t[9]}  // *p 的层数与 unsafe，语法.rp 中“名”节点的第 8、9 项
+        if t[0]=="取"{r={"name":"","segs":resolvesegs(t[5]),"loc":[t[1],t[6],t[7]],"deref":dr,"unsafe":us}}
+        else{r={"name":t[4],"segs":resolvesegs(t[5]),"loc":[t[1],t[2],t[3]],"deref":dr,"unsafe":us}}
     }
+
+
+    ↑ pathderef pth ↓,r ↑{r=0 if has(pth,"deref"){r=pth["deref"]}}
+
+
+    ↑ pathunsafe pth ↓,r ↑{r=0 if has(pth,"unsafe"){r=pth["unsafe"]}}
 
 
     ↑ indexof seg ↓,loc ↓,r ↑{
@@ -208,13 +215,28 @@ struct 路径↑字节{
     }
 
 
-    ↑ readpath pth ↓,r ↑{r=valueat(locate(pth,0,0),pth)}
+    ↑ readpath pth ↓,r ↑{
+        place=locate(pth,0,0)
+        if (pathderef(pth)>0)*(place["cell"]!=none)*(place["byte"]==0)*(place["key"]==0){
+            cell=place["cell"] ensureptrfields(cell)
+            if pathderef(pth)>cell[7]{cell[7]=pathderef(pth)}
+            r=followpointerop(cell,pathderef(pth))[0]
+        } else{r=valueat(place,pth)}
+    }
 
 
     ↑ copyofpath pth ↓,r ↑{
-        place=locate(pth,0,0) v=valueat(place,pth)
-        if (place["cell"]==none)||place["byte"]||(iscontainer(v)==0){r=v}
-        else{cl=newcell(0) copyinto(cl,place["cell"],pth["loc"]) r=cl[0]}
+        place=locate(pth,0,0)
+        if (pathderef(pth)>0)*(place["cell"]!=none)*(place["byte"]==0)*(place["key"]==0){
+            cell=place["cell"] ensureptrfields(cell)
+            if pathderef(pth)>cell[7]{cell[7]=pathderef(pth)}
+            cl=followpointerop(cell,pathderef(pth))
+            if iscontainer(cl[0])==0{r=cl[0]} else{cp=newcell(0) copyinto(cp,cl,pth["loc"]) r=cp[0]}
+        } else{
+            v=valueat(place,pth)
+            if (place["cell"]==none)||place["byte"]||(iscontainer(v)==0){r=v}
+            else{cl=newcell(0) copyinto(cl,place["cell"],pth["loc"]) r=cl[0]}
+        }
     }
 
     // ---- 监视、写入、绑定、链接 ----

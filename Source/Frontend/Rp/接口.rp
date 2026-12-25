@@ -371,6 +371,7 @@ namespace compiler {
         if (const rp::Set* p = current.set()) return "e" + std::to_string(reinterpret_cast<std::uintptr_t>(p));
         if (const rp::Struct* p = current.instance()) return "x" + std::to_string(reinterpret_cast<std::uintptr_t>(p));
         if (const rp::Bytes* p = current.bytes()) return "y" + std::to_string(reinterpret_cast<std::uintptr_t>(p));
+        if (const rp::Pointer* p = current.pointer()) return "p" + std::to_string(reinterpret_cast<std::uintptr_t>(p->target.get())) + ":" + std::to_string(p->derefDepth);
         if (const rp::Meta* p = std::get_if<rp::Meta>(&current.data)) return "m" + std::to_string(reinterpret_cast<std::uintptr_t>(p->instance.get())) + p->method;
         return std::string(1, value.kind()) + value.print();
     }

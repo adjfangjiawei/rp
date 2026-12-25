@@ -22,7 +22,7 @@ struct 运行↑支持{
     synclock=[0,0,0]
 
     ↑ truth v ↓,loc ↓,r ↑{
-        r=0 if isint(v){r=v!=0} else type(v)=="布尔值"{r=v} else isdbl(v){r=v!=0} else v==none{r=0} else{fail(loc,"条件不能是"+typenameof(v))}
+        r=0 if isint(v){r=v!=0} else type(v)=="布尔值"{r=v} else isdbl(v){r=v!=0} else v==none{r=0} else kindof(v)=="ptr"{r=v["target"]!=none} else{fail(loc,"条件不能是"+typenameof(v))}
     }
 
 
@@ -141,6 +141,124 @@ struct 运行↑支持{
 
     ↑ storecell cell ↓,v ↓,loc ↓{checkkey(cell,v,loc) touchcell(cell,loc) cell[0]=v}
 
+    // ---- 指针（对应 Runtime::followPointer/assignCell 等） ----
+
+
+    ↑ ensureptrfields cell ↓{while len(cell)<9{cell[len(cell)]=0}}
+
+
+    ↑ celldepth cell ↓,r ↑{r=0 if len(cell)>7{r=cell[7]}}
+
+
+    ↑ storevalueop cell ↓,v ↓,loc ↓{
+        if (len(cell[2])==0)*(cell[3]==none){cell[0]=v} else{storecell(cell,v,loc)}
+        cppdirty(cell)
+    }
+
+
+    ↑ followpointerop cell ↓,steps ↓,r ↑{
+        r=cell i=0
+        while i<steps{
+            v=r[0]
+            if kindof(v)=="ptr"{
+                if v["target"]!=none{r=v["target"]}
+                else{
+                    fresh=newcell(none) r[0]={"#类":"ptr","target":fresh,"depth":v["depth"],"alloc":1} r=fresh
+                }
+            } else (v==none)*(celldepth(r)>0){
+                fresh=newcell(none) r[0]={"#类":"ptr","target":fresh,"depth":r[7],"alloc":1} r=fresh
+            } else{
+                fresh=newcell(v) r[0]={"#类":"ptr","target":fresh,"depth":1,"alloc":1}
+                if celldepth(r)<1{r[7]=1}
+                r=fresh
+            }
+            i=i+1
+        }
+    }
+
+
+    ↑ assigncellop cell ↓,v ↓,loc ↓{
+        ensureptrfields(cell)
+        if cell[7]==0{
+            storevalueop(cell,v,loc)
+            if kindof(cell[0])=="ptr"{cell[7]=cell[0]["depth"]}
+        } else kindof(v)=="ptr"{
+            bound=v
+            while bound["depth"]<cell[7]{
+                wrap=newcell(bound) wrap[7]=bound["depth"]
+                bound={"#类":"ptr","target":wrap,"depth":bound["depth"]+1,"alloc":1}
+            }
+            if bound["depth"]>cell[7]{cell[7]=bound["depth"]}
+            storevalueop(cell,bound,loc)
+        } else{
+            storevalueop(followpointerop(cell,cell[7]),v,loc)
+        }
+    }
+
+
+    ↑ derefvalueop v ↓,loc ↓,r ↑{
+        r=v steps=0
+        while (kindof(r)=="ptr")*(steps<128){
+            if r["target"]==none{r=none steps=999}
+            else{
+                holder=newcell(r)
+                r=followpointerop(holder,r["depth"])[0]
+                steps=steps+1
+            }
+        }
+    }
+
+
+    ↑ declarepathop pth ↓{
+        existed=locate(pth,0,0)["cell"]!=none
+        place=locate(pth,1,0)
+        if place["byte"]==0{
+            cell=place["cell"] ensureptrfields(cell)
+            level=pathderef(pth) if (pathunsafe(pth))*(level<1){level=1}
+            if level>cell[7]{cell[7]=level}
+            if pathunsafe(pth){cell[8]=1}
+            if (existed==0)*(place["key"]==0){cell[0]=none}
+        }
+    }
+
+
+    ↑ releasepathop pth ↓{
+        place=locate(pth,0,0)
+        if (place["cell"]!=none)*(place["byte"]==0){
+            cell=place["cell"] ensureptrfields(cell)
+            if (cell[7]>0)+(kindof(cell[0])=="ptr")>0{storecell(cell,none,pth["loc"])}
+        }
+    }
+
+
+    ↑ maknewop v ↓,loc ↓,r ↑{
+        cell=newcell(v)
+        if kindof(cell[0])=="ptr"{cell[7]=cell[0]["depth"]}
+        r={"#类":"ptr","target":cell,"depth":1,"alloc":1}
+    }
+
+
+    ↑ addressvalueop v ↓,loc ↓,r ↑{
+        cell=newcell(v)
+        if kindof(cell[0])=="ptr"{cell[7]=cell[0]["depth"]}
+        r={"#类":"ptr","target":cell,"depth":1,"alloc":1}
+    }
+
+
+    ↑ addresspathop pth ↓,r ↑{
+        place=locate(pth,1,0)
+        if place["byte"]{cell=newcell(valueat(place,pth))}
+        else{
+            cell=place["cell"]
+            if pathderef(pth)>0{
+                ensureptrfields(cell)
+                if pathderef(pth)>cell[7]{cell[7]=pathderef(pth)}
+                cell=followpointerop(cell,pathderef(pth))
+            }
+        }
+        r={"#类":"ptr","target":cell,"depth":1,"alloc":1}
+    }
+
 
     ↑ isinside place ↓,r ↑{
         r=place["json"]!=0
@@ -150,13 +268,27 @@ struct 运行↑支持{
 
     ↑ writepath pth ↓,v ↓,loc ↓,toValue ↓{
         place=locate(pth,1,toValue)
-        if place["byte"]{setbyteplace(place,v,loc)}
-        else{
-            if (isinside(place))*(kindof(v)=="tuple"){v=tojsonitem(v)}
-            cell=place["cell"]
-            if (len(cell[2])==0)*(cell[3]==none){cell[0]=v} else{storecell(cell,v,loc)}
-            cppdirty(cell)
-            syncnotes()
+        if place["byte"]{
+            if pathderef(pth)>0{
+                bc=place["cell"] ensureptrfields(bc)
+                if pathderef(pth)>bc[7]{bc[7]=pathderef(pth)}
+            }
+            setbyteplace(place,v,loc)
+        } else{
+            cell=place["cell"] ensureptrfields(cell)
+            if (pathderef(pth)>0)*(place["key"]==0){
+                if pathderef(pth)>cell[7]{cell[7]=pathderef(pth)}
+                assigncellop(followpointerop(cell,pathderef(pth)),v,loc)
+                syncnotes()
+            } else (cell[7]>0)*(place["key"]==0){
+                assigncellop(cell,v,loc)
+                syncnotes()
+            } else{
+                if (isinside(place))*(kindof(v)=="tuple"){v=tojsonitem(v)}
+                if (len(cell[2])==0)*(cell[3]==none){cell[0]=v} else{storecell(cell,v,loc)}
+                cppdirty(cell)
+                syncnotes()
+            }
         }
     }
 
@@ -222,8 +354,16 @@ struct 运行↑支持{
         place=locate(pth,1,toValue)
         if place["byte"]{writepath(pth,0,pth["loc"],toValue)}
         else{
-            if place["key"]{v=""} else existing{v=emptyof(place["cell"][0],pth["loc"])} else{v=none}
-            storecell(place["cell"],v,pth["loc"])
+            cell=place["cell"] ensureptrfields(cell)
+            if (place["key"]==0)*(pathderef(pth)>0){
+                if pathderef(pth)>cell[7]{cell[7]=pathderef(pth)}
+                target=followpointerop(cell,pathderef(pth))
+                storecell(target,emptyof(target[0],pth["loc"]),pth["loc"])
+            } else (place["key"]==0)*(cell[7]>0){storecell(cell,none,pth["loc"])}
+            else{
+                if place["key"]{v=""} else existing{v=emptyof(cell[0],pth["loc"])} else{v=none}
+                storecell(cell,v,pth["loc"])
+            }
             syncnotes()
         }
     }
@@ -232,6 +372,11 @@ struct 运行↑支持{
     ↑ assignpathop target ↓,source ↓,toValue ↓{
         localize(target["name"])
         origin=locate(source,0,0)
+        tplace=locate(target,0,toValue) ptrinvolved=(pathderef(target)>0)+(pathderef(source)>0)>0
+        if (ptrinvolved==0)*(tplace["cell"]!=none){ptrinvolved=celldepth(tplace["cell"])>0}
+        if (ptrinvolved==0)*(origin["cell"]!=none){ptrinvolved=kindof(origin["cell"][0])=="ptr"}
+        if ptrinvolved{writepath(target,copyofpath(source),target["loc"],toValue)}
+        else{
         docopy=1
         if origin["cell"]==none{writepath(target,valueat(origin,source),target["loc"],toValue) docopy=0}
         else origin["byte"]!=0{writepath(target,valueat(origin,source),target["loc"],toValue) docopy=0}
@@ -255,6 +400,7 @@ struct 运行↑支持{
                 setcell(place2,tmp)
                 syncnotes()
             }
+        }
         }
     }
 
@@ -1137,23 +1283,54 @@ struct 运行↑支持{
     }
 
 
-    ↑ arithop code ↓,l ↓,r ↓,loc ↓,res ↑{
-        res=none found=0
-        if ((kindof(l)=="struct")+(kindof(r)=="struct")+(kindof(l)=="tuple")+(kindof(r)=="tuple")>0){
-            ov=overloadop(code,l,r,loc)
-            if ov[0]{res=ov[1] found=1}
+    ↑ ptrcompareop code ↓,l ↓,r ↓,loc ↓,res ↑{
+        a=l b=r da=a["depth"] db=b["depth"] steps=0 ok=1
+        while da>db{
+            if (a["target"]==none)+(kindof(a["target"][0])!="ptr")+(steps>128)>0{ok=0 da=db} else{a=a["target"][0] da=a["depth"]}
+            steps=steps+1
         }
-        if (found==0)*(code==6){res=raiseop(3,l,r,loc)}
-        else (found==0){res=binaryop(code,l,r,loc)}
+        while db>da{
+            if (b["target"]==none)+(kindof(b["target"][0])!="ptr")+(steps>128)>0{ok=0 db=da} else{b=b["target"][0] db=b["depth"]}
+            steps=steps+1
+        }
+        if ok==0{fail(loc,"指针层级不同，不能比较大小")}
+        av=0 if a["target"]!=none{av=a["target"][6]}
+        bv=0 if b["target"]!=none{bv=b["target"][6]}
+        res=compareop(code,av,bv)
+    }
+
+
+    ↑ arithop code ↓,l ↓,r ↓,loc ↓,res ↑{
+        res=none found=0 ptrhandled=0
+        if (kindof(l)=="ptr")+(kindof(r)=="ptr")>0{
+            if (kindof(l)=="ptr")*(kindof(r)=="ptr"){
+                if code==7{res=equal(l,r,loc)}
+                else code==8{res=1-equal(l,r,loc)}
+                else code>6{res=ptrcompareop(code,l,r,loc)}
+                else{fail(loc,"指针不能进行算术运算")}
+            } else{res=arithop(code,derefvalueop(l,loc),derefvalueop(r,loc),loc)}
+            ptrhandled=1
+        }
+        if ptrhandled==0{
+            if ((kindof(l)=="struct")+(kindof(r)=="struct")+(kindof(l)=="tuple")+(kindof(r)=="tuple")>0){
+                ov=overloadop(code,l,r,loc)
+                if ov[0]{res=ov[1] found=1}
+            }
+            if (found==0)*(code==6){res=raiseop(3,l,r,loc)}
+            else (found==0){res=binaryop(code,l,r,loc)}
+        }
     }
 
 
     ↑ negateop v ↓,loc ↓,r ↑{
-        m=-1
-        if kindof(v)=="struct"{m=findop(v,"(-x)")}
-        if m>=0{r=calloperator(valueop(detach(v,loc)),m,0,0,loc)}
-        else isdbl(v){r=-v}
-        else{r=binaryop(1,0,v,loc)}
+        if kindof(v)=="ptr"{r=negateop(derefvalueop(v,loc),loc)}
+        else{
+            m=-1
+            if kindof(v)=="struct"{m=findop(v,"(-x)")}
+            if m>=0{r=calloperator(valueop(detach(v,loc)),m,0,0,loc)}
+            else isdbl(v){r=-v}
+            else{r=binaryop(1,0,v,loc)}
+        }
     }
 
 
@@ -1590,6 +1767,9 @@ struct 运行↑支持{
 
 
     ↑ swappaths lpth ↓,rpth ↓{
+        if (pathderef(lpth)>0)+(pathderef(rpth)>0)>0{
+            v=readpath(lpth) writepath(lpth,readpath(rpth),lpth["loc"],0) writepath(rpth,v,rpth["loc"],0)
+        } else{
         locate(rpth,1,0)
         lp=locate(lpth,1,0) rp=locate(rpth,1,0)
         if (lp["byte"]!=0)+(rp["byte"]!=0)>0{
@@ -1608,6 +1788,7 @@ struct 运行↑支持{
                 if isinside(rp){r[0]=tojsonitem(r[0])}
                 syncnotes()
             }
+        }
         }
     }
 
@@ -1731,7 +1912,7 @@ struct 运行↑支持{
 
     ↑ integercellop pth ↓,writable ↓,r ↑{
         r=[0,0,none]
-        if len(pth["segs"])==0{
+        if (len(pth["segs"])==0)*(pathderef(pth)==0){
             cell=findvar(pth["name"])
             if cell==none{
                 if writable==0{r=[1,0,none]}
@@ -1746,7 +1927,7 @@ struct 运行↑支持{
                 if writable!=0{
                     if (localizing>0)+(cell[3]!=none)+(len(cell[2])>0)>0{bad=1}
                 }
-                if (bad==0)*isint(cell[0]){r=[1,cell[0],cell]}
+                if (bad==0)*(celldepth(cell)==0)*isint(cell[0]){r=[1,cell[0],cell]}
             }
         }
     }

@@ -287,6 +287,10 @@ struct 解释↑运行{
         else k=="数组"{r=evaluatearrayop(id,0)}
         else k=="对象"{r=evaluateobjectop(id,0)}
         else k=="调"{r=calledop(t)}
+        else k=="新"{r=maknewop(evaluateexpr(t[4]),loc)}
+        else k=="址"{
+            if 树.nodes[t[4]][0]=="名"{r=addresspathop(resolvepath(t[4]))} else{r=addressvalueop(evaluateexpr(t[4]),loc)}
+        }
         else{fail(loc,"语法树中有未知的表达式 "+k)}
     }
 
@@ -300,7 +304,7 @@ struct 解释↑运行{
             if s[3]>=0{
                 at=树.nodes[s[3]]
                 if at[0]=="名"{
-                    if len(at[5])>0{ok=0}
+                    if (len(at[5])>0)+(pathderef(resolvepath(s[3]))>0){ok=0}
                     else{
                         ic=integercellop(resolvepath(s[3]),0)
                         if ic[0]{amount=ic[1]} else{ok=0}
@@ -310,7 +314,7 @@ struct 解释↑运行{
             }
             if ok{
                 tt=树.nodes[s[0]]
-                if (tt[0]=="名")*(len(tt[5])==0){
+                if (tt[0]=="名")*(len(tt[5])==0)*(pathderef(resolvepath(s[0]))==0){
                     ic=integercellop(resolvepath(s[0]),1)
                     if ic[0]{
                         m=addok(ic[1],amount)
@@ -474,7 +478,7 @@ struct 解释↑运行{
 
 
     ↑ assignvalueop pth ↓,v ↓,tovalue ↓,fresh ↓{
-        if (fresh!=0)*iscontainer(v){
+        if (fresh!=0)*(pathderef(pth)==0)*iscontainer(v){
             scope=varscope(pth["name"])[0]
             cell=mapcell(scope,pth["name"])
             if (cell!=none)*(len(cell[2])>0){scope[pth["name"]]=none}
@@ -632,6 +636,8 @@ struct 解释↑运行{
         else k=="当"{loopop(t)}
         else k=="函"{declarefn(t[4])}
         else k=="构"{declareall(t[4])}
+        else k=="声明"{declarepathop(resolvepath(t[4]))}
+        else k=="删"{releasepathop(resolvepath(t[4]))}
     }
 
 

@@ -1439,6 +1439,12 @@ namespace rp {
                     if (!record) poisonAll(node->target.name);
                     walkPath(node->target, record);
                     if (node->source) walkExpr(*node->source, record);
+                } else if (auto* node = std::get_if<DeclStmt>(&statement.node)) {
+                    if (!record) poisonAll(node->target.name);
+                    walkPath(node->target, record);
+                } else if (auto* node = std::get_if<DeleteStmt>(&statement.node)) {
+                    if (!record) poisonAll(node->target.name);
+                    walkPath(node->target, record);
                 } else if (auto* node = std::get_if<ExprStmt>(&statement.node)) {
                     walkExpr(*node->value, record);
                 } else if (auto* node = std::get_if<WhileStmt>(&statement.node)) {

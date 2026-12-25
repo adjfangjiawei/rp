@@ -320,7 +320,10 @@ struct 解析{
         } else w="else"{fail("else 前面没有对应的 if")} else w="unbind"{
             p↑ x=expression() t=树.nodes[x] if t[0]!="名"{stop(t[2],t[3],"unbind 后应为变量，或变量中的一项，如 unbind a.k")}
             r=树.add(["绑句",file,row,column,x,-1])
-        } else names[p]=0{
+        } else (s=="*")+(s=="**")>0{r=pointerassign()}
+        else (w=="unsafe")*((names[p+1]!=0)+(signs[p+1]=="*")+(signs[p+1]=="**")>0){r=unsafestmt()}
+        else (w=="delete")*(names[p+1]!=0){r=deletestmt()}
+        else names[p]=0{
             // 5→a 这样的语句以值开头，此外只写一个值没有意义
             k=kinds[p]
             if (k!="数")*(k!="串")*(flows[p]==0)*(arrows[p]==0)*(s!="(")*(s!="[")*(s!="{")*(s!="@")*(s!="-")*(w!="meta")*(w!="extern"){fail("此处应为语句")}
@@ -354,6 +357,50 @@ struct 解析{
         if reset=0{value=expression()}
         whole=0 if len(树.nodes[target][5]){whole=accept(":")}
         r=树.add(["赋",file,row,column,target,value,whole])
+    }
+    // 星号的个数，** 记作 2，并吃掉它们
+    stars r ↑{r=0 while (signs[p]=="*")+(signs[p]=="**")>0{if signs[p]=="**"{r=r+2} else{r=r+1} p↑}}
+    // “名”节点不足 8 项时补上位置，解引用层数与 unsafe 记在第 8、9 项
+    derefpad id ↓{t=树.nodes[id] while len(t)<8{if len(t)==6{t←←←t[2]} else{t←←←t[3]}}}
+    setderef id ↓,n ↓{derefpad(id) t=树.nodes[id] if len(t)==8{t←←←n t←←←0} else{t[8]=t[8]+n}}
+    setunsafe id ↓{derefpad(id) t=树.nodes[id] if len(t)==8{t←←←0 t←←←1} else{t[9]=1}}
+    nodederef id ↓,r ↑{t=树.nodes[id] r=0 if len(t)>8{r=t[8]}}
+    // 星号加路径，得到记好层数的“名”节点
+    starpathed r ↑{
+        n=stars()
+        if (names[p]==0)*iswrapped()==0{fail("* 后应为变量名")}
+        r=pathed() t=树.nodes[r] if t[0]!="名"{fail("* 后应为变量名")}
+        setderef(r,n)
+    }
+    // *p=…（写到堆上）或 *p;（只登记堆变量）
+    pointerassign r ↑{
+        row=rows[p] column=columns[p] t=starpathed()
+        if signs[p]="="{r=assignment(t)} else (signs[p]==";")+ending(0)>0{
+            if signs[p]==";"{p↑}
+            r=树.add(["声明",file,row,column,t])
+        } else{fail("*a 语句应为 '*a = 表达式' 或 '*a;'")}
+    }
+    // unsafe **p; 或 unsafe *p=…：登记堆变量，真正的分配等到赋值、读取或写入时
+    unsafestmt r ↑{
+        row=rows[p] column=columns[p] p↑
+        if (signs[p]=="*")+(signs[p]=="**")>0{t=starpathed()} else{
+            if (names[p]==0)*iswrapped()==0{fail("unsafe 后应为变量名")}
+            t=pathed()
+        }
+        setunsafe(t)
+        if signs[p]="="{
+            if nodederef(t)==0{setderef(t,1)}
+            r=assignment(t)
+        } else (signs[p]==";")+ending(0)>0{
+            if signs[p]==";"{p↑}
+            r=树.add(["声明",file,row,column,t])
+        } else{fail("unsafe 语句应为 'unsafe *a;' 或 'unsafe *a = 表达式'")}
+    }
+    // delete p;：释放指针，之后再给 p 赋值会重新分配；p 从未声明时无事发生
+    deletestmt r ↑{
+        row=rows[p] column=columns[p] p↑ t=pathed()
+        if signs[p]==";"{p↑} else ending(0)==0{fail("delete 语句应为 'delete 变量;'")}
+        r=树.add(["删",file,row,column,t])
     }
     bindsource r ↑{
         if (words[p]=="meta")+ismethodpath()>0{
@@ -1040,12 +1087,25 @@ struct 解析{
         }
     }
     unary r ↑{
-        if signs[p]="-"{
+        isnew=0
+        if words[p]=="new"{
+            // 后面能开始一个操作数时才是关键字，否则是名为 new 的变量
+            nk=kinds[p+1] ns=signs[p+1]
+            isnew=(nk=="数")+(nk=="串")+(nk=="词")+(ns=="(")+(ns=="[")+(ns=="{")+(ns=="@")+(ns=="-")+(ns=="*")+(ns=="**")>0
+        }
+        if isnew{
+            row=rows[p] column=columns[p] p↑ r=make("新",row,column,unary())
+        } else signs[p]="-"{
             deeper() row=rows[p] column=columns[p] p↑ alone=0
             if kinds[p]="数"{alone=(istight(p+1,0)+ispair(p+1)+ispower(p+1))==0}  // 负数直接解析，否则无法表示最小的64位整数
             if alone{r=number("-")} else{x=unary() r=make("负",row,column,x)} depth↓
         } else{  // 乘方右结合，优先于取负：-2**2 为 -4
-            r=primary() if ispower(p){
+            derefs=stars() r=primary()
+            if derefs>0{
+                t=树.nodes[r] if t[0]!="名"{fail("* 只能放在变量前面，如 *p")}
+                setderef(r,derefs)
+            }
+            if ispower(p){
                 deeper() row=rows[p] column=columns[p] p↑ if signs[p-1]="*"{p↑} x=unary() r=树.add(["算",file,row,column,"**",r,x]) depth↓
             }
         }
@@ -1065,7 +1125,9 @@ struct 解析{
         global values={"true":"真","false":"假","null":"空","none":"无"}
         k=kinds[p] s=signs[p] w=words[p] row=rows[p] column=columns[p]
         if k="数"{r=number("")} else names[p]{
-            if iscall(){deeper() x=called(p) p↑ arguments(x) calls←←←[x,scope] r=suffix(x) depth↓}
+            if (w=="address")*(signs[p+1]=="(")*(spaces[p+1]==0){
+                p↑2 x=expression() expect(")") r=make("址",row,column,x)
+            } else iscall(){deeper() x=called(p) p↑ arguments(x) calls←←←[x,scope] r=suffix(x) depth↓}
             else isstatic(){r=static()} else{x=pathed() r=suffix(x)}
         } else k="串"{r=树.add(["值",file,row,column,"串",texts[p]]) p↑} else s="{"{if isobject(){r=object()} else{r=sets()}} else s="["{r=arrays()}
         else s="@"{r=tuples()} else arrows[p]{fail("'"+s+"' 不能写在变量前面")} else flows[p]{fail("'"+s+"' 不能写在这里")} else s="("{
