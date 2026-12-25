@@ -8,7 +8,7 @@ struct 字节↑值.值{
     ↑
 
     ↑ setbyteplace place ↓,v ↓,loc ↓{
-        b=place["cell"][0] pos=place["pos"]
+        b=cellsreg[place["cell"]][0] pos=place["pos"]
         if isint(v)==false{fail(loc,"字节应为 0 到 255 的整数，不能是"+typenameof(v))}
         else (v<0)||(v>255){fail(loc,"字节应为 0 到 255 的整数，不能是 "+str(v))}
         else{
@@ -55,7 +55,7 @@ struct 字节↑值.值{
 
     ↑ joinableop l ↓,r ↓,rr ↑{
         rr=0
-        if (((kindof(l)=="bytes")||(neutralop(l)))&&contentof(l)[0]&&contentof(r)[0]){rr=1}
+        if ((kindof(l)=="bytes")&&contentof(l)[0]&&contentof(r)[0]){rr=1}
     }
 
 

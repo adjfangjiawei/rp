@@ -5,21 +5,17 @@ import 接口
 import 树
 import 语法
 import 运行时接口
+import 输出
 
 struct 运行↑支持.支持{
     ↑
-    globals={}          // 函数外的变量 {名字:单元}
-    frames=[]           // 正在执行的函数
-    saved=[]            // 初始化的恢复层
     loops=[]            // 各层循环中只出现一次的变量
     reflected=none      // 刚由 member() 取得的单元
-    live=none           // 最近进入的被监视对象 [对象,键]
-    changes=[]          // 等待通知的修改
-    notifying=0
     scratchCount=0      // 临时变量个数（名字以 # 结尾，总在 globals 中）
-    localizing=0        // 正在进行的初始化层数
-    opcodes={"+":0,"-":1,"*":2,"/":3,"//":4,"%":5,"**":6,"==":7,"!=":8,"<":9,"<=":10,">":11,">=":12}
+    opcodes={"+":0,"-":1,"*":2,"/":3,"//":4,"%":5,"**":6,"==":7,"!=":8,"<":9,"<=":10,">":11,">=":12,"&&":13,"||":14,"←":9,"→":11}
     synclock=[0,0,0]
+    headerscopes={}     // 初始化头 → 专有变量作用域
+    result=none         // rundeep 的结果
 
     ↑ truth v ↓,loc ↓,r ↑{
         r=false if isint(v){r=v!=0} else type(v)=="布尔值"{r=v} else isdbl(v){r=v!=0} else v==none{r=false} else kindof(v)=="ptr"{r=v["target"]!=none} else{fail(loc,"条件不能是"+typenameof(v))}
@@ -35,24 +31,24 @@ struct 运行↑支持.支持{
         k="e"+str(id)
         if has(types,k){r=types[k]} else{
             t=树.nodes[id] r={"#类":"enumtype","id":id,"name":t[4],"members":t[5]} types[k]=r
-            if (t[4]!="")&&(has(enumnames,t[4])==false){enumnames[t[4]]=r}
+            if t[4]!=""{if has(enumnames,t[4]){}else{enumnames[t[4]]=r}}
         }
     }
 
     ↑ currentself r ↑{r=none if len(frames){r=frames[len(frames)-1]["self"]}}
 
-    ↑ existsname name ↓,r ↑{r=findvar(name)!=none}
+    ↑ existsname name ↓,r ↑{r=findvar(name)>=0}
 
     // ---- 值的构造 ----
 
 
-    ↑ detach v ↓,loc ↓,r ↑{c=newcell(0) copyinto(c,newcell(v),loc) r=c[0]}
+    ↑ detach v ↓,loc ↓,r ↑{c=newcell(0) copyinto(c,newcell(v),loc) r=cellsreg[c][0]}
 
     ↑ checkkey cell ↓,v ↓,loc ↓{
-        if len(cell[2])>0{
+        if len(cellsreg[cell][2])>0{
             text=keytext(v,loc)
-            if text!=totext(cell[0],loc){
-                owners=cell[2] i=0
+            if text!=totext(cellsreg[cell][0],loc){
+                owners=cellsreg[cell][2] i=0
                 while i<len(owners){
                     ow=owners[i] repeated=0 j=0
                     while j<len(owners){if owners[j]["#uid"]==ow["#uid"]{repeated↑} j↑}
@@ -64,7 +60,7 @@ struct 运行↑支持.支持{
     }
 
 
-    ↑ touchcell cell ↓,loc ↓{if cell[3]!=none{noteobj(cell[3][0],cell[3][1],loc)}}
+    ↑ touchcell cell ↓,loc ↓{if cellsreg[cell][3]!=none{noteobj(cellsreg[cell][3][0],cellsreg[cell][3][1],loc)}}
 
     ↑ syncnotes{
         if (len(changes)>0)&&(notifying==0){
@@ -80,84 +76,84 @@ struct 运行↑支持.支持{
 
 
     ↑ shareplace place ↓{
-        if (live!=none)&&(place["cell"]!=none){place["cell"][3]=[live[0],live[1]] live=none}
+        if (live!=none)&&(place["cell"]>=0){cellsreg[place["cell"]][3]=[live[0],live[1]] live=none}
     }
 
 
-    ↑ storecell cell ↓,v ↓,loc ↓{checkkey(cell,v,loc) touchcell(cell,loc) cell[0]=v}
+    ↑ storecell cell ↓,v ↓,loc ↓{checkkey(cell,v,loc) touchcell(cell,loc) if iscontainer(v){cellsreg[cell][0]=detach(v,loc)} else{cellsreg[cell][0]=v}}
 
     // ---- 指针（对应 Runtime::followPointer/assignCell 等） ----
 
     ↑ storevalueop cell ↓,v ↓,loc ↓{
-        if (len(cell[2])==0)&&(cell[3]==none){cell[0]=v} else{storecell(cell,v,loc)}
+        if (len(cellsreg[cell][2])==0)&&(cellsreg[cell][3]==none){if iscontainer(v){cellsreg[cell][0]=detach(v,loc)} else{cellsreg[cell][0]=v}} else{storecell(cell,v,loc)}
         cppdirty(cell)
     }
 
     ↑ assigncellop cell ↓,v ↓,loc ↓{
         ensureptrfields(cell)
-        if cell[7]==0{
+        if cellsreg[cell][7]==0{
             storevalueop(cell,v,loc)
-            if kindof(cell[0])=="ptr"{cell[7]=cell[0]["depth"]}
+            if kindof(cellsreg[cell][0])=="ptr"{cellsreg[cell][7]=cellsreg[cell][0]["depth"]}
         } else kindof(v)=="ptr"{
             bound=v
-            while bound["depth"]<cell[7]{
+            while bound["depth"]<cellsreg[cell][7]{
                 wrap=newcell(bound) wrap[7]=bound["depth"]
                 bound={"#类":"ptr","target":wrap,"depth":bound["depth"]+1,"alloc":1}
             }
-            if bound["depth"]>cell[7]{cell[7]=bound["depth"]}
+            if bound["depth"]>cellsreg[cell][7]{cellsreg[cell][7]=bound["depth"]}
             storevalueop(cell,bound,loc)
         } else{
-            storevalueop(followpointerop(cell,cell[7]),v,loc)
+            storevalueop(followpointerop(cell,cellsreg[cell][7]),v,loc)
         }
     }
 
     // 声明词（unique/weak/unsafe）落到单元上：unique 与 unsafe 不能同时落在同一个单元上
     ↑ markptrpth pth ↓,cell ↓{
         ensureptrfields(cell)
-        if ((pathunique(pth))&&cell[8]&&(pathunsafe(pth)==false))||((pathunsafe(pth))&&cell[9]&&(pathunique(pth)==false)){
+        if ((pathunique(pth))&&cellsreg[cell][8]&&(pathunsafe(pth)==false))||((pathunsafe(pth))&&cellsreg[cell][9]&&(pathunique(pth)==false)){
             fail(pth["loc"],"unique 不能与 unsafe 同时声明")
         }
         if (pathunique(pth))||(pathweak(pth))||(pathunsafe(pth)){
-            if cell[7]<1{cell[7]=1}
+            if cellsreg[cell][7]<1{cellsreg[cell][7]=1}
         }
-        if pathunique(pth){cell[9]=1}
-        if pathweak(pth){cell[10]=1}
-        if pathunsafe(pth){cell[8]=1}
+        if pathunique(pth){cellsreg[cell][9]=1}
+        if pathweak(pth){cellsreg[cell][10]=1}
+        if pathunsafe(pth){cellsreg[cell][8]=1}
     }
 
 
     ↑ declarepathop pth ↓{
-        existed=locate(pth,0,0)["cell"]!=none
+        existed=locate(pth,0,0)["cell"]>=0
         place=locate(pth,1,0)
         if place["byte"]==0{
             cell=place["cell"] ensureptrfields(cell)
             level=pathderef(pth) if ((pathunsafe(pth))||(pathunique(pth))||(pathweak(pth)))&&(level<1){level=1}
-            if level>cell[7]{cell[7]=level}
+            if level>cellsreg[cell][7]{cellsreg[cell][7]=level}
             markptrpth(pth,cell)
-            if (existed==false)&&(place["key"]==0){cell[0]=none}
+            if (existed==false)&&(place["key"]==0){cellsreg[cell][0]=none}
         }
     }
 
 
     ↑ releasepathop pth ↓{
         place=locate(pth,0,0)
-        if (place["cell"]!=none)&&(place["byte"]==0){
+        if (place["cell"]>=0)&&(place["byte"]==0){
             cell=place["cell"] ensureptrfields(cell)
-            if (cell[7]>0)||(kindof(cell[0])=="ptr"){storecell(cell,none,pth["loc"])}
+            if (cellsreg[cell][7]>0)||(kindof(cellsreg[cell][0])=="ptr"){storecell(cell,none,pth["loc"])}
         }
     }
 
 
     ↑ maknewop v ↓,loc ↓,r ↑{
         cell=newcell(v)
-        if kindof(cell[0])=="ptr"{cell[7]=cell[0]["depth"]}
+        if kindof(cellsreg[cell][0])=="ptr"{cellsreg[cell][7]=cellsreg[cell][0]["depth"]}
         r={"#类":"ptr","target":cell,"depth":1,"alloc":1}
     }
 
 
     ↑ addressvalueop v ↓,loc ↓,r ↑{
         cell=newcell(v)
-        if kindof(cell[0])=="ptr"{cell[7]=cell[0]["depth"]}
+        if kindof(cellsreg[cell][0])=="ptr"{cellsreg[cell][7]=cellsreg[cell][0]["depth"]}
         r={"#类":"ptr","target":cell,"depth":1,"alloc":1}
     }
 
@@ -169,7 +165,7 @@ struct 运行↑支持.支持{
             cell=place["cell"]
             if pathderef(pth)>0{
                 ensureptrfields(cell)
-                if pathderef(pth)>cell[7]{cell[7]=pathderef(pth)}
+                if pathderef(pth)>cellsreg[cell][7]{cellsreg[cell][7]=pathderef(pth)}
                 cell=followpointerop(cell,pathderef(pth))
             }
         }
@@ -179,31 +175,35 @@ struct 运行↑支持.支持{
 
     ↑ isinside place ↓,r ↑{
         r=place["json"]!=0
-        if (r==false)&&(place["cell"]!=none){r=place["cell"][1]!=0}
+        if (r==false)&&(place["cell"]>=0){r=cellsreg[place["cell"]][1]!=0}
     }
 
 
     ↑ writepath pth ↓,v ↓,loc ↓,toValue ↓{
         place=locate(pth,1,toValue)
+        if place["key"]{
+            mbr=place["slot"][1]
+            place={"cell":mbr[1],"key":0,"json":1,"byte":0,"pos":0,"slot":["member",mbr,1]}
+        }
         if place["byte"]{
             if pathderef(pth)>0{
                 bc=place["cell"] ensureptrfields(bc)
-                if pathderef(pth)>bc[7]{bc[7]=pathderef(pth)}
+                if pathderef(pth)>cellsreg[bc][7]{cellsreg[bc][7]=pathderef(pth)}
             }
             setbyteplace(place,v,loc)
         } else{
             cell=place["cell"] ensureptrfields(cell)
             if (len(pth["segs"])==0)&&((pathunique(pth))||(pathweak(pth))||(pathunsafe(pth))){markptrpth(pth,cell)}
             if (pathderef(pth)>0)&&(place["key"]==0){
-                if pathderef(pth)>cell[7]{cell[7]=pathderef(pth)}
+                if pathderef(pth)>cellsreg[cell][7]{cellsreg[cell][7]=pathderef(pth)}
                 assigncellop(followpointerop(cell,pathderef(pth)),v,loc)
                 syncnotes()
-            } else (cell[7]>0)&&(place["key"]==0){
+            } else (cellsreg[cell][7]>0)&&(place["key"]==0){
                 assigncellop(cell,v,loc)
                 syncnotes()
             } else{
                 if (isinside(place))&&(kindof(v)=="tuple"){v=tojsonitem(v)}
-                if (len(cell[2])==0)&&(cell[3]==none){cell[0]=v} else{storecell(cell,v,loc)}
+                if (len(cellsreg[cell][2])==0)&&(cellsreg[cell][3]==none){if iscontainer(v){cellsreg[cell][0]=detach(v,loc)} else{cellsreg[cell][0]=v}} else{storecell(cell,v,loc)}
                 cppdirty(cell)
                 syncnotes()
             }
@@ -217,7 +217,7 @@ struct 运行↑支持.支持{
         if place["byte"]{fail(pth["loc"],"单个字节不能绑定")}
         shareplace(place)
         cell=place["cell"]
-        if jsn{cell[1]=1 cell[0]=tojsonitem(cell[0])}
+        if jsn{cellsreg[cell][1]=1 cellsreg[cell][0]=tojsonitem(cellsreg[cell][0])}
         r=cell
     }
 
@@ -227,7 +227,7 @@ struct 运行↑支持.支持{
         if len(left["segs"])>0{key=left["segs"][len(left["segs"])-1][0]==1}
         forward=0
         if key{forward=1}
-        if locate(left,0,0)["cell"]!=none{forward=1}
+        if locate(left,0,0)["cell"]>=0{forward=1}
         if forward{follower=right source=left} else{follower=left source=right}
         jsn=0
         if locate(follower,1,0)["json"]!=0{jsn=1}
@@ -248,8 +248,8 @@ struct 运行↑支持.支持{
 
     ↑ membercellop v ↓,jsn ↓,r ↑{
         cell=reflected reflected=none
-        if cell==none{cell=newcell(v)}
-        if jsn{cell[1]=1 cell[0]=tojsonitem(cell[0])}
+        if cell<0{cell=newcell(v)}
+        if jsn{cellsreg[cell][1]=1 cellsreg[cell][0]=tojsonitem(cellsreg[cell][0])}
         r=cell
     }
 
@@ -259,7 +259,7 @@ struct 运行↑支持.支持{
         place=locate(pth,1,0)
         if place["byte"]{fail(pth["loc"],"单个字节不能绑定")}
         cell=membercellop(v,place["json"]!=0)
-        checkkey(place["cell"],cell[0],pth["loc"])
+        checkkey(place["cell"],cellsreg[cell][0],pth["loc"])
         setcell(place,cell)
         shareplace(place)
         syncnotes()
@@ -268,18 +268,18 @@ struct 运行↑支持.支持{
 
 
     ↑ resetpath pth ↓,toValue ↓{
-        existing=locate(pth,0,toValue)["cell"]!=none
+        existing=locate(pth,0,toValue)["cell"]>=0
         place=locate(pth,1,toValue)
         if place["byte"]{writepath(pth,0,pth["loc"],toValue)}
         else{
             cell=place["cell"] ensureptrfields(cell)
             if (place["key"]==0)&&(pathderef(pth)>0){
-                if pathderef(pth)>cell[7]{cell[7]=pathderef(pth)}
+                if pathderef(pth)>cellsreg[cell][7]{cellsreg[cell][7]=pathderef(pth)}
                 target=followpointerop(cell,pathderef(pth))
                 storecell(target,emptyof(target[0],pth["loc"]),pth["loc"])
-            } else (place["key"]==0)&&(cell[7]>0){storecell(cell,none,pth["loc"])}
+            } else (place["key"]==0)&&(cellsreg[cell][7]>0){storecell(cell,none,pth["loc"])}
             else{
-                if place["key"]{v=""} else existing{v=emptyof(cell[0],pth["loc"])} else{v=none}
+                if place["key"]{v=""} else existing{v=emptyof(cellsreg[cell][0],pth["loc"])} else{v=none}
                 storecell(cell,v,pth["loc"])
             }
             syncnotes()
@@ -291,30 +291,36 @@ struct 运行↑支持.支持{
         localize(target["name"])
         if (len(target["segs"])==0)&&((pathunique(target))||(pathweak(target))||(pathunsafe(target))){
             marked=locate(target,1,toValue)
-            if (marked["cell"]!=none)&&(marked["byte"]==0){markptrpth(target,marked["cell"])}
+            if (marked["cell"]>=0)&&(marked["byte"]==0){markptrpth(target,marked["cell"])}
         }
         origin=locate(source,0,0)
         done=0
         // h=p：p 是 unique 变量时是移动，所指堆单元的所有权转给 h，p 变为 none（h=p 本身则无事发生）
-        if (toValue==0)&&(pathderef(source)==0)&&(origin["cell"]!=none)&&(origin["byte"]==0){
+        if (toValue==0)&&(pathderef(source)==0)&&(origin["cell"]>=0)&&(origin["byte"]==0){
             scell=origin["cell"] ensureptrfields(scell)
-            if (scell[9])&&(celldepth(scell)>0){
+            if (cellsreg[scell][9])&&(celldepth(scell)>0){
                 mtplace=locate(target,0,toValue)
-                if (mtplace["byte"]==0)&&((mtplace["cell"]==none)||(mtplace["cell"][6]!=scell[6])){
-                    writepath(target,scell[0],source["loc"],toValue)
-                    scell[0]=none
-                    syncnotes()
-                    done=1
+                if mtplace["byte"]==0{
+                    diffowner=1
+                    if mtplace["cell"]>=0{
+                        if cellsreg[mtplace["cell"]][6]==cellsreg[scell][6]{diffowner=0}
+                    }
+                    if diffowner{
+                        writepath(target,cellsreg[scell][0],source["loc"],toValue)
+                        cellsreg[scell][0]=none
+                        syncnotes()
+                        done=1
+                    }
                 }
             }
         }
         // weak *p=q：p 弱链接到 q 所指的堆单元，不延长它的寿命（q 释放后 *p 为 none）
         if (done==0)&&(toValue==0)&&(pathweak(target))&&(len(target["segs"])==0)&&(pathderef(target)>0)&&(pathderef(source)==0){
-            if (origin["cell"]!=none)&&(origin["byte"]==0){
-                sp=origin["cell"][0]
+            if (origin["cell"]>=0)&&(origin["byte"]==0){
+                sp=cellsreg[origin["cell"]][0]
                 if (kindof(sp)=="ptr")&&(sp["target"]!=none)&&(sp["depth"]>0){
                     tp=locate(target,1,toValue)
-                    if (tp["cell"]!=none)&&(tp["byte"]==0){
+                    if (tp["cell"]>=0)&&(tp["byte"]==0){
                         link=tp["cell"] ensureptrfields(link)
                         markptrpth(target,link)
                         wi=1 while wi<pathderef(target){link=followpointerop(link,1) wi↑}
@@ -327,22 +333,23 @@ struct 运行↑支持.支持{
         }
         if done==0{
         tplace=locate(target,0,toValue) ptrinvolved=(pathderef(target)>0)||(pathderef(source)>0)
-        if (ptrinvolved==false)&&(tplace["cell"]!=none){ptrinvolved=celldepth(tplace["cell"])>0}
-        if (ptrinvolved==false)&&(origin["cell"]!=none){ptrinvolved=kindof(origin["cell"][0])=="ptr"}
+        if (ptrinvolved==false)&&(tplace["cell"]>=0){ptrinvolved=celldepth(tplace["cell"])>0}
+        if (ptrinvolved==false)&&(origin["cell"]>=0){ptrinvolved=kindof(cellsreg[origin["cell"]][0])=="ptr"}
         if ptrinvolved{writepath(target,copyofpath(source),target["loc"],toValue)}
         else{
         docopy=1
-        if origin["cell"]==none{writepath(target,valueat(origin,source),target["loc"],toValue) docopy=0}
+        if origin["cell"]<0{writepath(target,valueat(origin,source),target["loc"],toValue) docopy=0}
         else origin["byte"]!=0{writepath(target,valueat(origin,source),target["loc"],toValue) docopy=0}
-        else iscontainer(origin["cell"][0])==false{writepath(target,valueat(origin,source),target["loc"],toValue) docopy=0}
-        else kindof(origin["cell"][0])=="tuple"{writepath(target,copyofpath(source),target["loc"],toValue) docopy=0}
+        else iscontainer(cellsreg[origin["cell"]][0])==false{writepath(target,valueat(origin,source),target["loc"],toValue) docopy=0}
+        else kindof(cellsreg[origin["cell"]][0])=="tuple"{writepath(target,copyofpath(source),target["loc"],toValue) docopy=0}
         if docopy{
             from=origin["cell"]
             place=locate(target,0,toValue)
-            if place["byte"]!=0{writepath(target,from[0],target["loc"],toValue)}
-            else place["cell"]!=none{
+            if place["byte"]!=0{writepath(target,cellsreg[from][0],target["loc"],toValue)}
+            else place["cell"]>=0{
                 cell=place["cell"]
-                checkkey(cell,from[0],target["loc"])
+                if place["key"]{cell=place["slot"][1][1]}
+                checkkey(cell,cellsreg[from][0],target["loc"])
                 locate(target,1,toValue)
                 touchcell(cell,target["loc"])
                 copyinto(cell,from,source["loc"])
@@ -350,8 +357,9 @@ struct 运行↑支持.支持{
             } else{
                 tmp=newcell(0) copyinto(tmp,from,source["loc"])
                 place2=locate(target,1,toValue)
-                checkkey(place2["cell"],tmp[0],target["loc"])
-                setcell(place2,tmp)
+                if place2["key"]{place2={"cell":place2["slot"][1][1],"key":0,"json":1,"byte":0,"pos":0,"slot":["member",place2["slot"][1],1]}}
+                checkkey(place2["cell"],cellsreg[tmp][0],target["loc"])
+                if place2["slot"][0]=="member"{writepath(target,cellsreg[tmp][0],target["loc"],toValue)} else{setcell(place2,tmp)}
                 syncnotes()
             }
         }
@@ -362,7 +370,7 @@ struct 运行↑支持.支持{
 
     ↑ unbindpath pth ↓{
         place=locate(pth,0,0)
-        if (place["cell"]!=none)&&(place["byte"]==0){
+        if (place["cell"]>=0)&&(place["byte"]==0){
             if place["key"]{
                 parent={"name":pth["name"],"segs":slice(pth["segs"],0,len(pth["segs"])-1),"loc":pth["loc"]}
                 obj=readpath(parent)
@@ -371,18 +379,18 @@ struct 运行↑支持.支持{
                 if mbr!=none{
                     oldkey=mbr[0]
                     removeowner(oldkey,obj)
-                    mbr[0]=newcell(oldkey[0])
+                    mbr[0]=newcell(cellsreg[oldkey][0])
                     mbr[2]=""
                     mbr[3]=0
                     addowner(mbr[0],obj)
                 }
             } else{
                 cell=place["cell"]
-                if (len(cell[2])>0)||(cell[1]!=0)||(cell[3]!=none){
+                if (len(cellsreg[cell][2])>0)||(cellsreg[cell][1]!=0)||(cellsreg[cell][3]!=none){
                     ncell=newcell(copyofpath(pth))
                     live=none
                     place2=locate(pth,1,0)
-                    ncell[1]=place2["cell"][1]
+                    cellsreg[ncell][1]=cellsreg[place2["cell"]][1]
                     setcell(place2,ncell)
                     shareplace(place2)
                     syncnotes()
@@ -399,7 +407,7 @@ struct 运行↑支持.支持{
         localizing↑
         r=0
         if scope!=none{
-            if scope["started"]==0{scope["started"]=1 r=1}
+            if cellsreg[scope["startedcell"]][0]==0{cellsreg[scope["startedcell"]][0]=1 r=1}
         }
     }
 
@@ -411,7 +419,11 @@ struct 运行↑支持.支持{
         layer=saved[len(saved)-1]
         while i:0→len(layer["entries"]){
             e=layer["entries"][i]
-            if e[2]!=none{e[0][e[1]]=e[2]} else{e[0]→→→e[1]}
+            if type(e[0])=="整数"{
+                if e[2]!=none{cellsreg[e[0]][0][e[1]]=e[2]} else{cellsreg[e[0]][0]→→→e[1]}
+            } else{
+                if e[2]!=none{e[0][e[1]]=e[2]} else{e[0]→→→e[1]}
+            }
         }
         saved→→→
     }
@@ -450,28 +462,33 @@ struct 运行↑支持.支持{
             current=mapcell(frame["locals"],name)
             if needResult{
                 v=0
-                if current!=none{v=current[0]}
+                if current>=0{v=cellsreg[current][0]}
                 if iscontainer(v){v=detach(v,loc)}
                 if multiple{r["items"][len(r["items"])]=newcell(v)} else{r=v}
             }
             if oa[2]!=none{
                 writeback=0
-                if current!=none{
-                    if current[6]==oa[1][6]{
-                        if oa[3]{writeback=1}
+                if current>=0{
+                    if type(oa[1])=="整数"{
+                        if cellsreg[current][6]==cellsreg[oa[1]][6]{
+                            if oa[3]{writeback=1}
+                        } else{writeback=1}
                     } else{writeback=1}
                 }
                 if writeback{
-                    existing=locate(oa[2],0,0)["cell"]!=none
+                    existing=locate(oa[2],0,0)["cell"]>=0
                     place=locate(oa[2],1,0)
-                    if place["byte"]{setbyteplace(place,current[0],loc)}
+                    if place["key"]{place={"cell":place["slot"][1][1],"key":0,"json":1,"byte":0,"pos":0,"slot":["member",place["slot"][1],1]}}
+                    if place["byte"]{setbyteplace(place,cellsreg[current][0],loc)}
                     else{
-                        if isinside(place){current[0]=tojsonitem(current[0])}
+                        if isinside(place){cellsreg[current][0]=tojsonitem(cellsreg[current][0])}
                         if existing{
-                            checkkey(place["cell"],current[0],loc)
+                            checkkey(place["cell"],cellsreg[current][0],loc)
                             touchcell(place["cell"],loc)
                             copyinto(place["cell"],current,loc)
-                        } else{setcell(place,current)}
+                        } else{
+                            if place["slot"][0]=="member"{writepath(oa[2],cellsreg[current][0],loc,0)} else{setcell(place,current)}
+                        }
                     }
                     cppdirty(place["cell"])
                 }
@@ -498,8 +515,8 @@ struct 运行↑支持.支持{
                 if 接口.系统.samehandle(scope,frames[len(frames)-1]["locals"]){own=1}
             }
             if own{
-                if mapcell(scope,pth["name"])==none{
-                    if has(scope,pth["name"])==false{scope[pth["name"]]=none}
+                if mapcell(scope,pth["name"])<0{
+                    if has(scope,pth["name"]){}else{writescope(pth["name"],none)}
                     loops[len(loops)-1][len(loops[len(loops)-1])]=[scope,pth["name"]]
                 }
             }
@@ -532,16 +549,17 @@ struct 运行↑支持.支持{
     }
 
 
-    ↑ appendslotsop slots ↓,op ↓{
+    ↑ appendslotsop slots ↓,op ↓,r ↑{
         if op["pth"]!=none{slots←←←[op["pth"],0]}
         else op["slots"]==none{slots←←←[none,op["val"]]}
         else{while i:0→len(op["slots"]){slots←←←op["slots"][i]}}
+        r=slots
     }
 
 
-    ↑ appendswappedop slots ↓,op ↓{
+    ↑ appendswappedop slots ↓,op ↓,r ↑{
         swappaths(slots[len(slots)-1][0],op["pth"])
-        appendslotsop(slots,op)
+        r=appendslotsop(slots,op)
     }
 
 
@@ -550,15 +568,16 @@ struct 运行↑支持.支持{
         while i<len(slots){
             s=slots[i] v=0
             if s[0]!=none{v=copyofpath(s[0])} else{v=detach(s[1],loc)}
-            appendval(r,v)
+            r=appendval(r,v)
             i↑
         }
     }
 
 
-    ↑ appendval t ↓,v ↓{
+    ↑ appendval t ↓,v ↓,r ↑{
         if kindof(v)=="tuple"{while i:0→len(v["items"]){t["items"][len(t["items"])]=v["items"][i]}}
         else{t["items"][len(t["items"])]=newcell(v)}
+        r=t
     }
 
     // ---- 调用（对应 Runtime::beginMethod/addArgument/enterMethod/invoke 与 reflect） ----
@@ -571,14 +590,14 @@ struct 运行↑支持.支持{
         r=[name,none,none,0]
         if pth!=none{
             place=locate(pth,0,0)
-            if place["cell"]!=none{
+            if place["cell"]>=0{
                 if place["byte"]{r=[name,newcell(valueat(place,pth)),pth,1]}
                 else{
                     live=none
                     place=locate(pth,1,0)
                     shareplace(place)
                     cell=place["cell"]
-                    if place["json"]!=0{cell[1]=1} else{cell[4]=cell[4]+2}
+                    if place["json"]!=0{cellsreg[cell][1]=1} else{cellsreg[cell][4]=cellsreg[cell][4]+2}
                     r=[name,cell,pth,0]
                 }
             } else{r=[name,none,pth,0]}
@@ -663,7 +682,7 @@ struct 运行↑支持.支持{
                     selfv=value
                     if baseop["pth"]!=none{
                         place=locate(baseop["pth"],1,0)
-                        if place["cell"]!=none{selfv=place["cell"][0]}
+                        if place["cell"]>=0{selfv=cellsreg[place["cell"]][0]}
                     }
                 }
                 targetname=name
@@ -700,6 +719,7 @@ struct 运行↑支持.支持{
                 }
             }
         }
+        r=inv
     }
 
 
@@ -723,16 +743,16 @@ struct 运行↑支持.支持{
                     if i<0{fail(loc,"函数 '"+mname+"' 没有参数 '"+name+"'")}
                 }
                 if inv["args"][i]!=none{fail(loc,"参数 '"+inv["args"][i][0]+"' 重复")}
-                if params[i][1]==0{inv["args"][i]=inputarg(params[i][0],loadop(op,loc))}
+                if params[i][1]==false{inv["args"][i]=inputarg(params[i][0],loadop(op,loc))}
                 else op["pth"]!=none{inv["args"][i]=outputarg(params[i][0],op["pth"])}
                 else{fail(loc,"输出参数 '"+params[i][0]+"' 处必须是变量")}
             } else{
-                while (inv["omitted"]!=0)&&(params[inv["next"]][1]!=0){
+                while (inv["omitted"]!=0)&&(params[inv["next"]][1]){
                     inv["args"][len(inv["args"])]=outputarg(params[inv["next"]][0],none)
                     inv["next"]=inv["next"]+1
                 }
                 i=inv["next"] inv["next"]=i+1
-                if params[i][1]==0{inv["args"][len(inv["args"])]=inputarg(params[i][0],loadop(op,loc))}
+                if params[i][1]==false{inv["args"][len(inv["args"])]=inputarg(params[i][0],loadop(op,loc))}
                 else op["pth"]!=none{inv["args"][len(inv["args"])]=outputarg(params[i][0],op["pth"])}
                 else{fail(loc,"输出参数 '"+params[i][0]+"' 处必须是变量")}
             }
@@ -745,7 +765,7 @@ struct 运行↑支持.支持{
         if inv["named"]{
             while i:0→len(params){
                 if inv["args"][i]==none{
-                    if params[i][1]==0{fail(inv["loc"],"函数 '"+树.nodes[inv["method"]][4]+"' 缺少参数 '"+params[i][0]+"'")}
+                    if params[i][1]==false{fail(inv["loc"],"函数 '"+树.nodes[inv["method"]][4]+"' 缺少参数 '"+params[i][0]+"'")}
                     inv["args"][i]=outputarg(params[i][0],none)
                 }
                 }
@@ -835,12 +855,12 @@ struct 运行↑支持.支持{
         while i<len(params){
             mark="↓"
             if params[i][1]{mark="↑"}
-            addmember(po,newmember(newcell(params[i][0]),newcell(mark),"",0))
+            po=addmember(po,newmember(newcell(params[i][0]),newcell(mark),"",0))
             i↑
         }
         pubv=false if 树.nodes[method][13]{pubv=true}
-        addmember(obj,newmember(newcell("public"),newcell(pubv),"",0))
-        addmember(obj,newmember(newcell("params"),newcell(po),"",0))
+        obj=addmember(obj,newmember(newcell("public"),newcell(pubv),"",0))
+        obj=addmember(obj,newmember(newcell("params"),newcell(po),"",0))
     }
 
 
@@ -881,7 +901,7 @@ struct 运行↑支持.支持{
             obj=newobjv()
             nm=ty["name"]
             if mtv["method"]!=""{nm=mtv["method"]}
-            addmember(obj,newmember(newcell("name"),newcell(nm),"",0))
+            obj=addmember(obj,newmember(newcell("name"),newcell(nm),"",0))
             if mtv["method"]!=""{
                 chain=[] cur=ty
                 while cur!=none{chain←←←cur cur=cur["base"]}
@@ -893,13 +913,13 @@ struct 运行↑支持.支持{
                 }
                 addmethodformop(obj,found)
             } else{
-                if ty["base"]!=none{addmember(obj,newmember(newcell("base"),newcell(ty["base"]["name"]),"",0))}
+                if ty["base"]!=none{obj=addmember(obj,newmember(newcell("base"),newcell(ty["base"]["name"]),"",0))}
                 members=newobjv()
                 i=0
                 while i<len(ty["fields"]){
                     entry=newobjv()
-                    addmember(entry,newmember(newcell("public"),newcell(ty["fields"][i][1]!=0),"",0))
-                    addmember(members,newmember(newcell(ty["fields"][i][0]),newcell(entry),"",0))
+                    entry=addmember(entry,newmember(newcell("public"),newcell(ty["fields"][i][1]),"",0))
+                    members=addmember(members,newmember(newcell(ty["fields"][i][0]),newcell(entry),"",0))
                     i↑
                 }
                 chain=[] cur=ty
@@ -911,13 +931,13 @@ struct 运行↑支持.支持{
                         entry=newobjv()
                         addmethodformop(entry,part["methods"][mnames[mi]])
                         existing=findkeymember(members,mnames[mi],loc)
-                        if existing!=none{existing[1][0]=entry}
-                        else{addmember(members,newmember(newcell(mnames[mi]),newcell(entry),"",0))}
+                        if existing!=none{cellsreg[existing[1]][0]=entry}
+                        else{members=addmember(members,newmember(newcell(mnames[mi]),newcell(entry),"",0))}
                         mi↑
                     }
                     ci↓
                 }
-                addmember(obj,newmember(newcell("members"),newcell(members),"",0))
+                obj=addmember(obj,newmember(newcell("members"),newcell(members),"",0))
             }
             r=obj
         }
@@ -978,7 +998,7 @@ struct 运行↑支持.支持{
 
 
     ↑ setaddop s ↓,v ↓,loc ↓{
-        if sethasop(s,v,loc)==0{s["items"][len(s["items"])]=v}
+        if sethasop(s,v,loc)==false{s["items"][len(s["items"])]=v}
     }
 
 
@@ -989,7 +1009,7 @@ struct 运行↑支持.支持{
             if code==0{keep=1}
             else{
                 has=sethasop(r,item,loc)
-                if code==2{keep=has} else{keep=1-has}
+                if code==2{keep=has} else if has{keep=0} else{keep=1}
             }
             if keep{setaddop(res,item,loc)}
             i↑
@@ -1007,8 +1027,8 @@ struct 运行↑支持.支持{
         if lt{count=len(l["items"])} else{count=len(r["items"])}
         while i:0→count{
             lv=l rv=r
-            if lt{lv=l["items"][i][0]}
-            if rt{rv=r["items"][i][0]}
+            if lt{lv=cellsreg[l["items"][i]][0]}
+            if rt{rv=cellsreg[r["items"][i]][0]}
             res←←←[lv,rv]
             }
     }
@@ -1016,7 +1036,7 @@ struct 运行↑支持.支持{
 
     ↑ elemvals v ↓,res ↑{
         res=[]
-        if kindof(v)=="tuple"{while i:0→len(v["items"]){res←←←v["items"][i][0]}}
+        if kindof(v)=="tuple"{while i:0→len(v["items"]){res←←←cellsreg[v["items"][i]][0]}}
         else{res=[v]}
     }
 
@@ -1025,7 +1045,7 @@ struct 运行↑支持.支持{
         r=0
         if kindof(v)=="struct"{r=1}
         else kindof(v)=="tuple"{
-            while i:0→len(v["items"]){if kindof(v["items"][i][0])=="struct"{r=1} }
+            while i:0→len(v["items"]){if kindof(cellsreg[v["items"][i]][0])=="struct"{r=1} }
         }
     }
 
@@ -1034,7 +1054,7 @@ struct 运行↑支持.支持{
         r=0
         if isstr(v){r=1}
         else kindof(v)=="tuple"{
-            while i:0→len(v["items"]){if hastextop(v["items"][i][0]){r=1} }
+            while i:0→len(v["items"]){if hastextop(cellsreg[v["items"][i]][0]){r=1} }
         }
     }
 
@@ -1069,7 +1089,7 @@ struct 运行↑支持.支持{
                 if arith{res=floatarith(code,a,b,loc)} else{res=compareop(code,a,b)}
             } else (code==0)&&joinableop(l,r){
                 res=joinbytesop(contentof(l)[1],contentof(r)[1],loc)
-            } else (arith==0)&&(kindof(l)=="bytes")&&(kindof(r)=="bytes"){
+            } else (arith==false)&&(kindof(l)=="bytes")&&(kindof(r)=="bytes"){
                 res=compareop(code,bytecmpop(l,r),0)
             } else (code==0)&&isstr(l)&&isstr(r){res=l+r}
             else ((code==0)||(code==1))&&(neutralop(r))&&(iscontainer(l)==false){res=l}
@@ -1079,9 +1099,9 @@ struct 运行↑支持.支持{
                 res=combinesetsop(code,l,r,loc)
             } else arith&&((kindof(l)=="tuple")||(kindof(r)=="tuple")){
                 res=elembinaryop(code,l,r,loc)
-            } else (arith==0)&&isstr(l)&&isstr(r){
+            } else (arith==false)&&isstr(l)&&isstr(r){
                 res=compareop(code,l,r)
-            } else (arith==0)&&sameenum{
+            } else (arith==false)&&sameenum{
                 res=compareop(code,l["type"]["members"][l["index"]][1],r["type"]["members"][r["index"]][1])
             } else{
                 what="比较大小"
@@ -1309,8 +1329,8 @@ struct 运行↑支持.支持{
                 if 运行时接口.系统.dblpow(base,near)==power{res=near} else{res=v}
             } else{
                 bad=0
-                if isint(l)==0{bad=1}
-                else isint(r)==0{bad=1}
+                if isint(l)==false{bad=1}
+                else isint(r)==false{bad=1}
                 else (l<2)||(r<1){bad=1}
                 if bad{fail(loc,"四个以上的 '↓' 要求左侧是大于1的整数，右侧是正整数")}
                 h=0 done=0
@@ -1351,7 +1371,7 @@ struct 运行↑支持.支持{
             }
             res=tp
         } else{
-            if isint(amount)==0{fail(loc,"移动的位数必须是非负整数")}
+            if isint(amount)==false{fail(loc,"移动的位数必须是非负整数")}
             else amount<0{fail(loc,"移动的位数必须是非负整数")}
             else isstr(v){res=shifttextop(left,v,amount)}
             else isdbl(v){
@@ -1479,7 +1499,7 @@ struct 运行↑支持.支持{
         if iscontainer(element){copy=detach(element,loc)}
         values=[]
         if kindof(copy)=="tuple"{
-            while i:0→len(copy["items"]){values←←←copy["items"][i][0]}
+            while i:0→len(copy["items"]){values←←←cellsreg[copy["items"][i]][0]}
         } else{values=[copy]}
         result=container
         if container==none{result=newarrv(0)}
@@ -1490,7 +1510,7 @@ struct 运行↑支持.支持{
                 i↑
             }
         } else{
-            res=result i=0
+            i=0
             while i<len(values){
                 v=values[i] k=kindof(result)
                 if k=="arr"{result["items"][len(result["items"])]=newcell(v)}
@@ -1504,20 +1524,21 @@ struct 运行↑支持.支持{
                 } else k=="obj"{
                     if kindof(v)!="obj"{fail(loc,"向对象中加入的必须是对象，不能是"+typenameof(v))}
                     while j:0→len(v["members"]){
-                        m=v["members"][j] key=totext(m[0][0],loc)
+                        m=v["members"][j] key=totext(cellsreg[m[0]][0],loc)
                         if has(result,"watch"){noteobj(result,key,loc)}
                         existing=none
                         if key!=""{existing=findkeymember(result,key,loc)}
-                        if existing!=none{storecell(existing[1],m[1][0],loc)}
+                        if existing!=none{storecell(existing[1],cellsreg[m[1]][0],loc)}
                         else{
                             valcell=m[1]
-                            if has(v,"watch"){valcell=newcell(m[1][0])}
-                            addmember(result,newmember(newcell(m[0][0]),valcell,"",0))
+                            if has(v,"watch"){valcell=newcell(cellsreg[m[1]][0])}
+                            result=addmember(result,newmember(newcell(cellsreg[m[0]][0]),valcell,"",0))
                         }
                         }
                 } else{fail(loc,"无法向"+typenameof(result)+"中加入元素")}
                 i↑
             }
+            res=result
         }
     }
 
@@ -1526,7 +1547,7 @@ struct 运行↑支持.支持{
         values=[]
         if haselement!=0{
             if kindof(element)=="tuple"{
-                while i:0→len(element["items"]){values←←←element["items"][i][0]}
+                while i:0→len(element["items"]){values←←←cellsreg[element["items"][i]][0]}
             } else{
                 ev=element
                 if iscontainer(element){ev=detach(element,loc)}
@@ -1534,18 +1555,17 @@ struct 运行↑支持.支持{
             }
         }
         res=container
-        if container==none{res=container}
-        else{
+        if container!=none{
             k=kindof(container)
             if k=="arr"{
                 if (haselement==0)&&(len(container["items"])>0){container["items"]→→→}
                 while i:0→len(values){
                     j=0 found=-1
                     while j<len(container["items"]){
-                        if (found<0)&&equal(container["items"][j][0],values[i],loc){found=j}
+                        if (found<0)&&equal(cellsreg[container["items"][j]][0],values[i],loc){found=j}
                         j↑
                     }
-                    if found>=0{arrdel(container["items"],found)}
+                    if found>=0{container["items"]=arrdel(container["items"],found)}
                     }
                 if len(container["items"])==0{container["first"]=0}
             } else k=="tuple"{
@@ -1554,13 +1574,13 @@ struct 运行↑支持.支持{
                 while i:0→len(values){
                     j=0 found=-1
                     while j<len(items){
-                        if (found<0)&&equal(items[j][0],values[i],loc){found=j}
+                        if (found<0)&&equal(cellsreg[items[j]][0],values[i],loc){found=j}
                         j↑
                     }
-                    if found>=0{arrdel(items,found)}
+                    if found>=0{items=arrdel(items,found)}
                     }
                 if len(items)==0{res=none}
-                else len(items)==1{res=items[0][0]}
+                else len(items)==1{res=cellsreg[items[0]][0]}
                 else{np=newtuple() np["items"]=items res=np}
             } else k=="set"{
                 if (haselement==0)&&(len(container["items"])>0){container["items"]→→→}
@@ -1570,7 +1590,7 @@ struct 运行↑支持.支持{
                         if (found<0)&&equal(container["items"][j],values[i],loc){found=j}
                         j↑
                     }
-                    if found>=0{arrdel(container["items"],found)}
+                    if found>=0{container["items"]=arrdel(container["items"],found)}
                     }
             } else k=="bytes"{
                 if (haselement==0)&&(len(container["data"])>0){
@@ -1591,23 +1611,24 @@ struct 运行↑支持.支持{
             } else k=="obj"{
                 if (haselement==0)&&(len(container["members"])>0){
                     lastm=container["members"][len(container["members"])-1]
-                    if has(container,"watch"){noteobj(container,totext(lastm[0][0],loc),loc)}
-                    removemember(container,lastm)
+                    if has(container,"watch"){noteobj(container,totext(cellsreg[lastm[0]][0],loc),loc)}
+                    container=removemember(container,lastm)
                 }
                 while i:0→len(values){
                     v=values[i] keys=[]
                     if kindof(v)=="obj"{
-                        while j:0→len(v["members"]){keys←←←totext(v["members"][j][0][0],loc) }
+                        while j:0→len(v["members"]){keys←←←totext(cellsreg[v["members"][j][0]][0],loc) }
                     } else{keys=[keytext(v,loc)]}
                     while j:0→len(keys){
                         m=findkeymember(container,keys[j],loc)
                         if m!=none{
                             if has(container,"watch"){noteobj(container,keys[j],loc)}
-                            removemember(container,m)
+                            container=removemember(container,m)
                         }
                         }
                     }
             } else{fail(loc,"无法从"+typenameof(container)+"中移除元素")}
+            if k!="tuple"{res=container}
         }
     }
 
@@ -1658,11 +1679,11 @@ struct 运行↑支持.支持{
         if op["pth"]==none{r=newcell(tojsonitem(loadop(op,loc)))}
         else{
             place=locate(op["pth"],0,0)
-            if (place["cell"]==none)||(place["byte"]!=0){r=newcell(valueat(place,op["pth"]))}
+            if (place["cell"]<0)||(place["byte"]!=0){r=newcell(valueat(place,op["pth"]))}
             else{
                 cell=newcell(0)
                 copyinto(cell,place["cell"],loc)
-                cell[0]=tojsonitem(cell[0])
+                cellsreg[cell][0]=tojsonitem(cellsreg[cell][0])
                 r=cell
             }
         }
@@ -1681,7 +1702,7 @@ struct 运行↑支持.支持{
         if (kindof(v)=="arr")&&(len(v["items"])==len(targets)){
             items=[] i=0
             while i<len(targets){
-                iv=v["items"][i][0]
+                iv=cellsreg[v["items"][i]][0]
                 if iscontainer(iv){iv=detach(iv,loc)}
                 items←←←iv
                 i↑
@@ -1695,12 +1716,12 @@ struct 运行↑支持.支持{
                 size=1
                 if sliced{size=sizes[i]}
                 item=v
-                if ist{item=v["items"][offset][0]}
+                if ist{item=cellsreg[v["items"][offset]][0]}
                 else iscontainer(v){item=detach(v,loc)}
                 if size>1{
                     part=newtuple() k=0
                     while k<size{
-                        part["items"][len(part["items"])]=newcell(v["items"][offset+k][0])
+                        part["items"][len(part["items"])]=newcell(cellsreg[v["items"][offset+k]][0])
                         k↑
                     }
                     item=part
@@ -1722,38 +1743,40 @@ struct 运行↑支持.支持{
     ↑ keyof name ↓,quoted ↓,link ↓,loc ↓,r ↑{
         if quoted{r=newcell(name)}
         else{
-            scope=varscope(name)[0] cell=mapcell(scope,name)
-            if cell==none{
+            sv=varscope(name) scope=sv[0]
+            if sv[1]=="s"{cell=mapcell(cellsreg[scope][0],name)} else{cell=mapcell(scope,name)}
+            if cell<0{
                 localize(name)
                 key=newcell("")
-                scope[name]=key
+                writescope(name,key)
                 r=key
             } else{
-                keytext(cell[0],loc)
-                if link{r=cell} else{r=newcell(cell[0])}
+                keytext(cellsreg[cell][0],loc)
+                if link{r=cell} else{r=newcell(cellsreg[cell][0])}
             }
         }
     }
 
 
-    ↑ objectkeyop b ↓,name ↓,quoted ↓,bound ↓,loc ↓{
+    ↑ objectkeyop b ↓,name ↓,quoted ↓,bound ↓,loc ↓,r ↑{
         linked=0
-        if bound!=0{linked=1}
+        if bound{linked=1}
         else{
-            if (quoted==0)&&(existsname(name)==false){linked=1}
+            if (quoted==false)&&(existsname(name)==false){linked=1}
         }
         var=""
-        if quoted==0{var=name}
+        if quoted==false{var=name}
         b["pending"]=[keyof(name,quoted,linked,loc),var,linked]
         b["loc"]=loc
+        r=b
     }
 
 
-    ↑ objectvalueop b ↓,valcell ↓{
+    ↑ objectvalueop b ↓,valcell ↓,r ↑{
         pend=b["pending"] obj=b["obj"]
         m=newmember(pend[0],valcell,pend[1],pend[2])
         if pend[2]!=0{b["stable"]=0}
-        text=keytext(pend[0][0],b["loc"])
+        text=keytext(cellsreg[pend[0]][0],b["loc"])
         existing=none
         if text!=""{
             if b["stable"]!=0{
@@ -1763,7 +1786,8 @@ struct 运行↑支持.支持{
                 existing=findkeymember(obj,text,b["loc"])
             }
         }
-        if existing!=none{replacemember(obj,existing,m)} else{addmember(obj,m)}
+        if existing!=none{b["obj"]=replacemember(obj,existing,m)} else{b["obj"]=addmember(obj,m)}
+        r=b
     }
 
 
@@ -1771,20 +1795,20 @@ struct 运行↑支持.支持{
         r=[0,0,none]
         if (len(pth["segs"])==0)&&(pathderef(pth)==0){
             cell=findvar(pth["name"])
-            if cell==none{
+            if cell<0{
                 if writable==0{r=[1,0,none]}
                 else localizing==0{
                     scope=varscope(pth["name"])[0]
                     cl=newcell(0)
-                    scope[pth["name"]]=cl
+                    writescope(pth["name"],cl)
                     r=[1,0,cl]
                 }
             } else{
                 bad=0
                 if writable!=0{
-                    if (localizing>0)||(cell[3]!=none)||(len(cell[2])>0){bad=1}
+                    if (localizing>0)||(cellsreg[cell][3]!=none)||(len(cellsreg[cell][2])>0){bad=1}
                 }
-                if (bad==0)&&(celldepth(cell)==0)&&isint(cell[0]){r=[1,cell[0],cell]}
+                if (bad==0)&&(celldepth(cell)==0)&&isint(cellsreg[cell][0]){r=[1,cellsreg[cell][0],cell]}
             }
         }
     }
@@ -1815,11 +1839,12 @@ struct 运行↑支持.支持{
     }
 
 
-    ↑ usescratchop state ↓,v ↓,loc ↓{
+    ↑ usescratchop state ↓,v ↓,loc ↓,r ↑{
         scratchCount↑
         nm=str(scratchCount)+"#"
         globals[nm]=newcell(v)
         state["target"]=pathop({"name":nm,"segs":[],"loc":loc})
+        r=state
     }
 
 
@@ -1840,11 +1865,11 @@ struct 运行↑支持.支持{
                 sz=1
                 if kindof(item)=="tuple"{sz=len(item["items"])}
                 state["sizes"][len(state["sizes"])]=sz
-                appendval(tp,item)
+                tp=appendval(tp,item)
                 i↑
             }
-            usescratchop(state,tp,loc)
-        } else{usescratchop(state,leftop["val"],loc)}
+            state=usescratchop(state,tp,loc)
+        } else{state=usescratchop(state,leftop["val"],loc)}
         state["initial"]=readpath(state["target"]["pth"])
         r=state
     }
@@ -1885,7 +1910,7 @@ struct 运行↑支持.支持{
             else{
                 single=slice(text,0,1) allok=1 i=0
                 while i<len(value["items"]){
-                    iv=value["items"][i][0]
+                    iv=cellsreg[value["items"][i]][0]
                     if (findop(iv,"("+text+")")<0)&&(findop(iv,"("+single+")")<0){allok=0}
                     i↑
                 }
@@ -1893,9 +1918,9 @@ struct 运行↑支持.支持{
                 else{
                     ok=1 i=0
                     while (i<len(value["items"]))&&(ok!=0){
-                        iv=value["items"][i][0] ha=hasamount amt=amount
+                        iv=cellsreg[value["items"][i]][0] ha=hasamount amt=amount
                         if amounts!=none{
-                            ha=1 amt=amounts["items"][i][0]
+                            ha=1 amt=cellsreg[amounts["items"][i]][0]
                         }
                         ov=overloadarrowop(op,valueop(iv),iv,ha,amt,loc)
                         if ov[0]==0{ok=0}
@@ -2000,9 +2025,9 @@ struct 运行↑支持.支持{
                         sz=1
                         if kindof(item)=="tuple"{sz=len(item["items"])}
                         state["sizes"][len(state["sizes"])]=sz
-                        appendval(tp,item)
+                        tp=appendval(tp,item)
                     } else{
-                        appendval(tp,readpath(state["target"]["pth"]))
+                        tp=appendval(tp,readpath(state["target"]["pth"]))
                     }
                     others=slice(amounts,0)
                     if source!=none{others←←←[source,0]}
@@ -2017,10 +2042,10 @@ struct 运行↑支持.支持{
                         sz=1
                         if kindof(item)=="tuple"{sz=len(item["items"])}
                         state["sizes"][len(state["sizes"])]=sz
-                        appendval(tp,item)
+                        tp=appendval(tp,item)
                         state["bound"][len(state["bound"])]=slot
                         }
-                    usescratchop(state,tp,loc)
+                    state=usescratchop(state,tp,loc)
                 } else op==-2{
                     if amountop==none{resetpath(state["target"]["pth"],0)}
                     else source!=none{assignpathop(state["target"]["pth"],source,0)}
@@ -2053,7 +2078,7 @@ struct 运行↑支持.支持{
                         } else (op>=2)&&(tailing==0){
                             result=climbop(op,result,loc)
                         } else (op==-8)||(op==-9){
-                            if locate(state["target"]["pth"],0,0)["cell"]==none{result=none}
+                            if locate(state["target"]["pth"],0,0)["cell"]<0{result=none}
                             extra=0
                             if (amountop!=none)&&(tailing!=0){extra=1}
                             if state["bound"]==none{
@@ -2089,8 +2114,8 @@ struct 运行↑支持.支持{
         }
         if (need!=0)&&(count>0)&&(ops[count-1]==-5){
             tp=newtuple()
-            appendval(tp,copyofpath(state["target"]["pth"]))
-            if source!=none{appendval(tp,copyofpath(source))}
+            tp=appendval(tp,copyofpath(state["target"]["pth"]))
+            if source!=none{tp=appendval(tp,copyofpath(source))}
             res=tp
         }
         while scratchCount>state["scratchBegin"]{
@@ -2115,7 +2140,7 @@ struct 运行↑支持.支持{
     ↑ flowaloneop state ↓,right ↓,loc ↓,r ↑{
         r=state handled=0
         code=-1
-        if right==0{code=-2}
+        if right==false{code=-2}
         if hasslotsop(state)==false{
             v=viewop(state)
             ov=overloadarrowop(code,state,v,0,0,loc)
@@ -2148,7 +2173,7 @@ struct 运行↑支持.支持{
                 }
             }
         }
-        if (handled==0)&&(right==0){flowclearop(state)}
+        if (handled==0)&&(right==false){flowclearop(state)}
     }
 
 
@@ -2193,7 +2218,7 @@ struct 运行↑支持.支持{
                         m=addok(ic[1],amount)
                         if s[2][0]==0{m=subok(ic[1],amount)}
                         if m[0]{
-                            if ic[2]!=none{ic[2][0]=m[1]}
+                            if type(ic[2])=="整数"{cellsreg[ic[2]][0]=m[1]}
                             r=[1,m[1]]
                         }
                     }
@@ -2214,9 +2239,10 @@ struct 运行↑支持.支持{
             adj=adjustintegerop(s)
             if adj[0]{
                 if (need!=0)&&(len(steps)==1){out=adj[1] done=1}
-                else need!=0{appendval(results,adj[1])}
+                else need!=0{results=appendval(results,adj[1])}
             } else{
-                leftop=pathop(resolvepath(s[0]))
+                leftop=valueop(0)
+                if s[0]>=0{leftop=pathop(resolvepath(s[0]))}
                 if s[1]>=0{
                     if 树.nodes[s[1]][0]=="对"{leftop=slotsofop(s[1])}
                     else{leftop=valueop(evaluateexpr(s[1]))}
@@ -2226,7 +2252,7 @@ struct 运行↑支持.支持{
                 if s[3]>=0{amountop=slotsofop(s[3])}
                 vres=finisharrowop(state,amountop,need,loc)
                 if (need!=0)&&(len(steps)==1){out=vres done=1}
-                else need!=0{appendval(results,vres)}
+                else need!=0{results=appendval(results,vres)}
             }
             i↑
         }
@@ -2237,7 +2263,8 @@ struct 运行↑支持.支持{
 
 
     ↑ assignstmtop t ↓{
-        target=resolvepath(t[4]) tovalue=t[6]!=0 value=t[5]
+        target=resolvepath(t[4]) tovalue=0 value=t[5]
+        if t[6]!=0{tovalue=1}
         if value<0{resetpath(target,tovalue)}
         else 树.nodes[value][0]=="名"{assignpathop(target,resolvepath(value),tovalue)}
         else{
@@ -2252,9 +2279,10 @@ struct 运行↑支持.支持{
 
     ↑ assignvalueop pth ↓,v ↓,tovalue ↓,fresh ↓{
         if (fresh!=0)&&(pathderef(pth)==0)&&iscontainer(v){
-            scope=varscope(pth["name"])[0]
-            cell=mapcell(scope,pth["name"])
-            if (cell!=none)&&(len(cell[2])>0){scope[pth["name"]]=none}
+            cell=findvar(pth["name"])
+            if cell>=0{
+                if len(cellsreg[cell][2])>0{writescope(pth["name"],none)}
+            }
         }
         writepath(pth,v,pth["loc"],tovalue)
     }
@@ -2364,8 +2392,8 @@ struct 运行↑支持.支持{
 
     ↑ declarefn fnId ↓{
         t=树.nodes[fnId] scope=scopeof(fnId)
-        if (len(t[11])>0)&&(scope["started"]==0){
-            scope["started"]=1
+        if (len(t[11])>0)&&(cellsreg[scope["startedcell"]][0]==0){
+            cellsreg[scope["startedcell"]][0]=1
             enterframe(scope,none,locof(fnId),{},[])
             execstmts(t[11])
             leaveframe(0,locof(fnId))
@@ -2427,7 +2455,7 @@ struct 运行↑支持.支持{
         } else k=="元组"{
             tp=newtuple() i=0
             while i<len(t[4]){
-                appendval(tp,evaluateexpr(t[4][i]))
+                tp=appendval(tp,evaluateexpr(t[4][i]))
                 i↑
             }
             r=tp
@@ -2471,10 +2499,10 @@ struct 运行↑支持.支持{
         b={"obj":obj,"stable":1,"index":{},"pending":none,"loc":none}
         while i:0→len(t[4]){
             e=t[4][i] eloc=[t[1],e[3],e[4]]
-            objectkeyop(b,e[0],e[1]!=0,e[2]!=0,eloc)
-            objectvalueop(b,evaluateitemop(e[5],linking))
+            b=objectkeyop(b,e[0],e[1],e[2],eloc)
+            b=objectvalueop(b,evaluateitemop(e[5],linking))
             }
-        r=obj
+        r=b["obj"]
     }
 
 
@@ -2515,7 +2543,7 @@ struct 运行↑支持.支持{
         }
         state=referenceop(t[4])
         if targets{state=slotsofop(t[4])}
-        if t[5]!=0{flowclearop(state)}
+        if t[5]{flowclearop(state)}
         while i:0→len(steps){
             s=steps[i] sloc=[t[1],s[2],s[3]]
             if s[1]<0{
@@ -2539,16 +2567,16 @@ struct 运行↑支持.支持{
                 key=接口.系统.identityof(h)
                 if has(headerscopes,key){scope=headerscopes[key]}
                 else{
-                    scope={"outer":{},"members":{},"captured":{},"staticnames":nameset(h[2]),"statics":{},"started":0,"library":0,"type":none}
+                    scope={"outer":{},"members":{},"captured":{},"staticnames":nameset(h[2]),"statics":newcell({}),"started":0,"startedcell":newcell(0),"library":0,"type":none}
                     while i:0→len(h[2]){
-                        scope["statics"][h[2][i]]=none
+                        cellsreg[scope["statics"]][0][h[2][i]]=none
                         }
                     headerscopes[key]=scope
                 }
             }
             first=beginlocals(scope) i=0
             while i<len(h[0]){
-                if (first!=0)||(h[1][i]==0){execstmt(h[0][i])}
+                if (first!=0)||(h[1][i]==false){execstmt(h[0][i])}
                 i↑
             }
             endlodals()
@@ -2566,7 +2594,7 @@ struct 运行↑支持.支持{
         }
         w=接口.系统.mkarray() i=0
         while i<len(vals){接口.系统.arrpush(w,0) i↑}
-        tk=接口.系统.librarycall(t[4],exportargs(vals,nodeloc(t)),w,0)
+        tk=接口.系统.librarycall(t[4],exportargs(vals,nodeloc(t)),w,1)
         res=importv(tk[0])
     }
 
@@ -2620,20 +2648,20 @@ struct 运行↑支持.支持{
         params=f[5] args=t[5]
         omitted=len(args)!=len(params)
         seen=[]
-        if f[16]!=0{seen=语法.viewed(fn)}
+        if f[16]{seen=语法.viewed(fn)}
         iargs=[] n=0 i=0
         while i<len(params){
             p=params[i]
-            if (p[1]!=0)&&omitted{
+            if p[1]&&omitted{
                 iargs←←←outputarg(p[0],none)
             } else{
                 a=args[n] n↑
-                if p[1]!=0{
+                if p[1]{
                     op=referenceop(a)
                     iargs←←←outputarg(p[0],op["pth"])
                 } else{
                     view=0
-                    if len(seen)>0{view=seen[i]!=0}
+                    if len(seen)>0{view=seen[i]}
                     v=evaluateexpr(a)
                     if view{v=viewexpr(a)}
                     iargs←←←inputarg(p[0],v)
@@ -2693,9 +2721,12 @@ struct 运行↑支持.支持{
         dirs=h[6] i=0
         while i<len(dirs){
             j=i+1
-            while (j<len(dirs))&&(dirs[j]==dirs[i]){j↑}
+            same=1
+            while (j<len(dirs))&&same{
+                if dirs[j]==dirs[i]{j↑} else{same=0}
+            }
             fromv=bounds[i] stopv=bounds[j]
-            if dirs[i]==0{fromv=bounds[j] stopv=bounds[i]}
+            if dirs[i]==false{fromv=bounds[j] stopv=bounds[i]}
             step=-1
             if fromv<stopv{step=1}
             v=fromv
@@ -2732,17 +2763,17 @@ struct 运行↑支持.支持{
         t=树.nodes[id]
         if t[0]=="对"{
             slots=[]
-            appendslotsop(slots,slotsofop(t[4]))
+            slots=appendslotsop(slots,slotsofop(t[4]))
             i=0
             while i<len(t[5]){
                 op=slotsofop(t[5][i][1])
-                if t[5][i][0]!=0{appendswappedop(slots,op)} else{appendslotsop(slots,op)}
+                if t[5][i][0]!=0{slots=appendswappedop(slots,op)} else{slots=appendslotsop(slots,op)}
                 i↑
             }
             r=slotlistop(slots)
         } else t[0]=="元组"{
             slots=[] i=0
-            while i<len(t[4]){appendslotsop(slots,slotsofop(t[4][i])) i↑}
+            while i<len(t[4]){slots=appendslotsop(slots,slotsofop(t[4][i])) i↑}
             r=slotlistop(slots)
         } else{r=referenceop(id)}
     }
@@ -2791,7 +2822,7 @@ struct 运行↑支持.支持{
         target=v
         if op["pth"]!=none{
             place=locate(op["pth"],1,0)
-            if place["cell"]!=none{target=place["cell"][0]}
+            if place["cell"]>=0{target=cellsreg[place["cell"]][0]}
         }
         r={"#类":"meta","instance":target,"method":""} r["#uid"]=nextserial()
     }

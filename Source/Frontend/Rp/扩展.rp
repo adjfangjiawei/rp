@@ -6,12 +6,12 @@ import 语法
 
 struct 扩展↑路径.路径{
     ↑
-    cppcells={}         // "编号:名字" → C++ 部件的镜像单元
-    cppserial={}        // 单元编号 → [C++ 编号, 名字]
+    expmemo={}          // 镜像编号 → 宿主值（一次 export 内）
+    extcache={}         // 外节点编号 → C++ 块编号
 
     ↑ cppdirty cell ↓{
-        k=str(cell[6])
-        if has(cppserial,k){info=cppserial[k] 接口.系统.cppsetpart(info[0],info[1],exportv(cell[0]))}
+        k=str(cellsreg[cell][6])
+        if has(cppserial,k){info=cppserial[k] 接口.系统.cppsetpart(info[0],info[1],exportv(cellsreg[cell][0]))}
     }
 
 
@@ -37,7 +37,7 @@ struct 扩展↑路径.路径{
             else{
                 hv=接口.系统.mkarray() expmemo[key]=hv
                 接口.系统.setfirst(hv,v["first"])
-                while i:0→len(v["items"]){接口.系统.arrpush(hv,exportv2(v["items"][i][0],loc))}
+                while i:0→len(v["items"]){接口.系统.arrpush(hv,exportv2(cellsreg[v["items"][i]][0],loc))}
                 r=hv
             }
         } else k=="obj"{
@@ -47,14 +47,14 @@ struct 扩展↑路径.路径{
                 hv=接口.系统.mkobj() expmemo[key]=hv
                 while i:0→len(v["members"]){
                     m=v["members"][i]
-                    接口.系统.objset(hv,totext(m[0][0],loc),exportv2(m[1][0],loc))
+                    接口.系统.objset(hv,totext(cellsreg[m[0]][0],loc),exportv2(cellsreg[m[1]][0],loc))
                 }
                 if has(v,"watch"){w=v["watch"] 接口.系统.cppwatch(hv,exportv2(w[0],loc),exportv2(w[1],loc))}
                 r=hv
             }
         } else k=="tuple"{
             items=接口.系统.mkarray()
-            while i:0→len(v["items"]){接口.系统.arrpush(items,exportv2(v["items"][i][0],loc))}
+            while i:0→len(v["items"]){接口.系统.arrpush(items,exportv2(cellsreg[v["items"][i]][0],loc))}
             r=接口.系统.tupleof(items)
         } else k=="set"{
             items=接口.系统.mkarray()
@@ -77,7 +77,7 @@ struct 扩展↑路径.路径{
                 hv=接口.系统.mkstruct(nm) expmemo[key]=hv
                 while i:0→len(v["type"]["fields"]){
                     fname=v["type"]["fields"][i][0]
-                    接口.系统.structset(hv,fname,exportv2(v["fields"][fname][0],loc))
+                    接口.系统.structset(hv,fname,exportv2(cellsreg[v["fields"][fname]][0],loc))
                 }
                 r=hv
             }

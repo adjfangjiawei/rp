@@ -6,8 +6,6 @@ import 语法
 
 struct 支持↑扩展.扩展{
     ↑
-    impmemo={}          // 宿主值 → 镜像（一次 import 内）
-    expmemo={}          // 镜像编号 → 宿主值（一次 export 内）
 
     ↑ exportargs args ↓,loc ↓,r ↑{
         expmemo={} r=接口.系统.mkarray()

@@ -48,7 +48,7 @@ struct 编译{
             if mode=="interpret"{
                 it=解释.解释() rr=attempt(meta{it}.member("runprog"),[body])
                 if rr.ok==0{
-                    if it.bad!=none{树.trouble=it.bad} else{树.trouble=[0,0,0,"解释出错"]}
+                    树.trouble=[0,0,0,"解释出错:"+rr.error]
                 }
             } else mode!="check"{ir=生成.generate(body)}
         }

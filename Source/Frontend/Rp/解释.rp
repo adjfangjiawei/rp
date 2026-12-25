@@ -9,17 +9,10 @@ import 运行时接口
 
 struct 解释↑运行.运行{
     ↑
-    scopes={}           // 函数节点编号 → 作用域
-    types={}            // 结构体节点编号 → 类型
-    structnames={}      // 类型名字 → 类型（宿主值转入时用）
-    enumnames={}        // 枚举名字 → 枚举类型
     selfmeta=none           // 本实例的 meta（attempt 调用自己的方法时用）
-    result=none         // rundeep 的结果
     bodyv=[]            // 要执行的语句
     enumreg={}          // 已在宿主中登记的枚举名
     structreg={}        // 已在宿主中登记的结构体名
-    headerscopes={}     // 初始化头 → 专有变量作用域
-    extcache={}         // 外节点编号 → C++ 块编号
 
     // ---- 箭头链（对应 Runtime::beginArrow/finishArrow 与 overloadArrow） ----
 
