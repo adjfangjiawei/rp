@@ -105,9 +105,9 @@ talloc() {
     # configure 里的 waf 路径是相对源码目录的（它自己的 cd . 等于不动），在外部 build 目录里会报 waf not found，必须在源码目录内构建
     cd "$sources/talloc"
     command -v "$emu" >/dev/null || { echo "找不到 $emu，请安装 qemu-user（configure 的交叉执行检查要用它跑测试程序）" >&2; exit 1; }
-    # LFS 等要跑测试程序的检查在 qemu 里跑不动动态链接的测试二进制，预答文件里先答上（见 cross-answers.txt）
+    # waf 不认 LDFLAGS 只认 LINKFLAGS：传 -static 让配置测试程序静态链接，好在 qemu 里直接跑；LFS 检查另用预答文件兜底（见 cross-answers.txt）
     cp "$here/cross-answers.txt" "$output/cross-answers.txt"
-    CC="$cc" CFLAGS="-O2 -w" LDFLAGS="-static" \
+    CC="$cc" CFLAGS="-O2 -w" LDFLAGS="-static" LINKFLAGS="-static" \
         ./configure --prefix="$output/talloc-install" --cross-compile --cross-execute=$emu --cross-answers="$output/cross-answers.txt" --disable-python --disable-rpath < /dev/null
     make -j"$jobs" >/dev/null
     make install >/dev/null
