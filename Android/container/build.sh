@@ -101,11 +101,10 @@ download() {
 }
 
 talloc() {
-    local build=$output/talloc
-    mkdir -p "$build"
-    cd "$build"
+    # configure 里的 waf 路径是相对源码目录的（它自己的 cd . 等于不动），在外部 build 目录里会报 waf not found，必须在源码目录内构建
+    cd "$sources/talloc"
     CC="$cc" CFLAGS="-O2 -w" LDFLAGS="-static" \
-        "$sources/talloc/configure" --prefix="$output/talloc-install" --host=$triple --disable-python --disable-rpath < /dev/null
+        ./configure --prefix="$output/talloc-install" --host=$triple --disable-python --disable-rpath < /dev/null
     make -j"$jobs" >/dev/null
     make install >/dev/null
 }
