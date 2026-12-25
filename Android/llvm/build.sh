@@ -74,7 +74,7 @@ host_tools() {
 android_llvm() {
     local build=$output/android-llvm install=$output/install
     mkdir -p "$build"
-    cmake -S "$sources/llvm" -B "$build" -DCMAKE_TOOLCHAIN_FILE="$toolchain" \
+    cmake -S "$sources/llvm/llvm" -B "$build" -DCMAKE_TOOLCHAIN_FILE="$toolchain" \
         -DANDROID_ABI="$abi" -DANDROID_PLATFORM="android-$api" -DANDROID_STL=c++_static \
         -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$install" \
         -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-z,max-page-size=16384" \
