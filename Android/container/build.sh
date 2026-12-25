@@ -20,6 +20,7 @@ sources=${SOURCES:-$(dirname "$output")/sources}
 jobs=${JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu)}
 api=${API:-24}
 version=${UBUNTU_VERSION:-24.04.3}
+here=$(cd "$(dirname "$0")" && pwd)
 proot_version=${PROOT_VERSION:-5.4.0}
 talloc_version=${TALLOC_VERSION:-2.4.2}
 
@@ -105,7 +106,7 @@ talloc() {
     cd "$sources/talloc"
     command -v "$emu" >/dev/null || { echo "找不到 $emu，请安装 qemu-user（configure 的交叉执行检查要用它跑测试程序）" >&2; exit 1; }
     # LFS 等要跑测试程序的检查在 qemu 里跑不动动态链接的测试二进制，预答文件里先答上（见 cross-answers.txt）
-    cp "$(dirname "$0")/cross-answers.txt" "$output/cross-answers.txt"
+    cp "$here/cross-answers.txt" "$output/cross-answers.txt"
     CC="$cc" CFLAGS="-O2 -w" LDFLAGS="-static" \
         ./configure --prefix="$output/talloc-install" --cross-compile --cross-execute=$emu --cross-answers="$output/cross-answers.txt" --disable-python --disable-rpath < /dev/null
     make -j"$jobs" >/dev/null
