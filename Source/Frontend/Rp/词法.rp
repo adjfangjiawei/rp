@@ -62,7 +62,7 @@ charkinds r ↑{
                     tight=0
                 } else q="*"{i↑ state=2 r←←←["注","/*"]} else{r←←←["符",t] tight=0 a=b b=d d=t dot=0}
             } else{
-                q=c[i] if ((q=="=")*((t=="=")+(t=="!")+(t=="<")+(t==">")))+((t=="*")*(q=="*")){t↑q i↑}
+                q=c[i] if ((q=="=")*((t=="=")+(t=="!")+(t=="<")+(t==">")))+((t=="*")*(q=="*"))+((t=="|")*(q=="|")){t↑q i↑}
                 if (t=="{")*(d=="\"")*((b=="extern")*(a!=".")+(b=="\"")*(a=="extern")){
                     r←←←["符",t]
                     if whole{q=cppend(c,i,n) if q=none{i=n r←←←["码",none]} else{r←←←["码",join(slice(c,i,q))] i=q}} else{state=3}
@@ -140,7 +140,7 @@ cppnote c ↑,i ↑,n ↑{  // i 移到注释之后
 ↑ scan line ↓,state ↓,r ↑{r=cut(line,state,0)}
 
 ↑ tokens source ↓,r ↑{
-    global symbols=set("↑↓→←=<>+-*/%(){}[],:;.@")+{"==","!=","<=",">=","//","**"}
+    global symbols=set("↑↓→←=<>+-*/%(){}[],:;.@")+{"==","!=","<=",">=","//","**","|","||"}
     if starts(source,chr(65279)){source=slice(source,1)}
     p=cut(source,0,1) state=p[1] p=p[0]
     r=[] line=1 column=1 n=len(p) k="" spaced=0 spanning=0 before="" open=[]

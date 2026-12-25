@@ -82,7 +82,7 @@ namespace {
     void testExpressions() {
         check("print 1+2*3 print (1+2)*3 print 10-3-2", "7\n9\n5\n");
         check("print -7//2 print 7%3", "-3\n1\n");
-        check("print 1+1==2 print 3!=3 print 2>=3 print 1==1.0", "1\n0\n0\n1\n");
+        check("print 1+1==2 print 3!=3 print 2>=3 print 1==1.0", "true\nfalse\nfalse\ntrue\n");
         check("print 1.5+1 print 3.0 print 1e3 print 7.0/2", "2.5\n3.0\n1000.0\n3.5\n");
         check("print 9223372036854775807 print -9223372036854775808", "9223372036854775807\n-9223372036854775808\n");
         checkError("print 1/a", "1:8 除数为0");
@@ -146,7 +146,7 @@ namespace {
         check("a=none while i<1{i↑ a=}print a", "none\n");
         check("a=;b↑a print b b=5 b↑a print b a↑ print a", "0\n5\n1\n");
         check("a=\"x\" a=;b↑a print b b=\"y\" b↑a print b print \"p\"+\"q\"", "0\ny\npq\n");
-        check("a= print a==none print 3-a print a-3 print a+a", "1\n3\n-3\nnone\n");
+        check("a= print a==none print 3-a print a-3 print a+a", "true\n3\n-3\nnone\n");
         check("a=;a.x=1 print a b= print b[2] b[1]=1 print b", "{\"x\":1}\n0\n[0,1]\n");
         check("a={\"x\":5} a.x=;a.y=;print a a.\"x\"=;print a", "{\"x\":0,\"y\":none}\n{\"\":0,\"y\":none}\n");
         check("a={x:5} a.x=\"k\" a.x=:,print a a.x=;print a", "{\"k\":0}\n{\"\":0}\n");
@@ -189,9 +189,9 @@ namespace {
 
         // 字符串
         check("b=\"hello \" b↑\"world\" print b print b↑\"!\"", "hello world\nhello world!\n");
-        check("print \"a\"↑ print \"\"↑+\"|\" print \"a\"↑\"b\" a=\"ab\" a↑ print a a=;a↑ print a==\" \"", "aa\n |\nab\nabab\n1\n");
+        check("print \"a\"↑ print \"\"↑+\"|\" print \"a\"↑\"b\" a=\"ab\" a↑ print a a=;a↑ print a==\" \"", "aa\n |\nab\nabab\ntrue\n");
         check("a=\"x\" b=1 print a↑b↑ print @\"a\",1@↑ print \"a\"↑↓\"\"", "\"xx\",2\n\"aa\",2\na\n");
-        check("a=\"x\";→a↑;print a==\" \" a=\"x\" a↑→b print b", "1\nxx\n");
+        check("a=\"x\";→a↑;print a==\" \" a=\"x\" a↑→b print b", "true\nxx\n");
         for (const char* source : {"print \"a\"↑↑", "print \"a\"↑↑2", "a=\"a\" a↑↑", "print @1,\"a\"@↑↑2"}) checkError(source, "不支持连续的");
         checkError("a=\"x\" while 1{a↑}", "过长");
         checkError("b=\"x\" b↑↑\"world\"", "不支持连续的");
@@ -230,7 +230,7 @@ namespace {
         check(init + "a→b→c" + dump, "1,1,1\n");
         check(init + ";→a" + dump, "0,2,3\n");
         check(init + ";→a→b" + dump, "0,0,3\n");
-        check("a=\"x\";→a;print a==\"\";→z;print z", "1\nnone\n");
+        check("a=\"x\";→a;print a==\"\";→z;print z", "true\nnone\n");
         check(init + "a←→b" + dump, "2,1,3\n");
         check(init + "a←→b←→c" + dump, "2,3,1\n");
         check(init + "a→←b" + dump, "1,2,3\n");
@@ -257,7 +257,7 @@ namespace {
         // a←b 与 a→b 对称；交换的结果是元组
         check(init + "a←b print @a,b@ a←b+5 print a a←b←c" + dump, "2,2\n7\n2,3,3\n");
         check("a=[1] a←a[0] print a b←[2] c←b c[0]=3 print b", "1\n[2]\n");
-        check(init + "print a←→b print a==2 x=a←→b print x a←→b→c print c print (a←→b)*2", "2,1\n1\n1,2\n2,1\n2,4\n");
+        check(init + "print a←→b print a==2 x=a←→b print x a←→b→c print c print (a←→b)*2", "2,1\ntrue\n1,2\n2,1\n2,4\n");
         check("a=1 b=2 c=3 print a←→b←→c", "2,3,1\n");
 
         for (const char* source : {"→→a", "←←a", "→↑a", "←→a"}) checkError(source, "变量前面只能有一个");
@@ -266,7 +266,7 @@ namespace {
         checkError("a↑←→", "缺少右侧");
         checkError("a→←↑", "缺少右侧");
         // a← 清空，←a 没有效果
-        check(init + "a←;print a a=\"x\" a←\nprint a==\"\" b← c=9" + dump + " print b←", "0\n1\n\"\",0,9\n0\n");
+        check(init + "a←;print a a=\"x\" a←\nprint a==\"\" b← c=9" + dump + " print b←", "0\ntrue\n\"\",0,9\n0\n");
         check("z←;print z a=5 a↑← print a a←↑ print a", "none\n0\n1\n");
         check(init + ";←a" + dump + " print ←a x=←a→b print x", "1,2,3\n1\n1\n");
         // b 已有自己的箭头，所以 a→ 单独成项
@@ -345,7 +345,7 @@ namespace {
     }
 
     void testTuple() {
-        check("c=1→←3 print c print c==@1,3@ d=@1,3@ print d+1 print c*d", "1,3\n1\n2,4\n1,9\n");
+        check("c=1→←3 print c print c==@1,3@ d=@1,3@ print d+1 print c*d", "1,3\ntrue\n2,4\n1,9\n");
         check("c=1→←2→←3 print c print @c,(4→←5)@", "1,2,3\n1,2,3,4,5\n");
         check("c=1→←3 print c[0] print c[1] print c[9] c[0]=7 print c c.1↑ print c", "1\n3\n0\n7,3\n7,4\n");
         check("c=1→←3 d=c c→e d[0]=8 e[1]=9 print c print d print e", "1,3\n8,3\n1,9\n");
@@ -363,10 +363,10 @@ namespace {
         check("unsafe **p print p print *p print **p", "none\nnone\nnone\n");
         check("**p=7 print *p print **p print p", "7\n7\n7\n");
         check("*p=new 10 print **p print p", "10\n10\n");
-        check("*p=getaddress(10) print p", "10\n");
+        check("num=getaddress(10) *p=num print *p==num r=address(p) print r", "true\n10\n");  // 地址存进堆单元，读 p 与 *p 都是那个地址；address(p) 取它存的地址绑到所指单元
         checkError("x=5 p=address(x) *p=9 print x", "非法地址 '5'");  // address(5) 是原始地址 5，不能写入
-        check("**p=10 print getaddress(*p)==getaddress(*p) print getaddress(p)==getaddress(*p)", "1\n0\n");
-        check("q=5 p=getaddress(q) p=99 print q print p==99", "5\n1\n");  // 地址只是普通值，改它不动 q
+        check("**p=10 print getaddress(*p)==getaddress(*p) print getaddress(p)==getaddress(*p)", "true\ntrue\n");
+        check("q=5 p=getaddress(q) p=99 print q print p==99", "5\ntrue\n");  // 地址只是普通值，改它不动 q
         check("q=5 p=getaddress(q) r=address(p) print r r=7 print q", "5\n7\n");  // address() 把地址绑到 r 上
         check("*q=5 p=address(q) print p p=8 print q", "5\n8\n");  // address(堆变量) 绑到它存的地址
         check("a=[10,20,30] x=address(a[0]) print x x↑ print a", "10\n[11,20,30]\n");  // 绑到元素位置
@@ -376,17 +376,17 @@ namespace {
         check("*p=1 delete p p=2 print *p", "2\n");
         check("p=new [1,2,3] print *p", "[1,2,3]\n");
         check("*p=array(10) print *p", "[0,0,0,0,0,0,0,0,0,0]\n");
-        check("*p=10 print p+1 print p==10", "11\n1\n");
-        check("*p=10 r=getaddress(p) *r=3 print *p print *r", "3\n3\n");  // getaddress(p) 是 p 单元的地址，经 address() 语义由 *r 写穿
+        check("*p=10 print p+1 print p==10", "11\ntrue\n");
+        check("*p=10 r=getaddress(p) *r=3 print *p print *r", "10\n3\n");  // getaddress(p) 是 p 单元的地址；*r 先把 r 声明为堆变量，3 写进 r 自己的堆单元，p 不动
         check("*p=10 r=p *r=3 print *p print r", "10\n3\n");              // 直接赋值读的是终点值，拷的是值
-        check("*q=10 **p=getaddress(q) *w=getaddress(p) print w print q", "10\n10\n");  // 双重指针
-        check("*q=10 **p=getaddress(q) *w=getaddress(p) p=new 20 print w print q", "20\n10\n");  // w 经 p 的单元看终点
+        check("*q=10 **p=getaddress(q) *w=getaddress(p) print w==getaddress(p) print *w==getaddress(p) print p==getaddress(q) print q", "true\ntrue\ntrue\n10\n");  // 双重指针：w 存 p 的地址，读 w 与 *w 都是 p 的地址（* 只是声明装饰）
+        check("*q=10 **p=getaddress(q) *w=getaddress(p) p=new 20 print w==getaddress(p) print q", "true\n10\n");  // p 重新绑定后，w 里存的仍是 p 单元的地址
         check("*p={\"x\":5} print p print p.x print *p.x", "{\"x\":5}\n5\n5\n");
         check("p=new bytes(3) print len(*p)", "3\n");
         check("unsafe **p p=5 print **p print *p", "5\n5\n");
         check("*p=10 if p{print 1}", "1\n");
         check("unsafe *p if p{print 1} else{print 2}", "2\n");
-        check("p=new 1 q=new 2 print p+q print p==1", "3\n1\n");  // 读堆变量得到终点值
+        check("p=new 1 q=new 2 print p+q print p==1", "3\ntrue\n");  // 读堆变量得到终点值
         checkError("p=new 1 print getaddress(p)+getaddress(p)", "指针不能进行算术运算");
         // unique：独占指针变量，声明与赋值
         check("unique *p=10 print *p print p", "10\n10\n");
@@ -460,7 +460,7 @@ namespace {
         check("a↑(b↑c↑) print a", "1,1\n");
         check(init + "print a+(b↑c↑)" + dump, "31,41\n10\n21\n31\n");
         check(init + "x=(b↑c↑) x↑ print x x↑5 print x print x*2", "22,32\n27,37\n54,74\n");
-        check(init + "x=(b↑c↑) print x+x print x==x print -x", "42,62\n1\n-21,-31\n");
+        check(init + "x=(b↑c↑) print x+x print x==x print -x", "42,62\ntrue\n-21,-31\n");
         check(init + "x=(b↑c↑) print a↑x↑", "11,22,32\n");
         check(init + "x=(b↑c↑) json j{\"x\":x} print j", "{\"x\":[21,31]}\n");
         check("a=1 a+1 a-1 a+b<3 print a", "1\n");
@@ -483,7 +483,7 @@ namespace {
         check("json a{\n  \"a\": [\n    1\n  ]\n}\nprint a", "{\"a\":[1]}\n");
         check("n=2 json a{\"x\":n↑,\"y\":n+1} print a print n", "{\"x\":3,\"y\":4}\n3\n");
         check("json a{\"x\":1} b=a a=1 print b print a", "{\"x\":1}\n1\n");
-        check("json a{\"x\":1,\"y\":2} json b{\"y\":2.0,\"x\":1} print a==b print a=={\"x\":1}", "1\n0\n");
+        check("json a{\"x\":1,\"y\":2} json b{\"y\":2.0,\"x\":1} print a==b print a=={\"x\":1}", "true\nfalse\n");
         check(R"(json a{"s":"\"\\\/\b\n\u0001\u4e2d\ud83d\ude00"} print a)",
               "{\"s\":\"\\\"\\\\/\\u0008\\n\\u0001中😀\"}\n");
         check("while i<2{i↑json a{i:i}} print a", "{\"2\":2}\n");
@@ -514,7 +514,7 @@ namespace {
         check("hello=\"k\" a={hello:5} hello=\"z\" print a print a.hello print a.k", "{\"k\":5}\n5\n5\n");
         check("a={x:1,y:2} a.x=\"p\" a.y=\"q\" print a", "{\"p\":1,\"q\":2}\n");
         check("a={x:1,\"x\":2} a.x=\"k\" print a", "{\"k\":1,\"x\":2}\n");
-        check("print {x:1,y:2}=={y:2,x:1} print {x:1,y:2}=={x:1,y:1}", "1\n0\n");
+        check("print {x:1,y:2}=={y:2,x:1} print {x:1,y:2}=={x:1,y:1}", "true\nfalse\n");
 
         // 第一次出现的变量由键声明并绑定；早已存在的没有绑定，a.hello 指值，写 bind 才指键名
         check(variable + "a.hello=\"world\" print hello hello=\"x\" print a", "world\n{\"x\":5}\n");
@@ -565,7 +565,7 @@ namespace {
         check("a=[[1,2],[3,4]] i=1 print a[i][i-1] print a[a[0][0]].0 print a.1[0]", "3\n3\n3\n");
         check("a=[1,1,1] a[i↑]↑ print a print i a[i↑]=5 print a b=a[i↑] print i", "[1,2,1]\n1\n[1,2,5]\n3\n");
         check("a=[1,1,1] b=[a[i↑],a[i↑]] a[i↑]=[a] print i print b", "3\n[1,1]\n");
-        check("a=[1,1] a[0]↑a[1]↑ print a print a[0]==a[1]", "[2,2]\n1\n");
+        check("a=[1,1] a[0]↑a[1]↑ print a print a[0]==a[1]", "[2,2]\ntrue\n");
         checkError("a=[1] print a[1.5]", "不能是浮点数");
         checkError("a=[1] print a[\"x\"]", "下标 'x' 不是整数");
         checkError("a=[1] print a[0", "应为 ']'");
@@ -648,8 +648,8 @@ namespace {
         const std::string loop = "a={\"n\":1} a.hello bind [a,a] ";
         check(loop + "print a", "{\"n\":1,\"hello\":[{...},{...}]}\n");
         check(loop + "a.hello.0.hello.1.n=7 print a.n print a.hello.1.hello.0.hello.0.n", "7\n7\n");
-        check(loop + "b=a b.hello.0.n=7 print a.n print b.n print a==b b.n=1 print a==b", "1\n7\n0\n1\n");
-        check(loop + "print a==(a) a=1 print a", "1\n1\n");
+        check(loop + "b=a b.hello.0.n=7 print a.n print b.n print a==b b.n=1 print a==b", "1\n7\nfalse\ntrue\n");
+        check(loop + "print a==(a) a=1 print a", "true\n1\n");
         check(loop + "a=a a.n=2 print a.hello.0.n c=[a,a.hello] print c.1.0.n", "2\n2\n");
         check("a.hello bind [a,a] print a", "{\"hello\":[{...},{...}]}\n");
         check("json a[bind a] print a print a.0.0.0", "[[...]]\n[[...]]\n");
@@ -939,9 +939,10 @@ namespace {
         checkError("a++", "");
 
         // 连续比较
-        check("print 3>2>1 print 3>2>2 print 1<2<=2<3 print 1<5>2 print 1<2==1", "1\n0\n1\n1\n1\n");
-        check("if 3→2→1{print 1} if 3→1→2{print 2} if 1←3→2{print 3} if (3→2)→1{print 4}", "1\n3\n");
-        check("print 5<1<b↑ print b", "0\n1\n");
+        check("print 3>2>1 print 3>2>2 print 1<2<=2<3 print 1<5>2 print 1<2==1", "true\nfalse\ntrue\ntrue\nfalse\n");
+        check("if 3→2→1{print 1} if 3→1→2{print 2} if 1←3→2{print 3}", "1\n3\n");
+        checkError("print (3→2)→1", "右侧必须是变量");
+        check("print 5<1<b↑ print b", "false\n1\n");
         check("i=0 if 0←i↑←2{print i}", "1\n");
         checkError("if a→b→{}", "缺少右侧");
         checkError("print 1<2<\"x\"", "");
@@ -968,14 +969,14 @@ namespace {
 
     void testSets() {
         check("print {1,2,1,1.0,\"a\",\"a\"} print {,} print {} print {5} a=3 print {a,a+1}", "{1,2,\"a\"}\n{,}\n{}\n{5}\n{3,4}\n");
-        check("print {1,2}=={2,1.0} print {1}=={1,2} print {{1,2}}=={{2,1}} print {[1],{\"x\":1,\"y\":2},[1],{\"y\":2,\"x\":1}}", "1\n0\n1\n{[1],{\"x\":1,\"y\":2}}\n");
+        check("print {1,2}=={2,1.0} print {1}=={1,2} print {{1,2}}=={{2,1}} print {[1],{\"x\":1,\"y\":2},[1],{\"y\":2,\"x\":1}}", "true\nfalse\ntrue\n{[1],{\"x\":1,\"y\":2}}\n");
         check("print {@1,2@,2} print {true,1,\"1\",null}", "{1,2}\n{true,1,\"1\",null}\n");
         check("json a{1,2} print a json a{,} print a json a{[1]} print a json a{5} print a", "{1,2}\n{,}\n[1]\n5\n");
         check("a={1} b=a b←←←2 print @a,b@ c={a} a←←←3 print c print [a] a=;print a", "{1},{1,2}\n{{1}}\n[{1,3}]\n{,}\n");
         check("a={1,2} if a={2,1}{print 1} b bind a b←←←3 print a", "1\n{1,2,3}\n");
         // 幂集
         check("a={1,2} print a↑↑ print a print {,}↑↑", "{{,},{1},{2},{1,2}}\n{{,},{1},{2},{1,2}}\n{{,}}\n");
-        check("a={1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16} a↑↑ a←←←{1} a←←←{99} a→→→{99} b=a print a==b", "1\n");
+        check("a={1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16} a↑↑ a←←←{1} a←←←{99} a→→→{99} b=a print a==b", "true\n");
         check("a={1} b={2} a→←b↑↑ print @a,b@ a=[1] print a↑↑", "{{,},{1}},{{,},{2}}\n[1]\n");
         // 并、差、交
         const std::string sets = "a={1,2,3} b={3,4,1.0} ";
@@ -1042,13 +1043,13 @@ namespace {
     void testIntegers() {
         check("a=1.5 b=2 c=a*b+1 a=a+1 if a>b{print c} if a<b{} else{print a}", "4.0\n2.5\n");
         check("a=\"x\" a↑\"y\" b=3 b↑b b↓1 print a print b c↓b print c print c%3 print c//-2", "xy\n5\n-5\n-2\n2\n");
-        check("a=9223372036854775806 a↑ print a print a>5>=5>-1 print a!=a print -1*a", "9223372036854775807\n1\n0\n-9223372036854775807\n");
+        check("a=9223372036854775806 a↑ print a print a>5>=5>-1 print a!=a print -1*a", "9223372036854775807\ntrue\nfalse\n-9223372036854775807\n");
         check("k=1 a={bind k:2} k↑ k=k+1 print a k=\"n\" print a if k=\"n\"{print 1}", "{\"3\":2}\n{\"n\":2}\n1\n");
         check("a=1 b=[0] b[0] bind a a↑ a=a*5 print b while a=a+1;a<13{a↑ print a} print a", "[5]\n7\n8\n9\n10\n11\n12\n13\n5\n");
         check("a=1 if a=7,b=a↑2,c=a+b;c>20{} else if a<5{} else{print @a,b,c@} print a print b a↑ print a", "9,9,18\n1\n0\n2\n");
         check("while i:0→3←1→3{while j:i→2{print i*10+j} if i%2=0{print i}}", "0\n1\n0\n11\n2\n11\n2\n11\n2\n");
         check("s=0 a=1 while a→3←0→2{s=s*10+1} print s", "1111111\n");
-        check("a=5 b=a>3 c=(a>3)+(a<=5)*2-(a==5) print @b,c,a↑b,a↓3@", "1,2,6,3\n");
+        check("a=5 b=a>3 c=0 if a>3{c=c+1} if a<=5{c=c+2} if a==5{c=c-1} print @b,c@ a↑ print a a↓3 print a", "true,2\n6\n3\n");
         check("a=0 t=0 n=1 while n<200000{n↑ a={n} t=\"s\"} print a print t", "{200000}\ns\n");
         checkError("a=9223372036854775807\na↑", "2:2 整数溢出");
         checkError("a=9223372036854775807 if a+1>0{}", "整数溢出");
@@ -1059,7 +1060,7 @@ namespace {
 
     void testFunctions() {
         check(R"(global a dog{a↑↑} a={1,2} dog() print a dog print a==a↑↑)", R"({{,},{1},{2},{1,2}}
-0
+false
 )");
         check(R"(dog a ↑,b ↓,c ↑{c↑↑;print c} c={1} dog(x,5,c) print c dog x,5,y print y)", R"({{,},{1}}
 {{,},{1}}
@@ -1108,8 +1109,8 @@ ab
 )");
         check(R"(push a ↑,v ↓{a←←←v} l=[] while i<3{push(l,i) i↑} print l push(m.k,7) push(m.k,8) print m f a ↑{} f(q) print q==none q= print q==none)", R"([0,1,2]
 {"k":[7,8]}
-0
-1
+false
+true
 )");
         check(R"(f a ↑{a={"s":1} a.self bind a} f(x) x.s=2 print x print x.self.self.s)", R"({"s":2,"self":{...}}
 2
@@ -1344,8 +1345,8 @@ x=j() x.inc() x.inc() print x print x.get() print x.add(1,2)*2 x.add(1,2,z) prin
 20
 13
 13,14
-0
-1
+false
+true
 )");
         check(R"(struct animal{name ↑="?" ↑ sound r ↑{r="..."} ↑ speak{print name+": "+sound()}}
 struct dog↑animal{sound↑ r ↑{r="wang"}}
@@ -1366,8 +1367,8 @@ puppy{name:"p",age:1}
         checkError(R"(struct j{a ↑,b ↓,c} x=j() print x x.z=1)", R"(结构体 j 没有变量 'z')");
         check(R"(struct j{a ↑=1 ↑ set a ↓{print a} ↑ same o ↓,r ↑{r=b==o.b} b=3 ↑ bump{b↑}} x=j() y=j() x.set(9) print x.a print x.same(y) y.bump() print x.same(y))", R"(9
 1
-1
-0
+true
+false
 )");
         check(R"(struct n{v ↑;next ↑=none} a=n() b=n() b.v=2 a.next=b a.next.next=n() a.next.v↑ print a print b json q{a} print q)", R"(n{v:0,next:n{v:3,next:n{v:0,next:none}}}
 n{v:2,next:none}
@@ -1498,7 +1499,7 @@ p{x:16,y:3}
         check(R"(struct p{v ↑} a=p() json k{"p":a} k.p.v=4 print k print a k.p.v bind z z=6 print k print {,}=={a})", R"({"p":p{v:4}}
 p{v:0}
 {"p":p{v:6}}
-0
+false
 )");
         check(R"(struct p{v ↑=@1,2@ ↑ w{v=@3,4@ print v}} a=p() print a a.w() print a a.v=@5,6@ print a.v)", R"(p{v:@1,2@}
 3,4
@@ -1560,8 +1561,8 @@ p{x:@3,4@}
         check(R"(struct p{x ↑ ↑ m x ↓{y=x print y}} a=p() a.m(5) print a)", R"(5
 p{x:0}
 )");
-        check(R"(struct p{x ↑} print p() == p() a=p() a.x=1.0 b=p() b.x=1 print a==b s={a,b} print s)", R"(1
-1
+        check(R"(struct p{x ↑} print p() == p() a=p() a.x=1.0 b=p() b.x=1 print a==b s={a,b} print s)", R"(true
+true
 {p{x:1.0}}
 )");
         check(R"(print q() struct q{x ↑=3})", R"(q{x:3}
@@ -1576,7 +1577,7 @@ p{x:0}
         checkError("enum h{A,B} a=h.A↑1", "");
         // 集合再套一层
         check("a={1,2} a↑ print a a↑ print a b={3} print b↑{4} print b↑ print {,}↑ print len(b)", "{{1,2}}\n{{{1,2}}}\n{3,4}\n{{3,4}}\n{{,}}\n1\n");
-        check("a={1} b=a↑; a←←←2 print @a,b@ c={1} d=c↑ print d=={{1}} print c↑↑", "{{1},2},{{1}}\n1\n{{,},{{1}}}\n");
+        check("a={1} b=a↑; a←←←2 print @a,b@ c={1} d=c↑ print d=={{1}} print c↑↑", "{{1},2},{{1}}\ntrue\n{{,},{{1}}}\n");
         check("a={1} b={2} a↑b↑ print @a,b@", "{{1}},{{2}}\n");
     }
 
@@ -1638,11 +1639,11 @@ print 10↓↓↓1000 print 2↓↓↓10 print a↓↓↑)~", R"~(11
     void testEnums() {
         check(R"~(enum h{Dog,Cat} h j=h.Dog print j print j==h.Dog print j==h.Cat h k print k print int(h.Cat) print h.Dog<h.Cat print type(j)
 if j=h.Dog{print "dog"} x=[h.Dog,{"a":h.Cat}] print x b={h.Dog,h.Cat,h.Dog} print b)~", R"~(h.Dog
-1
-0
+true
+false
 h.Dog
 1
-1
+true
 h
 dog
 [h.Dog,{"a":h.Cat}]
@@ -1669,14 +1670,14 @@ h.A
 h.A
 )~");
         check(R"~(enum h{A,B} json z{"q":h.B} print z y=z.q print y==h.B z.q=h.A print z a←h.B print a b=1 b←→a print b @h.A,2@→@m,n@ print m print n)~", R"~({"q":h.B}
-1
+true
 {"q":h.A}
 h.B
 h.B
 h.A
 2
 )~");
-        check(R"~(enum h{A,B} f x ↓,r ↑{r=x==h.B} print f(h.B) a=[] a←←←h.B print a print a[h.A])~", R"~(1
+        check(R"~(enum h{A,B} f x ↓,r ↑{r=x==h.B} print f(h.B) a=[] a←←←h.B print a print a[h.A])~", R"~(true
 [h.B]
 h.B
 )~");
@@ -1686,10 +1687,10 @@ h.B
         checkError(R"~(enum h{A} enum h{B})~", R"~(1:16 'h' 已是枚举的名字)~");
         checkError(R"~(enum{A} f A ↓{})~", R"~(1:11 'A' 是枚举中的一项，不能作变量)~");
         checkError(R"~(enum h{A} struct h{})~", R"~(1:18 'h' 已是枚举的名字)~");
-        check(R"~(enum h{A,B=0} print h.A==h.B)~", R"~(1
+        check(R"~(enum h{A,B=0} print h.A==h.B)~", R"~(true
 )~");
-        check(R"~(enum h{A} enum g{A} print h.A==g.A print h.A==0)~", R"~(0
-0
+        check(R"~(enum h{A} enum g{A} print h.A==g.A print h.A==0)~", R"~(false
+false
 )~");
         checkError(R"~(f a ↓{enum{a}})~", R"~(1:12 'a' 已是参数)~");
         checkError(R"~(enum h{A} print h)~", R"~(1:17 'h' 是枚举，应写作 h.A)~");
@@ -1782,7 +1783,7 @@ u{z:4,y:1}
         checkError(R"~(struct p{p n ↑})~", R"~(1:12 'n' 会使结构体无限地包含自身；去掉类型即可，它最初是 0)~");
         checkError(R"~(struct p{struct q↑p{}})~", R"~(1:19 结构体 'p' 还没有定义完，不能继承它)~");
         check(R"~(struct p{enum{Red,Blue} c ↑=Red} print p.Blue a=p() print a.c==p.Red)~", R"~(Blue
-1
+true
 )~");
         checkError(R"~(struct p{x ↑ ↑ m{f{x↑} struct i{↑ g{f}} t=i() t.g()}} a=p() a.m())~", R"~(1:37 函数 'f' 属于结构体 p 的实例，不能在另一个结构体中调用)~");
         checkError(R"~(if 1{enum a{B}})~", R"~(1:6 枚举不能定义在 while、if 中)~");
@@ -2055,13 +2056,13 @@ A
         check(R"~(struct m{↑ two x ↓,r ↑{r=[x,x]}} f bind meta{m}.member("two") print map([1,2],f))~", R"~([[1,1],[2,2]]
 )~");
         check("struct m{↑ f x ↓,r ↑{r=x}} print round(rad(180),4) print low([1]) print lower(\"aBC\") print filter([],meta{m}.member(\"f\"))", "3.1416\n0\nabc\n[]\n");
-        check(R"~(print "a"<"b" print "b"<="ab" print "你">"z")~", R"~(1
-0
-1
+        check(R"~(print "a"<"b" print "b"<="ab" print "你">"z")~", R"~(true
+false
+true
 )~");
         check(R"~(print max("ab","b"))~", R"~(b
 )~");
-        check(R"~(struct p{↑ a=[1,2]} x=p() print has(x.a,2) print x a=[[1],[2]] b=reverse(a) b[0]=5 print a b=first(a) b[0]=9 print a)~", R"~(1
+        check(R"~(struct p{↑ a=[1,2]} x=p() print has(x.a,2) print x a=[[1],[2]] b=reverse(a) b[0]=5 print a b=first(a) b[0]=9 print a)~", R"~(true
 p{a:[1,2]}
 [[1],[2]]
 [[1],[2]]
@@ -2071,7 +2072,7 @@ p{a:[1,2]}
 )~");
         checkError(R"~(a=[1,2] print _text(a))~", R"~(1:15 没有定义函数 '_text')~");
         checkError(R"~(print random(5,5))~", R"~(1:7 随机数的范围是空的)~");
-        check(R"~(a=@1,2@ print has(a,2) print a)~", R"~(1
+        check(R"~(a=@1,2@ print has(a,2) print a)~", R"~(true
 1,2
 )~");
         // 条件以集合开头
@@ -2098,7 +2099,7 @@ x=_reader() print x.value() y=parse("[1,{\"a\":[2,{\"b\":\"\\u4f60\\n\"}]},-1.5e
         checkError("print parse(\"[1,2\")", "第 5 个字符不符合 JSON 的格式");
         checkError("print accumulate([\"b\",\"a\"])", "算术运算");
         check("print repeat(\"\",5)==\"\" print matmul([1,2],[]) print transpose([[1,2],[3,4]]) print fib(10) a=[3,1,2] b=sort(a) print a",
-              "1\n[[],[]]\n[[1,3],[2,4]]\n55\n[3,1,2]\n");
+              "true\n[[],[]]\n[[1,3],[2,4]]\n55\n[3,1,2]\n");
     }
 
     void testLibrary() {
@@ -2313,7 +2314,7 @@ none
     void testAttempt() {
         const std::string part = "struct 甲{↑ f a ↓,r ↑{r=10/a} ↑ g{n↑} n ↑} x=甲() m=meta{x} ";
         check(part + "r=attempt(m.member(\"f\"),[5]) print r.ok print r.value", "1\n2.0\n");
-        check(part + "r=attempt(m.member(\"f\"),[0]) print r.ok print r.error!=\"\" print r.line print 7", "0\n1\n1\n7\n");
+        check(part + "r=attempt(m.member(\"f\"),[0]) print r.ok print r.error!=\"\" print r.line print 7", "0\ntrue\n1\n7\n");
         check(part + "f=m.member(\"g\") r=attempt(f) r=attempt(f) print r.ok y=m.member(\"n\") print y", "1\n2\n");
     }
 
@@ -2412,8 +2413,30 @@ struct 点{x ↑=1;y ↑;↑ 移动 d ↓{x↑d}}
         checkError("import 括号", "多余的 '}'");
         checkError("import \"1-2\"", "不能作名字");
         checkError("import", "import 后应为");
-        check("a=\nimport 几何 print a==none print 几何.次数", "1\n0\n");
+        check("a=\nimport 几何 print a==none print 几何.次数", "true\n0\n");
         for (const char* source : {"if 1{import 几何}", "f{import 几何}", "struct s{import 几何}", "if import 几何;1{}"}) checkError(source, "");
+
+        // 命名模块：module 声明的模块可散在多个文件里，仍是同一个模块；模块可套模块，↑ 层层穿透导出时才能全名导入
+        writeFile("包.rp", "module std{↑ module hello{↑ hello r ↑{r=42} ↑ x=5}}\n");
+        writeFile("包二.rp", "module std{↑ module world{↑ hi r ↑{r=9}}}\n");
+        writeFile("包三.rp", "module std{module secret{↑ f r ↑{r=1}} ↑ module openly{↑ g r ↑{r=2}}}\n");
+        writeFile("包四.rp", "module std{↑ module hello{struct 点{x ↑=1} ↑ mk p ↑{p=点()}}}\n");
+        check("import std.hello print std.hello.hello() print std.hello.x", "42\n5\n");
+        check("import std print std.hello.hello()", "42\n");
+        check("import std.world print std.world.hi()", "9\n");
+        check("import std.hello as hello print hello.hello()", "42\n");
+        check("h=import std.hello print h.hello()", "42\n");
+        check("import std print std.openly.g()", "2\n");
+        check("import std.hello q=std.hello.点() print q print std.hello.mk()", "点{x:1}\n点{x:1}\n");
+        check("module other{↑ f r ↑{r=3}} print other.f()", "3\n");
+        checkError("import std.secret", "没有公有的");
+        checkError("import std print std.secret.f()", "私有");
+        checkError("import std.hello as hello unimport hello print hello.x", "已被 unimport");
+        check("import std.hello as hello unimport hello.hello print hello.x", "5\n");
+        checkError("import std.hello as hello unimport hello.hello print hello.hello()", "已被 unimport");
+        checkError("import std unimport std.hello print std.hello.hello()", "已被 unimport");
+        checkError("struct s{module m{}}", "module 只能写在模块中");
+        checkError("import 没有这个模块.hello", "找不到模块");
     }
 
     // [字符串] 取对象中的键，与 .名字 不同，键名可以是变量的值
@@ -2436,13 +2459,13 @@ struct 点{x ↑=1;y ↑;↑ 移动 d ↓{x↑d}}
         check("a=bytes([1,2]) b=a b[0]=9 print a print b b←←←3 b←←←\"A\" b←←←a print b b→→→1 b→→→ print b print b→→2 b= print b",
               "bytes([1,2])\nbytes([9,2])\nbytes([9,2,3,65,1,2])\nbytes([9,2,3,65])\nbytes([9,2])\nbytes([])\n");
         check("a=bytes(\"ab\") print a+\"c\"+bytes([1]) print a==bytes(\"ab\") print a==\"ab\" print a<bytes(\"b\") a↑ print str(a) a[0]←→a[1] print str(a) x[\"k\"]=a print x print {a,a}",
-              "bytes([97,98,99,1])\n1\n0\n1\nabab\nbaab\n{\"k\":bytes([98,97,97,98])}\n{bytes([98,97,97,98])}\n");
+              "bytes([97,98,99,1])\ntrue\nfalse\ntrue\nabab\nbaab\n{\"k\":bytes([98,97,97,98])}\n{bytes([98,97,97,98])}\n");
         check("b=bytes(\"a,b,,c\") print split(b,\",\") print find(b,\",\",2) print find(b,99) print find(b,\"z\") print count(b,44) print str(slice(b,2,5)) print str(reverse(b)) print has(b,\"b,\")",
-              "[bytes([97]),bytes([98]),bytes([]),bytes([99])]\n3\n5\nnone\n3\nb,,\nc,,b,a\n1\n");
+              "[bytes([97]),bytes([98]),bytes([]),bytes([99])]\n3\n5\nnone\n3\nb,,\nc,,b,a\ntrue\n");
         check("inc x ↑{x↑} b=bytes([1,2]) inc(b[0]) inc(b[3]) print b while b[0]<5{b[0]↑} print b[0] @1,2@→@b[0],b[1]@ print b print [b[1],7]",
               "bytes([2,2,0,1])\n5\nbytes([1,2,0,1])\n[2,7]\n");
         check("print crc32(\"123456789\") print crc32(bytes(\"6789\"),0,4,crc32(\"12345\")) x=repeat(\"重复abc\",500) y=deflate(x) print len(y)<100 print str(inflate(y))==x print len(inflate(deflate(\"\")))",
-              "3421780262\n3421780262\n1\n1\n0\n");
+              "3421780262\n3421780262\ntrue\ntrue\n0\n");
         checkError("b=bytes(1) b[0]=256", "1:12 字节应为 0 到 255 的整数，不能是 256");
         checkError("b=bytes([255]) b[0]↑", "不能是 256");
         checkError("b=bytes(1) b[0]=\"a\"", "不能是字符串");
@@ -2559,14 +2582,14 @@ struct 点{x ↑=1;y ↑;↑ 移动 d ↓{x↑d}}
             // 保存：没有改动的内容原样保留
             check("x=open(" + file + ") s=x[\"A&B\"] s.B1=1 s→→→\"D2\" s.B2=2.5 x.C.D9=false save(x,\"w1.xlsx\") y=open(\"w1.xlsx\") print x==y print y print exists(\"w1.xlsx\") "
                   "b=open(" + file + ") print len(b) delete(\"w1.xlsx\")",
-                  "1\n{\"A&B\":{\"A1\":\"甲\",\"B1\":1,\"C1\":\"#N/A\",\"A2\":\"富 文本\",\"B2\":2.5,\"C2\":true,\"A3\":\"中\\n<\",\"B3\":\"\"},\"C\":{\"A1\":1,\"B1\":\"x\",\"B2\":1500.0,\"D9\":false}}\n1\n2\n");
+                  "true\n{\"A&B\":{\"A1\":\"甲\",\"B1\":1,\"C1\":\"#N/A\",\"A2\":\"富 文本\",\"B2\":2.5,\"C2\":true,\"A3\":\"中\\n<\",\"B3\":\"\"},\"C\":{\"A1\":1,\"B1\":\"x\",\"B2\":1500.0,\"D9\":false}}\n1\n2\n");
             // 映射：每一步之后文件都是完整的
             const std::string mapped = "\"映射" + name + ".xlsx\"";  // 编译对照会同时执行多个用例，文件不能共用
             check("copy(" + file + "," + mapped + ") x=mmap(" + mapped + ") same r ↑{r=open(" + mapped + ")==mmap(" + mapped + ")} s=x[\"A&B\"] "
                   "s.B1=1 print same() s.C1=\"长一些的 & 文字\" print same() s.E5=2 print same() x.C.A1↑ print same() s.B1=\"=A1\" print same() b bind s.B3 b=7 print same() b↑ print s.B3 print same() "
                   "s→→→\"A1\" print same() s←←←{\"AA1\":1,\"Z1\":2,\"A100\":3} print same() x.\"C\"=\"改名\" print same() x.新={\"B2\":1} x.新.A1=\"=B2\" print same() x.改名.A1←→x.新.B2 print same() "
                   "x→→→\"A&B\" print same() s.A1=5 x.新={\"C3\":\"换\"} print same() x.副本=x.改名 x.副本.A1=0 print same() print open(" + mapped + ") delete(" + mapped + ")",
-                  "1\n1\n1\n1\n1\n1\n8\n1\n1\n1\n1\n1\n1\n1\n1\n1\n{\"改名\":{\"A1\":1,\"B1\":\"x\",\"B2\":1500.0},\"新\":{\"C3\":\"换\"},\"副本\":{\"A1\":0,\"B1\":\"x\",\"B2\":1500.0}}\n");
+                  "true\ntrue\ntrue\ntrue\ntrue\ntrue\n8\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n{{\"改名\":{\"A1\":1,\"B1\":\"x\",\"B2\":1500.0},\"新\":{\"C3\":\"换\"},\"副本\":{\"A1\":0,\"B1\":\"x\",\"B2\":1500.0}}\n");
         }
         // 样式、行高、列宽、合并的单元格保留；共用的公式拆开；计算次序去掉
         check("w=open(\"样例.xlsx\") w[\"A&B\"].A1=9 w[\"A&B\"].A2=none w[\"A&B\"]→→→\"B2\" save(w,\"w3.xlsx\") part name ↓,r ↑{d=readbytes(\"w3.xlsx\") i=find(d,\"PK\") while i!=none{"
@@ -2575,13 +2598,13 @@ struct 点{x ↑=1;y ↑;↑ 移动 d ↓{x↑d}}
               "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<worksheet xmlns=\"main\"><cols><col min=\"1\" max=\"1\" width=\"20\"/></cols><sheetData><row r=\"1\" ht=\"30\"><c r=\"A1\" s=\"5\"><v>9</v></c>"
               "<c r=\"B1\"><f>$A1*2+SUM(A:A)+C$1&amp;&quot;A1&quot;&amp;'A1'!A1+LOG10(A1)</f><v>4</v></c><c r=\"C1\" t=\"e\"><v>#N/A</v></c></row>"
               "<row r=\"2\"><c r=\"B2\" s=\"3\"/><c r=\"C2\" t=\"b\"><v>1</v></c><c r=\"D2\" t=\"s\"><v>3</v></c></row><row r=\"3\"><c r=\"A3\" t=\"s\"><v>4</v></c><c r=\"B3\" t=\"s\"><v>1</v></c></row>"
-              "<row r=\"5\" ht=\"9\"></row></sheetData><mergeCells><mergeCell ref=\"A8:B8\"/></mergeCells></worksheet>\n1\n0\n");
+              "<row r=\"5\" ht=\"9\"></row></sheetData><mergeCells><mergeCell ref=\"A8:B8\"/></mergeCells></worksheet>\n1\nfalse\n");
         // 新建
         check("x=open(\"w4.xlsx\") print x print exists(\"w4.xlsx\") x.表.A1=1 x.表.B1=chr(7)+\"<&>\" x.表[cell(27,1)]=\"=A1\" x.二=cells([[1,none,\"a\"],[2.5]]) save(x) print open(\"w4.xlsx\") print results(open(\"w4.xlsx\")).表.B28 delete(\"w4.xlsx\")",
               "{}\n0\n{\"表\":{\"A1\":1,\"B1\":\"_x0007_<&>\",\"B28\":\"=A1\"},\"二\":{\"A1\":1,\"C1\":\"a\",\"A2\":2.5}}\nnone\n");
         check("x=mmap(\"w5.xlsx\") print filesize(\"w5.xlsx\") while i:0→50{while j:0→5{x.甲[cell(i,j)]=i*j}} x.乙.A1=1 while i:20→0{x.乙[cell(i,20-i)]=i x.甲[cell(i,2)]=\"文\"} print open(\"w5.xlsx\")==x "
               "x.甲= print open(\"w5.xlsx\") save(x,\"w6.xlsx\") print open(\"w6.xlsx\")==x delete(\"w5.xlsx\") delete(\"w6.xlsx\")",
-              "0\n1\n{\"甲\":{},\"乙\":{\"A1\":1,\"T2\":1,\"S3\":2,\"R4\":3,\"Q5\":4,\"P6\":5,\"O7\":6,\"N8\":7,\"M9\":8,\"L10\":9,\"K11\":10,\"J12\":11,\"I13\":12,\"H14\":13,\"G15\":14,\"F16\":15,\"E17\":16,\"D18\":17,\"C19\":18,\"B20\":19,\"A21\":20}}\n1\n");
+              "0\ntrue\n{\"甲\":{},\"乙\":{\"A1\":1,\"T2\":1,\"S3\":2,\"R4\":3,\"Q5\":4,\"P6\":5,\"O7\":6,\"N8\":7,\"M9\":8,\"L10\":9,\"K11\":10,\"J12\":11,\"I13\":12,\"H14\":13,\"G15\":14,\"F16\":15,\"E17\":16,\"D18\":17,\"C19\":18,\"B20\":19,\"A21\":20}}\ntrue\n");
         check("print cell(0,0)+cell(9,25)+cell(0,26)+cell(1048575,16383) print position(\"XFD1048576\") print fromexcel(25570) print toexcel(0)", "A1Z10AA1XFD1048576\n1048575,16383\n86400\n25569.0\n");
         checkError("x=open(\"样例.xlsx\") x.C.a1=1", "1:19 'a1' 不是单元格，应写作 A1 的形式");
         checkError("x=open(\"样例.xlsx\") x.C.A1=[1] save(x,\"w7.xlsx\")", "单元格 A1 中不能是数组");
@@ -2595,8 +2618,8 @@ struct 点{x ↑=1;y ↑;↑ 移动 d ↓{x↑d}}
     // 结构体中名字为 (运算符) 的函数
     void testOperators() {
         const std::string type = "struct v{\n↑\nx\ny\n↑\n(+) o ↓,r ↑{r=v() r.x=x+o.x r.y=y+o.y}\n(-) o ↓,r ↑{r=v() r.x=x-o.x r.y=y-o.y}\n(-) r ↑{r=v() r.x=-x r.y=-y}\n(*) k ↓,r ↑{if type(k)=\"v\"{r=x*k.x+y*k.y} else{r=v() r.x=x*k r.y=y*k}}\n(//) k ↓,r ↑{r=v() r.x=x//k r.y=y//k}\n(**) k ↓,r ↑{r=x*x+y*y}\n(<) o ↓,r ↑{r=x*x+y*y<o.x*o.x+o.y*o.y}\n(==) o ↓,r ↑{r=0 if type(o)=\"v\"{r=x*x+y*y==o.x*o.x+o.y*o.y}}\n([]) r ↑{r=x}\n(←←←) n ↓{x=n}\n(↑↑↑) n ↓,r ↑{r=str(n)+\"!\"}\n}\nmk a ↓,b ↓,r ↑{r=v() r.x=a r.y=b}\na=mk(1,2) b=mk(3,4)\n";
-        check(type + "print a+b print a-b print -a print a*b print a*2 print 2*a print b//2 print b**2 print a print l==0", "v{x:4,y:6}\nv{x:-2,y:-2}\nv{x:-1,y:-2}\n11\nv{x:2,y:4}\nv{x:2,y:4}\nv{x:1,y:2}\n25\nv{x:1,y:2}\n1\n");
-        check(type + "print a<b print a>b print a<=b print a>=b print a==mk(2,1) print a!=b print a==5 print 5!=a print a<b<mk(9,9) if b→a{print \"大\"}", "1\n0\n1\n0\n1\n1\n0\n1\n1\n大\n");
+        check(type + "print a+b print a-b print -a print a*b print a*2 print 2*a print b//2 print b**2 print a print l==0", "v{x:4,y:6}\nv{x:-2,y:-2}\nv{x:-1,y:-2}\n11\nv{x:2,y:4}\nv{x:2,y:4}\nv{x:1,y:2}\n25\nv{x:1,y:2}\nfalse\n");
+        check(type + "print a<b print a>b print a<=b print a>=b print a==mk(2,1) print a!=b print a==5 print 5!=a print a<b<mk(9,9) if b→a{print \"大\"}", "true\nfalse\ntrue\nfalse\ntrue\ntrue\n0\ntrue\ntrue\n大\n");
         check(type + "a↑b print a a↓b print a a↑↑2 print a k=5 k↑↑a print k print @a,b@*2", "v{x:4,y:6}\nv{x:1,y:2}\nv{x:2,y:4}\nv{x:10,y:20}\nv{x:4,y:8},v{x:6,y:8}\n");
         check(type + "l=[5,6,7,8] print l[a] l[b]=0 print l print sort([b,a,mk(0,1)]) print a←←←7 print a↑↑↑2 print a a→←b↑a print a print b", "6\n[5,6,7,0]\n[v{x:0,y:1},v{x:1,y:2},v{x:3,y:4}]\nv{x:7,y:2}\n2!\nv{x:7,y:2}\nv{x:14,y:4}\nv{x:10,y:6}\n");
         check(type + "struct w↑v{(+)↑ o ↓,r ↑{r=\"加\"}} print w()+a print a+w() print -w() print meta{a}.member(\"(+)\").call(b)", "加\nv{x:1,y:2}\nv{x:0,y:0}\nv{x:4,y:6}\n");
@@ -2627,7 +2650,7 @@ struct 点{x ↑=1;y ↑;↑ 移动 d ↓{x↑d}}
         check("c=cursor(\"B2\") c↓ print c.name() c↓3 print c.name() c→ print c.name() c→→3 print c.name() c←←2 c← c↑ print c.name() c↓↓ c→→ print c.name() c→↓ print c print cursor(4,2).name()",
               "B3\nB6\nC6\nF6\nC5\nE7\n光标{row:7,col:5}\nC5\n");
         check("s={} c=cursor() s[c]=\"甲\" c→;s[c]=\"乙\" c↓;s[c]=3 s[c]↑ print s b bind s[c] b=9 print s[c] c=cursor(\"A1\") while has(s,c){print s[c] c→} d=c d↓ print c==d d↑ print c==d s→→→c.name() print get(s,\"A1\",none)",
-              "{\"A1\":\"甲\",\"B1\":\"乙\",\"B2\":4}\n9\n甲\n乙\n0\n1\n甲\n");
+              "{\"A1\":\"甲\",\"B1\":\"乙\",\"B2\":4}\n9\n甲\n乙\nfalse\ntrue\n甲\n");
         check("x=mmap(\"光标.xlsx\") x.表.A1=1 s=x.表 c=cursor(\"A1\") while 0→3{v=s[c] c↓;s[c]=v*2} print open(\"光标.xlsx\") delete(\"光标.xlsx\")",
               "{\"表\":{\"A1\":1,\"A2\":2,\"A3\":4,\"A4\":8}}\n");
         checkError("c=cursor(\"A2\") c←", "1:17 从 A2 移到了工作表之外");
@@ -2694,7 +2717,7 @@ exportrp Base, Child, Point, Counter, Stack, make, borrow, idOf, distance;
 } )rp";
         check(code + "p=x.Point(3,4) print p.length() p.move(1) print p.y() p.x(10) print p.x() q=x.Point(p) print x.distance(p,q) q.x(9) print x.distance(p,q) print p print type(p)",
               "5.0\n5.0\n10.0\n0.0\n1.0\ncpp{Point}\nPoint\n");
-        check(code + "c=x.Counter(5) d=c c.next() print d.next() print c(3) print c==d a=[c] a[0].next() print d.next()", "6\n10\n1\n8\n");
+        check(code + "c=x.Counter(5) d=c c.next() print d.next() print c(3) print c==d a=[c] a[0].next() print d.next()", "6\n10\ntrue\n8\n");
         check(code + "b=x.make(2) print b.id() print b.name() print x.idOf(b) print x.make(0) print x.make(1).id() print x.borrow().name() print x.idOf(x.Child())",
               "2\nchild\n2\nnone\n1\nchild\n2\n");
         check(code + "s=x.Stack.specialize(\"T\"=int) t=s() t.push(4) t.push(5) print t.pop() print t.size()", "5\n1\n");
@@ -2970,15 +2993,15 @@ p.clear("black") p.polygon([[0,0],[8,0],[8,8],[0,8]]) print p.at(4,4)[0])rp", R"
 )rp");
         check(R"rp(p=image(8,8,"white") print p.blur(2).at(3,3) print p.sharpen()==p print p.bright(0.5).at(0,0) print p.fade(0).at(0,0) print p.contrast(0).at(0,0) print p.resize(3,2)==image(3,2,"white")
 print color("#f80") print color("Red") print color([1,2,3]) print p.convolve([[0,0,0],[0,1,0],[0,0,0]])==p)rp", R"rp([255,255,255,255]
-1
+true
 [128,128,128,255]
 [255,255,255,0]
 [128,128,128,255]
-1
+true
 [255,136,0,255]
 [255,0,0,255]
 [1,2,3,255]
-1
+true
 )rp");
         checkError(R"rp(image("a"))rp", "无法");
         checkError(R"rp(image(bytes("abc")))rp", "不是 PNG");
@@ -2988,7 +3011,7 @@ print color("#f80") print color("Red") print color([1,2,3]) print p.convolve([[0
         checkError(R"rp(save(image(1,1),"a.jpg"))rp", "只能写成 .png");
         checkError(R"rp(p=image(9,9) write("假字体.ttf","这不是一个字体文件，只是一段文字") p.font="假字体.ttf" p.text(0,0,"a",5))rp", "不是 TrueType");
         if (std::filesystem::exists("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")) {
-            check("p=image(60,20,\"white\") p.text(1,1,\"H\",16) n=0 while i:0→1200{n↑(p.data[4*i]<128)} print 20<n<80 print p.measure(\"HH\",16)==2*p.measure(\"H\",16) print p.measure(\"a\\nbbb\",9)==p.measure(\"bbb\",9)", "1\n1\n1\n");
+            check("p=image(60,20,\"white\") p.text(1,1,\"H\",16) n=0 while i:0→1200{n↑(p.data[4*i]<128)} print 20<n<80 print p.measure(\"HH\",16)==2*p.measure(\"H\",16) print p.measure(\"a\\nbbb\",9)==p.measure(\"bbb\",9)", "true\ntrue\ntrue\n");
         }
     }
 

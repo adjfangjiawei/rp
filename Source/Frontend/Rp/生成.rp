@@ -168,13 +168,13 @@ enumeration id ↓,r ↑{
 }
 
 // 路径在程序开始时建立一次。需要求值的下标先留空
-pathof id ↓,r ↑{t=树.nodes[id] a=[] if t[0]="取"{r=pathwith("",t[5],at(t[1],t[6]),str(t[7]),str(t[6]),"0","0")} else{dr="0" us="0" if len(t)>8{dr=str(t[8]) us=str(t[9])} r=pathwith(t[4],t[5],lineof(t),columnof(t),str(t[2]),dr,us)}}
-pathwith name ↓,a ↓,line ↓,from ↓,row ↓,deref ↓,unsafe ↓,r ↑{
-    k=row+":"+from+":"+name+":"+deref+":"+unsafe while i:0→len(a){s=a[i] mark=":" if s[2]>=0{mark="*"} k=k+"\n"+str(s[0])+mark+s[1]}
+pathof id ↓,r ↑{t=树.nodes[id] a=[] if t[0]="取"{r=pathwith("",t[5],at(t[1],t[6]),str(t[7]),str(t[6]),"0","0","0","0")} else{dr="0" us="0" uq="0" wk="0" if len(t)>8{dr=str(t[8]) us=str(t[9])} if len(t)>10{uq=str(t[10])} if len(t)>11{wk=str(t[11])} r=pathwith(t[4],t[5],lineof(t),columnof(t),str(t[2]),dr,us,uq,wk)}}
+pathwith name ↓,a ↓,line ↓,from ↓,row ↓,deref ↓,unsafe ↓,unique ↓,weak ↓,r ↑{
+    k=row+":"+from+":"+name+":"+deref+":"+unsafe+":"+unique+":"+weak while i:0→len(a){s=a[i] mark=":" if s[2]>=0{mark="*"} k=k+"\n"+str(s[0])+mark+s[1]}
     if has(paths,k){r=paths[k]} else{
         if has(places,k)=0{
             places[k]="@.p"+str(count) count↑ globals←←←(places[k]+" = internal global ptr null\n")
-            before=preparing preparing=1 x=run("rp_path",[constant(name),size(name),line,from,deref,unsafe,"0","0"])
+            before=preparing preparing=1 x=run("rp_path",[constant(name),size(name),line,from,deref,unsafe,unique,weak])
             while i:0→len(a){run2("rp_segment",[x,str(a[i][0]),constant(a[i][1]),size(a[i][1])])}
             emit("store ptr "+x+", ptr "+places[k]) preparing=before
         }
@@ -190,7 +190,7 @@ statement id ↓{
     if k="赋"{assignment(t)} else k="句"{
         x=temporary() e=树.nodes[t[4]] k=e[0]
         if k="流"{flow(e,x,0)} else k="对"{slots(t[4],x)} else k="箭"{arrow(e,x,0)} else{evaluate(t[4],x)} release(x)
-    } else k="若"{choice(t)} else k="当"{loop(t)} else k="印"{
+    } else k="若"{choice(t)} else k="开关"{switchgen(t)} else k="当"{loop(t)} else k="印"{
         x=temporary() refer(t[4],x) e=exact(树.nodes[t[4]]) run2("rp_print",[x,lineof(e),columnof(e)]) release(x)
     } else k="绑句"{binding(t)} else k="函"{if declared(t[4]){emit("call void "+functionname(t[4])+".declare()")}} else k="构"{declare(t[4])}
     else k="声明"{x=temporary() resolve(t[4],x) run2("rp_declare",[x]) release(x)} else k="删"{x=temporary() resolve(t[4],x) run2("rp_delete",[x]) release(x)}
@@ -204,7 +204,7 @@ assignment t ↓{
     if value<0{resolve(t[4],target) run2("rp_reset",[target,tovalue])} else{
         x=temporary()
         if 树.nodes[value][0]="名"{resolve(value,x) resolve(t[4],target) run2("rp_assign_path",[target,x,tovalue])} else{
-            tn=树.nodes[t[4]] done="" simple=(len(tn[5])==0)*((len(tn)<=8)+(tn[8]==0)>0) fast=inlining*simple if fast{fast=isinteger(value)}
+            tn=树.nodes[t[4]] done="" simple=(len(tn[5])==0)*((len(tn)<=8)+(tn[8]==0)>0) if len(tn)>10{simple=simple*(tn[10]==0)} if len(tn)>11{simple=simple*(tn[11]==0)} fast=inlining*simple if fast{fast=isinteger(value)}
             if fast{
                 done=newlabel("done") slow=newlabel("slow") y=integer(value,slow) z=cellof(t[4],"1",slow)
                 emit("store i64 "+y+", ptr "+z) jump(done) enter(slow) inlining=0
@@ -229,7 +229,7 @@ ismember id ↓,r ↑{t=树.nodes[id] r=0 if t[0]="调"{r=t[12]*(t[13]>=0)*(t[4]
 
 loop t ↓{
     h=t[4] localized=initialize(h) a=t[6] if len(a){run2("rp_begin_loop",[])}
-    while i:0→len(a){x=pathwith(a[i][0],[],at(t[1],a[i][1]),str(a[i][2]),str(a[i][1]),"0","0") run2("rp_add_fresh",[x])}
+    while i:0→len(a){x=pathwith(a[i][0],[],at(t[1],a[i][1]),str(a[i][2]),str(a[i][1]),"0","0","0","0") run2("rp_add_fresh",[x])}
     if h[3]>=0{
         head=newlabel("while") inner=newlabel("body") end=newlabel("end") jump(head) enter(head) x=test(h[3]) fork(x,inner,end)
         enter(inner) statements(t[5]) if len(a){run2("rp_next_turn",[])} jump(head) enter(end)
@@ -245,6 +245,36 @@ choice t ↓{
         }
     }
     while 0→localized{run2("rp_restore_locals",[])} jump(end) enter(end)
+}
+switchgen t ↓{
+    operand=temporary() evaluate(t[4],operand)
+    end=newlabel("swend") bodies=[] cases=t[5]
+    while i:0→len(cases){
+        c=cases[i] bodylabel=newlabel("case") bodies←←←bodylabel
+        nextlabel=newlabel("swnext") conds=c[0] j=0
+        while j<len(conds){
+            cand=temporary() evaluate(conds[j],cand)
+            matched=istrue(run("rp_switch_matches",[operand,cand,str(c[1]),lineof(树.nodes[conds[j]]),columnof(树.nodes[conds[j]])]))
+            faillabel=nextlabel if j+1<len(conds){faillabel=newlabel("swnext")}
+            fork(matched,bodylabel,faillabel)
+            if faillabel!=nextlabel{enter(faillabel)}
+            release(cand)
+            j↑
+        }
+        enter(nextlabel)
+    }
+    jump(end)
+    i=0 while i<len(cases){
+        enter(bodies[i]) fell=0 cbody=cases[i][2] k=0
+        while k<len(cbody){
+            if 树.nodes[cbody[k]][0]=="落"{fell=1 k=len(cbody)} else{statement(cbody[k])}
+            k↑
+        }
+        if fell==0{jump(end)} else (i+1<len(cases)){jump(bodies[i+1])} else{jump(end)}
+        i↑
+    }
+    enter(end)
+    release(operand)
 }
 initialize h ↓,r ↑{
     r=len(h[0])+len(h[2])>0 if r{

@@ -236,15 +236,15 @@ namespace rp {
         }
 
         Value binary(BinaryOp op, const Value& lhs, const Value& rhs, Location location) {
-            if (op == BinaryOp::Equal) return {static_cast<long long>(equal(lhs, rhs, location))};
-            if (op == BinaryOp::NotEqual) return {static_cast<long long>(!equal(lhs, rhs, location))};
+            if (op == BinaryOp::Equal) return {equal(lhs, rhs, location)};
+            if (op == BinaryOp::NotEqual) return {!equal(lhs, rhs, location)};
 
             bool arithmetic = op <= BinaryOp::Mod;
             auto* li = std::get_if<long long>(&lhs.data);
             auto* ri = std::get_if<long long>(&rhs.data);
             if (li && ri && op != BinaryOp::Div) {
                 if (arithmetic) return {integerArithmetic(op, *li, *ri, location)};
-                return {static_cast<long long>(compare(op, *li, *ri))};
+                return {compare(op, *li, *ri)};
             }
 
             auto* ld = std::get_if<double>(&lhs.data);
@@ -253,7 +253,7 @@ namespace rp {
                 double l = ld ? *ld : static_cast<double>(*li);
                 double r = rd ? *rd : static_cast<double>(*ri);
                 if (arithmetic) return {floatArithmetic(op, l, r, location)};
-                return {static_cast<long long>(compare(op, l, r))};
+                return {compare(op, l, r)};
             }
 
             if (lhs.bytes() || rhs.bytes()) {
@@ -262,7 +262,7 @@ namespace rp {
                     const auto second = contentOf(rhs);
                     if (first && second) return join(*first, *second, location);
                 }
-                if (!arithmetic && lhs.bytes() && rhs.bytes()) return {static_cast<long long>(compare(op, lhs.bytes()->view(), rhs.bytes()->view()))};
+                if (!arithmetic && lhs.bytes() && rhs.bytes()) return {compare(op, lhs.bytes()->view(), rhs.bytes()->view())};
             }
 
             if (op == BinaryOp::Add || op == BinaryOp::Sub) {
@@ -288,11 +288,11 @@ namespace rp {
             // 字符串按编码的次序比较
             auto* lt = std::get_if<std::string>(&lhs.data);
             auto* rt = std::get_if<std::string>(&rhs.data);
-            if (!arithmetic && lt && rt) return {static_cast<long long>(compare(op, *lt, *rt))};
+            if (!arithmetic && lt && rt) return {compare(op, *lt, *rt)};
 
             auto* le = std::get_if<Enum>(&lhs.data);
             auto* re = std::get_if<Enum>(&rhs.data);
-            if (!arithmetic && le && re && le->type == re->type) return {static_cast<long long>(compare(op, le->value(), re->value()))};
+            if (!arithmetic && le && re && le->type == re->type) return {compare(op, le->value(), re->value())};
 
             throw Error(location,
                         std::string("无法对") + lhs.typeName() + "和" + rhs.typeName() +
@@ -653,8 +653,8 @@ namespace rp {
     Value Runtime::arithmetic(BinaryOp op, const Value& lhs, const Value& rhs, Location location) {
         if (lhs.pointer() || rhs.pointer()) {
             if (lhs.pointer() && rhs.pointer()) {
-                if (op == BinaryOp::Equal) return {static_cast<long long>(equal(lhs, rhs, location))};
-                if (op == BinaryOp::NotEqual) return {static_cast<long long>(!equal(lhs, rhs, location))};
+                if (op == BinaryOp::Equal) return {equal(lhs, rhs, location)};
+                if (op == BinaryOp::NotEqual) return {!equal(lhs, rhs, location)};
                 if (op > BinaryOp::Pow) {  // 比较大小：层级对齐（升等）后按所指单元的地址
                     const Pointer *l = lhs.pointer(), *r = rhs.pointer();
                     int steps = 0;
@@ -672,10 +672,9 @@ namespace rp {
                     const auto a = reinterpret_cast<std::uintptr_t>(l->locked().get());
                     const auto b = reinterpret_cast<std::uintptr_t>(r->locked().get());
                     const long long cmp = a == b ? 0 : a < b ? -1 : 1;
-                    return {static_cast<long long>(op == BinaryOp::Less ? cmp < 0 : op == BinaryOp::LessEqual ? cmp <= 0
-                                                                                                      : op == BinaryOp::Greater
-                                                                                                          ? cmp > 0
-                                                                                                          : cmp >= 0)};
+                    return {op == BinaryOp::Less ? cmp < 0 : op == BinaryOp::LessEqual ? cmp <= 0
+                                                : op == BinaryOp::Greater      ? cmp > 0
+                                                                               : cmp >= 0};
                 }
                 throw Error(location, "指针不能进行算术运算");
             }
@@ -2252,6 +2251,57 @@ namespace rp {
         return current;
     }
 
+    Ref* Runtime::followBindings(Ref* ref, bool makePointer, Location location) {
+        Ref* current = ref;
+        bool first = true;
+        for (int step = 0; step < 128; ++step) {
+            Cell& cell = **current;
+            if (Pointer* pointer = cell.value.pointer()) {
+                if (pointer->isRaw) {
+                    throw Error(location, "非法地址 '" + std::to_string(pointer->raw) + "'：不能解引用这个地址");
+                }
+                if (pointer->derefDepth == 0) break;  // 地址值只是普通值存着：读到这里停下，打印它就是打印地址（* 只是声明装饰，读变量不解引用）
+                if (pointer->isWeak) pointer->target.reset();  // 放下上次锁定的缓存，重新确认所指单元是否还活着
+                Ref locked = pointer->locked();
+                if (!locked) {  // 空指针或已过期的弱引用：分配所指单元，内容为 none
+                    Ref fresh = makeCell(Value{None{}});
+                    tracker.track(fresh);
+                    cell.value = Value{std::make_shared<Pointer>(Pointer{std::move(fresh), 1, true})};
+                    pointer = cell.value.pointer();
+                } else if (pointer->isWeak) {
+                    auto shared = std::get<std::shared_ptr<Pointer>>(cell.value.data);
+                    bool seen = false;
+                    for (auto& weak : weakCaches) if (weak.lock() == shared) { seen = true; break; }
+                    if (!seen) weakCaches.emplace_back(shared);
+                    pointer->target = locked;  // 缓存本次锁定的单元，返回它在 value 中的字段（下次操作入口统一清除）
+                }
+                current = &pointer->target;
+                first = false;
+                continue;
+            }
+            if (cell.value.isNone() && cell.ptrDepth > 0) {  // unsafe 声明后还没分配
+                Ref fresh = makeCell(Value{None{}});
+                tracker.track(fresh);
+                cell.value = Value{std::make_shared<Pointer>(Pointer{std::move(fresh), 1, true})};
+                current = &cell.value.pointer()->target;
+                first = false;
+                continue;
+            }
+            if (first && makePointer) {  // 第一个普通值包到新单元里，此后是堆变量
+                Ref fresh = makeCell(cell.value);
+                tracker.track(fresh);
+                cell.value = Value{std::make_shared<Pointer>(Pointer{std::move(fresh), 1, true})};
+                cell.ptrDepth = std::max(cell.ptrDepth, 1);
+                current = &cell.value.pointer()->target;
+                first = false;
+                continue;
+            }
+            break;
+        }
+        return current;
+    }
+
+
     Ref* Runtime::directHeapRef(Ref* ref, Location location) {
         Cell& cell = **ref;
         if (Pointer* pointer = cell.value.pointer()) {
@@ -2372,10 +2422,7 @@ namespace rp {
             tracker.track(cell);
             return {std::make_shared<Pointer>(Pointer{std::move(cell), 0, true})};
         }
-        Ref cell = *place.ref;
-        if (path.segments.empty() && path.derefDepth > 0) {
-            cell = followPointer(cell, path.derefDepth, path.location);
-        }
+        Ref cell = *place.ref;  // 写不写 * 都一样：恒为路径自身单元的地址
         std::shared_ptr<Array> array;
         long long index = 0;
         if (!path.segments.empty() && place.ref && !place.key) {
@@ -2432,7 +2479,7 @@ namespace rp {
         throw Error(location, std::string("address 应为指针或整数地址，不能是") + value.typeName());
     }
 
-    // address(变量)：堆变量存的就是地址，转成绑定到它终点单元的变量；
+    // address(变量)：堆变量取它存的地址，转成绑定到所指位置的变量；
     // 路径在容器中的位置（a[0]、o.x）绑到那个单元；栈变量取其值（整数成为原始地址，地址值转成绑定）
     Value Runtime::castAddressPath(const Path& path) {
         Place place = locate(path, true, true);
@@ -2461,7 +2508,11 @@ namespace rp {
         Place place = locate(path, false);
         if (place.ref && !place.byte && !place.key) {
             const bool rooted = path.segments.empty();
-            if (pointerDepthOf(**place.ref) > 0 || (rooted && path.derefDepth > 0)) {
+            if (rooted) {
+                Ref* target = followBindings(place.ref, path.derefDepth > 0, path.location);
+                return (**target).value;
+            }
+            if (pointerDepthOf(**place.ref) > 0) {
                 Ref* target = ultimateRef(place.ref, true, path.location);
                 return (**target).value;
             }
@@ -2511,9 +2562,20 @@ namespace rp {
             return;
         }
         if (!place.key && (pointerDepthOf(*cell) > 0 || (path.segments.empty() && path.derefDepth > 0))) {
-            // 普通值写到终点单元
-            Ref* target = ultimateRef(place.ref, true, path.location);
-            assignCell(*target, std::move(value), path.location);
+            // 普通值写进变量绑定的单元（* 只是声明装饰）；第一次带 * 写时先把原来的值包进堆单元
+            Ref* target;
+            if (path.segments.empty()) {
+                if (path.derefDepth > 0 && cell->ptrDepth == 0) {
+                    Ref fresh = makeCell(cell->value);
+                    tracker.track(fresh);
+                    cell->value = Value{std::make_shared<Pointer>(Pointer{std::move(fresh), 1, true})};
+                    cell->ptrDepth = 1;
+                }
+                target = followBindings(place.ref, false, path.location);
+            } else {
+                target = ultimateRef(place.ref, true, path.location);
+            }
+            storeValue(**target, std::move(value), path.location);
             if (!changes.empty()) sync();
             return;
         }
@@ -2528,13 +2590,13 @@ namespace rp {
         Place place = locate(path, true, toValue);
         if (place.byte) return write(path, Value{}, toValue);
         Cell& cell = **place.ref;
-        if (!place.key && path.segments.empty() && path.derefDepth > 0) {  // *p=：清空终点单元的内容
-            Ref* target = ultimateRef(place.ref, true, path.location);
+        if (!place.key && path.segments.empty() && path.derefDepth > 0) {  // *p=：清空它所指单元的内容
+            Ref* target = followBindings(place.ref, path.derefDepth > 0, path.location);
             store(**target, emptyOf((**target).value), path.location);
         } else if (!place.key && path.segments.empty() && cell.ptrDepth > 0) {  // p=：释放指针，层级保留，以后再赋值会重新分配
             store(cell, Value{None{}}, path.location);
-        } else if (!place.key && pointerDepthOf(cell) > 0) {  // 段单元本身是堆变量：清它的终点
-            Ref* target = ultimateRef(place.ref, true, path.location);
+        } else if (!place.key && pointerDepthOf(cell) > 0) {  // 段单元本身是堆变量：清它绑定的单元
+            Ref* target = followBindings(place.ref, false, path.location);
             store(**target, emptyOf((**target).value), path.location);
         } else {
             Value value = place.key ? Value{std::string()} : existing ? emptyOf(cell.value) : Value{None{}};
@@ -2548,8 +2610,9 @@ namespace rp {
         Place place = locate(path, false);
         if (place.ref && !place.byte && !place.key) {
             const bool rooted = path.segments.empty();
-            if (pointerDepthOf(**place.ref) > 0 || (rooted && path.derefDepth > 0)) {
-                Ref* target = ultimateRef(place.ref, true, path.location);
+            if (rooted || pointerDepthOf(**place.ref) > 0) {
+                Ref* target = rooted ? followBindings(place.ref, path.derefDepth > 0, path.location)
+                                     : ultimateRef(place.ref, true, path.location);
                 const Ref& cell = *target;
                 if (!cell->value.isContainer()) return cell->value;
                 Ref copy = makeCell();

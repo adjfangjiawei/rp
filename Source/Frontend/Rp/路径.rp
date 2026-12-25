@@ -21,6 +21,12 @@ struct 路径↑字节.字节{
     ↑ pathunsafe pth ↓,r ↑{r=0 if has(pth,"unsafe"){r=pth["unsafe"]}}
 
 
+    ↑ pathunique pth ↓,r ↑{r=0 if has(pth,"unique"){r=pth["unique"]}}
+
+
+    ↑ pathweak pth ↓,r ↑{r=0 if has(pth,"weak"){r=pth["weak"]}}
+
+
     ↑ indexof seg ↓,loc ↓,r ↑{
         r=0
         if seg[0]==2{
@@ -274,7 +280,7 @@ struct 路径↑字节.字节{
 
 
 
-    ↑ ensureptrfields cell ↓{while len(cell)<9{cell←←←0}}
+    ↑ ensureptrfields cell ↓{while len(cell)<11{cell←←←0}}
 
 
     ↑ celldepth cell ↓,r ↑{r=0 if len(cell)>7{r=cell[7]}}
@@ -286,7 +292,10 @@ struct 路径↑字节.字节{
         while i<steps{
             v=r[0]
             if kindof(v)=="ptr"{
-                if v["target"]!=none{r=v["target"]}
+                if has(v,"weak")*(weakalive(v)==0){
+                    fresh=newcell(none) r[0]={"#类":"ptr","target":fresh,"depth":v["depth"],"alloc":1} r=fresh
+                }
+                else if v["target"]!=none{r=v["target"]}
                 else{
                     fresh=newcell(none) r[0]={"#类":"ptr","target":fresh,"depth":v["depth"],"alloc":1} r=fresh
                 }

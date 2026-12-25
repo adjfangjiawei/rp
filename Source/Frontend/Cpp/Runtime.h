@@ -258,7 +258,7 @@ namespace rp {
         void declare(const Path& path);                         // *p、unsafe *p：只登记层级，不分配
         void release(const Path& path);                         // delete p;：释放指针，层级保留；变量不存在时无事发生
         Value makeNew(Value value, Location location);          // new 操作数：在堆上建单元装入它，得到指针
-        Value addressOf(const Path& path);                      // getaddress(变量)：按写出的 * 个数逐层进入，指向该单元
+        Value addressOf(const Path& path);                      // getaddress(变量)：指向变量自身单元（写不写 * 都一样）
         Value addressOfValue(Value value, Location location);   // getaddress(其他表达式)：指向一个临时单元
         Value castAddress(const Value& value, Location location);  // address(值)：地址转绑定，整数成为原始地址
         Value castAddressPath(const Path& path);                   // address(变量)：堆变量取它存的地址转绑定，栈变量取其值
@@ -363,6 +363,8 @@ namespace rp {
         static int pointerDepthOf(const Cell& cell);
         // 沿指针链落到最终单元的 Ref：返回的指针指向链上最后一个 Ref 字段（或根单元本身），调用期间稳定
         Ref* ultimateRef(Ref* ref, bool makePointer, Location location);
+        // 只跟绑定（derefDepth>0 的指针）落到的单元：存着地址值的单元停下，返回该单元本身
+        Ref* followBindings(Ref* ref, bool makePointer, Location location);
         // 直接的堆单元（只跟一层绑定；没有时包一个）：地址值写进堆单元时用
         Ref* directHeapRef(Ref* ref, Location location);
         // 把路径上的声明标志（unique/weak/unsafe，写几个 * 都一样）记到单元上；unique 与 unsafe 不能同单元

@@ -105,7 +105,7 @@ order=["rp_run i pppl","rp_source v plpl","rp_operand p","rp_path p pliiiiii","r
     "rp_enum_type p pl","rp_enum_member v ppll","rp_enum v ppl","rp_cpp v pplplplii","rp_check_struct v ppii","rp_check_enum v ppii","rp_library p pl",
     "rp_library_begin v p","rp_library_argument v p","rp_library_call v pii","rp_integer v pl","rp_double v pd","rp_boolean v pi","rp_null v p",
     "rp_none v p","rp_string v ppl","rp_variable v pp","rp_variable_copy v pp","rp_index v plpii","rp_integer_cell p pi","rp_load v p",
-    "rp_print v pii","rp_negate v pii","rp_arithmetic v pipii","rp_compare i pipii","rp_truth i pii","rp_range_bound l pii","rp_call_begin v",
+    "rp_print v pii","rp_negate v pii","rp_arithmetic v pipii","rp_compare i pipii","rp_truth i pii","rp_switch_matches i ppiii","rp_range_bound l pii","rp_call_begin v",
     "rp_view_input v ppl","rp_input v ppl","rp_output v ppl","rp_enter v piii","rp_leave v pi","rp_begin_locals i p","rp_end_locals v",
     "rp_restore_locals v","rp_begin_loop v","rp_add_fresh v p","rp_next_turn v","rp_end_loop v","rp_append_slots v pp","rp_append_swapped v pp",
     "rp_tuple v p","rp_append_value v pp","rp_set v p","rp_set_add v ppii","rp_arrow_begin v pplii","rp_arrow_end v ppi","rp_flow_clear v p",

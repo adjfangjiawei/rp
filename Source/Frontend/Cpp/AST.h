@@ -143,7 +143,7 @@ namespace rp {
         ExprPtr operand;
     };
 
-    // getaddress(操作数)：按写出的 * 个数逐层进入，得到指向该单元的指针（不是变量时指向临时单元）；
+    // getaddress(操作数)：得到操作数所在单元的地址（不是变量时指向临时单元）；
     // address(操作数)：把求值结果当指针——指针原样返回，整数成为原始地址（解引用非法）
     struct AddressExpr {
         ExprPtr operand;
@@ -308,6 +308,8 @@ namespace rp {
         std::vector<std::shared_ptr<EnumType>> enums;
         bool complete = false;                           // 已解析完
         bool library = false;                            // 标准库中的结构体
+        bool isModule = false;                           // 命名模块（module 声明）的定义
+        std::string modulePath;                          // 模块全名，如 std.hello；普通结构体为空
         Function init;                                   // 依次为 fields 赋初值，建立实例时执行
 
         const Function* findOwn(const std::string& name) const {

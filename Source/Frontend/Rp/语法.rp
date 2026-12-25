@@ -317,11 +317,13 @@ struct 解析{
                 a←←←branch(last==0)
             }
             r=make("若",row,column,a)
-        } else w="else"{fail("else 前面没有对应的 if")} else w="unbind"{
+        } else w="switch"{r=switchstmt()} else w="else"{fail("else 前面没有对应的 if")} else w="unbind"{
             p↑ x=expression() t=树.nodes[x] if t[0]!="名"{stop(t[2],t[3],"unbind 后应为变量，或变量中的一项，如 unbind a.k")}
             r=树.add(["绑句",file,row,column,x,-1])
         } else (s=="*")+(s=="**")>0{r=pointerassign()}
-        else (w=="unsafe")*((names[p+1]!=0)+(signs[p+1]=="*")+(signs[p+1]=="**")>0){r=unsafestmt()}
+        else (w=="unsafe")*(ptrdeclahead()>0){r=ptrdeclstmt(1)}
+        else (w=="unique")*(ptrdeclahead()>0){r=ptrdeclstmt(2)}
+        else (w=="weak")*(ptrdeclahead()>0){r=ptrdeclstmt(3)}
         else (w=="delete")*(names[p+1]!=0){r=deletestmt()}
         else names[p]=0{
             // 5→a 这样的语句以值开头，此外只写一个值没有意义
@@ -364,6 +366,8 @@ struct 解析{
     derefpad id ↓{t=树.nodes[id] while len(t)<8{if len(t)==6{t←←←t[2]} else{t←←←t[3]}}}
     setderef id ↓,n ↓{derefpad(id) t=树.nodes[id] if len(t)==8{t←←←n t←←←0} else{t[8]=t[8]+n}}
     setunsafe id ↓{derefpad(id) t=树.nodes[id] if len(t)==8{t←←←0 t←←←1} else{t[9]=1}}
+    setunique id ↓{derefpad(id) t=树.nodes[id] while len(t)<11{t←←←0} t[10]=1}
+    setweak id ↓{derefpad(id) t=树.nodes[id] while len(t)<12{t←←←0} t[11]=1}
     nodederef id ↓,r ↑{t=树.nodes[id] r=0 if len(t)>8{r=t[8]}}
     // 星号加路径，得到记好层数的“名”节点
     starpathed r ↑{
@@ -380,21 +384,33 @@ struct 解析{
             r=树.add(["声明",file,row,column,t])
         } else{fail("*a 语句应为 '*a = 表达式' 或 '*a;'")}
     }
-    // unsafe **p; 或 unsafe *p=…：登记堆变量，真正的分配等到赋值、读取或写入时
-    unsafestmt r ↑{
+    // unsafe/unique/weak 后接 *、另一个声明词，或“变量名后接 = / 语句结尾”时才是声明；否则是普通名字（如名为 unique 的方法），不在这里处理
+    ptrdeclahead r ↑{
+        w1=words[p+1] s1=signs[p+1]
+        r=(s1=="*")+(s1=="**")+(w1=="unsafe")+(w1=="unique")+(w1=="weak")>0
+        if r==0{r=names[p+1]*((signs[p+2]=="=")+ending(2)>0)}
+    }
+    // unsafe/unique/weak **p; 或 unsafe *p=…：登记堆变量，真正的分配等到赋值、读取或写入时；kind：1 unsafe，2 unique，3 weak
+    ptrdeclstmt kind ↓,r ↑{
         row=rows[p] column=columns[p] p↑
+        word="unsafe" if kind==2{word="unique"} else kind==3{word="weak"}
+        if (words[p]=="unsafe")*(kind!=1){fail(word+" 不能与 unsafe 同时声明")}
+        if (kind==1)*(words[p]=="unique"){fail("unique 不能与 unsafe 同时声明")}
+        if (kind==1)*(words[p]=="weak"){fail("weak 不能与 unsafe 同时声明")}
+        if (kind==2)*(words[p]=="weak"){fail("unique 不能与 weak 同时声明")}
+        if (kind==3)*(words[p]=="unique"){fail("weak 不能与 unique 同时声明")}
         if (signs[p]=="*")+(signs[p]=="**")>0{t=starpathed()} else{
-            if (names[p]==0)*iswrapped()==0{fail("unsafe 后应为变量名")}
+            if (names[p]==0)*iswrapped()==0{fail(word+" 后应为变量名")}
             t=pathed()
         }
-        setunsafe(t)
-        if signs[p]="="{
+        if kind==1{setunsafe(t)} else kind==2{setunique(t)} else{setweak(t)}
+        if signs[p]=="="{
             if nodederef(t)==0{setderef(t,1)}
             r=assignment(t)
         } else (signs[p]==";")+ending(0)>0{
             if signs[p]==";"{p↑}
             r=树.add(["声明",file,row,column,t])
-        } else{fail("unsafe 语句应为 'unsafe *a;' 或 'unsafe *a = 表达式'")}
+        } else{fail(word+" 语句应为 '"+word+" *a;' 或 '"+word+" *a = 表达式'")}
     }
     // delete p;：释放指针，之后再给 p 赋值会重新分配；p 从未声明时无事发生
     deletestmt r ↑{
@@ -721,6 +737,41 @@ struct 解析{
 
     // 循环头是 [初始化,是否只执行一次,专有的变量,条件,循环变量,边界,是否向右]
     branch conditional ↓,r ↑{deeper() h=[[],[],[],-1,-1,[],[]] if conditional{h=headed(2)} b=body() r=[h,b] depth↓}
+    // switch 操作数{case 表达式: 语句…}：第一个匹配的 case 执行，单独一行的 ↓ 落入下一个。[conds,是否按真值,语句体]
+    switchstmt r ↑{
+        row=rows[p] column=columns[p] p↑
+        m=mode mode=2 operand=expression() mode=m expect("{")
+        cases=[]
+        while signs[p]!="}"{
+            if kinds[p]=="尾"{fail("switch 中应为 'case 表达式:' 或 '}'")}
+            if words[p]!="case"{fail("switch 中应为 'case 表达式:'")}
+            p↑ mode=2 conds=[expression()]
+            while (signs[p]=="||")+(signs[p]=="|")>0{p↑ conds←←←expression()}
+            mode=m conditional=0 if len(conds)==1{conditional=isbooleanexpr(conds[0])}
+            expect(":")
+            cases←←←[conds,conditional,switchbody()]
+        }
+        p↑
+        r=树.add(["开关",file,row,column,operand,cases])
+    }
+    // 一个 case 的语句体（读到下一个 case 或 '}' 为止，不带花括号）；单独的 ↓ 是“落”节点
+    switchbody r ↑{
+        r=[] going=1
+        while going{
+            if (signs[p]==";")+(signs[p]==","){p↑}
+            else (words[p]=="case")+(signs[p]=="}")+(kinds[p]=="尾")>0{going=0}
+            else (signs[p]=="↓")*ending(1){frow=rows[p] fcol=columns[p] p↑ r←←←make("落",frow,fcol,-1)}
+            else{r←←←statement()}
+        }
+    }
+    // case 只有一个表达式且它是布尔表达式时按真值匹配（比较，或 + - * 组合起来的）
+    isbooleanexpr id ↓,r ↑{
+        t=树.nodes[id] r=0
+        if t[0]=="比"{r=1}
+        else t[0]=="算"{
+            if (t[4]=="+")+(t[4]=="-")+(t[4]=="*")>0{r=isbooleanexpr(t[5])*isbooleanexpr(t[6])}
+        }
+    }
     // 尝试解析之前的状态，失败时恢复
     save r ↑{r=[p,len(order),len(calls),depth,mode,tuple,closed,filling]}
     restore a ↓{p=a[0] forget(a[1]) calls=slice(calls,0,a[2]) depth=a[3] mode=a[4] tuple=a[5] closed=a[6] filling=a[7] 树.trouble=none}

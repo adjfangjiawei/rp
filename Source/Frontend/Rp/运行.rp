@@ -111,14 +111,29 @@ struct 运行↑支持.支持{
         }
     }
 
+    // 声明词（unique/weak/unsafe）落到单元上：unique 与 unsafe 不能同时落在同一个单元上
+    ↑ markptrpth pth ↓,cell ↓{
+        ensureptrfields(cell)
+        if ((pathunique(pth))*(cell[8])*(pathunsafe(pth)==0)>0)+((pathunsafe(pth))*(cell[9])*(pathunique(pth)==0)>0)>0{
+            fail(pth["loc"],"unique 不能与 unsafe 同时声明")
+        }
+        if (pathunique(pth))+(pathweak(pth))+(pathunsafe(pth))>0{
+            if cell[7]<1{cell[7]=1}
+        }
+        if pathunique(pth){cell[9]=1}
+        if pathweak(pth){cell[10]=1}
+        if pathunsafe(pth){cell[8]=1}
+    }
+
+
     ↑ declarepathop pth ↓{
         existed=locate(pth,0,0)["cell"]!=none
         place=locate(pth,1,0)
         if place["byte"]==0{
             cell=place["cell"] ensureptrfields(cell)
-            level=pathderef(pth) if (pathunsafe(pth))*(level<1){level=1}
+            level=pathderef(pth) if ((pathunsafe(pth))+(pathunique(pth))+(pathweak(pth))>0)*(level<1){level=1}
             if level>cell[7]{cell[7]=level}
-            if pathunsafe(pth){cell[8]=1}
+            markptrpth(pth,cell)
             if (existed==0)*(place["key"]==0){cell[0]=none}
         }
     }
@@ -178,6 +193,7 @@ struct 运行↑支持.支持{
             setbyteplace(place,v,loc)
         } else{
             cell=place["cell"] ensureptrfields(cell)
+            if (len(pth["segs"])==0)*((pathunique(pth))+(pathweak(pth))+(pathunsafe(pth))>0){markptrpth(pth,cell)}
             if (pathderef(pth)>0)*(place["key"]==0){
                 if pathderef(pth)>cell[7]{cell[7]=pathderef(pth)}
                 assigncellop(followpointerop(cell,pathderef(pth)),v,loc)
@@ -273,7 +289,43 @@ struct 运行↑支持.支持{
 
     ↑ assignpathop target ↓,source ↓,toValue ↓{
         localize(target["name"])
+        if (len(target["segs"])==0)*((pathunique(target))+(pathweak(target))+(pathunsafe(target))>0){
+            marked=locate(target,1,toValue)
+            if (marked["cell"]!=none)*(marked["byte"]==0){markptrpth(target,marked["cell"])}
+        }
         origin=locate(source,0,0)
+        done=0
+        // h=p：p 是 unique 变量时是移动，所指堆单元的所有权转给 h，p 变为 none（h=p 本身则无事发生）
+        if (toValue==0)*(pathderef(source)==0)*(origin["cell"]!=none)*(origin["byte"]==0){
+            scell=origin["cell"] ensureptrfields(scell)
+            if (scell[9])*(celldepth(scell)>0){
+                mtplace=locate(target,0,toValue)
+                if (mtplace["byte"]==0)*((mtplace["cell"]==none)+((mtplace["cell"][6]!=scell[6])>0)>0){
+                    writepath(target,scell[0],source["loc"],toValue)
+                    scell[0]=none
+                    syncnotes()
+                    done=1
+                }
+            }
+        }
+        // weak *p=q：p 弱链接到 q 所指的堆单元，不延长它的寿命（q 释放后 *p 为 none）
+        if (done==0)*(toValue==0)*(pathweak(target))*(len(target["segs"])==0)*(pathderef(target)>0)*(pathderef(source)==0){
+            if (origin["cell"]!=none)*(origin["byte"]==0){
+                sp=origin["cell"][0]
+                if (kindof(sp)=="ptr")*(sp["target"]!=none)*(sp["depth"]>0){
+                    tp=locate(target,1,toValue)
+                    if (tp["cell"]!=none)*(tp["byte"]==0){
+                        link=tp["cell"] ensureptrfields(link)
+                        markptrpth(target,link)
+                        wi=1 while wi<pathderef(target){link=followpointerop(link,1) wi↑}
+                        storevalueop(link,{"#类":"ptr","target":sp["target"],"depth":1,"alloc":1,"weak":1,"owner":origin["cell"]},source["loc"])
+                        syncnotes()
+                        done=1
+                    }
+                }
+            }
+        }
+        if done==0{
         tplace=locate(target,0,toValue) ptrinvolved=(pathderef(target)>0)+(pathderef(source)>0)>0
         if (ptrinvolved==0)*(tplace["cell"]!=none){ptrinvolved=celldepth(tplace["cell"])>0}
         if (ptrinvolved==0)*(origin["cell"]!=none){ptrinvolved=kindof(origin["cell"][0])=="ptr"}
@@ -302,6 +354,7 @@ struct 运行↑支持.支持{
                 setcell(place2,tmp)
                 syncnotes()
             }
+        }
         }
         }
     }
@@ -2247,6 +2300,39 @@ struct 运行↑支持.支持{
 
 
 
+    ↑ switchop t ↓{
+        operand=evaluateexpr(t[4])
+        cases=t[5] falling=0 done=0 i=0
+        while (i<len(cases))*(done==0){
+            c=cases[i] matched=falling
+            if matched==0{
+                conds=c[0] j=0
+                while (j<len(conds))*(matched==0){
+                    cand=evaluateexpr(conds[j])
+                    if c[1]{matched=truth(cand,locof(conds[j]))}
+                    else{matched=truth(equal(operand,cand,locof(conds[j])),locof(conds[j]))}
+                    j↑
+                }
+            }
+            falling=0
+            if matched{
+                if execswitchbody(c[2]){falling=1} else{done=1}
+            }
+            i↑
+        }
+    }
+
+
+    // 执行一个 case 的语句体，遇到单独的 ↓ 停下并返回真（继续下一个 case，不再执行本 case 余下的语句）
+    ↑ execswitchbody body ↓,r ↑{
+        r=0 i=0
+        while (i<len(body))*(r==0){
+            if 树.nodes[body[i]][0]=="落"{r=1} else{execstmt(body[i])}
+            i↑
+        }
+    }
+
+
     ↑ createinst ty ↓,loc ↓,r ↑{
         r=newstructrep(ty)
         parts=[] cur=ty
@@ -2402,7 +2488,7 @@ struct 运行↑支持.支持{
             else ek=="对"{slotsofop(t[4])}
             else ek=="箭"{arrowop(t[4],0)}
             else{evaluateexpr(t[4])}
-        } else k=="若"{choiceop(t)}
+        } else k=="若"{choiceop(t)} else k=="开关"{switchop(t)}
         else k=="当"{loopop(t)}
         else k=="函"{declarefn(t[4])}
         else k=="构"{declareall(t[4])}
@@ -2574,10 +2660,11 @@ struct 运行↑支持.支持{
 
 
     ↑ resolvepath id ↓,r ↑{
-        t=树.nodes[id] dr=0 us=0
+        t=树.nodes[id] dr=0 us=0 uq=0 wk=0
         if len(t)>8{dr=t[8] us=t[9]}  // *p 的层数与 unsafe，语法.rp 中“名”节点的第 8、9 项
-        if t[0]=="取"{r={"name":"","segs":resolvesegs(t[5]),"loc":[t[1],t[6],t[7]],"deref":dr,"unsafe":us}}
-        else{r={"name":t[4],"segs":resolvesegs(t[5]),"loc":[t[1],t[2],t[3]],"deref":dr,"unsafe":us}}
+        if len(t)>10{uq=t[10]} if len(t)>11{wk=t[11]}  // 第 10、11 项是 unique 与 weak
+        if t[0]=="取"{r={"name":"","segs":resolvesegs(t[5]),"loc":[t[1],t[6],t[7]],"deref":dr,"unsafe":us,"unique":uq,"weak":wk}}
+        else{r={"name":t[4],"segs":resolvesegs(t[5]),"loc":[t[1],t[2],t[3]],"deref":dr,"unsafe":us,"unique":uq,"weak":wk}}
     }
 
 

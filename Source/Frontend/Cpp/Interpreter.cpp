@@ -253,10 +253,10 @@ namespace rp {
                 const Expr& operand = *compare->operands[i + 1];
                 Value rhs = evaluate(operand);
                 // 已不成立时仍求值，使其中的箭头总会执行
-                if (runtime.arithmetic(compare->ops[i], lhs, rhs, operand.location).data == Value{0LL}.data) result = false;
+                if (!runtime.truth(runtime.arithmetic(compare->ops[i], lhs, rhs, operand.location), operand.location)) result = false;
                 lhs = std::move(rhs);
             }
-            return {static_cast<long long>(result)};
+            return {result};
         }
         if (auto* chain = std::get_if<ArrowExpr>(&expr.node)) return evaluateArrow(*chain, true);
         if (auto* flow = std::get_if<FlowExpr>(&expr.node)) return evaluateFlow(*flow, true);
