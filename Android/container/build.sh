@@ -39,6 +39,7 @@ clang=$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/clang
 [ -x "$clang" ] || clang=$(echo "$ndk"/toolchains/llvm/prebuilt/*/bin/clang | awk '{print $1}')
 sysroot=$ndk/toolchains/llvm/prebuilt/linux-x86_64/sysroot
 [ -d "$sysroot" ] || sysroot=$(echo "$ndk"/toolchains/llvm/prebuilt/*/sysroot | awk '{print $1}')
+llvmbin=$(dirname "$clang")
 cc="$clang --target=$triple$api --sysroot=$sysroot"
 
 # 执行一步，做完后不再重做；出错时显示日志的末尾（与 gcc/build.sh 相同）
@@ -118,14 +119,17 @@ proot() {
     # 环境里的 CC 压不过，必须用 make 命令行变量传；talloc 靠 pkg-config 找，用 PKG_CONFIG_PATH 指过去。
     # HAS_SWIG/HAS_PYTHON_CONFIG 置空是关掉 python 扩展（要链接 host 的 libpython，交叉编不了）；
     # HAS_LOADER_32BIT 置空关掉 32 位 loader（-m32 与安卓 clang 的 --target 冲突），amd64 根文件系统里基本是 64 位程序。
+    # strip/objcopy/objdump 也换成 NDK 的 llvm 工具：runner 上 host 的 binutils 只认 x86 目标，不认 ARM 的 loader。
     # LOADER_LDFLAGS 整体覆盖：安卓 clang 的 -static 默认是 static PIE，lld 会按映像基址算文件大小，
-    # x86_64 的 loader 地址 0x600000000000 会让输出文件超限报 File too large；loader 是固定地址加载的，强制 -no-pie。地址取自 proot 的 arch.h。
+    # x86_64 的 loader 地址 0x600000000000 会让输出文件超限报 File too large（-no-pie 会被驱动忽略）；
+    # 改让这一条链接用 GNU ld 链成普通 EXEC 小文件。loader 地址取自 proot 的 arch.h。
     PKG_CONFIG_PATH="$output/talloc-install/lib/pkgconfig" \
         make -C "$sources/proot/src" -j"$jobs" \
         CC="$cc" CFLAGS="-O2 -w -I$output/talloc-install/include" \
         LDFLAGS="-L$output/talloc-install/lib -static" \
         HAS_SWIG= HAS_PYTHON_CONFIG= HAS_LOADER_32BIT= \
-        LOADER_LDFLAGS="-static -nostdlib -no-pie -Wl,--build-id=none,-Ttext=$loader_addr,-z,noexecstack" >/dev/null
+        LOADER_LDFLAGS="-static -nostdlib -fuse-ld=bfd -Wl,--build-id=none,-Ttext=$loader_addr,-z,noexecstack" \
+        STRIP="$llvmbin/llvm-strip" OBJCOPY="$llvmbin/llvm-objcopy" OBJDUMP="$llvmbin/llvm-objdump" >/dev/null
     cp "$sources/proot/src/proot" "$output/libproot.so"
 }
 
