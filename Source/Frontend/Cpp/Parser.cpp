@@ -1379,28 +1379,46 @@ namespace rp {
                 return library ? nullptr : find(sharedLibrary<false>());
             }
 
-            // 第一次用到时解析，之后各个程序共用。内容在 Library 目录中，按清单逐个文件解析
+            // 第一次用到时解析，之后各个程序共用。内容在 Library 目录中：各文件先登记其中的 extern "cpp" 块，
+            // 再拼成一份一次解析（函数体在全部声明登记完后才解析，所以基本库内部可以互相调用，与清单次序无关）
             template <bool isBasic>
             static const Library& sharedLibrary() {
                 static const auto parsed = [] {
                     auto result = std::make_unique<std::pair<Library, Program>>();
                     const std::filesystem::path directory = libraryDirectory();
+                    std::string joined;
+                    std::vector<std::pair<std::string, std::string>> originals;  // 路径、原文（出错时定位用）
+                    std::vector<int> starts;                                     // 各文件在拼成的一份中的起始行
+                    int line = 1;
                     for (const std::string& file : isBasic ? basicLibraryFiles : extraLibraryFiles) {
                         const std::filesystem::path path = directory / file;
                         std::ifstream input(path, std::ios::binary);
                         if (!input) throw std::logic_error("找不到标准库文件 " + path.string() + "，可以用环境变量 RP_LIBRARY_DIR 指定 Library 目录");
-                        const std::string source{std::istreambuf_iterator<char>(input), {}};
+                        std::string source{std::istreambuf_iterator<char>(input), {}};
                         const std::string cleaned = registerLibraryText(source, directory.string());
-                        try {
-                            Parser parser(cleaned, &result->first);
-                            parser.basic = isBasic;
-                            Program chunk = parser.run();
-                            result->second.insert(result->second.end(), std::make_move_iterator(chunk.begin()), std::make_move_iterator(chunk.end()));
-                        } catch (const Error& error) {
-                            std::ostringstream message;
-                            report(message, {{path.string(), source}}, error);
-                            throw std::logic_error(message.str());
+                        originals.push_back({path.string(), source});
+                        starts.push_back(line);
+                        int lines = 0;
+                        for (const char c : cleaned) lines += c == '\n';
+                        joined += cleaned;
+                        if (!cleaned.empty() && cleaned.back() != '\n') {
+                            joined += '\n';
+                            ++lines;
                         }
+                        line += lines;
+                    }
+                    try {
+                        Parser parser(joined, &result->first);
+                        parser.basic = isBasic;
+                        result->second = parser.run();
+                    } catch (const Error& error) {
+                        // 拼成的一份里的行号换算回出错的那个文件
+                        size_t at = 0;
+                        for (size_t i = 0; i < starts.size(); ++i) if (starts[i] <= error.location.line) at = i;
+                        const Error located{{error.location.line - starts[at] + 1, error.location.column, 0}, error.what()};
+                        std::ostringstream message;
+                        report(message, {{originals[at].first, originals[at].second}}, located);
+                        throw std::logic_error(message.str());
                     }
                     return result;
                 }();
