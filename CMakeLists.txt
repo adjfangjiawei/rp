@@ -43,8 +43,7 @@ rp_unity(${CMAKE_BINARY_DIR}/RpUnityParser.cpp
     ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Parser.cpp)
 # 有 clang 生成支持 IR 时，CppParser/Error 由支持原生对象提供（见 lib 的条件），这里只编生成器与解释器；
 # 没有支持对象时用 Full 版自带这两个文件，运行时两组也只在那种情况下才编
-rp_unity(${CMAKE_BINARY_DIR}/RpUnityCodegen.cpp
-    ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/CodeGenerator.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Interpreter.cpp)
+# CodeGenerator.cpp 与 Interpreter.cpp 不合并：各自一个翻译单元，并行编译互不等待（合并时串行约多花一秒）
 rp_unity(${CMAKE_BINARY_DIR}/RpUnityCodegenFull.cpp
     ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/CodeGenerator.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Interpreter.cpp
     ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/CppParser.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Error.cpp)
@@ -57,12 +56,13 @@ rp_unity(${CMAKE_BINARY_DIR}/RpUnityRuntimeB.cpp
 rp_unity(${CMAKE_BINARY_DIR}/RpUnityBackend.cpp
     ${CMAKE_SOURCE_DIR}/Source/Backend/Compile.cpp ${CMAKE_SOURCE_DIR}/Source/Backend/Link.cpp
     ${CMAKE_SOURCE_DIR}/Source/Backend/Process.cpp)
-rp_unity(${CMAKE_BINARY_DIR}/RpSupportUnity.cpp
-    ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Bytes.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Cpp.cpp
-    ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/CppParser.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Error.cpp
-    ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Host.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Runtime.cpp
-    ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Value.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/RuntimeApi.cpp
-    ${CMAKE_SOURCE_DIR}/Source/Backend/Process.cpp ${CMAKE_BINARY_DIR}/BridgeText.cpp)
+rp_unity(${CMAKE_BINARY_DIR}/RpSupportUnityA.cpp
+    ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Bytes.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Value.cpp
+    ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Runtime.cpp ${CMAKE_SOURCE_DIR}/Source/Backend/Process.cpp)
+rp_unity(${CMAKE_BINARY_DIR}/RpSupportUnityB.cpp
+    ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Cpp.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/CppParser.cpp
+    ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Error.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Host.cpp
+    ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/RuntimeApi.cpp ${CMAKE_BINARY_DIR}/BridgeText.cpp)
 
 # 标准库用 rp 和 extern "cpp" 写成，由 rpembed 嵌入。后面列出的较大，另成一部分，用到时才解析；
 # 基结构体所在的文件在前，C++ 部分只能使用排在前面的
@@ -100,29 +100,34 @@ if(NOT RP_EMIT_CLANG AND RP_CLANG)
 endif()
 set(RP_SUPPORT_IR_FILES)
 if(RP_EMIT_CLANG)
-    # 支持代码里 cppBridge 的定义（真实 Bridge.h 内容），由 rpembed 生成，编进用户程序时保证自包含
+    # 支持代码里 cppBridge 的定义（真实 Bridge.h 内容），由 GenBridgeText.cmake 生成，编进用户程序时保证自包含；
+    # 不经 rpembed：支持 IR 的生成从配置完就能开始，不必等 rpembed 先编出来（嵌 IR 仍用 rpembed）
     add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/BridgeText.cpp
-        COMMAND ${RP_EMBED} --bridge-text ${CMAKE_BINARY_DIR}/BridgeText.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Bridge.h
-        DEPENDS ${RP_EMBED} ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Bridge.h VERBATIM)
-    # 支持文件（含 Process.cpp 与生成的 BridgeText.cpp）合并为一个翻译单元编 IR：头文件只解析一次，标准库模板实例也只生成一份
-    # （原来每个模块各带一份相同的 weak_odr 实例，IR 共 32MB；合并后模块间自动去重）
-    set(ir ${CMAKE_BINARY_DIR}/support/RpSupport.ll)
-    list(APPEND RP_SUPPORT_IR_FILES ${ir})
-    add_custom_command(OUTPUT ${ir}
-        COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/support
-        COMMAND ${RP_EMIT_CLANG} -std=c++20 -O0 -w -fPIC -DRP_BRIDGE_LIGHT=1 -emit-llvm -S -I${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp -I${CMAKE_SOURCE_DIR}/Source/Backend ${CMAKE_BINARY_DIR}/RpSupportUnity.cpp -o ${ir}
-        DEPENDS ${CMAKE_BINARY_DIR}/RpSupportUnity.cpp ${RP_CPP_SUPPORT_SOURCES} ${RP_CPP_SUPPORT_HEADERS} VERBATIM)
-    # 种子库里的支持代码原生对象直接由同一份 IR 编译：前端只解析一次（实测 IR 到对象约 1.7s，
-    # 而原生编译这组文件约 6.7s）。IR 带 -fPIC，编入用户程序时按位置无关代码生成，无语义差别
-    set(RP_SUPPORT_OBJECT ${CMAKE_BINARY_DIR}/support/RpSupport.o)
-    add_custom_command(OUTPUT ${RP_SUPPORT_OBJECT}
-        COMMAND ${RP_EMIT_CLANG} -O0 -fPIC -c ${ir} -o ${RP_SUPPORT_OBJECT}
-        DEPENDS ${ir} VERBATIM)
-    set_source_files_properties(${RP_SUPPORT_OBJECT} PROPERTIES GENERATED TRUE)
+        COMMAND ${CMAKE_COMMAND} -DRP_BRIDGE_IN=${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Bridge.h
+            -DRP_BRIDGE_OUT=${CMAKE_BINARY_DIR}/BridgeText.cpp
+            -P ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/GenBridgeText.cmake
+        DEPENDS ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/GenBridgeText.cmake ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Bridge.h VERBATIM)
+    # 支持代码分成 A/B 两个合并翻译单元编 IR（分组同下面无单独支持对象时的 RuntimeA/RuntimeB，互不依赖）：
+    # 两份 IR 并行生成、并行编成原生对象，后端按模块逐个编译链接（compileIrModules），语义与单个合并模块相同；
+    # 代价是两模块各带一份 weak_odr 模板实例，IR 总量略大。种子库里的原生对象直接由同一份 IR 编译：
+    # 前端只解析一次（实测 IR 到对象约 1.7s，而原生编译这组文件约 6.7s）。IR 带 -fPIC，编入用户程序时按位置无关代码生成，无语义差别
+    set(RP_SUPPORT_IRS ${CMAKE_BINARY_DIR}/support/RpSupportA.ll ${CMAKE_BINARY_DIR}/support/RpSupportB.ll)
+    list(APPEND RP_SUPPORT_IR_FILES ${RP_SUPPORT_IRS})
+    set(RP_SUPPORT_OBJECTS ${CMAKE_BINARY_DIR}/support/RpSupportA.o ${CMAKE_BINARY_DIR}/support/RpSupportB.o)
+    foreach(rp_support_part A B)
+        add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/support/RpSupport${rp_support_part}.ll
+            COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/support
+            COMMAND ${RP_EMIT_CLANG} -std=c++20 -O0 -w -fPIC -DRP_BRIDGE_LIGHT=1 -emit-llvm -S -I${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp -I${CMAKE_SOURCE_DIR}/Source/Backend ${CMAKE_BINARY_DIR}/RpSupportUnity${rp_support_part}.cpp -o ${CMAKE_BINARY_DIR}/support/RpSupport${rp_support_part}.ll
+            DEPENDS ${CMAKE_BINARY_DIR}/RpSupportUnity${rp_support_part}.cpp ${RP_CPP_SUPPORT_SOURCES} ${RP_CPP_SUPPORT_HEADERS} VERBATIM)
+        add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/support/RpSupport${rp_support_part}.o
+            COMMAND ${RP_EMIT_CLANG} -O0 -fPIC -c ${CMAKE_BINARY_DIR}/support/RpSupport${rp_support_part}.ll -o ${CMAKE_BINARY_DIR}/support/RpSupport${rp_support_part}.o
+            DEPENDS ${CMAKE_BINARY_DIR}/support/RpSupport${rp_support_part}.ll VERBATIM)
+    endforeach()
+    set_source_files_properties(${RP_SUPPORT_OBJECTS} PROPERTIES GENERATED TRUE)
 endif()
-# 宿主用支持代码原生对象（RP_SUPPORT_OBJECT）时，cppBridge 由支持代码里的 BridgeText.cpp 定义，
+# 宿主用支持代码原生对象（RP_SUPPORT_OBJECTS）时，cppBridge 由支持代码里的 BridgeText.cpp 定义，
 # 这里不再传 Bridge.h，避免重复定义；其余情况仍由 SupportIR.cpp 定义
-if(RP_SUPPORT_OBJECT AND NOT CMAKE_CROSSCOMPILING)
+if(RP_SUPPORT_OBJECTS AND NOT CMAKE_CROSSCOMPILING)
     set(RP_SUPPORT_IR_BRIDGE)
 else()
     set(RP_SUPPORT_IR_BRIDGE ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Bridge.h)
@@ -134,12 +139,13 @@ add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/SupportIR.cpp
 find_package(Threads REQUIRED)
 
 # 用 C++ 写的前端：把 rp 的源码变成 LLVM IR，或者解释执行
-if(RP_SUPPORT_OBJECT AND NOT CMAKE_CROSSCOMPILING)
+if(RP_SUPPORT_OBJECTS AND NOT CMAKE_CROSSCOMPILING)
     add_library(rp STATIC
         Source/Frontend/Cpp/Lexer.cpp
         ${CMAKE_BINARY_DIR}/RpUnityParser.cpp
-        ${CMAKE_BINARY_DIR}/RpUnityCodegen.cpp
-        ${RP_SUPPORT_OBJECT}
+        Source/Frontend/Cpp/CodeGenerator.cpp
+        Source/Frontend/Cpp/Interpreter.cpp
+        ${RP_SUPPORT_OBJECTS}
         ${CMAKE_BINARY_DIR}/SupportIR.cpp
     )
 else()
@@ -244,21 +250,18 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND NOT MSVC AND NOT CMAKE_CROSSCOMPIL
     add_custom_target(rp_seed_pch DEPENDS ${RP_SEED_PCH})
     foreach(rp_pch_source
         Source/Frontend/Cpp/Lexer.cpp
-        ${CMAKE_BINARY_DIR}/RpUnityParser.cpp ${CMAKE_BINARY_DIR}/RpUnityCodegen.cpp
+        ${CMAKE_BINARY_DIR}/RpUnityParser.cpp Source/Frontend/Cpp/CodeGenerator.cpp Source/Frontend/Cpp/Interpreter.cpp
         ${CMAKE_BINARY_DIR}/RpUnityCodegenFull.cpp
         ${CMAKE_BINARY_DIR}/RpUnityRuntimeA.cpp ${CMAKE_BINARY_DIR}/RpUnityRuntimeB.cpp)
         set_property(SOURCE ${rp_pch_source} PROPERTY COMPILE_OPTIONS -include-pch ${RP_SEED_PCH})
     endforeach()
     set_property(SOURCE ${CMAKE_BINARY_DIR}/SupportIR.cpp APPEND PROPERTY COMPILE_OPTIONS -include-pch ${RP_SEED_PCH})
-    foreach(rp_pch_source Source/Frontend/Cpp/Main.cpp Source/Frontend/Cpp/Run.cpp ${CMAKE_BINARY_DIR}/RpUnityEmbed.cpp)
+    foreach(rp_pch_source Source/Frontend/Cpp/Main.cpp Source/Frontend/Cpp/Run.cpp)
         set_property(SOURCE ${rp_pch_source} PROPERTY COMPILE_OPTIONS -fPIC -include-pch ${RP_SEED_PCH})
     endforeach()
     add_dependencies(rp rp_seed_pch)
     add_dependencies(rpc rp_seed_pch)
     add_dependencies(rprun rp_seed_pch)
-    if(TARGET rpembed)
-        add_dependencies(rpembed rp_seed_pch)
-    endif()
 endif()
 
 # rpc-rp：用 rp 写的版本，不含 C++ 写的前端。先由 rpc 编译出 rpc-rp0，再由 rpc-rp0 编译出 rpc-rp，因此它是由自己编译的。

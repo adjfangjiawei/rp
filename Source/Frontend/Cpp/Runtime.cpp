@@ -887,6 +887,7 @@ namespace rp {
         const auto used = std::abs(stack - reinterpret_cast<std::intptr_t>(&here));
         if (frames.size() >= deepest || used > stackSize) throw Error(location, "函数调用嵌套过深");
         Frame frame{scope, {}, {}, location, epoch, removals, std::move(self)};
+        frame.id = nextEpoch();  // 全局计数，每次激活都不同，局部变量的缓存按它认激活
         for (Argument& argument : arguments) {
             frame.locals.emplace(argument.name, argument.cell);
             if (argument.output) frame.outputs.push_back(std::move(argument));
@@ -1424,7 +1425,9 @@ namespace rp {
             bool ok = path.cachedKind == 4;
             if (!ok && !frames.empty()) {
                 const Frame& frame = frames.back();
-                if (path.cachedScope == frame.scope) {
+                if (path.cachedKind == 5) {
+                    ok = path.cachedFrame == frame.id;  // 同一次激活里的局部变量
+                } else if (path.cachedScope == frame.scope) {
                     if (path.cachedKind == 3) {
                         const auto held = path.cachedSelf.lock();
                         ok = held && held.get() == frame.self.get();
@@ -1445,6 +1448,7 @@ namespace rp {
         if (it == scope.end() || !it->second) {
             // 不更新 epoch：epoch 命中时要求缓存槽非空，见上
             path.cachedKind = 0;
+            path.cachedFrame = 0;
             path.cachedScope = nullptr;
             path.cachedSelf.reset();
             return nullptr;
@@ -1452,6 +1456,7 @@ namespace rp {
         path.cached = &it->second;  // 元素的地址在移除之前不变
         path.epoch = epoch;
         path.cachedKind = 0;
+        path.cachedFrame = 0;
         path.cachedScope = nullptr;
         path.cachedSelf.reset();
         if (!path.name.empty() && path.name.back() == '#') {
@@ -1462,7 +1467,8 @@ namespace rp {
         } else if (!frames.empty()) {
             const Frame& frame = frames.back();
             if (&scope == &frame.locals) {
-                // 局部变量随调用变化，只用 epoch 缓存
+                path.cachedKind = 5;  // 只在同一次激活里有效（按 frame.id 认）
+                path.cachedFrame = frame.id;
             } else if (frame.self && &scope == &frame.self->fields) {
                 path.cachedKind = 3;
                 path.cachedScope = frame.scope;

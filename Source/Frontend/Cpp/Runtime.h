@@ -300,6 +300,7 @@ namespace rp {
             unsigned long long epoch;  // 调用者的，返回时若没有移除过变量就恢复
             unsigned long long removals;
             std::shared_ptr<Struct> self;  // 结构体的函数的当前实例
+            unsigned long long id = 0;     // 这次激活的编号，路径的局部变量缓存按它认激活
         };
         std::deque<Frame> frames;  // 地址不变
         std::intptr_t stack;       // 建立时的栈位置
