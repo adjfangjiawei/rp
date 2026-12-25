@@ -279,6 +279,43 @@ namespace rp {
             }
             code += "//[[rp-inst]]\n" + inst + "[[maybe_unused]] static const bool rp_registered_inst = [] { " + instRegistrations + "return true; }();\n//[[rp-inst-end]]\n";
         }
+        // 运行期特化的预编译实例化：模板参数在运行期才知道（如 specialize 的实参来自输入）时，
+        // 不能在运行期编译、也不报错——这里预先为 rp 的几种基本类型各编一份，运行期按写出的类型查表；
+        // 查不到时退到下面的通用实例化（B 组、A 组）。这一段编不出来时去掉它重试，不影响其余部分。
+        {
+            std::string common = "//[[rp-common]]\n";
+            std::string commonRegistrations;
+            std::set<std::string> seenCommon;
+            size_t number = 0;
+            for (size_t i = 0; i < block.functions.size(); ++i) {
+                const CppFunction& function = block.functions[i];
+                if (!function.isTemplate || function.isDeduced) continue;
+                if (function.kind != CppFunction::Function && function.kind != CppFunction::Class) continue;
+                bool usable = false;
+                for (const CppFunction::Parameter& parameter : function.parameters) {
+                    if (parameter.pack) { usable = false; break; }
+                    if (!parameter.isType && parameter.fallback.empty()) { usable = false; break; }
+                    if (parameter.isType) usable = true;
+                }
+                if (!usable) continue;
+                for (const char* type : {"long long", "int", "double", "bool", "std::string"}) {
+                    std::vector<std::string> types;
+                    for (const CppFunction::Parameter& parameter : function.parameters)
+                        types.push_back(parameter.isType ? type : parameter.fallback);
+                    bool complete = false;
+                    const std::string written = function.argumentsOf(types, complete);
+                    if (!complete) continue;
+                    const std::string key = "S:" + written;
+                    if (!seenCommon.insert(std::to_string(i) + '\0' + key).second) continue;
+                    const std::string tag = "m" + std::to_string(number++);
+                    common += cppEntry(function, i, "<" + written + ">", true, "", tag);
+                    commonRegistrations += regist(i, key, "rp_call_" + std::to_string(i) + tag);
+                }
+            }
+            common += "[[maybe_unused]] static const bool rp_registered_common = [] { " + commonRegistrations + "return true; }();\n";
+            common += "//[[rp-common-end]]\n";
+            code += common;
+        }
         // 转发式通用实例化（A）：参数都取 rp::value，函数体不接受时运行期报错，这一段本身总能编出来
         for (size_t i = 0; i < block.functions.size(); ++i) {
             const CppFunction& function = block.functions[i];

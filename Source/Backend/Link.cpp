@@ -144,7 +144,8 @@ namespace rp::backend {
                 arguments.insert(arguments.end(), extra.begin(), extra.end());
                 arguments.insert(arguments.end(), {"-c", source.string(), "-o", object.string()});
                 // 某一类实例化编不出来时去掉那一段再编：先去签名式通用实例化（//[[rp-generic-b]] …），
-                // 再去编译时定的具体实例化（//[[rp-inst]] …），留固定参数的函数和转发式通用实例化
+                // 再去运行期特化的预编译实例化（//[[rp-common]] …），最后去编译时定的具体实例化（//[[rp-inst]] …），
+                // 留固定参数的函数和转发式通用实例化
                 const auto strip = [](std::string& target, const std::string& begin, const std::string& end) {
                     const size_t at = target.find(begin);
                     if (at == std::string::npos) return false;
@@ -173,6 +174,7 @@ namespace rp::backend {
                     if (!found) throw Failure("没有找到 C++ 编译器，编译 extern \"cpp\" 需要 c++、g++ 或 clang++，或用环境变量 RP_CXX 指定");
                     if (failure.empty()) break;
                     bool stripped = strip(text, "//[[rp-generic-b]]\n", "//[[rp-generic-b-end]]\n");
+                    if (!stripped) stripped = strip(text, "//[[rp-common]]\n", "//[[rp-common-end]]\n");
                     if (!stripped) stripped = strip(text, "//[[rp-inst]]\n", "//[[rp-inst-end]]\n");
                     if (!stripped) throw Failure("编译 extern \"cpp\" 失败（" + compiler + "）：" + failure);
                 }

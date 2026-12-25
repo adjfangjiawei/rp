@@ -281,6 +281,7 @@ namespace compiler {
             }
             if (!found) return false;
             if (!strip(text, "//[[rp-generic-b]]\n", "//[[rp-generic-b-end]]\n") &&
+                !strip(text, "//[[rp-common]]\n", "//[[rp-common-end]]\n") &&
                 !strip(text, "//[[rp-inst]]\n", "//[[rp-inst-end]]\n"))
                 return false;
         }
