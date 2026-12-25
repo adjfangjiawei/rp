@@ -29,9 +29,9 @@ ndk=${ANDROID_NDK_HOME:-$(newest "$sdk/ndk")}
 [ -d "$ndk" ] || { echo "找不到 NDK，请设置 ANDROID_NDK_HOME 或 ANDROID_HOME（见 build.sh 开头）" >&2; exit 1; }
 
 case $abi in
-    arm64-v8a)   arch=arm64; triple=aarch64-linux-android ;;
-    armeabi-v7a) arch=armhf; triple=arm-linux-androideabi ;;
-    x86_64)      arch=amd64; triple=x86_64-linux-android ;;
+    arm64-v8a)   arch=arm64; triple=aarch64-linux-android; emu=qemu-aarch64 ;;
+    armeabi-v7a) arch=armhf; triple=arm-linux-androideabi; emu=qemu-arm ;;
+    x86_64)      arch=amd64; triple=x86_64-linux-android; emu=qemu-x86_64 ;;
     *) echo "未知的架构 $abi" >&2; exit 1 ;;
 esac
 clang=$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/clang
@@ -103,8 +103,9 @@ download() {
 talloc() {
     # configure 里的 waf 路径是相对源码目录的（它自己的 cd . 等于不动），在外部 build 目录里会报 waf not found，必须在源码目录内构建
     cd "$sources/talloc"
+    command -v "$emu" >/dev/null || { echo "找不到 $emu，请安装 qemu-user（configure 的交叉执行检查要用它跑测试程序）" >&2; exit 1; }
     CC="$cc" CFLAGS="-O2 -w" LDFLAGS="-static" \
-        ./configure --prefix="$output/talloc-install" --host=$triple --disable-python --disable-rpath < /dev/null
+        ./configure --prefix="$output/talloc-install" --cross-compile --cross-execute=$emu --disable-python --disable-rpath < /dev/null
     make -j"$jobs" >/dev/null
     make install >/dev/null
 }
