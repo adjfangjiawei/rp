@@ -179,7 +179,7 @@ struct 运行↑支持.支持{
 
     ↑ isinside place ↓,r ↑{
         r=place["json"]!=0
-        if (r==0)&&(place["cell"]!=none){r=place["cell"][1]!=0}
+        if (r==false)&&(place["cell"]!=none){r=place["cell"][1]!=0}
     }
 
 
@@ -854,7 +854,7 @@ struct 运行↑支持.支持{
             if isstr(arg)==false{fail(loc,"member() 的参数应为成员的名字，不能是"+typenameof(arg))}
             chain=[] cur=ty
             while cur!=none{chain←←←cur cur=cur["base"]}
-            introduced=none ispublic=0 ci=len(chain)-1
+            introduced=none ispublic=false ci=len(chain)-1
             while ci>=0{
                 part=chain[ci]
                 if has(part["methods"],arg){

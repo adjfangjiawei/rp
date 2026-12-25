@@ -95,7 +95,7 @@ struct 解析{
 
     // 有左侧写着 ↑ 的公有成员，如 ↑ 面积 c ↓,r ↑{…}，或单独一行的 ↑。这样的文件是模块，直接执行时也按模块解析
     ismodulefile r ↑{
-        level=0 r=0 i=0 while (r==0)&&(kinds[i]!="尾"){
+        level=0 r=false i=0 while (r==false)&&(kinds[i]!="尾"){
             s=signs[i] if (s==")")||(s=="]")||(s=="}"){level↓} else (s=="(")||(s=="[")||(s=="{"){level↑} else (s=="↑")&&(level==0){
                 first=i==0 if first==false{first=ends[i-1]!=rows[i]} r=first&&((rows[i+1]!=rows[i])||((kinds[i+1]=="词")&&spaces[i+1]))
             } i↑
