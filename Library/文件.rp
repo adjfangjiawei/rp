@@ -233,8 +233,6 @@ namespace library {
         check(problem, "建立目录", path);
     }
 
-    // 去掉多余的 . .. 和 /，不查看磁盘
-    std::string normpath(const std::string& path) { return std::filesystem::path(path).lexically_normal().string(); }
     // 从根目录开始、不经过符号链接的路径。路径必须存在
     std::string realpath(const std::string& path) {
         std::error_code problem;
@@ -253,7 +251,7 @@ namespace library {
 }  // namespace library
 
 exportrp library::input, library::read, library::readbytes, library::write, library::appendFile as append;
-exportrp library::stat, library::files, library::removeFile as delete, library::moveFile as move, library::mkdir, library::normpath, library::realpath, library::_map, library::_identity;
+exportrp library::stat, library::files, library::removeFile as delete, library::moveFile as move, library::mkdir, library::realpath, library::_map, library::_identity;
 }
 
 exists path ↓,r ↑{r=stat(path)!=none}
@@ -263,10 +261,23 @@ isdir path ↓,r ↑{r=_kind(path,"目录")}
 filesize path ↓,r ↑{s=stat(path) if s=none{error("文件 '"+path+"' 不存在")} r=s.size}
 copy from ↓,to ↓{write(to,readbytes(from))}
 
+// 路径规范化（只在字符串上化简，不看磁盘）：去掉冗余的 / 与 .，.. 往回消，相对路径开头的 .. 保留
+normpath path ↓,r ↑{
+    _text(path) p=split(path,"/") out=[] abs=false trail=0
+    if len(path){abs=path[0]=="/" trail=path[len(path)-1]=="/"}
+    if len(p)>1{if p[len(p)-1]=="."{trail=1}}
+    while i:0→len(p){
+        if (p[i]!=".")&&(p[i]!=""){
+            if p[i]==".."{if (len(out)>0)&&(last(out)!=".."){out→→} else abs==false{out←←←".."}} else{out←←←p[i]}
+        }
+    }
+    r=join(out,"/") if abs{r="/"+r} if trail&&(len(r)>0)&&(r[len(r)-1]!="/"){r=r+"/"}
+}
+
 // 路径的各个部分：最后一个 / 之前和之后，以及扩展名（含点号）
 basename path ↓,r ↑{r=last(split(path,"/"))}
 dirname path ↓,r ↑{p=split(path,"/") if len(p)=1{r="."} else{r=join(p→→,"/") if r=""{r="/"}}}
-extname path ↓,r ↑{p=split(basename(path),".") r="" if (len(p)>1)*(p[0]!=""){r="."+last(p)}}
+extname path ↓,r ↑{p=split(basename(path),".") r="" if (len(p)>1)&&(p[0]!=""){r="."+last(p)}}
 
 // xlsx 得到工作簿，见 工作簿.rp；其他文件得到字节。mmap 的结果与文件相连，修改它就是修改文件
 _isbook path ↓,r ↑{r=_in(lower(extname(path)),{".xlsx",".xlsm"})}

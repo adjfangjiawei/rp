@@ -7,15 +7,16 @@ import java.io.OutputStream;
 import java.io.Reader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-/** 执行 rp 程序：编辑器本身、它的插件、检查和用户的程序。各是一个有名字的进程，因此可以随时停止，出错时互不影响。 */
+/**
+ * 执行 rp 程序：编辑器本身、它的插件、检查和用户的程序。各是一个有名字的进程，因此可以随时停止，出错时互不影响。
+ * 执行的是 librpc-rp.so（用 rp 写的 rpc-rp，带有 LLVM）：它把程序编译成机器码后执行，相同的程序结果留在缓存中，不必重新编译。
+ */
 final class Runner {
     interface Listener {
         /** 处理完才返回，这样输出过快时程序会停下来等待 */
@@ -34,13 +35,13 @@ final class Runner {
         }
     }
 
-    private final String interpreter;
+    private final String program;
     private final Map<String, String> environment;
     private final Listener listener;
     private final Map<String, Running> running = new HashMap<>();
 
-    Runner(String interpreter, Map<String, String> environment, Listener listener) {
-        this.interpreter = interpreter;
+    Runner(String program, Map<String, String> environment, Listener listener) {
+        this.program = program;
         this.environment = environment;
         this.listener = listener;
     }
@@ -54,9 +55,7 @@ final class Runner {
     synchronized void start(String name, File directory, List<String> arguments) throws IOException {
         if (running.containsKey(name)) throw new IOException(name + " 已经在运行");
         List<String> command = new ArrayList<>();
-        command.add(interpreter);
-        // 手机上的 rpc 还没有 LLVM，只能解释执行
-        if (Collections.disjoint(arguments, Arrays.asList("--check", "--emit-llvm", "--functions"))) command.add("--interpret");
+        command.add(program);  // rpc-rp 不必加 --interpret：它没有解释器，运行即编译后执行（--check、--emit-llvm 等也可直接用）
         command.addAll(arguments);
         ProcessBuilder builder = new ProcessBuilder(command).directory(directory).redirectErrorStream(true);
         builder.environment().putAll(environment);

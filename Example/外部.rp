@@ -48,3 +48,17 @@ c=extern "cpp"{
     exportrp limit;
 }
 print c.limit.specialize("T"=int)(120,0,100) print c.limit.specialize("T"=double)(2.5,0,1)
+
+// 运行期特化：类型名来自输入，编译时定不下来。用编译时预编译好的实例化在运行时执行，
+// 不在运行时编译，也不需要 C++ 编译器（导出的独立应用里同样可用）。
+t=input("类型名（int、double、string）：")
+w=extern "cpp"{
+    template <class T> T twice(T x) { return x + x; }
+    exportrp twice;
+}
+f=w.twice.specialize("T"=t)
+if t="int" { print f(21) } else if t="double" { print f(1.5) } else { print f("你好") }
+
+// 运行期推断：参数类型由输入的值决定，编译时不知道，同样用预编译的通用实例化执行
+print w.twice(int(input("一个整数：")))
+print w.twice(input("一句话："))

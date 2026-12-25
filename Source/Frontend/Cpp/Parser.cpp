@@ -27,13 +27,14 @@ namespace rp {
         };
 
         constexpr OperatorInfo operators[] = {
-            {"==", BinaryOp::Equal, 1},     {"!=", BinaryOp::NotEqual, 1}, {"<", BinaryOp::Less, 2},
-            {"<=", BinaryOp::LessEqual, 2}, {">", BinaryOp::Greater, 2},   {">=", BinaryOp::GreaterEqual, 2},
-            {"+", BinaryOp::Add, 3}, {"-", BinaryOp::Sub, 3}, {"*", BinaryOp::Mul, 4},
-            {"/", BinaryOp::Div, 4},        {"//", BinaryOp::IntDiv, 4},   {"%", BinaryOp::Mod, 4},
+            {"||", BinaryOp::Or, 0},         {"&&", BinaryOp::And, 1},
+            {"==", BinaryOp::Equal, 2},     {"!=", BinaryOp::NotEqual, 2}, {"<", BinaryOp::Less, 3},
+            {"<=", BinaryOp::LessEqual, 3}, {">", BinaryOp::Greater, 3},   {">=", BinaryOp::GreaterEqual, 3},
+            {"+", BinaryOp::Add, 4}, {"-", BinaryOp::Sub, 4}, {"*", BinaryOp::Mul, 5},
+            {"/", BinaryOp::Div, 5},        {"//", BinaryOp::IntDiv, 5},   {"%", BinaryOp::Mod, 5},
         };
 
-        constexpr int comparison = 2;  // < <= > >= 的优先级
+        constexpr int comparison = 3;  // < <= > >= 的优先级
 
         const OperatorInfo* findOperator(const Token& token) {
             for (const OperatorInfo& info : operators) {
@@ -75,6 +76,9 @@ namespace rp {
             std::map<std::filesystem::path, Module> loaded;
             Program pending;  // 建立实例的语句，被依赖的模块在前
             std::vector<std::filesystem::path> files = {};  // 项目中的其他文件，不必写 import
+            std::map<std::string, std::shared_ptr<StructDef>> named{};       // 命名的模块：全名到定义，可由多个文件共同声明
+            std::map<std::string, std::string> namedVariable{};              // 根模块的全名到保存实例的变量
+            std::set<std::string> views{};                                   // 已生成“子模块实例”取值的变量
         };
 
         class Parser {
@@ -187,6 +191,7 @@ namespace rp {
             enum class Mode { Normal, Loop, Branch };
             Mode mode = Mode::Normal;
             bool inTuple = false;  // 正在解析元组的一项，且不在其中的括号内
+            int switchCases = 0;   // 解析 switch 的 case 体时为 1，体中单独一行的 ↓ 是落入下一个 case
             int parentheses = 0;  // 所在的括号层数
             bool inMember = false;  // 正在解析结构体变量的初值
 
@@ -208,6 +213,8 @@ namespace rp {
                 const Scope* parent = nullptr;
                 const StructDef* structure = nullptr;  // 结构体的作用域
                 std::map<std::string, Entity> names;
+                std::set<std::string> removed;       // 被 unimport 失效的名字
+                std::set<std::string> removedPaths;  // 被 unimport 失效的全名，如 hello.hello
             };
 
             // 调用可以先于定义，因此全部解析完后才查找。退回重新解析时，作废的调用随之释放
@@ -253,6 +260,8 @@ namespace rp {
             }
 
             void mention(const std::string& name, Location location) {
+                for (const Scope* part = scope; part; part = part->parent)
+                    if (part->removed.count(name)) throw Error(location, "'" + name + "' 已被 unimport，不能使用");
                 variables.insert(name);
                 if (mentioned.names.insert(name).second) mentioned.order.push_back({name, {}, location});
             }
@@ -304,6 +313,11 @@ namespace rp {
             Entity entityAt(size_t offset, size_t& length) const {
                 length = 0;
                 if (!isVariable(peek(offset))) return {};
+                const std::string& first = peek(offset).text;
+                for (const Scope* part = scope; part; part = part->parent)
+                    if (part->removed.count(first))
+                        throw Error(peek(offset).location, "'" + first + "' 已被 unimport，不能使用");
+                std::string dotted = first;
                 Entity entity = find(peek(offset).text, scope);
                 length = 1;
                 while ((entity.isType() || entity.isModule()) && peek(offset + length).is(".") && peek(offset + length + 1).kind == TokenKind::Word) {
@@ -317,6 +331,10 @@ namespace rp {
                         throw Error(peek(offset + length + 1).location, "枚举 " + entity.enumeration->name + " 中没有 '" + name + "'");
                     }
                     if (!nested) break;
+                    dotted += "." + name;
+                    for (const Scope* part = scope; part; part = part->parent)
+                        if (part->removedPaths.count(dotted))
+                            throw Error(peek(offset + length + 1).location, "'" + dotted + "' 已被 unimport，不能使用");
                     entity = std::move(nested);
                     length += 2;
                 }
@@ -340,6 +358,10 @@ namespace rp {
 
             // 在当前作用域中加入一个定义
             void define(const std::string& name, Entity entity, Location location) {
+                scope->removed.erase(name);
+                for (auto it = scope->removedPaths.begin(); it != scope->removedPaths.end();)
+                    if (*it == name || it->rfind(name + ".", 0) == 0) it = scope->removedPaths.erase(it);
+                    else ++it;
                 auto existing = scope->names.find(name);
                 if (existing != scope->names.end()) {
                     const Entity& old = existing->second;
@@ -399,13 +421,29 @@ namespace rp {
             [[noreturn]] void fail(const std::string& message) const { throw Error(peek().location, message); }
 
             // 解析到 '}' 或文件结尾为止
-            Program parseStatements() {
+            Program parseStatements(bool inSwitch = false) {
+                const int outer = switchCases;
+                switchCases = inSwitch ? 1 : 0;
                 Program statements;
                 while (true) {
                     if (accept(";") || accept(",")) continue;
-                    if (peek().kind == TokenKind::End || peek().is("}")) return statements;
+                    if (peek().kind == TokenKind::End || peek().is("}") || (inSwitch && peek().isWord("case"))) {
+                        switchCases = outer;
+                        return statements;
+                    }
                     if (isImport()) {
                         parseImport();
+                        for (Stmt& stmt : modules->pending) statements.push_back(std::move(stmt));
+                        modules->pending.clear();
+                        continue;
+                    }
+                    if (isUnimport()) {
+                        parseUnimport();
+                        continue;
+                    }
+                    if (isModuleDecl()) {
+                        if (blocks > 0 || inits > 0 || current || structure || !modules) fail("module 只能写在文件的最外层");
+                        parseModuleDecl(nullptr, false);
                         for (Stmt& stmt : modules->pending) statements.push_back(std::move(stmt));
                         modules->pending.clear();
                         continue;
@@ -414,6 +452,57 @@ namespace rp {
                     if (global && parseGlobal()) continue;
                     (global && current ? current->init : statements).push_back(parseStatement());
                 }
+            }
+
+            // 单独一行的 ↓：落入下一个 case
+            Stmt parseFall() {
+                const Location at = next().location;
+                if (peek().is(";")) next();
+                if (peek().kind != TokenKind::End && !peek().is("}") && !peek().isWord("case") && peek().location.line == at.line) {
+                    fail("'↓' 应单独写在一行，表示落到下一个 case");
+                }
+                return {FallStmt{}};
+            }
+
+            // case 的表达式是不是比较（布尔）表达式：是时真值匹配，否则与操作数相等才匹配
+            bool isBooleanExpr(const Expr& expr) const {
+                if (std::holds_alternative<CompareExpr>(expr.node)) return true;
+                if (auto* operation = std::get_if<BinaryExpr>(&expr.node)) {
+                    if (operation->op >= BinaryOp::Equal) return true;
+                    if (operation->op == BinaryOp::Mul || operation->op == BinaryOp::Add || operation->op == BinaryOp::Sub) {
+                        return isBooleanExpr(*operation->lhs) && isBooleanExpr(*operation->rhs);
+                    }
+                }
+                return false;
+            }
+
+            // switch 操作数{case 表达式: 语句…}：第一个匹配的 case 执行，↓ 落入下一个
+            Stmt parseSwitch() {
+                next();  // switch
+                const Mode outerMode = std::exchange(mode, Mode::Branch);
+                ExprPtr value = parseExpression();
+                mode = outerMode;
+                expect("{");
+                SwitchStmt stmt;
+                stmt.value = std::move(value);
+                while (!accept("}")) {
+                    if (peek().kind == TokenKind::End) fail("switch 中应为 'case 表达式:' 或 '}'");
+                    if (!peek().isWord("case")) fail("switch 中应为 'case 表达式:'");
+                    next();
+                    SwitchStmt::Case instance;
+                    const Mode before = std::exchange(mode, Mode::Branch);
+                    instance.conditions.push_back(parseExpression());
+                    while (peek().is("||") || peek().is("|")) {  // case a || b: 任意一个与操作数相等即匹配
+                        next();
+                        instance.conditions.push_back(parseExpression());
+                    }
+                    mode = before;
+                    instance.conditional = instance.conditions.size() == 1 && isBooleanExpr(*instance.conditions.front());
+                    expect(":");
+                    instance.body = parseStatements(true);
+                    stmt.cases.push_back(std::move(instance));
+                }
+                return {std::move(stmt)};
             }
 
             // global a 只是声明；global a↑ 则在声明之后还有语句 a↑，此时返回 false。
@@ -456,6 +545,8 @@ namespace rp {
             }
 
             Stmt parseStatement() {
+                if (isModuleDecl()) fail("module 只能写在文件的最外层");
+                if (peek().isWord("unimport")) fail("unimport 只能写在文件的最外层");
                 if (peek().isWord("print")) {
                     next();
                     return {PrintStmt{parseExpression()}};
@@ -502,6 +593,17 @@ namespace rp {
                     if (!path) throw Error(target->location, "unbind 后应为变量，或变量中的一项，如 unbind a.k");
                     return {BindStmt{std::move(*path), nullptr}};
                 }
+                if (peek().isWord("switch")) return parseSwitch();
+                if (peek().is("↓") && switchCases > 0) return parseFall();
+                if (peek().is("*") || peek().is("**")) return parsePointerAssign();
+                if (peek().isWord("unsafe") || peek().isWord("unique") || peek().isWord("weak")) {
+                    // 后接 *、另一个声明词，或“变量名后接 = / 语句结尾”才是声明；否则是普通标识符（如名为 unique 的方法、变量）
+                    const Token& after = peek(1);
+                    const bool decl = after.is("*") || after.is("**") || after.isWord("unsafe") || after.isWord("unique") || after.isWord("weak") ||
+                                      (isVariable(after) && (peek(2).is("=") || endsStatement(2)));
+                    if (decl) return parsePtrDecl(peek().isWord("unsafe") ? 1 : peek().isWord("unique") ? 2 : 3);
+                }
+                if (peek().isWord("delete") && isVariable(peek(1))) return parseDelete();
                 if (!isVariable(peek())) {
                     // 5→a 这样的语句以值开头，此外只写一个值没有意义
                     const Token& first = peek();
@@ -728,6 +830,16 @@ namespace rp {
                 if (!peek().is("{")) {
                     if (!isVariable(peek())) fail("enum 后应为枚举的名字或 '{'");
                     type->name = next().text;
+                    if (scope->structure) {
+                        const StructDef* outer = scope->structure;
+                        for (const auto& nested : outer->structs)
+                            if (nested->name == type->name) throw Error(location, "结构体 '" + type->name + "' 已定义");
+                        for (const auto& nested : outer->enums)
+                            if (nested->name == type->name) throw Error(location, "枚举 '" + type->name + "' 已定义");
+                        for (const StructDef::Field& field : outer->fields)
+                            if (field.name == type->name) throw Error(location, "'" + type->name + "' 已是结构体的成员");
+                        if (outer->findOwn(type->name)) throw Error(location, "'" + type->name + (outer != module && !outer->isModule ? "' 已是结构体的成员" : "' 已是函数的名字"));
+                    }
                     define(type->name, {nullptr, nullptr, type, {}}, location);
                 }
                 expect("{");
@@ -774,6 +886,16 @@ namespace rp {
                 definition->init.name = peek().text;
                 definition->library = definition->init.library = library;
                 definition->init.location = peek().location;
+                if (scope->structure) {  // 合并声明同一模块的后续文件里重名时 define 看不到前一个，在此一并检查
+                    const StructDef* outer = scope->structure;
+                    for (const auto& nested : outer->structs)
+                        if (nested->name == definition->name) throw Error(peek().location, "结构体 '" + definition->name + "' 已定义");
+                    for (const auto& nested : outer->enums)
+                        if (nested->name == definition->name) throw Error(peek().location, "'" + definition->name + "' 已是枚举的名字");
+                    for (const StructDef::Field& field : outer->fields)
+                        if (field.name == definition->name) throw Error(peek().location, "'" + definition->name + "' 已是结构体的成员");
+                    if (outer->findOwn(definition->name)) throw Error(peek().location, "'" + definition->name + (outer != module && !outer->isModule ? "' 已是结构体的成员" : "' 已是函数的名字"));
+                }
                 define(definition->name, {nullptr, definition, nullptr, {}}, peek().location);
                 index += unnamed ? 3 : 1;
                 if (accept("↑")) {
@@ -816,12 +938,230 @@ namespace rp {
                 for (const auto& method : definition.methods) setMembers(*method, visible);
             }
 
+            // 路径中任何一层被 unimport 失效时报错，如 unimport std.hello 之后写 std.hello.f()
+            void checkRemovedPath(const std::string& first, const Path& path, Location location) const {
+                for (const Scope* part = scope; part; part = part->parent)
+                    if (part->removed.count(first)) throw Error(location, "'" + first + "' 已被 unimport，不能使用");
+                std::string dotted = first;
+                for (const Segment& segment : path.segments) {
+                    if (segment.kind != Segment::Word) break;
+                    dotted += "." + segment.text;
+                    for (const Scope* part = scope; part; part = part->parent)
+                        if (part->removedPaths.count(dotted)) throw Error(location, "'" + dotted + "' 已被 unimport，不能使用");
+                }
+            }
+
+            // 从当前词向前按 token 逐层查点分路径（方法调用的那一段在取值段中一带而过，只有这里看得到），如 hello.hello() 查 hello 与 hello.hello
+            void checkRemovedAhead() const {
+                if (!isVariable(peek())) return;
+                std::string dotted = peek().text;
+                for (const Scope* part = scope; part; part = part->parent)
+                    if (part->removed.count(dotted)) throw Error(peek().location, "'" + dotted + "' 已被 unimport，不能使用");
+                for (size_t step = 0; peek(step + 1).is(".") && peek(step + 2).kind == TokenKind::Word; step += 2) {
+                    dotted += "." + peek(step + 2).text;
+                    for (const Scope* part = scope; part; part = part->parent)
+                        if (part->removedPaths.count(dotted)) throw Error(peek(step + 2).location, "'" + dotted + "' 已被 unimport，不能使用");
+                }
+            }
+
             // ---- 模块 ----
 
             // import 几何、import "lib/几何.rp"，或另起名字：g=import 几何
+            // import std.hello、import std.hello as hello、g=import std.hello：按全名导入命名模块
             bool isImport() const {
                 return peek().isWord("import") || (isVariable(peek()) && peek(1).is("=") && peek(2).isWord("import") &&
                                                      peek(2).location.line == peek().location.line);
+            }
+
+            static std::vector<std::string> splitModulePath(const std::string& dotted) {
+                std::vector<std::string> parts;
+                for (size_t begin = 0;;) {
+                    const size_t dot = dotted.find('.', begin);
+                    parts.push_back(dotted.substr(begin, dot - begin));
+                    if (dot == std::string::npos) return parts;
+                    begin = dot + 1;
+                }
+            }
+
+            static std::string joinModulePath(const std::vector<std::string>& parts, size_t count) {
+                std::string text;
+                for (size_t i = 0; i < count; ++i) {
+                    if (i) text += '.';
+                    text += parts[i];
+                }
+                return text;
+            }
+
+            // 文件像不像模块文件、且最外层声明了根模块 root，如 module std{...}；顶层写着语句的是主程序，不能按模块解析
+            static bool declaresModule(const std::filesystem::path& path, const std::string& root) {
+                std::ifstream input(path, std::ios::binary);
+                if (!input) return false;
+                const std::vector<Token> tokens = tokenize(std::string{std::istreambuf_iterator<char>(input), {}});
+                int depth = 0;
+                bool declared = false;
+                for (size_t i = 0; i + 1 < tokens.size(); ++i) {
+                    const Token& token = tokens[i];
+                    if (token.is("(") || token.is("[") || token.is("{")) ++depth;
+                    if (token.is(")") || token.is("]") || token.is("}")) --depth;
+                    if (depth == 0 && token.isWord("module") && tokens[i + 1].kind == TokenKind::Word && tokens[i + 1].text == root) declared = true;
+                    if (depth == 0 && (token.isWord("print") || token.isWord("while") || token.isWord("if") || token.isWord("else") ||
+                                       token.isWord("json") || token.isWord("global") || token.isWord("bind") || token.isWord("unbind") || token.isWord("delete")))
+                        return false;
+                }
+                return declared;
+            }
+
+            // 把一个按路径找到的模块文件接成全名链上的一环，如 std/hello.rp 接到 std.hello；中间的环节按需建立空模块
+            void attachModuleFile(const std::string& dotted, const std::shared_ptr<StructDef>& definition, const std::string& variable) {
+                const std::vector<std::string> parts = splitModulePath(dotted);
+                std::shared_ptr<StructDef> parent;
+                for (size_t i = 0; i + 1 < parts.size(); ++i) {
+                    const std::string prefix = joinModulePath(parts, i + 1);
+                    auto [entry, inserted] = modules->named.try_emplace(prefix);
+                    if (inserted) {
+                        auto created = std::make_shared<StructDef>();
+                        created->name = created->init.name = parts[i];
+                        created->isModule = true;
+                        created->modulePath = prefix;
+                        created->init.location = {1, 1, 0};
+                        entry->second = created;
+                        if (i == 0) {
+                            const std::string var = "import @" + parts[0];
+                            modules->namedVariable[parts[0]] = var;
+                            modules->pending.push_back({StructStmt{created}});
+                            AssignStmt create;
+                            create.target = Path{var, {}, {1, 1, 0}};
+                            create.value = typedValue({nullptr, created, nullptr, {}}, nullptr, {1, 1, 0});
+                            modules->pending.push_back({std::move(create)});
+                        } else {
+                            parent->structs.push_back(created);
+                            parent->fields.push_back({parts[i], true});
+                            parent->init.members.insert(parts[i]);
+                            for (const auto& method : parent->methods) method->members.insert(parts[i]);
+                            AssignStmt assign;
+                            assign.target = Path{parts[i], {}, {1, 1, 0}};
+                            assign.value = typedValue({nullptr, created, nullptr, {}}, nullptr, {1, 1, 0});
+                            parent->init.body.push_back({std::move(assign)});
+                        }
+                    }
+                    parent = entry->second;
+                }
+                definition->isModule = true;
+                definition->modulePath = dotted;
+                modules->named[dotted] = definition;
+                if (parts.size() == 1) {
+                    modules->namedVariable[dotted] = variable;
+                    return;
+                }
+                bool field = false;
+                for (const StructDef::Field& candidate : parent->fields) field = field || candidate.name == parts.back();
+                if (!field) {
+                    parent->structs.push_back(definition);
+                    parent->fields.push_back({parts.back(), true});
+                    parent->init.members.insert(parts.back());
+                    for (const auto& method : parent->methods) method->members.insert(parts.back());
+                    AssignStmt assign;
+                    assign.target = Path{parts.back(), {}, {1, 1, 0}};
+                    assign.value = typedValue({nullptr, definition, nullptr, {}}, nullptr, {1, 1, 0});
+                    parent->init.body.push_back({std::move(assign)});
+                }
+            }
+
+            // 让全名 dotted 的命名模块已注册：查项目文件、import 所在目录下的候选文件（a/b/c.rp、a/b.rp、a.rp）、声明了 module 首段的同目录文件
+            // 一个模块的内容可以散在多个文件中，所以找的时候项目文件、候选文件、同目录声明了同名模块的文件要全部载入后才判定，判定之前不能见一个就停
+            bool ensureNamed(const std::string& dotted, Location location) {
+                if (!modules || modules->named.count(dotted)) return modules && modules->named.count(dotted);
+                const std::vector<std::string> parts = splitModulePath(dotted);
+                std::error_code error;
+                for (const std::filesystem::path& path : modules->files) {
+                    if (std::filesystem::equivalent(path, modules->sources[file].name, error)) break;
+                    if (modules->loaded.count(std::filesystem::canonical(path, error))) continue;
+                    load(path, location);
+                }
+                const std::filesystem::path directory = std::filesystem::path(modules->sources[file].name).parent_path();
+                const Module* leaf = nullptr;
+                for (size_t count = parts.size(); count > 0; --count) {
+                    std::filesystem::path candidate = directory;
+                    for (size_t i = 0; i < count; ++i) candidate /= parts[i];
+                    candidate += ".rp";
+                    if (!std::filesystem::is_regular_file(candidate, error)) continue;
+                    const Module& loaded = load(candidate, location);
+                    if (loaded.structure && loaded.structure->name == parts.back()) leaf = &loaded;
+                }
+                const std::filesystem::path folder = directory.empty() ? std::filesystem::path(".") : directory;
+                std::optional<Error> failure;
+                for (std::filesystem::directory_iterator it(folder, error), end; !error && it != end; it.increment(error)) {
+                    if (it->path().extension() != ".rp" || std::filesystem::equivalent(it->path(), modules->sources[file].name, error)) continue;
+                    if (!declaresModule(it->path(), parts[0])) continue;
+                    try {
+                        load(it->path(), location);
+                    } catch (const Error& caught) {
+                        if (!failure) failure = caught;
+                    }
+                }
+                if (modules->named.count(dotted)) return true;
+                if (!leaf) {
+                    if (failure) throw *failure;
+                    return false;
+                }
+                attachModuleFile(dotted, leaf->structure, leaf->variable);
+                return true;
+            }
+
+            // 导入的每一层都须是导出的（升）：std.hello 中的 hello 须在 std 中写作 升 module hello
+            void validatePublicChain(const std::vector<std::string>& parts, Location location) const {
+                const StructDef* definition = modules->named.at(parts[0]).get();
+                std::string prefix = parts[0];
+                for (size_t i = 1; i < parts.size(); ++i) {
+                    const StructDef::Field* field = nullptr;
+                    for (const StructDef::Field& candidate : definition->fields)
+                        if (candidate.name == parts[i]) field = &candidate;
+                    const StructDef* nested = nullptr;
+                    for (const auto& candidate : definition->structs)
+                        if (candidate->name == parts[i]) nested = candidate.get();
+                    if (!field || !field->isPublic || !nested)
+                        throw Error(location, "模块 '" + prefix + "' 中没有公有的 '" + parts[i] + "'，不能导入");
+                    definition = nested;
+                    prefix += "." + parts[i];
+                }
+            }
+
+            // 把根模块 name 绑到当前作用域；allowExisting 时同文件重复声明或声明后导入不报错
+            void bindNamedRoot(const std::string& name, Location location, bool allowExisting) {
+                const std::string& variable = modules->namedVariable.at(name);
+                const auto existing = scope->names.find(name);
+                if (existing != scope->names.end() && existing->second.variable == variable) {
+                    if (implicit.erase(name)) return;
+                    if (allowExisting) return;
+                }
+                if (existing != scope->names.end() && existing->second.isModule() && implicit.count(name)) {
+                    scope->names.erase(existing);
+                    implicit.erase(name);
+                }
+                define(name, {nullptr, modules->named.at(name), nullptr, {}, variable}, location);
+                globals.insert(variable);
+                if (module) module->init.outer.insert(variable);
+            }
+
+            // 把全名 dotted 的模块以 name 绑定；根模块直接用它的实例变量，子模块生成一条从根实例取值的语句
+            void bindNamedPath(const std::string& dotted, const std::string& tag, Location location) {
+                const std::vector<std::string> parts = splitModulePath(dotted);
+                const std::string& rootVariable = modules->namedVariable.at(parts[0]);
+                std::string variable = rootVariable;
+                if (parts.size() > 1) {
+                    variable = "import @" + dotted;
+                    if (modules->views.insert(variable).second) {
+                        Path path{rootVariable, {}, location};
+                        for (size_t i = 1; i < parts.size(); ++i) path.segments.push_back({Segment::Word, parts[i]});
+                        AssignStmt assign;
+                        assign.target = Path{variable, {}, location};
+                        assign.value = makeExpr(location, std::move(path));
+                        modules->pending.push_back({std::move(assign)});
+                    }
+                }
+                define(tag, {nullptr, modules->named.at(dotted), nullptr, {}, variable}, location);
+                globals.insert(variable);
+                if (module) module->init.outer.insert(variable);
             }
 
             void parseImport() {
@@ -833,20 +1173,174 @@ namespace rp {
                     next();
                 }
                 next();
-                const Token& target = next();
-                if ((target.kind != TokenKind::String && !isVariable(target)) || target.text.empty()) {
-                    throw Error(target.location, "import 后应为模块的名字，或加引号的路径");
-                }
-                std::filesystem::path path(target.text);
-                if (path.extension() != ".rp") path += ".rp";
-                if (name.empty()) {
-                    name = path.stem().string();
-                    const std::vector<Token> words = tokenize(name);
-                    if (words.size() != 2 || !isVariable(words[0]) || words[0].text != name) {
-                        throw Error(target.location, "'" + name + "' 不能作名字，应写作 名字=import \"" + target.text + "\"");
+                if (peek().kind == TokenKind::String) {
+                    const Token target = next();
+                    if (target.text.empty()) throw Error(target.location, "import 后应为模块的名字，或加引号的路径");
+                    if (peek().isWord("as")) {
+                        if (!name.empty()) throw Error(peek().location, "导入已起了名字，不能再写 as 别名");
+                        next();
+                        if (!isVariable(peek())) fail("as 后应为别名");
+                        name = next().text;
                     }
+                    std::filesystem::path path(target.text);
+                    if (path.extension() != ".rp") path += ".rp";
+                    if (name.empty()) {
+                        name = path.stem().string();
+                        const std::vector<Token> words = tokenize(name);
+                        if (words.size() != 2 || !isVariable(words[0]) || words[0].text != name) {
+                            throw Error(target.location, "'" + name + "' 不能作名字，应写作 名字=import \"" + target.text + "\"");
+                        }
+                    }
+                    useModule(name, load(std::filesystem::path(modules->sources[file].name).parent_path() / path, target.location), location);
+                    return;
                 }
-                useModule(name, load(std::filesystem::path(modules->sources[file].name).parent_path() / path, target.location), location);
+                if (!isVariable(peek())) fail("import 后应为模块的名字，或加引号的路径");
+                std::vector<std::string> parts{next().text};
+                while (peek().is(".") && isVariable(peek(1))) {
+                    next();
+                    parts.push_back(next().text);
+                }
+                if (peek().isWord("as")) {
+                    if (!name.empty()) throw Error(peek().location, "导入已起了名字，不能再写 as 别名");
+                    next();
+                    if (!isVariable(peek())) fail("as 后应为别名");
+                    name = next().text;
+                }
+                const std::string dotted = joinModulePath(parts, parts.size());
+                if (parts.size() == 1) {
+                    // 单个名字先按同目录的文件处理（未声明 module 时一个文件就是一个模块）
+                    const std::filesystem::path candidate =
+                        std::filesystem::path(modules->sources[file].name).parent_path() / (parts[0] + ".rp");
+                    if (std::filesystem::is_regular_file(candidate)) {
+                        useModule(name.empty() ? parts[0] : name, load(candidate, location), location);
+                        return;
+                    }
+                    if (ensureNamed(dotted, location)) {
+                        if (name.empty()) bindNamedRoot(parts[0], location, false);
+                        else bindNamedPath(dotted, name, location);
+                        return;
+                    }
+                    useModule(name.empty() ? parts[0] : name, load(candidate, location), location);  // 找不到时给出原来的报错
+                    return;
+                }
+                if (!ensureNamed(dotted, location)) throw Error(location, "找不到模块 " + dotted);
+                validatePublicChain(parts, location);
+                if (name.empty()) bindNamedRoot(parts[0], location, false);
+                else bindNamedPath(dotted, name, location);
+            }
+
+            // unimport hello：此后 hello 失效；unimport hello.hello：只让内层的 hello 失效，外层的其他成员仍可用
+            bool isUnimport() const { return peek().isWord("unimport") && isVariable(peek(1)); }
+
+            // module 名{...} 的形态才算模块声明；其余位置的 module 仍是普通变量名
+            bool isModuleDecl() const { return peek().isWord("module") && isVariable(peek(1)) && peek(2).is("{"); }
+
+            void parseUnimport() {
+                if (blocks > 0 || inits > 0 || current || structure != module || !modules) fail("unimport 只能写在文件的最外层");
+                next();
+                if (!isVariable(peek())) fail("unimport 后应为导入的名字");
+                const Location location = peek().location;
+                std::vector<std::string> parts{next().text};
+                while (peek().is(".") && isVariable(peek(1))) {
+                    next();
+                    parts.push_back(next().text);
+                }
+                if (parts.size() == 1) {
+                    for (Scope* part = scope; part; part = const_cast<Scope*>(part->parent)) {
+                        auto found = part->names.find(parts[0]);
+                        if (found == part->names.end()) continue;
+                        if (!found->second.isModule()) throw Error(location, "'" + parts[0] + "' 不是导入的模块名，不能 unimport");
+                        part->names.erase(found);
+                        part->removed.insert(parts[0]);
+                        return;
+                    }
+                    throw Error(location, "没有导入的模块名 '" + parts[0] + "'，不能 unimport");
+                }
+                const Entity root = find(parts[0], scope);
+                if (!root.isModule()) throw Error(location, "'" + parts[0] + "' 不是导入的模块名，不能 unimport");
+                const StructDef* definition = root.structure.get();
+                std::string prefix = parts[0];
+                for (size_t i = 1; i < parts.size(); ++i) {
+                    bool exists = definition->findOwn(parts[i]) != nullptr;
+                    for (const auto& nested : definition->structs) exists = exists || nested->name == parts[i];
+                    for (const auto& nested : definition->enums) exists = exists || nested->name == parts[i];
+                    for (const StructDef::Field& field : definition->fields) exists = exists || field.name == parts[i];
+                    const StructDef* nested = nullptr;
+                    for (const auto& candidate : definition->structs)
+                        if (candidate->name == parts[i]) nested = candidate.get();
+                    if (!exists) throw Error(location, "'" + prefix + "' 中没有 '" + parts[i] + "'，不能 unimport");
+                    if (!nested && i + 1 < parts.size()) throw Error(location, "'" + prefix + "." + parts[i] + "' 中没有 '" + parts[i + 1] + "'，不能 unimport");
+                    if (nested) definition = nested;
+                    prefix += "." + parts[i];
+                }
+                scope->removedPaths.insert(joinModulePath(parts, parts.size()));
+            }
+
+            // module std{...}：在文件中声明命名模块 std，多个文件声明同一个模块是往里续写；parent 不为空时是内嵌的子模块，如 std 中的 hello
+            void parseModuleDecl(StructDef* parent, bool isPublic) {
+                if (!modules) fail("module 只能写在模块中");
+                next();  // module
+                if (!isVariable(peek())) fail("module 后应为模块的名字");
+                const Token nameToken = next();
+                const std::string& name = nameToken.text;
+                expect("{");
+                const std::string path = parent ? parent->modulePath + "." + name : name;
+                auto [entry, inserted] = modules->named.try_emplace(path);
+                std::shared_ptr<StructDef> definition;
+                if (inserted) {
+                    definition = std::make_shared<StructDef>();
+                    definition->name = definition->init.name = name;
+                    definition->isModule = true;
+                    definition->modulePath = path;
+                    definition->init.location = nameToken.location;
+                    entry->second = definition;
+                } else {
+                    definition = entry->second;
+                }
+                if (parent) {
+                    if (inserted) {
+                        for (const auto& nested : parent->structs)
+                            if (nested->name == name) throw Error(nameToken.location, "'" + name + "' 已是结构体 \"" + parent->name + "\" 的成员");
+                        for (const auto& nested : parent->enums)
+                            if (nested->name == name) throw Error(nameToken.location, "'" + name + "' 已是结构体 \"" + parent->name + "\" 的成员");
+                        for (const StructDef::Field& field : parent->fields)
+                            if (field.name == name) throw Error(nameToken.location, "'" + name + "' 与模块的变量重复");
+                        if (parent->findOwn(name)) throw Error(nameToken.location, "'" + name + "' 与模块的函数重复");
+                        parent->structs.push_back(definition);
+                        parent->fields.push_back({name, isPublic});
+                        AssignStmt assign;
+                        assign.target = Path{name, {}, nameToken.location};
+                        assign.value = typedValue({nullptr, definition, nullptr, {}}, nullptr, nameToken.location);
+                        parent->init.body.push_back({std::move(assign)});
+                    } else {
+                        for (StructDef::Field& field : parent->fields)
+                            if (field.name == name) field.isPublic = field.isPublic || isPublic;
+                    }
+                } else {
+                    if (inserted) {
+                        const std::string variable = "import @" + name;
+                        modules->namedVariable[name] = variable;
+                        modules->pending.push_back({StructStmt{definition}});
+                        AssignStmt create;
+                        create.target = Path{variable, {}, nameToken.location};
+                        create.value = typedValue({nullptr, definition, nullptr, {}}, nullptr, nameToken.location);
+                        modules->pending.push_back({std::move(create)});
+                    }
+                    bindNamedRoot(name, nameToken.location, true);
+                }
+                definition->complete = false;
+                const std::set<std::string> outer = definition->init.outer;
+                try {
+                    parseMembers(*definition);
+                } catch (...) {
+                    if (inserted) {
+                        modules->named.erase(path);
+                        if (!parent) modules->namedVariable.erase(name);
+                    }
+                    throw;
+                }
+                definition->init.outer.insert(outer.begin(), outer.end());
+                expect("}");
             }
 
             // 项目中的文件不必写 import；一个文件能使用排在它前面的，主程序能使用全部
@@ -924,6 +1418,11 @@ namespace rp {
             // 可见性写在左侧：↑ a、↑ get r ↑{}，↑ 是公有，↓ 是私有，都不写则由 section 决定；变量也可写在右侧：a ↑。
             // 单独一行的 ↑ 使 section 反转。紧挨着名字的 ↑ 是重写基结构体的函数
             void parseMember(StructDef& definition, bool& section) {
+                if (isUnimport()) {
+                    if (&definition != module) fail("unimport 只能写在文件的最外层");
+                    parseUnimport();
+                    return;
+                }
                 if (isImport()) return parseImport();
                 bool isPublic = section;
                 const bool leading = isArrow(peek());
@@ -939,6 +1438,11 @@ namespace rp {
                         throw Error(arrow.location, "定义在结构体中的结构体和枚举总是公有的");
                     }
                 }
+                if (isModuleDecl()) {
+                    if (&definition == module) return parseModuleDecl(nullptr, isPublic);
+                    if (!definition.isModule) fail("module 只能写在模块中");
+                    return parseModuleDecl(&definition, isPublic);
+                }
                 if (peek().isWord("struct") || isUnnamed()) {
                     definition.structs.push_back(parseStruct());
                     return;
@@ -948,7 +1452,7 @@ namespace rp {
                     return;
                 }
                 Entity type;
-                if (typeLength() > 0) {  // h kind ↑=h.Cat
+                if (typeLength() > 0 && !isDefinition(1, true)) {  // h kind ↑=h.Cat；`名字 参数{` 是函数定义（如模块里与模块同名的函数），优先按函数不按类型声明
                     size_t length = 0;
                     type = entityAt(0, length);
                     index += length;
@@ -1161,6 +1665,8 @@ namespace rp {
 
             ExprPtr parseCall() {
                 DepthGuard guard(*this);
+                for (const Scope* part = scope; part; part = part->parent)
+                    if (part->removed.count(peek().text)) throw Error(peek().location, "'" + peek().text + "' 已被 unimport，不能使用");
                 auto call = makeCall(next());
                 parseArguments(*call);
                 Location location = call->location;
@@ -1379,19 +1885,45 @@ namespace rp {
                 return library ? nullptr : find(sharedLibrary<false>());
             }
 
-            // 第一次用到时解析，之后各个程序共用
+            // 第一次用到时解析，之后各个程序共用。内容在 Library 目录中：各文件先登记其中的 extern "cpp" 块，
+            // 再拼成一份一次解析（函数体在全部声明登记完后才解析，所以基本库内部可以互相调用，与清单次序无关）
             template <bool isBasic>
             static const Library& sharedLibrary() {
                 static const auto parsed = [] {
-                    const std::string& source = isBasic ? librarySource : extraLibrarySource;
                     auto result = std::make_unique<std::pair<Library, Program>>();
+                    const std::filesystem::path directory = libraryDirectory();
+                    std::string joined;
+                    std::vector<std::pair<std::string, std::string>> originals;  // 路径、原文（出错时定位用）
+                    std::vector<int> starts;                                     // 各文件在拼成的一份中的起始行
+                    int line = 1;
+                    for (const std::string& file : isBasic ? basicLibraryFiles : extraLibraryFiles) {
+                        const std::filesystem::path path = directory / file;
+                        std::ifstream input(path, std::ios::binary);
+                        if (!input) throw std::logic_error("找不到标准库文件 " + path.string() + "，可以用环境变量 RP_LIBRARY_DIR 指定 Library 目录");
+                        std::string source{std::istreambuf_iterator<char>(input), {}};
+                        const std::string cleaned = registerLibraryText(source, directory.string());
+                        originals.push_back({path.string(), source});
+                        starts.push_back(line);
+                        int lines = 0;
+                        for (const char c : cleaned) lines += c == '\n';
+                        joined += cleaned;
+                        if (!cleaned.empty() && cleaned.back() != '\n') {
+                            joined += '\n';
+                            ++lines;
+                        }
+                        line += lines;
+                    }
                     try {
-                        Parser parser(source, &result->first);
+                        Parser parser(joined, &result->first);
                         parser.basic = isBasic;
                         result->second = parser.run();
                     } catch (const Error& error) {
+                        // 拼成的一份里的行号换算回出错的那个文件
+                        size_t at = 0;
+                        for (size_t i = 0; i < starts.size(); ++i) if (starts[i] <= error.location.line) at = i;
+                        const Error located{{error.location.line - starts[at] + 1, error.location.column, 0}, error.what()};
                         std::ostringstream message;
-                        report(message, {{"标准库", source}}, error);
+                        report(message, {{originals[at].first, originals[at].second}}, located);
                         throw std::logic_error(message.str());
                     }
                     return result;
@@ -1554,6 +2086,72 @@ namespace rp {
                 if (peek().is("{") || peek().is(")")) throw Error(arrow.location, "条件中的 '" + arrow.text + "' 缺少右侧");
             }
 
+            // 星号加路径，返回时 derefs 是星的个数（** 记 2）
+            Path parseStarPath(int& derefs) {
+                derefs = 0;
+                while (peek().is("*") || peek().is("**")) {
+                    derefs += peek().is("**") ? 2 : 1;
+                    next();
+                }
+                if (!isVariable(peek()) && !isWrapped()) fail("* 后应为变量名");
+                Path path = parsePath();
+                path.derefDepth = derefs;
+                return path;
+            }
+
+            // *p=…（写到堆上）或 *p;（只登记堆变量）
+            Stmt parsePointerAssign() {
+                int derefs = 0;
+                Path target = parseStarPath(derefs);
+                if (peek().is("=")) return parseAssignment(std::move(target));
+                if (peek().is(";") || endsStatement()) {
+                    if (peek().is(";")) next();
+                    return {DeclStmt{std::move(target)}};
+                }
+                fail("*a 语句应为 '*a = 表达式' 或 '*a;'");
+            }
+
+            // unsafe **p; 或 unsafe *p=…：登记堆变量，真正的分配等到赋值、读取或写入时（kind: 1=unsafe, 2=unique, 3=weak）
+            // 写几个 * 都一样；unique 不能与 unsafe（或 weak）写在同一声明里
+            Stmt parsePtrDecl(int kind) {
+                const char* word = kind == 1 ? "unsafe" : kind == 2 ? "unique" : "weak";
+                next();  // 吃掉声明词
+                if (kind != 1 && peek().isWord("unsafe")) fail(std::string(word) + " 不能与 unsafe 同时声明");
+                if (kind == 1 && peek().isWord("unique")) fail("unique 不能与 unsafe 同时声明");
+                if (kind == 1 && peek().isWord("weak")) fail("weak 不能与 unsafe 同时声明");
+                if (kind == 2 && peek().isWord("weak")) fail("unique 不能与 weak 同时声明");
+                if (kind == 3 && peek().isWord("unique")) fail("weak 不能与 unique 同时声明");
+                Path target;
+                if (peek().is("*") || peek().is("**")) {
+                    int derefs = 0;
+                    target = parseStarPath(derefs);
+                } else {
+                    if (!isVariable(peek()) && !isWrapped()) fail(std::string(word) + " 后应为变量名");
+                    target = parsePath();
+                }
+                if (kind == 1) target.unsafe = true;
+                else if (kind == 2) target.unique = true;
+                else target.weak = true;
+                if (peek().is("=")) {
+                    if (target.derefDepth == 0) target.derefDepth = 1;  // unsafe p=… 与 *p=… 相同
+                    return parseAssignment(std::move(target));
+                }
+                if (peek().is(";") || endsStatement()) {
+                    if (peek().is(";")) next();
+                    return {DeclStmt{std::move(target)}};
+                }
+                fail(std::string(word) + " 语句应为 '" + word + " *a;' 或 '" + word + " *a = 表达式'");
+            }
+
+            // delete p;：释放指针，之后再给 p 赋值会重新分配；p 从未声明时无事发生
+            Stmt parseDelete() {
+                next();  // 吃掉 delete
+                Path target = parsePath();
+                if (!peek().is(";") && !endsStatement()) fail("delete 语句应为 'delete 变量;'");
+                if (peek().is(";")) next();
+                return {DeleteStmt{std::move(target)}};
+            }
+
             Stmt parseAssignment(Path target) {
                 Token equals = next();
                 ExprPtr value;
@@ -1650,12 +2248,14 @@ namespace rp {
             }
 
             Path parseLeft(const Name& name) {
+                checkRemovedAhead();
                 const std::string variable = name.length == 1 ? moduleVariable() : "";
                 if (variable.empty()) checkName(name.text, peek().location);
                 Path path{variable.empty() ? name.text : variable, {}, peek().location};
                 mention(path.name, path.location);
                 index += name.length;
                 parseSegments(path);
+                checkRemovedPath(name.text, path, path.location);
                 return path;
             }
 
@@ -1739,6 +2339,7 @@ namespace rp {
             }
 
             Path parsePath() {
+                checkRemovedAhead();
                 Path path = parseWord();
                 parseSegments(path);
                 return path;
@@ -2130,7 +2731,7 @@ namespace rp {
                 if (isFlow(peek())) {
                     parsePrefix(flow);
                 } else {
-                    flow.first = parseBinary(1);
+                    flow.first = parseBinary(0);
                 }
                 bool path = std::holds_alternative<Path>(flow.first->node);
                 bool targets = isTargets(*flow.first);
@@ -2144,7 +2745,7 @@ namespace rp {
                         bool operand = sameLine && startsOperand();
                         if (!path && !targets) throw Error(location, "'←' 的左侧必须是变量");
                         if (operand) {
-                            flow.steps.push_back({FlowStep::Take, parseBinary(1)});
+                            flow.steps.push_back({FlowStep::Take, parseBinary(0)});
                             path = std::holds_alternative<Path>(flow.steps.back().operand->node);
                             targets = false;
                         } else {
@@ -2194,8 +2795,37 @@ namespace rp {
                 }
             }
 
+            // *p=…、**p.x=… 是写指针语句的开头：不当作乘法/乘方续到前面的表达式里（条件中 '=' 是 '=='，不算）
+            bool isPointerWriteHere() const {
+                if (inHeader()) return false;
+                size_t length = 0;
+                int depth = 0;
+                while (peek(length).is("*") || peek(length).is("**")) {
+                    depth += peek(length).is("**") ? 2 : 1;
+                    if (depth > 2) return false;
+                    ++length;
+                }
+                if (depth == 0) return false;
+                const bool wrapped = peek(length).isWord("variable") && peek(length + 1).is("(") && !peek(length + 1).spaced;
+                if (wrapped) {
+                    ++length;
+                    int open = 0;
+                    do {
+                        if (peek(length).kind == TokenKind::End) return false;
+                        if (peek(length).is("(")) ++open;
+                        if (peek(length).is(")")) --open;
+                        ++length;
+                    } while (open > 0);
+                } else {
+                    if (!isVariable(peek(length))) return false;
+                    ++length;
+                }
+                return peek(pathLength(length)).is("=");
+            }
+
             const OperatorInfo* operatorHere() const {
                 const Token& token = peek();
+                if ((token.is("*") || token.is("**")) && isPointerWriteHere()) return nullptr;
                 if (inHeader() && token.is("=")) return findOperator(Token{TokenKind::Symbol, "==", token.location, false});
                 if (mode == Mode::Branch && isFlow(token) && (!isFlow(peek(1)) || peek(1).spaced)) {
                     return findOperator(Token{TokenKind::Symbol, token.is("→") ? ">" : "<", token.location, false});
@@ -2234,6 +2864,15 @@ namespace rp {
             }
 
             ExprPtr parseUnary() {
+                if (peek().isWord("new")) {  // 后面能开始一个操作数时才是关键字，否则是名为 new 的变量
+                    const Token& after = peek(1);
+                    const bool operand = after.kind == TokenKind::Number || after.kind == TokenKind::String || after.kind == TokenKind::Word ||
+                                         after.is("(") || after.is("[") || after.is("{") || after.is("@") || after.is("-") || after.is("*") || after.is("**");
+                    if (operand) {
+                        const Location location = next().location;
+                        return makeExpr(location, NewExpr{parseUnary()});
+                    }
+                }
                 if (!peek().is("-")) return parsePower();
                 DepthGuard guard(*this);
                 Location location = next().location;
@@ -2250,7 +2889,18 @@ namespace rp {
 
             // 右结合，优先于取负：-2**2 为 -4
             ExprPtr parsePower() {
+                int derefs = 0;
+                while (peek().is("*") || peek().is("**")) {
+                    derefs += peek().is("**") ? 2 : 1;
+                    next();
+                }
                 ExprPtr base = parsePrimary();
+                if (derefs > 0) {
+                    Path* path = std::get_if<Path>(&base->node);
+                    if (!path) fail("* 只能放在变量前面，如 *p");
+                    path->derefDepth += derefs;
+                }
+                if (isPointerWriteHere()) return base;  // **p=… 是下一条写指针语句，不当作乘方
                 if (!isPower(0)) return base;
                 DepthGuard guard(*this);
                 Location location = peek().location;
@@ -2270,13 +2920,21 @@ namespace rp {
 
             ExprPtr parseAtom() {
                 const Token& token = peek();
-                if (token.kind == TokenKind::Number) return parseNumber("");
+                if (token.kind == TokenKind::Number) return parseSuffix(parseNumber(""));
+                if ((token.isWord("address") || token.isWord("getaddress")) && peek(1).is("(") && !peek(1).spaced) {
+                    const bool take = token.isWord("getaddress");  // getaddress：取自身单元的地址；address：把值当指针
+                    const Location location = next().location;
+                    next();
+                    ExprPtr operand = parseExpression();
+                    expect(")");
+                    return makeExpr(location, AddressExpr{std::move(operand), take});
+                }
                 if (isCall()) return parseCall();
                 if (isStatic()) return parseStatic();
                 if (isVariable(token)) return parseSuffix(makeExpr(token.location, parsePath()));
-                if (token.is("{")) return isObject() ? parseObject() : parseSet();
-                if (token.is("[")) return parseArray();
-                if (token.is("@")) return parseTuple();
+                if (token.is("{")) return parseSuffix(isObject() ? parseObject() : parseSet());
+                if (token.is("[")) return parseSuffix(parseArray());
+                if (token.is("@")) return parseSuffix(parseTuple());
                 if (isArrow(token)) fail("'" + token.text + "' 不能写在变量前面");
                 if (isFlow(token)) fail("'" + token.text + "' 不能写在这里");
                 if (accept("(")) {
@@ -2285,7 +2943,7 @@ namespace rp {
                     ExprPtr inner = parseExpression();
                     inTuple = outer;
                     expect(")");
-                    return inner;
+                    return parseSuffix(std::move(inner));
                 }
 
                 if (token.isWord("meta")) return parseMeta();
@@ -2301,7 +2959,7 @@ namespace rp {
                 if (token.isWord("global")) fail("global 只能写在语句的开头；写在条件中时，须在 ';' 之前");
                 if (!literal) fail("此处应为表达式");
                 next();
-                return makeExpr(token.location, LiteralExpr{std::move(*literal)});
+                return parseSuffix(makeExpr(token.location, LiteralExpr{std::move(*literal)}));
             }
 
             // extern "cpp"{…}：C++ 代码，得到其中用 exportrp 导出的函数。"cpp" 后还可以有给编译器的选项
@@ -2454,6 +3112,8 @@ namespace rp {
         std::erase_if(modules.files, [&](const std::filesystem::path& path) { return std::filesystem::equivalent(path, main, error); });
         return Parser(modules, 0).run();
     }
+
+    std::vector<std::shared_ptr<const CppBlock>> libraryBlocks() { return libraryBlockPtrs(); }
 
     std::vector<FunctionForm> libraryFunctions() { return Parser::functionForms(); }
 

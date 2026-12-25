@@ -100,7 +100,8 @@ namespace rp {
 
     int runCompiled(const std::string& path) {
         void* library = ::dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
-        void* main = library ? ::dlsym(library, "main") : nullptr;
+        void* main = library ? ::dlsym(library, "entry") : nullptr;
+        if (!main) main = library ? ::dlsym(library, "main") : nullptr;  // 兼容旧的 .so
         if (!main) {
             const char* reason = ::dlerror();
             throw std::runtime_error("不能执行 " + path + "：" + (reason ? reason : "原因不明"));
@@ -168,12 +169,48 @@ void rp_source(const char* name, long long nameSize, const char* text, long long
 // 临时值在函数开始时建立，路径在程序开始时建立
 Operand* rp_operand() { return &program->operands.emplace_back(); }
 
-Path* rp_path(const char* name, long long size, int line, int column) {
-    return &program->paths.emplace_back(Path{{name, static_cast<size_t>(size)}, {}, at(line, column)});
+Path* rp_path(const char* name, long long size, int line, int column, int derefDepth, int unsafe, int unique, int weak) {
+    Path& path = program->paths.emplace_back(Path{{name, static_cast<size_t>(size)}, {}, at(line, column)});
+    path.derefDepth = derefDepth;
+    path.unsafe = unsafe != 0;
+    path.unique = unique != 0;
+    path.weak = weak != 0;
+    return &path;
 }
 
 void rp_segment(Path* path, int kind, const char* text, long long size) {
     path->segments.push_back({static_cast<Segment::Kind>(kind), {text, static_cast<size_t>(size)}});
+}
+
+// 路径描述表（必须是下面的布局，与生成器输出的 %rp.pathdesc / %rp.segdesc 一致）：
+// 程序里成千上万条路径若逐条生成构造代码会让一个函数膨胀到难以编译，
+// 改为数据表，程序开始时一次建好，依次存入各自的全局变量槽。
+struct RpPathSegmentDesc {
+    const char* text;
+    long long size;
+    int kind;
+    int reserved;
+};
+struct RpPathDesc {
+    const char* name;
+    long long size;
+    int line;
+    int column;
+    int derefDepth;
+    int unsafe;
+    int unique;
+    int weak;
+    const RpPathSegmentDesc* segments;
+    long long segmentCount;
+};
+void rp_init_paths(const RpPathDesc* paths, Path*** slots, long long count) {
+    for (long long i = 0; i < count; ++i) {
+        const RpPathDesc& desc = paths[i];
+        Path* path = rp_path(desc.name, desc.size, desc.line, desc.column, desc.derefDepth, desc.unsafe, desc.unique, desc.weak);
+        for (long long j = 0; j < desc.segmentCount; ++j)
+            rp_segment(path, desc.segments[j].kind, desc.segments[j].text, desc.segments[j].size);
+        *slots[i] = path;
+    }
 }
 
 // 函数和语句的作用域，也在程序开始时建立
@@ -227,6 +264,26 @@ void rp_load(Operand* operand) { set(*operand, program->runtime.load(*operand));
 // 运算
 void rp_print(Operand* value, int line, int column) { program->runtime.print(takeView(*value), at(line, column)); }
 
+void rp_new(Operand* out, int line, int column) {
+    set(*out, program->runtime.makeNew(std::move(out->value), at(line, column)));
+}
+
+void rp_address_path(Operand* out, int line, int column) {
+    set(*out, program->runtime.addressOf(out->ref()));
+}
+
+void rp_address_value(Operand* out, int line, int column) {
+    set(*out, program->runtime.addressOfValue(std::move(out->value), at(line, column)));
+}
+
+void rp_address_cast(Operand* out, int line, int column) {
+    if (out->isPath()) {
+        set(*out, program->runtime.castAddressPath(out->ref()));
+    } else {
+        set(*out, program->runtime.castAddress(takeView(*out), at(line, column)));
+    }
+}
+
 void rp_negate(Operand* value, int line, int column) {
     set(*value, program->runtime.negate(takeView(*value), at(line, column)));
 }
@@ -244,6 +301,20 @@ int rp_compare(Operand* lhs, int op, Operand* rhs, int line, int column) {
 }
 
 int rp_truth(Operand* value, int line, int column) { return Runtime::truth(takeView(*value), at(line, column)); }
+
+// 不清除操作数的读法（takeView 会把操作数清掉）
+Value peekView(const Operand& operand) {
+    return operand.isPath() ? program->runtime.read(operand.ref()) : operand.value;
+}
+
+// switch 的一个 case 是否匹配：case 是比较（布尔）表达式时真值匹配，否则与操作数相等才匹配。不改动两个操作数
+int rp_switch_matches(Operand* operand, Operand* candidate, int conditional, int line, int column) {
+    Value value = peekView(*candidate);
+    if (conditional) {
+        return Runtime::truth(value, at(line, column)) ? 1 : 0;
+    }
+    return Runtime::truth(program->runtime.arithmetic(rp::BinaryOp::Equal, peekView(*operand), value, at(line, column)), at(line, column));
+}
 
 long long rp_range_bound(Operand* value, int line, int column) {
     return Runtime::rangeBound(takeView(*value), at(line, column));
@@ -501,6 +572,16 @@ void rp_bind(Operand* left, Operand* right) {
     program->runtime.bind(left->ref(), right->ref());
     clear(*right);
     clear(*left);
+}
+
+void rp_declare(Operand* target) {
+    program->runtime.declare(target->ref());
+    clear(*target);
+}
+
+void rp_delete(Operand* target) {
+    program->runtime.release(target->ref());
+    clear(*target);
 }
 
 void rp_unbind(Operand* target) {

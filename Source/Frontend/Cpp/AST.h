@@ -138,6 +138,18 @@ namespace rp {
         const EnumType* enumeration;
     };
 
+    // new 操作数：在堆上建一个单元装入求值结果，得到指向它的指针
+    struct NewExpr {
+        ExprPtr operand;
+    };
+
+    // getaddress(操作数)：得到操作数所在单元的地址（不是变量时指向临时单元）；
+    // address(操作数)：把求值结果当指针——指针原样返回，整数成为原始地址（解引用非法）
+    struct AddressExpr {
+        ExprPtr operand;
+        bool take = false;  // getaddress 为真
+    };
+
     struct Function;
     struct LibraryFunction;
 
@@ -166,7 +178,7 @@ namespace rp {
 
     struct Expr {
         Location location;
-        std::variant<LiteralExpr, Path, NegateExpr, BinaryExpr, CompareExpr, ArrowExpr, AccessExpr, PairExpr, FlowExpr, TupleExpr, ArrayExpr, SetExpr, ObjectExpr, BindExpr, CallExpr, TypedExpr, MetaExpr> node;
+        std::variant<LiteralExpr, Path, NegateExpr, BinaryExpr, CompareExpr, ArrowExpr, AccessExpr, PairExpr, FlowExpr, TupleExpr, ArrayExpr, SetExpr, ObjectExpr, BindExpr, CallExpr, TypedExpr, MetaExpr, NewExpr, AddressExpr> node;
     };
 
     // k.member("a")：取得的可以是变量本身，因此能用在 bind 之后
@@ -296,6 +308,8 @@ namespace rp {
         std::vector<std::shared_ptr<EnumType>> enums;
         bool complete = false;                           // 已解析完
         bool library = false;                            // 标准库中的结构体
+        bool isModule = false;                           // 命名模块（module 声明）的定义
+        std::string modulePath;                          // 模块全名，如 std.hello；普通结构体为空
         Function init;                                   // 依次为 fields 赋初值，建立实例时执行
 
         const Function* findOwn(const std::string& name) const {
@@ -315,8 +329,34 @@ namespace rp {
         std::shared_ptr<EnumType> type;
     };
 
+    // *p; 或 unsafe **p;：只登记堆变量的指针层级，不读写它的值，真正的分配等到用时
+    struct DeclStmt {
+        Path target;
+    };
+
+    // delete p;：释放 p 的指针（引用计数到零时单元消失）；p 未声明或不是指针时无事发生
+    struct DeleteStmt {
+        Path target;
+    };
+
+    // 单独一行的 ↓：落入下一个 case，继续执行它的语句体（不重新判断条件）
+    struct FallStmt {};
+
+    // switch v{case …: …}：从上到下判断，第一个匹配的 case 执行；
+    // case 是比较（布尔）表达式时真值匹配，为 true/false 字面量或其他值时与 v 相等才匹配；
+    // case a || b: 是多匹配：分别与 v 相等比较，任意一个相等即匹配（不再按真值判断）
+    struct SwitchStmt {
+        struct Case {
+            std::vector<ExprPtr> conditions;
+            bool conditional = false;  // 比较表达式：真值匹配；否则与操作数相等比较（true/false 字面量也走相等）
+            Program body;
+        };
+        ExprPtr value;
+        std::vector<Case> cases;
+    };
+
     struct Stmt {
-        std::variant<PrintStmt, AssignStmt, BindStmt, ExprStmt, WhileStmt, IfStmt, FunctionStmt, StructStmt, EnumStmt> node;
+        std::variant<PrintStmt, AssignStmt, BindStmt, ExprStmt, WhileStmt, IfStmt, FunctionStmt, StructStmt, EnumStmt, DeclStmt, DeleteStmt, FallStmt, SwitchStmt> node;
     };
 
     inline bool Call::omitsOutputs() const { return args.size() != function->parameters.size(); }

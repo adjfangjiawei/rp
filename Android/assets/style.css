@@ -23,6 +23,7 @@ header, .bar { display: flex; align-items: center; flex: none; background: var(-
 header button { font-size: 20px; flex: none; }
 #target { flex: 1; text-align: center; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #run { font-size: 22px; }
+#compile { font-size: 15px; }
 #run, #again { color: var(--accent); }
 .bar span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 6px; }
 .actions button { flex: 1; font-size: 14px; }

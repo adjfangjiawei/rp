@@ -17,7 +17,7 @@ struct 元素{
     self r ↑{r=元素() r.tag=tag r.attributes=attributes r.items=items r.picture=picture}
     // 改变样式后的元素，如 {"color":"red","width":200}，数字以像素为单位
     ↑ style x ↓,r ↑{
-        a=pairs(x) s=get(attributes,"style","") while i:0→len(a){v=a[i][1] if _in(type(v),{"整数","浮点数"})*(has({"opacity":1,"flex":1,"font-weight":1,"line-height":1,"z-index":1},a[i][0])==0){v=str(v)+"px"} s=s+a[i][0]+":"+str(v)+";"}
+        a=pairs(x) s=get(attributes,"style","") while i:0→len(a){v=a[i][1] if _in(type(v),{"整数","浮点数"})&&has({"opacity":1,"flex":1,"font-weight":1,"line-height":1,"z-index":1},a[i][0])==0{v=str(v)+"px"} s=s+a[i][0]+":"+str(v)+";"}
         r=self() r.attributes.style=s
     }
 }
@@ -28,7 +28,7 @@ element tag ↓,attributes ↓,items ↓,r ↑{
 _element x ↓,r ↑{r=x if type(x)="图像"{r=picture(x)} else type(x)!="元素"{r=label(x)}}
 // 已经是同一种排列时接在后面，a+b+c 就是并排的三项
 _arrange kind ↓,a ↓,b ↓,r ↑{
-    r=a if (a.tag!="div")+(get(a.attributes,"class")!=kind)+has(a.attributes,"style"){r=element("div",{"class":kind},[a])}
+    r=a if (a.tag!="div")||(get(a.attributes,"class")!=kind)||has(a.attributes,"style"){r=element("div",{"class":kind},[a])}
     r.items←←←_element(b)
 }
 row items ↓,r ↑{r=element("div",{"class":"row"},items)}
@@ -77,7 +77,7 @@ _quotehtml s ↓,r ↑{r=replace(replace(replace(replace(str(s),"&","&amp;"),"<"
 struct _screen↑网站{
     app; known={}; streams=[]; images={}; older={}; title="rp"; local=1; problem=""; shown=none; pinged=0
     ↑ prepare x ↓,options ↓{app=x known=x.form().members title=str(get(options,"title",x.name())) local=_in(get(options,"host","127.0.0.1"),{"127.0.0.1","localhost"})}
-    public name ↓,call ↓,r ↑{r=0 m=get(known,name) if m!=none{r=(m.public==true)*(has(m,"params")==call)*(starts(name,"(")==0)}}
+    public name ↓,call ↓,r ↑{r=false m=get(known,name) if m!=none{r=(m.public==true)&&((has(m,"params")!=0)==call)&&(starts(name,"(")==false)}}
 
     // 元素的 HTML。x 是相连的变量的值
     html e ↓,r ↑{
@@ -86,7 +86,7 @@ struct _screen↑网站{
             if v!=none{
                 x=0 if public(v,0){x=app.member(v)} else{problem="没有公有的变量 '"+v+"'"} kind=get(t,"type","")
                 if e.tag="select"{while i:0→len(e.items){if e.items[i].attributes.value=str(x){e.items[i].attributes.selected=""}}} else kind="checkbox"{if x{t.checked=""}} else{
-                    if (type(x)=="整数")*(kind!="number")*(kind!="range"){if x=0{x=""}}  // 还没有赋值
+                    if (type(x)=="整数")&&(kind!="number")&&(kind!="range"){if x=0{x=""}}  // 还没有赋值
                     if e.tag="textarea"{inside=_quotehtml(x)} else{t.value=x}
                 }
             }
@@ -118,11 +118,11 @@ struct _screen↑网站{
     }
     route↑ q ↓,r ↑{
         r=reply(404,"") name=split(get(q.headers,"host",""),":")[0]
-        if local*(_in(name,{"127.0.0.1","localhost"})==0){r=reply(403,"只能从本机访问")} else q.path="/"{
+        if local&&(_in(name,{"127.0.0.1","localhost"})==false){r=reply(403,"只能从本机访问")} else q.path="/"{
             r=reply(200,_page(_quotehtml(title)),{"cache-control":"no-store"})
         } else q.path="/stream"{r=reply(200,"",{"content-type":"text/event-stream"})} else q.path="/event"{
             // 别的网站不能带上这个首部
-            if (q.method=="POST")*has(q.headers,"x-rp"){x=attempt(meta{q}.member("data"),[]) if type(x)="对象"{event(x)} r=reply(204,"")} else{r=reply(403,"")}
+            if (q.method=="POST")&&has(q.headers,"x-rp"){x=attempt(meta{q}.member("data"),[]) if type(x)="对象"{event(x)} r=reply(204,"")} else{r=reply(403,"")}
         } else starts(q.path,"/image/"){
             k=slice(q.path,7) x=get(images,k,get(older,k)) if x!=none{r=reply(200,x,{"cache-control":"max-age=60"})}
         }
@@ -234,7 +234,7 @@ show x ↓,options ↓{
     w=screen(x,options) print w.url() if get(options,"open",1){_browse(w.url())}
     stay=get(options,"stay",0) seen=0 left=0
     while going=1;going{
-        w.step(1) if w.pages(){seen=1 left=time()} else seen*(stay==0)*(time()-left>3){going=0}
+        w.step(1) if w.pages(){seen=1 left=time()} else seen&&(stay==0)&&(time()-left>3){going=0}
     }
     w.close()
 }

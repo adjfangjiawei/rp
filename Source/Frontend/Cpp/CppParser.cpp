@@ -383,8 +383,9 @@ namespace rp {
         return result;
     }
 
-    std::shared_ptr<const CppBlock> parseCpp(const std::string& text, const std::string& flags, const std::string& directory, Location location) {
+    std::shared_ptr<const CppBlock> parseCpp(const std::string& text, const std::string& flags, const std::string& directory, Location location, bool library) {
         auto block = std::make_shared<CppBlock>();
+        block->library = library;
         block->source = text;
         block->flags = flags;
         block->directory = directory;
@@ -552,8 +553,8 @@ namespace rp {
         return block;
     }
 
-    std::string cppEntry(const CppFunction& function, size_t position, const std::string& suffix, bool isFixed, const std::string& deduced) {
-        const std::string number = std::to_string(position);
+    std::string cppEntry(const CppFunction& function, size_t position, const std::string& suffix, bool isFixed, const std::string& deduced, const std::string& tag) {
+        const std::string number = std::to_string(position) + tag;
         const std::string name = "::" + function.qualified + suffix;
         const std::string head = "RP_EXPORT int rp_call_" + number + "(RP_PARAMETERS) { return RP_GUARD(";
         const auto forward = [](const std::string& target, const std::string& name) {

@@ -28,8 +28,9 @@ namespace rp {
                 {"rp_run", "i32", {"ptr", "ptr", "ptr", "i64"}},
                 {"rp_source", "void", {"ptr", "i64", "ptr", "i64"}},
                 {"rp_operand", "ptr", {}},
-                {"rp_path", "ptr", {"ptr", "i64", "i32", "i32"}},
+                {"rp_path", "ptr", {"ptr", "i64", "i32", "i32", "i32", "i32", "i32", "i32"}},
                 {"rp_segment", "void", {"ptr", "i32", "ptr", "i64"}},
+                {"rp_init_paths", "void", {"ptr", "ptr", "i64"}},
                 {"rp_scope", "ptr", {}},
                 {"rp_scope_outer", "void", {"ptr", "ptr", "i64"}},
                 {"rp_scope_static", "void", {"ptr", "ptr", "i64"}},
@@ -75,6 +76,7 @@ namespace rp {
                 {"rp_negate", "void", {"ptr", "i32", "i32"}},
                 {"rp_arithmetic", "void", {"ptr", "i32", "ptr", "i32", "i32"}},
                 {"rp_compare", "i32", {"ptr", "i32", "ptr", "i32", "i32"}},
+                {"rp_switch_matches", "i32", {"ptr", "ptr", "i32", "i32", "i32"}},
                 {"rp_truth", "i32", {"ptr", "i32", "i32"}},
                 {"rp_range_bound", "i64", {"ptr", "i32", "i32"}},
                 {"rp_call_begin", "void", {}},
@@ -119,6 +121,12 @@ namespace rp {
                 {"rp_bind", "void", {"ptr", "ptr"}},
                 {"rp_unbind", "void", {"ptr"}},
                 {"rp_bind_cell", "void", {"ptr"}},
+                {"rp_declare", "void", {"ptr"}},
+                {"rp_delete", "void", {"ptr"}},
+                {"rp_new", "void", {"ptr", "i32", "i32"}},
+                {"rp_address_path", "void", {"ptr", "i32", "i32"}},
+                {"rp_address_value", "void", {"ptr", "i32", "i32"}},
+                {"rp_address_cast", "void", {"ptr", "i32", "i32"}},
             };
             return table;
         }
@@ -141,11 +149,54 @@ namespace rp {
                 for (size_t i = 0; i < library.size(); ++i) {
                     functions += library[i].function ? generateFunction(*library[i].function) : generateStruct(*library[i].structure);
                 }
-                functions += "\ndefine internal void @rp_prepare() uwtable {\n" + preparation + "  ret void\n}\n";
+                if (!prepareChunk.empty()) {
+                    prepareChunks.push_back(std::move(prepareChunk));
+                    prepareChunk.clear();
+                }
+                std::string prepareBody;
+                if (!pathDescs.empty()) {
+                    prepareBody += "  call void @rp_init_paths(ptr @rp.pathdescs, ptr @rp.pathslots, i64 " +
+                                   std::to_string(pathDescs.size()) + ")\n";
+                    std::string segments;
+                    std::string descs;
+                    std::string slots;
+                    long long segOffset = 0;
+                    for (const PathDesc& desc : pathDescs) {
+                        slots += "ptr " + desc.global + ", ";
+                        std::string segptr = "ptr null";
+                        if (!desc.segments.empty())
+                            segptr = segOffset ? "ptr getelementptr inbounds (%rp.segdesc, ptr @rp.pathsegs, i64 " + std::to_string(segOffset) + ")"
+                                               : "ptr @rp.pathsegs";
+                        descs += "%rp.pathdesc {ptr " + desc.name + ", i64 " + std::to_string(desc.size) + ", i32 " + std::to_string(desc.line) +
+                                 ", i32 " + std::to_string(desc.column) + ", i32 " + std::to_string(desc.deref) + ", i32 " +
+                                 std::to_string(desc.unsafe) + ", i32 " + std::to_string(desc.unique) + ", i32 " + std::to_string(desc.weak) +
+                                 ", " + segptr + ", i64 " + std::to_string(desc.segments.size()) + "}, ";
+                        for (const auto& [kind, text, textSize] : desc.segments) {
+                            segments += "%rp.segdesc {ptr " + text + ", i64 " + std::to_string(textSize) + ", i32 " + std::to_string(kind) + ", i32 0}, ";
+                            ++segOffset;
+                        }
+                    }
+                    auto trim = [](std::string& s) { if (!s.empty()) s.pop_back(), s.pop_back(); };
+                    trim(slots);
+                    trim(descs);
+                    trim(segments);
+                    globals += "%rp.pathdesc = type { ptr, i64, i32, i32, i32, i32, i32, i32, ptr, i64 }\n";
+                    globals += "%rp.segdesc = type { ptr, i64, i32, i32 }\n";
+                    if (segOffset > 0)
+                        globals += "@rp.pathsegs = internal constant [" + std::to_string(segOffset) + " x %rp.segdesc] [" + segments + "]\n";
+                    globals += "@rp.pathdescs = internal constant [" + std::to_string(pathDescs.size()) + " x %rp.pathdesc] [" + descs + "]\n";
+                    globals += "@rp.pathslots = internal constant [" + std::to_string(pathDescs.size()) + " x ptr] [" + slots + "]\n";
+                    used.insert("rp_init_paths");
+                }
+                for (size_t i = 0; i < prepareChunks.size(); ++i) {
+                    functions += "\ndefine internal void @rp_prepare_" + std::to_string(i) + "() uwtable {\n" + prepareChunks[i] + "  ret void\n}\n";
+                    prepareBody += "  call void @rp_prepare_" + std::to_string(i) + "()\n";
+                }
+                functions += "\ndefine internal void @rp_prepare() uwtable {\n" + prepareBody + "  ret void\n}\n";
                 std::string status = call("rp_run", {"@rp_main", file, text, size(source)});
                 emit("ret i32 " + status);
 
-                std::string result = "; 由 rpc 生成，须与运行时库 rpruntime 链接\n\n" + globals + "\n";
+                std::string result = "; 由 rpc 生成，支持代码随 IR 一起编译\n\n" + globals + "\n";
                 for (const Signature& signature : signatures()) {
                     if (!used.count(signature.name)) continue;
                     result += std::string("declare ") + signature.result + " @" + signature.name + "(";
@@ -164,9 +215,23 @@ namespace rp {
                 return result;
             }
 
+            // 生成中用到的 extern "cpp" 块（可能重复），原文相同的是同一个
+            const std::vector<std::shared_ptr<const CppBlock>>& blocks() const { return cppBlocks; }
+
           private:
             std::string globals;
-            std::string preparation;  // 建立路径和函数的作用域
+            std::vector<std::string> prepareChunks;  // 建立函数作用域的代码，分块放入不同函数，避免单个函数过长编译极慢
+            std::string prepareChunk;
+            int prepareLines = 0;
+            struct PathDesc {
+                std::string global;
+                std::string name;
+                long long size = 0;
+                int line = 0, column = 0, deref = 0;
+                bool unsafe = false, unique = false, weak = false;
+                std::vector<std::tuple<int, std::string, long long>> segments;
+            };
+            std::vector<PathDesc> pathDescs;  // 全部路径的描述，程序开始时由 rp_init_paths 一次建立
             std::string entry;     // 当前函数的开头，建立临时值、取出路径
             std::string code;
             std::string block = "start";  // 当前的基本块
@@ -185,6 +250,7 @@ namespace rp {
             std::vector<Definition> library;  // 用到的标准库的函数和结构体
             std::set<const void*> requested;
             std::map<const EnumType*, std::string> enumNames;
+            std::vector<std::shared_ptr<const CppBlock>> cppBlocks;  // 生成中用到的 extern "cpp" 块，编入程序时一并编译，见 Backend.h
             std::vector<std::string> freeOperands;
             bool inlining = true;  // 正在生成回退的部分时为假，避免层层重复
 
@@ -256,7 +322,14 @@ namespace rp {
                 std::string body = std::move(code);
                 code.clear();
                 generate();
-                preparation += code;
+                prepareChunk += code;
+                for (char c : code)
+                    if (c == '\n') ++prepareLines;
+                if (prepareLines > 1200) {
+                    prepareChunks.push_back(std::move(prepareChunk));
+                    prepareChunk.clear();
+                    prepareLines = 0;
+                }
                 code = std::move(body);
             }
 
@@ -463,7 +536,8 @@ namespace rp {
 
             // 路径在程序开始时建立一次。需要求值的下标先留空
             std::string pathOf(const Path& path) {
-                std::string key = number(path.location.line) + ":" + number(path.location.column) + ":" + path.name;
+                std::string key = number(path.location.line) + ":" + number(path.location.column) + ":" + path.name + ":" +
+                                  number(path.derefDepth) + (path.unsafe ? "u" : "") + (path.unique ? "U" : "") + (path.weak ? "w" : "");
                 for (const Segment& segment : path.segments) {
                     key += '\n';
                     key += number(segment.kind) + (segment.index ? "*" : ":") + segment.text;
@@ -476,16 +550,20 @@ namespace rp {
                     global = "@.p";
                     global += std::to_string(globalPaths.size() - 1);
                     globals += global + " = internal global ptr null\n";
-                    std::string body = std::move(code);
-                    code.clear();
-                    std::string created =
-                        call("rp_path", {constant(path.name), size(path.name), line(path.location), column(path.location)});
-                    for (const Segment& segment : path.segments) {
-                        call("rp_segment", {created, number(segment.kind), constant(segment.text), size(segment.text)});
-                    }
-                    emit("store ptr " + created + ", ptr " + global);
-                    preparation += code;
-                    code = std::move(body);
+                    PathDesc desc;
+                    desc.global = global;
+                    desc.name = constant(path.name);
+                    desc.size = static_cast<long long>(path.name.size());
+                    desc.line = path.location.line;
+                    desc.column = path.location.column;
+                    desc.deref = path.derefDepth;
+                    desc.unsafe = path.unsafe;
+                    desc.unique = path.unique;
+                    desc.weak = path.weak;
+                    for (const Segment& segment : path.segments)
+                        desc.segments.emplace_back(static_cast<int>(segment.kind), constant(segment.text),
+                                                    static_cast<long long>(segment.text.size()));
+                    pathDescs.push_back(std::move(desc));
                 }
                 it->second = newRegister();
                 entry += "  " + it->second + " = load ptr, ptr " + global + "\n";
@@ -494,10 +572,26 @@ namespace rp {
 
             // ---- 语句 ----
 
-            void run(const Program& program) {
-                for (const Stmt& stmt : program) {
-                    std::visit([this](const auto& node) { execute(node); }, stmt.node);
+            void executeStmt(const Stmt& stmt) {  // 按 variant 下标分派，避免 std::visit 为访问表做的模板实例化
+                switch (stmt.node.index()) {
+                    case 0: execute(std::get<PrintStmt>(stmt.node)); break;
+                    case 1: execute(std::get<AssignStmt>(stmt.node)); break;
+                    case 2: execute(std::get<BindStmt>(stmt.node)); break;
+                    case 3: execute(std::get<ExprStmt>(stmt.node)); break;
+                    case 4: execute(std::get<WhileStmt>(stmt.node)); break;
+                    case 5: execute(std::get<IfStmt>(stmt.node)); break;
+                    case 6: execute(std::get<FunctionStmt>(stmt.node)); break;
+                    case 7: execute(std::get<StructStmt>(stmt.node)); break;
+                    case 8: execute(std::get<EnumStmt>(stmt.node)); break;
+                    case 9: execute(std::get<DeclStmt>(stmt.node)); break;
+                    case 10: execute(std::get<DeleteStmt>(stmt.node)); break;
+                    case 11: execute(std::get<FallStmt>(stmt.node)); break;
+                    default: execute(std::get<SwitchStmt>(stmt.node)); break;
                 }
+            }
+
+            void run(const Program& program) {
+                for (const Stmt& stmt : program) executeStmt(stmt);
             }
 
             void execute(const PrintStmt& stmt) {
@@ -522,7 +616,7 @@ namespace rp {
                     return;
                 }
                 std::string done;
-                if (inlining && isInteger(*stmt.value) && stmt.target.segments.empty()) {
+                if (inlining && isInteger(*stmt.value) && stmt.target.segments.empty() && stmt.target.derefDepth == 0) {
                     done = newLabel("done");
                     const std::string slow = newLabel("slow");
                     const std::string result = integer(*stmt.value, slow);
@@ -541,6 +635,18 @@ namespace rp {
                     jump(done);
                     startBlock(done);
                 }
+            }
+
+            void execute(const DeclStmt& stmt) {
+                Temporary target(*this);
+                resolve(stmt.target, target);
+                call("rp_declare", {target});
+            }
+
+            void execute(const DeleteStmt& stmt) {
+                Temporary target(*this);
+                resolve(stmt.target, target);
+                call("rp_delete", {target});
             }
 
             void execute(const BindStmt& stmt) {
@@ -596,6 +702,55 @@ namespace rp {
             }
 
             void execute(const EnumStmt&) {}
+
+            void execute(const FallStmt&) {  // 单独的 ↓ 在 switch 的生成中处理（落入下一个 case），这里不生成代码
+            }
+
+            void execute(const SwitchStmt& stmt) {
+                Temporary operand(*this);  // 操作数只求值一次，下面各 case 都是它
+                evaluate(*stmt.value, operand);
+                const std::string end = newLabel("swend");
+                std::vector<std::string> bodies;
+                // 先依次判断（都不匹配就到 end），判定通过跳到相应 case 的语句体
+                for (const SwitchStmt::Case& instance : stmt.cases) {
+                    const std::string body = newLabel("case");
+                    bodies.push_back(body);
+                    const std::string next = newLabel("swnext");
+                    for (size_t c = 0; c < instance.conditions.size(); ++c) {
+                        const ExprPtr& condition = instance.conditions[c];
+                        Temporary candidate(*this);
+                        evaluate(*condition, candidate);
+                        const std::string matched = isTrue(call("rp_switch_matches",
+                                                                {operand, candidate, instance.conditional ? "1" : "0",
+                                                                 line(condition->location), column(condition->location)}));
+                        const std::string fail = c + 1 < instance.conditions.size() ? newLabel("swnext") : next;
+                        branch(matched, body, fail);
+                        if (fail != next) startBlock(fail);
+                    }
+                    startBlock(next);
+                }
+                jump(end);
+                // 各 case 的语句体依次相连：没有设置 jump(end) 的（写了 ↓）直接落入下一个
+                for (size_t i = 0; i < stmt.cases.size(); ++i) {
+                    startBlock(bodies[i]);
+                    bool fell = false;  // ↓ 之后不再生成这个 case 的代码
+                    for (const Stmt& statement : stmt.cases[i].body) {
+                        if (std::holds_alternative<FallStmt>(statement.node)) {
+                            fell = true;
+                            break;
+                        }
+                        executeStmt(statement);
+                    }
+                    if (!fell) {
+                        jump(end);
+                    } else if (i + 1 < bodies.size()) {
+                        jump(bodies[i + 1]);  // ↓：落入下一个 case（LLVM 的块必须以结尾指令结束）
+                    } else {
+                        jump(end);  // 最后一个 case 的 ↓：没有下一个了
+                    }
+                }
+                startBlock(end);
+            }
 
             void execute(const WhileStmt& loop) {
                 bool localized = initialize(loop.header);
@@ -657,7 +812,7 @@ namespace rp {
                 }
                 const std::string started = call("rp_begin_locals", {scope});
                 for (size_t i = 0; i < header.init.size(); ++i) {
-                    auto generate = [&] { std::visit([this](const auto& node) { execute(node); }, header.init[i].node); };
+                    auto generate = [&] { executeStmt(header.init[i]); };
                     if (!header.once[i]) {
                         generate();
                         continue;
@@ -754,11 +909,11 @@ namespace rp {
                 if (auto* literal = std::get_if<LiteralExpr>(&expr.node)) return std::holds_alternative<long long>(literal->value.data);
                 if (auto* path = std::get_if<Path>(&expr.node)) return path->segments.empty();
                 if (auto* operation = std::get_if<BinaryExpr>(&expr.node)) {
-                    if (operation->op == BinaryOp::Div || operation->op == BinaryOp::Pow) return false;
+                    if (operation->op == BinaryOp::Div || operation->op == BinaryOp::Pow || operation->op == BinaryOp::And || operation->op == BinaryOp::Or) return false;
+                    if (isComparison(operation->op)) return false;  // 比较的结果是布尔值，不是整数
                     return isInteger(*operation->lhs) && isInteger(*operation->rhs);
                 }
-                auto* compare = std::get_if<CompareExpr>(&expr.node);
-                return compare && std::all_of(compare->operands.begin(), compare->operands.end(), [](const ExprPtr& operand) { return isInteger(*operand); });
+                return false;  // 比较的结果是布尔值，不是整数
             }
 
             static bool isOperation(const Expr& expr) {
@@ -839,7 +994,7 @@ namespace rp {
 
             // ---- 表达式 ----
 
-            static bool isComparison(BinaryOp op) { return op >= BinaryOp::Equal; }
+            static bool isComparison(BinaryOp op) { return op >= BinaryOp::Equal && op <= BinaryOp::GreaterEqual; }
 
             static std::string opcode(BinaryOp op) { return number(static_cast<int>(op)); }
 
@@ -933,7 +1088,7 @@ namespace rp {
                     operands(*operation, out, rhs);
                     call("rp_arithmetic", {out, opcode(operation->op), rhs, row, col});
                 } else if (auto* compare = std::get_if<CompareExpr>(&expr.node)) {
-                    call("rp_integer", {out, define("zext i1 " + evaluateCompare(*compare) + " to i64")});
+                    call("rp_boolean", {out, define("zext i1 " + evaluateCompare(*compare) + " to i32")});
                 } else if (auto* chain = std::get_if<ArrowExpr>(&expr.node)) {
                     evaluateArrow(*chain, out, true);
                 } else if (auto* flow = std::get_if<FlowExpr>(&expr.node)) {
@@ -968,6 +1123,17 @@ namespace rp {
                                                               : enumeration(*typed->enumeration);
                     this->call(typed->structure ? "rp_check_struct" : "rp_check_enum",
                                {out, type, line(expr.location), column(expr.location)});
+                } else if (auto* created = std::get_if<NewExpr>(&expr.node)) {
+                    evaluate(*created->operand, out);
+                    this->call("rp_new", {out, row, col});
+                } else if (auto* address = std::get_if<AddressExpr>(&expr.node)) {
+                    const bool isPath = std::holds_alternative<Path>(address->operand->node);
+                    if (isPath) {
+                        reference(*address->operand, out);
+                    } else {
+                        evaluate(*address->operand, out);
+                    }
+                    this->call(!address->take ? "rp_address_cast" : isPath ? "rp_address_path" : "rp_address_value", {out, row, col});
                 } else if (auto* array = std::get_if<ArrayExpr>(&expr.node)) {
                     evaluateArray(*array, out, false);
                 } else {
@@ -988,6 +1154,7 @@ namespace rp {
                     call("rp_enum", {out, enumeration(*item->type), std::to_string(item->index)});
                 } else if (const Native* native = value.native()) {
                     const CppBlock& block = *native->block;
+                    cppBlocks.push_back(native->block);
                     call("rp_cpp", {out, constant(block.source), size(block.source), constant(block.flags), size(block.flags), constant(block.directory), size(block.directory),
                                     line(block.location), column(block.location)});
                 } else if (auto* boolean = std::get_if<bool>(&value.data)) {
@@ -1227,8 +1394,669 @@ namespace rp {
 
     }  // namespace
 
-    std::string generateIR(const Program& program, const Sources& sources) {
-        return CodeGenerator().generate(program, sources);
+
+    namespace {
+
+        // 编译时扫描：找出编译时就能定的 extern "cpp" 实例化，编进程序（见 bridgeSource 的具体实例化），
+        // 不必等到运行期——运行期参数才定的由预编译的通用实例化执行，不生成具体实例化，也不报错。
+        // specialize 的实参在编译时是常量（字面量、或全程只赋过同一常量的变量）时实例化在编译时生成；
+        // 变量只有在整个程序中对它的赋值一致时才承认绑定，函数参数、箭头改写、输出参数等任何不确定的情况都放弃。
+        struct ScanRef {
+            std::shared_ptr<const CppBlock> block;
+            size_t function = Native::whole;  // whole 表示整个块
+            bool specialized = false;
+            bool typesKnown = false;  // specialized 时 types 是否编译时确定
+            std::vector<std::string> types;  // 与模板参数对应，还没有给出的为空
+        };
+
+        std::string commonType(const std::vector<std::string>& types) {
+            std::string result;
+            for (const std::string& type : types) {
+                if (result.empty() || (result == "long long" && type == "double")) {
+                    result = type;
+                } else if (result != type && !(result == "double" && type == "long long")) {
+                    return "rp::value";
+                }
+            }
+            return result.empty() ? "long long" : result;
+        }
+
+        // 与 Cpp.cpp 中没有特化时由值得到的 C++ 类型相同
+        std::string deducedType(const Value& value, int depth = 0) {
+            if (depth > 100) return "rp::value";
+            if (std::holds_alternative<long long>(value.data) || std::holds_alternative<Enum>(value.data)) return "long long";
+            if (std::holds_alternative<double>(value.data)) return "double";
+            if (std::holds_alternative<bool>(value.data)) return "bool";
+            if (std::holds_alternative<std::string>(value.data)) return "std::string";
+            if (std::holds_alternative<std::nullptr_t>(value.data)) return "std::nullptr_t";
+            if (value.bytes()) return "std::vector<unsigned char>";
+            const auto typesOf = [&](const auto& items, auto&& valueOf) {
+                std::vector<std::string> types;
+                for (const auto& item : items) types.push_back(deducedType(valueOf(item), depth + 1));
+                return types;
+            };
+            if (Array* array = value.array()) {
+                return "std::vector<" + commonType(typesOf(array->items, [](const Ref& item) -> const Value& { return item->value; })) + ">";
+            }
+            if (Set* set = value.set()) {
+                return "std::set<" + commonType(typesOf(set->items, [](const Value& item) -> const Value& { return item; })) + ">";
+            }
+            if (Object* object = value.object()) {
+                return "std::map<std::string," + commonType(typesOf(object->members, [](const Member& m) -> const Value& { return m.value->value; })) + ">";
+            }
+            if (Tuple* tuple = value.tuple()) {
+                std::string result = "std::tuple<";
+                bool first = true;
+                for (const Ref& item : tuple->items) {
+                    if (!first) result += ',';
+                    first = false;
+                    result += deducedType(item->value, depth + 1);
+                }
+                return result + ">";
+            }
+            if (const Foreign* foreign = value.foreign(); foreign && foreign->object.type->name) return "::" + foreign->name();
+            return "rp::value";
+        }
+
+        class InstantiationScan {
+          public:
+            std::map<std::string, std::vector<CppInstantiation>> done;  // 按块的原文
+
+            void run(const Program& program) {
+                walkProgram(program, false);
+                settle();
+                recording = true;
+                walkProgram(program, true);
+            }
+
+          private:
+            struct Assignment {
+                std::string name;
+                const Expr* value;  // 为空是 a= 缺省赋值
+            };
+
+            std::vector<Assignment> assignments;
+            std::map<std::string, ScanRef> natives;
+            std::map<std::string, Value> constants;
+            std::map<std::string, std::string> typed;
+            std::set<std::string> noNative, noConstant, noTyped;
+            std::set<std::string> seen;
+            bool recording = false;  // 绑定确定后才记录实例化，前面的推导不记录
+
+            void poisonAll(const std::string& name) {
+                noNative.insert(name);
+                noConstant.insert(name);
+                noTyped.insert(name);
+            }
+
+            void addRecord(const std::string& source, const CppInstantiation& item) {
+                const std::string key = source + '\0' + std::to_string(item.function) + '\0' + (item.isFixed ? "S:" + item.arguments : "D:" + item.deduced);
+                if (seen.insert(key).second) done[source].push_back(item);
+            }
+
+            static size_t findFunction(const CppBlock& block, const std::string& name) {
+                for (size_t i = 0; i < block.functions.size(); ++i) {
+                    if (block.functions[i].name == name) return i;
+                }
+                return Native::whole;
+            }
+
+            static bool sameRef(const ScanRef& a, const ScanRef& b) {
+                return a.block->source == b.block->source && a.function == b.function && a.specialized == b.specialized &&
+                       a.typesKnown == b.typesKnown && a.types == b.types;
+            }
+
+            static ScanRef memberRef(const ScanRef& from, size_t function) {
+                ScanRef result = from;
+                result.function = function;
+                if (from.function != function) {  // 与 Native::member 相同：换函数时特化不保留
+                    result.specialized = false;
+                    result.typesKnown = false;
+                    result.types.clear();
+                }
+                return result;
+            }
+
+            // ---- 收集赋值、放弃不确定的名字（record 为假时）；记录实例化（record 为真时） ----
+
+            void walkProgram(const Program& program, bool record) {
+                for (const Stmt& statement : program) walkStmt(statement, record);
+            }
+
+            void walkHeader(const Header& header, bool record) {
+                if (!record) {
+                    for (const std::string& name : header.statics) poisonAll(name);
+                    if (header.range.name) poisonAll(header.range.name->name);
+                }
+                for (const Stmt& statement : header.init) walkStmt(statement, record);
+                if (header.condition) walkExpr(*header.condition, record);
+                for (const ExprPtr& bound : header.range.bounds) walkExpr(*bound, record);
+            }
+
+            void walkFunction(const Function& function, bool record) {
+                if (!record) {
+                    poisonAll(function.name);
+                    for (const Function::Parameter& parameter : function.parameters) poisonAll(parameter.name);
+                    for (const std::string& name : function.statics) poisonAll(name);
+                    for (const std::string& name : function.members) poisonAll(name);
+                    for (const auto& captured : function.captured) poisonAll(captured.first);
+                }
+                walkProgram(function.init, record);
+                walkProgram(function.body, record);
+            }
+
+            void walkStruct(const StructDef& structure, bool record) {
+                if (!record) {
+                    poisonAll(structure.name);
+                    for (const auto& enumeration : structure.enums) poisonAll(enumeration->name);
+                }
+                walkFunction(structure.init, record);
+                for (const auto& method : structure.methods) walkFunction(*method, record);
+                for (const auto& nested : structure.structs) walkStruct(*nested, record);
+            }
+
+            void walkStmt(const Stmt& statement, bool record) {
+                if (auto* node = std::get_if<PrintStmt>(&statement.node)) {
+                    walkExpr(*node->value, record);
+                } else if (auto* node = std::get_if<AssignStmt>(&statement.node)) {
+                    walkPath(node->target, record);
+                    if (!record) {
+                        if (node->target.segments.empty()) {
+                            assignments.push_back({node->target.name, node->value.get()});
+                        } else {
+                            noTyped.insert(node->target.name);
+                        }
+                    }
+                    if (node->value) walkExpr(*node->value, record);
+                } else if (auto* node = std::get_if<BindStmt>(&statement.node)) {
+                    if (!record) poisonAll(node->target.name);
+                    walkPath(node->target, record);
+                    if (node->source) walkExpr(*node->source, record);
+                } else if (auto* node = std::get_if<DeclStmt>(&statement.node)) {
+                    if (!record) poisonAll(node->target.name);
+                    walkPath(node->target, record);
+                } else if (auto* node = std::get_if<DeleteStmt>(&statement.node)) {
+                    if (!record) poisonAll(node->target.name);
+                    walkPath(node->target, record);
+                } else if (auto* node = std::get_if<ExprStmt>(&statement.node)) {
+                    walkExpr(*node->value, record);
+                } else if (auto* node = std::get_if<WhileStmt>(&statement.node)) {
+                    if (!record) {
+                        for (const Path& fresh : node->fresh) poisonAll(fresh.name);
+                    }
+                    walkHeader(node->header, record);
+                    walkProgram(node->body, record);
+                } else if (auto* node = std::get_if<IfStmt>(&statement.node)) {
+                    for (const auto& branch : node->branches) {
+                        walkHeader(branch.header, record);
+                        walkProgram(branch.body, record);
+                    }
+                } else if (auto* node = std::get_if<FunctionStmt>(&statement.node)) {
+                    walkFunction(*node->function, record);
+                } else if (auto* node = std::get_if<StructStmt>(&statement.node)) {
+                    walkStruct(*node->structure, record);
+                } else if (auto* node = std::get_if<EnumStmt>(&statement.node)) {
+                    if (!record) poisonAll(node->type->name);
+                }
+            }
+
+            void walkPath(const Path& path, bool record) {
+                for (const Segment& segment : path.segments) {
+                    if (segment.index) walkExpr(*segment.index, record);
+                }
+            }
+
+            void targetsOf(const Expr& expr, std::vector<std::string>& singles, std::vector<std::string>& multis) {
+                if (auto* path = std::get_if<Path>(&expr.node)) {
+                    (path->segments.empty() ? singles : multis).push_back(path->name);
+                } else if (auto* pair = std::get_if<PairExpr>(&expr.node)) {
+                    targetsOf(*pair->first, singles, multis);
+                    for (const auto& step : pair->steps) targetsOf(*step.operand, singles, multis);
+                } else if (auto* tuple = std::get_if<TupleExpr>(&expr.node)) {
+                    for (const ExprPtr& item : tuple->items) targetsOf(*item, singles, multis);
+                }
+            }
+
+            void poisonTargets(const Expr& expr) {
+                std::vector<std::string> singles, multis;
+                targetsOf(expr, singles, multis);
+                for (const std::string& name : singles) poisonAll(name);
+                for (const std::string& name : multis) noTyped.insert(name);
+            }
+
+            static const std::string* singleName(const Expr& expr) {
+                if (auto* path = std::get_if<Path>(&expr.node); path && path->segments.empty()) return &path->name;
+                return nullptr;
+            }
+
+            void walkExpr(const Expr& expr, bool record) {
+                if (auto* node = std::get_if<BinaryExpr>(&expr.node)) {
+                    walkExpr(*node->lhs, record);
+                    walkExpr(*node->rhs, record);
+                } else if (auto* node = std::get_if<CompareExpr>(&expr.node)) {
+                    for (const ExprPtr& item : node->operands) walkExpr(*item, record);
+                } else if (auto* node = std::get_if<NegateExpr>(&expr.node)) {
+                    walkExpr(*node->operand, record);
+                } else if (auto* node = std::get_if<Path>(&expr.node)) {
+                    walkPath(*node, record);
+                } else if (auto* node = std::get_if<AccessExpr>(&expr.node)) {
+                    walkExpr(*node->base, record);
+                    walkPath(node->path, record);
+                } else if (auto* node = std::get_if<ArrowExpr>(&expr.node)) {
+                    for (const ArrowStep& step : node->steps) {
+                        if (!record) {
+                            if (step.target.segments.empty()) poisonAll(step.target.name);
+                            else noTyped.insert(step.target.name);
+                        }
+                        walkPath(step.target, record);
+                        if (step.base) walkExpr(*step.base, record);
+                        if (step.amount) walkExpr(*step.amount, record);
+                    }
+                } else if (auto* node = std::get_if<PairExpr>(&expr.node)) {
+                    if (!record) poisonTargets(expr);
+                    walkExpr(*node->first, record);
+                    for (const auto& step : node->steps) walkExpr(*step.operand, record);
+                } else if (auto* node = std::get_if<FlowExpr>(&expr.node)) {
+                    if (!record) {
+                        if (std::holds_alternative<PairExpr>(node->first->node)) poisonTargets(*node->first);
+                        for (const FlowStep& step : node->steps) {
+                            if (step.operand) poisonTargets(*step.operand);
+                        }
+                    }
+                    walkExpr(*node->first, record);
+                    for (const FlowStep& step : node->steps) {
+                        if (step.operand) walkExpr(*step.operand, record);
+                    }
+                } else if (auto* node = std::get_if<TupleExpr>(&expr.node)) {
+                    for (const ExprPtr& item : node->items) walkExpr(*item, record);
+                } else if (auto* node = std::get_if<ArrayExpr>(&expr.node)) {
+                    for (const ExprPtr& item : node->items) walkExpr(*item, record);
+                } else if (auto* node = std::get_if<SetExpr>(&expr.node)) {
+                    for (const ExprPtr& item : node->items) walkExpr(*item, record);
+                } else if (auto* node = std::get_if<ObjectExpr>(&expr.node)) {
+                    for (const auto& entry : node->entries) walkExpr(*entry.value, record);
+                } else if (auto* node = std::get_if<BindExpr>(&expr.node)) {
+                    walkExpr(*node->source, record);
+                } else if (auto* node = std::get_if<TypedExpr>(&expr.node)) {
+                    walkExpr(*node->value, record);
+                } else if (auto* node = std::get_if<MetaExpr>(&expr.node)) {
+                    walkExpr(*node->value, record);
+                } else if (auto* node = std::get_if<CallExpr>(&expr.node)) {
+                    const Call& call = *node->call;
+                    if (record) {
+                        resolveRef(expr);
+                        processCall(call);
+                    } else {
+                        callPoison(call);
+                    }
+                    if (call.base) walkExpr(*call.base, record);
+                    for (const ExprPtr& arg : call.args) walkExpr(*arg, record);
+                }
+            }
+
+            void callPoison(const Call& call) {
+                if (call.method && (call.name == "member" || call.name == "specialize")) return;
+                if (call.function) {
+                    for (size_t i = 0; i < call.args.size() && i < call.function->parameters.size(); ++i) {
+                        if (call.function->parameters[i].output) {
+                            if (const std::string* name = singleName(*call.args[i])) poisonAll(*name);
+                        }
+                    }
+                }
+                // 未定型的调用可能回写参数改变内容，但类型绑定只影响推断实例化的记录、取错也只是找不到那条记录，
+                // 不放弃：否则把变量传给 extern 函数本身就会让它后面所有调用的推断都记不下来
+            }
+
+            // ---- 绑定：反复处理赋值，冲突时放弃这个名字 ----
+
+            void settle() {
+                for (;;) {
+                    bool changed = true;
+                    for (int guard = 0; changed && guard < static_cast<int>(assignments.size()) * 2 + 8; ++guard) {
+                        changed = false;
+                        for (const Assignment& assignment : assignments) {
+                            if (noNative.count(assignment.name) == 0) {
+                                const auto ref = assignment.value ? resolveRef(*assignment.value) : std::nullopt;
+                                const auto found = natives.find(assignment.name);
+                                if (ref) {
+                                    if (found == natives.end()) {
+                                        natives.emplace(assignment.name, *ref);
+                                        changed = true;
+                                    } else if (!sameRef(found->second, *ref)) {
+                                        noNative.insert(assignment.name);
+                                        natives.erase(found);
+                                        changed = true;
+                                    }
+                                }
+                            }
+                            if (noConstant.count(assignment.name) == 0) {
+                                const auto value = assignment.value ? constValue(*assignment.value) : std::nullopt;
+                                const auto found = constants.find(assignment.name);
+                                if (value) {
+                                    if (found == constants.end()) {
+                                        constants.emplace(assignment.name, *value);
+                                        changed = true;
+                                    } else if (!sameConstant(found->second, *value)) {
+                                        noConstant.insert(assignment.name);
+                                        constants.erase(found);
+                                        changed = true;
+                                    }
+                                }
+                            }
+                            if (noTyped.count(assignment.name) == 0) {
+                                const auto type = assignment.value ? typeOf(*assignment.value) : std::nullopt;
+                                const auto found = typed.find(assignment.name);
+                                if (type) {
+                                    if (found == typed.end()) {
+                                        typed.emplace(assignment.name, *type);
+                                        changed = true;
+                                    } else if (found->second != *type) {
+                                        noTyped.insert(assignment.name);
+                                        typed.erase(found);
+                                        changed = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    bool swept = false;
+                    for (const Assignment& assignment : assignments) {
+                        const auto ref = natives.find(assignment.name);
+                        if (ref != natives.end()) {
+                            const auto value = assignment.value ? resolveRef(*assignment.value) : std::nullopt;
+                            if (!value || !sameRef(ref->second, *value)) {
+                                noNative.insert(assignment.name);
+                                natives.erase(ref);
+                                swept = true;
+                            }
+                        }
+                        const auto constant = constants.find(assignment.name);
+                        if (constant != constants.end()) {
+                            const auto value = assignment.value ? constValue(*assignment.value) : std::nullopt;
+                            if (!value || !sameConstant(constant->second, *value)) {
+                                noConstant.insert(assignment.name);
+                                constants.erase(constant);
+                                swept = true;
+                            }
+                        }
+                        const auto type = typed.find(assignment.name);
+                        if (type != typed.end()) {
+                            const auto value = assignment.value ? typeOf(*assignment.value) : std::nullopt;
+                            if (!value || type->second != *value) {
+                                noTyped.insert(assignment.name);
+                                typed.erase(type);
+                                swept = true;
+                            }
+                        }
+                    }
+                    if (!swept) return;
+                }
+            }
+
+            static bool sameConstant(const Value& a, const Value& b) {
+                try {
+                    return equal(a, b, {});
+                } catch (...) {
+                    return false;
+                }
+            }
+
+            // ---- 表达式的静态求值 ----
+
+            std::optional<Value> constValue(const Expr& expr) {
+                if (auto* node = std::get_if<LiteralExpr>(&expr.node)) return node->value;
+                if (auto* node = std::get_if<Path>(&expr.node); node && node->segments.empty()) {
+                    if (auto found = constants.find(node->name); found != constants.end() && !noConstant.count(node->name)) return found->second;
+                    return std::nullopt;
+                }
+                if (auto* node = std::get_if<NegateExpr>(&expr.node)) {
+                    if (auto value = constValue(*node->operand)) {
+                        if (auto* integer = std::get_if<long long>(&value->data)) return Value{-*integer};
+                        if (auto* real = std::get_if<double>(&value->data)) return Value{-*real};
+                    }
+                }
+                return std::nullopt;
+            }
+
+            std::optional<std::string> typeOf(const Expr& expr) {
+                if (auto value = constValue(expr)) return deducedType(*value);
+                if (auto* node = std::get_if<Path>(&expr.node); node && node->segments.empty()) {
+                    if (auto found = typed.find(node->name); found != typed.end() && !noTyped.count(node->name)) return found->second;
+                    return std::nullopt;
+                }
+                if (auto* node = std::get_if<NegateExpr>(&expr.node)) {
+                    if (auto type = typeOf(*node->operand); type && (*type == "long long" || *type == "double")) return type;
+                    return std::nullopt;
+                }
+                const auto items = [&](const auto& list, auto&& itemOf) -> std::optional<std::vector<std::string>> {
+                    std::vector<std::string> types;
+                    for (const auto& item : list) {
+                        auto type = typeOf(itemOf(item));
+                        if (!type) return std::nullopt;
+                        types.push_back(*type);
+                    }
+                    return types;
+                };
+                if (auto* node = std::get_if<ArrayExpr>(&expr.node)) {
+                    if (auto types = items(node->items, [](const ExprPtr& item) -> const Expr& { return *item; })) {
+                        return "std::vector<" + commonType(*types) + ">";
+                    }
+                } else if (auto* node = std::get_if<SetExpr>(&expr.node)) {
+                    if (auto types = items(node->items, [](const ExprPtr& item) -> const Expr& { return *item; })) {
+                        return "std::set<" + commonType(*types) + ">";
+                    }
+                } else if (auto* node = std::get_if<ObjectExpr>(&expr.node)) {
+                    if (auto types = items(node->entries, [](const ObjectExpr::Entry& entry) -> const Expr& { return *entry.value; })) {
+                        return "std::map<std::string," + commonType(*types) + ">";
+                    }
+                } else if (auto* node = std::get_if<TupleExpr>(&expr.node)) {
+                    if (auto types = items(node->items, [](const ExprPtr& item) -> const Expr& { return *item; })) {
+                        std::string result = "std::tuple<";
+                        for (const std::string& type : *types) {
+                            if (result.size() > 11) result += ',';
+                            result += type;
+                        }
+                        return result + ">";
+                    }
+                }
+                return std::nullopt;
+            }
+
+            std::optional<std::string> segmentName(const Segment& segment) {
+                if (segment.kind == Segment::Word || segment.kind == Segment::Quoted || segment.kind == Segment::Index) return segment.text;
+                if (segment.index) {
+                    if (auto value = constValue(*segment.index); value) {
+                        if (auto* text = std::get_if<std::string>(&value->data)) return *text;
+                    }
+                }
+                return std::nullopt;
+            }
+
+            std::optional<ScanRef> bySegment(const ScanRef& ref, const std::vector<Segment>& segments) {
+                if (segments.empty() || segments.size() > 1) return std::nullopt;
+                const auto name = segmentName(segments.front());
+                if (!name) return std::nullopt;
+                const size_t function = findFunction(*ref.block, *name);
+                if (function == Native::whole) return std::nullopt;
+                return memberRef(ref, function);
+            }
+
+            std::optional<ScanRef> resolveRef(const Expr& expr) {
+                if (auto* node = std::get_if<LiteralExpr>(&expr.node)) {
+                    const Native* native = node->value.native();
+                    if (!native) return std::nullopt;
+                    ScanRef ref;
+                    ref.block = native->block;
+                    ref.function = native->index;
+                    ref.specialized = native->specialized;
+                    ref.types = native->types;
+                    ref.typesKnown = native->specialized && !native->types.empty() &&
+                                     std::all_of(native->types.begin(), native->types.end(), [](const std::string& type) { return !type.empty(); });
+                    return ref;
+                }
+                if (auto* node = std::get_if<Path>(&expr.node)) {
+                    const auto found = natives.find(node->name);
+                    if (found == natives.end() || noNative.count(node->name)) return std::nullopt;
+                    if (node->segments.empty()) return found->second;
+                    return bySegment(found->second, node->segments);
+                }
+                if (auto* node = std::get_if<AccessExpr>(&expr.node)) {
+                    const auto base = resolveRef(*node->base);
+                    if (!base) return std::nullopt;
+                    return bySegment(*base, node->path.segments);
+                }
+                if (auto* node = std::get_if<CallExpr>(&expr.node)) {
+                    const Call& call = *node->call;
+                    if (!call.method || !call.base) return std::nullopt;
+                    if (call.name == "member") {
+                        const auto base = resolveRef(*call.base);
+                        if (!base || call.args.empty()) return std::nullopt;
+                        const auto value = constValue(*call.args[0]);
+                        const auto* text = value ? std::get_if<std::string>(&value->data) : nullptr;
+                        if (!text) return std::nullopt;
+                        const size_t function = findFunction(*base->block, *text);
+                        if (function == Native::whole) return std::nullopt;
+                        return memberRef(*base, function);
+                    }
+                    if (call.name == "specialize") {
+                        const auto base = resolveRef(*call.base);
+                        if (!base || base->function == Native::whole) return std::nullopt;
+                        return specializeRef(*base, call);
+                    }
+                }
+                return std::nullopt;
+            }
+
+            // 与 Native::specialize 相同，但只接受编译时已知的实参
+            std::optional<ScanRef> specializeRef(const ScanRef& from, const Call& call) {
+                const CppFunction& function = from.block->functions[from.function];
+                if (!function.isTemplate) return std::nullopt;
+                std::vector<std::string> types = from.types;
+                types.resize(function.parameters.size());
+                bool known = true;
+                size_t next = 0;
+                for (size_t i = 0; i < call.args.size() && known; ++i) {
+                    const std::string name = i < call.names.size() ? call.names[i] : "";
+                    size_t position = next;
+                    if (name.empty()) {
+                        while (position < function.parameters.size() && !types[position].empty() && !function.parameters[position].pack) ++position;
+                        next = position;
+                        if (position == function.parameters.size()) known = false;
+                    } else {
+                        position = 0;
+                        while (position < function.parameters.size() && function.parameters[position].name != name) ++position;
+                        if (position == function.parameters.size()) known = false;
+                    }
+                    if (!known) break;
+                    std::string type;
+                    if (const auto value = constValue(*call.args[i])) {
+                        if (const auto* text = std::get_if<std::string>(&value->data)) {
+                            type = *text == "string" ? "std::string" : *text;
+                        } else if (!function.parameters[position].isType &&
+                                   (std::holds_alternative<long long>(value->data) || std::holds_alternative<bool>(value->data))) {
+                            type = toText(*value, call.location);
+                        }
+                    }
+                    if (type.empty() || type.find_first_of("\n;{}#") != std::string::npos) {
+                        known = false;
+                        break;
+                    }
+                    if (!types[position].empty() && !function.parameters[position].pack) {
+                        known = false;
+                        break;
+                    }
+                    types[position] += (types[position].empty() ? "" : ",") + type;
+                }
+                if (known) {  // 中间省略的用缺省值，与 Native::specialize 相同
+                    size_t count = types.size();
+                    while (count > 0 && types[count - 1].empty()) --count;
+                    for (size_t i = 0; i < count && known; ++i) {
+                        if (!types[i].empty() || function.parameters[i].pack) continue;
+                        if (function.parameters[i].fallback.empty()) known = false;
+                        else types[i] = function.parameters[i].fallback;
+                    }
+                }
+                ScanRef result = from;
+                result.specialized = true;
+                result.types = types;
+                result.typesKnown = known;
+                if (known && recording) {
+                    bool complete = false;
+                    const std::string written = function.argumentsOf(types, complete);
+                    if (complete && !function.isDeduced) addRecord(from.block->source, {from.function, true, written, ""});
+                }
+                return result;
+            }
+
+            void processCall(const Call& call) {
+                if (call.method && (call.name == "specialize" || call.name == "member")) return;
+                std::optional<ScanRef> callee;
+                if (call.method && call.base) {
+                    auto base = resolveRef(*call.base);
+                    if (!base) return;
+                    if (base->function == Native::whole) {
+                        if (call.name == "call") return;
+                        const size_t function = findFunction(*base->block, call.name);
+                        if (function == Native::whole) return;
+                        callee = memberRef(*base, function);
+                    } else {
+                        if (call.name != "call" && findFunction(*base->block, call.name) == Native::whole) return;
+                        callee = *base;
+                        const size_t function = findFunction(*base->block, call.name);
+                        if (call.name != "call" && function != base->function) callee = memberRef(*base, function);
+                    }
+                } else if (!call.method && !call.function && !call.library && !call.structure) {
+                    const auto found = natives.find(call.name);
+                    if (found == natives.end() || noNative.count(call.name)) return;
+                    callee = found->second;
+                    if (callee->function == Native::whole) return;
+                } else {
+                    return;
+                }
+                const CppBlock& block = *callee->block;
+                const CppFunction& function = block.functions[callee->function];
+                if (function.kind != CppFunction::Function) return;
+                if (callee->specialized) {
+                    if (!callee->typesKnown) return;
+                    bool complete = false;
+                    const std::string written = function.argumentsOf(callee->types, complete);
+                    if (complete && function.isTemplate && !function.isDeduced) {
+                        addRecord(block.source, {callee->function, true, written, ""});
+                    }
+                    return;
+                }
+                // 没有特化、由实参的值定下的调用：实参类型编译时都知道时生成具体实例化
+                if ((function.isTemplate || function.isDeduced) && !function.inputs.empty() && call.args.size() == function.inputs.size()) {
+                    std::string deduced;
+                    for (size_t i = 0; i < call.args.size(); ++i) {
+                        const auto type = typeOf(*call.args[i]);
+                        if (!type) return;
+                        if (i) deduced += ',';
+                        deduced += *type;
+                    }
+                    addRecord(block.source, {callee->function, false, "", deduced});
+                }
+            }
+        };
+
+    }  // namespace
+
+    std::string generateIR(const Program& program, const Sources& sources, std::vector<std::shared_ptr<const CppBlock>>* blocks,
+                           std::map<std::string, std::vector<CppInstantiation>>* instantiations) {
+        if (instantiations) {
+            InstantiationScan scan;
+            scan.run(program);
+            *instantiations = std::move(scan.done);
+        }
+        CodeGenerator generator;
+        std::string result = generator.generate(program, sources);
+        if (blocks) {
+            std::set<std::string> seen;
+            for (const auto& block : generator.blocks()) {
+                if (seen.insert(block->source).second) blocks->push_back(block);
+            }
+        }
+        return result;
     }
 
 }  // namespace rp

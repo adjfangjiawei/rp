@@ -1,0 +1,47 @@
+// 执行编译好的程序（对应 Source/Frontend/Cpp/Compiled.h）：载入并调用入口
+↑
+系统=extern "cpp"{
+#include <pthread.h>
+#include <unistd.h>
+
+#include <bit>
+#include <charconv>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <exception>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <iostream>
+#include <iterator>
+#include <map>
+#include <optional>
+#include <string>
+#include <system_error>
+#include <vector>
+
+#include "Backend.h"
+#include "Bytes.h"
+#include "Compiled.h"
+#include "Cpp.h"
+#include "Error.h"
+#include "Library.h"
+#include "LiveOutput.h"
+#include "Process.h"
+#include "Runtime.h"
+#include "SupportIR.h"
+
+namespace compiler {
+    // 执行编译好的程序，得到退出码
+    int execute(const std::string& path, bool isLive) {
+        std::optional<rp::LiveOutput> live;
+        if (isLive) live.emplace();
+        const int code = rp::runCompiled(path);
+        return code;
+    }
+
+}
+exportrp compiler::execute;
+}

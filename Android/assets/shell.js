@@ -258,7 +258,8 @@ const actions = {
     // 交给安卓，出错时提示
     call(name, ...values) {
         try {
-            call(name, ...values)
+            const value = call(name, ...values)
+            if (name === 'exec') tell('containerout', {text: value})  // 容器的输出送回编辑器，写进一个文件打开
         } catch (error) {
             if (name === 'start') tell('exited', {from: values[0], code: 1, time: 0, text: error.message + '\n'})
             toast(error.message)

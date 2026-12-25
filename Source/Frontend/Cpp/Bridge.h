@@ -2,6 +2,7 @@
 // 两边的 C++ 标准库可能不同（如安卓上），所以中间只有 C 的类型：值以 RpValue* 表示，操作都在 RpHost 的函数表中，异常不越过边界
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -121,6 +122,9 @@ struct RpHost {
 // 返回 0 有结果，1 没有结果，2 参数或结果不合适，3 C++ 的异常，4 rp::error
 using RpEntry = int (*)(const RpHost*, void* self, RpValue* const* arguments, char* flags, std::size_t count, RpValue* result, RpFailure*);
 
+// 编入程序的标准库桥在加载时把导出的函数按名字登记（见 Host.cpp），程序运行时按名字调用
+extern "C" void rp_library_register(const char* name, const char* source, std::size_t size, std::size_t index, std::size_t least);
+
 struct RpMethod {
     const char* name;
     RpEntry entry;
@@ -167,7 +171,9 @@ namespace rp {
     class value {
       public:
         value() : handle(rp_bridge::host->create()), owned(true) {}
-        value(const value& other) : value() { check(rp_bridge::host->assign(handle, other.handle)); }
+        value(const value& other) : value() {
+            if (other.handle) check(rp_bridge::host->assign(handle, other.handle));
+        }
         value(value&& other) noexcept : handle(other.handle), owned(other.owned) {
             if (owned) other.handle = nullptr;
         }
@@ -192,12 +198,28 @@ namespace rp {
         }
 
         value& operator=(const value& other) {
-            if (handle != other.handle) check(rp_bridge::host->assign(handle, other.handle));
+            if (handle == other.handle) return *this;
+            if (!handle) {
+                handle = rp_bridge::host->create();
+                owned = true;
+            }
+            if (other.handle) {
+                check(rp_bridge::host->assign(handle, other.handle));
+            } else {
+                value empty;
+                check(rp_bridge::host->assign(handle, empty.handle));
+            }
             return *this;
         }
         value& operator=(value&& other) {
             if (!other.owned) return *this = static_cast<const value&>(other);
-            rp_bridge::host->take(handle, other.handle);
+            if (!handle) {  // 被移动过的空句柄直接接管对方的
+                handle = other.handle;
+                owned = true;
+                other.handle = nullptr;
+            } else {
+                rp_bridge::host->take(handle, other.handle);
+            }
             return *this;
         }
         template <class T>
@@ -323,6 +345,33 @@ namespace rp {
 
         bool operator==(const value& other) const { return rp_bridge::host->equal(handle, other.handle); }
 
+        // 以 rp::value 通用实例化模板时用得到的运算，按值本身的类型运行（见 runGeneric）
+        friend std::ostream& operator<<(std::ostream& out, const value& object) { return out << object.print(); }
+        explicit operator bool() const {
+            switch (kind()) {
+                case 'u': return false;
+                case 'i': case 'b': return integer() != 0;
+                case 'd': return real() != 0;
+                case 's': case 'y': return size() != 0;
+                default: return true;
+            }
+        }
+        value operator+(const value& other) const { return arith(other, '+'); }
+        value operator-(const value& other) const { return arith(other, '-'); }
+        value operator*(const value& other) const { return arith(other, '*'); }
+        value operator/(const value& other) const { return arith(other, '/'); }
+        value operator%(const value& other) const { return arith(other, '%'); }
+        value operator-() const {
+            if (isInteger()) return value{-integer()};
+            if (isNumber()) return value{-real()};
+            throw error("不能对" + type() + "取负");
+        }
+        bool operator!=(const value& other) const { return !(*this == other); }
+        bool operator<(const value& other) const { return compare(other) < 0; }
+        bool operator<=(const value& other) const { return compare(other) <= 0; }
+        bool operator>(const value& other) const { return compare(other) > 0; }
+        bool operator>=(const value& other) const { return compare(other) >= 0; }
+
       private:
         friend rp_bridge::Access;
         RpValue* handle;
@@ -336,6 +385,42 @@ namespace rp {
         }
         static void check(const char* message) {
             if (message) throw error(message);
+        }
+        value arith(const value& other, char op) const {
+            if (isNumber() && other.isNumber()) {
+                if (isInteger() && other.isInteger()) {
+                    long long a = integer(), b = other.integer(), r = 0;
+                    switch (op) {
+                        case '+': r = a + b; break;
+                        case '-': r = a - b; break;
+                        case '*': r = a * b; break;
+                        case '/': if (!b) throw error("除数为 0"); r = a / b; break;
+                        default: if (!b) throw error("除数为 0"); r = a % b; break;
+                    }
+                    return value{r};
+                }
+                double a = real(), b = other.real();
+                switch (op) {
+                    case '+': return value{a + b};
+                    case '-': return value{a - b};
+                    case '*': return value{a * b};
+                    case '/': return value{a / b};
+                    default: return value{std::fmod(a, b)};
+                }
+            }
+            if (op == '+' && (isText() || other.isText())) return value{print() + other.print()};
+            throw error(std::string("不能用 '") + op + "' 运算" + type() + "和" + other.type());
+        }
+        int compare(const value& other) const {
+            if (isNumber() && other.isNumber()) {
+                double a = real(), b = other.real();
+                return a < b ? -1 : a > b ? 1 : 0;
+            }
+            if (isText() && other.isText()) {
+                std::string_view a = text(), b = other.text();
+                return a < b ? -1 : a > b ? 1 : 0;
+            }
+            throw error("不能比较" + type() + "和" + other.type());
         }
     };
 
@@ -1176,19 +1261,23 @@ namespace rp_bridge {
         }
     }
 
-    // 建立对象：参数由构造函数决定，没有构造函数时依次是各个变量
+    // 建立对象：参数由构造函数决定，没有构造函数时依次是各个变量。抽象类不能建立对象，调用时报错，而不是编不出来
     template <class T>
     int construct(const Call& call) {
-        const auto function = [](auto&&... x) -> decltype(T(static_cast<decltype(x)&&>(x)...), std::shared_ptr<T>()) {
-            return std::shared_ptr<T>(new T(static_cast<decltype(x)&&>(x)...));
-        };
-        if constexpr (std::is_copy_constructible_v<T>) {
-            const RpObject* object = call.count == 1 ? host->object(call.values[0]) : nullptr;
-            if (object && castTo(object->type, object->pointer, classOf<T>()->id)) {
-                return writeResult(call, [&] { return std::make_shared<T>(*objectPointer<T>(call.at(0))); });
+        if constexpr (std::is_abstract_v<T>) {
+            throw Failure{"不能建立抽象类 " + std::string(classOf<T>()->name ? classOf<T>()->name : typeid(T).name()) + " 的对象"};
+        } else {
+            const auto function = [](auto&&... x) -> decltype(T(static_cast<decltype(x)&&>(x)...), std::shared_ptr<T>()) {
+                return std::shared_ptr<T>(new T(static_cast<decltype(x)&&>(x)...));
+            };
+            if constexpr (std::is_copy_constructible_v<T>) {
+                const RpObject* object = call.count == 1 ? host->object(call.values[0]) : nullptr;
+                if (object && castTo(object->type, object->pointer, classOf<T>()->id)) {
+                    return writeResult(call, [&] { return std::make_shared<T>(*objectPointer<T>(call.at(0))); });
+                }
             }
+            return runAny<T>(function, call);
         }
-        return runAny<T>(function, call);
     }
 
     template <class T>
@@ -1219,6 +1308,35 @@ namespace rp_bridge {
             (update(I, std::get<I>(holders), std::get<I>(before)), ...);
             return status;
         }(std::index_sequence_for<T...>());
+    }
+
+    template <std::size_t>
+    struct GenericValue {
+        using type = rp::value;
+    };
+
+    // 运行期特化：实参都按 rp::value 传给转发的函数（模板参数取 rp::value，或由实参推断），
+    // 函数体不能接受这样的参数时是运行期错误而不是编译错误
+    template <class F, std::size_t arity>
+    int runGenericArity(F& function, const Call& call) {
+        if constexpr (arity > 8) {
+            throw Failure{"不能用 " + std::to_string(call.count) + " 个这样的参数调用"};
+        } else if (call.count != arity) {
+            return runGenericArity<F, arity + 1>(function, call);
+        } else {
+            return [&]<std::size_t... I>(std::index_sequence<I...>) -> int {
+                if constexpr (std::is_invocable_v<F&, typename GenericValue<I>::type&...>) {
+                    return runDeduced<F, typename GenericValue<I>::type...>(function, call);
+                } else {
+                    throw Failure{"这个模板不能用运行期的通用方式调用，要在编译时代入具体的类型"};
+                }
+            }(std::make_index_sequence<arity>());
+        }
+    }
+
+    template <class F>
+    int runGeneric(F function, const Call& call) {
+        return runGenericArity<F, 0>(function, call);
     }
 
     // 变量：没有参数时读取，有一个参数时赋值；有 operator() 时是函数
@@ -1297,7 +1415,65 @@ namespace rp_bridge {
         return &type;
     }
 
+
+    // 标准库各文件共用的助手：各块单独编译后互相看不见对方的定义，故放在这里，
+    // 并在下面的 library 名字空间里以 using 引进来（原在基础.rp）
+    // 字节的内容；字符串为它的 UTF-8 编码
+    inline std::string_view bytesIn(const rp::value& x) {
+        if (!x.isBytes()) throw rp::error("参数应为字节，不能是" + describe(x));
+        return x.text();
+    }
+    inline std::string_view contentOf(const rp::value& x) {
+        if (!x.isBytes() && !x.isText()) throw rp::error("参数应为字节或字符串，不能是" + describe(x));
+        return x.text();
+    }
+    inline std::size_t position(std::optional<std::int64_t> index, std::size_t missing, std::size_t size) {
+        return index ? static_cast<std::size_t>(std::clamp<std::int64_t>(*index, 0, static_cast<std::int64_t>(size))) : missing;
+    }
+    // 开头的字符占几个字节，不是 UTF-8 时为 0
+    inline std::size_t characterSize(std::string_view text) {
+        const auto byte = [&](std::size_t i) { return static_cast<unsigned char>(text[i]); };
+        const unsigned lead = byte(0);
+        const std::size_t size = lead < 0x80 ? 1 : lead >= 0xC2 && lead < 0xE0 ? 2 : lead >= 0xE0 && lead < 0xF0 ? 3 : lead >= 0xF0 && lead < 0xF5 ? 4 : 0;
+        if (size > text.size()) return 0;
+        for (std::size_t k = 1; k < size; ++k) {
+            if ((byte(k) & 0xC0) != 0x80) return 0;
+        }
+        // 过长的写法、代理对、超出范围的编码
+        const bool isWrong = (lead == 0xE0 && byte(1) < 0xA0) || (lead == 0xED && byte(1) > 0x9F) || (lead == 0xF0 && byte(1) < 0x90) || (lead == 0xF4 && byte(1) > 0x8F);
+        return isWrong ? 0 : size;
+    }
+    inline bool isText(std::string_view text) {
+        while (!text.empty()) {
+            const std::size_t size = characterSize(text);
+            if (size == 0) return false;
+            text.remove_prefix(size);
+        }
+        return true;
+    }
+    inline void append(rp::value&) {}
+    template <class First, class... Rest>
+    inline void append(rp::value& list, const First& first, const Rest&... rest) {
+        list.push(rp::value(first));
+        append(list, rest...);
+    }
+    template <class... Items>
+    inline rp::value list(const Items&... items) {
+        rp::value result = rp::value::array();
+        append(result, items...);
+        return result;
+    }
 }  // namespace rp_bridge
+
+namespace library {
+    using rp_bridge::bytesIn;
+    using rp_bridge::characterSize;
+    using rp_bridge::contentOf;
+    using rp_bridge::append;
+    using rp_bridge::isText;
+    using rp_bridge::list;
+    using rp_bridge::position;
+}
 
 #pragma pop_macro("A")
 #pragma pop_macro("C")

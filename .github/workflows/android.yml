@@ -36,8 +36,11 @@ jobs:
           else
             echo "hit=" >> "$GITHUB_OUTPUT"
           fi
+      - id: ready
+        run: |
+          if [ -s "gcc/${{ matrix.abi }}/gcc.zip" ] && [ -d "gcc/${{ matrix.abi }}/lib" ]; then echo "ready=true" >> "$GITHUB_OUTPUT"; else echo "ready=false" >> "$GITHUB_OUTPUT"; fi
       - name: 编译在安卓上运行的 g++
-        if: steps.cache.outputs.cache-hit != 'true' && steps.release.outputs.hit != 'true'
+        if: steps.ready.outputs.ready != 'true'
         run: |
           sudo apt-get update -q && sudo apt-get install -qy flex bison m4 zip
           sdkmanager=$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager
@@ -50,7 +53,7 @@ jobs:
             exit 1
           }
       - name: 把产物存入发布
-        if: steps.cache.outputs.cache-hit != 'true' && steps.release.outputs.hit != 'true'
+        if: steps.ready.outputs.ready != 'true'
         env: {GH_TOKEN: "${{ github.token }}"}
         run: |
           name=gcc-${{ matrix.abi }}-${{ hashFiles('Android/gcc/**') }}.zip
@@ -60,12 +63,134 @@ jobs:
           gh release upload gcc "$name" --clobber || echo "::warning::不能存入发布，下次仍要重新编译"
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.abi }}
+          name: gcc-${{ matrix.abi }}
           path: |
             gcc/*/lib
             gcc/*/gcc.zip
+  llvm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: write  # 产物存入发布，其他分支和缓存过期后也能直接复用
+    strategy:
+      matrix: {abi: [arm64-v8a, armeabi-v7a, x86_64]}
+    steps:
+      - uses: actions/checkout@v5
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            llvm/*/lib
+            llvm/*/install/lib
+            llvm/*/install/include
+          key: llvm-${{ matrix.abi }}-${{ hashFiles('Android/llvm/**') }}
+      # 缓存只在本分支有效，发布中的产物则不限分支；名字带 Android/llvm 内容的散列，内容不同不会拿错
+      - id: release
+        if: steps.cache.outputs.cache-hit != 'true'
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: |
+          name=llvm-${{ matrix.abi }}-${{ hashFiles('Android/llvm/**') }}.zip
+          if gh release download llvm --pattern "$name" --dir asset 2>/dev/null; then
+            mkdir -p "llvm/${{ matrix.abi }}"
+            unzip -q "asset/$name" -d "llvm/${{ matrix.abi }}"
+            echo "hit=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "hit=" >> "$GITHUB_OUTPUT"
+          fi
+      - id: ready
+        run: |
+          if [ -f "llvm/${{ matrix.abi }}/install/lib/cmake/llvm/LLVMConfig.cmake" ]; then echo "ready=true" >> "$GITHUB_OUTPUT"; else echo "ready=false" >> "$GITHUB_OUTPUT"; fi
+      - name: 编译在安卓上运行的 LLVM
+        if: steps.ready.outputs.ready != 'true'
+        run: |
+          sudo apt-get update -q && sudo apt-get install -qy cmake ninja-build zip
+          sdkmanager=$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager
+          ndk=$($sdkmanager --list | grep -o 'ndk;29\.[0-9.]*' | sort -V | tail -1)
+          yes | $sdkmanager "$ndk" > /dev/null
+          ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${ndk#ndk;} Android/llvm/build.sh ${{ matrix.abi }} llvm > llvm.log 2>&1 && tail -20 llvm.log || {
+            tail -60 llvm.log
+            echo "::error::$(tail -40 llvm.log | cut -c1-300 | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g')"
+            exit 1
+          }
+      - name: 把产物存入发布
+        if: steps.ready.outputs.ready != 'true'
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: |
+          name=llvm-${{ matrix.abi }}-${{ hashFiles('Android/llvm/**') }}.zip
+          (cd "llvm/${{ matrix.abi }}" && zip -qr9 "$GITHUB_WORKSPACE/$name" lib install/lib install/include)
+          gh release view llvm > /dev/null 2>&1 || gh release create llvm --title "安卓上的 LLVM 的产物" \
+            --notes "Android/llvm 的产物，按内容的散列命名，供各个分支的 CI 直接复用" || true
+          gh release upload llvm "$name" --clobber || echo "::warning::不能存入发布，下次仍要重新编译"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: llvm-${{ matrix.abi }}
+          path: |
+            llvm/*/lib
+            llvm/*/install/lib
+            llvm/*/install/include
+
+  container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write  # 产物存入发布，其他分支和缓存过期后也能直接复用
+    strategy:
+      matrix: {abi: [arm64-v8a, armeabi-v7a, x86_64]}
+    steps:
+      - uses: actions/checkout@v5
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            container/*/container.zip
+            container/*/libproot.so
+          key: container-${{ matrix.abi }}-${{ hashFiles('Android/container/**') }}
+      # 缓存只在本分支有效，发布中的产物则不限分支；名字带 Android/container 内容的散列，内容不同不会拿错
+      - id: release
+        if: steps.cache.outputs.cache-hit != 'true'
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: |
+          name=container-${{ matrix.abi }}-${{ hashFiles('Android/container/**') }}.zip
+          if gh release download container --pattern "$name" --dir asset 2>/dev/null; then
+            mkdir -p "container/${{ matrix.abi }}"
+            unzip -q "asset/$name" -d "container/${{ matrix.abi }}"
+            echo "hit=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "hit=" >> "$GITHUB_OUTPUT"
+          fi
+      - id: ready
+        run: |
+          if [ -f "container/${{ matrix.abi }}/container.zip" ] && [ -f "container/${{ matrix.abi }}/libproot.so" ]; then echo "ready=true" >> "$GITHUB_OUTPUT"; else echo "ready=false" >> "$GITHUB_OUTPUT"; fi
+      - name: 打包 Ubuntu 根文件系统和 proot
+        if: steps.ready.outputs.ready != 'true'
+        run: |
+          sudo apt-get update -q && sudo apt-get install -qy zip
+          sdkmanager=$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager
+          ndk=$($sdkmanager --list | grep -o 'ndk;29\.[0-9.]*' | sort -V | tail -1)
+          yes | $sdkmanager "$ndk" > /dev/null
+          ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${ndk#ndk;} Android/container/build.sh ${{ matrix.abi }} container > container.log 2>&1 && tail -20 container.log || {
+            tail -60 container.log
+            echo "::error::$(tail -40 container.log | cut -c1-300 | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g')"
+            exit 1
+          }
+      - name: 把产物存入发布
+        if: steps.ready.outputs.ready != 'true'
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: |
+          name=container-${{ matrix.abi }}-${{ hashFiles('Android/container/**') }}.zip
+          (cd "container/${{ matrix.abi }}" && zip -qr9 "$GITHUB_WORKSPACE/$name" container.zip libproot.so)
+          gh release view container > /dev/null 2>&1 || gh release create container --title "安卓上 Ubuntu 容器（根文件系统 + proot）的产物" \
+            --notes "Android/container 的产物，按内容的散列命名，供各个分支的 CI 直接复用" || true
+          gh release upload container "$name" --clobber || echo "::warning::不能存入发布，下次仍要重新编译"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: container-${{ matrix.abi }}
+          path: |
+            container/*/container.zip
+            container/*/libproot.so
+
   build:
-    needs: gcc
+    needs: [gcc, llvm, container]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -76,26 +201,32 @@ jobs:
         shell: bash
         run: |
           trap 'echo "::error::$(grep -A3 -h 失败 Build/*.log | tr "\n" " ")"' ERR
-          cmake -S . -B Build -DRP_LLVM=OFF && cmake --build Build --target rpc --parallel
-          npm install --no-save jsdom && node Android/Tests/ui.mjs Build/bin/rpc | tee Build/ui.log
-          javac -encoding UTF-8 -d Build/java Android/java/rp/ide/{Compiler,Files,Host,Runner}.java Android/Tests/rp/ide/HostTest.java
-          java -cp Build/java rp.ide.HostTest Build/bin/rpc | tee Build/host.log
+          set -o pipefail
+          sudo apt-get update -q && sudo apt-get install -qy llvm-dev libzstd-dev zlib1g-dev
+          cmake -S . -B Build && cmake --build Build --target rpc-rp --parallel
+          npm install --no-save jsdom && node Android/Tests/ui.mjs Build/bin/rp | tee Build/ui.log
+          javac -encoding UTF-8 -d Build/java Android/java/rp/ide/{Compiler,Container,Files,Host,Runner,ApkSigner,ApkBuilder}.java Android/Tests/rp/ide/HostTest.java
+          java -cp Build/java rp.ide.HostTest Build/bin/rp | tee Build/host.log
       - uses: actions/download-artifact@v4
-        with: {path: Build/Android/gcc, merge-multiple: true}
+        with: {path: Build/Android/gcc, pattern: gcc-*, merge-multiple: true}
+      - uses: actions/download-artifact@v4
+        with: {path: Build/Android/llvm, pattern: llvm-*, merge-multiple: true}
+      - uses: actions/download-artifact@v4
+        with: {path: Build/Android/container, pattern: container-*, merge-multiple: true}
       - name: 构建 APK
         run: |
           sdkmanager=$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager
           ndk=$($sdkmanager --list | grep -o 'ndk;29\.[0-9.]*' | sort -V | tail -1)
           yes | $sdkmanager "$ndk" "platforms;android-34" > /dev/null
           echo "$ndk"
-          ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${ndk#ndk;} Android/build.sh > build.log 2>&1 && cat build.log && unzip -l Build/Android/rp.apk 'assets/gcc/*' || {
+          ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${ndk#ndk;} Android/build.sh > build.log 2>&1 && cat build.log && unzip -l Build/Android/rp.apk 'assets/gcc/*' 'assets/container.zip' 'lib/*/librpc-rp.so' 'lib/*/libLLVM.so' 'lib/*/libproot.so' || {
             cat build.log
             echo "::error::$(grep -E 'error|Error' -A3 build.log | head -40 | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g')"
             exit 1
           }
       - uses: actions/upload-artifact@v4
         with: {name: rp.apk, path: Build/Android/rp.apk}
-      - name: 用 qemu 试用 arm 上的 g++
+      - name: 用 qemu 试用 arm 上的 rpc-rp 和 g++
         run: |
           sudo apt-get update -q && sudo apt-get install -qy qemu-user e2fsprogs || sudo apt-get install -qy qemu-user-static e2fsprogs
           for abi in arm64-v8a armeabi-v7a; do

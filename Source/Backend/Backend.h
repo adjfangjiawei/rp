@@ -13,22 +13,38 @@ namespace rp::backend {
         using std::runtime_error::runtime_error;
     };
 
-    // 构建 rpc 时有没有 LLVM。没有时只能解释执行，compile 总是失败
+    // 构建时有没有把 LLVM 链接进来。没有时 compile 改用外部的 clang++（环境变量 RP_CLANG 指定）编译 IR
     bool isAvailable();
     std::string version();  // LLVM 的版本和目标，如 "20.1.8 x86_64-unknown-linux-gnu"
 
-    // IR 编译为目标文件，level 为 0 到 3
-    void compile(const std::string& ir, const std::filesystem::path& object, int level);
+    // IR 编译为目标文件，level 为 0 到 3。生成的目标由环境变量 RP_TARGET 指定，默认是本机；安卓上按架构和 API 等级得到。
+    // keep 为真时（支持代码等内容不变的 IR），没有链接 LLVM 时编成的目标文件按内容缓存在缓存目录里供以后复用，RP_NO_CACHE 可关掉
+    void compile(const std::string& ir, const std::filesystem::path& object, int level, bool keep = false);
 
-    // IR 编译为动态库。其中 rp_ 开头的函数由执行它的程序提供，见 Compiled.h
-    void buildShared(const std::string& ir, const std::filesystem::path& output, int level);
-    // 编译为可以独立执行的程序，需要系统中有 C++ 编译器，与 librpruntime.a 链接
-    void buildProgram(const std::string& ir, const std::filesystem::path& output, int level);
+    // 程序中一个 extern "cpp" 块的桥：source 是桥源码（见 Cpp.h 的 bridgeSource），
+    // flags 是写给编译器的选项，directory 是源文件所在目录（#include "…" 从这里查找）。
+    // ir 不为空时是前端已经生成好的 LLVM IR，后端只编译它；为空时后端才编译 source（没有 clang++ 的环境）
+    struct Bridge {
+        std::string source;
+        std::string flags;
+        std::string directory;
+        std::string ir;
+    };
 
-    // 编译为动态库，返回它的位置。相同的程序只编译一次，结果留在缓存目录中
+    // IR 编译为动态库。后端只做这一件事：把前端生成的 IR（程序本身、supportIr 中的支持模块、
+    // bridges 中的桥 IR）编译成目标文件并链接成 .so，不编译任何核心源码，也不链接任何核心库。
+    // bridges 是程序用到的 extern "cpp" 块的 IR；supportIr 是前端随程序生成的支持代码 IR
+    void buildShared(const std::string& ir, const std::filesystem::path& output, int level, const std::vector<Bridge>& bridges = {},
+                     const std::vector<std::string>& supportIr = {});
+    // 编译为可以独立执行的程序，需要系统中有 C++ 编译器
+    void buildProgram(const std::string& ir, const std::filesystem::path& output, int level, const std::vector<Bridge>& bridges = {},
+                      const std::vector<std::string>& supportIr = {});
+
+    // 编译为动态库，返回它的位置。相同的程序只编译一次，结果留在缓存目录中。
+    // bridges 给定时编入程序（编译运行）；为空时 extern "cpp" 在运行时才编译（解释运行），两者的缓存按桥的内容分开
     class Built {
       public:
-        Built(const std::string& ir, int level);
+        Built(const std::string& ir, int level, const std::vector<Bridge>& bridges = {}, const std::vector<std::string>& supportIr = {});
         ~Built();
         Built(const Built&) = delete;
 

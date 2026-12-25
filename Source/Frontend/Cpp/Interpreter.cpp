@@ -79,6 +79,43 @@ namespace rp {
             declare(*definition->function);
         } else if (auto* definition = std::get_if<StructStmt>(&stmt.node)) {
             declare(*definition->structure);
+        } else if (auto* declaration = std::get_if<DeclStmt>(&stmt.node)) {
+            runtime.declare(resolve(declaration->target).ref());
+        } else if (auto* deletion = std::get_if<DeleteStmt>(&stmt.node)) {
+            runtime.release(resolve(deletion->target).ref());
+        } else if (auto* switching = std::get_if<SwitchStmt>(&stmt.node)) {
+            runSwitch(*switching);
+        } else if (std::holds_alternative<FallStmt>(stmt.node)) {
+            throw Fallthrough{};
+        }
+    }
+
+    void Interpreter::runSwitch(const SwitchStmt& stmt) {
+        Value operand = evaluate(*stmt.value);
+        bool falling = false;  // 上一个 case 中写了单独的 ↓，直接落进这个 case，不再判断
+        for (const SwitchStmt::Case& instance : stmt.cases) {
+            if (!falling) {
+                bool matched = false;
+                for (const ExprPtr& condition : instance.conditions) {  // 多匹配时逐个与操作数相等比较
+                    const Value candidate = evaluate(*condition);
+                    if (instance.conditional) {
+                        matched = runtime.truth(candidate, condition->location);
+                    } else {
+                        matched = runtime.truth(runtime.arithmetic(BinaryOp::Equal, operand, candidate, condition->location),
+                                                condition->location);
+                    }
+                    if (matched) break;
+                }
+                if (!matched) continue;
+            }
+            falling = false;
+            try {
+                execute(instance.body);
+            } catch (const Fallthrough&) {
+                falling = true;  // ↓：继续执行下一个 case 的语句体
+                continue;
+            }
+            break;  // 第一个匹配的 case 执行完即结束（没有 ↓ 不落入下一个）
         }
     }
 
@@ -216,10 +253,10 @@ namespace rp {
                 const Expr& operand = *compare->operands[i + 1];
                 Value rhs = evaluate(operand);
                 // 已不成立时仍求值，使其中的箭头总会执行
-                if (runtime.arithmetic(compare->ops[i], lhs, rhs, operand.location).data == Value{0LL}.data) result = false;
+                if (!runtime.truth(runtime.arithmetic(compare->ops[i], lhs, rhs, operand.location), operand.location)) result = false;
                 lhs = std::move(rhs);
             }
-            return {static_cast<long long>(result)};
+            return {result};
         }
         if (auto* chain = std::get_if<ArrowExpr>(&expr.node)) return evaluateArrow(*chain, true);
         if (auto* flow = std::get_if<FlowExpr>(&expr.node)) return evaluateFlow(*flow, true);
@@ -244,6 +281,15 @@ namespace rp {
             if (typed->structure) Runtime::checkType(value, typeOf(*typed->structure), expr.location);
             if (typed->enumeration) Runtime::checkType(value, typed->enumeration, expr.location);
             return value;
+        }
+        if (auto* created = std::get_if<NewExpr>(&expr.node)) return runtime.makeNew(evaluate(*created->operand), expr.location);
+        if (auto* address = std::get_if<AddressExpr>(&expr.node)) {
+            if (!address->take) {
+                if (auto* path = std::get_if<Path>(&address->operand->node)) return runtime.castAddressPath(resolve(*path).ref());
+                return runtime.castAddress(evaluate(*address->operand), expr.location);
+            }
+            if (auto* path = std::get_if<Path>(&address->operand->node)) return runtime.addressOf(resolve(*path).ref());
+            return runtime.addressOfValue(evaluate(*address->operand), expr.location);
         }
         if (auto* array = std::get_if<ArrayExpr>(&expr.node)) return evaluateArray(*array, false);
         return evaluateObject(std::get<ObjectExpr>(expr.node), false);
@@ -293,11 +339,15 @@ namespace rp {
     }
 
     bool Interpreter::adjustInteger(const ArrowStep& step, Value* result) {
+        if (step.target.derefDepth > 0) return false;  // 解引用的路径走通用箭头
         if (step.base || step.ops.size() != 1 || (step.ops[0] != 1 && step.ops[0] != arrow::down)) return false;
         long long amount = 1;
         if (step.amount) {
             const long long* source = nullptr;
-            if (auto* path = std::get_if<Path>(&step.amount->node)) source = runtime.integerCell(*path, false);
+            if (auto* path = std::get_if<Path>(&step.amount->node)) {
+                if (path->derefDepth > 0) return false;
+                source = runtime.integerCell(*path, false);
+            }
             if (auto* literal = std::get_if<LiteralExpr>(&step.amount->node)) source = std::get_if<long long>(&literal->value.data);
             if (!source) return false;
             amount = *source;

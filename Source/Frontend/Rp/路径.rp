@@ -1,0 +1,478 @@
+// 路径（对应 Source/Frontend/Cpp/Path.h）：变量路径的求值、定位与进入，指向单元的 Operand
+import 字节
+import 接口
+import 树
+import 语法
+
+struct 路径↑字节.字节{
+    ↑
+
+    ↑ findop v ↓,name ↓,r ↑{
+        r=-1
+        if kindof(v)=="struct"{
+            cur=v["type"]
+            while (cur!=none)&&(r<0){if has(cur["methods"],name){r=cur["methods"][name]} cur=cur["base"]}
+        }
+    }
+
+    ↑ pathderef pth ↓,r ↑{r=0 if has(pth,"deref"){r=pth["deref"]}}
+
+
+    ↑ pathunsafe pth ↓,r ↑{r=0 if has(pth,"unsafe"){r=pth["unsafe"]}}
+
+
+    ↑ pathunique pth ↓,r ↑{r=0 if has(pth,"unique"){r=pth["unique"]}}
+
+
+    ↑ pathweak pth ↓,r ↑{r=0 if has(pth,"weak"){r=pth["weak"]}}
+
+
+    ↑ indexof seg ↓,loc ↓,r ↑{
+        r=0
+        if seg[0]==2{
+            s=seg[1] neg=starts(s,"-") digits=s if neg{digits=slice(s,1,len(s))}
+            limit="9223372036854775807" if neg{limit="9223372036854775808"}
+            big=(len(digits)>19)||((len(digits)==19)&&(digits>limit))
+            if len(digits)==0{big=1}
+            if big{
+                if neg{r=-9223372036854775807-1} else{r=9223372036854775807}
+            } else{r=int(s)}
+        } else{
+            v=none
+            if seg[0]==0{v=readpath({"name":seg[1],"segs":[],"loc":loc})}
+            if isint(v){r=v} else{fail(loc,"下标 '"+seg[1]+"' 不是整数")}
+        }
+    }
+
+
+    ↑ valueat place ↓,pth ↓,r ↑{
+        if place["byte"]{
+            b=place["cell"][0]
+            t=subok(place["pos"],b["first"]) r=0
+            if (t[0]!=0)&&((t[1]>=0)&&(t[1]<len(b["data"]))){r=b["data"][t[1]]}
+        } else place["cell"]!=none{r=place["cell"][0]}
+        else{
+            segs=pth["segs"]
+            if (len(segs)>0)&&(segs[len(segs)-1][0]==1){r=""} else{r=0}
+        }
+    }
+
+
+    ↑ referstokey seg ↓,mbr ↓,r ↑{r=(seg[0]==1)||((seg[0]==0)&&(mbr[3]!=0)&&(mbr[2]==seg[1]))}
+
+
+    ↑ findmember obj ↓,seg ↓,loc ↓,r ↑{
+        r=none
+        if seg[0]==0{r=findvarmember(obj,seg[1])}
+        if r==none{r=findkeymember(obj,seg[1],loc)}
+    }
+
+
+    ↑ memberplace mbr ↓,seg ↓,r ↑{
+        if referstokey(seg,mbr){r={"cell":mbr[0],"key":1,"json":1,"byte":0,"pos":0,"slot":["member",mbr,0]}}
+        else{r={"cell":mbr[1],"key":0,"json":1,"byte":0,"pos":0,"slot":["member",mbr,1]}}
+    }
+
+
+    ↑ descend cont ↓,seg ↓,loc ↓,create ↓,r ↑{
+        k=kindof(cont) r=noneplace()
+        if k=="tuple"{
+            pos=indexof(seg,loc)
+            if (pos>=0)&&(pos<len(cont["items"])){r={"cell":cont["items"][pos],"key":0,"json":1,"byte":0,"pos":0,"slot":["item",cont["items"],pos]}}
+            else create{fail(loc,"元组的项数固定，没有下标 '"+seg[1]+"'")}
+        } else k=="arr"{
+            pos=indexof(seg,loc) size=len(cont["items"]) first=cont["first"]
+            t=subok(pos,first) offset=t[1] overflow=t[0]==0
+            if overflow||(offset<0)||(offset>=size){
+                if create==0{r=noneplace()} else{
+                    if overflow||(offset<-1000000)||(offset-size>1000000){fail(loc,"数组下标 '"+seg[1]+"' 离已有元素太远")}
+                    items=cont["items"]
+                    while offset<0{
+                        items←←←none j=len(items)-1
+                        while j>0{items[j]=items[j-1] j↓}
+                        items[0]=newcell(0) cont["first"]=cont["first"]-1 offset↑
+                    }
+                    while len(items)<=offset{items←←←newcell(0)}
+                    r={"cell":items[offset],"key":0,"json":1,"byte":0,"pos":0,"slot":["item",items,offset]}
+                }
+            } else{r={"cell":cont["items"][offset],"key":0,"json":1,"byte":0,"pos":0,"slot":["item",cont["items"],offset]}}
+        } else k=="struct"{
+            ty=cont["type"]
+            if seg[0]!=0{fail(loc,"结构体 "+ty["name"]+" 的变量应写作 '.名字'")}
+            f=findfield(ty,seg[1])
+            if f==none{fail(loc,"结构体 "+ty["name"]+" 没有变量 '"+seg[1]+"'")}
+            if f[1]{}else if sametype(f[2],currenttype())==false{fail(loc,"'"+seg[1]+"' 是结构体 "+f[2]["name"]+" 的私有变量")}
+            r={"cell":cont["fields"][seg[1]],"key":0,"json":0,"byte":0,"pos":0,"slot":["field",cont["fields"],seg[1]]}
+        } else (k=="cpp")&&(create==0){
+            ckey=str(cont["id"])+":"+seg[1] cell=none
+            if has(cppcells,ckey){cell=cppcells[ckey]}
+            if cell==none{cell=newcell(0) cppcells[ckey]=cell cppserial[str(cell[6])]=[cont["id"],seg[1]]}
+            cell[0]=importv(接口.系统.cpppart(cont["id"],seg[1]))
+            r={"cell":cell,"key":0,"json":0,"byte":0,"pos":0,"slot":["none",none,none]}
+        } else k=="obj"{
+            mbr=findmember(cont,seg,loc)
+            if mbr==none{
+                if create==0{r=noneplace()} else{
+                    mbr=newmember(newcell(seg[1]),newcell(0),"",0) addmember(cont,mbr) r=memberplace(mbr,seg)
+                }
+            } else{r=memberplace(mbr,seg)}
+        } else{
+            fail(loc,"无法从"+typenameof(cont)+"中取 '"+seg[1]+"'")
+        }
+    }
+
+
+    ↑ walk place ↓,created ↓,pth ↓,create ↓,toValue ↓,r ↑{
+        segs=pth["segs"] loc=pth["loc"] r=place i=0 bad=0
+        while (i<len(segs))&&(bad==0){
+            seg=segs[i] last=i==len(segs)-1
+            cell=r["cell"]
+            if ((created!=0)||(cell[0]==none)){
+                if create==0{bad=1}
+                else{
+                    if seg[0]==2{cell[0]=newarrv(0)} else{cell[0]=newobjv()}
+                }
+            }
+            if bad==0{
+                cont=cell[0]
+                if kindof(cont)=="bytes"{
+                    pos=indexof(seg,loc)
+                    if last==false{fail(loc,"单个字节是整数，没有下标")}
+                    t=subok(pos,cont["first"])
+                    outside=(t[0]==0)||((t[1]<0)||(t[1]>=len(cont["data"])))
+                    if outside&&(create==0){bad=1}
+                    else{r={"cell":cell,"key":0,"json":0,"byte":1,"pos":pos,"slot":["none",none,none]}}
+                } else{
+                    nxt=descend(cont,seg,loc,0)
+                    creatednow=nxt["cell"]==none
+                    if creatednow{
+                        if create==0{bad=1} else{nxt=descend(cont,seg,loc,1)}
+                    }
+                    created=creatednow
+                    if bad==0{
+                        if (create!=0)&&(kindof(cont)=="obj")&&has(cont,"watch"){
+                            mbr=findmember(cont,seg,loc)
+                            inner=none
+                            if (mbr!=none)&&(kindof(mbr[1][0])=="obj"){inner=mbr[1][0]}
+                            live=[cont,totext(mbr[0][0],loc)]
+                            show=0
+                            if last{show=1}
+                            if inner==none{show=1} else has(inner,"watch")==false{show=1}
+                            if (nxt["key"]!=0)&&last&&(toValue==0){noteobj(cont,none,loc)}
+                            else show{noteobj(cont,live[1],loc)}
+                        }
+                        if (nxt["key"]!=0)&&((toValue!=0)||(last==false)){
+                            mbr=findmember(cont,seg,loc)
+                            nxt={"cell":mbr[1],"key":0,"json":1,"byte":0,"pos":0,"slot":["member",mbr,1]}
+                        }
+                        r=nxt
+                    }
+                }
+            }
+            i↑
+        }
+        if bad{r=noneplace()}
+    }
+
+
+    ↑ locate pth ↓,create ↓,toValue ↓,r ↑{
+        if create{localize(pth["name"])}
+        cl=findvar(pth["name"]) created=0
+        if cl==none{
+            if create==0{r=noneplace()} else{
+                created=1 s=varscope(pth["name"]) cl=newcell(0) s[0][pth["name"]]=cl
+                r=walk({"cell":cl,"key":0,"json":0,"byte":0,"pos":0,"slot":["none",none,none]},created,pth,create,toValue)
+            }
+        } else{r=walk({"cell":cl,"key":0,"json":0,"byte":0,"pos":0,"slot":["none",none,none]},created,pth,create,toValue)}
+    }
+
+
+    ↑ readpath pth ↓,r ↑{
+        place=locate(pth,0,0)
+        if (pathderef(pth)>0)&&(place["cell"]!=none)&&(place["byte"]==0)&&(place["key"]==0){
+            cell=place["cell"] ensureptrfields(cell)
+            if pathderef(pth)>cell[7]{cell[7]=pathderef(pth)}
+            r=followpointerop(cell,pathderef(pth))[0]
+        } else{r=valueat(place,pth)}
+    }
+
+
+    ↑ copyofpath pth ↓,r ↑{
+        place=locate(pth,0,0)
+        if (pathderef(pth)>0)&&(place["cell"]!=none)&&(place["byte"]==0)&&(place["key"]==0){
+            cell=place["cell"] ensureptrfields(cell)
+            if pathderef(pth)>cell[7]{cell[7]=pathderef(pth)}
+            cl=followpointerop(cell,pathderef(pth))
+            if iscontainer(cl[0])==false{r=cl[0]} else{cp=newcell(0) copyinto(cp,cl,pth["loc"]) r=cp[0]}
+        } else{
+            v=valueat(place,pth)
+            if (place["cell"]==none)||(place["byte"])||(iscontainer(v)==false){r=v}
+            else{cl=newcell(0) copyinto(cl,place["cell"],pth["loc"]) r=cl[0]}
+        }
+    }
+
+    // ---- 监视、写入、绑定、链接 ----
+
+
+    ↑ pathop p ↓,r ↑{r={"pth":p,"val":0,"slots":none}}
+
+
+    ↑ slotlistop s ↓,r ↑{r={"pth":none,"val":0,"slots":s}}
+
+
+    ↑ hasslotsop op ↓,r ↑{r=false if op["slots"]!=none{r=len(op["slots"])>0}}
+
+
+    ↑ iscomputedop segs ↓,r ↑{
+        r=0 i=0
+        while i<len(segs){if segs[i][2]>=0{r=1} i↑}
+    }
+
+
+    ↑ parseint a ↓,r ↑{r=int(a[0])}
+
+
+    ↑ findfield ty ↓,name ↓,r ↑{
+        r=none i=0 while i<len(ty["fields"]){if ty["fields"][i][0]==name{r=ty["fields"][i]} i↑}
+    }
+
+
+    ↑ sametype a ↓,b ↓,r ↑{r=false if (a==none)==(b==none){r=true if a!=none{r=a["id"]==b["id"]}}}
+
+
+    ↑ currenttype r ↑{r=none if len(frames){r=frames[len(frames)-1]["scope"]["type"]}}
+
+
+
+    ↑ varscope name ↓,r ↑{
+        // 返回 [变量表,表种类]，种类：g 全局、l 局部、f 实例字段、s 专有
+        if ends(name,"#"){r=[globals,"g"]} else{
+            r=none i=len(saved)
+            while (r==none)&&(i>0){ i↓ lv=saved[i] if (lv["depth"]==len(frames))&&(lv["scope"]!=none)&&has(lv["scope"]["staticnames"],name){r=[lv["scope"]["statics"],"s"]} }
+            if r==none{
+                if len(frames)==0{r=[globals,"g"]} else{
+                    fr=frames[len(frames)-1] sc=fr["scope"]
+                    if has(sc["staticnames"],name){r=[sc["statics"],"s"]}
+                    else (fr["self"]!=none)&&has(sc["members"],name){r=[fr["self"]["fields"],"f"]}
+                    else has(sc["captured"],name){r=[sc["captured"][name]["statics"],"s"]}
+                    else has(sc["outer"],name){r=[globals,"g"]}
+                    else{r=[fr["locals"],"l"]}
+                }
+            }
+        }
+    }
+
+
+    ↑ mapcell m ↓,name ↓,r ↑{r=none if has(m,name){if type(m[name])=="数组"{r=m[name]}}}
+
+
+    ↑ findvar name ↓,r ↑{s=varscope(name) r=mapcell(s[0],name)}
+
+
+
+    ↑ noteobj obj ↓,key ↓,loc ↓{
+        if notifying==0{
+            same=0
+            if len(changes)>0{lc=changes[len(changes)-1] if (lc[0]["#uid"]==obj["#uid"])&&(lc[1]==key){same=1}}
+            if same==0{changes←←←[obj,key,loc]}
+        }
+    }
+
+
+
+    ↑ ensureptrfields cell ↓{while len(cell)<11{cell←←←0}}
+
+
+    ↑ celldepth cell ↓,r ↑{r=0 if len(cell)>7{r=cell[7]}}
+
+
+
+    ↑ followpointerop cell ↓,steps ↓,r ↑{
+        r=cell i=0
+        while i<steps{
+            v=r[0]
+            if kindof(v)=="ptr"{
+                if has(v,"weak")&&(weakalive(v)==false){
+                    fresh=newcell(none) r[0]={"#类":"ptr","target":fresh,"depth":v["depth"],"alloc":1} r=fresh
+                }
+                else if v["target"]!=none{r=v["target"]}
+                else{
+                    fresh=newcell(none) r[0]={"#类":"ptr","target":fresh,"depth":v["depth"],"alloc":1} r=fresh
+                }
+            } else (v==none)&&(celldepth(r)>0){
+                fresh=newcell(none) r[0]={"#类":"ptr","target":fresh,"depth":r[7],"alloc":1} r=fresh
+            } else{
+                fresh=newcell(v) r[0]={"#类":"ptr","target":fresh,"depth":1,"alloc":1}
+                if celldepth(r)<1{r[7]=1}
+                r=fresh
+            }
+            i↑
+        }
+    }
+
+
+
+    ↑ localize name ↓{
+        if (localizing>0)&&(ends(name,"#")==false){
+            s=varscope(name) scope=s[0] kind=s[1]
+            proceed=(kind=="g")||(kind=="l")||(kind=="f")
+            if proceed>0{
+                level=-1 idx=len(saved)-1 found=0
+                while (idx>=0)&&(found==0){
+                    entries=saved[idx]["entries"] j=0
+                    while j<len(entries){
+                        if (entries[j][1]==name)&&(接口.系统.samehandle(entries[j][0],scope)){found=1}
+                        j↑
+                    }
+                    if found==0{
+                        if saved[idx]["active"]{level=idx found=2}
+                        idx↓
+                    }
+                }
+                if level>=0{
+                    skip=0
+                    if (len(frames)>saved[level]["depth"])&&(kind=="l"){skip=1}
+                    if (len(frames)>saved[level]["depth"])&&(kind=="f"){
+                        if saved[level]["depth"]==0{skip=1}
+                        else{
+                            os=frames[saved[level]["depth"]-1]["self"]
+                            cs=frames[len(frames)-1]["self"]
+                            same=0
+                            if (os!=none)&&(cs!=none){if os["#uid"]==cs["#uid"]{same=1}}
+                            if same==0{skip=1}
+                        }
+                    }
+                    if skip==0{
+                        cell=mapcell(scope,name)
+                        saved[level]["entries"][len(saved[level]["entries"])]=[scope,name,cell]
+                        if cell!=none{
+                            cp=newcell(0) copyinto(cp,cell,["",0,0])
+                            scope[name]=cp
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+
+    ↑ importv v ↓,r ↑{impmemo={} r=importv2(v)}
+
+
+    ↑ importv2 v ↓,r ↑{
+        key=接口.系统.identityof(v)
+        if has(impmemo,key){r=impmemo[key]}
+        else{
+            kind=接口.系统.varkind(v) r=none
+            if kind=="i"{r=接口.系统.intval(v)}
+            else kind=="d"{r=接口.系统.dblval(v)}
+            else kind=="b"{r=接口.系统.boolval(v)}
+            else kind=="s"{r=接口.系统.strval(v)}
+            else kind=="n"{r=none}
+            else kind=="u"{r=null}
+            else kind=="y"{
+                r=newbytesrep(bytes(接口.系统.strval(v)),接口.系统.valfirst(v),接口.系统.ismapped(v))
+                r["value"]=v
+            } else kind=="a"{
+                r=newarrv(接口.系统.valfirst(v)) impmemo[key]=r
+                while i:0→接口.系统.arrsize(v){r["items"][len(r["items"])]=newcell(importv2(接口.系统.arritem(v,i)))}
+            } else kind=="t"{
+                r=newtuple() impmemo[key]=r
+                while i:0→接口.系统.arrsize(v){r["items"][len(r["items"])]=newcell(importv2(接口.系统.arritem(v,i)))}
+            } else kind=="e"{
+                r=newset() impmemo[key]=r
+                while i:0→接口.系统.arrsize(v){r["items"][len(r["items"])]=importv2(接口.系统.arritem(v,i))}
+            } else kind=="o"{
+                r=newobjv() impmemo[key]=r
+                while i:0→接口.系统.arrsize(v){
+                    addmember(r,newmember(newcell(importv2(接口.系统.objkey(v,i))),newcell(importv2(接口.系统.arritem(v,i))),"",0))
+                }
+                w=接口.系统.watchedof(v)
+                if len(w)>0{r["watch"]=[importv2(w[0]),importv2(w[1])]}
+            } else kind=="x"{r=importstruct2(v,key)}
+            else kind=="v"{
+                info=接口.系统.enuminfo(v) nm=info[0]
+                if has(enumnames,nm){ty=enumnames[nm]} else{ty={"#类":"enumtype","id":"h:"+nm,"name":nm,"members":info[2]} enumnames[nm]=ty}
+                r={"#类":"enum","type":ty,"index":info[1]} r["#uid"]=nextserial()
+            } else kind=="m"{
+                info=接口.系统.metainfo(v)
+                r={"#类":"meta","instance":importv2(info[0]),"method":info[1]} r["#uid"]=nextserial()
+            } else kind=="f"{
+                r={"#类":"cpp","id":接口.系统.cppwrap(v)} r["#uid"]=nextserial()
+            } else kind=="c"{
+                r={"#类":"foreign","name":接口.系统.foreignname(v),"value":v,"id":接口.系统.foreignid(v)} r["#uid"]=nextserial()
+            } else{
+                r={"#类":"opaque","value":v} r["#uid"]=nextserial()
+            }
+            impmemo[key]=r
+        }
+    }
+
+
+    ↑ importstruct2 v ↓,key ↓,r ↑{
+        nm=接口.系统.structname(v)
+        ty=typebyname(nm)
+        if ty==none{
+            ty={"#类":"type","id":-1,"name":nm,"base":none,"fields":[],"methods":{},"init":-1,"scope":none}
+            ff=接口.系统.structfields(v)
+            while i:0→len(ff){ty["fields"][len(ty["fields"])]=[ff[i][0],ff[i][1],ty]}
+            structnames[nm]=ty
+        }
+        r=newstructrep(ty) impmemo[key]=r
+        ff=接口.系统.structfields(v) i=0
+        while i<len(ff){
+            got=接口.系统.memberof(v,ff[i][0])
+            if (len(got)>1)&&got[0]{r["fields"][ff[i][0]]=newcell(importv2(got[1]))}
+            i↑
+        }
+    }
+
+
+
+    ↑ typebyname nm ↓,r ↑{
+        r=none
+        if has(structnames,nm){r=structnames[nm]}
+        else{
+            ids=keys(树.nodes) i=0
+            while (i<len(ids))&&(r==none){
+                t=树.nodes[ids[i]]
+                if (t[0]=="构")&&(t[4]==nm){r=typeofstruct(int(ids[i]))}
+                i↑
+            }
+            if r!=none{structnames[nm]=r}
+        }
+    }
+
+
+
+    ↑ scopeof id ↓,r ↑{
+        k=str(id)
+        if has(scopes,k){r=scopes[k]} else{
+            t=树.nodes[id] s={"outer":nameset(t[6]),"members":nameset(t[7]),"captured":{},"staticnames":nameset(t[10]),"statics":newmap(),"started":0,"library":t[16],"type":none}
+            scopes[k]=s r=s
+            a=keys(t[8]) while i:0→len(a){s["captured"][a[i]]=scopeof(t[8][a[i]])}
+            if t[9]>=0{s["type"]=typeofstruct(t[9])}
+        }
+    }
+
+
+    ↑ typeofstruct id ↓,r ↑{
+        k=str(id)
+        if has(types,k){r=types[k]} else{
+            t=树.nodes[id]
+            ty={"#类":"type","id":id,"name":t[4],"base":none,"fields":[],"methods":{},"init":-1,"scope":none}
+            types[k]=ty r=ty
+            if t[5]>=0{ty["base"]=typeofstruct(t[5]) ty["fields"]=slice(ty["base"]["fields"],0)}
+            while i:0→len(t[6]){ty["fields"][len(ty["fields"])]=[t[6][i][0],t[6][i][1],ty]}
+            init=t[10] if len(树.nodes[init][12]){ty["init"]=init ty["scope"]=scopeof(init)}
+            while i:0→len(t[7]){ty["methods"][树.nodes[t[7][i]][4]]=t[7][i]}
+            if (t[4]!="")&&(has(structnames,t[4])==false){structnames[t[4]]=ty}
+        }
+    }
+
+
+    ↑ nameset x ↓,r ↑{
+        r={}
+        if type(x)=="对象"{a=keys(x) while i:0→len(a){r[a[i]]=1}} else{while i:0→len(x){r[x[i]]=1}}
+    }
+}

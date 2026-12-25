@@ -22,6 +22,7 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Toast;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -47,6 +48,7 @@ import org.json.JSONObject;
 public final class MainActivity extends Activity implements Runner.Listener {
     private static final int IMPORT = 1;
     private static final int EXPORT = 2;
+    private static final int EXPORT_APK = 3;
     private static final int DATA_LIMIT = 16 << 20;
 
     private WebView web;
@@ -54,13 +56,19 @@ public final class MainActivity extends Activity implements Runner.Listener {
     private File resources;  // 应用自带的编辑器、插件、示例和文档
     private Runner runner;
     private Host host;
+    private Container container;  // IDE 里的 Ubuntu 容器；构建时没有包含时 ready() 为 false
     private String pending = "";  // 正在选择文件时，导入到的目录或导出的文件
+    private File pendingApk;  // 正在选择保存位置的导出应用
 
     @Override
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        if (state != null) pending = state.getString("pending", "");
+        if (state != null) {
+            pending = state.getString("pending", "");
+            String apk = state.getString("pendingApk", "");
+            pendingApk = apk.isEmpty() ? null : new File(apk);
+        }
         web = new WebView(this);
         setContentView(web);
         try {
@@ -78,8 +86,9 @@ public final class MainActivity extends Activity implements Runner.Listener {
         environment.put("RP_HOST", host.address());
         environment.put("XDG_CACHE_HOME", getCacheDir().getPath());
         prepareCompiler(environment);
-        // 安装时从 APK 的 lib 目录解出，安卓只允许执行这里的程序
-        runner = new Runner(getApplicationInfo().nativeLibraryDir + "/librpc.so", environment, this);
+        prepareContainer(environment);
+        // 安装时从 APK 的 lib 目录解出，安卓只允许执行这里的程序。librpc-rp.so 是由自己编译的 rpc-rp，libLLVM.so 与它一起解出
+        runner = new Runner(getApplicationInfo().nativeLibraryDir + "/librpc-rp.so", environment, this);
 
         web.getSettings().setJavaScriptEnabled(true);
         web.getSettings().setDomStorageEnabled(true);
@@ -215,6 +224,7 @@ public final class MainActivity extends Activity implements Runner.Listener {
                 choose(intent.setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE, files.at(first).getName()), EXPORT);
                 return null;
             }
+            case "exportapk": exportApk(first, second); return null;
             case "share": share(files.at(first)); return null;
             case "view": view(files.at(first)); return null;
             case "browse": browse(first); return null;
@@ -234,6 +244,12 @@ public final class MainActivity extends Activity implements Runner.Listener {
             }
             case "background": runOnUiThread(() -> moveTaskToBack(true)); return null;
             case "version": return version();
+            case "container": {
+                if (container == null) throw new IOException("这个构建没有包含 Ubuntu 容器");
+                container.unpack(() -> getAssets().open("container.zip"), installed());
+                return container.ready() ? "好" : "这个构建没有包含完整的 Ubuntu 容器";
+            }
+            case "exec": return exec(first);
             default: throw new IOException("未知的请求 " + name);
         }
     }
@@ -246,7 +262,7 @@ public final class MainActivity extends Activity implements Runner.Listener {
         }
     }
 
-    /** 应用自带的文件要解出来，解释器才能读到。安装新版本之后重新解出 */
+    /** 应用自带的文件要解出来，编译器才能读到。安装新版本之后重新解出 */
     /** 每次安装或更新后都不同 */
     private String installed() throws IOException {
         try {
@@ -256,13 +272,54 @@ public final class MainActivity extends Activity implements Runner.Listener {
         }
     }
 
+    /** 在后台解压 Ubuntu 容器（container.zip；构建时没有包含时跳过，界面会提示）。它只是一个根文件系统，
+     * 用 proot 在里面运行命令，见 Container 类。 */
+    private void prepareContainer(Map<String, String> environment) {
+        container = new Container(new File(getFilesDir(), "container"),
+                new File(getApplicationInfo().nativeLibraryDir), files.root);
+        container.describe(environment);
+        String[] included;
+        try {
+            included = getAssets().list("");
+        } catch (IOException error) {
+            return;
+        }
+        if (!Arrays.asList(included).contains("container.zip")) return;
+        Thread thread = new Thread(() -> {
+            synchronized (Container.class) {  // 重新建立界面时，前一次可能还没有完成
+                try {
+                    container.unpack(() -> getAssets().open("container.zip"), installed());
+                } catch (IOException error) {
+                    runOnUiThread(() -> Toast.makeText(this, "不能解压 Ubuntu 容器：" + error.getMessage(), Toast.LENGTH_LONG).show());
+                }
+            }
+        }, "rp-container");
+        thread.start();
+    }
+
+    /** 在 Ubuntu 容器里运行命令（工作目录就是程序目录，自己通过“运行容器”菜单触发），输出由调用者显示 */
+    private String exec(String command) {
+        if (container == null || !container.ready()) {
+            return "Ubuntu 容器还没有准备好（正在解压，或这个构建没有包含它）";
+        }
+        try {
+            return container.run(command);
+        } catch (IOException error) {
+            return "在容器里运行失败：" + error.getMessage();
+        }
+    }
+
     /** 在后台解压 C++ 编译器。构建时没有包含它时，不能使用 extern "cpp" */
     private void prepareCompiler(Map<String, String> environment) {
         String archive = null;
+        String chosen = null;
         try {
             List<String> included = Arrays.asList(getAssets().list("gcc"));
             for (String abi : Build.SUPPORTED_ABIS) {  // 安装程序同样选择第一个包含的架构
-                if (archive == null && included.contains(abi + ".zip")) archive = "gcc/" + abi + ".zip";
+                if (archive == null && included.contains(abi + ".zip")) {
+                    archive = "gcc/" + abi + ".zip";
+                    chosen = abi;
+                }
             }
         } catch (IOException error) {
             // 没有包含
@@ -270,7 +327,7 @@ public final class MainActivity extends Activity implements Runner.Listener {
         if (archive == null) return;
         String path = archive;
         Compiler compiler = new Compiler(new File(getFilesDir(), "gcc"), new File(getApplicationInfo().nativeLibraryDir));
-        compiler.describe(environment);
+        compiler.describe(environment, chosen);
         Thread thread = new Thread(() -> {
             synchronized (Compiler.class) {  // 重新建立界面时，前一次可能还没有完成
                 try {
@@ -336,6 +393,14 @@ public final class MainActivity extends Activity implements Runner.Listener {
                     notify("message", "已导出");
                     return;
                 }
+                if (request == EXPORT_APK) {
+                    if (pendingApk == null || !pendingApk.exists()) throw new IOException("导出的 APK 不见了");
+                    try (OutputStream output = getContentResolver().openOutputStream(data.getData(), "wt")) {
+                        output.write(Files.bytes(pendingApk));
+                    }
+                    notify("message", "已导出。用文件管理打开这个 APK 即可安装");
+                    return;
+                }
                 JSONArray added = new JSONArray();
                 ClipData several = data.getClipData();
                 if (several == null) added.put(receive(target, data.getData()));
@@ -344,7 +409,7 @@ public final class MainActivity extends Activity implements Runner.Listener {
                 }
                 notify("notify", "imported", new JSONObject().put("paths", added));
             } catch (IOException | JSONException | RuntimeException error) {
-                notify("message", (request == EXPORT ? "无法导出：" : "无法导入：") + error.getMessage());
+                notify("message", (request == IMPORT ? "无法导入：" : "无法导出：") + error.getMessage());
             }
         }).start();
     }
@@ -358,6 +423,36 @@ public final class MainActivity extends Activity implements Runner.Listener {
             if (input == null) throw new IOException("无法读取文件");
             return files.add(directory, name == null || name.isEmpty() ? "导入的文件" : name, input);
         }
+    }
+
+    /** 把编出的程序打成独立 APK 并让用户选保存位置。打包在后台做，签名密钥留在应用里 */
+    private void exportApk(String program, String label) {
+        String name = label.replaceAll("[\\\\/:*?\"<>|]", "_").trim();
+        if (name.isEmpty()) name = "rp";
+        final String title = name;
+        new Thread(() -> {
+            try {
+                File so = files.at(program);
+                File runner = new File(getApplicationInfo().nativeLibraryDir, "librprun.so");
+                if (!runner.exists()) throw new IOException("这个应用里没有可导出的执行器，构建时缺少 rprun");
+                byte[] template;
+                try (InputStream input = getAssets().open("app.zip"); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+                    Files.copy(input, out);
+                    template = out.toByteArray();
+                }
+                ApkSigner.SigningKey key = ApkSigner.loadOrCreate(new File(getFilesDir(), "导出签名.key"));
+                byte[] apk = ApkBuilder.build(template, runner, so, so.getParentFile(), Build.SUPPORTED_ABIS[0], title, key);
+                File out = new File(getCacheDir(), "导出应用.apk");
+                try (FileOutputStream output = new FileOutputStream(out)) {
+                    output.write(apk);
+                }
+                pendingApk = out;
+                Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE);
+                choose(intent.setType("application/vnd.android.package-archive").putExtra(Intent.EXTRA_TITLE, title + ".apk"), EXPORT_APK);
+            } catch (IOException | RuntimeException error) {
+                notify("message", "导出 APK 失败：" + error.getMessage());
+            }
+        }, "rp-export").start();
     }
 
     private void share(File file) {

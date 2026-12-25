@@ -1,5 +1,5 @@
-// 逐行着色。切分.rp 就是用 rp 写的编译器前端中的那一份，在 Source/Frontend/Rp
-import 切分
+// 逐行着色。词法.rp 就是用 rp 写的编译器前端中的那一份，在 Source/Frontend/Rp
+import 词法
 
 关键字=object(zip(split("print json while if else bind unbind global struct enum import meta extern true false null none"),fill(1,17)))
 代码关键字=object(zip(split("exportrp template class struct typename return if else for while do switch case default break continue const constexpr static inline auto void bool char short int long float double signed unsigned namespace using public private protected virtual override new delete this nullptr true false throw try catch enum union operator sizeof concept requires extern explicit friend mutable noexcept"),fill(1,59)))
@@ -12,7 +12,7 @@ import 切分
 
 // 得到 [颜色,文字,颜色,文字…]，相邻的颜色不同，没有颜色时为空；words 是其中的名字
 ↑ color line ↓,state ↓,r ↑,end ↑,words ↑{
-    r=切分.scan(line,state) p=r[0] end=r[1] r=[] words=[] n=len(p) before="" last="" m=0-2
+    r=词法.scan(line,state) p=r[0] end=r[1] r=[] words=[] n=len(p) before="" last="" m=0-2
     if (state>=3)*(state%2){if starts(ltrim(line),"#"){r=["k",line] n=0}}
     while i:0→n{
         k=p[i][0] t=p[i][1] c=""
@@ -28,7 +28,7 @@ import 切分
 // 只有定义的文件才能与主文件一起编译：最外层不能有 print、while 等语句
 ↑ ismodule lines ↓,r ↑{
     r=1 deep=0 state=0 while i:0→len(lines){
-        p=切分.scan(lines[i],state) state=p[1] p=p[0] while j:0→len(p){
+        p=词法.scan(lines[i],state) state=p[1] p=p[0] while j:0→len(p){
             t=p[j][1] if p[j][0]="符"{if t="{"{deep↑} else t="}"{deep↓}} else (deep==0)*(p[j][0]=="词"){if (t=="print")+(t=="while")+(t=="if")+(t=="json"){r=0}}
         }
     }
@@ -39,7 +39,7 @@ import 切分
     r=[]
     while i:0→len(lines){
         if (states[i]==0)*(len(lines[i])>2){
-            p=切分.scan(lines[i],0) p=p[0] n=len(p) k=0
+            p=词法.scan(lines[i],0) p=p[0] n=len(p) k=0
             if p[0][0]="空"{k=1} if k<n{if p[k][1]="↑"{k↑ if k<n{if p[k][0]="空"{k↑}}}}
             kind="" form="" if k<n{if p[k][0]="词"{
                 name=p[k][1]

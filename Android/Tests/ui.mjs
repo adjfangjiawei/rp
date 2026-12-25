@@ -1,4 +1,4 @@
-// 用 jsdom 操作界面，编辑器和程序都由真正的 rpc 执行：npm install --no-save jsdom && node Android/Tests/ui.mjs <rpc>
+// 用 jsdom 操作界面，编辑器和程序都由真正的 rpc-rp 执行：npm install --no-save jsdom && node Android/Tests/ui.mjs <rpc-rp>
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import {createRequire} from 'node:module'
@@ -7,7 +7,7 @@ import path from 'node:path'
 import {assets, createBridge} from './bridge.mjs'
 
 const {JSDOM} = createRequire(path.join(process.env.JSDOM ?? process.cwd(), 'x.js'))('jsdom')
-const rpc = path.resolve(process.argv[2] ?? 'Build/bin/rpc')
+const rpc = path.resolve(process.argv[2] ?? 'Build/bin/rp')
 const only = process.argv[3]
 let root = ''
 const file = name => fs.readFileSync(path.join(root, name), 'utf8')
@@ -17,7 +17,8 @@ const put = (name, text) => {
 }
 const sleep = time => new Promise(resolve => setTimeout(resolve, time))
 async function until(condition, what) {
-    for (let i = 0; i < 400; ++i, await sleep(25)) if (condition()) return
+    // rpc-rp 编译编辑器本身要等十秒左右（缓存后就快了）
+    for (let i = 0; i < 1200; ++i, await sleep(25)) if (condition()) return
     throw new Error('等不到：' + what)
 }
 
@@ -113,6 +114,7 @@ const tests = {
         assert.equal(page.shown(), page.text())
         assert.equal(page.color(3), 'k:while n:0 a:→ n:3 k:print')
         assert.equal(page.$('target').textContent, '▶ main.rp')
+        assert(!page.$('compile').disabled && !page.$('run').disabled)
         assert(fs.existsSync(path.join(root, '示例/demo.rp')) && fs.existsSync(path.join(root, '插件/常用工具.rp')))
     },
     async '着色'() {
@@ -409,10 +411,10 @@ const tests = {
         assert.deepEqual(JSON.parse(file('算/项目.json')).files, ['加倍.rp'])
         await page.choose('☐ 常数.rp')
         await page.choose('完成')
-        await page.click('target')
-        await page.choose('编译为 LLVM IR')
-        await until(() => !$('dialog').hidden, '编译')
-        assert.match(file('算/主.ll'), /define/)
+        // 编译按钮：得到能在本机运行的动态库
+        await page.click('compile')
+        await until(() => !$('dialog').hidden && $('dialog').textContent.includes('已编译为'), '编译')
+        assert.deepEqual([...fs.readFileSync(path.join(root, '算/主.so')).subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46])
         await page.choose('完成')
         // 新建的文件加入项目
         await page.do('files')
@@ -581,8 +583,14 @@ const tests = {
         await page.choose('颜色')
         await page.choose('颜色：浅色')
         assert(page.window.document.documentElement.classList.contains('dark'))
-        await page.choose('完成')
-        assert($('dialog').hidden)
+        // 编译的优化程度和输出种类也在设置里
+        assert(/优化程度：-O1/.test($('dialog').textContent) && /编译为：动态库/.test($('dialog').textContent))
+        await page.choose('优化程度')
+        assert(/优化程度：-O2/.test($('dialog').textContent))
+        await page.choose('编译为')
+        assert(/编译为：LLVM IR/.test($('dialog').textContent))
+        await page.choose('编译为')
+        assert(/编译为：动态库/.test($('dialog').textContent))
         const again = await start()
         assert(again.window.document.documentElement.classList.contains('dark'))
     },
@@ -644,7 +652,12 @@ const tests = {
         await page.quiet()
         await page.do('open', 'main.rp')
         await page.fill('')
-        await page.do('commands')
+        // 重新编译后的插件要过一会儿才能重新注册命令；菜单是打开时生成的，等到了就重新打开一次
+        for (let i = 0; i < 40 && !$('dialog').textContent.includes('◆ 在光标处写一句话'); ++i) {
+            await page.do('commands')
+            await sleep(500)
+        }
+        assert($('dialog').textContent.includes('◆ 在光标处写一句话'), '新插件的命令一直没有出现')
         await page.choose('◆ 在光标处写一句话')
         await until(() => page.text() === '再见', '新的内容')
         await page.fill('a=1\nb=1\nc=1')

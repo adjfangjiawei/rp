@@ -1,5 +1,10 @@
 #include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <map>
+#include <stdexcept>
 #include <unordered_map>
 
 #include "Cpp.h"
@@ -33,7 +38,7 @@ namespace rp {
         }
 
         char kind(const RpValue* handle) {
-            static const char kinds[] = {'i', 'd', 'b', 'n', 's', 'a', 'o', 't', 'u', 'e', 'x', 'i', 'f', 'y', 'f', 'c'};
+            static const char kinds[] = {'i', 'd', 'b', 'n', 's', 'a', 'o', 't', 'u', 'e', 'x', 'i', 'f', 'y', 'f', 'c', 'p'};
             return kinds[unwrap(handle).data.index()];
         }
         std::int64_t integer(const RpValue* handle) {
@@ -347,14 +352,153 @@ namespace rp {
         return result;
     }
 
+    // 标准库的 extern "cpp" 块在解析标准库时登记在这里：按名字找到函数，函数体第一次
+    // 用到时才编译（编译成程序时由编入程序的桥在加载时登记，见 rp_library_register）
+    namespace {
+
+        struct LibraryEntry {
+            std::string name;
+            Native prototype;  // 所在块与次序，调用时由此得到入口
+            LibraryFunction function{};
+            bool resolved = false;
+        };
+
+        std::map<std::string, LibraryEntry>& libraryRegistry() {
+            static std::map<std::string, LibraryEntry> registry;
+            return registry;
+        }
+
+        std::vector<std::shared_ptr<const CppBlock>>& libraryBlockList() {
+            static std::vector<std::shared_ptr<const CppBlock>> blocks;
+            return blocks;
+        }
+
+        void addLibraryEntry(const std::shared_ptr<const CppBlock>& block, size_t index, const std::string& name, size_t least) {
+            LibraryEntry entry;
+            entry.name = name;
+            entry.prototype.block = block;
+            entry.prototype.index = index;
+            entry.function.inputs = block->functions[index].inputs;
+            entry.function.least = least;
+            auto& registry = libraryRegistry();
+            if (registry.find(name) == registry.end()) {
+                auto inserted = registry.emplace(name, std::move(entry));
+                inserted.first->second.function.name = inserted.first->second.name.c_str();
+            }
+        }
+
+    }  // namespace
+
+    void registerLibraryBlock(const std::shared_ptr<const CppBlock>& block) {
+        bool seen = false;
+        for (const auto& known : libraryBlockList()) seen = seen || known->source == block->source;
+        if (!seen) libraryBlockList().push_back(block);
+        for (size_t i = 0; i < block->functions.size(); ++i) addLibraryEntry(block, i, block->functions[i].name, block->functions[i].least);
+    }
+
+    std::string registerLibraryText(const std::string& source, const std::string& directory) {
+        std::string result = source;
+        const std::string opening = "extern \"cpp\"";
+        for (size_t begin = result.find(opening); begin != std::string::npos; begin = result.find(opening, begin)) {
+            size_t at = begin + opening.size();
+            while (at < result.size() && (result[at] == ' ' || result[at] == '\t')) ++at;
+            std::string flags;
+            if (at < result.size() && result[at] == '"') {
+                ++at;
+                while (at < result.size() && result[at] != '"') {
+                    if (result[at] == '\\' && at + 1 < result.size()) ++at;
+                    flags += result[at++];
+                }
+                ++at;
+                while (at < result.size() && (result[at] == ' ' || result[at] == '\t' || result[at] == '\n')) ++at;
+            }
+            if (at >= result.size() || result[at] != '{') {
+                begin = at;
+                continue;
+            }
+            const size_t end = findCppEnd(result, at + 1);
+            if (end == std::string::npos) return result;
+            Location location;
+            for (size_t i = 0; i < at + 1 && i < result.size(); ++i) {
+                location.line += result[i] == '\n';
+                if (result[i] == '\n') location.column = 1;
+                else ++location.column;
+            }
+            registerLibraryBlock(parseCpp(result.substr(at + 1, end - at - 1), flags, directory, location, true));
+            for (size_t i = begin; i <= end; ++i)
+                if (result[i] != '\n') result[i] = ' ';
+            begin = end;
+        }
+        return result;
+    }
+
+    std::vector<std::shared_ptr<const CppBlock>> libraryBlockPtrs() { return libraryBlockList(); }
+
+    std::vector<const LibraryFunction*> libraryList() {
+        std::vector<const LibraryFunction*> result;
+        for (const auto& [name, entry] : libraryRegistry()) result.push_back(&entry.function);
+        return result;
+    }
+
+    std::vector<std::vector<std::string>> libraryBlockTexts() {
+        std::vector<std::vector<std::string>> result;
+        for (const auto& block : libraryBlockList())
+            result.push_back({block->source, block->flags, block->directory, std::to_string(block->location.line), std::to_string(block->location.column)});
+        return result;
+    }
+
+    std::filesystem::path libraryDirectory() {
+        if (const char* value = std::getenv("RP_LIBRARY_DIR"); value && *value) return value;
+        std::error_code error;
+        const std::filesystem::path exe = std::filesystem::read_symlink("/proc/self/exe", error);
+        if (!error) {
+            const std::filesystem::path base = exe.parent_path();
+            for (const std::filesystem::path& candidate :
+                 {base / "Library", base / ".." / "Library", base / ".." / ".." / "Library", base / ".." / "lib" / "rp" / "Library"}) {
+                if (std::filesystem::is_directory(candidate, error)) return std::filesystem::absolute(candidate, error);
+            }
+        }
+        return "Library";
+    }
+
     const LibraryFunction* findLibrary(const std::string& name) {
-        static const auto functions = [] {
-            std::unordered_map<std::string, const LibraryFunction*> result;
-            for (const LibraryFunction& function : libraryEntries) result.emplace(function.name, &function);
-            return result;
-        }();
-        const auto found = functions.find(name);
-        return found == functions.end() ? nullptr : found->second;
+        auto& registry = libraryRegistry();
+        auto found = registry.find(name);
+        if (found == registry.end()) {
+            // 编译后的程序在准备全局变量时就可能用标准库函数，那时还没有解析过任何程序来登记它们：
+            // 先把标准库文件的 extern 块登记一次（与库.rp 里 ensureLibrary 相同），登记过的不会重复加
+            static const bool loaded = [&] {
+                const std::filesystem::path directory = libraryDirectory();
+                for (const std::vector<std::string>* files : {&basicLibraryFiles, &extraLibraryFiles}) {
+                    for (const std::string& file : *files) {
+                        std::ifstream input(directory / file, std::ios::binary);
+                        if (!input) throw std::runtime_error("找不到标准库文件 " + (directory / file).string() + "，可以用环境变量 RP_LIBRARY_DIR 指定 Library 目录");
+                        const std::string source{std::istreambuf_iterator<char>(input), {}};
+                        registerLibraryText(source, directory.string());
+                    }
+                }
+                return true;
+            }();
+            (void)loaded;
+            found = registry.find(name);
+            if (found == registry.end()) return nullptr;
+        }
+        LibraryEntry& entry = found->second;
+        if (!entry.resolved) {
+            entry.function.entry = entry.prototype.compile("", true, "", entry.prototype.block->location);
+            entry.resolved = true;
+        }
+        return &entry.function;
     }
 
 }  // namespace rp
+
+// 编入程序的标准库桥在加载时登记函数（见 bridgeSource）；函数体在程序里，登记后即可调用
+extern "C" void rp_library_register(const char* name, const char* source, std::size_t size, std::size_t index, std::size_t least) {
+    const std::string text{source, size};
+    const auto block = rp::parseCpp(text, "", "", {1, 1, 0}, true);
+    if (index < block->functions.size()) {
+        // 只登记这一个函数；块与解析时登记的是同一个块，不必重复加入列表
+        rp::registerLibraryBlock(block);
+    }
+}

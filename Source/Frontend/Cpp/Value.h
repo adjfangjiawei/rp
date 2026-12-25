@@ -58,11 +58,15 @@ namespace rp {
         bool operator==(const Meta&) const = default;
     };
 
+    struct Cell;
+    struct Pointer;
+
     // rp 的值，未赋值的变量为整数0。C++ 层面的复制只共享数组和对象，深拷贝用 copyInto
     struct Value {
         std::variant<long long, double, bool, std::nullptr_t, std::string, std::shared_ptr<Array>,
                      std::shared_ptr<Object>, std::shared_ptr<Tuple>, None, std::shared_ptr<Set>, std::shared_ptr<Struct>, Enum, Meta,
-                     std::shared_ptr<Bytes>, std::shared_ptr<const Native>, std::shared_ptr<const Foreign>>
+                     std::shared_ptr<Bytes>, std::shared_ptr<const Native>, std::shared_ptr<const Foreign>,
+                     std::shared_ptr<Pointer>>
             data = 0LL;
 
         Array* array() const;
@@ -72,9 +76,17 @@ namespace rp {
         Struct* instance() const;
         Bytes* bytes() const;
         bool isNone() const { return std::holds_alternative<None>(data); }
-        bool isContainer() const { return array() || object() || tuple() || set() || instance() || bytes(); }
+        bool isContainer() const { return array() || object() || tuple() || set() || instance() || bytes() || pointer(); }
         const Native* native() const;    // C++ 的函数
         const Foreign* foreign() const;  // C++ 的对象
+        Pointer* pointer() {
+            auto* found = std::get_if<std::shared_ptr<Pointer>>(&data);
+            return found ? found->get() : nullptr;
+        }
+        const Pointer* pointer() const {
+            auto* found = std::get_if<std::shared_ptr<Pointer>>(&data);
+            return found ? found->get() : nullptr;
+        }
         const char* typeName() const;
     };
 
@@ -86,8 +98,36 @@ namespace rp {
         bool watched = false;         // 与 Object::watch 不为空的对象共用，修改时要通知它
         bool inJson = false;          // 曾放在数组或对象中，与别处共用时不能存放元组
         int borrowed = 0;             // 作为输出参数时，函数内的引用个数。它们不算与别处共用
+        int ptrDepth = 0;             // 作为堆变量声明过的指针层级，0 不是指针变量
+        bool ptrUnsafe = false;       // unsafe 声明：声明时立即分配
+        bool ptrUnique = false;       // unique 声明：独占，赋值给别的变量时是移动
+        bool ptrWeak = false;         // weak 声明：从别的指针变量赋值得到的是弱引用
     };
     using Ref = std::shared_ptr<Cell>;
+
+    // 堆指针：target 是所指的单元（堆单元，或被 address() 取址的单元），多处共用时与 shared_ptr 相同；
+    // 为空表示空指针（声明过但还没分配）。derefDepth 还要解引用几次到达值
+    struct Pointer {
+        Ref target;
+        int derefDepth = 1;  // 0 是地址值（getaddress 的结果，只是普通值），1 是绑定（赋值后变量一体于所指单元）
+        bool allocated = false;
+        long long raw = 0;   // address(整数) 转换来的原始地址：没有所指单元，解引用报非法地址
+        bool isRaw = false;
+        std::shared_ptr<Array> array;  // 非空时是数组元素的地址，index 是其中的偏移（可用 ↑↓ 移位）
+        long long index = 0;
+        std::weak_ptr<Cell> weakTarget;  // isWeak 时所指的单元（弱引用，不延长寿命）
+        bool isWeak = false;             // weak 声明从别的指针变量赋值得到：target 为空，实际所指在 weakTarget
+
+        // 当前所指的单元：强指针是 target，弱引用是 weakTarget 锁定的（已过期时为空）
+        Ref locked() const { return isWeak ? weakTarget.lock() : target; }
+        bool isNull() const { return !isRaw && !locked(); }
+        bool operator==(const Pointer& other) const {
+            return target == other.target && weakTarget.lock() == other.weakTarget.lock() &&
+                   derefDepth == other.derefDepth && allocated == other.allocated && raw == other.raw &&
+                   isRaw == other.isRaw && array == other.array && index == other.index && isWeak == other.isWeak;
+        }
+        bool operator!=(const Pointer& other) const { return !(*this == other); }
+    };
 
     Ref makeCell(Value value = {});
 
