@@ -1,0 +1,27 @@
+// C++ 对象与 extern 块（对应 Source/Frontend/Cpp/Cpp.h 与 Cpp.cpp）：extern 块求值、C++ 部件镜像
+import 路径
+import 接口
+import 树
+import 语法
+
+struct 扩展↑路径{
+    ↑
+    cppcells={}         // "编号:名字" → C++ 部件的镜像单元
+    cppserial={}        // 单元编号 → [C++ 编号, 名字]
+
+    ↑ cppdirty cell ↓{
+        k=str(cell[6])
+        if has(cppserial,k){info=cppserial[k] 接口.系统.cppsetpart(info[0],info[1],exportv(cell[0]))}
+    }
+
+
+    ↑ externop id ↓,r ↑{
+        t=树.nodes[id] k=str(id) nid=0
+        if has(extcache,k){nid=extcache[k]}
+        else{
+            nid=接口.系统.cppblock(t[4],t[5],t[8],t[6],t[7])
+            extcache[k]=nid
+        }
+        r={"#类":"cpp","id":nid} r["#uid"]=nextserial()
+    }
+}

@@ -1,0 +1,54 @@
+// 输出（对应 Source/Frontend/Cpp/LiveOutput.h）：标准输出与错误、打印值、退出
+↑
+系统=extern "cpp"{
+#include <pthread.h>
+#include <unistd.h>
+
+#include <bit>
+#include <charconv>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <exception>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <iostream>
+#include <iterator>
+#include <map>
+#include <optional>
+#include <string>
+#include <system_error>
+#include <vector>
+
+#include "Backend.h"
+#include "Bytes.h"
+#include "Compiled.h"
+#include "Cpp.h"
+#include "Error.h"
+#include "Library.h"
+#include "LiveOutput.h"
+#include "Process.h"
+#include "Runtime.h"
+#include "SupportIR.h"
+
+namespace compiler {
+    void put(const std::string& text) { std::cout << text; }
+
+    void complain(const std::string& text) {
+        std::cout.flush();
+        std::cerr << text;
+    }
+
+    void finish(int code) {
+        std::cout.flush();
+        std::fflush(nullptr);
+        ::_exit(code);
+    }
+
+}
+    void hostprint(const std::string& text) { std::cout << text << "\n"; std::cout.flush(); }
+
+exportrp compiler::put, compiler::complain, compiler::finish, compiler::hostprint;
+}

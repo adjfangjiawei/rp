@@ -133,7 +133,7 @@ rp_exports(rprun)
 # 它生成 IR，目标架构的 clang++ 把 IR 编译成目标文件（Android/build.sh 正是这样把 rpc-rp 编译到手机上）
 file(GLOB RP_COMPILER CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/Source/Frontend/Rp/*.rp)
 set(RP_COMPILER_MAIN ${CMAKE_SOURCE_DIR}/Source/Frontend/Rp/编译器.rp)
-set(RP_COMPILER_NATIVE ${CMAKE_SOURCE_DIR}/Source/Frontend/Rp/接口.rp)
+set(RP_COMPILER_NATIVE ${CMAKE_SOURCE_DIR}/Source/Frontend/Rp/接口.rp ${CMAKE_SOURCE_DIR}/Source/Frontend/Rp/解析.rp ${CMAKE_SOURCE_DIR}/Source/Frontend/Rp/库.rp ${CMAKE_SOURCE_DIR}/Source/Frontend/Rp/输出.rp ${CMAKE_SOURCE_DIR}/Source/Frontend/Rp/编译.rp ${CMAKE_SOURCE_DIR}/Source/Frontend/Rp/嵌入.rp ${CMAKE_SOURCE_DIR}/Source/Frontend/Rp/运行时接口.rp)
 find_program(RP_CLANG clang++ DOC "用来编译 LLVM IR 的 clang++，没有把 LLVM 链接进 rpc 时使用")
 if(CMAKE_CROSSCOMPILING)
     set(RP_BOOT "" CACHE FILEPATH "在本机执行的 rpc-rp（已由自己编译过的），用来生成 IR 并编译目标架构的 rpc-rp")

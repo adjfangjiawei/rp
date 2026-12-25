@@ -4,6 +4,8 @@ import 运行
 import 接口
 import 树
 import 语法
+import 输出
+import 运行时接口
 
 struct 解释↑运行{
     ↑
@@ -11,7 +13,6 @@ struct 解释↑运行{
     types={}            // 结构体节点编号 → 类型
     structnames={}      // 类型名字 → 类型（宿主值转入时用）
     enumnames={}        // 枚举名字 → 枚举类型
-    bad=none            // 第一个错误 [文件,行,列,原因]
     meta=none           // 本实例的 meta（attempt 调用自己的方法时用）
     result=none         // rundeep 的结果
     bodyv=[]            // 要执行的语句
@@ -25,6 +26,7 @@ struct 解释↑运行{
         if type(x)=="对象"{a=keys(x) while i:0→len(a){r[a[i]]=1}} else{while i:0→len(x){r[x[i]]=1}}
     }
 
+
     ↑ scopeof id ↓,r ↑{
         k=str(id)
         if has(scopes,k){r=scopes[k]} else{
@@ -34,6 +36,7 @@ struct 解释↑运行{
             if t[9]>=0{s["type"]=typeofstruct(t[9])}
         }
     }
+
 
     ↑ typeofstruct id ↓,r ↑{
         k=str(id)
@@ -49,19 +52,6 @@ struct 解释↑运行{
         }
     }
 
-    ↑ resolvesegs segs ↓,r ↑{
-        r=[] while i:0→len(segs){
-            s=segs[i]
-            if s[2]>=0{w=setindexv(viewexpr(s[2]),locof(s[2])) r[len(r)]=[w[0],w[1]]}
-            else{r[len(r)]=[s[0],s[1]]}
-        }
-    }
-
-    ↑ resolvepath id ↓,r ↑{
-        t=树.nodes[id]
-        if t[0]=="取"{r={"name":"","segs":resolvesegs(t[5]),"loc":[t[1],t[6],t[7]]}}
-        else{r={"name":t[4],"segs":resolvesegs(t[5]),"loc":[t[1],t[2],t[3]]}}
-    }
 
     ↑ typebyname nm ↓,r ↑{
         r=none
@@ -77,150 +67,6 @@ struct 解释↑运行{
         }
     }
 
-    ↑ importv v ↓,r ↑{impmemo={} r=importv2(v)}
-
-    ↑ importv2 v ↓,r ↑{
-        key=接口.系统.identityof(v)
-        if has(impmemo,key){r=impmemo[key]}
-        else{
-            kind=接口.系统.varkind(v) r=none
-            if kind=="i"{r=接口.系统.intval(v)}
-            else kind=="d"{r=接口.系统.dblval(v)}
-            else kind=="b"{r=接口.系统.boolval(v)}
-            else kind=="s"{r=接口.系统.strval(v)}
-            else kind=="n"{r=none}
-            else kind=="u"{r=null}
-            else kind=="y"{
-                r=newbytesrep(bytes(接口.系统.strval(v)),接口.系统.valfirst(v),接口.系统.ismapped(v))
-                r["value"]=v
-            } else kind=="a"{
-                r=newarrv(接口.系统.valfirst(v)) impmemo[key]=r
-                while i:0→接口.系统.arrsize(v){r["items"][len(r["items"])]=newcell(importv2(接口.系统.arritem(v,i)))}
-            } else kind=="t"{
-                r=newtuple() impmemo[key]=r
-                while i:0→接口.系统.arrsize(v){r["items"][len(r["items"])]=newcell(importv2(接口.系统.arritem(v,i)))}
-            } else kind=="e"{
-                r=newset() impmemo[key]=r
-                while i:0→接口.系统.arrsize(v){r["items"][len(r["items"])]=importv2(接口.系统.arritem(v,i))}
-            } else kind=="o"{
-                r=newobjv() impmemo[key]=r
-                while i:0→接口.系统.arrsize(v){
-                    addmember(r,newmember(newcell(importv2(接口.系统.objkey(v,i))),newcell(importv2(接口.系统.arritem(v,i))),"",0))
-                }
-                w=接口.系统.watchedof(v)
-                if len(w)>0{r["watch"]=[importv2(w[0]),importv2(w[1])]}
-            } else kind=="x"{r=importstruct2(v,key)}
-            else kind=="v"{
-                info=接口.系统.enuminfo(v) nm=info[0]
-                if has(enumnames,nm){ty=enumnames[nm]} else{ty={"#类":"enumtype","id":"h:"+nm,"name":nm,"members":info[2]} enumnames[nm]=ty}
-                r={"#类":"enum","type":ty,"index":info[1]} r["#uid"]=nextserial()
-            } else kind=="m"{
-                info=接口.系统.metainfo(v)
-                r={"#类":"meta","instance":importv2(info[0]),"method":info[1]} r["#uid"]=nextserial()
-            } else kind=="f"{
-                r={"#类":"cpp","id":接口.系统.cppwrap(v)} r["#uid"]=nextserial()
-            } else kind=="c"{
-                r={"#类":"foreign","name":接口.系统.foreignname(v),"value":v,"id":接口.系统.foreignid(v)} r["#uid"]=nextserial()
-            } else{
-                r={"#类":"opaque","value":v} r["#uid"]=nextserial()
-            }
-            impmemo[key]=r
-        }
-    }
-
-    ↑ importstruct2 v ↓,key ↓,r ↑{
-        nm=接口.系统.structname(v)
-        ty=typebyname(nm)
-        if ty==none{
-            ty={"#类":"type","id":-1,"name":nm,"base":none,"fields":[],"methods":{},"init":-1,"scope":none}
-            ff=接口.系统.structfields(v)
-            while i:0→len(ff){ty["fields"][len(ty["fields"])]=[ff[i][0],ff[i][1],ty]}
-            structnames[nm]=ty
-        }
-        r=newstructrep(ty) impmemo[key]=r
-        ff=接口.系统.structfields(v) i=0
-        while i<len(ff){
-            got=接口.系统.memberof(v,ff[i][0])
-            if (len(got)>1)*got[0]{r["fields"][ff[i][0]]=newcell(importv2(got[1]))}
-            i=i+1
-        }
-    }
-
-    ↑ exportv v ↓,loc ↓,r ↑{expmemo={} r=exportv2(v,loc)}
-
-    ↑ exportargs args ↓,loc ↓,r ↑{
-        expmemo={} r=接口.系统.mkarray()
-        while i:0→len(args){接口.系统.arrpush(r,exportv2(args[i],loc))}
-    }
-
-    ↑ exportv2 v ↓,loc ↓,r ↑{
-        k=kindof(v) r=v
-        if k=="arr"{
-            key=str(v["#uid"])
-            if has(expmemo,key){r=expmemo[key]}
-            else{
-                hv=接口.系统.mkarray() expmemo[key]=hv
-                接口.系统.setfirst(hv,v["first"])
-                while i:0→len(v["items"]){接口.系统.arrpush(hv,exportv2(v["items"][i][0],loc))}
-                r=hv
-            }
-        } else k=="obj"{
-            key=str(v["#uid"])
-            if has(expmemo,key){r=expmemo[key]}
-            else{
-                hv=接口.系统.mkobj() expmemo[key]=hv
-                while i:0→len(v["members"]){
-                    m=v["members"][i]
-                    接口.系统.objset(hv,totext(m[0][0],loc),exportv2(m[1][0],loc))
-                }
-                if has(v,"watch"){w=v["watch"] 接口.系统.cppwatch(hv,exportv2(w[0],loc),exportv2(w[1],loc))}
-                r=hv
-            }
-        } else k=="tuple"{
-            items=接口.系统.mkarray()
-            while i:0→len(v["items"]){接口.系统.arrpush(items,exportv2(v["items"][i][0],loc))}
-            r=接口.系统.tupleof(items)
-        } else k=="set"{
-            items=接口.系统.mkarray()
-            while i:0→len(v["items"]){接口.系统.arrpush(items,exportv2(v["items"][i],loc))}
-            r=接口.系统.setof(items)
-        } else k=="bytes"{
-            if has(v,"value"){r=v["value"]}
-            else{
-                r=接口.系统.hostbytes(v["data"])
-                接口.系统.setfirst(r,v["first"])
-            }
-        } else k=="struct"{
-            key=str(v["#uid"])
-            if has(expmemo,key){r=expmemo[key]}
-            else{
-                nm=v["type"]["name"]
-                names=接口.系统.mkarray()
-                while i:0→len(v["type"]["fields"]){接口.系统.arrpush(names,v["type"]["fields"][i][0])}
-                接口.系统.structof(nm,names)
-                hv=接口.系统.mkstruct(nm) expmemo[key]=hv
-                while i:0→len(v["type"]["fields"]){
-                    fname=v["type"]["fields"][i][0]
-                    接口.系统.structset(hv,fname,exportv2(v["fields"][fname][0],loc))
-                }
-                r=hv
-            }
-        } else k=="enum"{
-            rows=接口.系统.mkarray()
-            while i:0→len(v["type"]["members"]){
-                row=接口.系统.mkarray()
-                接口.系统.arrpush(row,v["type"]["members"][i][0])
-                接口.系统.arrpush(row,v["type"]["members"][i][1])
-                接口.系统.arrpush(rows,row)
-            }
-            r=接口.系统.enumof(v["type"]["name"],rows,v["index"])
-        } else k=="meta"{r=接口.系统.metaval(exportv2(v["instance"],loc),v["method"])}
-        else k=="cpp"{r=接口.系统.cppvalue(v["id"])}
-        else k=="foreign"{r=v["value"]}
-        else k=="opaque"{r=v["value"]}
-    }
-
-    // ---- 局部层（对应 Runtime::beginLocals/endLocals/restoreLocals/localize） ----
 
     ↑ declarefn fnId ↓{
         t=树.nodes[fnId] scope=scopeof(fnId)
@@ -231,6 +77,7 @@ struct 解释↑运行{
             leaveframe(0,locof(fnId))
         }
     }
+
 
     ↑ createinst ty ↓,loc ↓,r ↑{
         r=newstructrep(ty)
@@ -248,11 +95,13 @@ struct 解释↑运行{
         }
     }
 
+
     ↑ referenceop id ↓,r ↑{
         k=树.nodes[id][0]
         if (k=="名")+(k=="取")>0{r=pathop(resolvepath(id))}
         else{r=valueop(evaluateexpr(id))}
     }
+
 
     ↑ viewexpr id ↓,r ↑{
         t=树.nodes[id]
@@ -261,6 +110,7 @@ struct 解释↑运行{
             else{r=readpath(resolvepath(id))}
         } else{r=evaluateexpr(id)}
     }
+
 
     ↑ slotsofop id ↓,r ↑{
         t=树.nodes[id]
@@ -281,16 +131,18 @@ struct 解释↑运行{
         } else{r=referenceop(id)}
     }
 
+
     ↑ literalop t ↓,r ↑{
         k=t[4]
         if k=="整"{r=int(t[5])}
         else k=="串"{r=t[5]}
-        else k=="浮"{r=接口.系统.dbltext(t[5])}
+        else k=="浮"{r=运行时接口.系统.dbltext(t[5])}
         else k=="真"{r=true}
         else k=="假"{r=false}
         else k=="空"{r=null}
         else{r=none}
     }
+
 
     ↑ checktypeop v ↓,tid ↓,isstruct ↓,loc ↓{
         if isstruct{
@@ -318,6 +170,7 @@ struct 解释↑运行{
         }
     }
 
+
     ↑ metaop op ↓,loc ↓,r ↑{
         v=viewop(op)
         if kindof(v)!="struct"{fail(loc,"meta{} 中应为结构体，不能是"+typenameof(v))}
@@ -329,15 +182,6 @@ struct 解释↑运行{
         r={"#类":"meta","instance":target,"method":""} r["#uid"]=nextserial()
     }
 
-    ↑ externop id ↓,r ↑{
-        t=树.nodes[id] k=str(id) nid=0
-        if has(extcache,k){nid=extcache[k]}
-        else{
-            nid=接口.系统.cppblock(t[4],t[5],t[8],t[6],t[7])
-            extcache[k]=nid
-        }
-        r={"#类":"cpp","id":nid} r["#uid"]=nextserial()
-    }
 
     ↑ accessop base ↓,pth ↓,r ↑{
         root=newcell(tojsonitem(base))
@@ -345,6 +189,7 @@ struct 解释↑运行{
         place=walk({"cell":root,"key":0,"json":0,"byte":0,"pos":0,"slot":["none",none,none]},0,pth,0,0)
         r=valueat(place,pth)
     }
+
 
     ↑ evaluateitemop id ↓,linking ↓,r ↑{
         t=树.nodes[id] k=t[0]
@@ -359,6 +204,7 @@ struct 解释↑运行{
         }
     }
 
+
     ↑ evaluatearrayop id ↓,linking ↓,r ↑{
         t=树.nodes[id] r=newarrv(0) i=0
         while i<len(t[4]){
@@ -366,6 +212,7 @@ struct 解释↑运行{
             i=i+1
         }
     }
+
 
     ↑ evaluateobjectop id ↓,linking ↓,r ↑{
         t=树.nodes[id] obj=newobjv()
@@ -379,6 +226,7 @@ struct 解释↑运行{
         }
         r=obj
     }
+
 
     ↑ evaluateexpr id ↓,r ↑{
         t=树.nodes[id] k=t[0] loc=locof(id)
@@ -444,6 +292,7 @@ struct 解释↑运行{
 
     // ---- 箭头链（对应 Runtime::beginArrow/finishArrow 与 overloadArrow） ----
 
+
     ↑ adjustintegerop s ↓,r ↑{
         r=[0,0]
         if (s[1]<0)*(len(s[2])==1)*(((s[2][0]==1)+(s[2][0]==0))>0){
@@ -475,6 +324,7 @@ struct 解释↑运行{
             }
         }
     }
+
 
     ↑ arrowop id ↓,need ↓,r ↑{
         t=树.nodes[id] steps=t[4]
@@ -509,6 +359,7 @@ struct 解释↑运行{
 
     // ---- 流（对应 Runtime::flowClear/flowAlone/flowAssign/flowTake） ----
 
+
     ↑ flowop id ↓,need ↓,r ↑{
         t=树.nodes[id] steps=t[6]
         targets=树.nodes[t[4]][0]=="对"
@@ -536,6 +387,7 @@ struct 解释↑运行{
 
     // ---- 调用表达式（对应 Interpreter::evaluateCall/evaluateMethod） ----
 
+
     ↑ methodcallop t ↓,res ↑{
         need=t[7]==0 loc=nodeloc(t)
         baseop=none
@@ -555,6 +407,7 @@ struct 解释↑运行{
         }
         res=invokeop(inv,need)
     }
+
 
     ↑ plaincallop t ↓,res ↑{
         fn=t[8] f=树.nodes[fn] loc=nodeloc(t)
@@ -596,6 +449,7 @@ struct 解释↑运行{
         res=leaveframe(t[7]==0,loc)
     }
 
+
     ↑ librarycallop t ↓,res ↑{
         vals=[] i=0
         while i<len(t[5]){
@@ -608,6 +462,7 @@ struct 解释↑运行{
         res=importv(tk[0])
     }
 
+
     ↑ calledop t ↓,res ↑{
         if t[12]!=0{res=methodcallop(t)}
         else t[11]>=0{res=createinst(typeofstruct(t[11]),nodeloc(t))}
@@ -617,6 +472,7 @@ struct 解释↑运行{
 
     // ---- 语句（对应 Interpreter::execute 与各语句处理） ----
 
+
     ↑ assignvalueop pth ↓,v ↓,tovalue ↓,fresh ↓{
         if (fresh!=0)*iscontainer(v){
             scope=varscope(pth["name"])[0]
@@ -625,6 +481,7 @@ struct 解释↑运行{
         }
         writepath(pth,v,pth["loc"],tovalue)
     }
+
 
     ↑ assignstmtop t ↓{
         target=resolvepath(t[4]) tovalue=t[6]!=0 value=t[5]
@@ -638,6 +495,7 @@ struct 解释↑运行{
         }
     }
 
+
     ↑ bindstmtop t ↓{
         target=resolvepath(t[4]) s=t[5]
         if s<0{unbindpath(target)}
@@ -649,12 +507,14 @@ struct 解释↑运行{
         }
     }
 
+
     ↑ declareall id ↓{
         t=树.nodes[id] i=0
         while i<len(t[8]){declareall(t[8][i]) i=i+1}
         i=0
         while i<len(t[7]){declarefn(t[7][i]) i=i+1}
     }
+
 
     ↑ initializeop h ↓,r ↑{
         r=0
@@ -683,6 +543,7 @@ struct 解释↑运行{
         }
     }
 
+
     ↑ choiceop t ↓{
         localized=0 branches=t[4] done=0 i=0
         while (i<len(branches))*(done==0){
@@ -702,6 +563,7 @@ struct 解释↑运行{
             localized=localized-1
         }
     }
+
 
     ↑ runrangeop t ↓,h ↓,fresh ↓{
         bounds=[] i=0
@@ -730,6 +592,7 @@ struct 解释↑运行{
         }
     }
 
+
     ↑ loopop t ↓{
         h=t[4] localized=initializeop(h) fresh=t[6]
         if len(fresh)>0{
@@ -751,11 +614,12 @@ struct 解释↑运行{
         if localized{restorelocals()}
     }
 
+
     ↑ execstmt id ↓{
         t=树.nodes[id] k=t[0]
         if k=="印"{
             v=viewexpr(t[4])
-            接口.系统.hostprint(totext(v,locof(t[4])))
+            输出.系统.hostprint(totext(v,locof(t[4])))
         } else k=="赋"{assignstmtop(t)}
         else k=="绑句"{bindstmtop(t)}
         else k=="句"{
@@ -770,9 +634,11 @@ struct 解释↑运行{
         else k=="构"{declareall(t[4])}
     }
 
+
     ↑ execstmts body ↓{
         while i:0→len(body){execstmt(body[i])}
     }
+
 
     ↑ runprog body ↓{
         bodyv=body

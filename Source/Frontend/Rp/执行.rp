@@ -1,0 +1,8 @@
+// 执行编译好的程序（对应 Source/Frontend/Cpp/Run.cpp）：入口在 编译.rp 的 系统.execute，这里只做调用
+import 编译
+
+struct 执行{
+    ↑
+    // path 是编译好的程序（.so），live 时输出不留在缓冲区中供其他程序读取
+    ↑ runso path ↓,live ↓,r ↑{if has(path,"/")=0{path="./"+path} r=编译.系统.execute(path,live)}
+}

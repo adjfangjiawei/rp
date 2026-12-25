@@ -2,22 +2,10 @@
 import 接口
 import 树
 import 语法
+import 桥
+import 运行时接口
+import 解析
 
-// 运行时函数的返回类型和参数，与 Source/Frontend/Cpp/RuntimeApi.cpp 一一对应。p 指针、i 32 位整数、l 64 位整数、d 浮点数、v 没有
-order=["rp_run i pppl","rp_source v plpl","rp_operand p","rp_path p plii","rp_segment v pipl","rp_scope p","rp_scope_outer v ppl",
-    "rp_scope_static v ppl","rp_scope_library v p","rp_scope_member v ppl","rp_scope_capture v pplp","rp_scope_type v pp","rp_scope_start i p",
-    "rp_type p plp","rp_type_field v ppli","rp_type_init v ppp","rp_type_method v pplippp","rp_type_parameter v ppli","rp_create v ppii",
-    "rp_method_begin v ppllpiii","rp_method_argument v pplii","rp_meta v pii","rp_member_cell v p","rp_bind_member v pp","rp_method_call v pi",
-    "rp_enum_type p pl","rp_enum_member v ppll","rp_enum v ppl","rp_cpp v pplplplii","rp_check_struct v ppii","rp_check_enum v ppii","rp_library p pl",
-    "rp_library_begin v p","rp_library_argument v p","rp_library_call v pii","rp_integer v pl","rp_double v pd","rp_boolean v pi","rp_null v p",
-    "rp_none v p","rp_string v ppl","rp_variable v pp","rp_variable_copy v pp","rp_index v plpii","rp_integer_cell p pi","rp_load v p",
-    "rp_print v pii","rp_negate v pii","rp_arithmetic v pipii","rp_compare i pipii","rp_truth i pii","rp_range_bound l pii","rp_call_begin v",
-    "rp_view_input v ppl","rp_input v ppl","rp_output v ppl","rp_enter v piii","rp_leave v pi","rp_begin_locals i p","rp_end_locals v",
-    "rp_restore_locals v","rp_begin_loop v","rp_add_fresh v p","rp_next_turn v","rp_end_loop v","rp_append_slots v pp","rp_append_swapped v pp",
-    "rp_tuple v p","rp_append_value v pp","rp_set v p","rp_set_add v ppii","rp_arrow_begin v pplii","rp_arrow_end v ppi","rp_flow_clear v p",
-    "rp_flow_alone v piii","rp_flow_assign v ppii","rp_flow_take v ppii","rp_access v pp","rp_item v pii","rp_link v pi","rp_cell v p",
-    "rp_array v pl","rp_object_begin v","rp_object_key v pliiii","rp_object_value v","rp_object_end v p","rp_write_integer v pl","rp_reset v pi",
-    "rp_assign_path v ppi","rp_is_fresh i p","rp_assign v ppii","rp_bind v pp","rp_unbind v p","rp_bind_cell v p"]
 signatures={}                        // {名字:[call 之后的部分,各个参数的类型,有没有结果]}
 codes={"+":0,"-":1,"*":2,"/":3,"//":4,"%":5,"**":6,"==":7,"!=":8,"<":9,"<=":10,">":11,">=":12}  // 与 AST.h 的 BinaryOp 相同
 predicates={"==":"eq","!=":"ne","<":"slt","<=":"sle",">":"sgt",">=":"sge"}
@@ -33,21 +21,12 @@ names={}; enums={}; named=0; listed=0 // 函数、枚举的名字
 wanted=[]; requested={}              // 用到的标准库的函数和结构体
 free=[]                              // 可以再次使用的临时值
 inlining=1                           // 正在生成回退的部分时为 0，避免层层重复
-cppblocks=[]                         // 这次生成用到的 extern "cpp" 块：[原文,选项,目录,行,列]，编入程序时一并编译
 
 // 各个语句 body 在解析后得到，整个程序的入口是 main
-↑ blocks r ↑{
-    r=[] i=0 while i<len(系统.libraryblocks()){
-        e=系统.libraryblocks()[i] a=[e[0],e[1],e[2],e[3],e[4],[],"1"] r←←←a i=i+1
-    } i=0 while i<len(cppblocks){
-        e=cppblocks[i] a=[e[0],e[1],e[2],e[3],e[4],[],"0"] if has(cppinsts,e[0]){a[5]=cppinsts[e[0]]}
-        r←←←a i=i+1
-    }
-}  // 这次生成用到的 extern "cpp" 块（每项第 6 项是编译时扫描到的实例化，见文件末尾的扫描），见上面的声明
 ↑ generate body ↓,r ↑{
-    cppblocks=[] cppinsts={} cppforms={} scan()
-    while i:0→len(order){
-        a=split(order[i]," ") global types={"p":"ptr","i":"i32","l":"i64","d":"double","v":"void"}
+    桥.resetblocks() cppforms={} scan()
+    while i:0→len(运行时接口.order){
+        a=split(运行时接口.order[i]," ") global types={"p":"ptr","i":"i32","l":"i64","d":"double","v":"void"}
         b=[] if len(a)→2{c=array(a[2]) while j:0→len(c){b[j]=types[c[j]]}} signatures[a[0]]=["call "+types[a[1]]+" @"+a[0]+"(",b,a[1]!="v",types[a[1]]]
     }
     a=树.files file=constant(a[0][0]) text=constant(a[0][1])
@@ -58,8 +37,8 @@ cppblocks=[]                         // 这次生成用到的 extern "cpp" 块�
     functions←←←("\ndefine internal void @rp_prepare() uwtable {\n"+join(preparation)+"  ret void\n}\n")
     code=[] t=run("rp_run",["@rp_main",file,text,size(a[0][1])]) emit("ret i32 "+t)
     r=["; 由 rpc 生成，支持代码随 IR 一起编译\n\n"] r=concat(r,globals) r←←←"\n"
-    while i:0→len(order){
-        a=split(order[i]," ") if has(used,a[0]){t=signatures[a[0]] r←←←("declare "+t[3]+" @"+a[0]+"("+join(t[1],", ")+")\n")}
+    while i:0→len(运行时接口.order){
+        a=split(运行时接口.order[i]," ") if has(used,a[0]){t=signatures[a[0]] r←←←("declare "+t[3]+" @"+a[0]+"("+join(t[1],", ")+")\n")}
     }
     a=["sadd","ssub","smul"] while i:0→3{if has(used,a[i]){r←←←("declare {i64, i1} @llvm."+a[i]+".with.overflow.i64(i64, i64)\n")}}
     r=join(concat(r,functions))+"\ndefine i32 @main() uwtable {\n"+join(code)+"}\n"
@@ -401,13 +380,13 @@ evaluate id ↓,out ↓{
         run2(f,[out,x,lineof(t),columnof(t)])
     } else k="外"{
         s=t[8] run2("rp_cpp",[out,constant(t[4]),size(t[4]),constant(t[5]),size(t[5]),constant(s),size(s),at(t[1],t[6]),str(t[7])])
-        cppblocks←←←[t[4],t[5],s,str(t[6]),str(t[7])]
+        桥.addblock([t[4],t[5],s,str(t[6]),str(t[7])])
     } else{error("语法树中有未知的表达式 "+k)}
 }
 literal t ↓,out ↓{
     k=t[4] s=t[5]
     if k="整"{run2("rp_integer",[out,str(int(s))])} else k="串"{run2("rp_string",[out,constant(s),size(s)])}
-    else k="浮"{run2("rp_double",[out,接口.系统.bits(s)])}  // 十六进制的位模式，不损失精度
+    else k="浮"{run2("rp_double",[out,运行时接口.系统.bits(s)])}  // 十六进制的位模式，不损失精度
     else k="真"{run2("rp_boolean",[out,"1"])} else k="假"{run2("rp_boolean",[out,"0"])} else k="空"{run2("rp_null",[out])} else{run2("rp_none",[out])}
 }
 refer id ↓,out ↓{if 树.nodes[id][0]="名"{resolve(id,out)} else{evaluate(id,out)}}
@@ -522,7 +501,6 @@ element id ↓,linking ↓{
 // ---- 编译时扫描 extern "cpp" 的实例化 ----
 // 与 C++ 前端 CodeGenerator.cpp 中的 InstantiationScan 做相同的事：specialize 的实参在编译时是常量时
 // 生成具体实例化编进程序；运行期才定的留给预编译的通用实例化，也不报错。变量的绑定规则见那边。
-cppinsts={}                      // {块原文: [[函数次序,是否固定,实参,推断]…]}，blocks() 每一项的第 6 项
 cppforms={}                      // {块原文: cppinfo 解析出的函数信息}
 scanassigns=[]                   // [[变量名,值的节点]…]，值为 -1 是缺省赋值 a=
 scannatives={}; scanconsts={}; scantyped={}        // 变量名 → 绑定（引用、常量值、推断出的类型）
@@ -536,7 +514,7 @@ scannames x ↓,r ↑{r=x if type(x)="对象"{r=keys(x)}}
 // 块原文对应的函数信息：每项 [名字,类别(0 函数 1 类 2 变量),是否模板,是否推断,实参数,[[参数名,是否类型,缺省,是否包]…]]
 scanform source ↓,flags ↓,dir ↓,line ↓,col ↓,r ↑{
     if has(cppforms,source){r=cppforms[source]} else{
-        a=接口.系统.cppinfo(source,flags,dir,line,col) f=[] p=0
+        a=解析.系统.cppinfo(source,flags,dir,line,col) f=[] p=0
         while p<len(a){
             count=int(a[p+5]) ps=[] q=p+6
             while q<p+6+count*4{ps←←←[a[q],int(a[q+1]),a[q+2],int(a[q+3])] q=q+4}
@@ -558,8 +536,7 @@ scanmemref ref ↓,index ↓,r ↑{
 scanrecord source ↓,index ↓,fixed ↓,arguments ↓,deduced ↓{
     if fixed{key=source+"S:"+arguments} else{key=source+"D:"+deduced}
     if has(scanseen,key+str(index))=0{
-        scanseen[key+str(index)]=1 if has(cppinsts,source)=0{cppinsts[source]=[]}
-        cppinsts[source]←←←[index,fixed,arguments,deduced]
+        scanseen[key+str(index)]=1 桥.addinst(source,[index,fixed,arguments,deduced])
     }
 }
 

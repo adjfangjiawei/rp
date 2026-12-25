@@ -1,0 +1,71 @@
+// extern "cpp" 块的解析（对应 Source/Frontend/Cpp/CppParser.cpp）：检查块、读出导出函数的信息
+↑
+系统=extern "cpp"{
+#include <pthread.h>
+#include <unistd.h>
+
+#include <bit>
+#include <charconv>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <exception>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <iostream>
+#include <iterator>
+#include <map>
+#include <optional>
+#include <string>
+#include <system_error>
+#include <vector>
+
+#include "Backend.h"
+#include "Bytes.h"
+#include "Compiled.h"
+#include "Cpp.h"
+#include "Error.h"
+#include "Library.h"
+#include "LiveOutput.h"
+#include "Process.h"
+#include "Runtime.h"
+#include "SupportIR.h"
+
+namespace compiler {
+    // 检查 extern "cpp" 的内容，有错误时得到 [行,列,原因]
+    std::vector<std::string> checkcpp(const std::string& text, const std::string& flags, const std::string& directory, int line, int column) {
+        try {
+            rp::parseCpp(text, flags, directory, {line, column, 0});
+        } catch (const rp::Error& error) {
+            return {std::to_string(error.location.line), std::to_string(error.location.column), error.what()};
+        }
+        return {};
+    }
+
+    // extern 块导出函数的信息（编译时扫描实例化用）：依次是名字、类别（0 函数 1 类 2 变量）、是否模板、是否只能按实参推断、
+    // 参数个数(inputs)、模板参数个数，之后每个模板参数四项：名字、是否类型、缺省值、是否参数包
+    std::vector<std::string> cppinfo(const std::string& text, const std::string& flags, const std::string& directory, int line, int column) {
+        const auto block = rp::parseCpp(text, flags, directory, {line, column, 0});
+        std::vector<std::string> result;
+        for (const rp::CppFunction& function : block->functions) {
+            result.push_back(function.name);
+            result.push_back(std::to_string(static_cast<int>(function.kind)));
+            result.push_back(function.isTemplate ? "1" : "0");
+            result.push_back(function.isDeduced ? "1" : "0");
+            result.push_back(std::to_string(function.inputs.size()));
+            result.push_back(std::to_string(function.parameters.size()));
+            for (const rp::CppFunction::Parameter& parameter : function.parameters) {
+                result.push_back(parameter.name);
+                result.push_back(parameter.isType ? "1" : "0");
+                result.push_back(parameter.fallback);
+                result.push_back(parameter.pack ? "1" : "0");
+            }
+        }
+        return result;
+    }
+
+}
+exportrp compiler::checkcpp, compiler::cppinfo;
+}

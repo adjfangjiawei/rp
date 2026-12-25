@@ -1,4 +1,4 @@
-// rp 写的编译器用到的 C++ 函数：后端中已有的，以及读取命令行参数等 rp 做不到的事。构建时由 rpembed 编译，执行时不需要 C++ 编译器
+// rp 写的编译器用到的 C++ 函数（宿主接口，对应 Source/Frontend/Cpp/Host.cpp）：值与宿主互转、extern 块的函数与对象、标准库调用、类型与字段的查看。构建时由 rpembed 编译，执行时不需要 C++ 编译器
 ↑
 系统=extern "cpp"{
 #include <pthread.h>
@@ -33,6 +33,7 @@
 #include "Runtime.h"
 #include "SupportIR.h"
 
+    std::map<std::string, std::string> broken;  // 不是 UTF-8 的文件，rp 的字符串不能存放
 namespace compiler {
     std::map<std::string, std::string> broken;  // 不是 UTF-8 的文件，rp 的字符串不能存放
 
@@ -63,316 +64,70 @@ namespace compiler {
         return {text.substr(0, end), std::to_string(line), std::to_string(column)};
     }
 
-    // 把标准库全部文件的 extern "cpp" 块登记一次（登记过的文件重复调用没有影响）
-    void ensureLibrary() {
-        static const bool done = [] {
-            const std::filesystem::path directory = rp::libraryDirectory();
-            const auto read = [&](const std::string& file) {
-                std::ifstream input(directory / file, std::ios::binary);
-                if (!input) throw std::runtime_error("找不到标准库文件 " + (directory / file).string());
-                const std::string source{std::istreambuf_iterator<char>(input), {}};
-                rp::registerLibraryText(source, directory.string());
-            };
-            for (const std::string& file : rp::basicLibraryFiles) read(file);
-            for (const std::string& file : rp::extraLibraryFiles) read(file);
-            return true;
-        }();
-        (void)done;
-    }
-
-    // 已登记的标准库中 C++ 函数的 [名字,最少几个参数,最多几个]
-    std::vector<std::vector<std::string>> natives() {
-        ensureLibrary();
-        std::vector<std::vector<std::string>> result;
-        for (const rp::LibraryFunction* function : rp::libraryList()) {
-            result.push_back({function->name, std::to_string(function->least), std::to_string(function->inputs.size())});
-        }
-        return result;
-    }
-    // 第 part 部分第 index 个标准库文件的源码（extern "cpp" 块已登记并抹去）
-    std::string librarytext(int part, int index) {
-        ensureLibrary();
-        const std::vector<std::string>& files = part == 1 ? rp::basicLibraryFiles : rp::extraLibraryFiles;
-        const std::filesystem::path path = rp::libraryDirectory() / files[index];
-        std::ifstream input(path, std::ios::binary);
-        if (!input) throw std::runtime_error("找不到标准库文件 " + path.string());
-        const std::string source{std::istreambuf_iterator<char>(input), {}};
-        return rp::registerLibraryText(source, rp::libraryDirectory().string());
-    }
-    // 标准库文件的名字，1 是基本的部分，2 是其余的
-    std::vector<std::string> libraryfiles(int part) { return part == 1 ? rp::basicLibraryFiles : rp::extraLibraryFiles; }
-    // 标准库所在的目录
-    std::string librarydirectory() { return rp::libraryDirectory().string(); }
-    // 已登记的标准库块（原文,选项,目录,行,列），编译程序时编入程序
-    std::vector<std::vector<std::string>> libraryblocks() { return rp::libraryBlockTexts(); }
-
     std::string folder(const std::string& path) {
         std::error_code error;
         return std::filesystem::absolute(path, error).parent_path().string();
     }
-    // 检查 extern "cpp" 的内容，有错误时得到 [行,列,原因]
-    std::vector<std::string> checkcpp(const std::string& text, const std::string& flags, const std::string& directory, int line, int column) {
-        try {
-            rp::parseCpp(text, flags, directory, {line, column, 0});
-        } catch (const rp::Error& error) {
-            return {std::to_string(error.location.line), std::to_string(error.location.column), error.what()};
-        }
-        return {};
-    }
 
-    // extern 块导出函数的信息（编译时扫描实例化用）：依次是名字、类别（0 函数 1 类 2 变量）、是否模板、是否只能按实参推断、
-    // 参数个数(inputs)、模板参数个数，之后每个模板参数四项：名字、是否类型、缺省值、是否参数包
-    std::vector<std::string> cppinfo(const std::string& text, const std::string& flags, const std::string& directory, int line, int column) {
-        const auto block = rp::parseCpp(text, flags, directory, {line, column, 0});
-        std::vector<std::string> result;
-        for (const rp::CppFunction& function : block->functions) {
-            result.push_back(function.name);
-            result.push_back(std::to_string(static_cast<int>(function.kind)));
-            result.push_back(function.isTemplate ? "1" : "0");
-            result.push_back(function.isDeduced ? "1" : "0");
-            result.push_back(std::to_string(function.inputs.size()));
-            result.push_back(std::to_string(function.parameters.size()));
-            for (const rp::CppFunction::Parameter& parameter : function.parameters) {
-                result.push_back(parameter.name);
-                result.push_back(parameter.isType ? "1" : "0");
-                result.push_back(parameter.fallback);
-                result.push_back(parameter.pack ? "1" : "0");
-            }
-        }
-        return result;
-    }
-
-    // 浮点数的位模式，写成十六进制
-    std::string bits(const std::string& text) {
-        double number = 0;
-        std::from_chars(text.data(), text.data() + text.size(), number);
-        const auto pattern = std::bit_cast<std::uint64_t>(number);
-        std::string result = "0x";
-        for (int shift = 60; shift >= 0; shift -= 4) result += "0123456789ABCDEF"[pattern >> shift & 15];
-        return result;
-    }
-
-    // 在栈更大的线程中执行 rp 的函数。每层括号要经过语法分析的好几个函数，这样嵌套的限制才能与 C++ 写的编译器相同
-    void deep(const rp::value& function) {
-        constexpr size_t size = size_t{sizeof(void*) > 4 ? 512u : 128u} << 20;
-        rp::Runtime& runtime = *rp::Runtime::current;
-        struct Task {
-            const std::function<void()> work;
-            std::exception_ptr failure;
-        } task{[&] {
-                   const auto before = runtime.stackLimit();
-                   runtime.useStack(20000, static_cast<std::intptr_t>(size - (16 << 20)));
-                   try {
-                       function();
-                   } catch (...) {
-                       runtime.restoreStack(before);
-                       throw;
-                   }
-                   runtime.restoreStack(before);
-               },
-               nullptr};
-        pthread_attr_t attributes;
-        pthread_attr_init(&attributes);
-        pthread_attr_setstacksize(&attributes, size);
-        pthread_t thread;
-        const auto entry = [](void* argument) -> void* {
-            Task& task = *static_cast<Task*>(argument);
-            try {
-                task.work();
-            } catch (...) {
-                task.failure = std::current_exception();
-            }
-            return nullptr;
-        };
-        const int problem = pthread_create(&thread, &attributes, entry, &task);
-        pthread_attr_destroy(&attributes);
-        if (problem != 0) throw std::system_error(problem, std::generic_category(), "不能建立线程");
-        pthread_join(thread, nullptr);
-        if (task.failure) std::rethrow_exception(task.failure);
-    }
-
-    void put(const std::string& text) { std::cout << text; }
-    void complain(const std::string& text) {
-        std::cout.flush();
-        std::cerr << text;
-    }
     // 报告源码中的错误，path 是第几个文件，text 是它的内容
     void report(const std::string& path, const std::string& text, int line, int column, const std::string& reason) {
         std::cout.flush();
         const auto found = broken.find(path);
         rp::report(std::cerr, {{path, found == broken.end() ? text : found->second}}, rp::Error({line, column, 0}, reason));
     }
-    void finish(int code) {
-        std::cout.flush();
-        std::fflush(nullptr);
-        ::_exit(code);
-    }
 
-    // ---- 后端 ----
-
-    // 把一个桥的 C++ 源码生成 LLVM IR（前端的工作，与 C++ 前端相同）。找不到能生成 IR 的
-    // 编译器时返回假，这时桥仍是源码，由后端用系统编译器编它。实例化编不出来时去掉那一段重试
-    bool bridgeIr(rp::backend::Bridge& bridge) {
-        std::vector<std::vector<std::string>> commands;
-        if (const char* chosen = std::getenv("RP_CXX"); chosen && *chosen) {
-            std::vector<std::string> command = rp::splitWords(chosen);
-            if (!command.empty() && command[0].find("clang") != std::string::npos) commands.push_back(command);
-        }
-        if (commands.empty()) commands = {{"clang++"}, {"clang"}};
-        static int number = 0;
-        std::error_code error;
-        const std::filesystem::path directory =
-            std::filesystem::temp_directory_path(error) / ("rp-bridge-" + std::to_string(::getpid()) + "-" + std::to_string(number++));
-        if (error) return false;
-        std::filesystem::create_directories(directory, error);
-        if (error) return false;
-        struct Cleanup {
-            std::filesystem::path path;
-            ~Cleanup() {
-                std::error_code ignored;
-                std::filesystem::remove_all(path, ignored);
-            }
-        } cleanup{directory};
-        {
-            std::ofstream file(directory / "bridge.h", std::ios::binary);
-            file << rp::cppBridge;
-        }
-        std::string text = "#include \"bridge.h\"\n"
-                           "extern \"C\" void rp_prebuilt_register(const char* source, std::size_t size, const RpEntry* entries, std::size_t count);\n"
-                           "extern \"C\" void rp_prebuilt_register_ex(const char* source, std::size_t size, std::size_t index, const char* key, std::size_t keySize, RpEntry entry);\n"
-                           "#if !defined(_WIN32)\n"
-                           "extern \"C\" __attribute__((weak, visibility(\"hidden\"))) void* __dso_handle = nullptr;\n"
-                           "#endif\n" +
-                           bridge.source;
-        const auto strip = [](std::string& target, const std::string& begin, const std::string& end) {
-            const size_t at = target.find(begin);
-            if (at == std::string::npos) return false;
-            const size_t stop = target.find(end, at);
-            if (stop == std::string::npos) return false;
-            target.erase(at, stop + end.size() - at);
-            return true;
-        };
-        std::vector<std::string> options;
-        for (const std::string& flag : rp::splitWords(bridge.flags.c_str())) {
-            if (flag.starts_with("-l") || flag.starts_with("-L") || flag.starts_with("-Wl,")) continue;
-            options.push_back(flag);
-        }
-        const std::filesystem::path sourcePath = directory / "bridge.cpp";
-        const std::filesystem::path irPath = directory / "bridge.ll";
-        const std::string log = (directory / "log").string();
-        for (;;) {
-            {
-                std::ofstream file(sourcePath, std::ios::binary);
-                file << text;
-            }
-            bool found = false;
-            for (std::vector<std::string> command : commands) {
-                command.insert(command.end(), {"-std=c++20", "-O0", "-w", "-emit-llvm", "-S", "-DRP_LIBRARY", "-fPIC", "-I" + directory.string()});
-                if (!bridge.directory.empty()) command.insert(command.end(), {"-iquote", bridge.directory});
-                command.insert(command.end(), options.begin(), options.end());
-                command.insert(command.end(), {"-c", sourcePath.string(), "-o", irPath.string()});
-                const int status = rp::runProgram(command, log);
-                if (status == 127) continue;
-                found = true;
-                if (status == 0) {
-                    bridge.ir = rp::readFile(irPath);
-                    return !bridge.ir.empty();
-                }
-                break;
-            }
-            if (!found) return false;
-            if (!strip(text, "//[[rp-generic-b]]\n", "//[[rp-generic-b-end]]\n") &&
-                !strip(text, "//[[rp-common]]\n", "//[[rp-common-end]]\n") &&
-                !strip(text, "//[[rp-inst]]\n", "//[[rp-inst-end]]\n"))
-                return false;
-        }
-    }
-
-    std::optional<rp::backend::Built> built;
-    std::vector<rp::backend::Bridge> bridges(const rp::value& blocks);
-    std::string build(const std::string& ir, int level, const rp::value& blocks) {
-        built.emplace(ir, level, bridges(blocks), rp::cppSupportIr);
-        return built->path().string();
-    }
-    // 执行编译好的程序，得到退出码
-    int execute(const std::string& path, bool isLive) {
-        std::optional<rp::LiveOutput> live;
-        if (isLive) live.emplace();
-        const int code = rp::runCompiled(path);
-        built.reset();
-        return code;
-    }
-    void compile(const std::string& ir, const std::string& output, int level) { rp::backend::compile(ir, output, level); }
-    // extern "cpp" 的块编入程序：每项是 [原文,选项,目录,行,列,编译时定的实例化,是否标准库]，实例化每项是 [函数次序,是否固定,实参,推断]。
-    // 标准库的块也一样（内容在 Library/），桥在加载时按名字登记导出的函数
-    std::vector<rp::backend::Bridge> bridges(const rp::value& blocks) {
-        std::vector<rp::backend::Bridge> result;
-        for (size_t b = 0; b < blocks.size(); ++b) {
-            const rp::value block = blocks[b];
-            const std::string source = block[0].as<std::string>();
-            std::vector<rp::CppInstantiation> instantiations;
-            if (block.size() > 5) {
-                for (size_t i = 0; i < block[5].size(); ++i) {
-                    const rp::value row = block[5][i];
-                    instantiations.push_back({static_cast<size_t>(row[0].as<long long>()), row[1].as<long long>() != 0,
-                                              row[2].as<std::string>(), row[3].as<std::string>()});
-                }
-            }
-            const std::string flags = block[1].as<std::string>();
-            const std::string directory = block[2].as<std::string>();
-            const bool library = block.size() > 6 && block[6].as<std::string>() == "1";
-            const auto parsed = rp::parseCpp(source, flags, directory,
-                                             {std::stoi(block[3].as<std::string>()), std::stoi(block[4].as<std::string>()), 0}, library);
-            rp::backend::Bridge bridge{rp::bridgeSource(*parsed, instantiations), flags, directory, ""};
-            bridgeIr(bridge);
-            result.push_back(std::move(bridge));
-        }
-        return result;
-    }
-    void linkshared(const std::string& ir, const std::string& output, int level, const rp::value& blocks) {
-        rp::backend::buildShared(ir, output, level, bridges(blocks), rp::cppSupportIr);
-    }
-    void linkprogram(const std::string& ir, const std::string& output, int level, const rp::value& blocks) {
-        rp::backend::buildProgram(ir, output, level, bridges(blocks), rp::cppSupportIr);
-    }
-    std::string version() { return rp::backend::version(); }
 }
     // ---- 解释器（解释.rp）用的值操作 ----
     // rp::value 的句柄就是 rp::Value 本身（见 Host.cpp 的 unwrap），这里可以直接互转
     rp::Value& asValue(RpValue* handle) { return *reinterpret_cast<rp::Value*>(handle); }
+
     const rp::Value& asValue(const RpValue* handle) { return *reinterpret_cast<const rp::Value*>(handle); }
+
     rp::Value& asValue(const rp::value& value) { return asValue(rp_bridge::Access::handle(value)); }
+
     rp::value asHandle(rp::Value value) {
         rp::value result;
         asValue(rp_bridge::Access::handle(result)) = std::move(value);
         return result;
     }
+
     rp::Location noloc() { return {0, 0, 0}; }
 
-    // extern "cpp" 块在解释时的编号表（Native 对象）
     std::vector<std::shared_ptr<const rp::Native>> cppall;
+
     int cppstore(rp::Value value) {
         cppall.push_back(std::get<std::shared_ptr<const rp::Native>>(value.data));
         return static_cast<int>(cppall.size());
     }
+
     int cppblock(const std::string& text, const std::string& flags, const std::string& directory, long long line, long long column) {
         return cppstore(rp::Native::create(rp::parseCpp(text, flags, directory, {static_cast<int>(line), static_cast<int>(column), 0})));
     }
+
     bool cppexports(int id, const std::string& name) {
         const rp::Native& native = *cppall[id - 1];
         return native.index == rp::Native::whole ? native.find(name) != rp::Native::whole : native.function().name == name;
     }
+
     int cppmember(int id, const std::string& name) { return cppstore(cppall[id - 1]->member(rp::Value{std::string(name)}, noloc())); }
+
     int cppwrap(const rp::value& value) {
         if (!asValue(value).native()) return -1;
         return cppstore(asValue(value));
     }
+
     rp::value cppvalue(int id) { return asHandle(rp::Value{cppall[id - 1]}); }
+
     std::string cpptext(int id) { return cppall[id - 1]->text(); }
+
     std::string cppidentity(int id) { return cppall[id - 1]->identity(); }
+
     rp::value cppname(int id) { return asHandle(cppall[id - 1]->name(noloc())); }
+
     rp::value cppform(int id) { return asHandle(cppall[id - 1]->form()); }
+
     rp::value cpppart(int id, const std::string& name) { return asHandle(cppall[id - 1]->part(name, noloc())->value); }
+
     void cppsetpart(int id, const std::string& name, const rp::value& value) { cppall[id - 1]->part(name, noloc())->value = asValue(value); }
 
     std::vector<rp::Value> valuesOf(const rp::value& args) {
@@ -380,6 +135,7 @@ namespace compiler {
         for (size_t i = 0; i < args.size(); ++i) result.push_back(asValue(args[i]));
         return result;
     }
+
     rp::value pack(rp::Value& result, std::vector<rp::Native::Update>& updates) {
         rp::value made = rp::value::array();
         made.push() = asHandle(result);
@@ -393,6 +149,7 @@ namespace compiler {
         made.push() = list;
         return made;
     }
+
     rp::value cppcall(int id, const rp::value& args, const rp::value& writable, bool needResult) {
         std::vector<rp::Value> arguments = valuesOf(args);
         std::vector<bool> flags;
@@ -401,11 +158,13 @@ namespace compiler {
         rp::Value result = cppall[id - 1]->call(arguments, flags, needResult, updates, noloc());
         return pack(result, updates);
     }
+
     int cppspecialize(int id, const rp::value& args, const rp::value& names) {
         std::vector<std::string> given;
         for (size_t i = 0; i < names.size(); ++i) given.push_back(names[i].as<std::string>());
         return cppstore(cppall[id - 1]->specialize(valuesOf(args), given, noloc()));
     }
+
     rp::value foreigncall(const rp::value& target, const std::string& name, const rp::value& args, const rp::value& writable, bool needResult) {
         const rp::Foreign* foreign = asValue(target).foreign();
         if (!foreign) throw rp::error("只有结构体才能调用 '." + name + "()'，这里是" + std::string(asValue(target).typeName()));
@@ -416,6 +175,7 @@ namespace compiler {
         rp::Value result = foreign->call(name, arguments, flags, needResult, updates, noloc());
         return pack(result, updates);
     }
+
     rp::value librarycall(const std::string& name, const rp::value& args, const rp::value& writable, bool needResult) {
         const rp::LibraryFunction* function = rp::findLibrary(name);
         if (!function) throw rp::error("没有定义函数 '" + name + "'");
@@ -428,19 +188,27 @@ namespace compiler {
     }
 
     bool isstruct(const rp::value& value) { return asValue(value).instance() != nullptr; }
+
     bool isenum(const rp::value& value) { return std::get_if<rp::Enum>(&asValue(value).data) != nullptr; }
+
     bool isforeign(const rp::value& value) { return asValue(value).foreign() != nullptr; }
+
     std::string structname(const rp::value& value) {
         const rp::Struct* instance = asValue(value).instance();
         return instance ? instance->type->name : "";
     }
+
     std::string foreignname(const rp::value& value) {
         const rp::Foreign* foreign = asValue(value).foreign();
         return foreign ? foreign->name() : "";
     }
+
     long long foreignid(const rp::value& value) { return static_cast<long long>(reinterpret_cast<std::uintptr_t>(asValue(value).foreign())); }
+
     std::string vtypename(const rp::value& value) { return asValue(value).typeName(); }
+
     std::string hosttext(const rp::value& value) { return rp::toText(asValue(value), noloc()); }
+
     bool hostequal(const rp::value& first, const rp::value& second) { return rp::equal(asValue(first), asValue(second), noloc()); }
 
     rp::value memberof(const rp::value& value, const std::string& name) {
@@ -464,8 +232,6 @@ namespace compiler {
         return made;
     }
 
-    std::map<std::string, std::shared_ptr<const rp::EnumType>> enumtypes;
-    std::map<std::string, rp::Runtime::Type*> structtypes;
     rp::value enumof(const std::string& name, const rp::value& members, long long index) {
         auto found = enumtypes.find(name);
         if (found == enumtypes.end()) {
@@ -479,6 +245,7 @@ namespace compiler {
         }
         return asHandle(rp::Value{rp::Enum{found->second.get(), static_cast<size_t>(index)}});
     }
+
     rp::value enuminfo(const rp::value& value) {
         rp::value made = rp::value::array();
         const rp::Enum* item = std::get_if<rp::Enum>(&asValue(value).data);
@@ -496,12 +263,14 @@ namespace compiler {
         made.push() = item->value();
         return made;
     }
+
     void structof(const std::string& name, const rp::value& fields) {
         if (structtypes.count(name)) return;
         rp::Runtime::Type* type = rp::Runtime::current->newType(name, nullptr);
         structtypes[name] = type;
         for (size_t i = 0; i < fields.size(); ++i) rp::Runtime::addField(type, fields[i].as<std::string>(), true);
     }
+
     rp::value structvalue(const std::string& name, const rp::value& fields) {
         if (!structtypes.count(name)) {
             rp::value names = rp::value::array();
@@ -515,11 +284,13 @@ namespace compiler {
         }
         return asHandle(rp::Value{instance});
     }
+
     rp::value metaval(const rp::value& instance, const std::string& method) {
         const rp::Value& value = asValue(instance);
         if (!value.instance()) throw rp::error("meta{} 中应为结构体，不能是" + std::string(value.typeName()));
         return asHandle(rp::Value{rp::Meta{value.instance(), method}});
     }
+
     rp::value metainfo(const rp::value& value) {
         rp::value made = rp::value::array();
         const rp::Meta* meta = std::get_if<rp::Meta>(&asValue(value).data);
@@ -528,6 +299,7 @@ namespace compiler {
         made.push() = meta->method;
         return made;
     }
+
     rp::value watchedof(const rp::value& value) {
         rp::value made = rp::value::array();
         rp::Object* object = asValue(value).object();
@@ -543,13 +315,16 @@ namespace compiler {
         if (rp::Bytes* bytes = current.bytes()) return bytes->first;
         return 0;
     }
+
     bool ismapped(const rp::value& value) {
         rp::Bytes* bytes = asValue(value).bytes();
         return bytes && bytes->isMapped();
     }
+
     bool samehandle(const rp::value& first, const rp::value& second) {
         return rp_bridge::Access::handle(first) == rp_bridge::Access::handle(second);
     }
+
     void bytesplice(const rp::value& value, long long position, long long count, const std::string& text) {
         try {
             asValue(value).bytes()->splice(static_cast<size_t>(position), static_cast<size_t>(count), text);
@@ -557,19 +332,23 @@ namespace compiler {
             throw rp::error("无法写入映射的文件：" + std::string(error.what()));
         }
     }
+
     void byteset(const rp::value& value, long long position, long long byte) {
         asValue(value).bytes()->set(static_cast<size_t>(position), static_cast<unsigned char>(byte));
     }
+
     long long bytefind(const rp::value& value, const std::string& text) {
         const std::string_view view = asValue(value).bytes()->view();
         const size_t at = view.find(text);
         return at == std::string_view::npos ? -1 : static_cast<long long>(at);
     }
+
     rp::value setof(const rp::value& items) {
         auto set = std::make_shared<rp::Set>();
         for (size_t i = 0; i < items.size(); ++i) set->add(asValue(items[i]), noloc());
         return asHandle(rp::Value{set});
     }
+
     rp::value tupleof(const rp::value& items) {
         rp::Tuple tuple;
         for (size_t i = 0; i < items.size(); ++i) tuple.items.push_back(rp::makeCell(asValue(items[i])));
@@ -583,6 +362,7 @@ namespace compiler {
         if (std::get_if<rp::Enum>(&current.data)) return "v";
         return std::string(1, value.kind());
     }
+
     std::string identityof(const rp::value& value) {
         const rp::Value& current = asValue(value);
         if (const rp::Array* p = current.array()) return "a" + std::to_string(reinterpret_cast<std::uintptr_t>(p));
@@ -594,13 +374,21 @@ namespace compiler {
         if (const rp::Meta* p = std::get_if<rp::Meta>(&current.data)) return "m" + std::to_string(reinterpret_cast<std::uintptr_t>(p->instance.get())) + p->method;
         return std::string(1, value.kind()) + value.print();
     }
+
     long long intval(const rp::value& value) { return value.as<long long>(); }
+
     double dblval(const rp::value& value) { return value.as<double>(); }
+
     bool boolval(const rp::value& value) { return value.as<bool>(); }
+
     std::string strval(const rp::value& value) { return value.as<std::string>(); }
+
     long long arrsize(const rp::value& value) { return static_cast<long long>(value.size()); }
+
     rp::value arritem(const rp::value& value, long long i) { return value[static_cast<size_t>(i)]; }
+
     rp::value objkey(const rp::value& value, long long i) { return value.keyValue(static_cast<size_t>(i)); }
+
     rp::value structfields(const rp::value& value) {
         rp::value made = rp::value::array();
         const rp::Struct* instance = asValue(value).instance();
@@ -613,19 +401,28 @@ namespace compiler {
         }
         return made;
     }
+
     rp::value mkarray() { return rp::value::array(); }
+
     rp::value mkobj() { return rp::value::object(); }
+
     void setfirst(const rp::value& value, long long first) {
         if (rp::Array* array = asValue(value).array()) array->first = first;
         else if (rp::Bytes* bytes = asValue(value).bytes()) bytes->first = first;
     }
+
     void arrpush(rp::value& value, const rp::value& item) { value.push(item); }
+
     void objset(rp::value& value, const std::string& key, const rp::value& item) { value[key] = item; }
+
     rp::value mkstruct(const std::string& name) { return asHandle(rp::Value{rp::Runtime::create(structtypes[name])}); }
+
     void structset(const rp::value& value, const std::string& name, const rp::value& item) {
         asValue(value).instance()->fields[name]->value = asValue(item);
     }
+
     rp::value hostbytes(const rp::value& data) { return asHandle(rp::Value{std::make_shared<rp::Bytes>(data.as<std::string>())}); }
+
     void cppwatch(const rp::value& value, const rp::value& function, const rp::value& id) {
         rp::Object* object = asValue(value).object();
         if (!object) return;
@@ -634,20 +431,5 @@ namespace compiler {
         object->watch = std::make_unique<rp::Watch>(rp::Watch{*meta, asValue(id)});
     }
 
-exportrp compiler::arguments, compiler::readsource, compiler::natives, compiler::libraryfiles, compiler::librarydirectory, compiler::libraryblocks, compiler::librarytext, compiler::folder, compiler::checkcpp, compiler::cppinfo;
-exportrp compiler::cppblock, compiler::cppexports, compiler::cppmember, compiler::cppwrap, compiler::cppvalue, compiler::cpptext, compiler::cppidentity, compiler::cppname, compiler::cppform, compiler::cpppart, compiler::cppsetpart;
-exportrp compiler::cppcall, compiler::cppspecialize, compiler::foreigncall, compiler::librarycall, compiler::isstruct, compiler::isenum, compiler::isforeign, compiler::structname, compiler::foreignname, compiler::foreignid;
-exportrp compiler::vtypename, compiler::hosttext, compiler::hostequal, compiler::memberof, compiler::enumof, compiler::enuminfo, compiler::structof, compiler::structvalue, compiler::metaval, compiler::metainfo;
-exportrp compiler::watchedof, compiler::valfirst, compiler::ismapped, compiler::samehandle, compiler::bytesplice, compiler::byteset, compiler::bytefind, compiler::setof, compiler::tupleof;
-exportrp compiler::varkind, compiler::identityof, compiler::intval, compiler::dblval, compiler::boolval, compiler::strval, compiler::arrsize, compiler::arritem, compiler::objkey, compiler::structfields;
-    void hostprint(const std::string& text) { std::cout << text << "\n"; std::cout.flush(); }
-    double dblpow(double a, double b) { return std::pow(a, b); }
-    double dbltext(const std::string& text) { double n = 0; std::from_chars(text.data(), text.data() + text.size(), n); return n; }
-    double dbllog(double a) { return std::log(a); }
-    double dblround(double a) { return std::round(a); }
-    double dbltrunc(double a) { return std::trunc(a); }
-
-exportrp compiler::mkarray, compiler::mkobj, compiler::setfirst, compiler::arrpush, compiler::objset, compiler::mkstruct, compiler::structset, compiler::hostbytes, compiler::cppwatch, compiler::hostprint, compiler::dblpow, compiler::dbltext, compiler::dbllog, compiler::dblround, compiler::dbltrunc;
-exportrp compiler::bits, compiler::deep, compiler::put, compiler::complain, compiler::report, compiler::finish;
-exportrp compiler::build, compiler::execute, compiler::compile, compiler::linkshared, compiler::linkprogram, compiler::version;
+exportrp compiler::arguments, compiler::readsource, compiler::folder, compiler::report, compiler::cppblock, compiler::cppexports, compiler::cppmember, compiler::cppwrap, compiler::cppvalue, compiler::cpptext, compiler::cppidentity, compiler::cppname, compiler::cppform, compiler::cpppart, compiler::cppsetpart, compiler::cppcall, compiler::cppspecialize, compiler::foreigncall, compiler::librarycall, compiler::isstruct, compiler::isenum, compiler::isforeign, compiler::structname, compiler::foreignname, compiler::foreignid, compiler::vtypename, compiler::hosttext, compiler::hostequal, compiler::memberof, compiler::enumof, compiler::enuminfo, compiler::structof, compiler::structvalue, compiler::metaval, compiler::metainfo, compiler::watchedof, compiler::valfirst, compiler::ismapped, compiler::samehandle, compiler::bytesplice, compiler::byteset, compiler::bytefind, compiler::setof, compiler::tupleof, compiler::varkind, compiler::identityof, compiler::intval, compiler::dblval, compiler::boolval, compiler::strval, compiler::arrsize, compiler::arritem, compiler::objkey, compiler::structfields, compiler::mkarray, compiler::mkobj, compiler::setfirst, compiler::arrpush, compiler::objset, compiler::mkstruct, compiler::structset, compiler::hostbytes, compiler::cppwatch;
 }
