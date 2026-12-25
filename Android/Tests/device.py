@@ -65,24 +65,30 @@ def scroll_into_view(text, what, seconds=60):
     """示例多了以后目录比屏幕高：慢速小距离向上滑动列表，等含有 text 的一项中心出现在屏幕内再返回它"""
     width, height = map(int, re.findall(r'(\d+)x(\d+)', adb('shell', 'wm', 'size'))[-1])
     end = time.time() + seconds
-    rounds, seen, node = 0, None, None
+    rounds, seen, history = 0, None, []
     while time.time() < end:
         rounds += 1
-        node = find(text)
+        current = nodes()
+        history += [word for node in current for word in words(node) if word and word not in history]
+        node = next((n for n in current if any(text in word for word in words(n))), None)
         if node:
             seen = bounds(node)
             left, top, right, bottom = seen
             if 0 <= (top + bottom) // 2 <= height and 0 <= (left + right) // 2 <= width:
                 print('通过', what, flush=True)
                 return node
-        if node is None and rounds <= 3:
+        if node is None and rounds <= 5:
             time.sleep(1)  # 目录刚打开，先等它渲染出来
             continue
+        if rounds % 4 == 0:  # 中途报告，注解在失败时也能看到过程
+            print('::warning::' + what + f'：第 {rounds} 轮，屏幕 {width}x{height}，控件 {len(current)} 个，'
+                  f'边界 {seen}，出现过 ' + ' | '.join(history)[:400], flush=True)
         # 慢速短距离滑动，避免一次滑过头
         adb('shell', 'input', 'swipe', str(width // 4), str(height // 2), str(width // 4), str(height // 2 - height // 5), '500')
         time.sleep(1)
     sys.exit('::error::' + ' '.join(
-        (f'{what}：滑动 {rounds} 次仍点不到“{text}”：屏幕 {width}x{height}，最后一次的边界 {seen}').split()))
+        (f'{what}：滑动 {rounds} 次仍点不到“{text}”：屏幕 {width}x{height}，控件 {len(current)} 个，'
+         f'边界 {seen}，出现过 ' + ' | '.join(history)[:600]).split()))
 
 
 def picture(name):
