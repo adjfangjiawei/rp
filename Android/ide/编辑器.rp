@@ -536,11 +536,11 @@ struct 编辑器{
         names={"auto":"跟随系统","light":"浅色","dark":"深色"} outkind="动态库（.so）" if settings.output="ll"{outkind="LLVM IR（.ll）"}
         menu("设置",[["wrap","2","代码折行："+onoff(settings.wrap)],["larger","","放大文字（现在 "+str(settings.size)+"）"],["smaller","","缩小文字"],["theme","","颜色："+names[settings.theme]],
             ["indent","","增加缩进"],["outdent","","减少缩进"],
-            ["checks","","编辑时检查语法："+onoff(settings.check)],["optimize","","优化程度：-O"+str(settings.optimize)],["outkind","","编译为："+outkind],["examples","","恢复示例和自带的插件"],["cancel","","完成"]])
+            ["checks","","编辑时检查语法："+onoff(settings.check)],["optimize","","优化程度：-O"+str(settings.optimize)],["outkind","","编译为："+outkind],["container","","在容器里运行命令…"],["examples","","恢复示例和自带的插件"],["cancel","","完成"]])
     }
     commands{
         a=[["find","","查找和替换"],["outline","","跳到定义…"],["definition","","光标处名字的定义"],["go","","跳到行"],["comment","","注释或取消注释"],
-            ["console","","显示控制台"],["plugins","","插件"],["guide","语言特性.md","语言特性"],["guide","箭头组合.md","箭头写法对照"],["settings","","设置"],["about","","关于"]]
+            ["console","","显示控制台"],["plugins","","插件"],["container","","在容器里运行命令…"],["guide","语言特性.md","语言特性"],["guide","箭头组合.md","箭头写法对照"],["settings","","设置"],["about","","关于"]]
         g=pairs(plugins) while i:0→len(g){c=pairs(get(g[i][1].info,"commands",{})) while j:0→len(c){a←←←["extension",g[i][0]+"/"+c[j][0],"◆ "+c[j][1]]}} menu("",a)
     }
 
@@ -614,6 +614,8 @@ struct 编辑器{
             if settings.output="so"{settings.output="ll"} else{settings.output="so"} applysettings("2")
         } else c="examples"{confirm("把“示例”和自带的插件恢复为原来的内容？自己新建的文件不受影响。","restore","恢复")} else c="restore"{
             ok=keepall() restore() while i:0→len(docs){if 磁盘.inside(docs[i].path,"示例")+磁盘.inside(docs[i].path,"插件"){docs[i].load(docs[i].path,read(docs[i].path))}} reveal() toast("已恢复")
+        } else c="container"{question("Ubuntu 容器（工作目录是程序目录）","runcontainer","uname -a; cat /etc/os-release | head -2; pwd; ls","运行")} else c="runcontainer"{
+            toast("正在容器里运行…") say(["call","exec",arg])
         } else c="about"{menu("rp "+edition+"\nrp 语言的编辑器。程序和编辑器本身都在手机上编译后运行，编辑器本身也用 rp 写成。程序保存在应用内，可以导出或分享。\nhttps://github.com/adjfangjiawei/rp",[["cancel","","完成"]])}
     }
     applysettings arg ↓{appearance() remember() if arg="2"{preferences()} else{toast("代码折行："+onoff(settings.wrap))}}
@@ -625,7 +627,7 @@ struct 编辑器{
             waiting=0 k=docs[active].todo if (k>=0)*(lighter()==""){paint(k,1)} if book!=none{if book.next<len(book.sections){turn()}}
         } else n="do"{if e.top>0{docs[active].top=e.top} perform(e.do,str(e.arg))} else n="key"{docs[active].top=e.top pressed(e.key)} else n="exited"{exited(e)} else n="line"{received(e)} else n="back"{back()} else n="save"{
             ok=keepall()
-        } else n="imported"{imported(e)} else n="dark"{night=e.dark==true appearance()} else n="start"{begin(e)}
+        } else n="imported"{imported(e)} else n="containerout"{磁盘.disk("put",["容器输出.txt",e.text]) visit("容器输出.txt") toast("容器的输出在 容器输出.txt 里")} else n="dark"{night=e.dark==true appearance()} else n="start"{begin(e)}
     }
     take r ↑{r=out out=[]}
     blunder t ↓{out←←←["toast","编辑器出错："+t]}

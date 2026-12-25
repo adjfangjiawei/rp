@@ -56,6 +56,7 @@ public final class MainActivity extends Activity implements Runner.Listener {
     private File resources;  // 应用自带的编辑器、插件、示例和文档
     private Runner runner;
     private Host host;
+    private Container container;  // IDE 里的 Ubuntu 容器；构建时没有包含时 ready() 为 false
     private String pending = "";  // 正在选择文件时，导入到的目录或导出的文件
     private File pendingApk;  // 正在选择保存位置的导出应用
 
@@ -85,6 +86,7 @@ public final class MainActivity extends Activity implements Runner.Listener {
         environment.put("RP_HOST", host.address());
         environment.put("XDG_CACHE_HOME", getCacheDir().getPath());
         prepareCompiler(environment);
+        prepareContainer(environment);
         // 安装时从 APK 的 lib 目录解出，安卓只允许执行这里的程序。librpc-rp.so 是由自己编译的 rpc-rp，libLLVM.so 与它一起解出
         runner = new Runner(getApplicationInfo().nativeLibraryDir + "/librpc-rp.so", environment, this);
 
@@ -242,6 +244,12 @@ public final class MainActivity extends Activity implements Runner.Listener {
             }
             case "background": runOnUiThread(() -> moveTaskToBack(true)); return null;
             case "version": return version();
+            case "container": {
+                if (container == null) throw new IOException("这个构建没有包含 Ubuntu 容器");
+                container.unpack(() -> getAssets().open("container.zip"), installed());
+                return container.ready() ? "好" : "这个构建没有包含完整的 Ubuntu 容器";
+            }
+            case "exec": return exec(first);
             default: throw new IOException("未知的请求 " + name);
         }
     }
@@ -261,6 +269,43 @@ public final class MainActivity extends Activity implements Runner.Listener {
             return String.valueOf(getPackageManager().getPackageInfo(getPackageName(), 0).lastUpdateTime);
         } catch (PackageManager.NameNotFoundException error) {
             throw new IOException(error);
+        }
+    }
+
+    /** 在后台解压 Ubuntu 容器（container.zip；构建时没有包含时跳过，界面会提示）。它只是一个根文件系统，
+     * 用 proot 在里面运行命令，见 Container 类。 */
+    private void prepareContainer(Map<String, String> environment) {
+        container = new Container(new File(getFilesDir(), "container"),
+                new File(getApplicationInfo().nativeLibraryDir), files.root);
+        container.describe(environment);
+        String[] included;
+        try {
+            included = getAssets().list("");
+        } catch (IOException error) {
+            return;
+        }
+        if (!Arrays.asList(included).contains("container.zip")) return;
+        Thread thread = new Thread(() -> {
+            synchronized (Container.class) {  // 重新建立界面时，前一次可能还没有完成
+                try {
+                    container.unpack(() -> getAssets().open("container.zip"), installed());
+                } catch (IOException error) {
+                    runOnUiThread(() -> Toast.makeText(this, "不能解压 Ubuntu 容器：" + error.getMessage(), Toast.LENGTH_LONG).show());
+                }
+            }
+        }, "rp-container");
+        thread.start();
+    }
+
+    /** 在 Ubuntu 容器里运行命令（工作目录就是程序目录，自己通过“运行容器”菜单触发），输出由调用者显示 */
+    private String exec(String command) {
+        if (container == null || !container.ready()) {
+            return "Ubuntu 容器还没有准备好（正在解压，或这个构建没有包含它）";
+        }
+        try {
+            return container.run(command);
+        } catch (IOException error) {
+            return "在容器里运行失败：" + error.getMessage();
         }
     }
 

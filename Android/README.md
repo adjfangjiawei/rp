@@ -17,6 +17,12 @@
 ## 限制
 
 - 程序在手机上编译执行（应用里带有 `libLLVM.so`）。编译出的 `.so` 需要链接器把目标文件连起来，它来自应用自带的 gcc；没有包含 gcc 的构建不能这样运行，编辑器也起不来。`extern "cpp"` 中的模板函数和自动推导类型的函数无法在编译时编进去，运行时仍需要应用里带的 g++，因此这类程序导出的应用里没有可用的编译器，会在运行时报出找不到编译器；把函数写成具体参数的普通函数就没有这个问题。
+第一次打开应用时，它会在后台解压一个 Ubuntu 容器（Ubuntu base 的根文件系统加 proot，不需要 root），
+在编辑器的“设置”或 ⋮ 菜单里选“在容器里运行命令…”，就能在里面运行 shell 命令，工作目录是应用内的程序目录
+（在容器里是 `/work`），输出写到 `容器输出.txt` 里打开。没有包含容器的构建里这一项会提示还不可用。
+注意应用的 `targetSdkVersion` 因此固定为 28（安卓 10 以上要求 29 以上才能在数据目录里执行文件，Termux 也是这样做的），
+容器里只能运行随根文件系统一起的程序，在里面装的软件放在数据目录里、应用更新后还在。
+
 - 应用中带有 g++ 14，`extern "cpp"` 可以直接使用，不需要网络。它在第一次打开时在后台解压，每段 C++ 第一次使用时编译，要等几秒，结果留在缓存中。
 - 程序保存在应用内，卸载应用时一起删除，请先导出或分享。
 - 应用在后台时，系统可能结束正在运行的程序。
@@ -43,6 +49,13 @@ adb install -r Build/Android/rp.apk
 NDK_SYSROOT=$ANDROID_HOME/ndk/版本/toolchains/llvm/prebuilt/linux-x86_64/sysroot Android/gcc/build.sh arm64-v8a Build/Android/gcc
 ```
 
+容器的根文件系统和 proot 这样编译（根文件系统从 Ubuntu 官方镜像下载、按架构缓存，校验和对不上就停下；
+proot 和它依赖的 talloc 用 NDK 交叉编译，每步以 `.done` 标记、复用不重做）：
+
+```bash
+ANDROID_HOME=~/Android/Sdk Android/container/build.sh arm64-v8a Build/Android/container
+```
+
 `ABIS=arm64-v8a Android/build.sh` 只包含一个架构，APK 约为三分之一大小（`libLLVM.so` 是其中最大的一份）。g++、as、ld 是未修改功能的 GCC 14.4.0 和 binutils 2.46.1（GPL 3，源码的位置和所作的改动都在 `gcc/` 中），与应用分别是独立的程序。
 
 默认用 `~/.android/debug.keystore` 签名，发布时用 `KEYSTORE`、`KEY_ALIAS`、`KEY_PASSWORD` 指定自己的密钥。签名不同的 APK 不能互相覆盖安装。
@@ -60,6 +73,7 @@ NDK_SYSROOT=$ANDROID_HOME/ndk/版本/toolchains/llvm/prebuilt/linux-x86_64/sysro
 | `java/rp/ide/Runner.java` | 执行 `librpc-rp.so`（用 rp 写的 `rpc-rp`，带有 LLVM），它把编辑器、插件、检查和用户程序都编译后执行，各是一个进程。`libLLVM.so` 在同一 lib 目录中一起安装 |
 | `java/rp/ide/Compiler.java` | 解压 g++ 的头文件和库，并为可执行文件（含链接用的 `ld`）建立符号链接，把 `RP_LD` 告诉后端 |
 | `gcc/` | 把 GCC 编译成在手机上运行的 g++ |
+| `container/` | 打包 Ubuntu base 根文件系统并交叉编译 proot（无守护进程容器）；`java/rp/ide/Container.java` 解压它并在里面运行命令 |
 | `llvm/` | 把 LLVM 编译成在手机上运行的 `libLLVM.so`，`build.sh` 用 NDK 工具链交叉编译出单架构动态库 |
 | `java/rp/ide/Host.java` | 替程序建立 TLS 连接、打开网页，因为安卓应用不能使用系统的 OpenSSL |
 

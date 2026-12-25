@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+# 把 Ubuntu base 根文件系统和 proot（uDocker 用的无守护进程容器机制：不需要 root，只是用 ptrace
+# 把进程看到的文件系统换成根文件系统目录）打包成在安卓上运行的东西：
+#
+#   build.sh <架构> <输出目录>      架构为 arm64-v8a、armeabi-v7a 或 x86_64
+#
+# 得到 <输出目录>/<架构>/container.zip（rootfs 的文件、modes.txt 权限表、links.txt 符号链接表，由应用解压）
+# 和 <输出目录>/<架构>/libproot.so（proot 的可执行文件，随 APK 安装到 lib/<架构>/，安卓只允许执行那里解出的程序）。
+#
+# Ubuntu base 从官方镜像下载，按架构缓存在 <输出目录>/cache，校验和对上了就不再下载、不再解压；
+# proot 和它依赖的 talloc 用 NDK 的 clang 交叉编译（静态链接 talloc），每步做完后以 .done 标记，不再重做。
+# 需要 git、curl（或 wget）、tar、zip，以及 NDK（ANDROID_NDK_HOME 或 ANDROID_HOME/ndk 里最新的版本）。
+set -euo pipefail
+
+abi=$1
+mkdir -p "$2/$abi"
+output=$(cd "$2/$abi" && pwd)
+cache=$(dirname "$output")/cache
+sources=${SOURCES:-$(dirname "$output")/sources}
+jobs=${JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu)}
+api=${API:-24}
+version=${UBUNTU_VERSION:-24.04.2}
+proot_version=${PROOT_VERSION:-5.4.0}
+talloc_version=${TALLOC_VERSION:-2.4.2}
+
+newest() { ls -d "$1"/* 2>/dev/null | sort -V | tail -1 || true; }
+sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}}
+ndk=${ANDROID_NDK_HOME:-$(newest "$sdk/ndk")}
+[ -d "$ndk" ] || { echo "找不到 NDK，请设置 ANDROID_NDK_HOME 或 ANDROID_HOME（见 build.sh 开头）" >&2; exit 1; }
+
+case $abi in
+    arm64-v8a)   arch=arm64; triple=aarch64-linux-android ;;
+    armeabi-v7a) arch=armhf; triple=arm-linux-androideabi ;;
+    x86_64)      arch=amd64; triple=x86_64-linux-android ;;
+    *) echo "未知的架构 $abi" >&2; exit 1 ;;
+esac
+clang=$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/clang
+[ -x "$clang" ] || clang=$(echo "$ndk"/toolchains/llvm/prebuilt/*/bin/clang | awk '{print $1}')
+sysroot=$ndk/toolchains/llvm/prebuilt/linux-x86_64/sysroot
+[ -d "$sysroot" ] || sysroot=$(echo "$ndk"/toolchains/llvm/prebuilt/*/sysroot | awk '{print $1}')
+cc="$clang --target=$triple$api --sysroot=$sysroot"
+
+# 执行一步，做完后不再重做；出错时显示日志的末尾（与 gcc/build.sh 相同）
+step() {
+    local name=$1
+    shift
+    [ -f "$output/$name.done" ] && return
+    echo "== $abi $name $(date +%T)"
+    set +e
+    (set -e; "$@") > "$output/$name.log" 2>&1 < /dev/null
+    local code=$?
+    set -e
+    [ $code = 0 ] || { tail -40 "$output/$name.log"; exit 1; }
+    touch "$output/$name.done"
+}
+
+fetch() {
+    local name=$1 url=$2 revision=$3
+    [ -f "$sources/$name.done" ] && return
+    rm -rf "${sources:?}/$name"
+    git clone -q --depth 1 --branch "$revision" "$url" "$sources/$name"
+    touch "$sources/$name.done"
+}
+
+download() {
+    local file=ubuntu-base-$version-base-$arch.tar.gz
+    [ -f "$cache/$file" ] || {
+        mkdir -p "$cache"
+        echo "== 下载 $file"
+        if command -v curl >/dev/null; then
+            curl -fL -o "$cache/$file.tmp" "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/$file"
+        else
+            wget -O "$cache/$file.tmp" "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/$file"
+        fi
+        mv "$cache/$file.tmp" "$cache/$file"
+    }
+    # 校验和写在同目录的 SHA256SUMS 里，对上了才用；下载不到校验和时只警告
+    if [ ! -f "$cache/sha256-$version-$arch.done" ]; then
+        sums=https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/SHA256SUMS
+        if command -v curl >/dev/null; then curl -fsL "$sums" -o "$cache/SHA256SUMS-$version" || true;
+        else wget -q -O "$cache/SHA256SUMS-$version" "$sums" || true; fi
+        if [ -f "$cache/SHA256SUMS-$version" ]; then
+            grep " $file\$" "$cache/SHA256SUMS-$version" | (cd "$cache" && sha256sum -c -) || { echo "$file 的校验和不对，请删除 $cache/$file 重新来" >&2; exit 1; }
+        fi
+        touch "$cache/sha256-$version-$arch.done"
+    fi
+}
+
+talloc() {
+    local build=$output/talloc
+    mkdir -p "$build"
+    cd "$build"
+    CC="$cc" CFLAGS="-O2 -w" LDFLAGS="-static" \
+        "$sources/talloc/configure" --prefix="$output/talloc-install" --host=$triple --disable-python --disable-rpath < /dev/null
+    make -j"$jobs" >/dev/null
+    make install >/dev/null
+}
+
+proot() {
+    local build=$output/proot
+    mkdir -p "$build"
+    cd "$build"
+    CC="$cc" CFLAGS="-O2 -w -I$output/talloc-install/include" LDFLAGS="-L$output/talloc-install/lib -static" \
+        make -C "$sources/proot" -j"$jobs" >/dev/null
+    cp "$sources/proot/src/proot" "$output/libproot.so"
+}
+
+package() {
+    local staging=$output/staging
+    rm -rf "$staging"
+    mkdir -p "$staging/rootfs"
+    tar -xzf "$cache/ubuntu-base-$version-base-$arch.tar.gz" -C "$staging/rootfs"
+    rm -rf "$staging"/rootfs/var/cache/apt/archives/*.deb "$staging"/rootfs/var/log/* "$staging"/rootfs/tmp/*
+    # 符号链接和权限单独记成两张表：zip 解压后由应用按表建链接、设权限（java.util.zip 不保留这些）
+    (cd "$staging/rootfs" && find . -type l -printf '%P\t%l\n' | sed 's|^\./||' > "$staging/links.txt")
+    (cd "$staging/rootfs" && find . -type f -printf '%P\t%m\n' | sed 's|^\./||' > "$staging/modes.txt")
+    find "$staging/rootfs" -type l -delete
+    (cd "$staging" && zip -q -r "$output/container.zip" rootfs links.txt modes.txt)
+}
+
+step download download
+step fetch-proot fetch proot https://github.com/proot-me/proot "v$proot_version"
+step fetch-talloc fetch talloc https://gitlab.com/samba-project/talloc "talloc-$talloc_version"
+step talloc talloc
+step proot proot
+step package package
+echo "$output/container.zip"
+echo "$output/libproot.so"

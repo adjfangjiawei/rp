@@ -8,6 +8,9 @@
 #   LLVM       llvm/build.sh 的输出目录，默认为 Build/Android/llvm。其中有的架构会把 libLLVM.so 放进应用，手机上才能编译程序
 #   GCC        gcc/build.sh 的输出目录，默认为 Build/Android/gcc。其中有的架构会包含 g++，可以使用 extern "cpp"；
 #              其中的 ld 用来在手机上把编译出的程序链接成 .so
+#   CONTAINER  container/build.sh 的输出目录，默认为 Build/Android/container。其中有的架构会包含 Ubuntu 根文件系统
+#              和 proot，编辑器设置里的“在容器里运行命令”和 ☰ 菜单里的同名项就能在里面运行命令（工作目录是程序目录）；
+#              没有时只提示，不影响其余功能
 #   RP_BOOT    本机上已经由自己编译过的 rpc-rp，缺省时先在本机自举得到（见下面）
 #   KEYSTORE   签名用的密钥库，默认为 ~/.android/debug.keystore，不存在时新建；KEY_ALIAS、KEY_PASSWORD 为别名和密码
 set -euo pipefail
@@ -17,6 +20,7 @@ root=$(dirname "$here")
 output=${OUTPUT:-$root/Build/Android}
 gcc=${GCC:-$output/gcc}
 llvm=${LLVM:-$output/llvm}
+container=${CONTAINER:-$output/container}
 abis=${ABIS:-arm64-v8a armeabi-v7a x86_64}
 minimum=24
 jobs=${JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu)}
@@ -40,6 +44,7 @@ need d8.jar "$R8_JAR"
 need apksigner.jar "$APKSIGNER_JAR"
 need NDK "$NDK_TOOLCHAIN"
 [ -d "$llvm" ] && llvm=$(absolute "$llvm")
+[ -d "$container" ] && container=$(absolute "$container")
 
 rm -rf "$output/package"
 mkdir -p "$output/package/classes" "$output/package/assets"
@@ -105,6 +110,15 @@ for abi in $abis; do
     fi
 done
 [ -d "$package/assets/gcc" ] || rm "$package/assets/示例/混编.rp"
+for abi in $abis; do
+    if [ -f "$container/$abi/container.zip" ] && [ -f "$container/$abi/libproot.so" ]; then
+        cp "$container/$abi/container.zip" "$package/assets/container.zip"
+        cp "$container/$abi/libproot.so" "$package/lib/$abi/libproot.so"
+        echo "容器（Ubuntu + proot）$abi 已包含，约 $(du -h "$container/$abi/container.zip" | cut -f1)"
+        break
+    fi
+done
+[ -f "$package/assets/container.zip" ] || echo "没有容器的根文件系统（$container/<架构>/container.zip），IDE 里没有可用的 Ubuntu 容器，请运行 Android/container/build.sh（它只下载一次，以后复用）"
 cp "$root"/docs/*.md "$package/assets/docs"
 
 echo "== 导出的应用的外壳和模板"
