@@ -62,19 +62,27 @@ def tap(node):
 
 
 def scroll_into_view(text, what, seconds=60):
-    """示例多了以后目录比屏幕高：把列表向上滑动，直到含有 text 的一项完整在屏幕内再返回它"""
+    """示例多了以后目录比屏幕高：慢速小距离向上滑动列表，等含有 text 的一项中心出现在屏幕内再返回它"""
     width, height = map(int, re.findall(r'(\d+)x(\d+)', adb('shell', 'wm', 'size'))[-1])
     end = time.time() + seconds
+    rounds, seen, node = 0, None, None
     while time.time() < end:
+        rounds += 1
         node = find(text)
         if node:
-            left, top, right, bottom = bounds(node)
-            if 0 <= top and bottom <= height and 0 <= left and right <= width:
+            seen = bounds(node)
+            left, top, right, bottom = seen
+            if 0 <= (top + bottom) // 2 <= height and 0 <= (left + right) // 2 <= width:
                 print('通过', what, flush=True)
                 return node
-        adb('shell', 'input', 'swipe', str(width // 4), str(height * 3 // 4), str(width // 4), str(height // 4), '300')
+        if node is None and rounds <= 3:
+            time.sleep(1)  # 目录刚打开，先等它渲染出来
+            continue
+        # 慢速短距离滑动，避免一次滑过头
+        adb('shell', 'input', 'swipe', str(width // 4), str(height // 2), str(width // 4), str(height // 2 - height // 5), '500')
         time.sleep(1)
-    sys.exit('::error::' + ' '.join((what + '：滑动列表后仍看不到“' + text + '”').split()))
+    sys.exit('::error::' + ' '.join(
+        (f'{what}：滑动 {rounds} 次仍点不到“{text}”：屏幕 {width}x{height}，最后一次的边界 {seen}').split()))
 
 
 def picture(name):
