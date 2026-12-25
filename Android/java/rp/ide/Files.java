@@ -7,14 +7,10 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.nio.ByteBuffer;
-import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 
-/** 程序目录中的文件。路径都相对于根目录，用 / 分隔，不能离开根目录。 */
+/** 程序目录中的文件。路径都相对于根目录，用 / 分隔，不能离开根目录。其余操作由编辑器自己（ide/编辑器.rp）完成。 */
 final class Files {
-    private static final long TEXT_LIMIT = 2 << 20;
-
     final File root;
 
     Files(File root) throws IOException {
@@ -37,29 +33,6 @@ final class Files {
         return file;
     }
 
-    /** 尚不存在的文件 */
-    private File fresh(String path) throws IOException {
-        File file = item(path);
-        if (file.exists()) throw new IOException("“" + file.getName() + "”已经存在");
-        return file;
-    }
-
-    File[] list(String path) throws IOException {
-        File[] files = at(path).listFiles();
-        if (files == null) throw new IOException("无法打开目录“" + path + "”");
-        return files;
-    }
-
-    String read(String path) throws IOException {
-        File file = at(path);
-        if (file.length() > TEXT_LIMIT) throw new IOException("文件太大，不能编辑");
-        try {
-            return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes(file))).toString();
-        } catch (CharacterCodingException error) {
-            throw new IOException("不是 UTF-8 编码的文本文件");
-        }
-    }
-
     static byte[] bytes(File file) throws IOException {
         ByteArrayOutputStream result = new ByteArrayOutputStream();
         try (InputStream input = new FileInputStream(file)) {
@@ -79,30 +52,6 @@ final class Files {
             partial.delete();
             throw new IOException("无法写入“" + path + "”");
         }
-    }
-
-    void create(String path) throws IOException {
-        if (!fresh(path).createNewFile()) throw new IOException("无法创建“" + path + "”");
-    }
-
-    void makeDirectory(String path) throws IOException {
-        if (!fresh(path).mkdirs()) throw new IOException("无法创建“" + path + "”");
-    }
-
-    void rename(String from, String to) throws IOException {
-        if (!item(from).renameTo(fresh(to))) throw new IOException("无法改名“" + from + "”");
-    }
-
-    void delete(String path) throws IOException {
-        if (!remove(item(path))) throw new IOException("无法删除“" + path + "”");
-    }
-
-    private static boolean remove(File file) {
-        File[] children = file.listFiles();
-        if (children != null) {
-            for (File child : children) remove(child);
-        }
-        return file.delete();
     }
 
     /** 从外部导入，重名时在名字后加编号。返回新的路径 */

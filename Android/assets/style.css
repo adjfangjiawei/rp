@@ -21,7 +21,9 @@ input:focus { border-color: var(--accent); }
 
 header, .bar { display: flex; align-items: center; flex: none; background: var(--raised); border-bottom: 1px solid var(--line); }
 header button { font-size: 20px; flex: none; }
-#name { flex: 1; text-align: left; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#target { flex: 1; text-align: center; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#run { font-size: 22px; }
+#compile { font-size: 15px; }
 #run, #again { color: var(--accent); }
 .bar span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 6px; }
 .actions button { flex: 1; font-size: 14px; }
@@ -29,21 +31,21 @@ header button { font-size: 20px; flex: none; }
 #find { display: grid; grid-template-columns: 1fr auto auto auto auto; gap: 4px; align-items: center; padding: 4px; background: var(--raised); flex: none; }
 #found { color: var(--dim); font-size: 13px; }
 #replacement { grid-column: 1; }
-#replace, #replaceall { grid-column: auto / span 2; font-size: 14px; }
+#find [data-do^=replace] { grid-column: auto / span 2; font-size: 14px; }
 
 /* 编辑区：彩色的文字在下，透明的输入框在上，两者的字体和换行必须相同。大小由下层决定，由外层统一滚动 */
 #editor { flex: 1; min-height: 0; overflow: auto; position: relative; }
 .sheet { position: relative; min-width: 100%; min-height: 100%; width: max-content; padding-bottom: 40vh; }
 .wrap .sheet { width: 100%; }
-.lines, .typing { font-family: monospace; font-size: var(--size, 15px); line-height: 1.5; letter-spacing: 0; tab-size: 4; white-space: pre; font-variant-ligatures: none; }
-.wrap .lines, .wrap .typing { white-space: pre-wrap; overflow-wrap: anywhere; word-break: normal; }
-.lines { counter-reset: line; }
-.lines > div { position: relative; min-height: 1.5em; padding: 0 12px 0 var(--gutter, 3em); counter-increment: line; }
-.lines > div::before { content: counter(line); position: absolute; left: 0; width: calc(var(--gutter, 3em) - .8em); text-align: right; color: var(--dim); opacity: .7; }
-.lines > .current { background: var(--current); }
-.lines > .wrong { background: var(--wrong); }
-.typing { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0 12px 0 var(--gutter, 3em); border: 0; outline: 0; resize: none; overflow: hidden; background: transparent; color: transparent; caret-color: var(--text); }
-.typing::selection { background: rgba(80, 140, 255, .35); }
+#lines, #typing { font-family: monospace; font-size: var(--size, 15px); line-height: 1.5; letter-spacing: 0; tab-size: 4; white-space: pre; font-variant-ligatures: none; }
+.wrap #lines, .wrap #typing { white-space: pre-wrap; overflow-wrap: anywhere; word-break: normal; }
+#lines { counter-reset: line; }
+#lines > div { position: relative; min-height: 1.5em; padding: 0 12px 0 var(--gutter, 3em); counter-increment: line; }
+#lines > div::before { content: counter(line); position: absolute; left: 0; width: calc(var(--gutter, 3em) - .8em); text-align: right; color: var(--dim); opacity: .7; }
+#lines > .current { background: var(--current); }
+#lines > .wrong { background: var(--wrong); }
+#typing { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0 12px 0 var(--gutter, 3em); border: 0; outline: 0; resize: none; overflow: hidden; background: transparent; color: transparent; caret-color: var(--text); }
+#typing::selection { background: rgba(80, 140, 255, .35); }
 .k { color: var(--keyword); } .f { color: var(--function); } .n { color: var(--number); } .s { color: var(--string); }
 .c { color: var(--comment); } .a { color: var(--arrow); } .m { background: var(--found); }
 
@@ -51,6 +53,10 @@ header button { font-size: 20px; flex: none; }
 .strip { display: flex; flex: none; overflow-x: auto; background: var(--raised); border-top: 1px solid var(--line); scrollbar-width: none; }
 .strip::-webkit-scrollbar { display: none; }
 .strip button { flex: none; min-width: 38px; height: 42px; font-family: monospace; font-size: 17px; }
+#tabs { border: 0; border-bottom: 1px solid var(--line); }
+#tabs button { height: 34px; font: 14px sans-serif; color: var(--dim); border-radius: 0; }
+#tabs .current { color: var(--text); background: var(--back); }
+#tabs .close { min-width: 30px; padding: 0 8px 0 0; font-size: 12px; color: var(--dim); }
 #suggestions button { height: 36px; font-size: 14px; color: var(--function); }
 
 .panel { position: fixed; inset: 0; z-index: 1; display: flex; flex-direction: column; background: var(--back); }
@@ -72,8 +78,8 @@ header button { font-size: 20px; flex: none; }
 #page a { color: var(--accent); }
 #page .try { color: var(--accent); font-size: 13px; height: 36px; margin-top: -12px; }
 
-#shade { position: fixed; inset: 0; z-index: 2; background: rgba(0, 0, 0, .4); }
-#drawer { position: fixed; inset: 0 auto 0 0; z-index: 3; width: min(340px, 88vw); display: flex; flex-direction: column; background: var(--back); }
+#drawer { position: fixed; inset: 0; z-index: 3; background: rgba(0, 0, 0, .4); }
+#drawer nav { width: min(340px, 88vw); height: 100%; display: flex; flex-direction: column; background: var(--back); }
 #list { flex: 1; overflow: auto; }
 #list div { display: flex; border-bottom: 1px solid var(--line); }
 #list .open { flex: 1; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; height: 48px; }

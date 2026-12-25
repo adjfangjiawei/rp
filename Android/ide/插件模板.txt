@@ -1,0 +1,9 @@
+// 保存后立即生效。写法见 ⋮ → 插件 → 怎样写插件
+struct 插件一{
+    ↑
+    title="我的插件"
+    commands={"hello":"在光标处写一句话"}
+    hello selection ↓,r ↑{r={"insert":"你好 "+selection}}
+    ↑
+}
+x=插件一() plugin(meta{x})

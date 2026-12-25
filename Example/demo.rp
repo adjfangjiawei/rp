@@ -1,5 +1,5 @@
-// 循环内的变量在循环结束后仍可使用
-while b<1{b↑a↑} print a
+// a 只在循环体中出现，每次循环都是新的
+while b<2{b↑a↑print a} // 1 1
 
 a=10 b=20 c=30
 print a↑b↑            // 11,21

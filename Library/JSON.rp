@@ -19,7 +19,7 @@ struct _reader{
         whole=s
         if c[i]="."{i↑ s=s+"."+digits()}
         if _in(c[i],{"e","E"}){i↑ s↑"e" if _in(c[i],{"+","-"}){s↑(c[i]) i↑} s=s+digits()}
-        r=float(s) if (s==whole)*(abs(r)<9223372036854775000.0){r=int(s)}  // 超出 64 位的整数成为浮点数
+        r=float(s) if (s==whole)&&(abs(r)<9223372036854775000.0){r=int(s)}  // 超出 64 位的整数成为浮点数
     }
 
     hex4 r ↑{

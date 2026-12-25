@@ -1,6 +1,15 @@
 // 标准库：日期。t 是 1970 年以来的秒数，即 time() 的结果
 
-leap y ↓,r ↑{_integer(y) r=(y%4==0)-(y%100==0)+(y%400==0)}
+extern "cpp"{
+#include <chrono>
+
+namespace library {
+    double time() { return std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count(); }
+}
+exportrp library::time;
+}
+
+leap y ↓,r ↑{_integer(y) r=(y%4==0)&&((y%100!=0)||(y%400==0))}
 // 从 1970-01-01 到这一天的天数。一年从 3 月算起，闰日就在年末
 _days y ↓,m ↓,d ↓,r ↑{
     if m←3{y↓ m↑12}
@@ -22,7 +31,7 @@ clock t ↓,zone ↓,r ↑{
 date t ↓,r ↑{r=date(t,0)}
 date t ↓,zone ↓,r ↑{
     global marks=["-","-"," ",":",":",""]
-    r="" a=values(clock(t,zone)) while i:0→6{r=r+padl(a[i],2+2*(i==0),"0")+marks[i]}
+    r="" a=values(clock(t,zone)) while i:0→6{w=2 if i==0{w=4} r=r+padl(a[i],w,"0")+marks[i]}
 }
 // 某日零点，与 clock 相反：换算回来不是同一天，就没有这个日期
 timestamp y ↓,m ↓,d ↓,r ↑{
@@ -31,3 +40,14 @@ timestamp y ↓,m ↓,d ↓,r ↑{
     if @c.year,c.month,c.day@!=@y,m,d@{error("日期不正确")}
 }
 timestamp y ↓,m ↓,d ↓,h ↓,minute ↓,s ↓,r ↑{r=timestamp(y,m,d)+(h*60+minute)*60+s}
+// 把秒数写成 天 时 分 秒 的形式，如 90061 是 1天1时1分1秒
+duration n ↓,r ↑{
+    _integer(n) if n←0{error("时间不能是负数")}
+    d=n/↑86400 h=(n%86400)/↑3600 m=(n%3600)/↑60 s=n%60
+    a=[]
+    if d{a←←←(str(d)+"天")}
+    if h||d{a←←←(str(h)+"时")}
+    if m||h||d{a←←←(str(m)+"分")}
+    a←←←(str(s)+"秒")
+    r=join(a)
+}

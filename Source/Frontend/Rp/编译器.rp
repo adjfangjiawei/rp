@@ -1,0 +1,80 @@
+// 用 rp 写的 rp 编译器，构建后是 rpc-rp。用法、结果与 C++ 写的 rpc（Source/Frontend/Cpp/Main.cpp）相同，并且能编译自己
+import 接口
+import 树
+import 语法
+import 生成
+import 解释
+import 桥
+import 执行
+import 嵌入
+编译系统=import 编译
+import 输出
+import 运行时接口
+
+usage name ↓{
+    输出.系统.complain("用法: "+name+" <源文件> [其他文件…]              编译为机器码后执行。其他文件是模块，不必在主程序中写 import
+      "+name+" <源文件> [其他文件…] -o <输出>  只编译。输出为 .ll 时是 LLVM IR，.o 是目标文件，.so 可以用
+                                             "+name+" 或 rprun 执行，其余是可以独立执行的程序
+      "+name+" <程序.so>                       执行编译好的程序
+      "+name+" --build <源文件>                只编译，结果留在缓存中，以后执行时不必再编译
+      "+name+" --interpret <源文件>            直接解释执行源文件（不生成机器码）
+      "+name+" --check <源文件>                只检查语法
+      "+name+" --emit-llvm <源文件> [-o <输出>] 只生成 LLVM IR，默认写到标准输出
+      "+name+" --functions                      以 JSON 列出标准库的函数
+      "+name+" --version                        LLVM 的版本和目标
+可以加上 --live：输出不久留在缓冲区中，供其他程序读取；-O0 到 -O3：优化的程度，默认为 -O1
+")
+    输出.系统.finish(1)
+}
+// 以 JSON 列出标准库中用 rp 写的函数和它们的输入参数
+listfunctions{
+    a=语法.functions() r=[] while i:0→len(a){
+        b=a[i][1] while j:0→len(b){b[j]="\""+b[j]+"\""} r←←←("[\""+a[i][0]+"\",["+join(b,",")+"]]")
+    }
+    输出.系统.put("["+join(r,",")+"]\n")
+}
+struct 编译{
+    ↑
+    input=""; output=""; files=[]; mode=""; live=0; level=1  // mode 是 emit、build、check，平时为空
+    status=0                                                 // 退出码
+    ↑
+    ir=""
+    // 解析并生成 LLVM IR，在栈更大的线程中执行。源码有错误时放在 树.trouble 中
+    ↑ translate{
+        main="" if isfile(input){main=realpath(input)} project=[]
+        while i:0→len(files){same=false if isfile(files[i]){same=realpath(files[i])==main} if same==false{project←←←files[i]}}
+        body=语法.run({"name":input,"main":main,"project":project})
+        if 树.trouble==none{
+            if mode=="interpret"{
+                it=解释.解释() rr=attempt(meta{it}.member("runprog"),[body])
+                if rr.ok==0{
+                    if it.bad!=none{树.trouble=it.bad} else{树.trouble=[0,0,0,"解释出错"]}
+                }
+            } else mode!="check"{ir=生成.generate(body)}
+        }
+    }
+    ↑ deliver{
+        if mode=="interpret"{} else{
+        kind=extname(output) if output=""{
+            if mode="emit"{输出.系统.put(ir)} else{path=嵌入.系统.build(ir,level,桥.blocks()) if mode=""{ir=; status=编译系统.系统.execute(path,live)}}
+        } else kind=".ll"{write(output,ir)} else kind=".o"{嵌入.系统.compile(ir,output,level)} else kind=".so"{嵌入.系统.linkshared(ir,output,level,桥.blocks())}
+        else{嵌入.系统.linkprogram(ir,output,level,桥.blocks())}
+        }
+    }
+}
+
+a=接口.系统.arguments() x=编译() modes=[] program=a[0]
+while i=1;i<len(a){
+    t=a[i] i↑ known={"--emit-llvm":"emit","--build":"build","--check":"check","--interpret":"interpret"}
+    if has(known,t){x.mode=known[t] modes←←←(x.mode)} else t="--live"{x.live=1} else (t=="--functions")&&(len(a)==2){listfunctions() 输出.系统.finish(0)}
+    else (t=="--version")&&(len(a)==2){print "LLVM "+嵌入.系统.version() 输出.系统.finish(0)}
+    else has({"-O0","-O1","-O2","-O3"},t){x.level=int(slice(t,2))} else (t=="-o")&&(x.output=="")&&(i<len(a)){x.output=a[i] i↑}
+    else starts(t,"-"){usage(program)} else x.input=""{x.input=t} else{x.files←←←t}
+}
+kinds=set(modes) only=has(kinds,"build")||has(kinds,"check")||has(kinds,"interpret")
+if (x.input=="")||(len(kinds)>1)||((x.output!="")&&(only||x.live))||((x.live)&&(len(kinds)>0)){usage(program)}
+m=meta{x} if ends(x.input,".so"){e=执行.执行() r=attempt(meta{e}.member("runso"),[x.input,x.live]) if r.ok{x.status=r.value}} else{
+    运行时接口.系统.deep(m.member("translate")) t=树.trouble if t!=none{if t[1]=0{输出.系统.complain("错误: "+t[3]+"\n") 输出.系统.finish(1)} 接口.系统.report(树.files[t[0]][0],树.files[t[0]][1],t[1],t[2],t[3]) 输出.系统.finish(1)}
+    r={ok:1} if x.mode!="check"{r=attempt(m.member("deliver"))}
+}
+if r.ok=0{t=split(r.error," 抛出异常: ") 输出.系统.complain("错误: "+t[len(t)-1]+"\n") 输出.系统.finish(1)} 输出.系统.finish(x.status)

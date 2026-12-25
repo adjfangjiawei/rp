@@ -1,0 +1,22 @@
+// 错误与位置（对应 Source/Frontend/Cpp/Error.h 与 Error.cpp）：第一个错误、异常信息、节点位置
+import 树
+
+struct 错误{
+    ↑
+    bad=none            // 第一个错误 [文件,行,列,原因]
+
+    ↑ locof id ↓,r ↑{t=树.nodes[id] r=[t[1],t[2],t[3]] if (t[0]=="名")&&(len(t)>6){r=[t[1],t[6],t[7]]}}  // 名节点的位置重写见 生成.exact
+
+
+    ↑ nodeloc t ↓,r ↑{r=[t[1],t[2],t[3]]}
+
+
+    ↑ fail loc ↓,reason ↓{
+        l=loc i=len(frames)
+        while i>0{ i↓ if frames[i]["scope"]["library"]{l=frames[i]["loc"]} else{i=0} }
+        bad=[l[0],l[1],l[2],reason] error(reason)
+    }
+
+
+    ↑ striperr s ↓,r ↑{a=split(s," 抛出异常: ") r=a[len(a)-1]}
+}

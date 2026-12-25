@@ -1,14 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="io.github.adjfangjiawei.rp"
-    android:versionCode="1"
-    android:versionName="1.0">
+    android:versionCode="3"
+    android:versionName="2.1">
 
-    <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="34" />
+    <!-- targetSdk 固定 28：安卓 10 以上在 targetSdk>=29 时禁止在应用数据目录里执行文件，IDE 的 Ubuntu 容器
+       （proot + 解压出来的根文件系统）需要执行其中的 /bin/sh 等文件，Termux 也是这个做法。 -->
+    <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="28" />
     <!-- rp 程序的 fetch、serve 等；界面也通过本机的端口显示 -->
     <uses-permission android:name="android.permission.INTERNET" />
 
-    <!-- extractNativeLibs：解释器是要执行的程序，必须解出为文件 -->
+    <!-- extractNativeLibs：rpc-rp 和 libLLVM 是要执行的程序，必须解出为文件 -->
     <application
         android:allowBackup="true"
         android:extractNativeLibs="true"

@@ -1,0 +1,89 @@
+// 字节（对应 Source/Frontend/Cpp/Bytes.h 与 Bytes.cpp）：字节集的表示与单个字节的读写
+import 值
+import 接口
+import 树
+import 语法
+
+struct 字节↑值.值{
+    ↑
+
+    ↑ setbyteplace place ↓,v ↓,loc ↓{
+        b=place["cell"][0] pos=place["pos"]
+        if isint(v)==false{fail(loc,"字节应为 0 到 255 的整数，不能是"+typenameof(v))}
+        else (v<0)||(v>255){fail(loc,"字节应为 0 到 255 的整数，不能是 "+str(v))}
+        else{
+            size=len(b["data"]) t=subok(pos,b["first"]) offset=t[1]
+            outside=(t[0]==0)||((t[1]<-1000000)||(t[1]-size>1000000))
+            if outside>0{fail(loc,"下标 '"+str(pos)+"' 离已有的字节太远")}
+            else{
+                if offset<0{
+                    if b["mapped"]{fail(loc,"文件的开头之前不能再有内容，下标不能是负数")}
+                    zeros=bytes("") while i:0→-offset{zeros←←←0}
+                    b["data"]=zeros+b["data"]
+                    if has(b,"value"){接口.系统.bytesplice(b["value"],0,0,zeros)}
+                    b["first"]=pos offset=0
+                } else (offset>=size){
+                    zeros=bytes("") while i:0→offset-size+1{zeros←←←0}
+                    b["data"]=b["data"]+zeros
+                    if has(b,"value"){接口.系统.bytesplice(b["value"],size,0,zeros)}
+                }
+                b["data"][offset]=v
+                if has(b,"value"){接口.系统.byteset(b["value"],offset,v)}
+            }
+        }
+    }
+
+
+    ↑ byteof v ↓,loc ↓,r ↑{
+        r=0
+        if isint(v)==false{fail(loc,"字节应为 0 到 255 的整数，不能是"+typenameof(v))}
+        else (v<0)||(v>255){fail(loc,"字节应为 0 到 255 的整数，不能是 "+str(v))}
+        else{r=v}
+    }
+
+
+    ↑ singlebyte n ↓,r ↑{r=bytes("") r←←←n}
+
+
+    ↑ contentof v ↓,r ↑{
+        r=[0,none]
+        if kindof(v)=="bytes"{r=[1,v["data"]]}
+        else isstr(v){r=[1,bytes(v)]}
+        else v==none{r=[1,bytes("")]}
+    }
+
+
+    ↑ joinableop l ↓,r ↓,rr ↑{
+        rr=0
+        if (((kindof(l)=="bytes")||(neutralop(l)))&&contentof(l)[0]&&contentof(r)[0]){rr=1}
+    }
+
+
+    ↑ joinbytesop b1 ↓,b2 ↓,loc ↓,r ↑{
+        if len(b1)+len(b2)>4294967296{fail(loc,"字节过多")}
+        r=newbytesrep(b1+b2,0,0)
+    }
+
+
+    ↑ bytecmpop a ↓,b ↓,r ↑{
+        da=a["data"] db=b["data"] n=len(da) r=0
+        if len(db)<n{n=len(db)}
+        i=0
+        while (i<n)&&(r==0){
+            if da[i]<db[i]{r=-1} else da[i]>db[i]{r=1}
+            i↑
+        }
+        if r==0{
+            if len(da)<len(db){r=-1} else len(da)>len(db){r=1}
+        }
+    }
+
+
+    ↑ bytefindop data ↓,chunk ↓,r ↑{
+        r=-1 n=len(data)-len(chunk) i=0
+        while (i<=n)&&(r<0){
+            if slice(data,i,i+len(chunk))==chunk{r=i}
+            i↑
+        }
+    }
+}

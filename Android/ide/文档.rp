@@ -1,0 +1,173 @@
+// 打开的一个文件：各行的文字、颜色、修改的历史。位置写作 [行,列,行,列]，是选中部分的两端，都从 0 开始，列按字符计
+import 着色
+import 词法
+
+struct 文档{
+    ↑
+    path=""; id=0
+    lines=[""]
+    at=[0,0,0,0]
+    top=0                // 滚动的位置
+    dirty=0
+    past=[]; future=[]   // 每一步是 {"from":行,"old":原来的各行,"new":现在的各行,"before":位置,"after":位置}
+    states=[0]           // 各行开头的状态，见 scan
+    words={}             // 各个名字出现的次数，用于补全
+    todo=0-1             // 还没有着色的第一行
+    names=[[]]           // 各行中的名字
+    isrp=1; time=0; joining=0; version=0; lowered=""; loweredversion=0-1
+    ↑
+
+    ↑ load name ↓,text ↓{
+        path=name isrp=ends(name,".rp")
+        lines=split(replace(replace(text,"\r\n","\n"),"\r","\n"),"\n") states=[0] names=[] words={}
+        n=len(lines) while i:0→n{names[i]=[] states[i]=0-1} states[0]=0
+    }
+    ↑ place row ↓,column ↓{row=clamp(row,0,len(lines)-1) column=clamp(column,0,len(lines[row])) at=[row,column,row,column]}
+    // 着色到底，使 states 都有值
+    ↑ fill{r=color(0,1) while todo>=0{r=color(todo,1)}}
+    ↑ text r ↑{r=join(lines,"\n")}
+
+    // 从第 from 行起重新着色，直到至少着色了 least 行且后面各行开头的状态不变，r 是各行的颜色。
+    // 最多做 300 行，没有做完时 todo 是下一行，否则为 -1
+    ↑ color from ↓,least ↓,r ↑{
+        r=[] i=from state=start(i) n=len(lines) stop=min(n,from+300)
+        if (from<=todo)*(todo<=from+least){todo=0-1}
+        while i<stop{
+            if (i>=from+least)*(states[i]==state){stop=i} else{
+                states[i]=state
+                if isrp{
+                    着色.color(lines[i],state,t,state,w) old=names[i]
+                    while j:0→len(old){words[old[j]]↓} while j:0→len(w){words[w[j]]↑}
+                    names[i]=w r←←←t
+                } else{r←←←["",lines[i]]}
+                i↑
+            }
+        }
+        if (i<n)*(i==from+300){if (i<from+least)+(states[i]!=state){states[i]=state todo=i}}
+    }
+
+    // 第 i 行开头的状态；不知道时从上一行得到
+    start i ↓,r ↑{r=states[i] if r<0{r=0 if i>0{s=词法.scan(lines[i-1],max(states[i-1],0)) r=s[1]}} if isrp==0{r=0}}
+    // 第 from 行起的 old 行换成了 new
+    ↑ change from ↓,old ↓,new ↓{
+        n=len(new) version↑ dirty=1
+        while i:from→from+old{w=names[i] while j:0→len(w){words[w[j]]↓}}
+        known=from<len(states) state=0-1 if known{state=states[from]}
+        if old=n{while i:0→n{lines[from+i]=new[i] names[from+i]=[] states[from+i]=0-1}} else{
+            a=[] b=[] while i:0→n{a[i]=[] b[i]=0-1}
+            lines=concat(concat(slice(lines,0,from),new),slice(lines,from+old))
+            names=concat(concat(slice(names,0,from),a),slice(names,from+old))
+            states=concat(concat(slice(states,0,from),b),slice(states,from+old))
+        }
+        if from<len(states){states[from]=0-1 if known{states[from]=state}}
+        if todo>=from{todo=max(todo+n-old,from)}
+    }
+
+    // 记入历史。连续输入的合并成一步，自动加入的缩进与之前的回车合并
+    ↑ record from ↓,old ↓,new ↓,after ↓,kind ↓{
+        now=time() if kind="undo"{
+            e=last(past) past→→→ e.after=at future←←←e joining=0
+        } else kind="redo"{e=last(future) future→→→ past←←←e joining=0} else{
+            future=[] was=slice(lines,from,from+old) one=(old==1)*(len(new)==1) joined=0
+            if len(past){
+                e=last(past) k=from-e.from inside=(k>=0)*(k+old<=len(e.new))
+                if inside*((kind=="indent")+one*joining*(kind=="")*(now-time<1)){
+                    past→→→ e.new=concat(concat(slice(e.new,0,k),new),slice(e.new,k+old)) past←←←e joined=1
+                }
+            }
+            if joined=0{past←←←{"from":from,"old":was,"new":new,"before":at,"after":after} if len(past)>300{past←←}}
+            joining=0 if one*(kind==""){joining=abs(len(new[0])-len(was[0]))<3}
+        }
+        time=now
+    }
+
+    // ---- 修改：得到 [从第几行起,换掉几行,新的各行,位置] ----
+
+    ↑ undo r ↑{e=last(past) r=[e.from,len(e.new),e.old,e.before]}
+    ↑ redo r ↑{e=last(future) r=[e.from,len(e.old),e.new,e.after]}
+
+    ↑ selected r ↑{
+        if at[0]=at[2]{r=slice(lines[at[0]],at[1],at[3])} else{
+            a=slice(lines,at[0],at[2]+1) n=len(a)-1 a[0]=slice(a[0],at[1]) a[n]=slice(a[n],0,at[3]) r=join(a,"\n")
+        }
+    }
+    // 选中的部分换成 text，光标在它之后
+    ↑ insert text ↓,r ↑{r=put(at,text)}
+    ↑ put where ↓,text ↓,r ↑{
+        a=split(slice(lines[where[0]],0,where[1])+text,"\n") n=len(a)-1 k=len(a[n]) a[n]=a[n]+slice(lines[where[2]],where[3])
+        r=[where[0],where[2]-where[0]+1,a,[where[0]+n,k,where[0]+n,k]]
+    }
+
+    // 给选中的各行加上或去掉行注释
+    ↑ comment r ↑{
+        a=slice(lines,at[0],at[2]+1) all=1 n=len(a)
+        while i:0→n{t=ltrim(a[i]) if t!=""{if starts(t,"//")=0{all=0}}}
+        while i:0→n{
+            t=ltrim(a[i]) space=slice(a[i],0,len(a[i])-len(t))
+            if all*(t!=""){t=slice(t,2) if starts(t," "){t=slice(t,1)}} else t!=""{t="// "+t}
+            a[i]=space+t
+        }
+        k=len(a[n-1]) r=[at[0],n,a,[at[0],0,at[2],k]] if at[0]=at[2]{r[3][1]=k}
+    }
+    // 选中多行时一起缩进或减少缩进
+    ↑ indent less ↓,r ↑{
+        if (less==0)*(at[0]==at[2]){r=insert("    ")} else{
+            a=slice(lines,at[0],at[2]+1) p=at
+            while i:0→len(a){
+                k=0 if less{while (k<4)*(slice(a[i],k,k+1)==" "){k↑} a[i]=slice(a[i],k) k=0-k} else a[i]!=""{a[i]="    "+a[i] k=4}
+                if i=0{p[1]=max(p[1]+k,0)} if i=len(a)-1{p[3]=max(p[3]+k,0)}
+            }
+            r=[at[0],len(a),a,p]
+        }
+    }
+    // 刚在第 i 行末尾回车：[下一行的缩进,括号之间还要加上的内容]
+    ↑ newline i ↓,r ↑{
+        s=lines[i] t=ltrim(s) space=slice(s,0,len(s)-len(t)) opened=ends(rtrim(s),"{") r=[space,""]
+        if opened{r[0]=space+"    " if starts(lines[i+1],"}"){r[1]="\n"+space}}
+    }
+
+    // [光标前正在输入的名字,它之前是不是点号,点号之前的名字]；在字符串和注释中为空
+    ↑ typing r ↑{
+        name="" member=0 owner=""
+        if (at[0]==at[2])*(at[1]==at[3]){
+            p=词法.scan(slice(lines[at[0]],0,at[1]),max(states[at[0]],0)) p=p[0] n=len(p)
+            if n{if p[n-1][0]="词"{name=p[n-1][1] n↓} else p[n-1][1]!="."{n=0}}
+            if n>1{if p[n-1][1]="."{member=1 if p[n-2][0]="词"{owner=p[n-2][1]}}}
+        }
+        r=[name,member,owner]
+    }
+    // 光标所在的名字
+    ↑ word r ↑{
+        r="" p=词法.scan(lines[at[0]],max(states[at[0]],0)) p=p[0] k=0
+        while i:0→len(p){n=len(p[i][1]) if (p[i][0]=="词")*(k<=at[1]<=k+n){r=p[i][1]} k↑n}
+    }
+
+    // ---- 查找，不分大小写 ----
+
+    // 各处的 [行,列]
+    ↑ search needle ↓,r ↑{
+        r=[] if needle!=""{
+            if loweredversion!=version{lowered=bytes(lower(text())) loweredversion=version}
+            b=lowered n=bytes(lower(needle))
+            size=len(n) a=split(b,"\n")
+            while i:0→len(a){
+                x=a[i] if len(x)>=size{
+                    part=split(x,n) c=0 while j:0→len(part)-1{c↑(len(str(part[j]))) r←←←[i,c] c↑(len(needle))}
+                }
+            }
+        }
+    }
+    // 选中下一处或上一处，r 是第几处，没有时为 0
+    ↑ step places ↓,forward ↓,r ↑{
+        r=0 n=len(places)
+        if forward{while i:n→0{p=places[i-1] if (p[0]>at[2])+(p[0]==at[2])*(p[1]>=at[3]){r=i}} if r=0{r=min(n,1)}} else{
+            while i:0→n{p=places[i] if (p[0]<at[0])+(p[0]==at[0])*(p[1]<at[1]){r=i+1}} if r=0{r=n}
+        }
+    }
+    // 全部替换；needle 不跨行
+    ↑ substitute needle ↓,text ↓,places ↓,r ↑{
+        a=lines n=len(needle) i=len(places)
+        while i>0{i↓ p=places[i] s=a[p[0]] a[p[0]]=slice(s,0,p[1])+text+slice(s,p[1]+n)}
+        r=[0,len(lines),split(join(a,"\n"),"\n"),at]
+    }
+}

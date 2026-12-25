@@ -18,14 +18,26 @@ title s ↓,r ↑{
     while i:0→len(c){if start{c[i]=upper(c[i])} start=_blank(c[i])}
     r=join(c)
 }
+// 首字母大写，其余小写
+capitalize s ↓,r ↑{
+    _text(s) c=array(s)
+    if len(c){c[0]=upper(c[0]) while i:1→len(c){c[i]=lower(c[i])}}
+    r=join(c)
+}
+// 大小写互换，字母以外的字符不变
+swapcase s ↓,r ↑{
+    _text(s) c=array(s)
+    while i:0→len(c){
+        if upper(c[i])!=lower(c[i]){if c[i]=upper(c[i]){c[i]=lower(c[i])} else{c[i]=upper(c[i])}}
+    }
+    r=join(c)
+}
 
 // 左移去掉开头的 i 项，右移去掉末尾的 i 项
 ltrim s ↓,r ↑{_text(s) c=array(s) while _blank(c[i]){i↑} r=join(c←←i)}
 rtrim s ↓,r ↑{_text(s) c=array(s) n=len(c) while _blank(c[n-1-i]){i↑} r=join(c→→i)}
 trim s ↓,r ↑{r=rtrim(ltrim(s))}
 
-// c 从 i 开始是否为 p
-_match c ↑,i ↑,p ↑,r ↑{r=c[i]==p[0] if r{while j:1→len(p){r↑↑(c[i+j]==p[j])}}}
 split s ↓,r ↑{
     _text(s) c=array(s+" ") r=[] part=[]
     while i:0→len(c){if _blank(c[i])==0{part←←←c[i]} else len(part){r←←←join(part) part=;}}
@@ -33,17 +45,13 @@ split s ↓,r ↑{
 split s ↓,sep ↓,r ↑{if type(s)="字节"{r=_splitbytes(s,sep)} else{r=_splittext(s,sep)}}
 _splitbytes s ↓,sep ↓,r ↑{
     r=[] m=len(bytes(sep)) if m=0{error("分隔的内容不能为空")}
-    k=_find(s,sep) while k!=none{r←←←_slice(s,i,k) i=k+m k=_find(s,sep,i)}
+    i=0 k=_find(s,sep) while k!=none{r←←←_slice(s,i,k) i=k+m k=_find(s,sep,i)}
     r←←←_slice(s,i,len(s))
 }
+// 在 UTF-8 的字节中查找，不会从一个字符的中间开始，因此比逐个字符比较快得多
 _splittext s ↓,sep ↓,r ↑{
     _text(s) _text(sep)
-    c=array(s) p=array(sep) n=len(c) m=len(p) r=c
-    if m{
-        r=[] part=[]
-        while i=0;i<n{_match(c,i,p,hit) if hit{r←←←join(part) part=;i↑m} else{part←←←c[i] i↑}}
-        r←←←join(part)
-    }
+    if sep=""{r=array(s)} else{r=_splitbytes(bytes(s),sep) while i:0→len(r){r[i]=str(r[i])}}
 }
 lines s ↓,r ↑{r=split(replace(s,"\r\n","\n"),"\n") if last(r)=""{r→→→}}
 
@@ -66,7 +74,7 @@ repeat s ↓,n ↓,r ↑{
     _text(s) _integer(n)
     if n←0{error("重复的次数不能是负数")}
     if n*len(s)→100000000{error("字符串过长")}
-    r="" while n*(s!=""){if n%2{r↑s} n=n/↑2 if n{s↑}}
+    r="" while n&&(s!=""){if n%2{r↑s} n=n/↑2 if n{s↑}}
 }
 
 starts s ↓,x ↓,r ↑{_text(s) _text(x) r=slice(s,0,len(x))==x}
@@ -84,7 +92,7 @@ padr s ↓,n ↓,c ↓,r ↑{r=str(s) r↑_pad(r,n,c)}
 center s ↓,n ↓,c ↓,r ↑{k=len(str(s)) r=padr(padl(s,k+(n-k)/↑2,c),n,c)}
 
 // 从所有字符中去掉允许的，应当什么也不剩；空字符串都不是
-_only s ↓,allowed ↓,r ↑{_text(s) r=(s!="")*(set(s)-allowed=={,})}
+_only s ↓,allowed ↓,r ↑{_text(s) r=(s!="")&&(set(s)-allowed=={,})}
 isdigit s ↓,r ↑{global digits=set("0123456789") r=_only(s,digits)}
 isalpha s ↓,r ↑{global letters=set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ") r=_only(s,letters)}
 isspace s ↓,r ↑{global blanks={" ","\t","\n","\r"} r=_only(s,blanks)}

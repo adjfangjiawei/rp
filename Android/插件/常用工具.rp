@@ -1,0 +1,24 @@
+// 插件的例子：命令、快捷键和片段。写法见 ⋮ → 插件 → 怎样写插件
+struct 工具{
+    ↑
+    title="常用工具"
+    commands={"大写":"大写所选文字","排序":"排序各行","日期":"插入日期","统计":"统计字数","整理":"去掉行尾空白"}
+    keys={"alt+d":"日期"}
+    // $0 是插入之后光标的位置
+    snippets={
+        "for":"while i:0→$0{\n    \n}",
+        "main":"name=input(\"$0\")\nprint name\n",
+        "struct":"struct $0{\n    ↑\n    \n}"
+    }
+    大写 selection ↓,r ↑{r={"insert":upper(selection)}}
+    日期 r ↑{r={"insert":slice(date(time()),0,10)}}
+    统计 text ↓,selection ↓,r ↑{
+        t=text if selection!=""{t=selection} r={"message":str(len(replace(t,"\n","")))+" 个字，"+str(len(split(t,"\n")))+" 行"}
+    }
+    排序 text ↓,selection ↓,r ↑{
+        t=selection if t=""{t=text} s=join(sort(split(t,"\n")),"\n") if selection=""{r={"text":s}} else{r={"insert":s}}
+    }
+    整理 lines ↓,r ↑{while i:0→len(lines){lines[i]=rtrim(lines[i])} r={"text":join(lines,"\n")}}
+    ↑
+}
+x=工具() plugin(meta{x})

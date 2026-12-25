@@ -1,0 +1,16 @@
+// 解析得到的语法树，以及各个文件共用的状态。节点放在一个数组中，互相用编号引用，没有时为 -1，因此不会反复复制。
+// 每个节点是 [类别,文件,行,列,…]，其余的内容见 语法.rp 中建立它的地方，由 生成.rp 使用
+↑
+nodes=[]
+files=[]           // 用到的各个文件 [路径,内容]，第一个是主程序
+loaded={}          // 各个模块 [结构体,变量]，键为文件的实际路径，正在解析时为 none
+pending=[]         // 建立各个模块的语句，被依赖的在前
+project=[]         // 项目中的其他文件，不必写 import
+trouble=none       // 第一个错误 [文件,行,列,原因]
+natives={}         // 标准库中 C++ 的函数 {名字:[最少几个参数,最多几个]}
+shared=[none,none,none]  // 标准库中 rp 的函数 {名字:[[输入参数的个数,函数]…]}，1 是基本的部分，2 是其余的，用到时才解析
+parts=[none,none,none]   // 解析这两部分的 语法.解析
+tokens=[none,[],[]]      // 标准库的各个 token [内容,符号,单词,是不是变量名,前面是否有空白]，供 语法.viewed 使用
+
+add node ↓,r ↑{r=len(nodes) nodes[r]=node}
+fail file ↓,line ↓,column ↓,reason ↓{trouble=[file,line,column,reason] error(reason)}

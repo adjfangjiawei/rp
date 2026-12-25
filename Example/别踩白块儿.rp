@@ -1,0 +1,66 @@
+// 别踩白块儿：四列黑块不断下落，点最下面一行的黑块得分，漏掉或点错就结束。在浏览器里玩。
+struct 游戏{
+    ↑
+    列数=4
+    行数=6
+    板=[]          // 每一行是一个长度为 列数 的数组，1 表示这里是黑块
+    分数=0
+    结束=0
+    ↑
+    // 随机生成一行，恰好一个黑块
+    随机行 r ↑{
+        a=[]
+        while c:0→列数 { a←←←0 }
+        a[random(0,列数)]=1
+        r=a
+    }
+    // 开始或重新开始
+    ↑ 开始{
+        分数=0 结束=0
+        板=[]
+        while i:0→行数 { 板←←←随机行() }
+    }
+    // 点最下面一行的黑块
+    ↑ 踩 c ↓{
+        if 结束=0 {
+            if 板[行数-1][c]=1 { 分数↑; 板[行数-1][c]=0 }
+        }
+    }
+    // 下落一格：底行的黑块如果还没被点到，就算漏掉
+    ↑ 下落{
+        if 结束=0 {
+            r=行数-1 c=0
+            while c<列数 { if 板[r][c]=1{ 结束=1 } c↑ }
+            t=[随机行()]
+            while i:0→行数-1 { t←←←板[i] }
+            板=t
+        }
+    }
+    // 显示：每个格子是一个方块，只有最下面一行的黑块可以点
+    ↑ view r ↑{
+        列=[]
+        while row:0→行数 {
+            格=[]
+            while col:0→列数 {
+                黑=板[row][col]
+                if (row=行数-1)*(黑=1) {
+                    格←←←button(" ", "踩", col).style({"width":60,"height":60,"background":"#222","color":"#222","border":"1px solid #000"})
+                } else if 黑 {
+                    格←←←element("div",{"style":"width:60px;height:60px;background:#555;border:1px solid #000"},[label(" ")])
+                } else {
+                    格←←←element("div",{"style":"width:60px;height:60px;background:#eee;border:1px solid #ccc"},[label(" ")])
+                }
+            }
+            列←←←row(格)
+        }
+        s=heading("别踩白块儿　分数 "+str(分数))
+        if 结束=1 { s=s/label("游戏结束，得分 "+str(分数))/button("再来一局","开始") }
+        else { s=s/every(0.5,"下落") }
+        r=panel(s/column(列))
+    }
+}
+
+x=游戏()
+x.开始()
+show(meta{x})
+print "结束"

@@ -1,0 +1,24 @@
+// 插件的例子：给 rp 以外的文件着色
+struct 着色{
+    ↑
+    title="其他文件着色"
+    files=[".json",".md",".csv"]
+    // 每次一行，state 是上一行留下的状态，第一行为 0。颜色：k 关键词 f 函数 n 数 s 字符串 c 注释 a 箭头，空为普通文字
+    highlight line ↓,state ↓,r ↑,next ↑{
+        r=[] next=state t=ltrim(line)
+        if starts(t,"```"){next=state==0 r=[["c",line]]} else state{r=[["n",line]]} else starts(t,"#"){r=[["k",line]]} else{r=pieces(line)}
+    }
+    ↑
+    // 引号中的是字符串，数字和标点分开
+    pieces line ↓,r ↑{
+        r=[] a=split(line,"\"") while i:0→len(a){
+            if i%2{s="\""+a[i] if i<len(a)-1{s=s+"\""} r←←←["s",s]} else{
+                c=array(a[i]) while j:0→len(c){
+                    k="" if isdigit(c[j]){k="n"} n=len(r)-1 joined=0 if j{joined=r[n][0]==k}
+                    if joined{r[n][1]=r[n][1]+c[j]} else{r←←←[k,c[j]]}
+                }
+            }
+        }
+    }
+}
+x=着色() plugin(meta{x})

@@ -1,0 +1,9 @@
+// 插件的例子：颜色主题。各个名字见 docs/插件.md
+struct 主题{
+    ↑
+    title="护眼主题"
+    theme={"dark":0,"back":"#f5efdc","raised":"#ebe3cb","line":"#d8cfb4","text":"#3b3a32","dim":"#8c8468","current":"#efe7cf",
+        "keyword":"#8f3f71","function":"#1f6f78","string":"#5f7a1f","comment":"#9a9073","number":"#af5a00","arrow":"#b0302a"}
+    ↑
+}
+x=主题() plugin(meta{x})

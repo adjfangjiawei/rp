@@ -19,7 +19,7 @@ import javax.net.ssl.SSLSocketFactory;
 
 /**
  * 替 rp 程序做它在安卓上做不到的事：用系统的 TLS 连接网站，打开网页。
- * 只在本机监听，每个连接的第一行是“口令 请求”，协议见 Source/Network.cpp 的 askHost。
+ * 只在本机监听，每个连接的第一行是“口令 请求”，协议见 Library/网络.rp 的 askHost。
  */
 final class Host implements Closeable {
     interface Browser {

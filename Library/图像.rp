@@ -1,6 +1,324 @@
 // 标准库：图像。像素是 RGBA，每个分量一个字节，按行排列在 data 中。
 // 图形都变成多边形，逐行求出边界，再由 C++ 把一行的像素混合起来，边缘的像素按覆盖的比例混合
 
+extern "cpp"{
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+
+namespace library::pixels {
+
+// 逐像素的运算。像素是 RGBA，每个分量一个字节，按行排列；颜色没有预先乘以不透明度
+    using Color = std::array<unsigned char, 4>;
+
+    // 使 mask 从 begin 到 end 的各项增加 weight，两端不足一格的按比例，最多 255
+    void cover(char* mask, size_t size, double begin, double end, int weight);
+    // 把 color 按 mask 的比例画在从 target 开始的各个像素上
+    void ink(char* target, std::string_view mask, const Color& color);
+    // 把宽为 sourceWidth 的图像画在 (x,y) 处，超出的部分忽略
+    void blit(char* target, long long width, long long height, std::string_view source, long long sourceWidth, long long sourceHeight,
+              long long x, long long y);
+
+    // 新图像中 (x,y) 的颜色取自原图的 (ax+by+c, dx+ey+f)，缩小时取平均，原图之外是透明的
+    std::string warp(std::string_view source, long long width, long long height, long long newWidth, long long newHeight,
+                     const std::array<double, 6>& map);
+    // 每个新的分量是 r、g、b、a、255 的加权和，matrix 有 4 行 5 列
+    std::string mix(std::string_view source, const std::array<double, 20>& matrix);
+    // 每个像素是它和周围像素的加权和，kernel 有 size 行 size 列；边缘以外取最近的像素
+    std::string convolve(std::string_view source, long long width, long long height, const std::vector<double>& kernel, long long size);
+
+    // 还原 PNG 中已解压的各行并转为 RGBA。palette 每项 3 个字节；transparency 是 tRNS 的内容。数据不完整时为空
+    std::optional<std::string> decodePng(std::string_view data, size_t width, size_t height, int depth, int type, std::string_view palette,
+                                         std::string_view transparency);
+    std::uint32_t adler32(std::string_view content);
+
+
+    namespace {
+
+        unsigned char byteAt(std::string_view source, size_t position) { return static_cast<unsigned char>(source[position]); }
+
+        unsigned char clampByte(double value) { return static_cast<unsigned char>(std::clamp(std::lround(value), 0L, 255L)); }
+
+        // 把颜色以 alpha（0 到 255）画在 target 上
+        void blend(char* target, const unsigned char* color, int alpha) {
+            if (alpha == 0) return;
+            const int below = static_cast<unsigned char>(target[3]);
+            if (alpha == 255 || below == 0) {
+                for (int i = 0; i < 3; ++i) target[i] = static_cast<char>(color[i]);
+                target[3] = static_cast<char>(alpha);
+                return;
+            }
+            const int rest = below * (255 - alpha);  // 原来的颜色露出的部分，以 255*255 为 1
+            const int total = alpha * 255 + rest;
+            for (int i = 0; i < 3; ++i) {
+                const int old = static_cast<unsigned char>(target[i]);
+                target[i] = static_cast<char>((color[i] * alpha * 255 + old * rest + total / 2) / total);
+            }
+            target[3] = static_cast<char>((total + 127) / 255);
+        }
+
+        // 按不透明度加权求和，使透明的像素不影响颜色
+        struct Sum {
+            double red = 0, green = 0, blue = 0, alpha = 0;
+
+            void add(std::string_view source, size_t position, double weight) {
+                const double opacity = weight * byteAt(source, position + 3);
+                red += opacity * byteAt(source, position);
+                green += opacity * byteAt(source, position + 1);
+                blue += opacity * byteAt(source, position + 2);
+                alpha += opacity;
+            }
+            void store(char* target) const {
+                if (alpha <= 0) return;
+                target[0] = static_cast<char>(clampByte(red / alpha));
+                target[1] = static_cast<char>(clampByte(green / alpha));
+                target[2] = static_cast<char>(clampByte(blue / alpha));
+                target[3] = static_cast<char>(clampByte(alpha));
+            }
+        };
+
+    }  // namespace
+
+    void cover(char* mask, size_t size, double begin, double end, int weight) {
+        begin = std::clamp(begin, 0.0, static_cast<double>(size));
+        end = std::clamp(end, 0.0, static_cast<double>(size));
+        if (!(begin < end)) return;
+        for (auto i = static_cast<size_t>(begin); i < size && static_cast<double>(i) < end; ++i) {
+            const auto cell = static_cast<double>(i);
+            const double part = std::min(end, cell + 1) - std::max(begin, cell);
+            const int value = static_cast<unsigned char>(mask[i]) + static_cast<int>(std::lround(part * weight));
+            mask[i] = static_cast<char>(std::min(value, 255));
+        }
+    }
+
+    void ink(char* target, std::string_view mask, const Color& color) {
+        for (size_t i = 0; i < mask.size(); ++i) blend(target + 4 * i, color.data(), (byteAt(mask, i) * color[3] + 127) / 255);
+    }
+
+    void blit(char* target, long long width, long long height, std::string_view source, long long sourceWidth, long long sourceHeight,
+              long long x, long long y) {
+        // x、y 可以是任意整数，先求出范围再相加，避免溢出
+        if (x >= width || y >= height || x <= -sourceWidth || y <= -sourceHeight) return;
+        const long long left = std::max(0LL, -x);
+        const long long right = std::min(sourceWidth, width - x);
+        for (long long row = std::max(0LL, -y); row < std::min(sourceHeight, height - y); ++row) {
+            for (long long column = left; column < right; ++column) {
+                const auto* from = reinterpret_cast<const unsigned char*>(source.data()) + 4 * (row * sourceWidth + column);
+                blend(target + 4 * ((y + row) * width + x + column), from, from[3]);
+            }
+        }
+    }
+
+    std::string warp(std::string_view source, long long width, long long height, long long newWidth, long long newHeight,
+                     const std::array<double, 6>& map) {
+        std::string result(static_cast<size_t>(4 * newWidth * newHeight), '\0');
+        // 一个新像素对应原图中的多个像素时，在其中均匀地取多点
+        const double span = std::max(std::hypot(map[0], map[3]), std::hypot(map[1], map[4]));
+        const int count = static_cast<int>(std::clamp(std::ceil(span - 1e-9), 1.0, 16.0));
+        const double weight = 1.0 / (count * count);
+        for (long long y = 0; y < newHeight; ++y) {
+            for (long long x = 0; x < newWidth; ++x) {
+                Sum sum;
+                for (int k = 0; k < count * count; ++k) {
+                    const double u = static_cast<double>(x) + (k % count + 0.5) / count;
+                    const double v = static_cast<double>(y) + (k / count + 0.5) / count;
+                    const double sx = map[0] * u + map[1] * v + map[2];
+                    const double sy = map[3] * u + map[4] * v + map[5];
+                    if (!(sx >= 0 && sy >= 0 && sx < static_cast<double>(width) && sy < static_cast<double>(height))) continue;
+                    // 双线性插值，像素的中心在 0.5 处
+                    const double left = std::floor(sx - 0.5);
+                    const double top = std::floor(sy - 0.5);
+                    for (int corner = 0; corner < 4; ++corner) {
+                        const double cx = left + corner % 2;
+                        const double cy = top + corner / 2;
+                        const double part = (1 - std::abs(sx - 0.5 - cx)) * (1 - std::abs(sy - 0.5 - cy));
+                        if (part <= 0) continue;
+                        const long long px = std::clamp(static_cast<long long>(cx), 0LL, width - 1);
+                        const long long py = std::clamp(static_cast<long long>(cy), 0LL, height - 1);
+                        sum.add(source, static_cast<size_t>(4 * (py * width + px)), part * weight);
+                    }
+                }
+                sum.store(result.data() + 4 * (y * newWidth + x));
+            }
+        }
+        return result;
+    }
+
+    std::string mix(std::string_view source, const std::array<double, 20>& matrix) {
+        std::string result(source.size(), '\0');
+        for (size_t i = 0; i + 3 < source.size(); i += 4) {
+            for (size_t row = 0; row < 4; ++row) {
+                double value = matrix[5 * row + 4] * 255;
+                for (size_t k = 0; k < 4; ++k) value += matrix[5 * row + k] * byteAt(source, i + k);
+                result[i + row] = static_cast<char>(clampByte(value));
+            }
+        }
+        return result;
+    }
+
+    std::string convolve(std::string_view source, long long width, long long height, const std::vector<double>& kernel, long long size) {
+        std::string result(source.size(), '\0');
+        const long long half = size / 2;
+        struct Entry {
+            long long x, y;
+            double weight;
+        };
+        std::vector<Entry> entries;  // 不为 0 的各项
+        for (size_t i = 0; i < kernel.size(); ++i) {
+            const auto k = static_cast<long long>(i);
+            if (kernel[i] != 0) entries.push_back({k % size - half, k / size - half, kernel[i]});
+        }
+        for (long long y = 0; y < height; ++y) {
+            for (long long x = 0; x < width; ++x) {
+                Sum sum;
+                for (const Entry& entry : entries) {
+                    const long long row = std::clamp(y + entry.y, 0LL, height - 1);
+                    sum.add(source, static_cast<size_t>(4 * (row * width + std::clamp(x + entry.x, 0LL, width - 1))), entry.weight);
+                }
+                sum.store(result.data() + 4 * (y * width + x));
+            }
+        }
+        return result;
+    }
+
+    std::optional<std::string> decodePng(std::string_view data, size_t width, size_t height, int depth, int type, std::string_view palette,
+                                         std::string_view transparency) {
+        const size_t channels = type == 2 ? 3 : type == 4 ? 2 : type == 6 ? 4 : 1;
+        const size_t bits = channels * static_cast<size_t>(depth);
+        const size_t stride = (width * bits + 7) / 8;
+        const size_t step = std::max<size_t>(1, bits / 8);  // 左边一个像素的距离
+        if (data.size() < height * (stride + 1)) return std::nullopt;
+
+        std::string result(width * height * 4, '\0');
+        std::string above(stride, '\0');
+        std::string line;
+        auto short16 = [&](size_t position) { return position + 1 < transparency.size() ? byteAt(transparency, position) << 8 | byteAt(transparency, position + 1) : -1; };
+        for (size_t y = 0; y < height; ++y) {
+            const int filter = byteAt(data, y * (stride + 1));
+            if (filter > 4) return std::nullopt;
+            line = data.substr(y * (stride + 1) + 1, stride);
+            for (size_t i = 0; i < stride; ++i) {
+                const int a = i >= step ? byteAt(line, i - step) : 0;
+                const int b = byteAt(above, i);
+                const int c = i >= step ? byteAt(above, i - step) : 0;
+                int guess = 0;
+                if (filter == 1) guess = a;
+                if (filter == 2) guess = b;
+                if (filter == 3) guess = (a + b) / 2;
+                if (filter == 4) {
+                    const int pa = std::abs(b - c);
+                    const int pb = std::abs(a - c);
+                    const int pc = std::abs(a + b - 2 * c);
+                    guess = pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+                }
+                line[i] = static_cast<char>(byteAt(line, i) + guess);
+            }
+            // 第 i 个分量原来的值，16 位的取全部
+            auto sample = [&](size_t i) {
+                if (depth == 8) return static_cast<int>(byteAt(line, i));
+                if (depth == 16) return byteAt(line, 2 * i) << 8 | byteAt(line, 2 * i + 1);
+                const size_t offset = i * static_cast<size_t>(depth);
+                return byteAt(line, offset / 8) >> (8 - depth - static_cast<int>(offset % 8)) & ((1 << depth) - 1);
+            };
+            auto scale = [&](int value) { return static_cast<char>(depth == 16 ? value >> 8 : value * 255 / ((1 << depth) - 1)); };
+            for (size_t x = 0; x < width; ++x) {
+                char* out = result.data() + 4 * (y * width + x);
+                out[3] = static_cast<char>(255);
+                if (type == 3) {
+                    const auto entry = static_cast<size_t>(sample(x));
+                    if (3 * entry + 2 >= palette.size()) return std::nullopt;
+                    for (size_t i = 0; i < 3; ++i) out[i] = palette[3 * entry + i];
+                    if (entry < transparency.size()) out[3] = transparency[entry];
+                    continue;
+                }
+                const size_t first = x * channels;
+                const bool colored = channels >= 3;
+                bool hidden = !transparency.empty();
+                for (size_t i = 0; i < 3; ++i) {
+                    const int value = sample(first + (colored ? i : 0));
+                    out[i] = scale(value);
+                    hidden = hidden && value == short16(colored ? 2 * i : 0);
+                }
+                if (channels % 2 == 0) out[3] = scale(sample(first + channels - 1));
+                if (hidden) out[3] = 0;
+            }
+            above.swap(line);
+        }
+        return result;
+    }
+
+    std::uint32_t adler32(std::string_view content) {
+        std::uint32_t low = 1;
+        std::uint32_t high = 0;
+        for (size_t i = 0; i < content.size(); ++i) {
+            low += byteAt(content, i);
+            high += low;
+            if (i % 2048 == 2047) {
+                low %= 65521;
+                high %= 65521;
+            }
+        }
+        return (high % 65521) << 16 | low % 65521;
+    }
+
+}  // namespace library::pixels
+
+namespace library {
+
+    // 宽、高和它们的像素数，不能过大
+    void checkSize(std::int64_t w, std::int64_t h) {
+        if (w < 1 || h < 1) throw rp::error("图像的宽和高应为正整数");
+        if (w > 100000000 / h) throw rp::error("图像过大");
+    }
+    std::string_view pixelsOf(const rp::value& x, std::int64_t w, std::int64_t h) {
+        checkSize(w, h);
+        const std::string_view source = bytesIn(x);
+        if (source.size() != static_cast<std::size_t>(4 * w * h)) throw rp::error("像素的个数与图像的大小不符");
+        return source;
+    }
+
+    // 参数的意义见 pixels 中的同名函数
+    void _cover(rp::value mask, double begin, double end, std::int64_t weight) {
+        const std::size_t size = bytesIn(mask).size();
+        pixels::cover(mask.data(), size, begin, end, static_cast<int>(std::clamp<std::int64_t>(weight, 0, 255)));
+    }
+    // start 是第几个像素
+    void _ink(rp::value target, std::int64_t start, const rp::value& mask, const std::array<double, 4>& color) {
+        const std::size_t size = bytesIn(target).size() / 4;
+        const std::string_view amounts = bytesIn(mask);
+        if (start < 0 || static_cast<std::size_t>(start) + amounts.size() > size) throw rp::error("超出了图像的范围");
+        pixels::Color ink{};
+        for (std::size_t i = 0; i < 4; ++i) ink[i] = static_cast<unsigned char>(std::clamp(color[i], 0.0, 255.0));
+        pixels::ink(target.data() + 4 * start, amounts, ink);
+    }
+    void _blit(rp::value target, std::int64_t w, std::int64_t h, const rp::value& source, std::int64_t sw, std::int64_t sh, std::int64_t x, std::int64_t y) {
+        pixelsOf(target, w, h);
+        const std::string copy(pixelsOf(source, sw, sh));  // 可能就是自己
+        pixels::blit(target.data(), w, h, copy, sw, sh, x, y);
+    }
+    rp::value _warp(const rp::value& source, std::int64_t w, std::int64_t h, std::int64_t nw, std::int64_t nh, const std::array<double, 6>& map) {
+        checkSize(nw, nh);
+        return rp::value::bytes(pixels::warp(pixelsOf(source, w, h), w, h, nw, nh, map));
+    }
+    rp::value _mix(const rp::value& source, const std::array<double, 20>& matrix) { return rp::value::bytes(pixels::mix(bytesIn(source), matrix)); }
+    rp::value _convolve(const rp::value& source, std::int64_t w, std::int64_t h, const std::vector<double>& kernel, std::int64_t n) {
+        if (n < 1 || n > 1001) throw rp::error("范围过大");
+        if (kernel.size() != static_cast<std::size_t>(n * n)) throw rp::error("应为 " + std::to_string(n * n) + " 个数字的数组");
+        return rp::value::bytes(pixels::convolve(pixelsOf(source, w, h), w, h, kernel, n));
+    }
+    // 数据不完整时为 none
+    rp::value _png(const rp::value& data, std::int64_t w, std::int64_t h, int depth, int type, const rp::value& palette, const rp::value& transparency) {
+        checkSize(w, h);
+        const auto result = pixels::decodePng(bytesIn(data), static_cast<std::size_t>(w), static_cast<std::size_t>(h), depth, type, bytesIn(palette), bytesIn(transparency));
+        return result ? rp::value::bytes(*result) : rp::value();
+    }
+    std::uint32_t _adler(const rp::value& x) { return pixels::adler32(contentOf(x)); }
+
+}  // namespace library
+
+exportrp library::_cover, library::_ink, library::_blit, library::_warp, library::_mix, library::_convolve, library::_png, library::_adler;
+}
+
 // ---- 颜色 ----
 
 // "red"、"#f80"、"#ff8800"、"#ff880080"、[r,g,b]、[r,g,b,a] 变成 [r,g,b,a]
@@ -8,7 +326,7 @@ color x ↓,r ↑{
     global names={"black":"#000","white":"#fff","red":"#f00","green":"#080","blue":"#00f","yellow":"#ff0","cyan":"#0ff","magenta":"#f0f","orange":"#ffa500","purple":"#800080","pink":"#ffc0cb","brown":"#a52a2a","gray":"#808080","silver":"#c0c0c0","gold":"#ffd700","navy":"#000080","teal":"#008080","lime":"#0f0","transparent":"#0000"}
     r=x if type(x)="字符串"{
         c=array(lower(get(names,lower(x),x))) n=len(c)-1
-        if (c[0]!="#")+(_in(n,{3,4,6,8})==0){error("不认识颜色 '"+x+"'")} c←←
+        if (c[0]!="#")||(_in(n,{3,4,6,8})==false){error("不认识颜色 '"+x+"'")} c←←
         if n←5{t=c while i:0→n{c[2*i]=t[i] c[2*i+1]=t[i]} n↑n}
         if set(c)-set("0123456789abcdef")!={,}{error("不认识颜色 '"+x+"'")}
         r=[] while i:0→n/↑2{r[i]=frombase(c[2*i]+c[2*i+1],16)}
@@ -46,12 +364,12 @@ struct 图像{
     (/) o ↓,r ↑{r=image(max(width,o.width),height+o.height) r.paste(self(),0,0) r.paste(o,0,height)}
     (*) k ↓,r ↑{_number(k) if k<=0{error("放大的倍数须大于 0")} r=resize(max(1,round(width*k)),max(1,round(height*k)))}
     (-) r ↑{r=matrix([-1,0,0,0,1, 0,-1,0,0,1, 0,0,-1,0,1, 0,0,0,1,0])}
-    (==) o ↓,r ↑{r=0 if type(o)="图像"{r=(width==o.width)*(height==o.height)*(data==o.data)}}
+    (==) o ↓,r ↑{r=false if type(o)="图像"{r=(width==o.width)&&(height==o.height)&&(data==o.data)}}
     self r ↑{r=_image(width,height,data)}
 
     // ---- 像素 ----
 
-    index a ↓,b ↓,r ↑{_integer(a) _integer(b) r=-1 if (0<=a<width)*(0<=b<height){r=b*width+a}}
+    index a ↓,b ↓,r ↑{_integer(a) _integer(b) r=-1 if (0<=a<width)&&(0<=b<height){r=b*width+a}}
     ↑ at a ↓,b ↓,r ↑{r=[0,0,0,0] i=index(a,b) if i>=0{while k:0→4{r[k]=data[4*i+k]}}}
     ↑ put a ↓,b ↓,c ↓{i=index(a,b) c=color(c) if i>=0{while k:0→4{data[4*i+k]=c[k]}}}
 
@@ -61,11 +379,11 @@ struct 图像{
     paint shapes ↓,c ↓{
         left=width top=height right=0 bottom=0
         while i:0→len(shapes){while j:0→len(shapes[i]){a=shapes[i][j] while k=0;k<len(a){
-            if a[k]←left{left=a[k]} if a[k]→right{right=a[k]} if a[k+1]←top{top=a[k+1]} if a[k+1]→bottom{bottom=a[k+1]} k=k+2
+            if a[k]←left{left=a[k]} if a[k]→right{right=a[k]} if a[k+1]←top{top=a[k+1]} if a[k+1]→bottom{bottom=a[k+1]} k↑2
         }}}
         left=clamp(floor(left),0,width) right=clamp(ceil(right),0,width) top=clamp(floor(top),0,height) bottom=clamp(ceil(bottom),0,height)
         w=right-left h=bottom-top c=color(c)
-        if (w>0)*(h>0){
+        if (w>0)&&(h>0){
             mask=bytes(w*h)
             while i:0→len(shapes){
                 rows=fill(none,4*h) while j:0→len(shapes[i]){_crossings(shapes[i][j],left,top,4*h,rows)}
@@ -75,33 +393,33 @@ struct 图像{
                     k=0 wind=0 while k+2<m{  // 每个交点使所在的层数加 1 或减 1，不为 0 就在图形内
                         wind=wind+s[k+1] if m←6{wind=1}
                         if wind!=0{if s[k]←w{if s[k+2]>0{_cover(mask,base+max(s[k],0),base+min(s[k+2],w),64)}}}
-                        k=k+2
+                        k↑2
                     }
                 }}
             }
             while i:0→h{_ink(data,(top+i)*width+left,_slice(mask,i*w,(i+1)*w),c)}
         }
     }
-    shape inside ↓,outline ↓{if fill!=none{paint([inside],fill)} if (pen!=none)*(thick>0){paint(outline,pen)}}
+    shape inside ↓,outline ↓{if fill!=none{paint([inside],fill)} if (pen!=none)&&(thick>0){paint(outline,pen)}}
 
     // 点的坐标指像素的中心，因此横线和竖线是清晰的
     ↑ line a ↓,b ↓,c ↓,d ↓{
         _number(a) _number(b) _number(c) _number(d)
-        if (pen!=none)*(thick>0){paint([[_bar(a+0.5,b+0.5,c+0.5,d+0.5,thick/2,thick/2)]],pen)}
+        if (pen!=none)&&(thick>0){paint([[_bar(a+0.5,b+0.5,c+0.5,d+0.5,thick/2,thick/2)]],pen)}
     }
     // 依次经过 [[x,y],...] 的折线
-    ↑ lines points ↓{if (pen!=none)*(thick>0){paint(_track(_points(points),thick/2,0),pen)}}
+    ↑ lines points ↓{if (pen!=none)&&(thick>0){paint(_track(_points(points),thick/2,0),pen)}}
     ↑ polygon points ↓{a=_points(points) shape([a],_track(a,thick/2,1))}
     // 左上角、宽和高，边线在内侧
     ↑ rect a ↓,b ↓,w ↓,h ↓{
         _number(a) _number(b) _number(w) _number(h)
         t=min(thick,w/2,h/2) out=[a,b,a+w,b,a+w,b+h,a,b+h]
-        if (w>0)*(h>0){shape([out],[[out,[a+t,b+t,a+t,b+h-t,a+w-t,b+h-t,a+w-t,b+t]]])}
+        if (w>0)&&(h>0){shape([out],[[out,[a+t,b+t,a+t,b+h-t,a+w-t,b+h-t,a+w-t,b+t]]])}
     }
     ↑ circle a ↓,b ↓,r ↓{ellipse(a,b,r,r)}
     ↑ ellipse a ↓,b ↓,p ↓,q ↓{
         _number(a) _number(b) _number(p) _number(q) a=a+0.5 b=b+0.5 t=thick/2
-        if (p>0)*(q>0){ring=[_round(a,b,p+t,q+t,0,360)] if (p>t)*(q>t){ring←←←_backward(_round(a,b,p-t,q-t,0,360))} shape([_round(a,b,p,q,0,360)],[ring])}
+        if (p>0)&&(q>0){ring=[_round(a,b,p+t,q+t,0,360)] if (p>t)&&(q>t){ring←←←_backward(_round(a,b,p-t,q-t,0,360))} shape([_round(a,b,p,q,0,360)],[ring])}
     }
     // 扇形，角度从右侧开始顺时针计算
     ↑ pie a ↓,b ↓,r ↓,from ↓,to ↓{
@@ -117,7 +435,7 @@ struct 图像{
     ↑ text a ↓,b ↓,s ↓,size ↓{
         _number(a) _number(b) _number(size) s=split(str(s),"\n") shapes=[]
         while i:0→len(s){_layout(s[i],font,size,wide,part) while j:0→len(part){shapes←←←_scale(part[j],1,1,a,b+i*size*1.25)}}
-        if (pen!=none)*len(shapes){paint(shapes,pen)}
+        if (pen!=none)&&len(shapes){paint(shapes,pen)}
     }
     ↑ measure s ↓,size ↓,r ↑{s=split(str(s),"\n") while i:0→len(s){_layout(s[i],font,size,w,part) if w→r{r=w}}}  // 文字的宽度
 
@@ -138,7 +456,7 @@ struct 图像{
     ↑ matrix m ↓,r ↑{r=_image(width,height,_mix(data,flatten(m)))}
     ↑ gray r ↑{r=saturate(0)}
     ↑ saturate k ↓,r ↑{
-        weights=[0.299,0.587,0.114] m=[] while i:0→3{m[i]=[0,0,0,0,0] while j:0→3{m[i][j]=weights[j]*(1-k)+(i==j)*k}}
+        weights=[0.299,0.587,0.114] m=[] while i:0→3{m[i]=[0,0,0,0,0] while j:0→3{v=weights[j]*(1-k) if i==j{v=v+k} m[i][j]=v}}
         m←←←[0,0,0,1,0] r=matrix(m)
     }
     ↑ bright k ↓,r ↑{r=matrix([k,0,0,0,0, 0,k,0,0,0, 0,0,k,0,0, 0,0,0,1,0])}
@@ -168,15 +486,15 @@ struct 图像{
         z=bytes([120,1]) z←←←deflate(raw) z←←←bytes(_big(_adler(raw))) r←←←_chunk("IDAT",z) r←←←_chunk("IEND",bytes(0))
     }
 }
-_size w ↓,h ↓{_integer(w) _integer(h) if (w<1)+(h<1){error("图像的宽和高应为正整数")} if w→100000000/h{error("图像过大")}}
+_size w ↓,h ↓{_integer(w) _integer(h) if (w<1)||(h<1){error("图像的宽和高应为正整数")} if w→100000000/h{error("图像过大")}}
 _image w ↓,h ↓,data ↓,r ↑{r=图像() r.width=w r.height=h r.data=data}
 image w ↓,h ↓,r ↑{_size(w,h) r=_image(w,h,bytes(4*w*h))}
 image w ↓,h ↓,c ↓,r ↑{r=image(w,h) mask=bytes(w*h) _cover(mask,0,w*h,255) _ink(r.data,0,mask,color(c))}
 // PNG 文件的路径或内容
 image x ↓,r ↑{
     if type(x)="字符串"{x=readbytes(x)} else type(x)!="字节"{error("参数应为文件的路径或字节，不能是"+type(x))}
-    if (len(x)<33)+(_find(_slice(x,0,8),bytes([137,80,78,71,13,10,26,10]))!=0){error("不是 PNG 图像")}
-    i=8 n=len(x) z=bytes(0) palette=bytes(0) clear=bytes(0)
+    if (len(x)<33)||(_find(_slice(x,0,8),bytes([137,80,78,71,13,10,26,10]))!=0){error("不是 PNG 图像")}
+    i=8 n=len(x) w=0 h=0 depth=0 kind=0 z=bytes(0) palette=bytes(0) clear=bytes(0)
     while i+12<=n{
         size=_from(x,i) name=_decode(_slice(x,i+4,i+8)) part=_slice(x,i+8,i+8+size) if i+12+size→n{error("PNG 图像不完整")}
         if name="IHDR"{
@@ -187,7 +505,7 @@ image x ↓,r ↑{
         } else name="PLTE"{palette=part} else name="tRNS"{clear=part} else name="IDAT"{z←←←part} else name="IEND"{i=n}
         i=i+12+size
     }
-    if (w==0)+(len(z)<6){error("PNG 图像不完整")}
+    if (w==0)||(len(z)<6){error("PNG 图像不完整")}
     data=_png(inflate(_slice(z,2,len(z)-4)),w,h,depth,kind,palette,clear) if data=none{error("PNG 图像不完整")}
     r=_image(w,h,data)
 }
@@ -205,16 +523,16 @@ _crossings a ↓,left ↓,top ↓,n ↓,rows ↑{
         if y!=v{
             way=1 from=ceil(y) to=ceil(v) if from→to{way=-1 from←→to}
             step=(u-x)/(v-y) if from←0{from=0} if to→n{to=n}
-            while j=from;j<to{p=x+(j-y)*step if rows[j]=none{rows[j]=[p,way]} else{rows[j]←←←p rows[j]←←←way} j=j+1}
+            while j=from;j<to{p=x+(j-y)*step if rows[j]=none{rows[j]=[p,way]} else{rows[j]←←←p rows[j]←←←way} j↑}
         }
-        x=u y=v i=i+2
+        x=u y=v i↑2
     }
 }
 // 插入排序，每两项一组
 _sortpairs s ↑{
     while i=2;i<len(s){
-        x=s[i] d=s[i+1] j=i-2 while going=j>=0;going{going=0 if s[j]→x{s[j+2]=s[j] s[j+3]=s[j+1] j=j-2 going=j>=0}}
-        s[j+2]=x s[j+3]=d i=i+2
+        x=s[i] d=s[i+1] j=i-2 while going=j>=0;going{going=0 if s[j]→x{s[j+2]=s[j] s[j+3]=s[j+1] j↓2 going=j>=0}}
+        s[j+2]=x s[j+3]=d i↑2
     }
 }
 // 从 (a,b) 到 (c,d)、两侧各宽 t 的矩形，两端各加长 more
@@ -237,7 +555,7 @@ _track a ↓,t ↓,closed ↓,r ↑{
     if t→0.6{while i:0→n{r←←←[_round(a[2*i],a[2*i+1],t,t,0,360)]}}
 }
 _scale shape ↓,a ↓,b ↓,x ↓,y ↓,r ↑{
-    r=[] while i:0→len(shape){s=shape[i] while j=0;j<len(s){s[j]=x+a*s[j] s[j+1]=y+b*s[j+1] j=j+2} r←←←s}
+    r=[] while i:0→len(shape){s=shape[i] while j=0;j<len(s){s[j]=x+a*s[j] s[j+1]=y+b*s[j+1] j↑2} r←←←s}
 }
 
 // ---- TrueType 字体 ----
@@ -249,19 +567,19 @@ struct _ttf{
     ↑
     data=bytes(0); tables={}; long=0; wide=1; map=none; format=0; glyphs={}; many=0
     two i ↓,r ↑{r=data[i]*256+data[i+1]}
-    signed i ↓,r ↑{r=data[i]*256+data[i+1] if r>=32768{r=r-65536}}
+    signed i ↓,r ↑{r=data[i]*256+data[i+1] if r>=32768{r↓65536}}
     four i ↓,r ↑{r=_from(data,i)}
     ↑ load path ↓{
         data=readbytes(path) at=0 if _find(data,"ttcf",0,4)=0{at=four(12)}
-        n=two(at+4) if (_in(four(at),{65536,1953658213})==0)+(at+12+16*n>len(data)){problem="'"+path+"' 不是 TrueType 字体" n=0}
+        n=two(at+4) if (_in(four(at),{65536,1953658213})==false)||(at+12+16*n>len(data)){problem="'"+path+"' 不是 TrueType 字体" n=0}
         while i:0→n{e=at+12+16*i tables[_decode(_slice(data,e,e+4))]=four(e+8)}
-        if n{if has(tables,"glyf")*has(tables,"cmap")*has(tables,"head")*has(tables,"hhea"){measures()} else{problem="'"+path+"' 中没有 TrueType 的轮廓"}}
+        if n{if has(tables,"glyf")&&has(tables,"cmap")&&has(tables,"head")&&has(tables,"hhea"){measures()} else{problem="'"+path+"' 中没有 TrueType 的轮廓"}}
     }
     measures{
         unit=two(tables.head+18) long=two(tables.head+50) ascent=signed(tables.hhea+4) descent=-signed(tables.hhea+6) wide=two(tables.hhea+34)
         if has(tables,"maxp"){many=two(tables.maxp+4)}
         c=tables.cmap while i:0→two(c+2){
-            t=c+four(c+8+8*i) f=two(t) if (f==12)+((f==4)*(format!=12)){map=t format=f}
+            t=c+four(c+8+8*i) f=two(t) if (f==12)||((f==4)&&(format!=12)){map=t format=f}
         }
     }
     // 字符的编号，没有时为 0。各段从小到大排列，每次排除一半
@@ -287,29 +605,29 @@ struct _ttf{
     }
     compound i ↓,level ↓,r ↑{
         r=[] while more=1;more{
-            flags=two(i) g=two(i+2) i=i+4
-            if flags%2{x=signed(i) y=signed(i+2) i=i+4} else{x=data[i] y=data[i+1] if x→127{x=x-256} if y→127{y=y-256} i=i+2}
+            flags=two(i) g=two(i+2) i↑4
+            if flags%2{x=signed(i) y=signed(i+2) i↑4} else{x=data[i] y=data[i+1] if x→127{x↓256} if y→127{y↓256} i↑2}
             if flags/↑2%2=0{x=0 y=0}
             a=1 b=0 c=0 d=1
-            if flags/↑8%2{a=signed(i)/16384 d=a i=i+2} else flags/↑64%2{a=signed(i)/16384 d=signed(i+2)/16384 i=i+4} else flags/↑128%2{
-                a=signed(i)/16384 b=signed(i+2)/16384 c=signed(i+4)/16384 d=signed(i+6)/16384 i=i+8
+            if flags/↑8%2{a=signed(i)/16384 d=a i↑2} else flags/↑64%2{a=signed(i)/16384 d=signed(i+2)/16384 i↑4} else flags/↑128%2{
+                a=signed(i)/16384 b=signed(i+2)/16384 c=signed(i+4)/16384 d=signed(i+6)/16384 i↑8
             }
             part=trace(g,level+1) while j:0→len(part){
-                s=part[j] k=0 while k<len(s){u=s[k] v=s[k+1] s[k]=x+a*u+c*v s[k+1]=y+b*u+d*v k=k+2} r←←←s
+                s=part[j] k=0 while k<len(s){u=s[k] v=s[k+1] s[k]=x+a*u+c*v s[k+1]=y+b*u+d*v k↑2} r←←←s
             }
             more=flags/↑32%2
         }
     }
     simple i ↓,n ↓,r ↑{
         ends=[] while j:0→n{ends[j]=two(i+2*j)} count=0 if n{count=last(ends)+1} i=i+2*n i=i+2+two(i)
-        flags=[] while len(flags)<count{f=data[i] i=i+1 flags←←←f if f/↑8%2{again=data[i] i=i+1 while 0→again{flags←←←f}}}
+        flags=[] while len(flags)<count{f=data[i] i↑ flags←←←f if f/↑8%2{again=data[i] i↑ while 0→again{flags←←←f}}}
         axis(i,flags,count,2,16,xs,i) axis(i,flags,count,4,32,ys,i)
         r=[] from=0 while j:0→n{r←←←curve(xs,ys,flags,from,ends[j]) from=ends[j]+1}
     }
     // 各个坐标与前一个的差：short 位表示一个字节，same 位是它的符号，或表示与前一个相同
     axis i ↓,flags ↓,count ↓,short ↓,same ↓,r ↑,next ↑{
         r=[] v=0 while j:0→count{
-            f=flags[j] if f/↑short%2{if f/↑same%2{v=v+data[i]} else{v=v-data[i]} i=i+1} else f/↑same%2==0{v=v+signed(i) i=i+2}
+            f=flags[j] if f/↑short%2{if f/↑same%2{v=v+data[i]} else{v=v-data[i]} i↑} else f/↑same%2==0{v=v+signed(i) i↑2}
             r[j]=v
         }
         next=i
@@ -319,7 +637,7 @@ struct _ttf{
         r=[] n=to-from+1
         if n→1{
             x=xs[to] y=ys[to] if flags[to]%2=0{if flags[from]%2{x=xs[from] y=ys[from]} else{x=(x+xs[from])/2 y=(y+ys[from])/2}}
-            held=0 while i:0→n+1{
+            held=0 cx=0 cy=0 while i:0→n+1{
                 k=from+i%n u=xs[k] v=ys[k] on=flags[k]%2
                 if held{
                     p=u q=v if on=0{p=(u+cx)/2 q=(v+cy)/2}
@@ -350,10 +668,11 @@ _layout s ↓,font ↓,size ↓,width ↑,shapes ↑{
                 if base=none{base=size*fonts[f].ascent/(fonts[f].ascent+fonts[f].descent) use=f}
                 g=fonts[f].find(ord(c[i])) if g{use=f k=len(list)}
             }
-            k=k+1
+            k↑
         }
         if base=none{error("没有可以使用的字体")}
         e=size/(fonts[use].ascent+fonts[use].descent)
         o=fonts[use].outline(g) if len(o){shapes←←←_scale(o,e,-e,width,base)} width=width+e*fonts[use].advance(g)
     }
 }
+
