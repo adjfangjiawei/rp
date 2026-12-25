@@ -51,12 +51,10 @@ step() {
 fetch() {
     [ -f "$sources/llvm.done" ] && return
     rm -rf "${sources:?}/llvm"
-    git init -q "$sources/llvm"
-    cd "$sources/llvm"
-    git remote add origin "https://github.com/llvm/llvm-project"
-    git fetch -q --depth 1 --filter=blob:none origin "$revision"
-    git sparse-checkout set --no-cone '/llvm/*' '/cmake/*' '/CMakeLists.txt'
-    git checkout -q FETCH_HEAD
+    # 只需要 llvm/ 和 cmake/ 两个目录（根目录下没有 CMakeLists.txt，入口在 llvm/ 里）；blobless 稀疏检出省时间与磁盘
+    git clone -q --depth 1 --branch "$revision" --filter=blob:none --sparse \
+        https://github.com/llvm/llvm-project "$sources/llvm"
+    git -C "$sources/llvm" sparse-checkout set llvm cmake
     touch "$sources/llvm.done"
 }
 
@@ -64,7 +62,7 @@ fetch() {
 host_tools() {
     local build=$output/host-tools
     mkdir -p "$build"
-    cmake -S "$sources/llvm" -B "$build" -DCMAKE_BUILD_TYPE=Release \
+    cmake -S "$sources/llvm/llvm" -B "$build" -DCMAKE_BUILD_TYPE=Release \
         -DLLVM_TARGETS_TO_BUILD=$arch -DLLVM_ENABLE_BINDINGS=OFF \
         -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_EXAMPLES=OFF -DLLVM_INCLUDE_BENCHMARKS=OFF \
         -DLLVM_BUILD_TOOLS=OFF -DLLVM_BUILD_UTILS=OFF -DLLVM_ENABLE_LIBXML2=OFF > /dev/null
