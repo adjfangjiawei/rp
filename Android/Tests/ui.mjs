@@ -569,11 +569,13 @@ const tests = {
         const page = await start()
         const {$} = page
         assert($('editor').classList.contains('wrap') && page.area.wrap === 'soft')
+        // 折行和缩进归到设置里，⋮ 的清单中不再有
         await page.do('commands')
+        assert(!/代码折行|增加缩进|减少缩进/.test($('dialog').textContent))
+        await page.choose('设置')
+        assert(/代码折行.*增加缩进.*减少缩进/.test($('dialog').textContent))
         await page.choose('代码折行：开')
         assert(!$('editor').classList.contains('wrap') && page.area.wrap === 'off')
-        await page.do('commands')
-        await page.choose('设置')
         await page.choose('代码折行：关')
         assert($('editor').classList.contains('wrap'))
         await page.choose('颜色')

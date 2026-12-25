@@ -529,10 +529,11 @@ struct 编辑器{
     preferences{
         names={"auto":"跟随系统","light":"浅色","dark":"深色"}
         menu("设置",[["wrap","2","代码折行："+onoff(settings.wrap)],["larger","","放大文字（现在 "+str(settings.size)+"）"],["smaller","","缩小文字"],["theme","","颜色："+names[settings.theme]],
+            ["indent","","增加缩进"],["outdent","","减少缩进"],
             ["checks","","编辑时检查语法："+onoff(settings.check)],["examples","","恢复示例和自带的插件"],["cancel","","完成"]])
     }
     commands{
-        a=[["wrap","","代码折行："+onoff(settings.wrap)],["find","","查找和替换"],["outline","","跳到定义…"],["definition","","光标处名字的定义"],["go","","跳到行"],["comment","","注释或取消注释"],["indent","","增加缩进"],["outdent","","减少缩进"],
+        a=[["find","","查找和替换"],["outline","","跳到定义…"],["definition","","光标处名字的定义"],["go","","跳到行"],["comment","","注释或取消注释"],
             ["console","","显示控制台"],["target","","运行、编译和项目"],["plugins","","插件"],["guide","语言特性.md","语言特性"],["guide","箭头组合.md","箭头写法对照"],["settings","","设置"],["about","","关于"]]
         g=pairs(plugins) while i:0→len(g){c=pairs(get(g[i][1].info,"commands",{})) while j:0→len(c){a←←←["extension",g[i][0]+"/"+c[j][0],"◆ "+c[j][1]]}} menu("",a)
     }
@@ -543,7 +544,7 @@ struct 编辑器{
     begin e ↓{
         resources=e.home edition=e.version night=e.dark==true mkdir(".rp") x=磁盘.disk("loadjson",[".rp/设置.json"]) if x.ok{if type(x.value)="对象"{settings=merge(settings,x.value)}}
         if exists("示例")=0{restore()} else exists("插件")=0{restore()}
-        known(split("sqrt(x) exp(x) ln(x) sin(x) cos(x) tan(x) asin(x) acos(x) atan(x) random() seed(n) int(x) float(x) number(s) str(x) bytes(x) type(x) array(x) set(x) chr(n) ord(s) len(x) low(x) keys(x) values(x) input(s) read(path) write(path,s) append(path,s) readbytes(path) stat(path) files(path) delete(path) move(a,b) mkdir(path) deflate(x) inflate(x) time() error(s)"))
+        known(split("sqrt(x) cbrt(x) exp(x) ln(x) sin(x) cos(x) tan(x) asin(x) acos(x) atan(x) random() seed(n) int(x) float(x) number(s) str(x) bytes(x) type(x) array(x) set(x) chr(n) ord(s) len(x) low(x) keys(x) values(x) input(s) read(path) write(path,s) append(path,s) readbytes(path) stat(path) files(path) delete(path) move(a,b) mkdir(path) deflate(x) inflate(x) time() error(s)"))
         say(["call","start","functions","",["--functions"],[]])  // 标准库中用 rp 写的函数
         s=["↑","↓","←","→","{","}","(",")","[","]","\"","=",":",";",",",".","@","+","-","*","/","%","<",">","!=","_","|"] a=[页面.button("indent","","Tab","")]
         while i:0→len(s){t=页面.escape(s[i]) a←←←("<button data-text='"+t+"' title='"+t+"'>"+t+"</button>")} say(["set","symbols",{"html":join(a)}])
