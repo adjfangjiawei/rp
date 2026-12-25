@@ -9,8 +9,8 @@ struct _reader{
     word w ↓{w=array(w) while j:0→len(w){if c[i+j]!=w[j]{bad}} i↑len(w)}
 
     // 括号之后、逗号之后是否还有一项，没有时越过结尾的括号
-    begin close ↓,r ↑{i↑ skip;r=c[i]!=close if r=0{i↑}}
-    more close ↓,r ↑{skip;r=c[i]=="," if r=0{if c[i]!=close{bad}} i↑}
+    begin close ↓,r ↑{i↑ skip;r=c[i]!=close if r==false{i↑}}
+    more close ↓,r ↑{skip;r=c[i]=="," if r==false{if c[i]!=close{bad}} i↑}
 
     digits r ↑{r="" while "0"<=c[i]<="9"{r↑(c[i]) i↑} if r=""{bad}}
     number r ↑{

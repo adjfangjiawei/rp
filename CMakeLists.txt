@@ -264,6 +264,19 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND NOT MSVC AND NOT CMAKE_CROSSCOMPIL
     add_dependencies(rprun rp_seed_pch)
 endif()
 
+# 原生桥的预编译头（全量 Bridge.h + 各块共用的标准头，见 NativePch.h）：随 rpc 一起建成，
+# rpc-rp0/rpc-rp 的原生桥翻译单元直接加载。只给 -O0 的原生桥目标用（与种子 PCH 同样的限制：不要 Debug/MSVC/交叉）
+if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND NOT MSVC AND NOT CMAKE_CROSSCOMPILING AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
+    set(RP_NATIVE_PCH ${CMAKE_BINARY_DIR}/RpNativePch.h.pch)
+    add_custom_command(OUTPUT ${RP_NATIVE_PCH}
+        COMMAND ${CMAKE_CXX_COMPILER} -std=c++20 -O0 -fPIC -DNDEBUG -x c++-header
+            -I${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp -I${CMAKE_SOURCE_DIR}/Source/Backend
+            ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/NativePch.h -o ${RP_NATIVE_PCH}
+        DEPENDS ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/NativePch.h ${RP_CPP_SUPPORT_HEADERS} VERBATIM)
+    add_custom_target(rp_native_pch DEPENDS ${RP_NATIVE_PCH})
+    add_dependencies(rpc rp_native_pch)
+endif()
+
 # rpc-rp：用 rp 写的版本，不含 C++ 写的前端。先由 rpc 编译出 rpc-rp0，再由 rpc-rp0 编译出 rpc-rp，因此它是由自己编译的。
 # 没有把 LLVM 链接进来时，IR 由 clang++ 编译。交叉编译时用 -DRP_BOOT= 指定在本机执行的、已由自己编译过的 rpc-rp，
 # 它生成 IR，目标架构的 clang++ 把 IR 编译成目标文件（Android/build.sh 正是这样把 rpc-rp 编译到手机上）
@@ -302,25 +315,37 @@ function(add_rp_program target compiler main)
     set(object ${CMAKE_BINARY_DIR}/${target}.o)
     set(native ${CMAKE_BINARY_DIR}/${target}.cpp)
     add_custom_command(OUTPUT ${ir} COMMAND ${compiler} ${main} -o ${ir} DEPENDS ${compiler} ${main} ${RP_COMPILER} VERBATIM)
-    if(RP_LLVM AND NOT CMAKE_CROSSCOMPILING)
-        add_custom_command(OUTPUT ${object} COMMAND ${compiler} ${main} -O0 -o ${object} DEPENDS ${ir} VERBATIM)
-    else()
+    # 对象直接由已生成的 IR 编译，不必让前端把源码再解析一遍（.o 只含程序本身的 IR，支持代码与桥在最终链接时由库和原生文件提供）
+    if(RP_IR_COMPILER)
         add_custom_command(OUTPUT ${object} COMMAND ${RP_IR_COMPILER} -w -O0 -fPIC -c ${ir} -o ${object} DEPENDS ${ir} VERBATIM)
+    else()
+        add_custom_command(OUTPUT ${object} COMMAND ${compiler} ${main} -O0 -o ${object} DEPENDS ${ir} VERBATIM)
     endif()
     add_custom_command(OUTPUT ${native} COMMAND ${RP_EMBED} --program ${native} ${ARGN} DEPENDS ${RP_EMBED} ${ARGN} VERBATIM)
-    add_executable(${target} ${object} ${native})
+    # 原生桥单独编成对象库：若与可执行目标放在一起，它的编译边会被目标内另一个生成文件（程序对象）的先后依赖拖住串行等待，
+    # 单独成库后生成完立即开始编，与前端生成程序 IR 并行。生成的 native.cpp 含全量 Bridge 模板，
+    # Release 的 -O3 编它要几秒（实测 -O3 超过 9s、-O0 约 4.4s），故用 -O0（只影响运行速度、不影响生成的 IR）
+    # 程序对象也单独成库（静态库）：否则生成它的自定义命令边会被本目标链接依赖的 order-only 依赖拖住（等原生对象库编完才开始生成 IR），与目标分开后互不等待
+    add_library(${target}-prog STATIC ${object})
+    set_target_properties(${target}-prog PROPERTIES LINKER_LANGUAGE CXX)
+    add_library(${target}-native OBJECT ${native})
+    target_include_directories(${target}-native PRIVATE Source/Frontend/Cpp Source/Backend)
+    if(RP_NATIVE_PCH)
+        target_compile_options(${target}-native PRIVATE -include-pch ${RP_NATIVE_PCH})
+        add_dependencies(${target}-native rp_native_pch)
+    endif()
+    set_target_properties(${target}-native PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    if(NOT MSVC AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
+        target_compile_options(${target}-native PRIVATE -O0)
+    endif()
+    add_executable(${target} $<TARGET_OBJECTS:${target}-native>)
     set_target_properties(${target} PROPERTIES LINKER_LANGUAGE CXX)
     if(target STREQUAL "rpc-rp")
         # 各平台默认的编译器就是用 rp 写的这个，程序名是 rp（构建目标仍叫 rpc-rp）
         set_target_properties(${target} PROPERTIES OUTPUT_NAME rp)
     endif()
-    target_link_libraries(${target} PRIVATE rp rpbackend Threads::Threads)
+    target_link_libraries(${target} PRIVATE ${target}-prog rp rpbackend Threads::Threads)
     rp_exports(${target})
-    # 生成的 native.cpp 含全量 Bridge 模板，Release 的 -O3 编它要几秒（实测 -O3 超过 9s、-O0 约 4.4s）；
-    # 它是各 extern 块的 C++ 实现进最终可执行文件，等级只影响运行速度、不影响生成的 IR
-    if(NOT MSVC AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
-        target_compile_options(${target} PRIVATE -O0)
-    endif()
 endfunction()
 if(RP_BOOT AND ((RP_LLVM AND NOT CMAKE_CROSSCOMPILING) OR RP_IR_COMPILER))
     if(CMAKE_CROSSCOMPILING)

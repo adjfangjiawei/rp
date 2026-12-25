@@ -170,7 +170,7 @@ _moveref b ↓,down ↓,right ↓,ranged ↓,r ↑{
     pinned=b[i]==36 if letters=0{pinned=fixed} else if pinned{i↑}
     a=i while 48<=b[i]<=57{row=row*10+b[i]-48 i↑} digits=i-a
     if (i==len(b))&&(letters<=3)&&(digits<=7)&&(((letters>0)&&(digits>0))||(ranged&&(letters+digits>0))){
-        if fixed=0{col=col+right} if pinned=0{row=row+down}
+        if fixed==false{col=col+right} if pinned==false{row=row+down}
         r="" if letters{if fixed{r="$"} if col←1{r="#REF!"} else{r=r+replace(cell(0,col-1),"1","")}}
         if digits&&(r!="#REF!"){if pinned{r=r+"$"} if row←1{r="#REF!"} else{r=r+str(row)}}
     }

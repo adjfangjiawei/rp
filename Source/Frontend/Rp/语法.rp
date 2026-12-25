@@ -807,8 +807,8 @@ struct 解析{
         while going{
             s=signs[p] w=words[p]
             if (s=="{")||(s==")")||(w=="while")||(w=="if")||(kinds[p]=="尾"){going=0} else s=";"{p↑ r=[a,b] going=0} else s=","{p↑} else{
-                once=w=="global" declaring=once done=0 if once{done=declared()} declaring=0
-                if done=0{x=statement() a←←←x b←←←once}
+                once=w=="global" declaring=once done=false if once{done=declared()} declaring=0
+                if done==false{x=statement() a←←←x b←←←once}
             }
         }
     }
@@ -1296,7 +1296,7 @@ struct 解析{
         while going{
             given=(kinds[p]=="串")&&(signs[p+1]=="=")
             if given||named{
-                if given=0{fail("按名字传入的参数之后，其余参数也要写名字")} if texts[p]=""{fail("参数的名字不能为空")}
+                if given==false{fail("按名字传入的参数之后，其余参数也要写名字")} if texts[p]=""{fail("参数的名字不能为空")}
                 if named=0{n=len(树.nodes[id][5]) while i:0→n{树.nodes[id][6]←←←""}} named=1 x=texts[p] 树.nodes[id][6]←←←x p↑2
             }
             type=0 if cpp{type=iscpptype()} if type{x=cpptype()} else{x=expression()} 树.nodes[id][5]←←←x going=accept(",")

@@ -522,7 +522,7 @@ parseurl url ↓,r ↑{
     k=find(url,"://") scheme="http" if k!=none{scheme=lower(slice(url,0,k)) url=slice(url,k+3)}
     if _in(scheme,{"http","https"})=0{error("只支持 http 和 https，不能是 '"+scheme+"'")}
     a=array(url) while (i<len(a))&&(get(a,i)!="/")&&(get(a,i)!="?"){i↑}
-    host=slice(url,0,i) path=_quoteurl(slice(url,i),_safeurl()) if starts(path,"/")=0{path="/"+path}
+    host=slice(url,0,i) path=_quoteurl(slice(url,i),_safeurl()) if starts(path,"/")==false{path="/"+path}
     port=80 if scheme="https"{port=443}
     name=host rest=last(split(host,"]")) k=find(rest,":")  // [::1]:80 中方括号之后的才是端口
     if k!=none{k=k+len(host)-len(rest) name=slice(host,0,k) port=number(slice(host,k+1))}
@@ -651,7 +651,7 @@ struct _http{
             if has(headers,name){v=headers[name]+", "+v} headers[name]=v
         }}
         if response=0{size=0}
-        chunked=ends(lower(get(headers,"transfer-encoding","")),"chunked")
+        chunked=ends(lower(get(headers,"transfer-encoding","")),"chunked") if chunked{chunked=1} else{chunked=0}
         if chunked{size=none} else has(headers,"content-length"){
             size=headers["content-length"] if isdigit(size)&&(len(size)<16){size=int(size)} else{bad="content-length 不正确" size=0}
             if size>limit{bad="内容过长"}
@@ -700,7 +700,7 @@ fetch url ↓,options ↓,r ↑{
     if set(keys(options))-known!={,}{error("fetch 不认识选项 "+str(set(keys(options))-known))}
     body=get(options,"body",none) sent=body!=none headers={}
     method="GET" if sent{method="POST"} method=upper(get(options,"method",method))
-    if isalpha(method)=0{error("method 应为 GET 等")}
+    if isalpha(method)==false{error("method 应为 GET 等")}
     if sent{_content(body,kind,body) headers["content-type"]=kind}
     given=pairs(get(options,"headers",{})) while i:0→len(given){k=lower(given[i][0]) headers[k]=given[i][1]}
     q=get(options,"query",none) if q!=none{mark="?" if has(url,"?"){mark="&"} url=url+mark+query(q)}
@@ -724,8 +724,8 @@ fetch url ↓,options ↓,r ↑{
         to=get(m.headers,"location")
         if (300<r.status<400)&&(r.status!=304)&&(to!=none)&&(left>0){
             left↓ going=1
-            if starts(to,"//"){to=u.scheme+":"+to} else has(to,"://")=0{
-                if starts(to,"/")=0{to=join(split(split(u.path,"?")[0],"/")→→,"/")+"/"+to} to=u.scheme+"://"+host+to
+            if starts(to,"//"){to=u.scheme+":"+to} else has(to,"://")==false{
+                if starts(to,"/")==false{to=join(split(split(u.path,"?")[0],"/")→→,"/")+"/"+to} to=u.scheme+"://"+host+to
             }
             v=parseurl(to) if @v.host,v.port,v.scheme@!=@u.host,u.port,u.scheme@{headers→→→"authorization" headers→→→"cookie"}  // 不把凭证交给别的网站
             url=to if (r.status<304)&&(method!="HEAD"){method="GET" sent=0 headers→→→"content-type"}

@@ -4,9 +4,6 @@
 #include <pthread.h>
 #include <unistd.h>
 
-#include <bit>
-#include <charconv>
-#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -17,7 +14,6 @@
 #include <iostream>
 #include <iterator>
 #include <map>
-#include <optional>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -28,7 +24,6 @@
 #include "Cpp.h"
 #include "Error.h"
 #include "Library.h"
-#include "LiveOutput.h"
 #include "Process.h"
 #include "Runtime.h"
 #include "SupportIR.h"

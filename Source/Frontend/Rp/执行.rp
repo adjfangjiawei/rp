@@ -4,5 +4,5 @@ import 编译
 struct 执行{
     ↑
     // path 是编译好的程序（.so），live 时输出不留在缓冲区中供其他程序读取
-    ↑ runso path ↓,live ↓,r ↑{if has(path,"/")=0{path="./"+path} r=编译.系统.execute(path,live)}
+    ↑ runso path ↓,live ↓,r ↑{if has(path,"/")==false{path="./"+path} r=编译.系统.execute(path,live)}
 }

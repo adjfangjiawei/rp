@@ -1,7 +1,6 @@
 #pragma once
 
-#include <chrono>
-#include <condition_variable>
+#include <condition_variable>  // std::chrono::milliseconds 由它与 <thread> 内部头提供；直接包含 <chrono> 会经 chrono_io 拖入 <format>
 #include <cstdio>
 #include <mutex>
 #include <thread>

@@ -22,7 +22,7 @@ struct 元素{
     }
 }
 element tag ↓,attributes ↓,items ↓,r ↑{
-    if isalpha(replace(replace(tag,"1","a"),"2","a"))=0{error("元素的名字 '"+tag+"' 不正确")}
+    if isalpha(replace(replace(tag,"1","a"),"2","a"))==false{error("元素的名字 '"+tag+"' 不正确")}
     r=元素() r.tag=tag r.attributes=attributes items=array(items) while i:0→len(items){items[i]=_element(items[i])} r.items=items
 }
 _element x ↓,r ↑{r=x if type(x)="图像"{r=picture(x)} else type(x)!="元素"{r=label(x)}}
