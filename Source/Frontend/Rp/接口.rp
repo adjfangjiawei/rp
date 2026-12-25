@@ -6,6 +6,7 @@
 
 #include <bit>
 #include <charconv>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -634,12 +635,19 @@ namespace compiler {
     }
 
 exportrp compiler::arguments, compiler::readsource, compiler::natives, compiler::libraryfiles, compiler::librarydirectory, compiler::libraryblocks, compiler::librarytext, compiler::folder, compiler::checkcpp, compiler::cppinfo;
-exportrp compiler::cppblock, compiler::cppexports, compiler::cppmember, compiler::cppwrap, compiler::cppvalue, compiler::cpptext, compiler::cppidentity, compiler::cppname, compiler::cppform, compiler::cpppart;
+exportrp compiler::cppblock, compiler::cppexports, compiler::cppmember, compiler::cppwrap, compiler::cppvalue, compiler::cpptext, compiler::cppidentity, compiler::cppname, compiler::cppform, compiler::cpppart, compiler::cppsetpart;
 exportrp compiler::cppcall, compiler::cppspecialize, compiler::foreigncall, compiler::librarycall, compiler::isstruct, compiler::isenum, compiler::isforeign, compiler::structname, compiler::foreignname, compiler::foreignid;
 exportrp compiler::vtypename, compiler::hosttext, compiler::hostequal, compiler::memberof, compiler::enumof, compiler::enuminfo, compiler::structof, compiler::structvalue, compiler::metaval, compiler::metainfo;
 exportrp compiler::watchedof, compiler::valfirst, compiler::ismapped, compiler::samehandle, compiler::bytesplice, compiler::byteset, compiler::bytefind, compiler::setof, compiler::tupleof;
 exportrp compiler::varkind, compiler::identityof, compiler::intval, compiler::dblval, compiler::boolval, compiler::strval, compiler::arrsize, compiler::arritem, compiler::objkey, compiler::structfields;
-exportrp compiler::mkarray, compiler::mkobj, compiler::setfirst, compiler::arrpush, compiler::objset, compiler::mkstruct, compiler::structset, compiler::hostbytes, compiler::cppwatch;
+    void hostprint(const std::string& text) { std::cout << text << "\n"; std::cout.flush(); }
+    double dblpow(double a, double b) { return std::pow(a, b); }
+    double dbltext(const std::string& text) { double n = 0; std::from_chars(text.data(), text.data() + text.size(), n); return n; }
+    double dbllog(double a) { return std::log(a); }
+    double dblround(double a) { return std::round(a); }
+    double dbltrunc(double a) { return std::trunc(a); }
+
+exportrp compiler::mkarray, compiler::mkobj, compiler::setfirst, compiler::arrpush, compiler::objset, compiler::mkstruct, compiler::structset, compiler::hostbytes, compiler::cppwatch, compiler::hostprint, compiler::dblpow, compiler::dbltext, compiler::dbllog, compiler::dblround, compiler::dbltrunc;
 exportrp compiler::bits, compiler::deep, compiler::put, compiler::complain, compiler::report, compiler::finish;
 exportrp compiler::build, compiler::execute, compiler::compile, compiler::linkshared, compiler::linkprogram, compiler::version;
 }
