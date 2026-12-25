@@ -7,7 +7,7 @@ range a ↓,b ↓,r ↑{
     if abs(b-a)→100000000{error("数组过大")}
     r=[] while i:a→b{r←←←i}
 }
-fill x ↓,n ↓,r ↑{_integer(n) if n←0{error("个数不能是负数")} r=[] while i:0→n{r[i]=x}}
+fill x ↓,n ↓,r ↑{_integer(n) if n←0{error("个数不能是负数")} r=[] while i:0→n{r←←←x}}
 
 // 右移去掉 b 之后的，左移去掉 a 之前的。字节可能很多，直接取出
 slice x ↓,a ↓,r ↑{r=slice(x,a,len(x)+abs(a))}

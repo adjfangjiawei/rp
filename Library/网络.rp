@@ -723,7 +723,7 @@ fetch url ↓,options ↓,r ↑{
         if type(r.status)!="整数"{error("无法取得 "+url+"：对方不是 HTTP 服务")}
         to=get(m.headers,"location")
         if (300<r.status<400)*(r.status!=304)*(to!=none)*(left>0){
-            left=left-1 going=1
+            left↓ going=1
             if starts(to,"//"){to=u.scheme+":"+to} else has(to,"://")=0{
                 if starts(to,"/")=0{to=join(split(split(u.path,"?")[0],"/")→→,"/")+"/"+to} to=u.scheme+"://"+host+to
             }

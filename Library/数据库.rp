@@ -54,8 +54,7 @@ struct 表{
         i=0
         while i<len(行) {
             if 行[i][键]=值 {
-                k=0
-                while k<len(字段) { 名=字段[k] if has(改动,名){ 行[i][名]=改动[名] } k↑ }
+                while k:0→len(字段){ 名=字段[k] if has(改动,名){ 行[i][名]=改动[名] } }
             }
             i↑
         }
@@ -67,8 +66,7 @@ struct 表{
         i=0
         while i<len(行) {
             if 条件.call(行[i]) {
-                k=0
-                while k<len(字段) { 名=字段[k] if has(改动,名){ 行[i][名]=改动[名] } k↑ }
+                while k:0→len(字段){ 名=字段[k] if has(改动,名){ 行[i][名]=改动[名] } }
             }
             i↑
         }

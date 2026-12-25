@@ -6,17 +6,17 @@
 
 cell row ↓,col ↓,r ↑{
     _integer(row) _integer(col) if (row<0)+(col<0){error("行和列不能是负数")}
-    r="" n=col+1 while n{n=n-1 r=chr(65+n%26)+r n=n/↑26}
+    r="" n=col+1 while n{n↓ r=chr(65+n%26)+r n=n/↑26}
     r=r+str(row+1)
 }
 // 不是单元格时 row 为 -1
 _position name ↓,row ↑,col ↑{
     b=bytes(name) n=len(b) i=0 col=0 row=0
-    while 65<=b[i]<=90{col=col*26+b[i]-64 i=i+1}
+    while 65<=b[i]<=90{col=col*26+b[i]-64 i↑}
     good=(1<=i<=3)*(b[i]!=48)*(1<=n-i<=7)
-    while i<n{if 48<=b[i]<=57{row=row*10+b[i]-48} else{good=0} i=i+1}
+    while i<n{if 48<=b[i]<=57{row=row*10+b[i]-48} else{good=0} i↑}
     if good*(row<=1048576)*(col<=16384)=0{row=0 col=0}
-    row=row-1 col=col-1
+    row↓ col↓
 }
 position name ↓,row ↑,col ↑{_at(name,row,col)}
 _at name ↓,row ↑,col ↑{
@@ -111,7 +111,7 @@ _plain d ↓,root ↓,r ↑{
     r=d
     if _find(d,"<"+root)=none{
         e=_find(d,":"+root) if e=none{error("缺少 <"+root+">")}
-        i=e while (i>0)*(d[i-1]!=60){i=i-1}
+        i=e while (i>0)*(d[i-1]!=60){i↓}
         x=str(_slice(d,i,e))
         r=bytes(replace(replace(replace(str(d),"<"+x+":","<"),"</"+x+":","</"),"xmlns:"+x+"=","xmlns="))
     }
@@ -152,23 +152,23 @@ _translate f ↓,down ↓,right ↓,r ↑{
     while i<n{
         c=b[i]
         if _in(c,{34,39}){  // 引号之内是文字或表名
-            i=i+1 while (i<n)*(b[i]!=c){i=i+1} i=i+1
+            i↑ while (i<n)*(b[i]!=c){i↑} i↑
         } else _in(c,words){
-            j=i while _in(b[j],words)*(j<n){j=j+1}
+            j=i while _in(b[j],words)*(j<n){j↑}
             if (b[j]!=40)*(b[j]!=33){
                 r=r+str(_slice(b,from,i))+_moveref(_slice(b,i,j),down,right,(b[j]==58)+((i>0)*(b[i-1]==58))) from=j
             }
             i=j
-        } else{i=i+1}
+        } else{i↑}
     }
     r=r+str(_slice(b,from))
 }
 // ranged 表示在 : 的旁边，这时可以只有列或只有行，如 A:C
 _moveref b ↓,down ↓,right ↓,ranged ↓,r ↑{
     r=str(b) i=b[0]==36 fixed=i col=0 row=0 a=i
-    while 65<=b[i]<=90{col=col*26+b[i]-64 i=i+1} letters=i-a
+    while 65<=b[i]<=90{col=col*26+b[i]-64 i↑} letters=i-a
     pinned=b[i]==36 if letters=0{pinned=fixed} else{i=i+pinned}
-    a=i while 48<=b[i]<=57{row=row*10+b[i]-48 i=i+1} digits=i-a
+    a=i while 48<=b[i]<=57{row=row*10+b[i]-48 i↑} digits=i-a
     if (i==len(b))*(letters<=3)*(digits<=7)*((letters>0)*(digits>0)+(ranged>0)*(letters+digits>0)){
         if fixed=0{col=col+right} if pinned=0{row=row+down}
         r="" if letters{if fixed{r="$"} if col←1{r="#REF!"} else{r=r+replace(cell(0,col-1),"1","")}}
@@ -180,7 +180,7 @@ _moveref b ↓,down ↓,right ↓,ranged ↓,r ↑{
 
 _le d ↓,i ↓,n ↓,r ↑{while k:n→0{r=r*256+d[i+k-1]}}
 _pack x ↓,r ↑{  // [值,字节数,值,字节数……]
-    a=[] while i=0;i<len(x){v=x[i] while 0→x[i+1]{a←←←(v%256) v=v/↑256} i=i+2}
+    a=[] while i=0;i<len(x){v=x[i] while 0→x[i+1]{a←←←(v%256) v=v/↑256} i↑2}
     r=bytes(a)
 }
 
@@ -308,12 +308,12 @@ struct _book{
         i=_find(d,"<sheetData") if i=none{bad()} stop=_find(d,"</sheetData>",i) if stop=none{stop=i}
         i=_find(d,"<row",i,stop)
         while i!=none{
-            e=_find(d,">",i) if d[i+5]!=114{plain=0} n=_attribute(d,i,e,"r") row=row+1 if n!=none{row=int(n)-1}
+            e=_find(d,">",i) if d[i+5]!=114{plain=0} n=_attribute(d,i,e,"r") row↑ if n!=none{row=int(n)-1}
             if d[e-1]=47{i=_find(d,"<row",e,stop)} else{
                 end=_find(d,"</row>",e) if end=none{bad()}
                 col=-1 i=_find(d,"<c",e,end)
                 while i!=none{
-                    e=_find(d,">",i) t=none name=none col=col+1
+                    e=_find(d,">",i) t=none name=none col↑
                     // 通常依次是 r、s、t 三个属性
                     if (d[i+3]==114)*(d[i+4]==61)*(d[i+5]==34){
                         k=_find(d,"\"",i+6) name=str(_slice(d,i+6,k)) if e-k→2{t=_attribute(d,k,e,"t")}
@@ -372,14 +372,14 @@ struct _book{
         start=_slice(d,0,i) t=_tags(start,"dimension") if len(t){start=_put(start,t[0][0],t[0][1]+1,"") k=_find(start,"</dimension>") if k!=none{start=_put(start,k,k+12,"")}}
         lines=[] numbers=[] row=-1 i=_find(d,"<row",begin,stop)
         while i!=none{
-            e=_find(d,">",i) n=_attribute(d,i,e,"r") row=row+1 if n!=none{row=int(n)-1}
+            e=_find(d,">",i) n=_attribute(d,i,e,"r") row↑ if n!=none{row=int(n)-1}
             end=e+1 inside=e if d[e-1]!=47{inside=_find(d,"</row>",e) end=inside+6}
             n=str(row) numbers←←←row
             if plain*(has(added,n)==0){lines←←←_slice(d,i,end)} else{
                 tag=_setattribute(_setattribute(str(_slice(d,i,e+1)),"spans",none),"r",none) if ends(tag,"/>"){tag=slice(tag,0,len(tag)-2)+">"}
                 old=[] cols=[] taken={} col=-1 j=_find(d,"<c",e,inside)
                 while j!=none{
-                    f=_find(d,">",j) name=_attribute(d,j,f,"r") col=col+1 if name=none{name=cell(row,col)} _at(name,k,col)
+                    f=_find(d,">",j) name=_attribute(d,j,f,"r") col↑ if name=none{name=cell(row,col)} _at(name,k,col)
                     close=f+1 if d[f-1]!=47{close=_find(d,"</c>",f)+4}
                     if has(changed,name){x=xml(name,get(v,name,none),_attribute(d,j,f,"s")) taken[name]=1} else{
                         x="<c r=\""+name+"\""+slice(_setattribute(str(_slice(d,j,f+1)),"r",none),2)
@@ -443,7 +443,7 @@ struct _book{
             if id=none{
                 if type(v[i])!="对象"{error("工作表 '"+name+"' 应为对象，不能是"+type(v[i]))}
                 id=len(sheets) changed=1 s=merge({},v[i]) _watch(s,w[0],[serial,id]) x[name]=s
-                n=1 while has(parts,sheetpart(n))+has(fresh,sheetpart(n)){n=n+1}
+                n=1 while has(parts,sheetpart(n))+has(fresh,sheetpart(n)){n↑}
                 sheets[id]=blank(name,sheetpart(n)) sheets[id].whole=1
                 fresh[sheetpart(n)]=bytes("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData/></worksheet>")
             } else sheets[id].name!=name{sheets[id].name=name changed=1}
@@ -467,14 +467,14 @@ struct _book{
         while i:0→len(now){
             s=sheets[now[i]]
             if s.link=""{
-                n=next next=next+1 s.link="rIdSheet"+str(n) while _find(k,"\""+s.link+"\"")!=none{s.link=s.link+"x"}
+                n=next next↑ s.link="rIdSheet"+str(n) while _find(k,"\""+s.link+"\"")!=none{s.link=s.link+"x"}
                 s.tag="<sheet sheetId=\""+str(n)+"\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" r:id=\""+s.link+"\"/>"
                 at=_find(k,"</Relationships>") k=_put(k,at,at,"<Relationship Id=\""+s.link+"\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"/"+s.part+"\"/>")
                 at=_find(c,"</Types>") c=_put(c,at,at,"<Override PartName=\"/"+s.part+"\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>")
             }
             s.tag=_setattribute(s.tag,"name",s.name) sheets[now[i]]=s list=list+s.tag
         }
-        a=_find(d,"<sheets") b=_find(d,"</sheets>",a) if b=none{b=_find(d,">",a)+1} else{b=b+9}
+        a=_find(d,"<sheets") b=_find(d,"</sheets>",a) if b=none{b=_find(d,">",a)+1} else{b↑9}
         d=_put(d,a,b,list+"</sheets>")
         // 只在某个工作表中有效的名字，记着它的次序
         t=_tags(d,"definedName")
@@ -576,7 +576,7 @@ struct _book{
 }
 
 _openbook path ↓,d ↓,live ↓,r ↑{
-    global count=0 count=count+1
+    global count=0 count↑
     b=_book() b.path=path b.data=d b.live=live b.serial=count
     if len(d){r=b.load()} else{b.create() r={}}
     f=meta{b}.member("change") v=values(r) k=keys(r)
