@@ -58,8 +58,6 @@ final class ApkSigner {
                 PrivateKey key = KeyFactory.getInstance("RSA")
                         .generatePrivate(new PKCS8EncodedKeySpec(slice(all, position, all.length - position)));
                 return new SigningKey(certificate, publicKeyInfo, key);
-            } catch (IOException error) {
-                throw error;
             } catch (Exception error) {
                 throw new IOException("导出签名密钥损坏：" + error.getMessage());
             }
@@ -185,8 +183,6 @@ final class ApkSigner {
             signer.initSign(key);
             signer.update(tbs);
             return sequence(concat(tbs, algorithm, bitString(signer.sign())));
-        } catch (IOException error) {
-            throw error;
         } catch (Exception error) {
             throw new IOException("不能生成导出签名密钥：" + error.getMessage());
         }
