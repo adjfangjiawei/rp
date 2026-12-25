@@ -18,6 +18,20 @@ title s ↓,r ↑{
     while i:0→len(c){if start{c[i]=upper(c[i])} start=_blank(c[i])}
     r=join(c)
 }
+// 首字母大写，其余小写
+capitalize s ↓,r ↑{
+    _text(s) c=array(s)
+    if len(c){c[0]=upper(c[0]) while i:1→len(c){c[i]=lower(c[i])}}
+    r=join(c)
+}
+// 大小写互换，字母以外的字符不变
+swapcase s ↓,r ↑{
+    _text(s) c=array(s)
+    while i:0→len(c){
+        if upper(c[i])!=lower(c[i]){if c[i]=upper(c[i]){c[i]=lower(c[i])} else{c[i]=upper(c[i])}}
+    }
+    r=join(c)
+}
 
 // 左移去掉开头的 i 项，右移去掉末尾的 i 项
 ltrim s ↓,r ↑{_text(s) c=array(s) while _blank(c[i]){i↑} r=join(c←←i)}

@@ -1512,6 +1512,19 @@ print 10↓↓↓1000 print 2↓↓↓10 print a↓↓↑)~", R"~(11
 )~");
         check(R"~(a=2 b=8 a↓↓↓b print a)~", R"~(3.0
 )~");
+        check(R"~(print log(8,2) print log(100,10) print log(27,3) print log(1,10) print round(cbrt(27),9) print cbrt(-8) print cbrt(0) print round(cbrt(2),9) print round(cbrt(-27),9))~", R"~(3.0
+2.0
+3.0
+0.0
+3.0
+-2.0
+0.0
+1.25992105
+-3.0
+)~");
+        checkError(R"~(print log(0,2))~", R"~(1:7 对数的底必须是不为1的正数，真数必须是正数)~");
+        checkError(R"~(print log(8,1))~", R"~(1:7 对数的底必须是不为1的正数，真数必须是正数)~");
+        checkError(R"~(print log("a",2))~", R"~(1:7 参数应为数字，不能是字符串)~");
         checkError(R"~(a={1,2} a↓↓{1})~", R"~(1:10 无法对集合和集合进行算术运算)~");
         check(R"~(a↑↑2=5 a↑a↑=1 print variable(a↑a) print variable(a↑a↑a) b↑↑3=2 print variable(b↑b↑↑2) print variable(b↑↑2↑b) print variable(b↑b↑b) c↑↑1=9 print c d↑↑↑2=4 print variable(d↑↑d) print variable(d↑↑d↑↑1))~", R"~(5
 0
@@ -1582,6 +1595,7 @@ h.B
 )~");
         checkError(R"~(f a ↓{enum{a}})~", R"~(1:12 'a' 已是参数)~");
         checkError(R"~(enum h{A} print h)~", R"~(1:17 'h' 是枚举，应写作 h.A)~");
+        checkError(R"~(enum h{A=h})~", R"~(1:10 枚举 'h' 还没有定义完)~");
         checkError(R"~(enum h{A=9223372036854775807,B})~", R"~(1:30 枚举的值超出64位范围)~");
         checkError(R"~(enum h{A} h())~", R"~(1:11 'h' 是枚举，不能调用)~");
         checkError(R"~(enum h{A} json h{1})~", R"~(1:16 'h' 是枚举，应写作 h.A)~");
@@ -1770,6 +1784,14 @@ ba
 ababababab
 
 )~");
+        check(R"~(print capitalize("hello WORLD") print capitalize("你好ABC") print capitalize("") print capitalize("12ab") print swapcase("Hello World 123") print swapcase("你好aB") print swapcase(""))~", R"~(Hello world
+你好abc
+
+12ab
+hELLO wORLD 123
+你好Ab
+
+)~");
         check(R"~(print range(5) print range(3,-1) print range(2,2) print fill(0,3) print fill([1,2],2) print slice([1,2,3,4],1,3) print slice([1,2,3],1) print slice("你好吗",1) print slice("abc",-2,2) print slice([1],5) print first([4,5]) print last([4,5]) print first([]) print concat([1],{2,3}) print reverse([1,[2],3]) print reverse("abc")
 print find([1,2,3],2) print find("hello","l") print find("hello","z") print find("abc","") print find("aab","ab") print has([1,"a"],"a") print has({1,2},3) print has("abc","bc") print has({"a":1},"b") print count("banana","an") print count([1,2,1],1)
 a=[5] a[-2]=1 print find(a,5) print slice(a,0) print find(a,1) print get(a,-2)
@@ -1859,6 +1881,19 @@ struct m{↑ double x ↓,r ↑{r=x*2} ↑ odd x ↓,r ↑{r=x%2==1} ↑ add a �
 [1,3,5]
 6
 )~");
+        check(R"~(print windows([1,2,3,4,5],2) print windows([1,2,3],3) print windows([1,2],5) print windows([1,2,3,4],4) print windows("abcd",2) print windows([],3)
+struct e{↑ yes x ↓,r ↑{r=x%2==0}}
+print partition([1,2,3,4,5],meta{e}.member("yes")) print partition([],meta{e}.member("yes")))~", R"~([[1,2],[2,3],[3,4],[4,5]]
+[[1,2,3]]
+[]
+[[1,2,3,4]]
+["ab","bc","cd"]
+[]
+[[2,4],[1,3,5]]
+[[],[]]
+)~");
+        checkError(R"~(print windows([1,2],0))~", R"~(1:7 窗口的大小须大于 0)~");
+        checkError(R"~(print windows([1,2],1.5))~", R"~(1:7 参数应为整数，不能是浮点数)~");
         check(R"~(print parse("{\"a\":[1,2.5,null,true,false,-3e2],\"b\":{},\"c\":[],\"d\":\"\\u4f60\\n\\ud83d\\ude00\\\"\"}") print parse(" 12 ") print parse("99999999999999999999") print parse("{\"a\":1,\"a\":2}") print parse("[[[]]]")
 print pretty({"a":[1,"x",{}],"b":{"c":null},"d":[]}) print pretty("s") print parse(pretty([1,{"k":[2]}])))~", R"~({"a":[1,2.5,null,true,false,-300.0],"b":{},"c":[],"d":"你\n😀\""}
 12
@@ -1892,6 +1927,15 @@ print pretty({"a":[1,"x",{}],"b":{"c":null},"d":[]}) print pretty("s") print par
 0-29-05-01 00:00:00
 )~");
         checkError(R"~(print timestamp(2026,2,30))~", R"~(1:7 日期不正确)~");
+        check(R"~(print duration(0) print duration(59) print duration(60) print duration(90061) print duration(359999) print duration(86400))~", R"~(0秒
+59秒
+1分0秒
+1天1时1分1秒
+4天3时59分59秒
+1天0时0分0秒
+)~");
+        checkError(R"~(duration(-1))~", R"~(1:1 时间不能是负数)~");
+        checkError(R"~(print duration(1.5))~", R"~(1:7 参数应为整数，不能是浮点数)~");
         checkError(R"~(print parse("[1,]"))~", R"~(1:7 第 4 个字符不符合 JSON 的格式)~");
         checkError(R"~(print parse("01"))~", R"~(1:7 第 2 个字符不符合 JSON 的格式)~");
         checkError(R"~(print parse("\"abc"))~", R"~(1:7 第 5 个字符不符合 JSON 的格式)~");
@@ -2321,6 +2365,12 @@ struct 点{x ↑=1;y ↑;↑ 移动 d ↓{x↑d}}
               "copy(\"f1/a.txt\",\"f1/b.txt\") move(\"f1/b.txt\",\"f1/子/c.txt\") print exists(\"f1/b.txt\") print read(\"f1/子/c.txt\") delete(\"f1/子/c.txt\") delete(\"f1/子\") delete(\"f1/a.txt\") delete(\"f1\") print exists(\"f1\")",
               "你好!\nbytes([229,165,189,33])\nbytes([189,160])\n0\n[\"a.txt\",\"子\"]\n7\n3\n文件\nnone\n0\n你好!\n0\n");
         check("print basename(\"a/b.tar.gz\")+\" \"+dirname(\"a/b.c\")+\" \"+extname(\"a/b.tar.gz\")+\" \"+dirname(\"x\")+\" \"+dirname(\"/x\")+\" \"+extname(\".git\")", "b.tar.gz a .gz . / \n");
+        // normpath 只在字符串上化简，realpath 查看磁盘，从根目录开始
+        check("print normpath(\"a/b/../c\") print normpath(\"./x//y/\") print normpath(\"/a/./b\") print normpath(\"../x\") print normpath(\"a/../../b\") print normpath(\"\")",
+              "a/c\nx/y/\n/a/b\n../x\n../b\n\n");
+        check("mkdir(\"np/sub\") print basename(realpath(\"np/sub\")) print basename(realpath(\"np/sub/../.\")) delete(\"np/sub\") delete(\"np\") print exists(\"np\")",
+              "sub\nnp\n0\n");
+        checkError("print realpath(\"没有这个\")", "无法查看 '没有这个'");
         // 映射：修改就是修改文件，赋值和传参后仍是同一个文件
         check("write(\"m1\",\"hello\") m=mmap(\"m1\") m[0]=72 print read(\"m1\") m←←←\"!!\" m→→→ print read(\"m1\") n=m n[6]=63 print read(\"m1\") n↑\"+\" n←← print read(\"m1\") "
               "set1 x ↓{x[0]=65} set1(m) print read(\"m1\") c=bytes(m) c[0]=66 print read(\"m1\") write(\"m1\",\"短\") print str(m) m=; m[0]=1 print read(\"m1\") delete(\"m1\")",

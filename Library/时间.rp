@@ -40,3 +40,14 @@ timestamp y ↓,m ↓,d ↓,r ↑{
     if @c.year,c.month,c.day@!=@y,m,d@{error("日期不正确")}
 }
 timestamp y ↓,m ↓,d ↓,h ↓,minute ↓,s ↓,r ↑{r=timestamp(y,m,d)+(h*60+minute)*60+s}
+// 把秒数写成 天 时 分 秒 的形式，如 90061 是 1天1时1分1秒
+duration n ↓,r ↑{
+    _integer(n) if n←0{error("时间不能是负数")}
+    d=n/↑86400 h=(n%86400)/↑3600 m=(n%3600)/↑60 s=n%60
+    a=[]
+    if d{a←←←(str(d)+"天")}
+    if h+d{a←←←(str(h)+"时")}
+    if m+h+d{a←←←(str(m)+"分")}
+    a←←←(str(s)+"秒")
+    r=join(a)
+}

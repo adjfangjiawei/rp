@@ -7,6 +7,7 @@ extern "cpp"{
 namespace library {
 
     double sqrt(double x) { return std::sqrt(x); }
+    double cbrt(double x) { return std::cbrt(x); }
     double exp(double x) { return std::exp(x); }
     double ln(double x) { return std::log(x); }
     double sin(double x) { return std::sin(x); }
@@ -23,7 +24,7 @@ namespace library {
 
 }  // namespace library
 
-exportrp library::sqrt, library::exp, library::ln, library::sin, library::cos, library::tan, library::asin, library::acos, library::atan;
+exportrp library::sqrt, library::cbrt, library::exp, library::ln, library::sin, library::cos, library::tan, library::asin, library::acos, library::atan;
 exportrp library::seed, library::random;
 }
 
@@ -48,6 +49,12 @@ clamp x ↓,a ↓,b ↓,r ↑{r=x if r←a{r=a} if r→b{r=b}}
 deg x ↓,r ↑{r=x*180/pi()}
 rad x ↓,r ↑{r=x*pi()/180}
 hypot a ↓,b ↓,r ↑{r=sqrt(a*a+b*b)}
+// 以 b 为底的对数
+log x ↓,b ↓,r ↑{
+    _number(x) _number(b)
+    if (x<=0)+(b<=0)+(b=1){error("对数的底必须是不为1的正数，真数必须是正数")}
+    r=ln(x)/ln(b)
+}
 divmod a ↓,b ↓,q ↑,r ↑{q=a/↑b r=a%b}
 // 向下取整的商，余数不为负
 _split a ↓,b ↓,q ↑,r ↑{q=floor(a/b) r=a-q*b}

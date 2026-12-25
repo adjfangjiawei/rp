@@ -97,6 +97,16 @@ chunk x ↓,size ↓,r ↑{
     a=array(x) r=[] while i:0→len(a){r[i/↑size][i%size]=a[i]}
     if type(x)="字符串"{while i:0→len(r){r[i]=join(r[i])}}
 }
+// 相邻的 n 项一组，依次向前滑动，最后一组从末尾开始；字符串得到各个窗口的字符串
+windows x ↓,n ↓,r ↑{
+    _integer(n) if n←1{error("窗口的大小须大于 0")}
+    a=array(x) r=[] i=0 top=len(a)-n+1
+    while i<top{
+        w=[] while j:0→n{w←←←a[i+j]}
+        r←←←w i↑
+    }
+    if type(x)="字符串"{while i:0→len(r){r[i]=join(r[i])}}
+}
 // 逐项配成一对，长度以较短的为准
 zip a ↓,b ↓,r ↑{a=array(a) b=array(b) r=[] while i:0→min(len(a),len(b)){r[i]=[a[i],b[i]]}}
 transpose m ↓,r ↑{m=array(m) r=[] while i:0→len(m){while j:0→len(m[0]){r[j][i]=m[i][j]}}}
@@ -115,6 +125,12 @@ _callable f ↓{if (type(f)!="meta")*(type(f)!="C++ 函数"){error("参数应为
 map x ↓,f ↓,r ↑{_callable(f) r=array(x) while i:0→len(r){r[i]=f.call(r[i])}}
 filter x ↓,f ↓,r ↑{_callable(f) a=array(x) r=[] while i:0→len(a){if f.call(a[i]){r←←←a[i]}}}
 reduce x ↓,f ↓,s ↓,r ↑{_callable(f) a=array(x) r=s while i:0→len(a){r=f.call(r,a[i])}}
+// 分成满足条件的和不满足的两组，顺序不变
+partition x ↓,f ↓,r ↑{
+    _callable(f) a=array(x) yes=[] no=[]
+    while i:0→len(a){if f.call(a[i]){yes←←←a[i]} else{no←←←a[i]}}
+    r=[yes,no]
+}
 // 执行 f，出错时不停止程序。r.ok 为 1 时 r.value 是结果，否则 r.error 是原因，r.line 是出错的行；出错之前的修改保留
 attempt f ↓,r ↑{r=attempt(f,[])}
 attempt f ↓,x ↓,r ↑{
