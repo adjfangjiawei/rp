@@ -164,7 +164,7 @@ jobs:
       - name: 打包 Ubuntu 根文件系统和 proot
         if: steps.ready.outputs.ready != 'true'
         run: |
-          sudo apt-get update -q && sudo apt-get install -qy zip qemu-user
+          sudo apt-get update -q && sudo apt-get install -qy zip qemu-user binutils-aarch64-linux-gnu binutils-arm-linux-gnueabihf
           sdkmanager=$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager
           ndk=$($sdkmanager --list | grep -o 'ndk;29\.[0-9.]*' | sort -V | tail -1)
           yes | $sdkmanager "$ndk" > /dev/null
