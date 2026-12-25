@@ -114,7 +114,14 @@ wait('main.rp', '程序名')
 wait('发送', '等待输入')
 tap([node for node in nodes() if node.get('class') == 'android.widget.EditText'][-1])
 adb('shell', 'input', 'text', 'Tom')
+adb('shell', 'wm', 'dismiss-keyboard', check=False)  # 软键盘可能挡住发送按钮
+time.sleep(1)
 tap(wait('发送', '发送按钮'))
+time.sleep(3)
+if not find('你好，Tom'):  # 偶发点不到，再点一次
+    again = find('发送')
+    if again:
+        tap(again)
 wait('你好，Tom', '输入送到程序')
 wait('程序结束', '程序结束')
 picture('2')
