@@ -3,10 +3,16 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <fstream>
+#include <set>
 #include <utility>
 
 #include "Backend.h"
 #include "Process.h"
+
+namespace rp {
+    extern const std::string cppBridge;  // Bridge.h 的内容，编译 extern "cpp" 的桥时写到临时目录
+}
 
 namespace rp::backend {
 
@@ -74,47 +80,131 @@ namespace rp::backend {
             return fs::exists(installed, error) ? installed : directory / "librpruntime.a";
         }
 
-        void linkShared(const fs::path& object, const fs::path& output) {
+        // RP_LD_WAIT 时等它出现：安卓版第一次打开时在后台解压 gcc，完成后才有这个文件（与 RP_CXX_WAIT 相同）
+        void waitExecutable(const std::string& path) {
+            for (int i = 0; i < 1200 && ::access(path.c_str(), X_OK) != 0; ++i) ::usleep(100000);
+        }
+
+        // 编译和链接程序用的 C++ 编译器：RP_CXX 指定时只用它（RP_CXX_WAIT 时等它解压出来），否则依次试 c++、g++、clang++
+        std::vector<std::vector<std::string>> compilerCommands() {
+            if (const std::vector<std::string> compiler = splitWords(chosen("RP_CXX").c_str()); !compiler.empty()) {
+                if (std::getenv("RP_CXX_WAIT")) waitExecutable(compiler[0]);
+                return {compiler};
+            }
+            return {{"c++"}, {"g++"}, {"clang++"}};
+        }
+
+        void writeFile(const fs::path& path, const std::string& content) {
+            std::ofstream file(path, std::ios::binary);
+            file << content;
+            if (!file) throw Failure("不能写入临时文件来编译 extern \"cpp\"");
+        }
+
+        // 把每个桥编成目标文件，内容相同的只编一次，返回它们的位置。编译与运行时编译桥的方式相同，只是现在就编好并链接进程序
+        std::vector<fs::path> compileBridges(const std::vector<Bridge>& bridges, const fs::path& directory) {
+            std::vector<fs::path> objects;
+            if (bridges.empty()) return objects;
+            writeFile(directory / "bridge.h", rp::cppBridge);
+            const std::string log = directory / "bridge-log";
+            std::set<std::string> seen;
+            for (const Bridge& bridge : bridges) {
+                if (!seen.insert(bridge.source + '\0' + bridge.flags + '\0' + bridge.directory).second) continue;
+                const std::string number = std::to_string(objects.size());
+                const fs::path source = directory / ("bridge" + number + ".cpp");
+                const fs::path object = directory / ("bridge" + number + ".o");
+                writeFile(source, "#include \"bridge.h\"\n"
+                                  "extern \"C\" void rp_prebuilt_register(const char* source, std::size_t size, const RpEntry* entries, std::size_t count);\n"
+                                  "#if !defined(_WIN32)  // 直接用 ld 链接动态库时没有 crt 提供它；与 crtbegin 的强定义同时存在时以它为准\n"
+                                  "extern \"C\" __attribute__((weak, visibility(\"hidden\"))) void* __dso_handle = nullptr;\n"
+                                  "#endif\n" +
+                                      bridge.source);
+                std::vector<std::string> arguments = {"-std=c++20", "-O2", "-w", "-DRP_LIBRARY", "-fPIC", "-I" + directory.string()};
+                if (!bridge.directory.empty()) arguments.insert(arguments.end(), {"-iquote", bridge.directory});
+                const std::vector<std::string> extra = splitWords(bridge.flags.c_str());
+                arguments.insert(arguments.end(), extra.begin(), extra.end());
+                arguments.insert(arguments.end(), {"-c", source.string(), "-o", object.string()});
+                bool done = false;
+                for (std::vector<std::string>& command : compilerCommands()) {
+                    command.insert(command.end(), arguments.begin(), arguments.end());
+                    const int status = runProgram(command, log);
+                    if (status == 127) continue;
+                    if (status != 0) {
+                        std::string output = readFile(log);
+                        while (!output.empty() && output.back() == '\n') output.pop_back();
+                        throw Failure("编译 extern \"cpp\" 失败（" + command[0] + "）：" + output);
+                    }
+                    done = true;
+                    break;
+                }
+                if (!done) throw Failure("没有找到 C++ 编译器，编译 extern \"cpp\" 需要 c++、g++ 或 clang++，或用环境变量 RP_CXX 指定");
+                objects.push_back(object);
+            }
+            return objects;
+        }
+
+        void linkShared(const fs::path& object, const fs::path& output, const std::vector<fs::path>& bridges) {
             std::vector<std::vector<std::string>> commands;
-            const std::vector<std::string> options = {"-shared", "--eh-frame-hdr", "-z", "noexecstack", "-z", "max-page-size=16384", "-s", object, "-o", output};
-            std::vector<std::string> linkers = {"ld", "ld.lld", "gld"};
-            if (const std::string linker = chosen("RP_LD"); !linker.empty()) linkers = {linker};
+            std::vector<std::string> options = {"-shared", "--eh-frame-hdr", "-z", "noexecstack", "-z", "max-page-size=16384", "-s", object};
+            for (const fs::path& bridge : bridges) options.push_back(bridge.string());
+            options.insert(options.end(), {"-o", output});
+            std::vector<std::string> linkers;
+            if (const std::string linker = chosen("RP_LD"); !linker.empty()) {
+                if (std::getenv("RP_LD_WAIT")) waitExecutable(linker);
+                linkers = {linker};
+            } else {
+                // 本程序旁边的 ld：安卓上自带的 gcc 把 ld 放在同一个 lib 目录里，改名为 libgld.so
+                std::error_code error;
+                const fs::path directory = fs::read_symlink("/proc/self/exe", error).parent_path();
+                if (!error) {
+                    for (const char* name : {"libgld.so", "libld.so", "ld"}) {
+                        const fs::path candidate = directory / name;
+                        if (fs::exists(candidate, error)) linkers.push_back(candidate.string());
+                    }
+                }
+                linkers.insert(linkers.end(), {"ld", "ld.lld", "gld"});
+            }
             for (const std::string& linker : linkers) {
                 commands.push_back({linker});
                 commands.back().insert(commands.back().end(), options.begin(), options.end());
             }
-            link(commands, "没有找到链接器 ld，可以用环境变量 RP_LD 指定");
+            link(commands, "没有找到链接器 ld，可以用环境变量 RP_LD 指定；安卓版从自带的 gcc 中取得");
         }
 
-        void linkProgram(const fs::path& object, const fs::path& output) {
+        void linkProgram(const fs::path& object, const fs::path& output, const std::vector<fs::path>& bridges) {
             const fs::path runtime = runtimeLibrary();
             if (!fs::exists(runtime)) throw Failure("找不到运行时库 " + runtime.string() + "，可以用环境变量 RP_RUNTIME 指定");
-            std::vector<std::vector<std::string>> commands = {{"c++"}, {"g++"}, {"clang++"}};
-            if (const std::vector<std::string> compiler = splitWords(chosen("RP_CXX").c_str()); !compiler.empty()) commands = {compiler};
-            for (std::vector<std::string>& command : commands) command.insert(command.end(), {object, runtime, "-ldl", "-o", output});
+            std::vector<std::vector<std::string>> commands = compilerCommands();
+            for (std::vector<std::string>& command : commands) {
+                command.insert(command.end(), {object.string(), runtime.string()});
+                for (const fs::path& bridge : bridges) command.push_back(bridge.string());
+                command.insert(command.end(), {"-ldl", "-o", output.string()});
+            }
             link(commands, "没有找到 C++ 编译器，生成独立的程序需要用它链接");
         }
 
     }  // namespace
 
-    void buildShared(const std::string& ir, const fs::path& output, int level) {
+    void buildShared(const std::string& ir, const fs::path& output, int level, const std::vector<Bridge>& bridges) {
         WorkingDirectory directory;
         compile(ir, directory.path / "program.o", level);
-        linkShared(directory.path / "program.o", output);
+        linkShared(directory.path / "program.o", output, compileBridges(bridges, directory.path));
     }
 
-    void buildProgram(const std::string& ir, const fs::path& output, int level) {
+    void buildProgram(const std::string& ir, const fs::path& output, int level, const std::vector<Bridge>& bridges) {
         WorkingDirectory directory;
         compile(ir, directory.path / "program.o", level);
-        linkProgram(directory.path / "program.o", output);
+        linkProgram(directory.path / "program.o", output, compileBridges(bridges, directory.path));
     }
 
     Built::Built(const std::string& ir, int level) {
         // 运行时库的接口随 rpc 改变，因此换了 rpc 就要重新编译
         struct stat self {};
         ::stat("/proc/self/exe", &self);
+        const char* target = std::getenv("RP_TARGET");
         const std::string name = "程序-" + std::to_string(hashOf(ir)) + "-" + std::to_string(hashOf(std::to_string(ir.size()) + ir)) + "-" +
-                                 std::to_string(hashOf(std::to_string(self.st_mtime) + "." + std::to_string(self.st_size) + "." + std::to_string(level))) + ".so";
+                                 std::to_string(hashOf(std::to_string(self.st_mtime) + "." + std::to_string(self.st_size) + "." + std::to_string(level) + "." +
+                                                       (target ? target : ""))) +
+                                 ".so";
         const fs::path cache = cacheDirectory();
         std::error_code error;
         if (!cache.empty()) {
@@ -129,7 +219,7 @@ namespace rp::backend {
         const fs::path object = directory.path / "program.o";
         const fs::path output = directory.path / "program.so";
         compile(ir, object, level);
-        linkShared(object, output);
+        linkShared(object, output, {});
         if (!cache.empty()) {
             // 先写到别的名字再改名，其他程序不会读到一半
             const fs::path partial = cache / (name + "." + std::to_string(::getpid()));

@@ -166,8 +166,22 @@ namespace compiler {
         return code;
     }
     void compile(const std::string& ir, const std::string& output, int level) { rp::backend::compile(ir, output, level); }
-    void linkshared(const std::string& ir, const std::string& output, int level) { rp::backend::buildShared(ir, output, level); }
-    void linkprogram(const std::string& ir, const std::string& output, int level) { rp::backend::buildProgram(ir, output, level); }
+    // extern "cpp" 的块编入程序：每项是 [原文,选项,目录,行,列]。宿主已预编译的（标准库）不用再编，执行时在宿主的预编译中找
+    std::vector<rp::backend::Bridge> bridges(const std::vector<std::vector<std::string>>& blocks) {
+        std::vector<rp::backend::Bridge> result;
+        for (const std::vector<std::string>& block : blocks) {
+            if (rp::isPrebuilt(block[0])) continue;
+            const auto parsed = rp::parseCpp(block[0], block[1], block[2], {std::stoi(block[3]), std::stoi(block[4]), 0});
+            result.push_back({rp::bridgeSource(*parsed), block[1], block[2]});
+        }
+        return result;
+    }
+    void linkshared(const std::string& ir, const std::string& output, int level, const std::vector<std::vector<std::string>>& blocks) {
+        rp::backend::buildShared(ir, output, level, bridges(blocks));
+    }
+    void linkprogram(const std::string& ir, const std::string& output, int level, const std::vector<std::vector<std::string>>& blocks) {
+        rp::backend::buildProgram(ir, output, level, bridges(blocks));
+    }
     std::string version() { return rp::backend::version(); }
 }
 exportrp compiler::arguments, compiler::readsource, compiler::natives, compiler::librarysource, compiler::folder, compiler::checkcpp;

@@ -11,7 +11,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 /**
- * 供 extern "cpp" 使用的 g++，由 Android/gcc/build.sh 编译。安卓只允许执行安装时从 APK 的 lib 目录解出的程序，
+ * 供 extern "cpp" 使用的 g++，以及把编译出的 rp 程序链接成 .so 的 ld，由 Android/gcc/build.sh 编译。安卓只允许执行安装时从 APK 的 lib 目录解出的程序，
  * 所以可执行文件在那里，头文件和库解压到数据目录，再按 g++ 要求的位置建立指向可执行文件的符号链接。
  */
 final class Compiler {
@@ -33,10 +33,30 @@ final class Compiler {
 
     /** 这时还不必解压完，rp 编译 C++ 时会等待 */
     void describe(Map<String, String> environment) {
+        describe(environment, null);
+    }
+
+    /** abi 是安装的架构，没有时只设置 g++。ld 也在解压后的目录中，编译程序时由后端等它出现并执行它 */
+    void describe(Map<String, String> environment, String abi) {
         environment.put("RP_CXX", new File(directory, "bin/g++").getPath());
         // 否则 g++ 会从符号链接指向的位置寻找其他文件
         environment.put("RP_CXXFLAGS", "-no-canonical-prefixes");
         environment.put("RP_CXX_WAIT", "1");
+        String triple = tripleOf(abi);
+        if (triple != null) {
+            environment.put("RP_LD", new File(directory, triple + "/bin/ld").getPath());
+            environment.put("RP_LD_WAIT", "1");
+        }
+    }
+
+    private static String tripleOf(String abi) {
+        if (abi == null) return null;
+        switch (abi) {
+            case "arm64-v8a": return "aarch64-linux-android";
+            case "armeabi-v7a": return "arm-linux-androideabi";
+            case "x86_64": return "x86_64-linux-android";
+            default: return null;
+        }
     }
 
     /** installed 每次安装都不同；与上次解压时相同就不再解压 */

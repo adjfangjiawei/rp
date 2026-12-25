@@ -6,9 +6,9 @@
 
 - 编辑：多个标签、着色、行号、代码折行（设置中，默认打开）、补全（包括其他文件中的定义）、跳到定义、撤销、自动缩进、查找和替换、批量缩进和注释；键盘上方有 `↑ ↓ ← →` 等符号。自动保存。⋮ 的清单只留常用的几项，折行、缩进等在设置里。
 - 检查：停止输入后检查语法，标出有错的行，点错误信息跳到出错处。
-- 运行：▶ 运行正在编辑的文件，原来的程序还在运行时先停止它。在控制台中运行，可以输入，随时停止。运行时出错也能跳到相应的文件和行，包括模块中的。
+- 运行：▶ 运行正在编辑的文件，原来的程序还在运行时先停止它。在控制台中运行，可以输入，随时停止。运行时出错也能跳到相应的文件和行，包括模块中的。程序和编辑器本身都在手机上编译成机器码后执行（编辑器第一次打开时要先编译几秒，之后用缓存）。
 - 项目：点工具栏中间的文件名，把所在目录设为项目，其中的文件就与主文件一起检查、编译和运行，不必写 `import`；编辑其中任何一个文件时，▶ 都运行主文件。设置保存在该目录的 `项目.json` 中：`{"main":"主.rp","files":["甲.rp","乙.rp"]}`，不写 `files` 时包括目录中的全部程序。
-- 编译：同一处可以把程序编译为 LLVM IR，导出后在电脑上用 `clang++` 得到独立的程序。
+- 编译：工具栏的“编译”按钮把程序编译为动态库（`.so`，在手机上可直接运行，导出到电脑上需要相同架构），或在设置里改为 LLVM IR（`.ll`，导出后在电脑上用 `clang++` 得到任意架构的独立程序）。优化程度（`-O0` 到 `-O3`）也在设置里，运行和编译共用。点文件名选择运行哪个文件、组成项目，菜单里不再放运行和编译。
 - 插件：用 rp 写，可以增加命令、快捷键、片段、补全、检查、着色和主题，写法见[插件](../docs/插件.md)；自带三个例子。
 - 图像和界面：程序写出的图像直接显示在控制台中；`show(界面)` 打开一个页面，关闭页面后程序继续。
 - 文件：新建目录、改名、删除、从手机中导入、导出、分享；自带 `Example` 中的示例。`import` 从程序所在的目录中寻找模块。
@@ -16,7 +16,7 @@
 
 ## 限制
 
-- 程序在手机上解释执行。菜单中的编译只得到 LLVM IR，不能直接得到独立的程序或应用。
+- 程序在手机上编译执行（应用里带有 `libLLVM.so`）。编译出的 `.so` 需要链接器把目标文件连起来，它来自应用自带的 gcc；没有包含 gcc 的构建不能这样运行，编辑器也起不来。`extern "cpp"` 中的模板函数和自动推导类型的函数无法在编译时编进去，运行时仍需要应用里带的 g++，因此这类程序导出的应用里没有可用的编译器，会在运行时报出找不到编译器；把函数写成具体参数的普通函数就没有这个问题。
 - 应用中带有 g++ 14，`extern "cpp"` 可以直接使用，不需要网络。它在第一次打开时在后台解压，每段 C++ 第一次使用时编译，要等几秒，结果留在缓存中。
 - 程序保存在应用内，卸载应用时一起删除，请先导出或分享。
 - 应用在后台时，系统可能结束正在运行的程序。
@@ -27,10 +27,15 @@
 
 需要 JDK 17、CMake、zip、Android SDK（`platforms;android-34` 和 `build-tools`）以及 NDK r29 或更高版本：
 
+应用里装的是 `librpc-rp.so`（用 rp 写的 `rpc-rp`，由自己编译，见 `build.sh` 中本机的自举步骤）和与它一起的 `libLLVM.so`。先为每个架构编译 LLVM：
+
 ```bash
+ANDROID_HOME=~/Android/Sdk Android/llvm/build.sh arm64-v8a Build/Android/llvm
 ANDROID_HOME=~/Android/Sdk Android/build.sh   # 得到 Build/Android/rp.apk
 adb install -r Build/Android/rp.apk
 ```
+
+`llvm/build.sh` 只编译该架构自己的目标（动态库），每个架构约需半小时、数 GB 磁盘，产物存在 `Build/Android/llvm` 中，可直接复用完整的一份。每台手机只装与自己架构匹配的那一份 `libLLVM.so`，但三种架构都会打进同一个 APK。
 
 要在手机上使用 `extern "cpp"`，先为每个架构编译 g++，`build.sh` 会把 `Build/Android/gcc` 中有的都放进应用。每个架构约需半小时、3 GB 磁盘，另需 flex、bison、m4、perl：
 
@@ -38,7 +43,7 @@ adb install -r Build/Android/rp.apk
 NDK_SYSROOT=$ANDROID_HOME/ndk/版本/toolchains/llvm/prebuilt/linux-x86_64/sysroot Android/gcc/build.sh arm64-v8a Build/Android/gcc
 ```
 
-`ABIS=arm64-v8a Android/build.sh` 只包含一个架构，APK 约为三分之一大小。g++、as、ld 是未修改功能的 GCC 14.4.0 和 binutils 2.46.1（GPL 3，源码的位置和所作的改动都在 `gcc/` 中），与应用分别是独立的程序。
+`ABIS=arm64-v8a Android/build.sh` 只包含一个架构，APK 约为三分之一大小（`libLLVM.so` 是其中最大的一份）。g++、as、ld 是未修改功能的 GCC 14.4.0 和 binutils 2.46.1（GPL 3，源码的位置和所作的改动都在 `gcc/` 中），与应用分别是独立的程序。
 
 默认用 `~/.android/debug.keystore` 签名，发布时用 `KEYSTORE`、`KEY_ALIAS`、`KEY_PASSWORD` 指定自己的密钥。签名不同的 APK 不能互相覆盖安装。
 
@@ -52,9 +57,10 @@ NDK_SYSROOT=$ANDROID_HOME/ndk/版本/toolchains/llvm/prebuilt/linux-x86_64/sysro
 | `插件/` | 自带的插件 |
 | `assets/` | 界面，是一个网页。`shell.js` 只负责输入和显示，以及转达编辑器与各个进程之间的消息 |
 | `java/rp/ide/MainActivity.java` | 显示网页，启动编辑器和程序，使用手机的功能（导入、分享等） |
-| `java/rp/ide/Runner.java` | 执行解释器 `librpc.so`（就是 `rpc`），编辑器、插件、检查和程序各是一个进程 |
-| `java/rp/ide/Compiler.java` | 解压 g++ 的头文件和库，并为可执行文件建立符号链接 |
+| `java/rp/ide/Runner.java` | 执行 `librpc-rp.so`（用 rp 写的 `rpc-rp`，带有 LLVM），它把编辑器、插件、检查和用户程序都编译后执行，各是一个进程。`libLLVM.so` 在同一 lib 目录中一起安装 |
+| `java/rp/ide/Compiler.java` | 解压 g++ 的头文件和库，并为可执行文件（含链接用的 `ld`）建立符号链接，把 `RP_LD` 告诉后端 |
 | `gcc/` | 把 GCC 编译成在手机上运行的 g++ |
+| `llvm/` | 把 LLVM 编译成在手机上运行的 `libLLVM.so`，`build.sh` 用 NDK 工具链交叉编译出单架构动态库 |
 | `java/rp/ide/Host.java` | 替程序建立 TLS 连接、打开网页，因为安卓应用不能使用系统的 OpenSSL |
 
 编辑器从标准输入得到事件，每行一个 JSON，如 `{"event":"change",…}`，每个事件之后输出一行，是要让界面做的各项事情，如 `[["paint",…],["toast","已保存"]]`，见 `shell.js` 中的 `actions`。改动 `ide/` 后不必重新构建 APK，用下面的 `preview.mjs` 就能试用。
@@ -62,10 +68,10 @@ NDK_SYSROOT=$ANDROID_HOME/ndk/版本/toolchains/llvm/prebuilt/linux-x86_64/sysro
 ## 测试
 
 ```bash
-npm install --no-save jsdom && node Android/Tests/ui.mjs Build/bin/rpc   # 界面
-node Android/Tests/preview.mjs Build/bin/rpc                             # 在浏览器中试用，http://127.0.0.1:8000/
+npm install --no-save jsdom && node Android/Tests/ui.mjs Build/bin/rpc-rp   # 界面（用本机自举得到的 rpc-rp）
+node Android/Tests/preview.mjs Build/bin/rpc-rp                             # 在浏览器中试用，http://127.0.0.1:8000/
 python3 Android/Tests/device.py                                          # 在手机或模拟器中操作，会先卸载原有的应用
-Android/Tests/arm.sh arm64-v8a system.img                                # 用 qemu 执行 arm 的 rpc 和 g++
+Android/Tests/arm.sh arm64-v8a system.img                                # 用 qemu 执行 arm 的 rpc-rp、libLLVM 和 g++
 ```
 
 `HostTest.java` 测试文件、运行和 TLS，用法见其开头。

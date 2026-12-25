@@ -100,7 +100,8 @@ namespace rp {
 
     int runCompiled(const std::string& path) {
         void* library = ::dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
-        void* main = library ? ::dlsym(library, "main") : nullptr;
+        void* main = library ? ::dlsym(library, "entry") : nullptr;
+        if (!main) main = library ? ::dlsym(library, "main") : nullptr;  // 兼容旧的 .so
         if (!main) {
             const char* reason = ::dlerror();
             throw std::runtime_error("不能执行 " + path + "：" + (reason ? reason : "原因不明"));

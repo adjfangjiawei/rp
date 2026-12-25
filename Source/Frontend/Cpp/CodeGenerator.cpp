@@ -164,6 +164,9 @@ namespace rp {
                 return result;
             }
 
+            // 生成中用到的 extern "cpp" 块（可能重复），原文相同的是同一个
+            const std::vector<std::shared_ptr<const CppBlock>>& blocks() const { return cppBlocks; }
+
           private:
             std::string globals;
             std::string preparation;  // 建立路径和函数的作用域
@@ -185,6 +188,7 @@ namespace rp {
             std::vector<Definition> library;  // 用到的标准库的函数和结构体
             std::set<const void*> requested;
             std::map<const EnumType*, std::string> enumNames;
+            std::vector<std::shared_ptr<const CppBlock>> cppBlocks;  // 生成中用到的 extern "cpp" 块，编入程序时一并编译，见 Backend.h
             std::vector<std::string> freeOperands;
             bool inlining = true;  // 正在生成回退的部分时为假，避免层层重复
 
@@ -988,6 +992,7 @@ namespace rp {
                     call("rp_enum", {out, enumeration(*item->type), std::to_string(item->index)});
                 } else if (const Native* native = value.native()) {
                     const CppBlock& block = *native->block;
+                    cppBlocks.push_back(native->block);
                     call("rp_cpp", {out, constant(block.source), size(block.source), constant(block.flags), size(block.flags), constant(block.directory), size(block.directory),
                                     line(block.location), column(block.location)});
                 } else if (auto* boolean = std::get_if<bool>(&value.data)) {
@@ -1227,8 +1232,16 @@ namespace rp {
 
     }  // namespace
 
-    std::string generateIR(const Program& program, const Sources& sources) {
-        return CodeGenerator().generate(program, sources);
+    std::string generateIR(const Program& program, const Sources& sources, std::vector<std::shared_ptr<const CppBlock>>* blocks) {
+        CodeGenerator generator;
+        std::string result = generator.generate(program, sources);
+        if (blocks) {
+            std::set<std::string> seen;
+            for (const auto& block : generator.blocks()) {
+                if (seen.insert(block->source).second) blocks->push_back(block);
+            }
+        }
+        return result;
     }
 
 }  // namespace rp

@@ -17,7 +17,7 @@ process.on('exit', () => fs.rmSync(resources, {recursive: true, force: true}))
 
 const types = {png: 'png', jpg: 'jpeg', jpeg: 'jpeg', gif: 'gif', webp: 'webp', bmp: 'bmp', svg: 'svg+xml'}
 
-// root 为程序目录，rpc 为解释器，emit(事件, 参数…) 通知界面
+// root 为程序目录，rpc 为 rpc-rp，emit(事件, 参数…) 通知界面
 export function createBridge({root, rpc, emit}) {
     const running = new Map()
     const at = name => {
@@ -34,9 +34,11 @@ export function createBridge({root, rpc, emit}) {
         start(name, directory, options, files) {
             if (running.has(name)) throw new Error(name + ' 已经在运行')
             const begin = Date.now()
-            // 手机上的 rpc 还没有 LLVM，与 Runner.java 相同
-            const child = spawn(rpc, [...(options.some(option => ['--check', '--emit-llvm', '--functions'].includes(option)) ? [] : ['--interpret']), ...options, ...files.map(file => file.startsWith('@') ? path.join(resources, file.slice(1)) : file)],
-                {cwd: at(directory), env: {PATH: process.env.PATH, HOME: root}})
+            // 与 Runner.java 相同：直接执行 rpc-rp，它把程序编译后运行（检查和 --functions 也一样）
+            const extra = {}
+            for (const name of ['RP_CLANG', 'RP_LD', 'RP_CXX', 'RP_CXXFLAGS']) if (process.env[name]) extra[name] = process.env[name]
+            const child = spawn(rpc, [...options, ...files.map(file => file.startsWith('@') ? path.join(resources, file.slice(1)) : file)],
+                {cwd: at(directory), env: {PATH: process.env.PATH, HOME: root, ...extra}})
             running.set(name, child)
             for (const stream of [child.stdout, child.stderr]) stream.setEncoding('utf8').on('data', text => emit('output', name, text))
             child.stdin.on('error', () => {})

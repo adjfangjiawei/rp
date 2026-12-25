@@ -1,4 +1,4 @@
-// 在浏览器中预览手机上的界面：node Android/Tests/preview.mjs <rpc> [程序目录]
+// 在浏览器中预览手机上的界面：node Android/Tests/preview.mjs <rpc-rp> [程序目录]
 // 环境变量 PORT、HOST 默认为 8000 和 127.0.0.1。打开网页的人都能执行程序，不要让不信任的人访问
 import fs from 'node:fs'
 import http from 'node:http'
@@ -6,7 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import {assets, createBridge} from './bridge.mjs'
 
-const rpc = path.resolve(process.argv[2] ?? 'Build/bin/rpc')
+const rpc = path.resolve(process.argv[2] ?? 'Build/bin/rpc-rp')
 const root = path.resolve(process.argv[3] ?? fs.mkdtempSync(path.join(os.tmpdir(), 'rp-')))
 let page = null    // 显示着的网页，只有最后打开的有效
 let early = []     // 网页连接之前的通知

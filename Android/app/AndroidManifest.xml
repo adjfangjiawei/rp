@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 导出的独立应用的清单模板：包名和应用名是定长的占位符，导出时在手机上原地替换（见 java/rp/ide/ApkBuilder.java，各占位的长度不能改） -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="rp.app.0000000000000000"
+    android:versionCode="1"
+    android:versionName="1.0">
+
+    <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="34" />
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <application
+        android:allowBackup="true"
+        android:extractNativeLibs="true"
+        android:icon="@drawable/icon"
+        android:label="应用名占位符0000000000"
+        android:theme="@style/App"
+        android:usesCleartextTraffic="true">
+
+        <activity
+            android:name="rp.ide.AppActivity"
+            android:exported="true"
+            android:label="应用名占位符0000000000"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+    </application>
+</manifest>

@@ -184,6 +184,39 @@ namespace rp {
 
     Prebuilt::Prebuilt(const std::string& source, std::vector<RpEntry> entries) { prebuilt()[source] = std::move(entries); }
 
+    // 编入程序的桥在程序加载时登记自己：动态库只能用宿主导出的 rp_* 符号，见 Backend.h
+    extern "C" void rp_prebuilt_register(const char* source, std::size_t size, const RpEntry* entries, std::size_t count) {
+        prebuilt()[{source, size}] = {entries, entries + count};
+    }
+
+    bool isPrebuilt(const std::string& source) {
+        const auto found = prebuilt().find(source);
+        if (found == prebuilt().end()) return false;
+        for (const RpEntry entry : found->second) if (entry) return true;
+        return false;
+    }
+
+    std::string bridgeSource(const CppBlock& block) {
+        std::string code = block.text + "\n#line 1 \"bridge\"\n";
+        std::string entries;
+        for (size_t i = 0; i < block.functions.size(); ++i) {
+            const CppFunction& function = block.functions[i];
+            if (function.isTemplate || function.isDeduced) {
+                entries += "nullptr, ";  // 模板和参数类型不定的只能按调用编译，见 Native::compile
+            } else {
+                code += cppEntry(function, i, "", true, "");
+                entries += "rp_call_" + std::to_string(i) + ", ";
+            }
+        }
+        // 原文放进 C++ 字符串字面量；选一个不出现在原文中的定界符。登记走 rp_prebuilt_register（见上面），动态库加载时执行
+        std::string delimiter = "rplib";
+        for (int suffix = 0; block.source.find(")" + delimiter + "\"") != std::string::npos; ++suffix) delimiter = "rplib" + std::to_string(suffix);
+        const std::string literal = "R\"" + delimiter + "(" + block.source + ")" + delimiter + "\"";
+        code += "static const RpEntry rp_entries_block[] = {" + entries + "};\n";
+        code += "[[maybe_unused]] static const bool rp_registered_block = [] { rp_prebuilt_register(" + literal + ", sizeof(" + literal + ") - 1, rp_entries_block, sizeof(rp_entries_block) / sizeof(rp_entries_block[0])); return true; }();\n";
+        return code;
+    }
+
     Value Native::create(std::shared_ptr<const CppBlock> block) {
         Native native;
         native.index = block->functions.size() == 1 ? 0 : whole;

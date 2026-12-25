@@ -65,6 +65,15 @@ namespace rp {
         Prebuilt(const std::string& source, std::vector<RpEntry> entries);
     };
 
+    // 这个块的原文是否已经由宿主预编译（标准库的）。已经预编译的块不必再编入程序
+    bool isPrebuilt(const std::string& source);
+
+    // 为编译出的程序准备一个块的桥源码：块的代码、固定参数函数的入口和一条登记（rp_prebuilt_register）。
+    // 它与 rp 代码生成的 IR 一起编入程序（后端连接时编译，见 Backend.h），执行时直接用其中的函数；
+    // 模板和参数类型不定的函数在登记中为空，仍由运行时编译。前面要放 Bridge.h 的内容（rp::cppBridge）
+    // 和 rp_prebuilt_register 的声明，编译时加上 -DRP_LIBRARY，使入口只在本翻译单元内可见
+    std::string bridgeSource(const CppBlock& block);
+
     // rp 的值：整个 extern "cpp"{…}，其中的一个函数，或已特化的函数。只有一个函数时，前两者相同
     struct Native {
         using Entry = RpEntry;

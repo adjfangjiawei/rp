@@ -9,6 +9,7 @@
 #include "Backend.h"
 #include "CodeGenerator.h"
 #include "Compiled.h"
+#include "Cpp.h"
 #include "Interpreter.h"
 #include "LiveOutput.h"
 #include "Parser.h"
@@ -56,13 +57,23 @@ namespace {
         if (!target) throw std::runtime_error("无法写入文件 " + path);
     }
 
-    void compile(const std::string& ir, const Options& options) {
+    // extern "cpp" 的块编入程序。宿主已经预编译的（标准库）不用再编，执行时在宿主的预编译中找
+    std::vector<rp::backend::Bridge> bridgesOf(const std::vector<std::shared_ptr<const rp::CppBlock>>& blocks) {
+        std::vector<rp::backend::Bridge> bridges;
+        for (const auto& block : blocks) {
+            if (rp::isPrebuilt(block->source)) continue;
+            bridges.push_back({rp::bridgeSource(*block), block->flags, block->directory});
+        }
+        return bridges;
+    }
+
+    void compile(const std::string& ir, const Options& options, const std::vector<std::shared_ptr<const rp::CppBlock>>& blocks) {
         const std::filesystem::path output = options.output;
         const std::string kind = output.extension().string();
         if (kind == ".ll") return write(options.output, ir);
         if (kind == ".o") return rp::backend::compile(ir, output, options.level);
-        if (kind == ".so") return rp::backend::buildShared(ir, output, options.level);
-        rp::backend::buildProgram(ir, output, options.level);
+        if (kind == ".so") return rp::backend::buildShared(ir, output, options.level, bridgesOf(blocks));
+        rp::backend::buildProgram(ir, output, options.level, bridgesOf(blocks));
     }
 
     int execute(const Options& options, rp::Sources& sources) {
@@ -74,9 +85,10 @@ namespace {
             rp::Interpreter(std::cout).run(program);
             return 0;
         }
-        const std::string ir = rp::generateIR(program, sources);
+        std::vector<std::shared_ptr<const rp::CppBlock>> blocks;
+        const std::string ir = rp::generateIR(program, sources, &blocks);
         if (!options.output.empty()) {
-            compile(ir, options);
+            compile(ir, options, blocks);
             return 0;
         }
         if (options.emit) {

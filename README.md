@@ -41,21 +41,21 @@ cmake -S . -B Build && cmake --build Build
 ctest --test-dir Build
 ```
 
-LLVM 不在默认的位置时，用 `-DLLVM_DIR=目录` 指定 `LLVMConfig.cmake` 所在的目录。没有 LLVM 时加上 `-DRP_LLVM=OFF`，得到的 `rpc` 只能解释执行和生成 IR；此时有 `clang++` 才会构建 `rpc-rp`（可用 `-DRP_CLANG=路径` 指定）。
+LLVM 不在默认的位置时，用 `-DLLVM_DIR=目录` 指定 `LLVMConfig.cmake` 所在的目录。没有 LLVM 时加上 `-DRP_LLVM=OFF`，此时编译 IR 改用外部的 `clang++`（可用 `-DRP_CLANG=路径` 指定编译器的程序，运行时用环境变量 `RP_CLANG` 指定），`rpc` 还能用解释器执行；有 `clang++` 才会构建 `rpc-rp`。
 
 ## 运行
 
 ```bash
-./Build/bin/rpc Example/demo.rp        # 编译后执行，结果留在缓存中，下次不必再编译
-./Build/bin/rpc Example/demo.rp -o demo && ./demo   # 可以独立执行的程序，需要系统中有 C++ 编译器用来链接
-./Build/bin/rpc Example/词频统计.rp
-./Build/bin/rpc Example/模块.rp        # 用到 Example/几何.rp
-./Build/bin/rpc Example/工作簿.rp      # 在当前目录生成 成绩.xlsx
-./Build/bin/rpc Example/图像.rp        # 在当前目录生成 图像.png
-./Build/bin/rpc Example/界面.rp        # 在浏览器中显示
-./Build/bin/rpc Example/网页服务.rp    # http://127.0.0.1:8080/
-./Build/bin/rpc 主.rp 甲.rp 乙.rp      # 几个文件一起编译，主.rp 直接使用 甲.函数()，不必写 import
-./Build/bin/rpc Example/混编.rp        # 使用 C++ 的函数，需要系统中有 C++ 编译器
+./Build/bin/rpc-rp Example/demo.rp        # 编译后执行，结果留在缓存中，下次不必再编译
+./Build/bin/rpc-rp Example/demo.rp -o demo && ./demo   # 可以独立执行的程序，需要系统中有 C++ 编译器用来链接
+./Build/bin/rpc-rp Example/词频统计.rp
+./Build/bin/rpc-rp Example/模块.rp        # 用到 Example/几何.rp
+./Build/bin/rpc-rp Example/工作簿.rp      # 在当前目录生成 成绩.xlsx
+./Build/bin/rpc-rp Example/图像.rp        # 在当前目录生成 图像.png
+./Build/bin/rpc-rp Example/界面.rp        # 在浏览器中显示
+./Build/bin/rpc-rp Example/网页服务.rp    # http://127.0.0.1:8080/
+./Build/bin/rpc-rp 主.rp 甲.rp 乙.rp      # 几个文件一起编译，主.rp 直接使用 甲.函数()，不必写 import
+./Build/bin/rpc-rp Example/混编.rp        # 使用 C++ 的函数，需要系统中有 C++ 编译器
 ```
 
 `-o` 后的文件名决定得到什么：`.ll` 是 LLVM IR，`.o` 是目标文件，`.so` 可以用 `rpc` 或小得多的 `rprun` 执行，其余是独立的程序。`-O0` 到 `-O3` 是优化的程度。`--interpret` 不编译，由解释器执行；输出、错误信息和退出码都相同。
@@ -66,8 +66,10 @@ LLVM 不在默认的位置时，用 `-DLLVM_DIR=目录` 指定 `LLVMConfig.cmake
 
 像 Python 有 CPython 和 PyPy，rp 的可执行程序也有两个版本，用法相同，对同一个程序生成的 LLVM IR 逐字节相同：
 
-- `rpc`：用 C++ 写，在 `Source/Frontend/Cpp`。另外还有解释器（`--interpret`）。
-- `rpc-rp`：用 rp 写，在 `Source/Frontend/Rp`，不含上一个版本的代码。先由 `rpc` 编译出 `rpc-rp0`，再由 `rpc-rp0` 编译出 `rpc-rp`，所以它是由自己编译的。编译得比 `rpc` 慢，小程序约 1 秒。
+- `rpc`：用 C++ 写，在 `Source/Frontend/Cpp`。另外还有解释器（`--interpret`，只有这个版本有）。
+- `rpc-rp`：用 rp 写，在 `Source/Frontend/Rp`，不含上一个版本的代码。先由 `rpc` 编译出 `rpc-rp0`，再由 `rpc-rp0` 编译出 `rpc-rp`，所以它是由自己编译的。编译得比 `rpc` 慢，小程序约 1 秒，编译自己要十几秒。它没有解释器，只能编译后执行。
+
+日常使用默认的是 `rpc-rp`：电脑上如此，安卓版的 IDE 里也是它（`librpc-rp.so`，与 `libLLVM.so` 一起装进 APK，见[安卓说明](Android/README.md)）；`rpc` 主要用在自举的第一级、两个版本的对照测试，以及没有 LLVM 时的解释执行。两个版本共用运行时和后端，对同一个程序生成的 LLVM IR 逐字节相同，因此不必区分。
 
 两者都是前端，只负责把源码变成 LLVM IR；IR 之后的步骤是后端，直接使用 LLVM，两个版本共用：
 
@@ -83,14 +85,14 @@ LLVM 不在默认的位置时，用 `-DLLVM_DIR=目录` 指定 `LLVMConfig.cmake
 
 ## 安卓版 IDE
 
-[Android](Android) 是手机上的 rp 编辑器，写好后直接在手机上运行，不需要联网或电脑。可以把几个文件作为一个项目，也可以用 rp 写[插件](docs/插件.md)；编辑器本身也是 rp 程序。用法和构建方法见[说明](Android/README.md)。
+[Android](Android) 是手机上的 rp 编辑器，写好后直接在手机上运行，不需要联网或电脑。可以把几个文件作为一个项目，也可以用 rp 写[插件](docs/插件.md)；编辑器本身也是 rp 程序，手机上编译后运行。用法和构建方法见[说明](Android/README.md)。
 
 ## LLVM IR
 
 两个版本都自己生成文本形式的 IR。循环、分支和 64 位整数运算直接用 IR 表示，其余的值（实数、字符串、JSON、元组、集合等）和变量存取调用运行时库；整数运算溢出或变量不是整数时也转到运行时库。IR 也可以自己编译，与 `librpruntime.a` 链接：
 
 ```bash
-./Build/bin/rpc --emit-llvm Example/demo.rp -o demo.ll   # 不写 -o 时输出到标准输出
+./Build/bin/rpc-rp --emit-llvm Example/demo.rp -o demo.ll   # 不写 -o 时输出到标准输出
 clang++ -O2 demo.ll Build/librpruntime.a -o demo
 ```
 
