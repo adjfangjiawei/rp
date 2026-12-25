@@ -992,7 +992,7 @@ namespace rp {
                                {out, type, line(expr.location), column(expr.location)});
                 } else if (auto* created = std::get_if<NewExpr>(&expr.node)) {
                     evaluate(*created->operand, out);
-                    call("rp_new", {out, row, col});
+                    this->call("rp_new", {out, row, col});
                 } else if (auto* address = std::get_if<AddressExpr>(&expr.node)) {
                     const bool isPath = std::holds_alternative<Path>(address->operand->node);
                     if (isPath) {
@@ -1000,7 +1000,7 @@ namespace rp {
                     } else {
                         evaluate(*address->operand, out);
                     }
-                    call(isPath ? "rp_address_path" : "rp_address_value", {out, row, col});
+                    this->call(isPath ? "rp_address_path" : "rp_address_value", {out, row, col});
                 } else if (auto* array = std::get_if<ArrayExpr>(&expr.node)) {
                     evaluateArray(*array, out, false);
                 } else {
