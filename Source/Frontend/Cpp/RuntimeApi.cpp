@@ -251,6 +251,7 @@ void rp_variable(Operand* out, const Path* path) {
 void rp_variable_copy(Operand* out, const Path* path) {
     clear(*out);
     out->storage = *path;
+    out->storage->cacheOrigin = path->cacheOrigin ? path->cacheOrigin : const_cast<Path*>(path);
 }
 
 void rp_index(Operand* variable, long long position, Operand* index, int line, int column) {
@@ -314,7 +315,7 @@ int rp_switch_matches(Operand* operand, Operand* candidate, int conditional, int
     if (conditional) {
         return Runtime::truth(value, at(line, column)) ? 1 : 0;
     }
-    return Runtime::truth(program->runtime.arithmetic(rp::BinaryOp::Equal, peekView(*operand), value, at(line, column)), at(line, column));
+    return program->runtime.switchEqual(peekView(*operand), value, at(line, column)) ? 1 : 0;
 }
 
 long long rp_range_bound(Operand* value, int line, int column) {

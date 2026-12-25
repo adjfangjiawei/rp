@@ -477,6 +477,9 @@ namespace rp {
             }
 
             // switch 操作数{case 表达式: 语句…}：第一个匹配的 case 执行，↓ 落入下一个
+            // case 的候选表达式：'|'/'||' 是候选之间的分隔符，在这里停下（优先级从 1 起），逐个与操作数相等比较
+            ExprPtr parseCaseCondition() { return isFlow(peek()) ? parseExpression() : parseBinary(1); }
+
             Stmt parseSwitch() {
                 next();  // switch
                 const Mode outerMode = std::exchange(mode, Mode::Branch);
@@ -491,10 +494,10 @@ namespace rp {
                     next();
                     SwitchStmt::Case instance;
                     const Mode before = std::exchange(mode, Mode::Branch);
-                    instance.conditions.push_back(parseExpression());
+                    instance.conditions.push_back(parseCaseCondition());
                     while (peek().is("||") || peek().is("|")) {  // case a || b: 任意一个与操作数相等即匹配
                         next();
-                        instance.conditions.push_back(parseExpression());
+                        instance.conditions.push_back(parseCaseCondition());
                     }
                     mode = before;
                     instance.conditional = instance.conditions.size() == 1 && isBooleanExpr(*instance.conditions.front());

@@ -908,7 +908,7 @@ scansameref a ↓,b ↓,r ↑{
     if r{while i:0→len(a[4]){if a[4][i]!=b[4][i]{r=0}}}
 }
 scansameconst a ↓,b ↓,r ↑{
-    r=0 if (type(a)==type(b))&&(a==b){r=1}
+    r=0 if type(a)==type(b){if a==b{r=1}}
 }
 
 scansettle{

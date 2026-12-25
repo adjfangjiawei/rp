@@ -101,8 +101,7 @@ namespace rp {
                     if (instance.conditional) {
                         matched = runtime.truth(candidate, condition->location);
                     } else {
-                        matched = runtime.truth(runtime.arithmetic(BinaryOp::Equal, operand, candidate, condition->location),
-                                                condition->location);
+                        matched = runtime.switchEqual(operand, candidate, condition->location);
                     }
                     if (matched) break;
                 }

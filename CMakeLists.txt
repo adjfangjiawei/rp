@@ -110,17 +110,18 @@ if(RP_EMIT_CLANG)
     # 支持代码分成 A/B 两个合并翻译单元编 IR（分组同下面无单独支持对象时的 RuntimeA/RuntimeB，互不依赖）：
     # 两份 IR 并行生成、并行编成原生对象，后端按模块逐个编译链接（compileIrModules），语义与单个合并模块相同；
     # 代价是两模块各带一份 weak_odr 模板实例，IR 总量略大。种子库里的原生对象直接由同一份 IR 编译：
-    # 前端只解析一次（实测 IR 到对象约 1.7s，而原生编译这组文件约 6.7s）。IR 带 -fPIC，编入用户程序时按位置无关代码生成，无语义差别
+    # 前端只解析一次（实测 IR 到对象约 1.7s，而原生编译这组文件约 6.7s）。IR 带 -fPIC，编入用户程序时按位置无关代码生成，无语义差别。
+    # 这两步用 -O2：种子对象同时被 rpc-rp0/rpc-rp 执行（解析与生成都在其中跑），-O0 时自举前端慢约 6 倍
     set(RP_SUPPORT_IRS ${CMAKE_BINARY_DIR}/support/RpSupportA.ll ${CMAKE_BINARY_DIR}/support/RpSupportB.ll)
     list(APPEND RP_SUPPORT_IR_FILES ${RP_SUPPORT_IRS})
     set(RP_SUPPORT_OBJECTS ${CMAKE_BINARY_DIR}/support/RpSupportA.o ${CMAKE_BINARY_DIR}/support/RpSupportB.o)
     foreach(rp_support_part A B)
         add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/support/RpSupport${rp_support_part}.ll
             COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/support
-            COMMAND ${RP_EMIT_CLANG} -std=c++20 -O0 -w -fPIC -DRP_BRIDGE_LIGHT=1 -emit-llvm -S -I${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp -I${CMAKE_SOURCE_DIR}/Source/Backend ${CMAKE_BINARY_DIR}/RpSupportUnity${rp_support_part}.cpp -o ${CMAKE_BINARY_DIR}/support/RpSupport${rp_support_part}.ll
+            COMMAND ${RP_EMIT_CLANG} -std=c++20 -O2 -w -fPIC -DRP_BRIDGE_LIGHT=1 -emit-llvm -S -I${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp -I${CMAKE_SOURCE_DIR}/Source/Backend ${CMAKE_BINARY_DIR}/RpSupportUnity${rp_support_part}.cpp -o ${CMAKE_BINARY_DIR}/support/RpSupport${rp_support_part}.ll
             DEPENDS ${CMAKE_BINARY_DIR}/RpSupportUnity${rp_support_part}.cpp ${RP_CPP_SUPPORT_SOURCES} ${RP_CPP_SUPPORT_HEADERS} VERBATIM)
         add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/support/RpSupport${rp_support_part}.o
-            COMMAND ${RP_EMIT_CLANG} -O0 -fPIC -c ${CMAKE_BINARY_DIR}/support/RpSupport${rp_support_part}.ll -o ${CMAKE_BINARY_DIR}/support/RpSupport${rp_support_part}.o
+            COMMAND ${RP_EMIT_CLANG} -O2 -fPIC -c ${CMAKE_BINARY_DIR}/support/RpSupport${rp_support_part}.ll -o ${CMAKE_BINARY_DIR}/support/RpSupport${rp_support_part}.o
             DEPENDS ${CMAKE_BINARY_DIR}/support/RpSupport${rp_support_part}.ll VERBATIM)
     endforeach()
     set_source_files_properties(${RP_SUPPORT_OBJECTS} PROPERTIES GENERATED TRUE)
@@ -251,11 +252,13 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND NOT MSVC AND NOT CMAKE_CROSSCOMPIL
     foreach(rp_pch_source
         Source/Frontend/Cpp/Lexer.cpp
         ${CMAKE_BINARY_DIR}/RpUnityParser.cpp Source/Frontend/Cpp/CodeGenerator.cpp Source/Frontend/Cpp/Interpreter.cpp
-        ${CMAKE_BINARY_DIR}/RpUnityCodegenFull.cpp
-        ${CMAKE_BINARY_DIR}/RpUnityRuntimeA.cpp ${CMAKE_BINARY_DIR}/RpUnityRuntimeB.cpp)
+        ${CMAKE_BINARY_DIR}/RpUnityCodegenFull.cpp)
         set_property(SOURCE ${rp_pch_source} PROPERTY COMPILE_OPTIONS -include-pch ${RP_SEED_PCH})
     endforeach()
     set_property(SOURCE ${CMAKE_BINARY_DIR}/SupportIR.cpp APPEND PROPERTY COMPILE_OPTIONS -include-pch ${RP_SEED_PCH})
+    # 无单独支持对象时，运行时翻译单元（Value/Runtime/RuntimeApi）是种子前端实际执行的代码，与支持 IR 一样用 -O2，
+    # 不用按 -O0 建的种子预编译头
+    set_property(SOURCE ${CMAKE_BINARY_DIR}/RpUnityRuntimeA.cpp ${CMAKE_BINARY_DIR}/RpUnityRuntimeB.cpp PROPERTY COMPILE_OPTIONS -O2)
     foreach(rp_pch_source Source/Frontend/Cpp/Main.cpp Source/Frontend/Cpp/Run.cpp)
         set_property(SOURCE ${rp_pch_source} PROPERTY COMPILE_OPTIONS -fPIC -include-pch ${RP_SEED_PCH})
     endforeach()
@@ -269,7 +272,7 @@ endif()
 if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND NOT MSVC AND NOT CMAKE_CROSSCOMPILING AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
     set(RP_NATIVE_PCH ${CMAKE_BINARY_DIR}/RpNativePch.h.pch)
     add_custom_command(OUTPUT ${RP_NATIVE_PCH}
-        COMMAND ${CMAKE_CXX_COMPILER} -std=c++20 -O0 -fPIC -DNDEBUG -x c++-header
+        COMMAND ${CMAKE_CXX_COMPILER} -std=c++20 -O2 -fPIC -DNDEBUG -x c++-header
             -I${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp -I${CMAKE_SOURCE_DIR}/Source/Backend
             ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/NativePch.h -o ${RP_NATIVE_PCH}
         DEPENDS ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/NativePch.h ${RP_CPP_SUPPORT_HEADERS} VERBATIM)
@@ -336,7 +339,7 @@ function(add_rp_program target compiler main)
     endif()
     set_target_properties(${target}-native PROPERTIES POSITION_INDEPENDENT_CODE ON)
     if(NOT MSVC AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
-        target_compile_options(${target}-native PRIVATE -O0)
+        target_compile_options(${target}-native PRIVATE -O2)
     endif()
     add_executable(${target} $<TARGET_OBJECTS:${target}-native>)
     set_target_properties(${target} PROPERTIES LINKER_LANGUAGE CXX)

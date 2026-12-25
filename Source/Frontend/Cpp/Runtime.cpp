@@ -852,13 +852,21 @@ namespace rp {
 
     bool Runtime::truth(const Value& value, Location location) { return isTrue(value, location); }
 
+    bool Runtime::switchEqual(const Value& lhs, const Value& rhs, Location location) {
+        const bool leftBool = std::holds_alternative<bool>(lhs.data), rightBool = std::holds_alternative<bool>(rhs.data);
+        const bool leftNumber = std::holds_alternative<long long>(lhs.data) || std::holds_alternative<double>(lhs.data);
+        const bool rightNumber = std::holds_alternative<long long>(rhs.data) || std::holds_alternative<double>(rhs.data);
+        if ((leftBool && rightNumber) || (rightBool && leftNumber)) return false;
+        return truth(arithmetic(BinaryOp::Equal, lhs, rhs, location), location);
+    }
+
     long long Runtime::rangeBound(const Value& value, Location location) {
         auto* integer = std::get_if<long long>(&value.data);
         if (!integer) throw Error(location, std::string("循环范围必须是整数，不能是") + value.typeName());
         return *integer;
     }
 
-    Runtime::Runtime(std::ostream& output) : output(output), epoch(nextEpoch()) {
+    Runtime::Runtime(std::ostream& output) : output(output), epoch(nextEpoch()), generation(epoch) {
         char here = 0;
         stack = reinterpret_cast<std::intptr_t>(&here);
         current = this;
@@ -1372,10 +1380,13 @@ namespace rp {
 
     bool Runtime::beginLocals(Scope* scope) {
         saved.push_back({{}, frames.size(), scope});
-        ++savedVersion;
         ++localizing;
         if (!scope) return false;
-        invalidate();
+        // 没有语句静态变量的层不会遮蔽任何路径缓存，savedVersion 与 epoch 都不必失效
+        if (!scope->statics.empty()) {
+            ++savedVersion;
+            invalidate();
+        }
         return scope->start();
     }
 
@@ -1385,6 +1396,7 @@ namespace rp {
     }
 
     void Runtime::restoreLocals() {
+        const bool changed = !saved.back().entries.empty() || (saved.back().scope && !saved.back().scope->statics.empty());
         for (Locals::Entry& entry : saved.back().entries) {
             if (entry.cell) {
                 (*entry.scope)[entry.name] = std::move(entry.cell);
@@ -1393,8 +1405,10 @@ namespace rp {
             }
         }
         saved.pop_back();
-        ++savedVersion;
-        invalidate();
+        if (changed) {
+            ++savedVersion;
+            invalidate();
+        }
     }
 
     // 各个 Runtime 之间也不重复
@@ -1442,10 +1456,62 @@ namespace rp {
     }
 
     Ref* Runtime::findVariable(const Path& path) {
-        if (path.epoch == epoch) return *path.cached ? path.cached : nullptr;
+        auto syncOrigin = [&]() {
+            Path* origin = path.cacheOrigin;
+            if (origin && origin != &path) {
+                origin->cached = path.cached;
+                origin->epoch = path.epoch;
+                origin->cachedKind = path.cachedKind;
+                origin->cachedFrame = path.cachedFrame;
+                origin->cachedScope = path.cachedScope;
+                origin->cachedSelf = path.cachedSelf;
+                origin->savedVersion = path.savedVersion;
+                origin->cachedGeneration = path.cachedGeneration;
+                origin->savedDepth = path.savedDepth;
+                origin->cachedNegativeKind = path.cachedNegativeKind;
+                origin->cachedNegativeMap = path.cachedNegativeMap;
+            }
+        };
+        if (path.cachedGeneration == generation && path.epoch == epoch) return *path.cached ? path.cached : nullptr;
         // 解析到全局、静态或字段的变量只与当时的作用域和 self 有关，
         // 同一作用域里没有被语句块的静态变量挡住时可直接用缓存
-        if (path.cached && path.cachedKind) {
+        if (path.cachedKind == 6 && path.cachedGeneration == generation) {
+            // 负缓存：上次解析没找到。作用域链的成员集合不变，savedVersion 未变时只需在解析到的表里再查一次
+            bool ok = false;
+            if (!frames.empty()) {
+                const Frame& frame = frames.back();
+                if (path.cachedNegativeKind == 3) {
+                    const auto held = path.cachedSelf.lock();
+                    ok = path.cachedScope == frame.scope && held && held.get() == frame.self.get();
+                } else if (path.cachedNegativeKind != 3) ok = path.cachedNegativeKind == 4 || path.cachedScope == frame.scope;
+            } else ok = path.cachedScope == nullptr && path.cachedNegativeKind != 3 && path.cachedNegativeKind != 5;
+            if (ok && (path.savedVersion != savedVersion || path.savedDepth != frames.size())) {
+                for (auto level = saved.rbegin(); level != saved.rend() && level->depth == frames.size(); ++level) {
+                    if (level->scope && level->scope->statics.count(path.name)) { ok = false; break; }
+                }
+                if (ok) {
+                    path.savedVersion = savedVersion;
+                    path.savedDepth = frames.size();
+                }
+            }
+            if (ok) {
+                const Variables* map = nullptr;
+                switch (path.cachedNegativeKind) {
+                    case 1: case 4: map = &globals; break;
+                    case 2: map = static_cast<const Variables*>(path.cachedNegativeMap); break;
+                    case 3: map = &frames.back().self->fields; break;
+                    case 5: map = &frames.back().locals; break;
+                    default: break;
+                }
+                if (map) {
+                    auto it = map->find(path.name);
+                    if (it == map->end() || !it->second) {
+                        syncOrigin();
+                        return nullptr;
+                    }
+                }
+            }
+        } else if (path.cached && path.cachedKind && path.cachedGeneration == generation) {
             bool ok = path.cachedKind == 4;
             if (!ok && !frames.empty()) {
                 const Frame& frame = frames.back();
@@ -1481,25 +1547,39 @@ namespace rp {
                         path.savedDepth = frames.size();
                     }
                 }
-                if (ok) return path.cached;
+                if (ok) { syncOrigin(); return path.cached; }
             }
         }
         Variables& scope = scopeOf(path.name);
         auto it = scope.find(path.name);
         if (it == scope.end() || !it->second) {
             // 不更新 epoch：epoch 命中时要求缓存槽非空，见上
-            path.cachedKind = 0;
-            path.cachedFrame = 0;
-            path.cachedScope = nullptr;
+            path.cachedKind = 6;
+            path.cachedGeneration = generation;
+            path.cachedFrame = frames.empty() ? 0 : frames.back().id;
+            path.cachedScope = frames.empty() ? nullptr : frames.back().scope;
             path.cachedSelf.reset();
+            path.savedVersion = savedVersion;
+            path.savedDepth = frames.size();
+            if (!path.name.empty() && path.name.back() == '#') { path.cachedNegativeKind = 4; path.cachedNegativeMap = nullptr; }
+            else if (&scope == &globals) { path.cachedNegativeKind = 1; path.cachedNegativeMap = nullptr; }
+            else if (!frames.empty() && &scope == &frames.back().locals) { path.cachedNegativeKind = 5; path.cachedNegativeMap = nullptr; }
+            else if (!frames.empty() && frames.back().self && &scope == &frames.back().self->fields) { path.cachedNegativeKind = 3; path.cachedNegativeMap = nullptr; path.cachedSelf = frames.back().self; }
+            else { path.cachedNegativeKind = 2; path.cachedNegativeMap = &scope; }
+            if (it != scope.end()) { path.cached = &it->second; path.epoch = epoch; }
+            else path.epoch = ~0ULL;  // 键不在解析到的表里，不能用 epoch 命中（可能后来被创建）
+            syncOrigin();
             return nullptr;
         }
         path.cached = &it->second;  // 元素的地址在移除之前不变
         path.epoch = epoch;
+        path.cachedGeneration = generation;
         path.cachedKind = 0;
         path.cachedFrame = 0;
         path.cachedScope = nullptr;
         path.cachedSelf.reset();
+        path.cachedNegativeKind = 0;
+        path.cachedNegativeMap = nullptr;
         if (!path.name.empty() && path.name.back() == '#') {
             path.cachedKind = 4;
         } else if (&scope == &globals) {
@@ -1527,6 +1607,7 @@ namespace rp {
                 }
             }
         }
+        syncOrigin();
         return path.cached;
     }
 
@@ -2114,6 +2195,7 @@ namespace rp {
             return setIndex(segment, value, location);
         }
         segment.index = nullptr;
+        segment.fieldType = nullptr;
         if (auto* text = std::get_if<std::string>(&index.data)) {
             segment.kind = Segment::Key;
             segment.numbered = false;
@@ -2175,7 +2257,16 @@ namespace rp {
         if (Struct* instance = container.instance()) {
             const StructType& type = *instance->type;
             if (segment.kind != Segment::Word) throw Error(location, "结构体 " + type.name + " 的变量应写作 '.名字'");
-            const StructType::Field* field = type.findField(segment.text);
+            const StructType::Field* field = nullptr;
+            if (segment.fieldType == instance->type && segment.fieldIndex < type.fields.size() && type.fields[segment.fieldIndex].name == segment.text)
+                field = &type.fields[segment.fieldIndex];
+            else {
+                field = type.findField(segment.text);
+                if (field) {
+                    segment.fieldType = instance->type;
+                    segment.fieldIndex = static_cast<size_t>(field - type.fields.data());
+                }
+            }
             if (!field) throw Error(location, "结构体 " + type.name + " 没有变量 '" + segment.text + "'");
             if (!field->isPublic && field->owner != currentType()) {
                 throw Error(location, "'" + segment.text + "' 是结构体 " + field->owner->name + " 的私有变量");

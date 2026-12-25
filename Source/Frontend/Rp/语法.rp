@@ -741,8 +741,8 @@ struct 解析{
         while signs[p]!="}"{
             if kinds[p]=="尾"{fail("switch 中应为 'case 表达式:' 或 '}'")}
             if words[p]!="case"{fail("switch 中应为 'case 表达式:'")}
-            p↑ mode=2 conds=[expression()]
-            while (signs[p]=="||")||(signs[p]=="|"){p↑ conds←←←expression()}
+            p↑ mode=2 conds=[binary(1)]
+            while (signs[p]=="||")||(signs[p]=="|"){p↑ conds←←←binary(1)}
             mode=m conditional=0 if len(conds)==1{conditional=isbooleanexpr(conds[0])}
             expect(":")
             cases←←←[conds,conditional,switchbody()]
@@ -760,12 +760,12 @@ struct 解析{
             else{r←←←statement()}
         }
     }
-    // case 只有一个表达式且它是布尔表达式时按真值匹配（比较，或 + - * 组合起来的）
+    // case 只有一个表达式且它是布尔表达式时按真值匹配（比较，或 + - * && || 组合起来的）
     isbooleanexpr id ↓,r ↑{
         t=树.nodes[id] r=0
         if t[0]=="比"{r=1}
         else t[0]=="算"{
-            if (t[4]=="+")||(t[4]=="-")||(t[4]=="*"){r=isbooleanexpr(t[5])&&isbooleanexpr(t[6])}
+            if (t[4]=="+")||(t[4]=="-")||(t[4]=="*")||(t[4]=="&&")||(t[4]=="||"){r=isbooleanexpr(t[5])&&isbooleanexpr(t[6])}
         }
     }
     // 尝试解析之前的状态，失败时恢复

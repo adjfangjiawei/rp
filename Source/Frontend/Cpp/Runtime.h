@@ -74,6 +74,8 @@ namespace rp {
         Value arithmetic(BinaryOp op, const Value& lhs, const Value& rhs, Location location);
         Value negate(const Value& value, Location location);
         static bool truth(const Value& value, Location location);
+        // switch 匹配的相等比较：布尔与数值不合时视为不相等，而不是像 == 那样报错
+        bool switchEqual(const Value& lhs, const Value& rhs, Location location);
         static long long rangeBound(const Value& value, Location location);
 
         // 函数调用：依次求出各个参数，enter 之后执行函数体，再用 leave 返回
@@ -287,6 +289,7 @@ namespace rp {
         Variables globals;
         std::vector<std::vector<Ref*>> loops;  // 正在执行的各个循环，变量在 globals 或 Frame::locals 中的地址不变
         unsigned long long epoch;    // 移除变量或进出函数时更换，使各路径中的缓存失效
+        unsigned long long generation;  // 构造时定下、终身不变，与 epoch 取自同一个全局计数，各 Runtime 互不相同
         unsigned long long removals = 0;
         unsigned long long savedVersion = 0;  // 语句静态层的变化次数，路径缓存据此跳过已确认过的检查  // 移除变量的次数
 

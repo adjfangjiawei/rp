@@ -26,6 +26,9 @@ namespace rp {
         long long number = 0;                          // kind 为 Index 且下标已求值时直接放整数，免去 text 的转换
         bool numbered = false;
         std::string shown() const { return numbered ? std::to_string(number) : text; }  // 报错时显示的下标
+        // 结构体字段查找缓存：该段在某类型中的字段序号，避免每次按名字哈希查找；text 改变时由 setIndex 清掉
+        mutable const StructType* fieldType = nullptr;
+        mutable size_t fieldIndex = 0;
     };
 
     // 路径的段。段数不超过 4 时放在对象内，避免每次访问变量复制 Path 时分配，超过时与 vector 相同
@@ -144,8 +147,13 @@ namespace rp {
         mutable const void* cachedScope = nullptr;
         mutable std::weak_ptr<Struct> cachedSelf;  // 字段的宿主可能先没了，用弱引用持有
         mutable int cachedKind = 0;
+        // cachedKind==6（负缓存）时解析到的作用域类别：1 全局，2 静态表，3 字段，4 必全局，5 局部；2 时表在 cachedNegativeMap
+        mutable int cachedNegativeKind = 0;
+        mutable const void* cachedNegativeMap = nullptr;
         mutable unsigned long long savedVersion = 0;  // 上次确认没有被语句静态挡住时的 savedVersion 与帧深，两者不变时跳过检查
+        mutable unsigned long long cachedGeneration = 0;  // 缓存属于哪个 Runtime（标准库的 AST 跨程序共用，换 Runtime 后缓存作废）
         mutable unsigned long long savedDepth = 0;
+        mutable Path* cacheOrigin = nullptr;  // 本路径是副本(rp_variable_copy)时指向源槽位，解析结果回写过去
 
         bool hasComputedIndex() const {
             return std::any_of(segments.begin(), segments.end(), [](const Segment& s) { return s.index != nullptr; });
