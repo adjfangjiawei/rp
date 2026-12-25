@@ -4,11 +4,8 @@ import 接口
 import 树
 import 语法
 
-struct 字节↑值{
+struct 字节↑值.值{
     ↑
-
-    ↑ newbytesrep data ↓,first ↓,mapped ↓,r ↑{r={"#类":"bytes","data":data,"first":first,"mapped":mapped} r["#uid"]=nextserial()}
-
 
     ↑ setbyteplace place ↓,v ↓,loc ↓{
         b=place["cell"][0] pos=place["pos"]

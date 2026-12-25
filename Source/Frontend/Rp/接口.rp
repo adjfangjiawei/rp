@@ -36,6 +36,8 @@
     std::map<std::string, std::string> broken;  // 不是 UTF-8 的文件，rp 的字符串不能存放
 namespace compiler {
     std::map<std::string, std::string> broken;  // 不是 UTF-8 的文件，rp 的字符串不能存放
+    std::map<std::string, std::shared_ptr<const rp::EnumType>> enumtypes;
+    std::map<std::string, rp::Runtime::Type*> structtypes;
 
     std::vector<std::string> arguments() {
         std::ifstream file("/proc/self/cmdline", std::ios::binary);
@@ -76,7 +78,6 @@ namespace compiler {
         rp::report(std::cerr, {{path, found == broken.end() ? text : found->second}}, rp::Error({line, column, 0}, reason));
     }
 
-}
     // ---- 解释器（解释.rp）用的值操作 ----
     // rp::value 的句柄就是 rp::Value 本身（见 Host.cpp 的 unwrap），这里可以直接互转
     rp::Value& asValue(RpValue* handle) { return *reinterpret_cast<rp::Value*>(handle); }
@@ -274,12 +275,12 @@ namespace compiler {
     rp::value structvalue(const std::string& name, const rp::value& fields) {
         if (!structtypes.count(name)) {
             rp::value names = rp::value::array();
-            for (size_t i = 0; i < fields.size(); ++i) names.push() = fields.key(i).as<std::string>();
+            for (size_t i = 0; i < fields.size(); ++i) names.push() = fields.key(i);
             structof(name, names);
         }
         std::shared_ptr<rp::Struct> instance = rp::Runtime::create(structtypes[name]);
         for (size_t i = 0; i < fields.size(); ++i) {
-            const std::string key = fields.key(i).as<std::string>();
+            const std::string key = fields.key(i);
             instance->fields[key]->value = asValue(fields[key]);
         }
         return asHandle(rp::Value{instance});
@@ -288,7 +289,7 @@ namespace compiler {
     rp::value metaval(const rp::value& instance, const std::string& method) {
         const rp::Value& value = asValue(instance);
         if (!value.instance()) throw rp::error("meta{} 中应为结构体，不能是" + std::string(value.typeName()));
-        return asHandle(rp::Value{rp::Meta{value.instance(), method}});
+        return asHandle(rp::Value{rp::Meta{std::get<std::shared_ptr<rp::Struct>>(value.data), method}});
     }
 
     rp::value metainfo(const rp::value& value) {
@@ -432,5 +433,6 @@ namespace compiler {
         object->watch = std::make_unique<rp::Watch>(rp::Watch{*meta, asValue(id)});
     }
 
+}
 exportrp compiler::arguments, compiler::readsource, compiler::folder, compiler::report, compiler::cppblock, compiler::cppexports, compiler::cppmember, compiler::cppwrap, compiler::cppvalue, compiler::cpptext, compiler::cppidentity, compiler::cppname, compiler::cppform, compiler::cpppart, compiler::cppsetpart, compiler::cppcall, compiler::cppspecialize, compiler::foreigncall, compiler::librarycall, compiler::isstruct, compiler::isenum, compiler::isforeign, compiler::structname, compiler::foreignname, compiler::foreignid, compiler::vtypename, compiler::hosttext, compiler::hostequal, compiler::memberof, compiler::enumof, compiler::enuminfo, compiler::structof, compiler::structvalue, compiler::metaval, compiler::metainfo, compiler::watchedof, compiler::valfirst, compiler::ismapped, compiler::samehandle, compiler::bytesplice, compiler::byteset, compiler::bytefind, compiler::setof, compiler::tupleof, compiler::varkind, compiler::identityof, compiler::intval, compiler::dblval, compiler::boolval, compiler::strval, compiler::arrsize, compiler::arritem, compiler::objkey, compiler::structfields, compiler::mkarray, compiler::mkobj, compiler::setfirst, compiler::arrpush, compiler::objset, compiler::mkstruct, compiler::structset, compiler::hostbytes, compiler::cppwatch;
 }

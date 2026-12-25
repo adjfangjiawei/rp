@@ -174,7 +174,7 @@ pathwith name ↓,a ↓,line ↓,from ↓,row ↓,deref ↓,unsafe ↓,r ↑{
     if has(paths,k){r=paths[k]} else{
         if has(places,k)=0{
             places[k]="@.p"+str(count) count↑ globals←←←(places[k]+" = internal global ptr null\n")
-            before=preparing preparing=1 x=run("rp_path",[constant(name),size(name),line,from,deref,unsafe])
+            before=preparing preparing=1 x=run("rp_path",[constant(name),size(name),line,from,deref,unsafe,"0","0"])
             while i:0→len(a){run2("rp_segment",[x,str(a[i][0]),constant(a[i][1]),size(a[i][1])])}
             emit("store ptr "+x+", ptr "+places[k]) preparing=before
         }

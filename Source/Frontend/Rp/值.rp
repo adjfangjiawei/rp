@@ -4,7 +4,7 @@ import 接口
 import 树
 import 语法
 
-struct 值↑错误{
+struct 值↑错误.错误{
     ↑
     serial=0            // 编号分配
     cellserial=0        // 单元编号分配
@@ -98,7 +98,7 @@ struct 值↑错误{
 
 
     ↑ keytext v ↓,loc ↓,r ↑{
-        if iscontainer(v)||v==null{fail(loc,"键名不能是"+typenameof(v))}
+        if iscontainer(v)+(v==null){fail(loc,"键名不能是"+typenameof(v))}
         r=totext(v,loc)
     }
 
@@ -145,7 +145,7 @@ struct 值↑错误{
             nr={"#类":"struct","type":v["type"],"fields":newmap()} nr["#uid"]=nextserial() r=nr
             a=keys(v["fields"]) while i:0→len(a){if a[i]!="#编号"{r["fields"][a[i]]=copycell(v["fields"][a[i]],tok,depth+1,loc)}}
         } else k=="set"{
-            r=newset() r["items"]=slice(v["items"])
+            r=newset() r["items"]=slice(v["items"],0)
         } else k=="bytes"{
             if v["mapped"]{
                 r=newbytesrep(v["data"],v["first"],1) if has(v,"value"){r["value"]=v["value"]}
@@ -176,7 +176,7 @@ struct 值↑错误{
 
 
     ↑ tojsonitem v ↓,r ↑{
-        if kindof(v)=="tuple"{r=newarrv(0) r["items"]=slice(v["items"])} else{r=v}
+        if kindof(v)=="tuple"{r=newarrv(0) r["items"]=slice(v["items"],0)} else{r=v}
     }
 
     // ---- 相等 ----
@@ -240,7 +240,7 @@ struct 值↑错误{
                 if depth>1000{fail(loc,"JSON 嵌套过深")}
                 a["#比"]=tok
                 if len(a["members"])==len(b["members"]){
-                    r=1 rest=slice(b["members"]) i=0
+                    r=1 rest=slice(b["members"],0) i=0
                     while i<len(a["members"]){
                         kt=keytext(a["members"][i][0][0],loc) found=-1 j=0
                         while (j<len(rest))*(found<0){
@@ -304,7 +304,7 @@ struct 值↑错误{
         else isstr(v){r=quotestr(v)}
         else k=="arr"{
             if has(v,"#vis"){r="[...]"} else{
-                if depth+1>1000{f"JSON 嵌套过深")}
+                if depth+1>1000{fail(loc,"JSON 嵌套过深")}
                 v["#vis"]=1 r="[" i=0 while i<len(v["items"]){if i{r=r+","} r=r+writejson(v["items"][i][0],depth+1,loc) i↑}
                 r=r+"]" kk="#vis" v→→→kk
             }
@@ -361,4 +361,35 @@ struct 值↑错误{
 
 
     ↑ setcell place ↓,cl ↓{s=place["slot"] if s[0]!="none"{s[1][s[2]]=cl} place["cell"]=cl}
+
+    ↑ newbytesrep data ↓,first ↓,mapped ↓,r ↑{r={"#类":"bytes","data":data,"first":first,"mapped":mapped} r["#uid"]=nextserial()}
+
+
+    ↑ subok a ↓,b ↓,r ↑{
+        r=[1,a-b]
+        if (b<0)*(a>9223372036854775807+b){r=[0,0]} else (b>0)*(a<-9223372036854775807-1+b){r=[0,0]}
+    }
+
+
+    ↑ addok a ↓,b ↓,r ↑{
+        r=[1,a+b]
+        if (b>0)*(a>9223372036854775807-b){r=[0,0]}
+        else (b<0)*(a<-9223372036854775807-1-b){r=[0,0]}
+    }
+
+    ↑ mulok a ↓,b ↓,r ↑{
+        r=[1,a*b]
+        if (a!=0)*(b!=0){
+            overflow=0
+            if a>0{
+                if b>0{overflow=a>9223372036854775807//b} else{overflow=b<(-9223372036854775807-1)//a}
+            } else{
+                if b>0{overflow=a<(-9223372036854775807-1)//b} else{overflow=a<9223372036854775807//b}
+            }
+            if overflow{r=[0,0]}
+        }
+    }
+
+
+    ↑ neutralop v ↓,r ↑{r=(v==none)+(isstr(v)*(v=="")>0)>0}
 }

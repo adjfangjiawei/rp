@@ -1,7 +1,10 @@
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <map>
+#include <stdexcept>
 #include <unordered_map>
 
 #include "Cpp.h"
@@ -460,8 +463,26 @@ namespace rp {
 
     const LibraryFunction* findLibrary(const std::string& name) {
         auto& registry = libraryRegistry();
-        const auto found = registry.find(name);
-        if (found == registry.end()) return nullptr;
+        auto found = registry.find(name);
+        if (found == registry.end()) {
+            // 编译后的程序在准备全局变量时就可能用标准库函数，那时还没有解析过任何程序来登记它们：
+            // 先把标准库文件的 extern 块登记一次（与库.rp 里 ensureLibrary 相同），登记过的不会重复加
+            static const bool loaded = [&] {
+                const std::filesystem::path directory = libraryDirectory();
+                for (const std::vector<std::string>* files : {&basicLibraryFiles, &extraLibraryFiles}) {
+                    for (const std::string& file : *files) {
+                        std::ifstream input(directory / file, std::ios::binary);
+                        if (!input) throw std::runtime_error("找不到标准库文件 " + (directory / file).string() + "，可以用环境变量 RP_LIBRARY_DIR 指定 Library 目录");
+                        const std::string source{std::istreambuf_iterator<char>(input), {}};
+                        registerLibraryText(source, directory.string());
+                    }
+                }
+                return true;
+            }();
+            (void)loaded;
+            found = registry.find(name);
+            if (found == registry.end()) return nullptr;
+        }
         LibraryEntry& entry = found->second;
         if (!entry.resolved) {
             entry.function.entry = entry.prototype.compile("", true, "", entry.prototype.block->location);

@@ -6,7 +6,7 @@ import 树
 import 语法
 import 运行时接口
 
-struct 运行↑支持{
+struct 运行↑支持.支持{
     ↑
     globals={}          // 函数外的变量 {名字:单元}
     frames=[]           // 正在执行的函数
@@ -39,45 +39,7 @@ struct 运行↑支持{
         }
     }
 
-
-    ↑ findfield ty ↓,name ↓,r ↑{
-        r=none i=0 while i<len(ty["fields"]){if ty["fields"][i][0]==name{r=ty["fields"][i]} i↑}
-    }
-
-
-    ↑ sametype a ↓,b ↓,r ↑{r=0 if (a==none)==(b==none){r=1 if a!=none{r=a["id"]==b["id"]}}}
-
-
-    ↑ currenttype r ↑{r=none if len(frames){r=frames[len(frames)-1]["scope"]["type"]}}
-
-
     ↑ currentself r ↑{r=none if len(frames){r=frames[len(frames)-1]["self"]}}
-
-
-    ↑ varscope name ↓,r ↑{
-        // 返回 [变量表,表种类]，种类：g 全局、l 局部、f 实例字段、s 专有
-        if ends(name,"#"){r=[globals,"g"]} else{
-            r=none i=len(saved)
-            while (r==none)*(i>0){ i↓ lv=saved[i] if (lv["depth"]==len(frames))*(lv["scope"]!=none)*has(lv["scope"]["staticnames"],name){r=[lv["scope"]["statics"],"s"]} }
-            if r==none{
-                if len(frames)==0{r=[globals,"g"]} else{
-                    fr=frames[len(frames)-1] sc=fr["scope"]
-                    if has(sc["staticnames"],name){r=[sc["statics"],"s"]}
-                    else (fr["self"]!=none)*has(sc["members"],name){r=[fr["self"]["fields"],"f"]}
-                    else has(sc["captured"],name){r=[sc["captured"][name]["statics"],"s"]}
-                    else has(sc["outer"],name){r=[globals,"g"]}
-                    else{r=[fr["locals"],"l"]}
-                }
-            }
-        }
-    }
-
-
-    ↑ mapcell m ↓,name ↓,r ↑{r=none if has(m,name){if type(m[name])=="数组"{r=m[name]}}}
-
-
-    ↑ findvar name ↓,r ↑{s=varscope(name) r=mapcell(s[0],name)}
-
 
     ↑ existsname name ↓,r ↑{r=findvar(name)!=none}
 
@@ -85,13 +47,6 @@ struct 运行↑支持{
 
 
     ↑ detach v ↓,loc ↓,r ↑{c=newcell(0) copyinto(c,newcell(v),loc) r=c[0]}
-
-
-    ↑ subok a ↓,b ↓,r ↑{
-        r=[1,a-b]
-        if (b<0)*(a>9223372036854775807+b){r=[0,0]} else (b>0)*(a<-9223372036854775807-1+b){r=[0,0]}
-    }
-
 
     ↑ checkkey cell ↓,v ↓,loc ↓{
         if len(cell[2])>0{
@@ -111,17 +66,7 @@ struct 运行↑支持{
 
     ↑ touchcell cell ↓,loc ↓{if cell[3]!=none{noteobj(cell[3][0],cell[3][1],loc)}}
 
-
-    ↑ noteobj obj ↓,key ↓,loc ↓{
-        if notifying==0{
-            same=0
-            if len(changes)>0{lc=changes[len(changes)-1] if (lc[0]["#uid"]==obj["#uid"])*(lc[1]==key){same=1}}
-            if same==0{changes←←←[obj,key,loc]}
-        }
-    }
-
-
-    ↑ syncnotes ↓{
+    ↑ syncnotes{
         if (len(changes)>0)*(notifying==0){
             todo=changes changes=[] notifying=1 i=0
             while i<len(todo){
@@ -143,39 +88,10 @@ struct 运行↑支持{
 
     // ---- 指针（对应 Runtime::followPointer/assignCell 等） ----
 
-
-    ↑ ensureptrfields cell ↓{while len(cell)<9{cell←←←0}}
-
-
-    ↑ celldepth cell ↓,r ↑{r=0 if len(cell)>7{r=cell[7]}}
-
-
     ↑ storevalueop cell ↓,v ↓,loc ↓{
         if (len(cell[2])==0)*(cell[3]==none){cell[0]=v} else{storecell(cell,v,loc)}
         cppdirty(cell)
     }
-
-
-    ↑ followpointerop cell ↓,steps ↓,r ↑{
-        r=cell i=0
-        while i<steps{
-            v=r[0]
-            if kindof(v)=="ptr"{
-                if v["target"]!=none{r=v["target"]}
-                else{
-                    fresh=newcell(none) r[0]={"#类":"ptr","target":fresh,"depth":v["depth"],"alloc":1} r=fresh
-                }
-            } else (v==none)*(celldepth(r)>0){
-                fresh=newcell(none) r[0]={"#类":"ptr","target":fresh,"depth":r[7],"alloc":1} r=fresh
-            } else{
-                fresh=newcell(v) r[0]={"#类":"ptr","target":fresh,"depth":1,"alloc":1}
-                if celldepth(r)<1{r[7]=1}
-                r=fresh
-            }
-            i↑
-        }
-    }
-
 
     ↑ assigncellop cell ↓,v ↓,loc ↓{
         ensureptrfields(cell)
@@ -194,20 +110,6 @@ struct 运行↑支持{
             storevalueop(followpointerop(cell,cell[7]),v,loc)
         }
     }
-
-
-    ↑ derefvalueop v ↓,loc ↓,r ↑{
-        r=v steps=0
-        while (kindof(r)=="ptr")*(steps<128){
-            if r["target"]==none{r=none steps=999}
-            else{
-                holder=newcell(r)
-                r=followpointerop(holder,r["depth"])[0]
-                steps↑
-            }
-        }
-    }
-
 
     ↑ declarepathop pth ↓{
         existed=locate(pth,0,0)["cell"]!=none
@@ -293,13 +195,13 @@ struct 运行↑支持{
     }
 
 
-    ↑ linkpath pth ↓,json ↓,r ↑{
+    ↑ linkpath pth ↓,jsn ↓,r ↑{
         live=none
         place=locate(pth,1,0)
         if place["byte"]{fail(pth["loc"],"单个字节不能绑定")}
         shareplace(place)
         cell=place["cell"]
-        if json{cell[1]=1 cell[0]=tojsonitem(cell[0])}
+        if jsn{cell[1]=1 cell[0]=tojsonitem(cell[0])}
         r=cell
     }
 
@@ -311,10 +213,10 @@ struct 运行↑支持{
         if key{forward=1}
         if locate(left,0,0)["cell"]!=none{forward=1}
         if forward{follower=right source=left} else{follower=left source=right}
-        json=0
-        if locate(follower,1,0)["json"]!=0{json=1}
-        if locate(source,1,0)["json"]!=0{json=1}
-        cell=linkpath(source,json)
+        jsn=0
+        if locate(follower,1,0)["json"]!=0{jsn=1}
+        if locate(source,1,0)["json"]!=0{jsn=1}
+        cell=linkpath(source,jsn)
         live=none
         place=locate(follower,1,0)
         if place["key"]{fail(follower["loc"],"bind 的右侧不能是键名")}
@@ -328,10 +230,10 @@ struct 运行↑支持{
     ↑ bindcellop pth ↓,cell ↓,v ↓{storecell(cell,v,pth["loc"]) syncnotes()}
 
 
-    ↑ membercellop v ↓,json ↓,r ↑{
+    ↑ membercellop v ↓,jsn ↓,r ↑{
         cell=reflected reflected=none
         if cell==none{cell=newcell(v)}
-        if json{cell[1]=1 cell[0]=tojsonitem(cell[0])}
+        if jsn{cell[1]=1 cell[0]=tojsonitem(cell[0])}
         r=cell
     }
 
@@ -449,10 +351,10 @@ struct 运行↑支持{
     }
 
 
-    ↑ endlodals ↓{saved[len(saved)-1]["active"]=0 localizing↓}
+    ↑ endlodals{saved[len(saved)-1]["active"]=0 localizing↓}
 
 
-    ↑ restorelocals ↓{
+    ↑ restorelocals{
         layer=saved[len(saved)-1]
         while i:0→len(layer["entries"]){
             e=layer["entries"][i]
@@ -460,51 +362,6 @@ struct 运行↑支持{
         }
         saved→→→
     }
-
-
-    ↑ localize name ↓{
-        if (localizing>0)*(ends(name,"#")==0){
-            s=varscope(name) scope=s[0] kind=s[1]
-            proceed=(kind=="g")+(kind=="l")+(kind=="f")
-            if proceed>0{
-                level=-1 idx=len(saved)-1 found=0
-                while (idx>=0)*(found==0){
-                    entries=saved[idx]["entries"] j=0
-                    while j<len(entries){
-                        if (entries[j][1]==name)*(接口.系统.samehandle(entries[j][0],scope)){found=1}
-                        j↑
-                    }
-                    if found==0{
-                        if saved[idx]["active"]{level=idx found=2}
-                        idx↓
-                    }
-                }
-                if level>=0{
-                    skip=0
-                    if (len(frames)>saved[level]["depth"])*(kind=="l"){skip=1}
-                    if (len(frames)>saved[level]["depth"])*(kind=="f"){
-                        if saved[level]["depth"]==0{skip=1}
-                        else{
-                            os=frames[saved[level]["depth"]-1]["self"]
-                            cs=frames[len(frames)-1]["self"]
-                            same=0
-                            if (os!=none)*(cs!=none){if os["#uid"]==cs["#uid"]{same=1}}
-                            if same==0{skip=1}
-                        }
-                    }
-                    if skip==0{
-                        cell=mapcell(scope,name)
-                        saved[level]["entries"][len(saved[level]["entries"])]=[scope,name,cell]
-                        if cell!=none{
-                            cp=newcell(0) copyinto(cp,cell,["",0,0])
-                            scope[name]=cp
-                        }
-                    }
-                }
-            }
-        }
-    }
-
 
     ↑ unwindto depth ↓,levels ↓,scratch ↓{
         again=1
@@ -572,10 +429,10 @@ struct 运行↑支持{
     }
 
 
-    ↑ beginloop ↓{loops←←←[]}
+    ↑ beginloop{loops←←←[]}
 
 
-    ↑ endloop ↓{loops→→→}
+    ↑ endloop{loops→→→}
 
 
     ↑ addfreshpth pth ↓{
@@ -597,7 +454,7 @@ struct 运行↑支持{
     }
 
 
-    ↑ nextturn ↓{
+    ↑ nextturn{
         if len(loops)>0{
             while i:0→len(loops[len(loops)-1]){e=loops[len(loops)-1][i] e[0][e[1]]=none}
         }
@@ -724,10 +581,10 @@ struct 运行↑支持{
             inv["kind"]="foreign"
             inv["foreign"]=value["value"]
         } else{
-            meta=(baseop!=none)*(kindof(value)=="meta")>0
-            if (meta==0)*(baseop!=none)*(name=="call")*(kindof(value)!="struct"){fail(loc,"只有函数才能调用，这里是"+typenameof(value))}
+            mtv=(baseop!=none)*(kindof(value)=="meta")>0
+            if (mtv==0)*(baseop!=none)*(name=="call")*(kindof(value)!="struct"){fail(loc,"只有函数才能调用，这里是"+typenameof(value))}
             enterreflect=0
-            if meta!=0{
+            if mtv!=0{
                 if name!="call"{enterreflect=1} else value["method"]==""{enterreflect=1}
             }
             if enterreflect{
@@ -744,7 +601,7 @@ struct 运行↑支持{
                 inv["meta"]=value
             } else{
                 selfv=none
-                if meta!=0{selfv=value["instance"]}
+                if mtv!=0{selfv=value["instance"]}
                 else baseop==none{
                     selfv=currentself()
                     if selfv==none{fail(loc,"global 语句在声明时执行，还没有实例，不能调用结构体的函数 '"+name+"'")}
@@ -757,7 +614,7 @@ struct 运行↑支持{
                     }
                 }
                 targetname=name
-                if meta!=0{targetname=value["method"]}
+                if mtv!=0{targetname=value["method"]}
                 starttype=selfv["type"]
                 if fixed!=none{starttype=fixed}
                 found=-1 intro=none cur=starttype
@@ -773,7 +630,7 @@ struct 运行↑支持{
                     fail(loc,"结构体 "+starttype["name"]+" 没有函数 '"+name+"'")
                 }
                 f=树.nodes[found]
-                if (meta==0)*(f[13]==0)*(sametype(intro,currenttype())==0){fail(loc,"'"+name+"' 是结构体 "+intro["name"]+" 的私有函数")}
+                if (mtv==0)*(f[13]==0)*(sametype(intro,currenttype())==0){fail(loc,"'"+name+"' 是结构体 "+intro["name"]+" 的私有函数")}
                 params=f[5] total=len(params) outputs=0 i=0
                 while i<total{if params[i][1]{outputs↑} i↑}
                 if (named==0)*(count!=total)*(count!=total-outputs){
@@ -934,10 +791,10 @@ struct 运行↑支持{
 
 
     ↑ metareflect inv ↓,r ↑{
-        meta=inv["meta"] inst=meta["instance"] ty=inst["type"] loc=inv["loc"]
+        mtv=inv["meta"] inst=mtv["instance"] ty=inst["type"] loc=inv["loc"]
         if inv["name"]=="name"{
             r=ty["name"]
-            if meta["method"]!=""{r=meta["method"]}
+            if mtv["method"]!=""{r=mtv["method"]}
         } else inv["name"]=="member"{
             arg=inv["values"][0]
             if isstr(arg)==0{fail(loc,"member() 的参数应为成员的名字，不能是"+typenameof(arg))}
@@ -969,15 +826,15 @@ struct 运行↑支持{
         } else{
             obj=newobjv()
             nm=ty["name"]
-            if meta["method"]!=""{nm=meta["method"]}
+            if mtv["method"]!=""{nm=mtv["method"]}
             addmember(obj,newmember(newcell("name"),newcell(nm),"",0))
-            if meta["method"]!=""{
+            if mtv["method"]!=""{
                 chain=[] cur=ty
                 while cur!=none{chain←←←cur cur=cur["base"]}
                 found=-1 ci=len(chain)-1
                 while ci>=0{
                     part=chain[ci]
-                    if has(part["methods"],meta["method"]){found=part["methods"][meta["method"]]}
+                    if has(part["methods"],mtv["method"]){found=part["methods"][mtv["method"]]}
                     ci↓
                 }
                 addmethodformop(obj,found)
@@ -1013,28 +870,6 @@ struct 运行↑支持{
     }
 
     // ---- 算术与比较（对应 Runtime.cpp 的 binary/arithmetic/raise/lower/shift 等） ----
-
-
-    ↑ addok a ↓,b ↓,r ↑{
-        r=[1,a+b]
-        if (b>0)*(a>9223372036854775807-b){r=[0,0]}
-        else (b<0)*(a<-9223372036854775807-1-b){r=[0,0]}
-    }
-
-
-    ↑ mulok a ↓,b ↓,r ↑{
-        r=[1,a*b]
-        if (a!=0)*(b!=0){
-            overflow=0
-            if a>0{
-                if b>0{overflow=a>9223372036854775807//b} else{overflow=b<(-9223372036854775807-1)//a}
-            } else{
-                if b>0{overflow=a<(-9223372036854775807-1)//b} else{overflow=a<9223372036854775807//b}
-            }
-            if overflow{r=[0,0]}
-        }
-    }
-
 
     ↑ infinited x ↓,r ↑{
         inf=运行时接口.系统.dblpow(10.0,400.0)
@@ -1082,10 +917,6 @@ struct 运行↑支持{
         else code==11{if a>b{r=1}}
         else{if a>=b{r=1}}
     }
-
-
-    ↑ neutralop v ↓,r ↑{r=(v==none)+(isstr(v)*(v=="")>0)>0}
-
 
     ↑ sethasop s ↓,v ↓,loc ↓,r ↑{
         serial↑ r=contains2(s["items"],v,loc,serial,0)
@@ -1575,7 +1406,7 @@ struct 运行↑支持{
             res=tp
         } else kindof(v)=="enum"{res=stepenumop(v,1)}
         else kindof(v)=="set"{
-            ns=newset() ns["items"]=slice(v["items"])
+            ns=newset() ns["items"]=slice(v["items"],0)
             res=newset() res["items"]=[ns]
         } else kindof(v)=="bytes"{res=binaryop(0,v,v,loc)}
         else isstr(v){
@@ -1596,7 +1427,7 @@ struct 运行↑支持{
         result=container
         if container==none{result=newarrv(0)}
         if kindof(result)=="tuple"{
-            res=newtuple() res["items"]=slice(result["items"]) i=0
+            res=newtuple() res["items"]=slice(result["items"],0) i=0
             while i<len(values){
                 res["items"][len(res["items"])]=newcell(values[i])
                 i↑
@@ -1661,7 +1492,7 @@ struct 运行↑支持{
                     }
                 if len(container["items"])==0{container["first"]=0}
             } else k=="tuple"{
-                items=slice(container["items"])
+                items=slice(container["items"],0)
                 if (haselement==0)*(len(items)>0){items→→→}
                 while i:0→len(values){
                     j=0 found=-1
@@ -2116,7 +1947,7 @@ struct 运行↑支持{
                     } else{
                         appendval(tp,readpath(state["target"]["pth"]))
                     }
-                    others=slice(amounts)
+                    others=slice(amounts,0)
                     if source!=none{others←←←[source,0]}
                     if len(others)==0{others=[[none,detach(amount,loc)]]}
                     while j:0→len(others){
@@ -2279,5 +2110,618 @@ struct 运行↑支持{
             assignpathop(state["pth"],source["pth"],0)
             r=source
         } else{writepath(state["pth"],source["val"],loc,0)}
+    }
+
+
+    ↑ adjustintegerop s ↓,r ↑{
+        r=[0,0]
+        if (s[1]<0)*(len(s[2])==1)*(((s[2][0]==1)+(s[2][0]==0))>0){
+            amount=1 ok=1
+            if s[3]>=0{
+                at=树.nodes[s[3]]
+                if at[0]=="名"{
+                    if (len(at[5])>0)+(pathderef(resolvepath(s[3]))>0){ok=0}
+                    else{
+                        ic=integercellop(resolvepath(s[3]),0)
+                        if ic[0]{amount=ic[1]} else{ok=0}
+                    }
+                } else (at[0]=="值")*(at[4]=="整")>0{amount=int(at[5])}
+                else{ok=0}
+            }
+            if ok{
+                tt=树.nodes[s[0]]
+                if (tt[0]=="名")*(len(tt[5])==0)*(pathderef(resolvepath(s[0]))==0){
+                    ic=integercellop(resolvepath(s[0]),1)
+                    if ic[0]{
+                        m=addok(ic[1],amount)
+                        if s[2][0]==0{m=subok(ic[1],amount)}
+                        if m[0]{
+                            if ic[2]!=none{ic[2][0]=m[1]}
+                            r=[1,m[1]]
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+
+    ↑ arrowop id ↓,need ↓,r ↑{
+        t=树.nodes[id] steps=t[4]
+        multi=(need!=0)*(len(steps)>1)>0
+        results=0
+        if multi{results=newtuple()}
+        out=0 done=0 i=0
+        while (i<len(steps))*(done==0){
+            s=steps[i] loc=[t[1],s[4],s[5]]
+            adj=adjustintegerop(s)
+            if adj[0]{
+                if (need!=0)*(len(steps)==1){out=adj[1] done=1}
+                else need!=0{appendval(results,adj[1])}
+            } else{
+                leftop=pathop(resolvepath(s[0]))
+                if s[1]>=0{
+                    if 树.nodes[s[1]][0]=="对"{leftop=slotsofop(s[1])}
+                    else{leftop=valueop(evaluateexpr(s[1]))}
+                }
+                state=beginarrowop(leftop,s[2],loc)
+                amountop=none
+                if s[3]>=0{amountop=slotsofop(s[3])}
+                vres=finisharrowop(state,amountop,need,loc)
+                if (need!=0)*(len(steps)==1){out=vres done=1}
+                else need!=0{appendval(results,vres)}
+            }
+            i↑
+        }
+        r=out
+        if multi{r=results}
+    }
+
+
+
+    ↑ assignstmtop t ↓{
+        target=resolvepath(t[4]) tovalue=t[6]!=0 value=t[5]
+        if value<0{resetpath(target,tovalue)}
+        else 树.nodes[value][0]=="名"{assignpathop(target,resolvepath(value),tovalue)}
+        else{
+            fresh=0
+            if (len(target["segs"])==0)*(existsname(target["name"])==0){fresh=1}
+            v=evaluateexpr(value)
+            assignvalueop(target,v,tovalue,fresh)
+        }
+    }
+
+
+
+    ↑ assignvalueop pth ↓,v ↓,tovalue ↓,fresh ↓{
+        if (fresh!=0)*(pathderef(pth)==0)*iscontainer(v){
+            scope=varscope(pth["name"])[0]
+            cell=mapcell(scope,pth["name"])
+            if (cell!=none)*(len(cell[2])>0){scope[pth["name"]]=none}
+        }
+        writepath(pth,v,pth["loc"],tovalue)
+    }
+
+
+    ↑ bindstmtop t ↓{
+        target=resolvepath(t[4]) s=t[5]
+        if s<0{unbindpath(target)}
+        else 树.nodes[s][0]=="名"{bindpaths(target,resolvepath(s))}
+        else ismemberop(s){bindmemberop(target,evaluateexpr(s))}
+        else{
+            cell=linkpath(target,0)
+            bindcellop(target,cell,evaluateitemop(s,1)[0])
+        }
+    }
+
+
+
+    ↑ calledop t ↓,res ↑{
+        if t[12]!=0{res=methodcallop(t)}
+        else t[11]>=0{res=createinst(typeofstruct(t[11]),nodeloc(t))}
+        else t[9]==1{res=librarycallop(t)}
+        else{res=plaincallop(t)}
+    }
+
+
+
+    ↑ choiceop t ↓{
+        localized=0 branches=t[4] done=0 i=0
+        while (i<len(branches))*(done==0){
+            h=branches[i][0]
+            if initializeop(h){localized↑}
+            cond=h[3] take=0
+            if cond<0{take=1}
+            else truth(evaluateexpr(cond),locof(cond)){take=1}
+            if take{
+                execstmts(branches[i][1])
+                done=1
+            }
+            i↑
+        }
+        while localized>0{
+            restorelocals()
+            localized↓
+        }
+    }
+
+
+
+    ↑ createinst ty ↓,loc ↓,r ↑{
+        r=newstructrep(ty)
+        parts=[] cur=ty
+        while cur!=none{
+            if cur["init"]>=0{parts←←←[cur["scope"],cur["init"]]}
+            cur=cur["base"]
+        }
+        i=len(parts)-1
+        while i>=0{
+            enterframe(parts[i][0],r,loc,{},[])
+            execstmts(树.nodes[parts[i][1]][12])
+            leaveframe(0,loc)
+            i↓
+        }
+    }
+
+
+    ↑ declareall id ↓{
+        t=树.nodes[id] i=0
+        while i<len(t[8]){declareall(t[8][i]) i↑}
+        while i:0→len(t[7]){declarefn(t[7][i]) }
+    }
+
+
+
+    ↑ declarefn fnId ↓{
+        t=树.nodes[fnId] scope=scopeof(fnId)
+        if (len(t[11])>0)*(scope["started"]==0){
+            scope["started"]=1
+            enterframe(scope,none,locof(fnId),{},[])
+            execstmts(t[11])
+            leaveframe(0,locof(fnId))
+        }
+    }
+
+
+
+    ↑ evaluatearrayop id ↓,linking ↓,r ↑{
+        t=树.nodes[id] r=newarrv(0) i=0
+        while i<len(t[4]){
+            r["items"][len(r["items"])]=evaluateitemop(t[4][i],linking)
+            i↑
+        }
+    }
+
+
+
+    ↑ evaluateexpr id ↓,r ↑{
+        t=树.nodes[id] k=t[0] loc=locof(id)
+        if k=="值"{r=literalop(t)}
+        else k=="名"{r=loadop(referenceop(id),loc)}
+        else k=="取"{
+            base=evaluateexpr(t[4])
+            r=accessop(base,resolvepath(id))
+        } else k=="对"{r=loadop(slotsofop(id),loc)}
+        else k=="负"{r=negateop(evaluateexpr(t[4]),loc)}
+        else k=="算"{
+            code=opcodes[t[4]]
+            s=树.nodes[t[6]] viewleft=0
+            if ((s[0]=="值")+(s[0]=="枚")+(s[0]=="外")>0){viewleft=1}
+            else s[0]=="名"{
+                if iscomputedop(s[5])==0{viewleft=1}
+            }
+            lhs=evaluateexpr(t[5])
+            if viewleft{lhs=viewexpr(t[5])}
+            rhs=viewexpr(t[6])
+            r=arithop(code,lhs,rhs,loc)
+        } else k=="比"{
+            operands=t[4] ops=t[5] res=1
+            lhs=evaluateexpr(operands[0]) i=0
+            while i<len(ops){
+                rhs=evaluateexpr(operands[i+1])
+                v=arithop(opcodes[ops[i]],lhs,rhs,locof(operands[i+1]))
+                if isint(v)*(v==0){res=0}
+                lhs=rhs
+                i↑
+            }
+            r=res
+        } else k=="箭"{r=arrowop(id,1)}
+        else k=="流"{r=flowop(id,1)}
+        else k=="集合"{
+            s2=newset() i=0
+            while i<len(t[4]){
+                insertop(s2,evaluateexpr(t[4][i]),locof(t[4][i]))
+                i↑
+            }
+            r=s2
+        } else k=="元组"{
+            tp=newtuple() i=0
+            while i<len(t[4]){
+                appendval(tp,evaluateexpr(t[4][i]))
+                i↑
+            }
+            r=tp
+        } else k=="枚"{
+            ty=enumtypeof(t[4])
+            r={"#类":"enum","type":ty,"index":t[5]} r["#uid"]=nextserial()
+        } else k=="元"{r=metaop(referenceop(t[4]),loc)}
+        else k=="型"{
+            v=evaluateexpr(t[4])
+            if t[5]>=0{checktypeop(v,t[5],1,loc)} else{checktypeop(v,t[6],0,loc)}
+            r=v
+        } else k=="外"{r=externop(id)}
+        else k=="数组"{r=evaluatearrayop(id,0)}
+        else k=="对象"{r=evaluateobjectop(id,0)}
+        else k=="调"{r=calledop(t)}
+        else k=="新"{r=maknewop(evaluateexpr(t[4]),loc)}
+        else k=="址"{
+            if 树.nodes[t[4]][0]=="名"{r=addresspathop(resolvepath(t[4]))} else{r=addressvalueop(evaluateexpr(t[4]),loc)}
+        }
+        else{fail(loc,"语法树中有未知的表达式 "+k)}
+    }
+
+
+
+    ↑ evaluateitemop id ↓,linking ↓,r ↑{
+        t=树.nodes[id] k=t[0]
+        if k=="绑"{r=evaluateitemop(t[4],1)}
+        else k=="数组"{r=newcell(evaluatearrayop(id,linking))}
+        else k=="对象"{r=newcell(evaluateobjectop(id,linking))}
+        else (linking!=0)*ismemberop(id)>0{r=membercellop(evaluateexpr(id),1)}
+        else{
+            op=referenceop(id)
+            if (linking!=0)*(op["pth"]!=none)>0{r=linkpath(op["pth"],1)}
+            else{r=itemof(op,locof(id))}
+        }
+    }
+
+
+    ↑ evaluateobjectop id ↓,linking ↓,r ↑{
+        t=树.nodes[id] obj=newobjv()
+        b={"obj":obj,"stable":1,"index":{},"pending":none,"loc":none}
+        while i:0→len(t[4]){
+            e=t[4][i] eloc=[t[1],e[3],e[4]]
+            objectkeyop(b,e[0],e[1]!=0,e[2]!=0,eloc)
+            objectvalueop(b,evaluateitemop(e[5],linking))
+            }
+        r=obj
+    }
+
+
+
+    ↑ execstmt id ↓{
+        t=树.nodes[id] k=t[0]
+        if k=="印"{
+            v=viewexpr(t[4])
+            输出.系统.hostprint(totext(v,locof(t[4])))
+        } else k=="赋"{assignstmtop(t)}
+        else k=="绑句"{bindstmtop(t)}
+        else k=="句"{
+            ek=树.nodes[t[4]][0]
+            if ek=="流"{flowop(t[4],0)}
+            else ek=="对"{slotsofop(t[4])}
+            else ek=="箭"{arrowop(t[4],0)}
+            else{evaluateexpr(t[4])}
+        } else k=="若"{choiceop(t)}
+        else k=="当"{loopop(t)}
+        else k=="函"{declarefn(t[4])}
+        else k=="构"{declareall(t[4])}
+        else k=="声明"{declarepathop(resolvepath(t[4]))}
+        else k=="删"{releasepathop(resolvepath(t[4]))}
+    }
+
+
+    ↑ execstmts body ↓{
+        while i:0→len(body){execstmt(body[i])}
+    }
+
+
+
+    ↑ flowop id ↓,need ↓,r ↑{
+        t=树.nodes[id] steps=t[6]
+        targets=树.nodes[t[4]][0]=="对"
+        if len(steps)>0{
+            if (steps[0][0]==2)+(steps[0][0]==3)>0{targets=1}
+        }
+        state=referenceop(t[4])
+        if targets{state=slotsofop(t[4])}
+        if t[5]!=0{flowclearop(state)}
+        while i:0→len(steps){
+            s=steps[i] sloc=[t[1],s[2],s[3]]
+            if s[1]<0{
+                if s[2]!=0{state=flowaloneop(state,s[0]==0,sloc)}
+            } else s[0]==1{
+                state=flowassignop(state,slotsofop(s[1]),locof(s[1]))
+            } else{
+                state=flowtakeop(state,referenceop(s[1]),locof(s[1]))
+            }
+            }
+        r=0
+        if need!=0{r=loadop(state,locof(id))}
+    }
+
+
+    ↑ initializeop h ↓,r ↑{
+        r=0
+        if ((len(h[0])>0)+(len(h[2])>0)>0){
+            scope=none
+            if len(h[2])>0{
+                key=接口.系统.identityof(h)
+                if has(headerscopes,key){scope=headerscopes[key]}
+                else{
+                    scope={"outer":{},"members":{},"captured":{},"staticnames":nameset(h[2]),"statics":{},"started":0,"library":0,"type":none}
+                    while i:0→len(h[2]){
+                        scope["statics"][h[2][i]]=none
+                        }
+                    headerscopes[key]=scope
+                }
+            }
+            first=beginlocals(scope) i=0
+            while i<len(h[0]){
+                if (first!=0)+(h[1][i]==0)>0{execstmt(h[0][i])}
+                i↑
+            }
+            endlodals()
+            r=1
+        }
+    }
+
+
+
+    ↑ librarycallop t ↓,res ↑{
+        vals=[] i=0
+        while i<len(t[5]){
+            vals←←←viewop(referenceop(t[5][i]))
+            i↑
+        }
+        w=接口.系统.mkarray() i=0
+        while i<len(vals){接口.系统.arrpush(w,0) i↑}
+        tk=接口.系统.librarycall(t[4],exportargs(vals,nodeloc(t)),w,0)
+        res=importv(tk[0])
+    }
+
+
+
+    ↑ loopop t ↓{
+        h=t[4] localized=initializeop(h) fresh=t[6]
+        if len(fresh)>0{
+            beginloop() i=0
+            while i<len(fresh){
+                addfreshpth({"name":fresh[i][0],"segs":[],"loc":[t[1],fresh[i][1],fresh[i][2]]})
+                i↑
+            }
+        }
+        if h[3]>=0{
+            while truth(evaluateexpr(h[3]),locof(h[3])){
+                execstmts(t[5])
+                if len(fresh)>0{nextturn()}
+            }
+        } else{
+            runrangeop(t,h,fresh)
+        }
+        if len(fresh)>0{endloop()}
+        if localized{restorelocals()}
+    }
+
+
+
+    ↑ methodcallop t ↓,res ↑{
+        need=t[7]==0 loc=nodeloc(t)
+        baseop=none
+        if t[13]>=0{baseop=referenceop(t[13])}
+        fixed=none
+        if t[14]>=0{fixed=typeofstruct(t[14])}
+        count=len(t[5])
+        if len(t[6])>0{count=-1}
+        inv=beginmethod(baseop,t[4],count,fixed,need,loc)
+        if inv["method"]>=0{declarefn(inv["method"])}
+        while i:0→len(t[5]){
+            nm=""
+            if len(t[6])>0{nm=t[6][i]}
+            addargument(inv,referenceop(t[5][i]),locof(t[5][i]),nm)
+            }
+        res=invokeop(inv,need)
+    }
+
+
+    ↑ plaincallop t ↓,res ↑{
+        fn=t[8] f=树.nodes[fn] loc=nodeloc(t)
+        declarefn(fn)
+        params=f[5] args=t[5]
+        omitted=len(args)!=len(params)
+        seen=[]
+        if f[16]!=0{seen=语法.viewed(fn)}
+        iargs=[] n=0 i=0
+        while i<len(params){
+            p=params[i]
+            if (p[1]!=0)*omitted{
+                iargs←←←outputarg(p[0],none)
+            } else{
+                a=args[n] n↑
+                if p[1]!=0{
+                    op=referenceop(a)
+                    iargs←←←outputarg(p[0],op["pth"])
+                } else{
+                    view=0
+                    if len(seen)>0{view=seen[i]!=0}
+                    v=evaluateexpr(a)
+                    if view{v=viewexpr(a)}
+                    iargs←←←inputarg(p[0],v)
+                }
+            }
+            i↑
+        }
+        locals={} outputs=[] i=0
+        while i<len(params){
+            locals[iargs[i][0]]=iargs[i][1]
+            if params[i][1]{outputs←←←iargs[i]}
+            i↑
+        }
+        selfv=none
+        if f[9]>=0{selfv=currentself()}
+        enterframe(scopeof(fn),selfv,loc,locals,outputs)
+        execstmts(f[12])
+        res=leaveframe(t[7]==0,loc)
+    }
+
+
+    ↑ referenceop id ↓,r ↑{
+        k=树.nodes[id][0]
+        if (k=="名")+(k=="取")>0{r=pathop(resolvepath(id))}
+        else{r=valueop(evaluateexpr(id))}
+    }
+
+
+
+    ↑ resolvepath id ↓,r ↑{
+        t=树.nodes[id] dr=0 us=0
+        if len(t)>8{dr=t[8] us=t[9]}  // *p 的层数与 unsafe，语法.rp 中“名”节点的第 8、9 项
+        if t[0]=="取"{r={"name":"","segs":resolvesegs(t[5]),"loc":[t[1],t[6],t[7]],"deref":dr,"unsafe":us}}
+        else{r={"name":t[4],"segs":resolvesegs(t[5]),"loc":[t[1],t[2],t[3]],"deref":dr,"unsafe":us}}
+    }
+
+
+
+    ↑ resolvesegs segs ↓,r ↑{
+        r=[] while i:0→len(segs){
+            s=segs[i]
+            if s[2]>=0{w=setindexv(viewexpr(s[2]),locof(s[2])) r←←←[w[0],w[1]]}
+            else{r←←←[s[0],s[1]]}
+        }
+    }
+
+
+    ↑ runrangeop t ↓,h ↓,fresh ↓{
+        bounds=[] i=0
+        while i<len(h[5]){
+            bounds←←←rangebound(evaluateexpr(h[5][i]),locof(h[5][i]))
+            i↑
+        }
+        namep=none
+        if h[4]>=0{namep=resolvepath(h[4])}
+        dirs=h[6] i=0
+        while i<len(dirs){
+            j=i+1
+            while (j<len(dirs))*(dirs[j]==dirs[i]){j↑}
+            fromv=bounds[i] stopv=bounds[j]
+            if dirs[i]==0{fromv=bounds[j] stopv=bounds[i]}
+            step=-1
+            if fromv<stopv{step=1}
+            v=fromv
+            while v!=stopv{
+                if namep!=none{writepath(namep,v,namep["loc"],0)}
+                execstmts(t[5])
+                if len(fresh)>0{nextturn()}
+                v=v+step
+            }
+            i=j
+        }
+    }
+
+
+
+    ↑ setindexv v ↓,loc ↓,r ↑{
+        r=[2,""]
+        if kindof(v)=="struct"{
+            m=findop(v,"([])")
+            if m>=0{
+                w=calloperator(valueop(v),m,0,0,loc)
+                if kindof(w)=="struct"{fail(loc,"'([])' 的结果应为整数或字符串，不能是结构体")}
+                r=setindexv(w,loc)
+            } else{fail(loc,"数组下标不能是"+typenameof(v))}
+        } else isstr(v){r=[1,v]}
+        else isint(v){r=[2,str(v)]}
+        else kindof(v)=="enum"{r=[2,str(v["type"]["members"][v["index"]][1])]}
+        else{fail(loc,"数组下标不能是"+typenameof(v))}
+    }
+
+
+
+    ↑ slotsofop id ↓,r ↑{
+        t=树.nodes[id]
+        if t[0]=="对"{
+            slots=[]
+            appendslotsop(slots,slotsofop(t[4]))
+            i=0
+            while i<len(t[5]){
+                op=slotsofop(t[5][i][1])
+                if t[5][i][0]!=0{appendswappedop(slots,op)} else{appendslotsop(slots,op)}
+                i↑
+            }
+            r=slotlistop(slots)
+        } else t[0]=="元组"{
+            slots=[] i=0
+            while i<len(t[4]){appendslotsop(slots,slotsofop(t[4][i])) i↑}
+            r=slotlistop(slots)
+        } else{r=referenceop(id)}
+    }
+
+
+    ↑ viewexpr id ↓,r ↑{
+        t=树.nodes[id]
+        if (t[0]=="名")+(t[0]=="取")>0{
+            if iscomputedop(t[5]){r=viewop(referenceop(id))}
+            else{r=readpath(resolvepath(id))}
+        } else{r=evaluateexpr(id)}
+    }
+
+
+
+    ↑ checktypeop v ↓,tid ↓,isstruct ↓,loc ↓{
+        if isstruct{
+            ty=typeofstruct(tid) ok=0 cur=none
+            if kindof(v)=="struct"{cur=v["type"]}
+            while cur!=none{
+                if sametype(cur,ty){ok=1}
+                cur=cur["base"]
+            }
+            if ok==0{
+                isn=typenameof(v)
+                if kindof(v)=="struct"{isn=" "+v["type"]["name"]}
+                fail(loc,"应为结构体 "+ty["name"]+"，不能是"+isn)
+            }
+        } else{
+            ty=enumtypeof(tid) ok=0
+            if kindof(v)=="enum"{
+                if sametype(v["type"],ty){ok=1}
+            }
+            if ok==0{
+                isn=typenameof(v)
+                if kindof(v)=="enum"{isn=" "+enumtext(v)}
+                fail(loc,"应为枚举 "+ty["name"]+" 的一项，不能是"+isn)
+            }
+        }
+    }
+
+
+    ↑ metaop op ↓,loc ↓,r ↑{
+        v=viewop(op)
+        if kindof(v)!="struct"{fail(loc,"meta{} 中应为结构体，不能是"+typenameof(v))}
+        target=v
+        if op["pth"]!=none{
+            place=locate(op["pth"],1,0)
+            if place["cell"]!=none{target=place["cell"][0]}
+        }
+        r={"#类":"meta","instance":target,"method":""} r["#uid"]=nextserial()
+    }
+
+
+    ↑ literalop t ↓,r ↑{
+        k=t[4]
+        if k=="整"{r=int(t[5])}
+        else k=="串"{r=t[5]}
+        else k=="浮"{r=运行时接口.系统.dbltext(t[5])}
+        else k=="真"{r=true}
+        else k=="假"{r=false}
+        else k=="空"{r=null}
+        else{r=none}
+    }
+
+
+    ↑ accessop base ↓,pth ↓,r ↑{
+        root=newcell(tojsonitem(base))
+        if iscontainer(root[0])==0{fail(pth["loc"],"无法从"+typenameof(root[0])+"中取元素。'↑' 优先于 '.'，要加上元素请写成 a↑(b.x)")}
+        place=walk({"cell":root,"key":0,"json":0,"byte":0,"pos":0,"slot":["none",none,none]},0,pth,0,0)
+        r=valueat(place,pth)
     }
 }

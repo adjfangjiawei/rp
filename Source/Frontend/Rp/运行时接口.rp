@@ -83,7 +83,6 @@ namespace compiler {
         if (task.failure) std::rethrow_exception(task.failure);
     }
 
-}
     double dblpow(double a, double b) { return std::pow(a, b); }
 
     double dbltext(const std::string& text) { double n = 0; std::from_chars(text.data(), text.data() + text.size(), n); return n; }
@@ -94,11 +93,12 @@ namespace compiler {
 
     double dbltrunc(double a) { return std::trunc(a); }
 
+}
 exportrp compiler::bits, compiler::deep, compiler::dblpow, compiler::dbltext, compiler::dbllog, compiler::dblround, compiler::dbltrunc;
 }
 
 // 运行时函数的返回类型和参数，与 Source/Frontend/Cpp/RuntimeApi.cpp 一一对应。p 指针、i 32 位整数、l 64 位整数、d 浮点数、v 没有
-order=["rp_run i pppl","rp_source v plpl","rp_operand p","rp_path p pliiii","rp_segment v pipl","rp_scope p","rp_scope_outer v ppl",
+order=["rp_run i pppl","rp_source v plpl","rp_operand p","rp_path p pliiiiii","rp_segment v pipl","rp_scope p","rp_scope_outer v ppl",
     "rp_scope_static v ppl","rp_scope_library v p","rp_scope_member v ppl","rp_scope_capture v pplp","rp_scope_type v pp","rp_scope_start i p",
     "rp_type p plp","rp_type_field v ppli","rp_type_init v ppp","rp_type_method v pplippp","rp_type_parameter v ppli","rp_create v ppii",
     "rp_method_begin v ppllpiii","rp_method_argument v pplii","rp_meta v pii","rp_member_cell v p","rp_bind_member v pp","rp_method_call v pi",

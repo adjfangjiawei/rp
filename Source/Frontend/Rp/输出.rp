@@ -47,8 +47,8 @@ namespace compiler {
         ::_exit(code);
     }
 
-}
     void hostprint(const std::string& text) { std::cout << text << "\n"; std::cout.flush(); }
 
+}
 exportrp compiler::put, compiler::complain, compiler::finish, compiler::hostprint;
 }

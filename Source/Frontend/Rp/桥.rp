@@ -4,9 +4,9 @@ import 库
 cppblocks=[]    // 这次生成用到的 extern "cpp" 块：[原文,选项,目录,行,列]，编入程序时一并编译
 cppinsts={}     // {块原文: [[函数次序,是否固定,实参,推断]…]}，blocks() 每一项的第 6 项
 
-↑ addblock a ↑{cppblocks←←←a}
-↑ addinst source,row ↑{if has(cppinsts,source)=0{cppinsts[source]=[]} cppinsts[source]←←←row}
-↑ resetblocks ↑{cppblocks=[] cppinsts={}}
+↑ addblock a ↓{cppblocks←←←a}
+↑ addinst source ↓,row ↓{if has(cppinsts,source)=0{cppinsts[source]=[]} cppinsts[source]←←←row}
+↑ resetblocks{cppblocks=[] cppinsts={}}
 
 ↑ blocks r ↑{
     r=[] i=0 while i<len(库.系统.libraryblocks()){
