@@ -101,7 +101,7 @@ struct 路径↑字节.字节{
             if seg[0]!=0{fail(loc,"结构体 "+ty["name"]+" 的变量应写作 '.名字'")}
             f=findfield(ty,seg[1])
             if f==none{fail(loc,"结构体 "+ty["name"]+" 没有变量 '"+seg[1]+"'")}
-            if (f[1]==false||f[1]==0)&&sametype(f[2],currenttype())==false{fail(loc,"'"+seg[1]+"' 是结构体 "+f[2]["name"]+" 的私有变量")}
+            if f[1]{}else if sametype(f[2],currenttype())==false{fail(loc,"'"+seg[1]+"' 是结构体 "+f[2]["name"]+" 的私有变量")}
             r={"cell":cont["fields"][seg[1]],"key":0,"json":0,"byte":0,"pos":0,"slot":["field",cont["fields"],seg[1]]}
         } else (k=="cpp")&&(create==0){
             ckey=str(cont["id"])+":"+seg[1] cell=none

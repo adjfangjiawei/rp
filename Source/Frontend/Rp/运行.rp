@@ -683,7 +683,7 @@ struct 运行↑支持.支持{
                     fail(loc,"结构体 "+starttype["name"]+" 没有函数 '"+name+"'")
                 }
                 f=树.nodes[found]
-                if (mtv==false)&&(f[13]==0)&&(sametype(intro,currenttype())==false){fail(loc,"'"+name+"' 是结构体 "+intro["name"]+" 的私有函数")}
+                if mtv==false{ if f[13]{}else if sametype(intro,currenttype())==false{fail(loc,"'"+name+"' 是结构体 "+intro["name"]+" 的私有函数")} }
                 params=f[5] total=len(params) outputs=0 i=0
                 while i<total{if params[i][1]{outputs↑} i↑}
                 if (named==false)&&(count!=total)&&(count!=total-outputs){
@@ -838,7 +838,8 @@ struct 运行↑支持.支持{
             addmember(po,newmember(newcell(params[i][0]),newcell(mark),"",0))
             i↑
         }
-        addmember(obj,newmember(newcell("public"),newcell(树.nodes[method][13]!=0),"",0))
+        pubv=false if 树.nodes[method][13]{pubv=true}
+        addmember(obj,newmember(newcell("public"),newcell(pubv),"",0))
         addmember(obj,newmember(newcell("params"),newcell(po),"",0))
     }
 
@@ -858,7 +859,7 @@ struct 运行↑支持.支持{
                 part=chain[ci]
                 if has(part["methods"],arg){
                     if introduced==none{introduced=part}
-                    ispublic=树.nodes[part["methods"][arg]][13]!=0
+                    ispublic=false if 树.nodes[part["methods"][arg]][13]{ispublic=true}
                 }
                 ci↓
             }
@@ -866,7 +867,7 @@ struct 运行↑支持.支持{
             if introduced==none{field=findfield(ty,arg)}
             if (introduced==none)&&(field==none){fail(loc,"结构体 "+ty["name"]+" 没有成员 '"+arg+"'")}
             owner=none pub=false
-            if field!=none{owner=field[2] pub=field[1]!=0}
+            if field!=none{owner=field[2] if field[1]{pub=true}}
             if introduced!=none{owner=introduced pub=ispublic}
             if (pub==false)&&(sametype(owner,currenttype())==false){fail(loc,"'"+arg+"' 是结构体 "+owner["name"]+" 的私有成员")}
             if introduced!=none{

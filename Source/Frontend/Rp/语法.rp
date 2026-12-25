@@ -275,8 +275,8 @@ struct 解析{
             if (signs[p]==";")||(signs[p]==","){p↑} else (kinds[p]=="尾")||(signs[p]=="}"){going=0} else isimport(){
                 importing() r=concat(r,树.pending) 树.pending=[]
             } else{
-                shared=words[p]=="global" done=0 if shared{done=declared()}
-                if done==0{s=statement() if shared&&(current>=0){树.nodes[current][11]←←←s} else{r←←←s}}
+                shared=words[p]=="global" done=false if shared{done=declared()}
+                if done==false{s=statement() if shared&&(current>=0){树.nodes[current][11]←←←s} else{r←←←s}}
             }
         }
     }
@@ -309,10 +309,10 @@ struct 解析{
             if current<0{q=a a=[] while i:0→len(q){if has(globals,q[i][0])=0{a←←←q[i]}}}
             depth↓ r=树.add(["当",file,row,column,h,b,a])
         } else w="if"{
-            p↑ a=[branch(1)] last=0
+            p↑ a=[branch(1)] last=false
             while words[p]="else"{
                 if last{fail("前面的 else 没有条件，其后不能再有 else")}
-                p↑ last=1 if words[p]="if"{p↑ last=0}
+                p↑ last=true if words[p]="if"{p↑ last=false}
                 if last{last=signs[p]=="{" if last{last=isset()==false}}
                 a←←←branch(last==false)
             }
@@ -575,7 +575,7 @@ struct 解析{
     // 各个成员，到 '}' 或文件结尾为止
     members id ↓{
         deeper() o=owner s=scope owner=id scope=space(s,id) init=树.nodes[id][10] 树.nodes[init][9]=id inherit(init)
-        public=0  // 在两行单独的 ↑ 之间
+        public=false  // 在两行单独的 ↑ 之间
         while (signs[p]!="}")&&(kinds[p]!="尾"){if (signs[p]==";")||(signs[p]==","){p↑} else{member(id,public)}}
         if (id==module)&&(signs[p]=="}"){fail("多余的 '}'")}
         owner=o scope=s 树.nodes[id][11]=1 depth↓
@@ -596,14 +596,14 @@ struct 解析{
             public=section leading=arrows[p] alone=0
             if leading{
                 public=signs[p]=="↑" row=rows[p] column=columns[p] p↑
-                if (rows[p]!=row)||(signs[p]=="}"){if public==false||public==0{stop(row,column,"单独一行的只能是 '↑'")} section=section==0 alone=1} else{
-                    if ((words[p]=="struct")||(words[p]=="enum")||isunnamed())&&(public==false||public==0){stop(row,column,"定义在结构体中的结构体和枚举总是公有的")}
+                if (rows[p]!=row)||(signs[p]=="}"){if public==false{stop(row,column,"单独一行的只能是 '↑'")} section=section==false alone=1} else{
+                    if ((words[p]=="struct")||(words[p]=="enum")||isunnamed())&&(public==false){stop(row,column,"定义在结构体中的结构体和枚举总是公有的")}
                 }
             }
             if alone{} else (words[p]=="struct")||isunnamed(){x=structured() 树.nodes[id][8]←←←x}
             else words[p]="enum"{x=enumerated() 树.nodes[id][9]←←←x} else{
                 e=none if typelength(){e=entity(p) p↑(e[5])}  // h kind ↑=h.Cat
-                if (signs[p]=="(")&&(e==none)&&(id!=module){if leading&&(public==false||public==0){fail("重载的运算符总是公有的")} operator(id)} else{
+                if (signs[p]=="(")&&(e==none)&&(id!=module){if leading&&(public==false){fail("重载的运算符总是公有的")} operator(id)} else{
                     if names[p]==false{
                         if id=module{fail("此处应为模块的成员：变量、函数、结构体、枚举或 import")}
                         if words[p]="global"{fail("global 不能用于结构体的变量")} fail("此处应为结构体的成员")
@@ -1042,7 +1042,7 @@ struct 解析{
             // 链不跨行；"b↑ a=1" 中的 a 是下一条语句的开头。"b↑ f(x)" 中的调用也是下一条语句，"b↑f(x)" 才是右侧
             same=rows[p]==row call=false if same&&names[p]{call=iscall() if call==false{call=ismethodpath()}}
             if same&&names[p]&&spaces[p]&&(mode==0){skip=call if skip==false{skip=isplain()} if skip{same=false}}
-            constant=0 if same{constant=isstatic()}
+            constant=false if same{constant=isstatic()}
             path=same&&names[p]&&(constant==false)&&(call==false) if path&&spaces[p]{path=leftname()==none}
             i=p+1 if path{i=unitend()} more=0 if path{more=istight(i,1)}
             amount=-1
@@ -1342,7 +1342,7 @@ struct 解析{
         if (fixed>=0)||(bound==0&&(near==0||inside<0)){
             x=inside if fixed>=0{x=fixed} x=method(x,name)
             if x[0]>=0{
-                if (树.nodes[x[0]][13]==0)&&(x[1]!=inside){stop(row,column,"'"+name+"' 是基结构体 "+树.nodes[x[1]][4]+" 的私有函数")}
+                if 树.nodes[x[0]][13]{}else if x[1]!=inside{stop(row,column,"'"+name+"' 是基结构体 "+树.nodes[x[1]][4]+" 的私有函数")}
                 bound=1 树.nodes[id][12]=1
             } else fixed>=0{stop(row,column,"结构体 "+树.nodes[fixed][4]+" 没有函数 '"+name+"'")}
         }
