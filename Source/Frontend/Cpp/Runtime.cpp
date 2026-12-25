@@ -1418,11 +1418,67 @@ namespace rp {
 
     Ref* Runtime::findVariable(const Path& path) {
         if (path.epoch == epoch) return *path.cached ? path.cached : nullptr;
+        // 解析到全局、静态或字段的变量只与当时的作用域和 self 有关，
+        // 同一作用域里没有被语句块的静态变量挡住时可直接用缓存
+        if (path.cached && path.cachedKind) {
+            bool ok = path.cachedKind == 4;
+            if (!ok && !frames.empty()) {
+                const Frame& frame = frames.back();
+                if (path.cachedScope == frame.scope) {
+                    if (path.cachedKind == 3) {
+                        const auto held = path.cachedSelf.lock();
+                        ok = held && held.get() == frame.self.get();
+                    } else ok = true;
+                }
+            } else if (!ok && frames.empty()) {
+                ok = path.cachedKind == 1 && path.cachedScope == nullptr;
+            }
+            if (ok && *path.cached) {
+                for (auto level = saved.rbegin(); level != saved.rend() && level->depth == frames.size(); ++level) {
+                    if (level->scope && level->scope->statics.count(path.name)) { ok = false; break; }
+                }
+                if (ok) return path.cached;
+            }
+        }
         Variables& scope = scopeOf(path.name);
         auto it = scope.find(path.name);
-        if (it == scope.end() || !it->second) return nullptr;
+        if (it == scope.end() || !it->second) {
+            // 不更新 epoch：epoch 命中时要求缓存槽非空，见上
+            path.cachedKind = 0;
+            path.cachedScope = nullptr;
+            path.cachedSelf.reset();
+            return nullptr;
+        }
         path.cached = &it->second;  // 元素的地址在移除之前不变
         path.epoch = epoch;
+        path.cachedKind = 0;
+        path.cachedScope = nullptr;
+        path.cachedSelf.reset();
+        if (!path.name.empty() && path.name.back() == '#') {
+            path.cachedKind = 4;
+        } else if (&scope == &globals) {
+            path.cachedKind = 1;
+            path.cachedScope = frames.empty() ? nullptr : frames.back().scope;
+        } else if (!frames.empty()) {
+            const Frame& frame = frames.back();
+            if (&scope == &frame.locals) {
+                // 局部变量随调用变化，只用 epoch 缓存
+            } else if (frame.self && &scope == &frame.self->fields) {
+                path.cachedKind = 3;
+                path.cachedScope = frame.scope;
+                path.cachedSelf = frame.self;
+            } else {
+                // 语句块的静态变量只在块内可见，不能记成跨 epoch 缓存（出块后会误指到块内静态）
+                bool statementStatic = false;
+                for (auto level = saved.rbegin(); level != saved.rend() && level->depth == frames.size(); ++level) {
+                    if (level->scope && &level->scope->statics == &scope) { statementStatic = true; break; }
+                }
+                if (!statementStatic) {
+                    path.cachedKind = 2;  // 静态或捕获的静态，都只与当前 scope 有关
+                    path.cachedScope = frame.scope;
+                }
+            }
+        }
         return path.cached;
     }
 

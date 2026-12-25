@@ -137,6 +137,12 @@ namespace rp {
         // 运行时查到的变量，epoch 相符时有效，免去再次按名字查找
         mutable Ref* cached = nullptr;
         mutable unsigned long long epoch = 0;
+        // 跨 epoch 的缓存：解析到全局/静态/字段时记下当时的 scope（字段还记 self），
+        // 后来在同一 scope（与 self）里仍有效，不必每次调用都重新按名字查找。
+        // 1 全局，2 静态（含捕获），3 字段，4 以 # 结尾必是全局
+        mutable const void* cachedScope = nullptr;
+        mutable std::weak_ptr<Struct> cachedSelf;  // 字段的宿主可能先没了，用弱引用持有
+        mutable int cachedKind = 0;
 
         bool hasComputedIndex() const {
             return std::any_of(segments.begin(), segments.end(), [](const Segment& s) { return s.index != nullptr; });
