@@ -66,11 +66,20 @@ def scroll_into_view(text, what, seconds=60):
     width, height = map(int, re.findall(r'(\d+)x(\d+)', adb('shell', 'wm', 'size'))[-1])
     end = time.time() + seconds
     rounds, seen, history = 0, None, []
+    first_seen = first_found = 0  # 历史里第一次出现、控件里第一次匹配到，分别是第几轮
     while time.time() < end:
         rounds += 1
         current = nodes()
         history += [word for node in current for word in words(node) if word and word not in history]
         node = next((n for n in current if any(text in word for word in words(n))), None)
+        if not first_seen and any(text in word for word in history):
+            first_seen = rounds
+        if node and not first_found:
+            first_found = rounds
+        if first_seen and not first_found and rounds == first_seen + 1:
+            raw = repr([word for word in history if '界' in word])
+            print('::warning::' + what + f'：第 {rounds} 轮历史里有了但匹配不到，历史中的候选 {raw}，'
+                  f'当前控件 {len(current)} 个', flush=True)
         if node:
             seen = bounds(node)
             left, top, right, bottom = seen
@@ -82,13 +91,15 @@ def scroll_into_view(text, what, seconds=60):
             continue
         if rounds % 4 == 0:  # 中途报告，注解在失败时也能看到过程
             print('::warning::' + what + f'：第 {rounds} 轮，屏幕 {width}x{height}，控件 {len(current)} 个，'
-                  f'边界 {seen}，出现过 ' + ' | '.join(history)[:400], flush=True)
+                  f'边界 {seen}，历史第 {first_seen} 轮有，匹配第 {first_found} 轮，'
+                  f'出现过 ' + ' | '.join(history)[-400:], flush=True)
         # 慢速短距离滑动，避免一次滑过头
         adb('shell', 'input', 'swipe', str(width // 4), str(height // 2), str(width // 4), str(height // 2 - height // 5), '500')
         time.sleep(1)
     sys.exit('::error::' + ' '.join(
         (f'{what}：滑动 {rounds} 次仍点不到“{text}”：屏幕 {width}x{height}，控件 {len(current)} 个，'
-         f'边界 {seen}，出现过 ' + ' | '.join(history)[:600]).split()))
+         f'边界 {seen}，历史第 {first_seen} 轮有，匹配第 {first_found} 轮，'
+         f'出现过 ' + ' | '.join(history)[-600:]).split()))
 
 
 def picture(name):
