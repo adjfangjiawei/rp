@@ -174,6 +174,10 @@ function(add_rp_program target compiler main)
     add_custom_command(OUTPUT ${native} COMMAND ${RP_EMBED} --program ${native} ${ARGN} DEPENDS ${RP_EMBED} ${ARGN} VERBATIM)
     add_executable(${target} ${object} ${native})
     set_target_properties(${target} PROPERTIES LINKER_LANGUAGE CXX)
+    if(target STREQUAL "rpc-rp")
+        # 各平台默认的编译器就是用 rp 写的这个，程序名是 rp（构建目标仍叫 rpc-rp）
+        set_target_properties(${target} PROPERTIES OUTPUT_NAME rp)
+    endif()
     target_link_libraries(${target} PRIVATE rp rpbackend Threads::Threads)
     rp_exports(${target})
 endfunction()
@@ -206,6 +210,11 @@ if(TARGET rpc-rp0)
     add_test(NAME RpBootstrap COMMAND ${CMAKE_COMMAND} -E compare_files ${CMAKE_BINARY_DIR}/rpc-rp0.ll ${CMAKE_BINARY_DIR}/rpc-rp.ll)
 endif()
 add_test(NAME RpTests COMMAND RpTests ${CMAKE_SOURCE_DIR}/docs/语言特性.md ${RP_COMPARE})
+
+# 安装时只装默认的 rp（用 rp 写的 rpc-rp）和执行编译后程序的 rprun；rpc 是自举的种子，不装
+if(TARGET rpc-rp)
+    install(TARGETS rpc-rp rprun RUNTIME DESTINATION bin)
+endif()
 
 # 再把所有用例编译执行，与解释执行的结果比较
 if(RP_LLVM)

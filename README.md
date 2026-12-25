@@ -1,7 +1,7 @@
 # rp
 A rp language compiler
 
-写法紧凑的小语言，由 `rpc` 经 LLVM 编译为机器码后执行，也可以生成独立的程序。
+写法紧凑的小语言，由 `rp`（用 rp 写的编译器，构建时先由 C++ 写的 `rpc` 编译出来）经 LLVM 编译为机器码后执行，也可以生成独立的程序。
 
 ```
 while b<3{b↑} print b        // 3
@@ -41,24 +41,24 @@ cmake -S . -B Build && cmake --build Build
 ctest --test-dir Build
 ```
 
-LLVM 不在默认的位置时，用 `-DLLVM_DIR=目录` 指定 `LLVMConfig.cmake` 所在的目录。没有 LLVM 时加上 `-DRP_LLVM=OFF`，此时编译 IR 改用外部的 `clang++`（可用 `-DRP_CLANG=路径` 指定编译器的程序，运行时用环境变量 `RP_CLANG` 指定），`rpc` 还能用解释器执行；有 `clang++` 才会构建 `rpc-rp`。
+LLVM 不在默认的位置时，用 `-DLLVM_DIR=目录` 指定 `LLVMConfig.cmake` 所在的目录。没有 LLVM 时加上 `-DRP_LLVM=OFF`，此时编译 IR 改用外部的 `clang++`（可用 `-DRP_CLANG=路径` 指定编译器的程序，运行时用环境变量 `RP_CLANG` 指定），`rpc`（自举时的种子）还能用解释器执行；有 `clang++` 才会构建默认的 `rp`（构建目标 `rpc-rp`）。`cmake --install Build` 只装 `rp` 和执行编译后程序的 `rprun`。
 
 ## 运行
 
 ```bash
-./Build/bin/rpc-rp Example/demo.rp        # 编译后执行，结果留在缓存中，下次不必再编译
-./Build/bin/rpc-rp Example/demo.rp -o demo && ./demo   # 可以独立执行的程序，需要系统中有 C++ 编译器用来链接
-./Build/bin/rpc-rp Example/词频统计.rp
-./Build/bin/rpc-rp Example/模块.rp        # 用到 Example/几何.rp
-./Build/bin/rpc-rp Example/工作簿.rp      # 在当前目录生成 成绩.xlsx
-./Build/bin/rpc-rp Example/图像.rp        # 在当前目录生成 图像.png
-./Build/bin/rpc-rp Example/界面.rp        # 在浏览器中显示
-./Build/bin/rpc-rp Example/网页服务.rp    # http://127.0.0.1:8080/
-./Build/bin/rpc-rp 主.rp 甲.rp 乙.rp      # 几个文件一起编译，主.rp 直接使用 甲.函数()，不必写 import
-./Build/bin/rpc-rp Example/混编.rp        # 使用 C++ 函数的例子（编译时需要 C++ 编译器，编出的程序运行时不再需要）
+./Build/bin/rp Example/demo.rp        # 编译后执行，结果留在缓存中，下次不必再编译
+./Build/bin/rp Example/demo.rp -o demo && ./demo   # 可以独立执行的程序，需要系统中有 C++ 编译器用来链接
+./Build/bin/rp Example/词频统计.rp
+./Build/bin/rp Example/模块.rp        # 用到 Example/几何.rp
+./Build/bin/rp Example/工作簿.rp      # 在当前目录生成 成绩.xlsx
+./Build/bin/rp Example/图像.rp        # 在当前目录生成 图像.png
+./Build/bin/rp Example/界面.rp        # 在浏览器中显示
+./Build/bin/rp Example/网页服务.rp    # http://127.0.0.1:8080/
+./Build/bin/rp 主.rp 甲.rp 乙.rp      # 几个文件一起编译，主.rp 直接使用 甲.函数()，不必写 import
+./Build/bin/rp Example/混编.rp        # 使用 C++ 函数的例子（编译时需要 C++ 编译器，编出的程序运行时不再需要）
 ```
 
-`-o` 后的文件名决定得到什么：`.ll` 是 LLVM IR，`.o` 是目标文件，`.so` 可以用 `rpc` 或小得多的 `rprun` 执行，其余是独立的程序。`-O0` 到 `-O3` 是优化的程度。`--interpret` 不编译，由解释器执行；输出、错误信息和退出码都相同。
+`-o` 后的文件名决定得到什么：`.ll` 是 LLVM IR，`.o` 是目标文件，`.so` 可以用 `rp` 或小得多的 `rprun` 执行，其余是独立的程序。`-O0` 到 `-O3` 是优化的程度。给 `rp` 一个源文件就直接编译后执行（结果缓存在 `~/.cache/rp`，下次不必重编）；`--interpret` 不编译、由解释器执行，只有自举种子 `rpc` 有，输出、错误信息和退出码都相同。
 
 其他程序（如编辑器）可以用 `--check` 只检查语法，用 `--live` 执行并及时读到输出，用 `--functions` 得到标准库的函数和参数。
 
@@ -67,9 +67,9 @@ LLVM 不在默认的位置时，用 `-DLLVM_DIR=目录` 指定 `LLVMConfig.cmake
 像 Python 有 CPython 和 PyPy，rp 的可执行程序也有两个版本，用法相同，对同一个程序生成的 LLVM IR 逐字节相同：
 
 - `rpc`：用 C++ 写，在 `Source/Frontend/Cpp`。另外还有解释器（`--interpret`，只有这个版本有）。
-- `rpc-rp`：用 rp 写，在 `Source/Frontend/Rp`，不含上一个版本的代码。先由 `rpc` 编译出 `rpc-rp0`，再由 `rpc-rp0` 编译出 `rpc-rp`，所以它是由自己编译的。编译得比 `rpc` 慢，小程序约 1 秒，编译自己要十几秒。它没有解释器，只能编译后执行。
+- `rpc-rp`（程序名 `rp`）：用 rp 写，在 `Source/Frontend/Rp`，不含上一个版本的代码。先由 `rpc` 编译（不是解释）出 `rpc-rp0`，再由 `rpc-rp0` 编译出 `rpc-rp`，之后自己编译自己结果不变（测试 `RpBootstrap` 会比较两级生成的 IR），所以它是由自己编译的。编译得比 `rpc` 慢，小程序约 1 秒，编译自己要十几秒。它没有解释器，给它源文件时编译后执行。
 
-日常使用默认的是 `rpc-rp`：电脑上如此，安卓版的 IDE 里也是它（`librpc-rp.so`，与 `libLLVM.so` 一起装进 APK，见[安卓说明](Android/README.md)）；`rpc` 主要用在自举的第一级、两个版本的对照测试，以及没有 LLVM 时的解释执行。两个版本共用运行时和后端，对同一个程序生成的 LLVM IR 逐字节相同，因此不必区分。
+各平台日常使用默认的都是 `rp`（即 `rpc-rp`）：电脑上安装得到的就是它，安卓版的 IDE 里也是它（`librpc-rp.so`，与 `libLLVM.so` 一起装进 APK，见[安卓说明](Android/README.md)）；`rpc` 只用在自举的第一级、两个版本的对照测试，以及没有 LLVM 时的解释执行。两个版本共用后端，对同一个程序生成的 LLVM IR 逐字节相同，因此不必区分。
 
 两者都是前端，只负责把源码变成 LLVM IR；IR 之后的步骤是后端，直接使用 LLVM，两个版本共用：
 
@@ -92,8 +92,8 @@ LLVM 不在默认的位置时，用 `-DLLVM_DIR=目录` 指定 `LLVMConfig.cmake
 两个版本都自己生成文本形式的 IR。循环、分支和 64 位整数运算直接用 IR 表示，其余的值（实数、字符串、JSON、元组、集合等）和变量存取调用前端生成的支持代码；整数运算溢出或变量不是整数时也转到支持代码。后端只把前端生成的 IR 编译成 `.so`，不链接任何核心库：
 
 ```bash
-./Build/bin/rpc-rp --emit-llvm Example/demo.rp -o demo.ll   # 不写 -o 时输出到标准输出
-./Build/bin/rpc-rp Example/demo.rp -o demo   # 后端只编译 IR，不链接核心库
+./Build/bin/rp --emit-llvm Example/demo.rp -o demo.ll   # 不写 -o 时输出到标准输出
+./Build/bin/rp Example/demo.rp -o demo   # 后端只编译 IR，不链接核心库
 ```
 
 语法错误在编译时报告，运行时错误在执行时报告。

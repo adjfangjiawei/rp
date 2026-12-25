@@ -53,7 +53,7 @@ package=$output/package
 # 本机先自举：rpc（C++ 写的）编译出 rpc-rp0，rpc-rp0 再编译出 rpc-rp。
 # 安卓的 rpc-rp 在构建时不能在本机执行，因此用这个 rpc-rp 生成 IR，再用 NDK 的 clang++ 编译成目标文件，
 # 所以手机上的 rpc-rp 也是由自己编译的，而不是由 C++ 写的 rpc 解释或编译的。
-boot=${RP_BOOT:-$output/host/bin/rpc-rp}
+boot=${RP_BOOT:-$output/host/bin/rp}
 if [ -z "${RP_BOOT:-}" ]; then
     echo "== 本机上的 rpc-rp（自举）"
     host_args=()
@@ -73,8 +73,8 @@ fi
 [ -x "$boot" ] || { echo "找不到本机执行的 rpc-rp：$boot（见 build.sh 开头的 RP_BOOT）" >&2; exit 1; }
 boot=$(absolute "$(dirname "$boot")")/$(basename "$boot")
 case $(basename "$boot") in
-    rpc-rp) ;;
-    *) echo "警告：$boot 不是 rpc-rp，安卓的 rpc-rp 将不是由自己编译的" >&2 ;;
+    rp|rpc-rp) ;;
+    *) echo "警告：$boot 不是 rp（rpc-rp），安卓的 rpc-rp 将不是由自己编译的" >&2 ;;
 esac
 
 # rpc-rp（带 LLVM）。命名为 .so 才会被安装程序解出；页大小为 16 KB 的手机要求相应的对齐。
@@ -90,7 +90,7 @@ for abi in $abis; do
         -DCMAKE_EXE_LINKER_FLAGS="-s -Wl,-z,max-page-size=16384" > "$output/$abi.log" || { cat "$output/$abi.log"; exit 1; }
     cmake --build "$output/$abi" --target rpc-rp rprun --parallel "$jobs" >> "$output/$abi.log" 2>&1 || { tail -40 "$output/$abi.log"; exit 1; }
     mkdir -p "$package/lib/$abi"
-    cp "$output/$abi/bin/rpc-rp" "$package/lib/$abi/librpc-rp.so"
+    cp "$output/$abi/bin/rp" "$package/lib/$abi/librpc-rp.so"
     cp "$llvm/$abi/lib/libLLVM.so" "$package/lib/$abi/libLLVM.so"
     cp "$output/$abi/bin/rprun" "$package/lib/$abi/librprun.so"  # 导出的独立应用执行程序用的执行器，不含前端和 LLVM
 done

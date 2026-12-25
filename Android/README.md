@@ -84,8 +84,8 @@ ANDROID_HOME=~/Android/Sdk Android/container/build.sh arm64-v8a Build/Android/co
 ## 测试
 
 ```bash
-npm install --no-save jsdom && node Android/Tests/ui.mjs Build/bin/rpc-rp   # 界面（用本机自举得到的 rpc-rp）
-node Android/Tests/preview.mjs Build/bin/rpc-rp                             # 在浏览器中试用，http://127.0.0.1:8000/
+npm install --no-save jsdom && node Android/Tests/ui.mjs Build/bin/rp   # 界面（用本机自举得到的 rpc-rp）
+node Android/Tests/preview.mjs Build/bin/rp                             # 在浏览器中试用，http://127.0.0.1:8000/
 python3 Android/Tests/device.py                                          # 在手机或模拟器中操作，会先卸载原有的应用
 Android/Tests/arm.sh arm64-v8a system.img                                # 用 qemu 执行 arm 的 rpc-rp、libLLVM 和 g++
 ```

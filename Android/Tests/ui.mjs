@@ -7,7 +7,7 @@ import path from 'node:path'
 import {assets, createBridge} from './bridge.mjs'
 
 const {JSDOM} = createRequire(path.join(process.env.JSDOM ?? process.cwd(), 'x.js'))('jsdom')
-const rpc = path.resolve(process.argv[2] ?? 'Build/bin/rpc-rp')
+const rpc = path.resolve(process.argv[2] ?? 'Build/bin/rp')
 const only = process.argv[3]
 let root = ''
 const file = name => fs.readFileSync(path.join(root, name), 'utf8')

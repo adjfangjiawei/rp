@@ -6,7 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import {assets, createBridge} from './bridge.mjs'
 
-const rpc = path.resolve(process.argv[2] ?? 'Build/bin/rpc-rp')
+const rpc = path.resolve(process.argv[2] ?? 'Build/bin/rp')
 const root = path.resolve(process.argv[3] ?? fs.mkdtempSync(path.join(os.tmpdir(), 'rp-')))
 let page = null    // 显示着的网页，只有最后打开的有效
 let early = []     // 网页连接之前的通知
