@@ -373,6 +373,7 @@ namespace rp {
             Value copyValue(const Value& value, int depth) {
                 if (Tuple* tuple = value.tuple()) {
                     auto result = std::make_shared<Tuple>();
+                    result->items.reserve(tuple->items.size());
                     for (const Ref& item : tuple->items) result->items.push_back(copyCell(item, depth));
                     return {std::move(result)};
                 }
@@ -398,6 +399,7 @@ namespace rp {
                 if (Struct* instance = value.instance()) {
                     checkDepth(depth + 1, location);
                     auto result = std::make_shared<Struct>(instance->type);
+                    result->fields.reserve(instance->fields.size());
                     for (const auto& [name, cell] : instance->fields) result->fields.emplace(name, copyCell(cell, depth + 1));
                     return {std::move(result)};
                 }
@@ -412,17 +414,20 @@ namespace rp {
             }
 
             Ref copyCell(const Ref& source, int depth) {
+                // 只被引用一次的单元不可能在图里出现第二次（出现第二次就至少有两处引用），免去在记录表里查找；
+                // 循环引用的单元可能只被引用一次，但那样的单元是 tracked 的，仍走下面的记录表
+                if (source.use_count() == 1 && !source->tracked) {
+                    Ref target = makeCell();
+                    target->value = copyValue(source->value, depth);
+                    return target;
+                }
                 auto it = copies.find(source.get());
                 if (it != copies.end()) {
                     tracker.track(it->second);
                     return it->second;
                 }
                 Ref target = makeCell();
-                if (source.use_count() > 1 || source->tracked) {  // 循环引用的单元可能只被引用一次
-                    copyContent(target, source, depth);
-                } else {
-                    target->value = copyValue(source->value, depth);
-                }
+                copyContent(target, source, depth);
                 return target;
             }
         };
