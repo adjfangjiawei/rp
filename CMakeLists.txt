@@ -227,6 +227,9 @@ function(rp_exports target)
     endif()
 endfunction()
 
+# 重构骨架（refactor 分支）：Rp 前端与 Library 在本分支清空，默认跳过依赖它们的目标与测试
+option(RP_REFACTOR_SKELETON "重构骨架：跳过依赖 Rp 前端/Library 的目标与测试" ON)
+
 # rpc：用 C++ 写的版本
 add_executable(rpc Source/Frontend/Cpp/Main.cpp)
 target_compile_definitions(rpc PRIVATE RP_BRIDGE_LIGHT=1)
@@ -236,6 +239,11 @@ add_executable(rprun Source/Frontend/Cpp/Run.cpp)
 target_compile_definitions(rprun PRIVATE RP_BRIDGE_LIGHT=1)
 target_link_libraries(rprun PRIVATE rp rpbackend Threads::Threads)
 rp_exports(rprun)
+
+# rp-refactor：重构中的 C++ 编译版前端（当前只有桩，功能逐项实现，见 Source/Frontend/CppRefactor/README.md）
+if(RP_REFACTOR_SKELETON)
+    add_executable(rp-refactor Source/Frontend/CppRefactor/Main.cpp)
+endif()
 
 # 种子翻译单元共用一份 -O0 预编译头（项目头与常用标准头只解析一次，每个单元约省 0.3~0.6s，
 # Main.cpp 亦然）；clang 按 __OPTIMIZE__ 校验，故只给统一用 -O0 的种子目标，Debug 与 MSVC 不用。
@@ -350,7 +358,9 @@ function(add_rp_program target compiler main)
     target_link_libraries(${target} PRIVATE ${target}-prog rp rpbackend Threads::Threads)
     rp_exports(${target})
 endfunction()
-if(RP_BOOT AND ((RP_LLVM AND NOT CMAKE_CROSSCOMPILING) OR RP_IR_COMPILER))
+if(RP_REFACTOR_SKELETON)
+    message(STATUS "重构骨架：跳过用 rp 写的前端目标（Source/Frontend/Rp 已清空）")
+elseif(RP_BOOT AND ((RP_LLVM AND NOT CMAKE_CROSSCOMPILING) OR RP_IR_COMPILER))
     if(CMAKE_CROSSCOMPILING)
         add_rp_program(rpc-rp ${RP_BOOT} ${RP_COMPILER_MAIN} ${RP_COMPILER_NATIVE})
     else()
@@ -378,7 +388,9 @@ if(TARGET rpc-rp0)
     # 自己编译自己，结果不变
     add_test(NAME RpBootstrap COMMAND ${CMAKE_COMMAND} -E compare_files ${CMAKE_BINARY_DIR}/rpc-rp0.ll ${CMAKE_BINARY_DIR}/rpc-rp.ll)
 endif()
-add_test(NAME RpTests COMMAND RpTests ${CMAKE_SOURCE_DIR}/docs/语言特性.md ${RP_COMPARE})
+if(NOT RP_REFACTOR_SKELETON)
+    add_test(NAME RpTests COMMAND RpTests ${CMAKE_SOURCE_DIR}/docs/语言特性.md ${RP_COMPARE})
+endif()
 
 # 编译器自身以构建速度优先：Release 的 -O3 编大文件（Parser/Runtime/CodeGenerator）又慢又吃内存；
 # -O1 实测 Parser、CodeGenerator 翻译单元各要约 9s（模板密集代码的优化器开销超线性），是 -O0 的两倍多。
@@ -406,6 +418,6 @@ if(TARGET rpc-rp)
 endif()
 
 # 再把所有用例编译执行，与解释执行的结果比较
-if(RP_LLVM)
+if(RP_LLVM AND NOT RP_REFACTOR_SKELETON)
     add_test(NAME RpCompiledTests COMMAND RpTests ${CMAKE_SOURCE_DIR}/docs/语言特性.md - $<TARGET_FILE:rprun>)
 endif()
