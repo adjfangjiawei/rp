@@ -21,7 +21,7 @@ import java.util.zip.ZipOutputStream;
  */
 final class ApkBuilder {
     // 与 Android/app/AndroidManifest.xml 的占位符一致，长度不能改
-    static final String PACKAGE_PLACEHOLDER = "rp.app.0000000000000000";
+    static final String PACKAGE_PLACEHOLDER = "rp.app.o000000000000000";
     static final String LABEL_PLACEHOLDER = "应用名占位符0000000000";
     private static final long DATA_LIMIT = 64L << 20;
 
@@ -29,9 +29,9 @@ final class ApkBuilder {
     static String packageOf(String label) throws IOException {
         try {
             byte[] hash = MessageDigest.getInstance("SHA-256").digest(label.getBytes(StandardCharsets.UTF_8));
-            StringBuilder result = new StringBuilder("rp.app.");
+            StringBuilder result = new StringBuilder("rp.app.o");  // 末段是定长的十六进制（同占位符长度），首字固定为字母：包名各段须以字母开头
             for (int i = 0; i < 8; ++i) result.append(String.format("%02x", hash[i] & 0xff));
-            return result.toString();
+            return result.substring(0, 23);
         } catch (Exception error) {
             throw new IOException("不能生成应用包名：" + error.getMessage());
         }

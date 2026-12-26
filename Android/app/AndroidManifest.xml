@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- 导出的独立应用的清单模板：包名和应用名是定长的占位符，导出时在手机上原地替换（见 java/rp/ide/ApkBuilder.java，各占位的长度不能改） -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="rp.app.0000000000000000"
+    package="rp.app.o000000000000000"
     android:versionCode="1"
     android:versionName="1.0">
 

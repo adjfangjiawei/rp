@@ -130,9 +130,9 @@ public final class AppActivity extends Activity {
         builder.environment().putAll(environment);
         process = builder.start();
         Thread reader = new Thread(() -> {
-            try (Reader reader = new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8)) {
+            try (Reader stream = new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8)) {
                 char[] buffer = new char[16384];
-                for (int count; (count = reader.read(buffer)) > 0; ) show(new String(buffer, 0, count));
+                for (int count; (count = stream.read(buffer)) > 0; ) show(new String(buffer, 0, count));
             } catch (IOException error) {
                 // 进程已结束
             }
