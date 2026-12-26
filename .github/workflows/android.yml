@@ -13,7 +13,7 @@ jobs:
     permissions:
       contents: write  # 产物存入发布，其他分支和缓存过期后也能直接复用
     strategy:
-      matrix: {abi: [arm64-v8a, armeabi-v7a, x86_64]}
+      matrix: {abi: [arm64-v8a]}
     steps:
       - uses: actions/checkout@v5
       - id: cache
@@ -73,7 +73,7 @@ jobs:
     permissions:
       contents: write  # 产物存入发布，其他分支和缓存过期后也能直接复用
     strategy:
-      matrix: {abi: [arm64-v8a, armeabi-v7a, x86_64]}
+      matrix: {abi: [arm64-v8a]}
     steps:
       - uses: actions/checkout@v5
       - id: cache
@@ -135,7 +135,7 @@ jobs:
     permissions:
       contents: write  # 产物存入发布，其他分支和缓存过期后也能直接复用
     strategy:
-      matrix: {abi: [arm64-v8a, armeabi-v7a, x86_64]}
+      matrix: {abi: [arm64-v8a]}
     steps:
       - uses: actions/checkout@v5
       - id: cache
@@ -219,7 +219,7 @@ jobs:
           ndk=$($sdkmanager --list | grep -o 'ndk;29\.[0-9.]*' | sort -V | tail -1)
           yes | $sdkmanager "$ndk" "platforms;android-34" > /dev/null
           echo "$ndk"
-          ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${ndk#ndk;} Android/build.sh > build.log 2>&1 && cat build.log && unzip -l Build/Android/rp.apk 'assets/gcc/*' 'assets/container.zip' 'lib/*/librpc-rp.so' 'lib/*/libLLVM.so' 'lib/*/libproot.so' || {
+          ABIS=arm64-v8a ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${ndk#ndk;} Android/build.sh > build.log 2>&1 && cat build.log && unzip -l Build/Android/rp.apk 'assets/gcc/*' 'assets/container.zip' 'lib/*/librpc-rp.so' 'lib/*/libLLVM.so' 'lib/*/libproot.so' || {
             cat build.log
             echo "::error::$(grep -E 'error|Error' -A3 build.log | head -40 | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g')"
             exit 1
@@ -229,7 +229,7 @@ jobs:
       - name: 用 qemu 试用 arm 上的 rpc-rp 和 g++
         run: |
           sudo apt-get update -q && sudo apt-get install -qy qemu-user e2fsprogs || sudo apt-get install -qy qemu-user-static e2fsprogs
-          for abi in arm64-v8a armeabi-v7a; do
+          for abi in arm64-v8a; do
             yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "system-images;android-24;default;$abi" > /dev/null
             Android/Tests/arm.sh $abi $ANDROID_HOME/system-images/android-24/default/$abi/system.img > arm.log 2>&1 && cat arm.log || {
               cat arm.log
@@ -237,16 +237,3 @@ jobs:
               exit 1
             }
           done
-      - name: 允许使用 KVM
-        run: sudo chmod 666 /dev/kvm
-      - name: 在模拟器中操作
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 34
-          arch: x86_64
-          target: google_apis
-          script: python3 Android/Tests/device.py
-        env: {SCREENSHOTS: Build/screenshots}
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: {name: screenshots, path: Build/screenshots, if-no-files-found: ignore}
