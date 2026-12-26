@@ -172,6 +172,9 @@ set_source_files_properties(${CMAKE_BINARY_DIR}/SupportIR.cpp PROPERTIES COMPILE
 
 # 后端：用 LLVM 把 IR 编译为机器码。两个版本的 rpc 共用
 option(RP_LLVM "把 LLVM 链接进 rpc，使它能够编译；没有时只能解释执行" ON)
+if(NOT RP_LLVM)
+    message(FATAL_ERROR "后端必须把 LLVM 链接进来编译 IR（-DRP_LLVM 必须为 ON），不使用外部 clang++ 编译 IR")
+endif()
 add_library(rpbackend STATIC ${CMAKE_BINARY_DIR}/RpUnityBackend.cpp)
 target_include_directories(rpbackend PUBLIC Source/Backend)
 if(RP_LLVM)
