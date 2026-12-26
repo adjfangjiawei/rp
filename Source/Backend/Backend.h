@@ -21,9 +21,8 @@ namespace rp::backend {
     // keep 为真时（支持代码等内容不变的 IR），没有链接 LLVM 时编成的目标文件按内容缓存在缓存目录里供以后复用，RP_NO_CACHE 可关掉
     void compile(const std::string& ir, const std::filesystem::path& object, int level, bool keep = false);
 
-    // 程序中一个 extern "cpp" 块的桥：source 是桥源码（见 Cpp.h 的 bridgeSource），
-    // flags 是写给编译器的选项，directory 是源文件所在目录（#include "…" 从这里查找）。
-    // ir 不为空时是前端已经生成好的 LLVM IR，后端只编译它；为空时后端才编译 source（没有 clang++ 的环境）
+    // 程序中一个 extern "cpp" 块的桥。后端只编译 IR：ir 是前端已经生成好的 LLVM IR，必须非空；
+    // source/flags/directory 只作标识（去重与缓存键），后端不编译这份源码。
     struct Bridge {
         std::string source;
         std::string flags;
@@ -32,14 +31,11 @@ namespace rp::backend {
     };
 
     // IR 编译为动态库。后端只做这一件事：把前端生成的 IR（程序本身、supportIr 中的支持模块、
-    // bridges 中的桥 IR）编译成目标文件并链接成 .so，不编译任何核心源码，也不链接任何核心库。
+    // bridges 中的桥 IR）逐个编译成目标文件，再只用这些目标文件链接成 .so；不编译任何源码，
+    // 也不链接任何外部运行时/核心库（不加 -lstdc++ 之类的库参数，系统符号由加载进程提供）。
     // bridges 是程序用到的 extern "cpp" 块的 IR；supportIr 是前端随程序生成的支持代码 IR
     void buildShared(const std::string& ir, const std::filesystem::path& output, int level, const std::vector<Bridge>& bridges = {},
                      const std::vector<std::string>& supportIr = {});
-    // 编译为可以独立执行的程序，需要系统中有 C++ 编译器
-    void buildProgram(const std::string& ir, const std::filesystem::path& output, int level, const std::vector<Bridge>& bridges = {},
-                      const std::vector<std::string>& supportIr = {});
-
     // 编译为动态库，返回它的位置。相同的程序只编译一次，结果留在缓存目录中。
     // bridges 给定时编入程序（编译运行）；为空时 extern "cpp" 在运行时才编译（解释运行），两者的缓存按桥的内容分开
     class Built {

@@ -67,8 +67,8 @@ namespace {
         if (!target) throw std::runtime_error("无法写入文件 " + path);
     }
 
-    // 把一个桥的 C++ 源码生成 LLVM IR（前端的工作）。找不到能生成 IR 的编译器时返回假，
-    // 这时桥仍是源码，后端才用系统编译器编它。某一类实例化编不出来时去掉那一段重试
+    // 把一个桥的 C++ 源码生成 LLVM IR（前端的工作）。找不到能生成 IR 的编译器时返回假；
+    // 后端只编译 IR，没有 IR 的桥到不了后端。某一类实例化编不出来时去掉那一段重试
     bool bridgeIr(rp::backend::Bridge& bridge) {
         std::vector<std::vector<std::string>> commands;
         if (const char* chosen = std::getenv("RP_CXX"); chosen && *chosen) {
@@ -163,7 +163,7 @@ namespace {
                 for (;;) {
                     const size_t at = next.fetch_add(1);
                     if (at >= bridges.size()) return;
-                    bridgeIr(bridges[at]);
+                    if (!bridgeIr(bridges[at])) throw std::runtime_error("桥的 IR 未能生成：需要能生成 IR 的编译器（clang++），或用环境变量 RP_CXX 指定");
                 }
             } catch (...) {
                 std::lock_guard<std::mutex> lock(failureMutex);
@@ -190,7 +190,7 @@ namespace {
         if (kind == ".ll") return write(options.output, ir);
         if (kind == ".o") return rp::backend::compile(ir, output, options.level);
         if (kind == ".so") return rp::backend::buildShared(ir, output, options.level, bridgesOf(blocks, instantiations), rp::cppSupportIr);
-        rp::backend::buildProgram(ir, output, options.level, bridgesOf(blocks, instantiations), rp::cppSupportIr);
+        throw std::runtime_error("后端只把 IR 编成 .so：输出请用 .so 后缀（看 IR 用 .ll，目标文件用 .o）");
     }
 
     int execute(const Options& options, rp::Sources& sources) {
