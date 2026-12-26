@@ -853,65 +853,74 @@ namespace rp::modules {
     }
 
     std::vector<std::filesystem::path> System::collectNamedFiles(const std::string& full) const {
-        std::set<std::filesystem::path> result;
+        // 不在此去重：前缀文件集可能有交叠，去重由 finishImport 的哈希索引完成；
+        // 此处只按前缀顺序拼接（每文件一次路径拷贝），避免逐条 import 重建排序集合。
+        std::vector<std::filesystem::path> result;
         const std::vector<std::string> parts = splitDotted(full);
         for (size_t i = 1; i <= parts.size(); ++i) {
             const auto it = named.find(joinParts(parts, i));
-            if (it != named.end()) result.insert(it->second.files.begin(), it->second.files.end());
+            if (it != named.end()) result.insert(result.end(), it->second.files.begin(), it->second.files.end());
         }
-        return {result.begin(), result.end()};
+        return result;
     }
 
-    void System::processImport(ResolvedFile& file, const ImportRequest& request) {
-        Binding binding;
-        std::string bindName = request.bindName;
-        std::vector<std::filesystem::path> deps;
+    void System::finishImport(ResolvedFile& file, const ImportPending& pending, const Location& location) {
+        for (const std::filesystem::path& dep : pending.deps) {
+            if (file.parsed.directDepsSet.insert(dep).second) file.parsed.directDeps.push_back(dep);
+        }
+        const auto existing = file.bindings.find(pending.bindName);
+        if (existing != file.bindings.end() && !(existing->second == pending.binding)) {
+            throw Error(location, "'" + pending.bindName + "' 已定义");
+        }
+        file.bindings[pending.bindName] = pending.binding;
+        file.removed.erase(pending.bindName);
+    }
+
+    bool System::processImportStep(ResolvedFile& file, const ImportRequest& request, ImportPending& pending,
+                                   std::filesystem::path& depCanon, Location& depLocation) {
+        pending = ImportPending{};
         const std::filesystem::path directory = file.parsed.path.parent_path();
-        auto loadAndResolve = [&](const std::filesystem::path& path, const std::string& display) {
-            const std::filesystem::path canon = canonical(path);
-            loadParsed(canon, request.location, display);
-            resolveFile(canon, request.location);
-            return canon;
-        };
         if (request.parts.size() == 1) {
             const std::filesystem::path candidate = directory / (request.parts[0] + ".rp");
             std::error_code error;
             if (std::filesystem::is_regular_file(candidate, error)) {
-                const std::filesystem::path canon = loadAndResolve(candidate, candidate.lexically_normal().string());
-                binding = {false, canon, ""};
-                deps = {canon};
-                if (bindName.empty()) bindName = request.parts[0];
-            } else if (ensureNamed(request.parts[0], file.parsed.path, request.location)) {
-                binding = {true, {}, request.parts[0]};
-                deps = collectNamedFiles(request.parts[0]);
-                if (bindName.empty()) bindName = request.parts[0];
-            } else {
-                loadAndResolve(candidate, candidate.lexically_normal().string());  // 给出原来的“找不到”报错
-                return;
+                depCanon = canonical(candidate);
+                loadParsed(depCanon, request.location, candidate.lexically_normal().string());
+                depLocation = request.location;
+                pending.binding = {false, depCanon, ""};
+                pending.deps = {depCanon};
+                pending.bindName = request.bindName.empty() ? request.parts[0] : request.bindName;
+                return false;
             }
+            if (ensureNamed(request.parts[0], file.parsed.path, request.location)) {
+                pending.binding = {true, {}, request.parts[0]};
+                pending.deps = collectNamedFiles(request.parts[0]);
+                pending.bindName = request.bindName.empty() ? request.parts[0] : request.bindName;
+                finishImport(file, pending, request.location);
+                return true;
+            }
+            // 给出原来的“找不到”报错：loadParsed 对不存在的文件抛错；文件存在则 resolve 后结束本条
+            depCanon = canonical(candidate);
+            loadParsed(depCanon, request.location, candidate.lexically_normal().string());
+            depLocation = request.location;
+            pending.noop = true;
+            return false;
+        }
+        const std::string dotted = joinParts(request.parts, request.parts.size());
+        if (!ensureNamed(dotted, file.parsed.path, request.location)) {
+            throw Error(request.location, "找不到模块 " + dotted);
+        }
+        validatePublicChain(request.parts, request.location);
+        pending.deps = collectNamedFiles(dotted);
+        if (request.bindName.empty()) {
+            pending.bindName = request.parts[0];
+            pending.binding = {true, {}, request.parts[0]};
         } else {
-            const std::string dotted = joinParts(request.parts, request.parts.size());
-            if (!ensureNamed(dotted, file.parsed.path, request.location)) {
-                throw Error(request.location, "找不到模块 " + dotted);
-            }
-            validatePublicChain(request.parts, request.location);
-            deps = collectNamedFiles(dotted);
-            if (bindName.empty()) {
-                bindName = request.parts[0];
-                binding = {true, {}, request.parts[0]};
-            } else {
-                binding = {true, {}, dotted};
-            }
+            pending.bindName = request.bindName;
+            pending.binding = {true, {}, dotted};
         }
-        for (const std::filesystem::path& dep : deps) {
-            file.parsed.directDeps.insert(dep);
-        }
-        const auto existing = file.bindings.find(bindName);
-        if (existing != file.bindings.end() && !(existing->second == binding)) {
-            throw Error(request.location, "'" + bindName + "' 已定义");
-        }
-        file.bindings[bindName] = binding;
-        file.removed.erase(bindName);
+        finishImport(file, pending, request.location);
+        return true;
     }
 
     void System::processUnimport(ResolvedFile& file, const UnimportRequest& request) {
@@ -948,51 +957,102 @@ namespace rp::modules {
     }
 
     void System::resolveFile(const std::filesystem::path& canonicalPath, const Location& location) {
-        if (resolved.count(canonicalPath)) return;
-        if (resolving.count(canonicalPath)) {
-            // 环路径按在途栈截取：<环起点> -> ... -> <当前> -> <环起点>
-            std::string cycle;
-            const auto begin = std::find(resolvingStack.begin(), resolvingStack.end(), canonicalPath);
-            if (begin == resolvingStack.end()) {
-                cycle = canonicalPath.string() + " -> " + canonicalPath.string();
-            } else {
-                for (auto it = begin; it != resolvingStack.end(); ++it) {
-                    if (it != begin) cycle += " -> ";
-                    cycle += it->string();
+        // 显式栈迭代解析（与 Parser 的深嵌套处理同一策略）：导入链上万层时
+        // 递归 resolveFile 会爆栈（benchmark chain_5000 实测 SIGSEGV）。
+        struct Frame {
+            std::filesystem::path path;
+            std::vector<Action> actions;
+            size_t next = 0;
+            bool started = false;
+            bool hasPending = false;
+            ImportPending pending;
+            Location pendingLocation{};
+        };
+        std::vector<Frame> stack;
+        const auto pushFrame = [&](const std::filesystem::path& path, const Location& loc) {
+            if (resolved.count(path)) return false;
+            if (resolving.count(path)) {
+                // 环路径按在途栈截取：<环起点> -> ... -> <当前> -> <环起点>
+                std::string cycle;
+                const auto begin = std::find(resolvingStack.begin(), resolvingStack.end(), path);
+                if (begin == resolvingStack.end()) {
+                    cycle = path.string() + " -> " + path.string();
+                } else {
+                    for (auto it = begin; it != resolvingStack.end(); ++it) {
+                        if (it != begin) cycle += " -> ";
+                        cycle += it->string();
+                    }
+                    cycle += " -> " + path.string();
                 }
-                cycle += " -> " + canonicalPath.string();
+                throw Error(loc, "模块互相导入，循环路径: " + cycle);
             }
-            throw Error(location, "模块互相导入，循环路径: " + cycle);
-        }
-        resolving.insert(canonicalPath);
-        resolvingStack.push_back(canonicalPath);
+            resolving.insert(path);
+            resolvingStack.push_back(path);
+            Frame frame;
+            frame.path = path;
+            frame.actions = resolvedFiles.at(path).parsed.actions;
+            stack.push_back(std::move(frame));
+            return true;
+        };
         try {
-            ResolvedFile& file = resolvedFiles.at(canonicalPath);
-            file.bindings.clear();
-            const bool isMain = canonicalPath == mainFile;
-            const auto argumentIndex = std::find(argumentFiles.begin(), argumentFiles.end(), canonicalPath);
-            const bool isArgument = argumentIndex != argumentFiles.end();
-            for (const std::filesystem::path& argument : argumentFiles) {
-                if (argument == canonicalPath) continue;
-                const bool earlier = isArgument && std::find(argumentFiles.begin(), argumentIndex, argument) != argumentIndex;
-                if (isMain || !isArgument || earlier) {
-                    file.bindings[argument.stem().string()] = {false, argument, ""};
+            if (!pushFrame(canonicalPath, location)) return;
+            while (!stack.empty()) {
+                Frame& fr = stack.back();
+                if (!fr.started) {
+                    fr.started = true;
+                    ResolvedFile& file = resolvedFiles.at(fr.path);
+                    file.bindings.clear();
+                    const bool isMain = fr.path == mainFile;
+                    const auto argumentIndex = std::find(argumentFiles.begin(), argumentFiles.end(), fr.path);
+                    const bool isArgument = argumentIndex != argumentFiles.end();
+                    for (const std::filesystem::path& argument : argumentFiles) {
+                        if (argument == fr.path) continue;
+                        const bool earlier = isArgument && std::find(argumentFiles.begin(), argumentIndex, argument) != argumentIndex;
+                        if (isMain || !isArgument || earlier) {
+                            file.bindings[argument.stem().string()] = {false, argument, ""};
+                        }
+                    }
                 }
-            }
-            const std::vector<Action> actions = file.parsed.actions;
-            for (const Action& action : actions) {
-                ResolvedFile& current = resolvedFiles.at(canonicalPath);
-                if (action.isImport) processImport(current, action.import);
-                else processUnimport(current, action.unimport);
+                if (fr.hasPending) {
+                    fr.hasPending = false;
+                    const ImportPending pending = fr.pending;
+                    const Location loc = fr.pendingLocation;
+                    ++fr.next;
+                    if (!pending.noop) finishImport(resolvedFiles.at(fr.path), pending, loc);
+                    continue;
+                }
+                if (fr.next >= fr.actions.size()) {
+                    const std::filesystem::path done = fr.path;
+                    resolving.erase(done);
+                    resolvingStack.pop_back();
+                    resolved.insert(done);
+                    stack.pop_back();
+                    continue;
+                }
+                const Action action = fr.actions[fr.next];
+                if (!action.isImport) {
+                    processUnimport(resolvedFiles.at(fr.path), action.unimport);
+                    ++fr.next;
+                    continue;
+                }
+                std::filesystem::path depCanon;
+                Location depLocation{};
+                const bool done = processImportStep(resolvedFiles.at(fr.path), action.import, fr.pending, depCanon, depLocation);
+                if (done) {
+                    ++fr.next;
+                    continue;
+                }
+                fr.hasPending = true;
+                fr.pendingLocation = depLocation;
+                pushFrame(depCanon, depLocation);  // 已 resolve 时返回 false：下一轮直接续跑尾部
             }
         } catch (...) {
-            resolving.erase(canonicalPath);
-            if (!resolvingStack.empty() && resolvingStack.back() == canonicalPath) resolvingStack.pop_back();
+            for (auto it = stack.rbegin(); it != stack.rend(); ++it) {
+                resolving.erase(it->path);
+                if (!resolvingStack.empty() && resolvingStack.back() == it->path) resolvingStack.pop_back();
+            }
             throw;
         }
-        resolving.erase(canonicalPath);
-        resolvingStack.pop_back();
-        resolved.insert(canonicalPath);
     }
 
     void System::persistInterfaceIndex() {
@@ -1064,7 +1124,7 @@ namespace rp::modules {
                                         std::to_string(action.unimport.location.line) + ":" + std::to_string(action.unimport.location.col) + "\n");
             }
         }
-        std::vector<std::filesystem::path> deps(file.parsed.directDeps.begin(), file.parsed.directDeps.end());
+        std::vector<std::filesystem::path> deps = file.parsed.directDeps;
         std::sort(deps.begin(), deps.end(), [](const std::filesystem::path& a, const std::filesystem::path& b) { return a.string() < b.string(); });
         deps.erase(std::unique(deps.begin(), deps.end()), deps.end());
         for (const std::filesystem::path& dep : deps) hash = fnvMix(hash, cacheKey(dep));

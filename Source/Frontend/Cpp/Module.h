@@ -2,6 +2,8 @@
 
 #include <filesystem>
 #include <map>
+#include <unordered_map>
+#include <unordered_set>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -81,7 +83,8 @@ namespace rp::modules {
         std::string contentHash;                                                    // 源文本内容哈希（接口缓存定位）
         std::vector<Action> actions;                                        // import/unimport 按出现顺序
         std::vector<DeclaredModule> declared;                               // 本文件 module 声明（进入接口/内容键）
-        std::set<std::filesystem::path> directDeps;                         // 解析出的直接依赖文件（集合：插入即去重，避免逐条线性查找）
+        std::vector<std::filesystem::path> directDeps;                      // 解析出的直接依赖文件（插入序）
+        std::unordered_set<std::filesystem::path> directDepsSet;        // directDeps 的去重索引：逐条 import 插入时 O(1) 判重，避免线性查找与集插入的路径比较平方项
         std::string key;                                                    // 预编译缓存键（resolve 后计算）
     };
 
@@ -126,7 +129,7 @@ namespace rp::modules {
         std::string cacheKey(const std::filesystem::path& canonicalPath);
 
       private:
-        std::map<std::filesystem::path, ResolvedFile> resolvedFiles;
+        std::unordered_map<std::filesystem::path, ResolvedFile> resolvedFiles;  // unordered：路径键查找走哈希，避免同根发现等路径上 O(logN) 次 path 比较（全仓库无序迭代依赖）
         std::map<std::string, NamedModule> named;
         std::vector<std::filesystem::path> argumentFiles;
         std::filesystem::path mainFile;
@@ -143,7 +146,19 @@ namespace rp::modules {
         std::filesystem::path canonical(const std::filesystem::path& path) const;
         ResolvedFile& loadParsed(const std::filesystem::path& canonicalPath, const Location& location, const std::string& display);
         void resolveFile(const std::filesystem::path& canonicalPath, const Location& location);
-        void processImport(ResolvedFile& file, const ImportRequest& request);
+        // processImport 的可续跑步进版：单段 import 的候选文件须先 resolve 才续走，
+        // 迭代解析器（resolveFile 显式栈）把待 resolve 的依赖交给子帧，子帧完成后续跑尾部。
+        struct ImportPending {
+            bool noop = false;  // 候选“找不到”路径：仅 resolve 后结束本条动作，不记账
+            Binding binding;
+            std::string bindName;
+            std::vector<std::filesystem::path> deps;
+        };
+        // 返回 true 表示本条 import 已完成；false 表示依赖已 loadParsed、
+        // 路径与位置已写入 depCanon/depLocation，待子帧 resolve 完成后续跑。
+        bool processImportStep(ResolvedFile& file, const ImportRequest& request, ImportPending& pending,
+                               std::filesystem::path& depCanon, Location& depLocation);
+        void finishImport(ResolvedFile& file, const ImportPending& pending, const Location& location);
         void processUnimport(ResolvedFile& file, const UnimportRequest& request);
         bool ensureNamed(const std::string& dotted, const std::filesystem::path& fromFile, const Location& location);
         void validatePublicChain(const std::vector<std::string>& parts, const Location& location) const;
