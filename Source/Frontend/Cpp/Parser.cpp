@@ -94,6 +94,8 @@ namespace rp::modules {
             NamedModule& module = named[full];
             module.full = full;
             module.files.insert(out.path);
+            module.declLine = nameToken.location.line;
+            module.declCol = nameToken.location.col;
             if (!parentPath.empty()) {
                 NamedModule& parent = named[parentPath];
                 parent.children[nameToken.text] = full;

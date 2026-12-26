@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
+#include <sstream>
 #include <utility>
 
 namespace rp::modules {
@@ -51,6 +52,216 @@ namespace rp::modules {
             return hash;
         }
 
+        std::string fnvHex(uint64_t hash) {
+            char buffer[17];
+            std::snprintf(buffer, sizeof(buffer), "%016llx", (unsigned long long)hash);
+            return buffer;
+        }
+
+        std::string configHashHex() { return fnvHex(fnvMix(14695981039346656037ULL, "rp-module-interface-v2|rpc-2")); }
+
+        bool readTextFile(const std::filesystem::path& path, std::string& out) {
+            std::ifstream input(path, std::ios::binary);
+            if (!input) return false;
+            out.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+            return true;
+        }
+
+        bool writeAtomic(const std::filesystem::path& path, const std::string& content) {
+            std::error_code error;
+            std::filesystem::create_directories(path.parent_path(), error);
+            const std::filesystem::path temp(path.string() + ".tmp");
+            {
+                std::ofstream output(temp, std::ios::binary | std::ios::trunc);
+                if (!output) return false;
+                output << content;
+                output.flush();
+                if (!output) {
+                    std::error_code ignored;
+                    std::filesystem::remove(temp, ignored);
+                    return false;
+                }
+            }
+            std::filesystem::rename(temp, path, error);
+            if (error) {
+                std::error_code ignored;
+                std::filesystem::remove(temp, ignored);
+                return false;
+            }
+            return true;
+        }
+
+        struct NamedDecl {
+            std::string full;
+            int line = 1;
+            int col = 1;
+            std::map<std::string, std::string> children;
+            std::map<std::string, bool> exported;
+        };
+
+        struct InterfaceData {
+            std::string stem;
+            std::string content;
+            std::string ledgerContent;
+            uint64_t size = 0;
+            unsigned long long mtime = 0;
+            std::vector<NamedDecl> modules;
+            std::vector<Action> actions;
+        };
+
+        std::string serializeInterface(const ParsedFile& parsed, const std::map<std::string, NamedModule>& named,
+                                       const std::string& contentHash, uint64_t size, unsigned long long mtime) {
+            std::string body = "rp-module-interface 2\nconfig " + configHashHex() + "\ncontent " + contentHash + "\nstem " + parsed.stem +
+                               "\nledger " + std::to_string(size) + " " + std::to_string(mtime) + " " + contentHash + "\n";
+            for (const auto& [full, module] : named) {
+                if (!module.files.count(parsed.path)) continue;
+                std::string children;
+                for (const auto& [childName, childFull] : module.children) {
+                    if (!children.empty()) children += ",";
+                    children += childName + "=" + childFull + ":" + (module.childExported.at(childName) ? "1" : "0");
+                }
+                if (children.empty()) children = "-";
+                body += "module " + full + " " + std::to_string(module.declLine) + " " + std::to_string(module.declCol) + " " + children + "\n";
+            }
+            for (const auto& action : parsed.actions) {
+                if (action.isImport) {
+                    body += "action import " + std::to_string(action.import.location.line) + " " + std::to_string(action.import.location.col) + " " +
+                            (action.import.bindName.empty() ? "-" : action.import.bindName) + " " +
+                            joinParts(action.import.parts, action.import.parts.size()) + "\n";
+                } else {
+                    body += "action unimport " + std::to_string(action.unimport.location.line) + " " + std::to_string(action.unimport.location.col) + " " +
+                            joinParts(action.unimport.parts, action.unimport.parts.size()) + "\n";
+                }
+            }
+            return body + "checksum " + fnvHex(fnvMix(14695981039346656037ULL, body)) + "\n";
+        }
+
+        bool parseInterface(const std::string& text, InterfaceData& data) {
+            const size_t cpos = text.rfind("\nchecksum ");
+            if (cpos == std::string::npos) return false;
+            const std::string body = text.substr(0, cpos + 1);
+            std::string expect;
+            {
+                std::istringstream tail(text.substr(cpos + 1));
+                std::string word;
+                if (!(tail >> word >> expect)) return false;
+            }
+            if (fnvHex(fnvMix(14695981039346656037ULL, body)) != expect) return false;
+            std::vector<std::string> lines;
+            {
+                std::istringstream input(body);
+                std::string line;
+                while (std::getline(input, line)) {
+                    if (!line.empty()) lines.push_back(line);
+                }
+            }
+            if (lines.size() < 5 || lines[0] != "rp-module-interface 2") return false;
+            const auto splitLine = [](const std::string& line) {
+                std::vector<std::string> parts;
+                std::istringstream ss(line);
+                std::string w;
+                while (ss >> w) parts.push_back(w);
+                return parts;
+            };
+            try {
+                const auto config = splitLine(lines[1]);
+                if (config.size() != 2 || config[0] != "config" || config[1] != configHashHex()) return false;
+                const auto content = splitLine(lines[2]);
+                if (content.size() != 2 || content[0] != "content") return false;
+                data.content = content[1];
+                const auto stemLine = splitLine(lines[3]);
+                if (stemLine.size() != 2 || stemLine[0] != "stem") return false;
+                data.stem = stemLine[1];
+                const auto ledger = splitLine(lines[4]);
+                if (ledger.size() != 4 || ledger[0] != "ledger") return false;
+                data.size = std::stoull(ledger[1]);
+                data.mtime = std::stoull(ledger[2]);
+                data.ledgerContent = ledger[3];
+                if (data.ledgerContent != data.content) return false;
+                for (size_t i = 5; i < lines.size(); ++i) {
+                    const auto t = splitLine(lines[i]);
+                    if (t.size() >= 2 && t[0] == "module") {
+                        if (t.size() != 5) return false;
+                        NamedDecl decl;
+                        decl.full = t[1];
+                        decl.line = std::stoi(t[2]);
+                        decl.col = std::stoi(t[3]);
+                        if (t[4] != "-") {
+                            size_t begin = 0;
+                            while (begin < t[4].size()) {
+                                const size_t comma = t[4].find(',', begin);
+                                const std::string entry = t[4].substr(begin, comma == std::string::npos ? std::string::npos : comma - begin);
+                                const size_t eq = entry.find('=');
+                                const size_t colon = entry.rfind(':');
+                                if (eq == std::string::npos || colon == std::string::npos || colon <= eq + 1) return false;
+                                const char flag = entry.back();
+                                if (flag != '0' && flag != '1') return false;
+                                const std::string childName = entry.substr(0, eq);
+                                decl.children[childName] = entry.substr(eq + 1, colon - eq - 1);
+                                decl.exported[childName] = flag == '1';
+                                if (comma == std::string::npos) break;
+                                begin = comma + 1;
+                            }
+                        }
+                        data.modules.push_back(std::move(decl));
+                    } else if (t.size() >= 2 && t[0] == "action" && t[1] == "import") {
+                        if (t.size() != 6) return false;
+                        Action action;
+                        action.isImport = true;
+                        action.import.location = {"", std::stoi(t[2]), std::stoi(t[3])};
+                        action.import.bindName = t[4] == "-" ? "" : t[4];
+                        action.import.parts = splitDotted(t[5]);
+                        data.actions.push_back(std::move(action));
+                    } else if (t.size() >= 2 && t[0] == "action" && t[1] == "unimport") {
+                        if (t.size() != 5) return false;
+                        Action action;
+                        action.isImport = false;
+                        action.unimport.location = {"", std::stoi(t[2]), std::stoi(t[3])};
+                        action.unimport.parts = splitDotted(t[4]);
+                        data.actions.push_back(std::move(action));
+                    } else {
+                        return false;
+                    }
+                }
+            } catch (...) {
+                return false;
+            }
+            return true;
+        }
+
+        std::map<std::string, CacheIndexEntry> readIndex(const std::filesystem::path& path) {
+            std::map<std::string, CacheIndexEntry> result;
+            std::string text;
+            if (!readTextFile(path, text)) return result;
+            std::istringstream input(text);
+            std::string line;
+            while (std::getline(input, line)) {
+                if (line.empty()) continue;
+                std::vector<std::string> fields;
+                size_t begin = 0;
+                while (true) {
+                    const size_t tab = line.find('\t', begin);
+                    fields.push_back(line.substr(begin, tab == std::string::npos ? std::string::npos : tab - begin));
+                    if (tab == std::string::npos) break;
+                    begin = tab + 1;
+                }
+                if (fields.size() != 4) continue;
+                try {
+                    result[fields[0]] = {fields[1], std::stoull(fields[2]), std::stoull(fields[3])};
+                } catch (...) {
+                }
+            }
+            return result;
+        }
+
+        void writeIndex(const std::filesystem::path& path, const std::map<std::string, CacheIndexEntry>& index) {
+            std::string text;
+            for (const auto& [key, entry] : index) {
+                text += key + "\t" + entry.content + "\t" + std::to_string(entry.size) + "\t" + std::to_string(entry.mtime) + "\n";
+            }
+            writeAtomic(path, text);
+        }
+
     }  // namespace
 
     // ---------------- System ----------------
@@ -65,14 +276,87 @@ namespace rp::modules {
     ResolvedFile& System::loadParsed(const std::filesystem::path& canonicalPath, const Location& location, const std::string& display) {
         const auto existing = resolvedFiles.find(canonicalPath);
         if (existing != resolvedFiles.end()) return existing->second;
-        std::ifstream input(canonicalPath, std::ios::binary);
-        if (!input) throw Error(location, "找不到模块 " + display);
+        const std::string stem = canonicalPath.stem().string();
+        std::error_code ec;
+        const auto status = std::filesystem::status(canonicalPath, ec);
+        uint64_t fileSize = 0;
+        unsigned long long mtime = 0;
+        if (!ec && status.type() == std::filesystem::file_type::regular) {
+            const auto sz = std::filesystem::file_size(canonicalPath, ec);
+            if (!ec) fileSize = (uint64_t)sz;
+            const auto wt = std::filesystem::last_write_time(canonicalPath, ec);
+            if (!ec) mtime = (unsigned long long)wt.time_since_epoch().count();
+        }
+        const std::filesystem::path cfgDir = cacheDirectory() / configHashHex();
+        if (!interfaceIndexLoaded) {
+            interfaceIndex = readIndex(cfgDir / "index.tsv");
+            interfaceIndexLoaded = true;
+        }
+        InterfaceData data;
+        bool hit = false;
+        std::string hitHash;
+        std::string source;
+        const auto idx = interfaceIndex.find(canonicalPath.string());
+        if (idx != interfaceIndex.end()) {  // 先按 stat 账本命中：不读源码、不词法、不解析
+            std::string text;
+            if (readTextFile(cfgDir / (idx->second.content + ".rpmod"), text) && parseInterface(text, data) && data.stem == stem &&
+                data.size == fileSize && idx->second.size == fileSize && idx->second.mtime == mtime && data.content == idx->second.content) {
+                hit = true;
+                hitHash = idx->second.content;
+            }
+        }
+        std::string contentHash;
+        if (!hit) {
+            std::ifstream input(canonicalPath, std::ios::binary);
+            if (!input) throw Error(location, "找不到模块 " + display);
+            source.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+            contentHash = fnvHex(fnvMix(14695981039346656037ULL, source));
+            std::string text;
+            if (readTextFile(cfgDir / (contentHash + ".rpmod"), text) && parseInterface(text, data) && data.stem == stem &&
+                data.size == source.size() && data.content == contentHash) {  // 内容哈希命中（mtime 变了也认）
+                hit = true;
+                hitHash = contentHash;
+            }
+        }
         ResolvedFile loaded;
         loaded.parsed.path = canonicalPath;
-        loaded.parsed.stem = canonicalPath.stem().string();
-        loaded.parsed.source = {std::istreambuf_iterator<char>(input), {}};
-        const std::vector<Token> tokens = tokenize(loaded.parsed.source, display);
-        parseModuleFile(tokens, loaded.parsed, named);
+        loaded.parsed.stem = stem;
+        if (hit) {
+            loaded.parsed.source = source;
+            loaded.parsed.contentHash = hitHash;
+            loaded.parsed.actions = data.actions;
+            for (auto& action : loaded.parsed.actions) {
+                Location& loc = action.isImport ? action.import.location : action.unimport.location;
+                loc.file = display;
+            }
+            for (const auto& decl : data.modules) {
+                NamedModule& module = named[decl.full];
+                module.full = decl.full;
+                module.declLine = decl.line;
+                module.declCol = decl.col;
+                module.files.insert(canonicalPath);
+                for (const auto& [childName, childFull] : decl.children) {
+                    module.children[childName] = childFull;
+                    module.childExported[childName] = decl.exported.at(childName);
+                }
+            }
+            if (idx == interfaceIndex.end() || idx->second.mtime != mtime || idx->second.content != hitHash) {
+                interfaceIndex[canonicalPath.string()] = {hitHash, fileSize, mtime};
+                writeIndex(cfgDir / "index.tsv", interfaceIndex);
+            }
+        } else {
+            loaded.parsed.source = source;
+            loaded.parsed.contentHash = contentHash;
+            const std::vector<Token> tokens = tokenize(source, display);
+            parseModuleFile(tokens, loaded.parsed, named);
+            try {  // 接口落盘失败不影响本次编译，只损失下次命中
+                const std::string text = serializeInterface(loaded.parsed, named, contentHash, source.size(), mtime);
+                writeAtomic(cfgDir / (contentHash + ".rpmod"), text);
+                interfaceIndex[canonicalPath.string()] = {contentHash, fileSize, mtime};
+                writeIndex(cfgDir / "index.tsv", interfaceIndex);
+            } catch (...) {
+            }
+        }
         const auto [it, inserted] = resolvedFiles.emplace(canonicalPath, std::move(loaded));
         (void)inserted;
         return it->second;
@@ -139,6 +423,15 @@ namespace rp::modules {
         for (const std::filesystem::path& entry : entries) {
             const std::filesystem::path canon = canonical(entry);
             if (canon == fromFile || resolvedFiles.count(canon)) continue;
+            if (interfaceIndex.count(canon.string())) {  // 已有接口账本：先走接口命中，避免为发现而重读源码
+                try {
+                    loadParsed(canon, location, entry.lexically_normal().string());
+                } catch (const Error& caught) {
+                    if (!failure) failure = caught;
+                }
+                if (named.count(dotted)) return true;
+                continue;
+            }
             bool declares = false;  // 先看它是否声明了 module <根>{...}，无关文件不解析
             try {
                 const std::vector<Token> scanned = tokenize(readAll(entry), entry.lexically_normal().string());
@@ -340,31 +633,32 @@ namespace rp::modules {
         const auto cached = keys.find(canonicalPath);
         if (cached != keys.end()) return cached->second;
         const ResolvedFile& file = resolvedFiles.at(canonicalPath);
-        uint64_t hash = fnvMix(14695981039346656037ULL, file.parsed.source);
+        std::string records = "stem=" + file.parsed.stem + "\n";
+        for (const auto& [full, module] : named) {
+            if (!module.files.count(file.parsed.path)) continue;
+            records += "module " + full + " " + std::to_string(module.declLine) + ":" + std::to_string(module.declCol);
+            for (const auto& [childName, childFull] : module.children) {
+                records += " " + childName + "=" + childFull + ":" + (module.childExported.at(childName) ? "1" : "0");
+            }
+            records += "\n";
+        }
+        for (const auto& action : file.parsed.actions) {
+            if (action.isImport) {
+                records += "import " + action.import.bindName + " " + joinParts(action.import.parts, action.import.parts.size()) + " " +
+                           std::to_string(action.import.location.line) + ":" + std::to_string(action.import.location.col) + "\n";
+            } else {
+                records += "unimport " + joinParts(action.unimport.parts, action.unimport.parts.size()) + " " +
+                           std::to_string(action.unimport.location.line) + ":" + std::to_string(action.unimport.location.col) + "\n";
+            }
+        }
+        uint64_t hash = fnvMix(14695981039346656037ULL, records);
         std::vector<std::filesystem::path> deps = file.parsed.directDeps;
         std::sort(deps.begin(), deps.end(), [](const std::filesystem::path& a, const std::filesystem::path& b) { return a.string() < b.string(); });
         deps.erase(std::unique(deps.begin(), deps.end()), deps.end());
-        for (const std::filesystem::path& dep : deps) {
-            hash = fnvMix(hash, dep.string());
-            hash = fnvMix(hash, cacheKey(dep));
-        }
-        char buffer[17];
-        std::snprintf(buffer, sizeof(buffer), "%016llx", (unsigned long long)hash);
-        keys[canonicalPath] = buffer;
+        for (const std::filesystem::path& dep : deps) hash = fnvMix(hash, cacheKey(dep));
+        const std::string key = fnvHex(fnvMix(14695981039346656037ULL, configHashHex() + ":" + fnvHex(hash)));
+        keys[canonicalPath] = key;
         return keys[canonicalPath];
-    }
-
-    std::string System::interfaceText(const std::filesystem::path& canonicalPath) const {
-        const ParsedFile& parsed = resolvedFiles.at(canonicalPath).parsed;
-        std::string out = "module " + parsed.stem + "\n";
-        for (const auto& [full, module] : named) {
-            if (!module.files.count(parsed.path)) continue;
-            out += "module " + full + "\n";
-            for (const auto& [childName, childFull] : module.children) {
-                out += "child " + childFull + (module.childExported.at(childName) ? " 1\n" : " 0\n");
-            }
-        }
-        return out;
     }
 
     std::filesystem::path cacheDirectory() {

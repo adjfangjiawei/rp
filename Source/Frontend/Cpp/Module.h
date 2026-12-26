@@ -29,6 +29,8 @@ namespace rp::modules {
         std::map<std::string, std::string> children;             // 子模块名 -> 全名
         std::map<std::string, bool> childExported;               // 子模块是否被 ↑ 导出
         std::set<std::filesystem::path> files;                   // 写了它的文件
+        int declLine = 1;
+        int declCol = 1;
     };
 
     struct ImportRequest {
@@ -53,9 +55,16 @@ namespace rp::modules {
         std::filesystem::path path;
         std::string stem;
         std::string source;
+        std::string contentHash;                                                    // 源文本内容哈希（接口缓存定位）
         std::vector<Action> actions;                                        // import/unimport 按出现顺序
         std::vector<std::filesystem::path> directDeps;                      // 解析出的直接依赖文件
         std::string key;                                                    // 预编译缓存键（resolve 后计算）
+    };
+
+    struct CacheIndexEntry {
+        std::string content;          // 源码内容哈希（接口定位键）
+        unsigned long long size = 0;
+        unsigned long long mtime = 0;
     };
 
     struct Binding {
@@ -84,8 +93,6 @@ namespace rp::modules {
         const std::map<std::string, NamedModule>& namedModules() const { return named; }
         // 预编译缓存键：本文件内容 + 全部直接依赖的键，递归计算（resolve 后调用）
         std::string cacheKey(const std::filesystem::path& canonicalPath);
-        // 接口文本：模块与子模块的导出标记，写入预编译缓存
-        std::string interfaceText(const std::filesystem::path& canonicalPath) const;
 
       private:
         std::map<std::filesystem::path, ResolvedFile> resolvedFiles;
@@ -95,6 +102,8 @@ namespace rp::modules {
         std::set<std::filesystem::path> resolving;
         std::set<std::filesystem::path> resolved;
         std::map<std::filesystem::path, std::string> keys;
+        std::map<std::string, CacheIndexEntry> interfaceIndex;
+        bool interfaceIndexLoaded = false;
 
         std::filesystem::path canonical(const std::filesystem::path& path) const;
         ResolvedFile& loadParsed(const std::filesystem::path& canonicalPath, const Location& location, const std::string& display);

@@ -14,7 +14,7 @@
 #include "Module.h"
 
 // 前端：解析命令行。输入为 IR 文件时直接交给后端编译、链接；输入为 .rp 文件时先走模块系统
-// （Source/Frontend/Cpp/Module.cpp：解析、导入解析、可见性检查、按文件预编译并按内容哈希缓存），
+// （Lexer/Parser/Module：词法、语法分析、导入解析、可见性检查、按文件预编译并按内容哈希缓存），
 // 每个模块编成目标文件后再由后端链接成 .so 或可执行程序。
 namespace {
 
@@ -36,6 +36,7 @@ namespace {
         std::vector<std::string> files;  // 一起编译的模块文件（第一个 .rp 是主程序）
         std::vector<std::string> libraries = {"stdc++"};  // 默认链 stdc++，--link-lib 增加、--no-link-stdlib 取消
         int level = 1;
+        bool scan = false;  // 只输出依赖图与模块映射，不编译不链接
     };
 
     void addLibrary(Options& options, const std::string& name) {
@@ -55,6 +56,21 @@ namespace {
         system.resolve();
 
         const std::vector<fs::path> order = system.linkOrder();
+        if (options.scan) {
+            for (const fs::path& path : order) {
+                std::cout << "file " << path.string() << '\n';
+                std::vector<fs::path> deps = system.file(path).parsed.directDeps;
+                std::sort(deps.begin(), deps.end());
+                deps.erase(std::unique(deps.begin(), deps.end()), deps.end());
+                for (const fs::path& dep : deps) std::cout << "depends-on " << dep.string() << '\n';
+            }
+            for (const auto& [full, module] : system.namedModules()) {
+                std::cout << "module " << full;
+                for (const fs::path& f : module.files) std::cout << ' ' << f.string();
+                std::cout << '\n';
+            }
+            return 0;
+        }
         if (options.output.ends_with(".o")) {
             if (order.size() != 1) throw std::runtime_error("多个模块不能只编译成一个目标文件，请输出 .so 或可执行程序");
             rp::backend::compile(moduleIr(system.file(order[0]).parsed.stem), options.output, options.level);
@@ -69,8 +85,6 @@ namespace {
             const fs::path object = cache / (key + ".o");
             if (!fs::exists(object)) {
                 rp::backend::compile(moduleIr(system.file(path).parsed.stem), object, options.level);
-                std::ofstream interface(cache / (key + ".rpmod"), std::ios::binary);
-                interface << system.interfaceText(path);
             }
             objects.push_back(object);
         }
@@ -87,6 +101,8 @@ int main(int argc, char* argv[]) {
         if (argument == "--help" || argument == "-h") {
             printUsage(std::cout, argv[0]);
             return 0;
+        } else if (argument == "--scan") {
+            options.scan = true;
         } else if (argument == "-o" && options.output.empty() && i + 1 < argc) {
             options.output = argv[++i];
         } else if (argument == "--no-link-stdlib") {
@@ -105,7 +121,7 @@ int main(int argc, char* argv[]) {
             options.files.push_back(argument);
         }
     }
-    if (options.input.empty() || options.output.empty()) return usage(argv[0]);
+    if (options.input.empty() || (!options.scan && options.output.empty())) return usage(argv[0]);
 
     try {
         if (options.input.ends_with(".rp")) return runModuleProgram(options);
