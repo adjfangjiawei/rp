@@ -81,7 +81,7 @@ namespace rp::modules {
         std::string contentHash;                                                    // 源文本内容哈希（接口缓存定位）
         std::vector<Action> actions;                                        // import/unimport 按出现顺序
         std::vector<DeclaredModule> declared;                               // 本文件 module 声明（进入接口/内容键）
-        std::vector<std::filesystem::path> directDeps;                      // 解析出的直接依赖文件
+        std::set<std::filesystem::path> directDeps;                         // 解析出的直接依赖文件（集合：插入即去重，避免逐条线性查找）
         std::string key;                                                    // 预编译缓存键（resolve 后计算）
     };
 

@@ -904,9 +904,7 @@ namespace rp::modules {
             }
         }
         for (const std::filesystem::path& dep : deps) {
-            if (std::find(file.parsed.directDeps.begin(), file.parsed.directDeps.end(), dep) == file.parsed.directDeps.end()) {
-                file.parsed.directDeps.push_back(dep);
-            }
+            file.parsed.directDeps.insert(dep);
         }
         const auto existing = file.bindings.find(bindName);
         if (existing != file.bindings.end() && !(existing->second == binding)) {
@@ -1066,7 +1064,7 @@ namespace rp::modules {
                                         std::to_string(action.unimport.location.line) + ":" + std::to_string(action.unimport.location.col) + "\n");
             }
         }
-        std::vector<std::filesystem::path> deps = file.parsed.directDeps;
+        std::vector<std::filesystem::path> deps(file.parsed.directDeps.begin(), file.parsed.directDeps.end());
         std::sort(deps.begin(), deps.end(), [](const std::filesystem::path& a, const std::filesystem::path& b) { return a.string() < b.string(); });
         deps.erase(std::unique(deps.begin(), deps.end()), deps.end());
         for (const std::filesystem::path& dep : deps) hash = fnvMix(hash, cacheKey(dep));
