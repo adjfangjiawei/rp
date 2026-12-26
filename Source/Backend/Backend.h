@@ -17,8 +17,8 @@ namespace rp::backend {
     // 安卓上 LLVM 的默认目标不带 API 等级，因此按编译时的架构补上。
     void compile(const std::string& ir, const std::filesystem::path& object, int level);
 
-    // 把目标文件链接成输出：shared 为真时链接为 .so，否则链接为可执行程序；两种都只用链接器 ld，
-    // 后端不执行任何 C++ 编译器（可执行程序需要的启动文件自己找本机的）。
+    // 把目标文件链接成输出：shared 为真时链接为 .so，否则链接为可执行程序；两种都只用链接器 ld。
+    // 后端不执行任何编译器，也不认识 gcc/clang：只拼 ld 的参数（目标文件、库名、输出）。
     // libraries 是要链接的系统库名（不带 -l），默认链 stdc++。
     void link(const std::vector<std::filesystem::path>& objects, const std::filesystem::path& output,
               const std::vector<std::string>& libraries = {"stdc++"}, bool shared = true);
