@@ -11,13 +11,16 @@
 #include <vector>
 
 #include "Backend.h"
+#include "Module.h"
 
-// 前端只解析命令行并调用后端：读入 IR 文件，用后端的 compile 编成目标文件，
-// 再用后端的 link 按 libraries 链接成 .so 或可执行程序。前端不做其他事：不生成 IR，不编译源码。
+// 前端：解析命令行。输入为 IR 文件时直接交给后端编译、链接；输入为 .rp 文件时先走模块系统
+// （Source/Frontend/Cpp/Module.cpp：解析、导入解析、可见性检查、按文件预编译并按内容哈希缓存），
+// 每个模块编成目标文件后再由后端链接成 .so 或可执行程序。
 namespace {
 
     void printUsage(std::ostream& out, const char* program) {
         out << "用法: " << program << " <IR文件> -o <输出> [--link-lib <库名>] [--no-link-stdlib] [-O0|-O1|-O2|-O3]\n"
+            << "      " << program << " <主程序.rp> [模块.rp…] -o <输出> [同上]\n"
             << "输出以 .o 结尾时只把 IR 编成目标文件，以 .so 结尾时链接为动态库，其余链接为可执行程序\n"
             << "--link-lib <库名> 可重复：额外链接的系统库（默认链 stdc++，--no-link-stdlib 取消默认）；-O0 到 -O3 默认为 -O1\n";
     }
@@ -30,12 +33,49 @@ namespace {
     struct Options {
         std::string input;
         std::string output;
+        std::vector<std::string> files;  // 一起编译的模块文件（第一个 .rp 是主程序）
         std::vector<std::string> libraries = {"stdc++"};  // 默认链 stdc++，--link-lib 增加、--no-link-stdlib 取消
         int level = 1;
     };
 
     void addLibrary(Options& options, const std::string& name) {
         if (std::find(options.libraries.begin(), options.libraries.end(), name) == options.libraries.end()) options.libraries.push_back(name);
+    }
+
+    // 模块对象的 IR：本步只实现模块本身（解析/导入/预编译管线），模块代码生成待下一步接入，
+    // 每个模块先编成一个只含注释的合法空模块对象。
+    std::string moduleIr(const std::string& stem) { return "; rp 预编译模块 " + stem + "\n"; }
+
+    // .rp 输入：解析全部模块、解析导入、逐个按缓存键预编译（命中缓存不重编），最后链接
+    int runModuleProgram(const Options& options) {
+        namespace fs = std::filesystem;
+        rp::modules::System system;
+        system.addArgumentFile(options.input);
+        for (const std::string& file : options.files) system.addArgumentFile(file);
+        system.resolve();
+
+        const std::vector<fs::path> order = system.linkOrder();
+        if (options.output.ends_with(".o")) {
+            if (order.size() != 1) throw std::runtime_error("多个模块不能只编译成一个目标文件，请输出 .so 或可执行程序");
+            rp::backend::compile(moduleIr(system.file(order[0]).parsed.stem), options.output, options.level);
+            return 0;
+        }
+        const fs::path cache = rp::modules::cacheDirectory();
+        std::error_code error;
+        fs::create_directories(cache, error);
+        std::vector<fs::path> objects;
+        for (const fs::path& path : order) {
+            const std::string key = system.cacheKey(path);
+            const fs::path object = cache / (key + ".o");
+            if (!fs::exists(object)) {
+                rp::backend::compile(moduleIr(system.file(path).parsed.stem), object, options.level);
+                std::ofstream interface(cache / (key + ".rpmod"), std::ios::binary);
+                interface << system.interfaceText(path);
+            }
+            objects.push_back(object);
+        }
+        rp::backend::link(objects, options.output, options.libraries, options.output.ends_with(".so"));
+        return 0;
     }
 
 }  // namespace
@@ -62,12 +102,14 @@ int main(int argc, char* argv[]) {
         } else if (options.input.empty()) {
             options.input = argument;
         } else {
-            return usage(argv[0]);
+            options.files.push_back(argument);
         }
     }
     if (options.input.empty() || options.output.empty()) return usage(argv[0]);
 
     try {
+        if (options.input.ends_with(".rp")) return runModuleProgram(options);
+        if (!options.files.empty()) return usage(argv[0]);  // 多文件只用于 .rp 模块
         std::ifstream file(options.input, std::ios::binary);
         if (!file) throw std::runtime_error("不能读取文件 " + options.input);
         const std::string ir((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
@@ -90,6 +132,9 @@ int main(int argc, char* argv[]) {
         std::error_code ignored;
         fs::remove(object, ignored);
         return 0;
+    } catch (const rp::modules::Error& error) {
+        std::cerr << error.location.file << ':' << error.location.line << ':' << error.location.col << ": 错误: " << error.what() << '\n';
+        return 1;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

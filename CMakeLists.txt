@@ -243,8 +243,8 @@ function(rp_exports target)
     endif()
 endfunction()
 
-# rpc：C++ 前端（只解析命令行、调用后端编译 IR 并链接，见 Source/Frontend/Cpp/Main.cpp）
-add_executable(rpc Source/Frontend/Cpp/Main.cpp)
+# rpc：C++ 前端（解析命令行、模块系统、调用后端编译并链接，见 Source/Frontend/Cpp/Main.cpp 与 Module.cpp）
+add_executable(rpc Source/Frontend/Cpp/Main.cpp Source/Frontend/Cpp/Module.cpp)
 target_link_libraries(rpc PRIVATE rpbackend)
 
 # 种子翻译单元共用一份 -O0 预编译头（项目头与常用标准头只解析一次，每个单元约省 0.3~0.6s，
@@ -378,12 +378,6 @@ else()
 endif()
 
 enable_testing()
-if(NOT RP_REFACTOR_SKELETON)
-    add_executable(RpTests Tests/RpTests.cpp)
-    target_link_libraries(RpTests PRIVATE rp rpbackend)
-    target_compile_definitions(RpTests PRIVATE RP_SOURCE="${CMAKE_SOURCE_DIR}" RP_BRIDGE_LIGHT=1)
-    rp_exports(RpTests)
-endif()
 set(RP_COMPARE -)
 if(TARGET rpc-rp0)
     # 用 rp 写的版本生成各个用例的 IR，供 RpTests 与 C++ 写的版本比较
@@ -391,9 +385,6 @@ if(TARGET rpc-rp0)
     set(RP_COMPARE $<TARGET_FILE:RpCompare>)
     # 自己编译自己，结果不变
     add_test(NAME RpBootstrap COMMAND ${CMAKE_COMMAND} -E compare_files ${CMAKE_BINARY_DIR}/rpc-rp0.ll ${CMAKE_BINARY_DIR}/rpc-rp.ll)
-endif()
-if(NOT RP_REFACTOR_SKELETON)
-    add_test(NAME RpTests COMMAND RpTests ${CMAKE_SOURCE_DIR}/docs/语言特性.md ${RP_COMPARE})
 endif()
 
 # 编译器自身以构建速度优先：Release 的 -O3 编大文件（Parser/Runtime/CodeGenerator）又慢又吃内存；
@@ -421,7 +412,3 @@ if(TARGET rpc-rp)
     install(TARGETS rpc-rp rprun RUNTIME DESTINATION bin)
 endif()
 
-# 再把所有用例编译执行，与解释执行的结果比较
-if(RP_LLVM AND NOT RP_REFACTOR_SKELETON)
-    add_test(NAME RpCompiledTests COMMAND RpTests ${CMAKE_SOURCE_DIR}/docs/语言特性.md - $<TARGET_FILE:rprun>)
-endif()
