@@ -5,6 +5,8 @@
 
 #include <fcntl.h>
 #include <sys/file.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -15,6 +17,7 @@
 #include <cstring>
 #include <functional>
 #include <optional>
+#include <string_view>
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
@@ -46,7 +49,7 @@ namespace rp::modules {
             return parts;
         }
 
-        uint64_t fnvMix(uint64_t hash, const std::string& text) {
+        uint64_t fnvMix(uint64_t hash, std::string_view text) {
             for (const unsigned char c : text) {
                 hash ^= c;
                 hash *= 1099511628211ULL;
@@ -203,24 +206,56 @@ namespace rp::modules {
             return text;
         }
 
+        // 接口读取（mmap）：文件映射后按头→索引→记录三阶段在视图上前进，
+        // 记录只按索引偏移取其字节范围并逐条校验；未被索引的字节不触碰（由 OS 按页换入）。
         bool readInterface(const std::filesystem::path& path, InterfaceData& data) {
-            std::ifstream input(path, std::ios::binary);
-            if (!input) return false;
+            const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+            if (fd < 0) return false;
+            struct stat info {};
+            if (::fstat(fd, &info) != 0 || info.st_size <= 0) {
+                ::close(fd);
+                return false;
+            }
+            const size_t size = (size_t)info.st_size;
+            void* mapped = ::mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0);
+            if (mapped == MAP_FAILED) {
+                ::close(fd);
+                return false;
+            }
+            struct MappingGuard {
+                void* address;
+                size_t length;
+                int fd;
+                ~MappingGuard() {
+                    ::munmap(address, length);
+                    ::close(fd);
+                }
+            } guard{mapped, size, fd};
+            const std::string_view whole(static_cast<const char*>(mapped), size);
             data = InterfaceData{};
-            const auto splitLine = [](const std::string& textline) {
-                std::vector<std::string> parts;
-                std::istringstream ss(textline);
-                std::string w;
-                while (ss >> w) parts.push_back(w);
+            const auto splitTokens = [](std::string_view text) {
+                std::vector<std::string_view> parts;
+                size_t i = 0;
+                while (i < text.size()) {
+                    while (i < text.size() && (text[i] == ' ' || text[i] == '\t' || text[i] == '\r' || text[i] == '\n')) ++i;
+                    if (i >= text.size()) break;
+                    const size_t begin = i;
+                    while (i < text.size() && text[i] != ' ' && text[i] != '\t' && text[i] != '\r' && text[i] != '\n') ++i;
+                    parts.push_back(text.substr(begin, i - begin));
+                }
                 return parts;
             };
-            std::string consumed;
-            std::string line;
-            auto nextLine = [&]() {
-                if (!std::getline(input, line)) return false;
-                if (!line.empty() && line.back() == '\r') line.pop_back();
-                consumed += line + "\n";
-                return true;
+            const auto parseULL = [](std::string_view text) { return std::stoull(std::string(text)); };
+            const auto parseInt = [](std::string_view text) { return std::stoi(std::string(text)); };
+            size_t cursor = 0;
+            auto nextLine = [&]() -> std::string_view {
+                if (cursor >= whole.size()) return {};
+                const size_t newline = whole.find('\n', cursor);
+                if (newline == std::string_view::npos) return {};
+                std::string_view line = whole.substr(cursor, newline - cursor);
+                cursor = newline + 1;
+                if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+                return line;
             };
             struct IndexEntry {
                 bool module = false;
@@ -231,81 +266,82 @@ namespace rp::modules {
             };
             std::vector<IndexEntry> entries;
             try {
-                if (!nextLine() || line != "rp-module-interface 3") return false;  // 阶段一：头
-                if (!nextLine()) return false;
-                const auto config = splitLine(line);
+                std::string_view line = nextLine();  // 阶段一：头（只读视图头部若干行）
+                if (line != "rp-module-interface 3") return false;
+                line = nextLine();
+                const auto config = splitTokens(line);
                 if (config.size() != 2 || config[0] != "config" || config[1] != configHashHex()) return false;
-                if (!nextLine()) return false;
-                const auto content = splitLine(line);
+                line = nextLine();
+                const auto content = splitTokens(line);
                 if (content.size() != 2 || content[0] != "content") return false;
-                data.content = content[1];
-                if (!nextLine()) return false;
-                const auto stemLine = splitLine(line);
+                data.content = std::string(content[1]);
+                line = nextLine();
+                const auto stemLine = splitTokens(line);
                 if (stemLine.size() != 2 || stemLine[0] != "stem") return false;
-                data.stem = stemLine[1];
-                if (!nextLine()) return false;
-                const auto ledger = splitLine(line);
+                data.stem = std::string(stemLine[1]);
+                line = nextLine();
+                const auto ledger = splitTokens(line);
                 if (ledger.size() != 4 || ledger[0] != "ledger" || ledger[3] != data.content) return false;
-                data.size = std::stoull(ledger[1]);
-                data.mtime = std::stoull(ledger[2]);
-                if (!nextLine()) return false;
-                const auto index = splitLine(line);
+                data.size = parseULL(ledger[1]);
+                data.mtime = parseULL(ledger[2]);
+                line = nextLine();
+                const auto index = splitTokens(line);
                 if (index.size() != 2 || index[0] != "index") return false;
-                const unsigned long long count = std::stoull(index[1]);
-                for (unsigned long long i = 0; i < count; ++i) {  // 阶段二：索引
-                    if (!nextLine()) return false;
-                    const auto t = splitLine(line);
+                const unsigned long long count = parseULL(index[1]);
+                for (unsigned long long i = 0; i < count; ++i) {  // 阶段二：索引（整体校验在下方）
+                    line = nextLine();
+                    const auto t = splitTokens(line);
                     if (t.size() != 5 || (t[0] != "module" && t[0] != "action")) return false;
                     IndexEntry entry;
                     entry.module = t[0] == "module";
-                    entry.key = t[1];
-                    entry.offset = std::stoull(t[2]);
-                    entry.length = std::stoull(t[3]);
-                    entry.checksum = t[4];
+                    entry.key = std::string(t[1]);
+                    entry.offset = parseULL(t[2]);
+                    entry.length = parseULL(t[3]);
+                    entry.checksum = std::string(t[4]);
                     entries.push_back(std::move(entry));
                 }
-                const std::string beforeChecksum = consumed;
-                if (!nextLine()) return false;
-                const auto checksum = splitLine(line);
+                const size_t beforeChecksum = cursor;
+                line = nextLine();
+                const auto checksum = splitTokens(line);
                 if (checksum.size() != 2 || checksum[0] != "index-checksum" ||
-                    checksum[1] != fnvHex(fnvMix(14695981039346656037ULL, beforeChecksum)))
+                    checksum[1] != fnvHex(fnvMix(14695981039346656037ULL, whole.substr(0, beforeChecksum))))
                     return false;
-                if (!nextLine() || line != "records") return false;
-                for (const IndexEntry& entry : entries) {  // 阶段三：按偏移逐条读记录并验每条校验
-                    input.clear();
-                    input.seekg(static_cast<std::streamoff>(entry.offset));
-                    if (!input) return false;
-                    std::string record((size_t)entry.length, '\0');
-                    input.read(record.data(), (std::streamsize)entry.length);
-                    if (input.gcount() != (std::streamsize)entry.length) return false;
+                line = nextLine();
+                if (line != "records") return false;
+                for (const IndexEntry& entry : entries) {  // 阶段三：按索引偏移读记录字节并验每条校验
+                    if (entry.offset > size || entry.length > size - (size_t)entry.offset) return false;
+                    const std::string_view record = whole.substr((size_t)entry.offset, (size_t)entry.length);
                     if (fnvHex(fnvMix(14695981039346656037ULL, record)) != entry.checksum) return false;
-                    const auto t = splitLine(record);
+                    const auto t = splitTokens(record);
                     if (entry.module) {
                         if (t.size() != 5 || t[0] != "module" || t[1] != entry.key) return false;
                         NamedDecl decl;
-                        decl.full = t[1];
-                        decl.line = std::stoi(t[2]);
-                        decl.col = std::stoi(t[3]);
+                        decl.full = std::string(t[1]);
+                        decl.line = parseInt(t[2]);
+                        decl.col = parseInt(t[3]);
                         if (t[4] != "-") {
+                            const std::string_view spec = t[4];
                             size_t begin = 0;
-                            while (begin < t[4].size()) {
-                                const size_t comma = t[4].find(',', begin);
-                                const std::string item = t[4].substr(begin, comma == std::string::npos ? std::string::npos : comma - begin);
+                            while (begin < spec.size()) {
+                                const size_t comma = spec.find(',', begin);
+                                const std::string_view item =
+                                    spec.substr(begin, comma == std::string_view::npos ? std::string_view::npos : comma - begin);
                                 const size_t eq = item.find('=');
-                                const size_t c1 = item.find(':', eq);
-                                const size_t c2 = c1 == std::string::npos ? std::string::npos : item.find(':', c1 + 1);
-                                const size_t c3 = c2 == std::string::npos ? std::string::npos : item.find(':', c2 + 1);
-                                if (eq == std::string::npos || c1 == std::string::npos || c2 == std::string::npos || c3 == std::string::npos)
+                                const size_t c1 = eq == std::string_view::npos ? std::string_view::npos : item.find(':', eq);
+                                const size_t c2 = c1 == std::string_view::npos ? std::string_view::npos : item.find(':', c1 + 1);
+                                const size_t c3 = c2 == std::string_view::npos ? std::string_view::npos : item.find(':', c2 + 1);
+                                if (eq == std::string_view::npos || c1 == std::string_view::npos || c2 == std::string::npos ||
+                                    c3 == std::string_view::npos)
                                     return false;
-                                const std::string flag = item.substr(c1 + 1, c2 - c1 - 1);
+                                const std::string_view flag = item.substr(c1 + 1, c2 - c1 - 1);
                                 if (flag != "0" && flag != "1") return false;
                                 DeclaredChild child;
-                                child.full = item.substr(eq + 1, c1 - eq - 1);
+                                child.full = std::string(item.substr(eq + 1, c1 - eq - 1));
                                 child.exported = flag == "1";
-                                child.line = std::stoi(item.substr(c2 + 1, c3 - c2 - 1));
-                                child.col = std::stoi(item.substr(c3 + 1));
-                                decl.children[item.substr(0, eq)] = child;
-                                if (comma == std::string::npos) break;
+                                child.line = parseInt(item.substr(c2 + 1, c3 - c2 - 1));
+                                child.col = parseInt(item.substr(c3 + 1));
+                                decl.children[std::string(item.substr(0, eq))] = child;
+                                if (comma == std::string_view::npos) break;
                                 begin = comma + 1;
                             }
                         }
@@ -314,16 +350,16 @@ namespace rp::modules {
                         if (t.size() != 6) return false;
                         Action action;
                         action.isImport = true;
-                        action.import.location = {"", std::stoi(t[2]), std::stoi(t[3])};
-                        action.import.bindName = t[4] == "-" ? "" : t[4];
-                        action.import.parts = splitDotted(t[5]);
+                        action.import.location = {"", parseInt(t[2]), parseInt(t[3])};
+                        action.import.bindName = t[4] == "-" ? "" : std::string(t[4]);
+                        action.import.parts = splitDotted(std::string(t[5]));
                         data.actions.push_back(std::move(action));
                     } else if (t.size() >= 2 && t[0] == "action" && t[1] == "unimport") {
                         if (t.size() != 5) return false;
                         Action action;
                         action.isImport = false;
-                        action.unimport.location = {"", std::stoi(t[2]), std::stoi(t[3])};
-                        action.unimport.parts = splitDotted(t[4]);
+                        action.unimport.location = {"", parseInt(t[2]), parseInt(t[3])};
+                        action.unimport.parts = splitDotted(std::string(t[4]));
                         data.actions.push_back(std::move(action));
                     } else {
                         return false;

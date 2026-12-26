@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <atomic>
 #include <filesystem>
+#include <functional>
 #include <map>
+#include <sstream>
 #include <mutex>
 #include <thread>
 #include <fstream>
@@ -25,6 +27,8 @@ namespace {
     void printUsage(std::ostream& out, const char* program) {
         out << "用法: " << program << " <IR文件> -o <输出> [--link-lib <库名>] [--no-link-stdlib] [-O0|-O1|-O2|-O3] [--jobs N]\n"
             << "      " << program << " <主程序.rp> [模块.rp…] -o <输出> [同上]\n"
+            << "      " << program << " --scan <主程序.rp> [模块.rp…] > <映射文件>\n"
+            << "      " << program << " --from-scan <映射文件> -o <输出> [--jobs N]\n"
             << "输出以 .o 结尾时只把 IR 编成目标文件，以 .so 结尾时链接为动态库，其余链接为可执行程序\n"
             << "--link-lib <库名> 可重复：额外链接的系统库（默认链 stdc++，--no-link-stdlib 取消默认）；-O0 到 -O3 默认为 -O1\n";
     }
@@ -42,6 +46,7 @@ namespace {
         int level = 1;
         int jobs = 0;       // 模块对象并行度，0 为按机器核数自动（RP_JOBS 可覆盖，上限 64）
         bool scan = false;  // 只输出依赖图与模块映射，不编译不链接
+        std::string fromScan;  // 第二阶段：只消费 --scan 映射文件编译，不重解析源码
     };
 
     void addLibrary(Options& options, const std::string& name) {
@@ -90,72 +95,66 @@ namespace {
         }
     }
 
-    // .rp 输入：解析全部模块、解析导入、逐个按缓存键预编译（命中缓存不重编），最后链接
-    int runModuleProgram(const Options& options) {
-        namespace fs = std::filesystem;
-        rp::modules::System system;
-        system.addArgumentFile(options.input);
-        for (const std::string& file : options.files) system.addArgumentFile(file);
-        system.resolve();
+    struct ObjectItem {
+        std::filesystem::path path;
+        std::string stem;
+        std::filesystem::path object;
+        std::vector<std::filesystem::path> deps;
+    };
 
-        const std::vector<fs::path> order = system.linkOrder();
-        if (options.scan) {
-            for (const fs::path& path : order) {
-                std::cout << "file " << path.string() << '\n';
-                std::vector<fs::path> deps = system.file(path).parsed.directDeps;
-                std::sort(deps.begin(), deps.end());
-                deps.erase(std::unique(deps.begin(), deps.end()), deps.end());
-                for (const fs::path& dep : deps) std::cout << "depends-on " << dep.string() << '\n';
+    // 按拓扑层并行建缓存对象：层号由直接依赖图 DFS 求得（环在此报错并给出路径），
+    // 层内相互独立可并行；对象路径唯一去重，故不同并行度下产物字节与完成顺序无关。
+    // 调用方给定的 items 顺序即链接顺序（扫描阶段确定的逆后序）。
+    void buildCachedObjects(const std::vector<ObjectItem>& items, int jobs, int level) {
+        namespace fs = std::filesystem;
+        std::map<fs::path, size_t> indexByPath;
+        for (size_t i = 0; i < items.size(); ++i) indexByPath.emplace(items[i].path, i);
+        std::vector<int> memo(items.size(), -1);
+        std::vector<char> state(items.size(), 0);
+        std::vector<size_t> stack;
+        std::function<int(size_t)> levelOf = [&](size_t i) -> int {
+            if (memo[i] >= 0) return memo[i];
+            if (state[i] == 1) {
+                std::string cycle;
+                const auto begin = std::find(stack.begin(), stack.end(), i);
+                for (auto it = begin; it != stack.end(); ++it) {
+                    if (it != begin) cycle += " -> ";
+                    cycle += items[*it].path.string();
+                }
+                cycle += " -> " + items[i].path.string();
+                throw std::runtime_error("依赖图存在循环: " + cycle);
             }
-            for (const auto& [full, module] : system.namedModules()) {
-                std::cout << "module " << full;
-                for (const fs::path& f : module.files) std::cout << ' ' << f.string();
-                std::cout << '\n';
+            state[i] = 1;
+            stack.push_back(i);
+            int result = 0;
+            for (const fs::path& dep : items[i].deps) {
+                const auto it = indexByPath.find(dep);
+                if (it != indexByPath.end()) result = std::max(result, levelOf(it->second) + 1);
             }
-            return 0;
-        }
-        if (options.output.ends_with(".o")) {
-            if (order.size() != 1) throw std::runtime_error("多个模块不能只编译成一个目标文件，请输出 .so 或可执行程序");
-            rp::backend::compile(moduleIr(system.file(order[0]).parsed.stem), options.output, options.level);
-            return 0;
-        }
-        const fs::path cache = rp::modules::cacheDirectory();
-        std::error_code error;
-        fs::create_directories(cache, error);
-        // 按拓扑层并行建对象：层由直接依赖图决定（order 已是依赖在前的逆后序，层号取
-        // 1+最大依赖层号），层内相互独立可并行；对象路径唯一去重，链接顺序仍为 order，
-        // 故不同并行度下产物字节与链接参数与完成顺序无关。
-        std::map<fs::path, int> levels;
-        std::map<int, std::vector<fs::path>> layers;
-        std::map<fs::path, fs::path> objectByPath;
-        for (const fs::path& path : order) {
-            int level = 0;
-            for (const fs::path& dep : system.file(path).parsed.directDeps) {
-                const auto it = levels.find(dep);
-                if (it != levels.end()) level = std::max(level, it->second + 1);
-            }
-            levels[path] = level;
-            layers[level].push_back(path);
-            objectByPath[path] = cache / (system.cacheKey(path) + ".o");
-        }
-        const int jobs = resolveJobs(options);
-        for (const auto& [level, files] : layers) {
-            (void)level;
-            std::map<std::string, fs::path> uniqueObjects;
-            for (const fs::path& path : files) uniqueObjects[objectByPath[path].string()] = path;
-            std::vector<fs::path> tasks;
-            for (const auto& [objectPath, path] : uniqueObjects) tasks.push_back(path);
+            stack.pop_back();
+            state[i] = 2;
+            memo[i] = result;
+            return result;
+        };
+        std::map<int, std::vector<size_t>> layers;
+        for (size_t i = 0; i < items.size(); ++i) layers[levelOf(i)].push_back(i);
+        for (const auto& [layer, members] : layers) {
+            (void)layer;
+            std::map<std::string, size_t> uniqueObjects;
+            for (size_t i : members) uniqueObjects.emplace(items[i].object.string(), i);
+            std::vector<size_t> tasks;
+            for (const auto& [objectPath, i] : uniqueObjects) tasks.push_back(i);
             if (tasks.empty()) continue;
             std::atomic<size_t> next{0};
             std::mutex mutex;
             std::exception_ptr failure;
             const auto worker = [&]() {
                 while (true) {
-                    const size_t index = next.fetch_add(1);
-                    if (index >= tasks.size()) return;
-                    const fs::path& path = tasks[index];
+                    const size_t taskIndex = next.fetch_add(1);
+                    if (taskIndex >= tasks.size()) return;
+                    const ObjectItem& item = items[tasks[taskIndex]];
                     try {
-                        compileCachedObject(system.file(path).parsed.stem, objectByPath[path], options.level);
+                        compileCachedObject(item.stem, item.object, level);
                     } catch (...) {
                         std::lock_guard<std::mutex> guard(mutex);
                         if (!failure) failure = std::current_exception();
@@ -174,8 +173,139 @@ namespace {
             }
             if (failure) std::rethrow_exception(failure);
         }
+    }
+
+    // .rp 输入：解析全部模块、解析导入、逐个按缓存键预编译（命中缓存不重编），最后链接
+    int runModuleProgram(const Options& options) {
+        namespace fs = std::filesystem;
+        rp::modules::System system;
+        system.addArgumentFile(options.input);
+        for (const std::string& file : options.files) system.addArgumentFile(file);
+        system.resolve();
+
+        const std::vector<fs::path> order = system.linkOrder();
+        if (options.scan) {
+            for (const fs::path& path : order) {
+                std::cout << "file " << path.string() << '\n';
+                std::vector<fs::path> deps = system.file(path).parsed.directDeps;
+                std::sort(deps.begin(), deps.end());
+                deps.erase(std::unique(deps.begin(), deps.end()), deps.end());
+                for (const fs::path& dep : deps) std::cout << "depends-on " << dep.string() << '\n';
+                std::cout << "cache-key " << path.string() << ' ' << system.cacheKey(path) << '\n';
+            }
+            for (const auto& [full, module] : system.namedModules()) {
+                std::cout << "module " << full;
+                for (const fs::path& f : module.files) std::cout << ' ' << f.string();
+                std::cout << '\n';
+            }
+            return 0;
+        }
+        if (options.output.ends_with(".o")) {
+            if (order.size() != 1) throw std::runtime_error("多个模块不能只编译成一个目标文件，请输出 .so 或可执行程序");
+            rp::backend::compile(moduleIr(system.file(order[0]).parsed.stem), options.output, options.level);
+            return 0;
+        }
+        const fs::path cache = rp::modules::cacheDirectory();
+        std::error_code error;
+        fs::create_directories(cache, error);
+        std::vector<ObjectItem> items;
+        for (const fs::path& path : order) {
+            items.push_back({path, system.file(path).parsed.stem, cache / (system.cacheKey(path) + ".o"),
+                             system.file(path).parsed.directDeps});
+        }
+        buildCachedObjects(items, resolveJobs(options), options.level);
         std::vector<fs::path> objects;
-        for (const fs::path& path : order) objects.push_back(objectByPath[path]);
+        for (const ObjectItem& item : items) objects.push_back(item.object);
+        rp::backend::link(objects, options.output, options.libraries, options.output.ends_with(".so"));
+        return 0;
+    }
+
+    bool isCacheKeyText(const std::string& key) {
+        if (key.size() != 16) return false;
+        for (const char c : key) {
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+        }
+        return true;
+    }
+
+    std::string joinWords(const std::vector<std::string>& words, size_t begin, size_t end) {
+        std::string result;
+        for (size_t i = begin; i < end; ++i) {
+            if (i > begin) result += ' ';
+            result += words[i];
+        }
+        return result;
+    }
+
+    // 第二阶段：只读 --scan 写出的映射（file 顺序即链接顺序、depends-on 边、cache-key），
+    // 不打开任何 .rp 源码、不做导入解析；按映射建缓存对象后链接。映射可由不同进程在
+    // 源码已删除/不可读之后消费，对象命名仍由扫描阶段的内容键决定。
+    int runFromScan(const Options& options) {
+        namespace fs = std::filesystem;
+        std::ifstream input(options.fromScan);
+        if (!input) throw std::runtime_error("不能读取扫描映射 " + options.fromScan);
+        std::vector<fs::path> nodes;
+        std::map<fs::path, size_t> nodeIndex;
+        std::map<fs::path, std::vector<fs::path>> depsByPath;
+        std::map<fs::path, std::string> keys;
+        std::string lineText;
+        size_t lineNo = 0;
+        while (std::getline(input, lineText)) {
+            ++lineNo;
+            std::vector<std::string> words;
+            {
+                std::istringstream stream(lineText);
+                std::string word;
+                while (stream >> word) words.push_back(word);
+            }
+            if (words.empty()) continue;
+            const std::string where = "扫描映射第 " + std::to_string(lineNo) + " 行";
+            if (words[0] == "file") {
+                if (words.size() < 2) throw std::runtime_error(where + "缺少文件路径");
+                const fs::path path(joinWords(words, 1, words.size()));
+                if (nodeIndex.count(path)) throw std::runtime_error(where + "重复列出文件 " + path.string());
+                nodeIndex[path] = nodes.size();
+                nodes.push_back(path);
+                depsByPath[path] = {};
+            } else if (words[0] == "depends-on") {
+                if (words.size() < 2 || nodes.empty()) throw std::runtime_error(where + "的 depends-on 没有所属文件");
+                const fs::path dep(joinWords(words, 1, words.size()));
+                std::vector<fs::path>& deps = depsByPath[nodes.back()];
+                if (std::find(deps.begin(), deps.end(), dep) == deps.end()) deps.push_back(dep);
+            } else if (words[0] == "cache-key") {
+                if (words.size() < 3) throw std::runtime_error(where + "缺少缓存键");
+                const std::string key = words.back();
+                if (!isCacheKeyText(key)) throw std::runtime_error(where + "的缓存键不合法: " + key);
+                keys[fs::path(joinWords(words, 1, words.size() - 1))] = key;
+            } else if (words[0] == "module") {
+                continue;  // 扫描阶段的模块映射在第二阶段不需要重查
+            } else {
+                throw std::runtime_error(where + "无法识别: " + lineText);
+            }
+        }
+        if (nodes.empty()) throw std::runtime_error("扫描映射为空");
+        for (const auto& [path, deps] : depsByPath) {
+            for (const fs::path& dep : deps) {
+                if (!nodeIndex.count(dep)) throw std::runtime_error("扫描映射的 depends-on 引用了未列出的文件: " + dep.string());
+            }
+        }
+        const fs::path cache = rp::modules::cacheDirectory();
+        std::error_code error;
+        fs::create_directories(cache, error);
+        std::vector<ObjectItem> items;
+        for (const fs::path& path : nodes) {
+            const auto key = keys.find(path);
+            if (key == keys.end()) throw std::runtime_error("扫描映射缺少 cache-key: " + path.string());
+            items.push_back({path, path.stem().string(), cache / (key->second + ".o"), depsByPath[path]});
+        }
+        if (options.output.ends_with(".o")) {
+            if (items.size() != 1) throw std::runtime_error("多个模块不能只编译成一个目标文件，请输出 .so 或可执行程序");
+            rp::backend::compile(moduleIr(items[0].stem), options.output, options.level);
+            return 0;
+        }
+        buildCachedObjects(items, resolveJobs(options), options.level);
+        std::vector<fs::path> objects;
+        for (const ObjectItem& item : items) objects.push_back(item.object);
         rp::backend::link(objects, options.output, options.libraries, options.output.ends_with(".so"));
         return 0;
     }
@@ -191,6 +321,10 @@ int main(int argc, char* argv[]) {
             return 0;
         } else if (argument == "--scan") {
             options.scan = true;
+        } else if (argument == "--from-scan" && i + 1 < argc) {
+            options.fromScan = argv[++i];
+        } else if (argument.starts_with("--from-scan=") && argument.size() > 12) {
+            options.fromScan = argument.substr(12);
         } else if (argument == "--jobs" && i + 1 < argc) {
             try {
                 options.jobs = std::stoi(argv[++i]);
@@ -223,9 +357,12 @@ int main(int argc, char* argv[]) {
             options.files.push_back(argument);
         }
     }
-    if (options.input.empty() || (!options.scan && options.output.empty())) return usage(argv[0]);
+    if (!options.scan && options.output.empty()) return usage(argv[0]);
+    if (options.fromScan.empty() && options.input.empty()) return usage(argv[0]);
+    if (!options.fromScan.empty() && (!options.input.empty() || !options.files.empty())) return usage(argv[0]);
 
     try {
+        if (!options.fromScan.empty()) return runFromScan(options);
         if (options.input.ends_with(".rp")) return runModuleProgram(options);
         if (!options.files.empty()) return usage(argv[0]);  // 多文件只用于 .rp 模块
         std::ifstream file(options.input, std::ios::binary);
