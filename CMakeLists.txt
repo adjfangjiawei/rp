@@ -243,9 +243,10 @@ target_compile_definitions(rprun PRIVATE RP_BRIDGE_LIGHT=1)
 target_link_libraries(rprun PRIVATE rp rpbackend Threads::Threads)
 rp_exports(rprun)
 
-# rp-refactor：重构中的 C++ 编译版前端（当前只有桩，功能逐项实现，见 Source/Frontend/CppRefactor/README.md）
+# rp-refactor：重构中的 C++ 编译版前端（只解析命令行、调用后端编译 IR 并链接，见 Source/Frontend/CppRefactor/Main.cpp）
 if(RP_REFACTOR_SKELETON)
     add_executable(rp-refactor Source/Frontend/CppRefactor/Main.cpp)
+    target_link_libraries(rp-refactor PRIVATE rpbackend)
 endif()
 
 # 种子翻译单元共用一份 -O0 预编译头（项目头与常用标准头只解析一次，每个单元约省 0.3~0.6s，
