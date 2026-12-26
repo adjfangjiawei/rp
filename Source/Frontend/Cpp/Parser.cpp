@@ -476,6 +476,218 @@ namespace rp {
                 return false;
             }
 
+            // ---- 编译期类型检查：只判定字面量及由它们组成的表达式，变量与调用的结果在编译期无法确定，留给运行时检查 ----
+            enum class StaticKind { Unknown, Bool, Int, Float, String, None, Array, Object, Null, Set, Other, Enum, Tuple };
+
+            // 表达式的静态类型，与 rp 版前端（语法.rp 的 exprkind）对应；AccessExpr 在字面量容器上进一步解析元素/成员
+            StaticKind exprKind(const Expr& expr) const {
+                if (auto* literal = std::get_if<LiteralExpr>(&expr.node)) {
+                    const Value& v = literal->value;
+                    if (std::holds_alternative<bool>(v.data)) return StaticKind::Bool;
+                    if (std::holds_alternative<long long>(v.data)) return StaticKind::Int;
+                    if (std::holds_alternative<double>(v.data)) return StaticKind::Float;
+                    if (std::holds_alternative<std::string>(v.data)) return StaticKind::String;
+                    if (v.isNone()) return StaticKind::None;
+                    if (std::holds_alternative<std::nullptr_t>(v.data)) return StaticKind::Null;
+                    if (std::holds_alternative<Enum>(v.data)) return StaticKind::Enum;
+                    return StaticKind::Unknown;
+                }
+                if (std::holds_alternative<ArrayExpr>(expr.node)) return StaticKind::Array;
+                if (std::holds_alternative<ObjectExpr>(expr.node)) return StaticKind::Object;
+                if (std::holds_alternative<SetExpr>(expr.node)) return StaticKind::Set;
+                if (std::holds_alternative<TupleExpr>(expr.node)) return StaticKind::Tuple;
+                if (auto* typed = std::get_if<TypedExpr>(&expr.node)) {
+                    return typed->enumeration ? StaticKind::Enum : StaticKind::Other;
+                }
+                if (std::holds_alternative<NewExpr>(expr.node)) return StaticKind::Other;
+                if (auto* negate = std::get_if<NegateExpr>(&expr.node)) return exprKind(*negate->operand);
+                if (std::holds_alternative<CompareExpr>(expr.node)) return StaticKind::Bool;
+                if (auto* binary = std::get_if<BinaryExpr>(&expr.node)) {
+                    switch (binary->op) {
+                        case BinaryOp::Equal: case BinaryOp::NotEqual:
+                        case BinaryOp::Less: case BinaryOp::LessEqual:
+                        case BinaryOp::Greater: case BinaryOp::GreaterEqual:
+                        case BinaryOp::And: case BinaryOp::Or:
+                            return StaticKind::Bool;
+                        default: break;
+                    }
+                    const StaticKind a = exprKind(*binary->lhs), b = exprKind(*binary->rhs);
+                    if (a == StaticKind::Tuple || b == StaticKind::Tuple) return StaticKind::Tuple;
+                    if (a == StaticKind::Set && b == StaticKind::Set &&
+                        (binary->op == BinaryOp::Add || binary->op == BinaryOp::Sub || binary->op == BinaryOp::Mul)) return StaticKind::Set;  // 并、差、交
+                    if (a == StaticKind::String || b == StaticKind::String) return StaticKind::String;
+                    if (binary->op == BinaryOp::Div || a == StaticKind::Float || b == StaticKind::Float) return StaticKind::Float;
+                    if (a == StaticKind::Int && b == StaticKind::Int) return StaticKind::Int;
+                    return StaticKind::Unknown;
+                }
+                if (auto* access = std::get_if<AccessExpr>(&expr.node)) return accessKind(*access);
+                return StaticKind::Unknown;
+            }
+
+            static std::optional<long long> staticIndex(const Segment& segment) {
+                if (segment.kind != Segment::Index) return std::nullopt;
+                if (segment.numbered) return segment.number;
+                if (segment.index) {
+                    if (auto* literal = std::get_if<LiteralExpr>(&segment.index->node)) {
+                        if (auto* integer = std::get_if<long long>(&literal->value.data)) return *integer;
+                    }
+                    return std::nullopt;
+                }
+                if (!segment.text.empty()) {  // [整数] 的静态下标存放在 text 中
+                    try {
+                        size_t used = 0;
+                        const long long value = std::stoll(segment.text, &used);
+                        if (used == segment.text.size()) return value;
+                    } catch (...) {
+                    }
+                }
+                return std::nullopt;
+            }
+
+            static std::optional<std::string> staticKey(const Segment& segment) {
+                if (segment.kind == Segment::Word) return segment.text;
+                if ((segment.kind == Segment::Key || segment.kind == Segment::Index) && segment.index) {
+                    if (auto* literal = std::get_if<LiteralExpr>(&segment.index->node)) {
+                        if (auto* text = std::get_if<std::string>(&literal->value.data)) return *text;
+                    }
+                }
+                return std::nullopt;
+            }
+
+            // 字面量容器上的索引/成员：数组、元组按静态整数下标，对象按引号键，字符串按下标；解析不出则 Unknown
+            StaticKind accessKind(const AccessExpr& access) const {
+                const Expr* current = access.base.get();
+                StaticKind kind = StaticKind::Unknown;
+                for (const Segment& segment : access.path.segments) {
+                    kind = StaticKind::Unknown;
+                    if (segment.kind == Segment::Quoted) return StaticKind::String;  // ."key" 读键名
+                    const Expr* following = nullptr;
+                    if (auto* array = std::get_if<ArrayExpr>(&current->node)) {
+                        const std::optional<long long> index = staticIndex(segment);
+                        if (!index) return StaticKind::Unknown;
+                        if (*index < 0 || *index >= (long long)array->items.size()) return StaticKind::Int;  // 越界读得整数 0
+                        following = array->items[(size_t)*index].get();
+                    } else if (auto* tuple = std::get_if<TupleExpr>(&current->node)) {
+                        const std::optional<long long> index = staticIndex(segment);
+                        if (!index || *index < 0 || *index >= (long long)tuple->items.size()) return StaticKind::Unknown;
+                        following = tuple->items[(size_t)*index].get();
+                    } else if (auto* object = std::get_if<ObjectExpr>(&current->node)) {
+                        const std::optional<std::string> key = staticKey(segment);
+                        if (!key) return StaticKind::Unknown;
+                        for (auto it = object->entries.rbegin(); it != object->entries.rend(); ++it) {
+                            if (it->quoted && it->key == *key) { following = it->value.get(); break; }
+                        }
+                        if (!following) return StaticKind::Unknown;
+                    } else if (auto* literal = std::get_if<LiteralExpr>(&current->node)) {
+                        if (std::holds_alternative<std::string>(literal->value.data) && segment.kind == Segment::Index) {
+                            return StaticKind::String;
+                        }
+                        return StaticKind::Unknown;
+                    } else return StaticKind::Unknown;
+                    kind = exprKind(*following);
+                    current = following;
+                }
+                return kind;
+            }
+
+            // 二元运算的操作数类型检查，错误在编译期报告，与运行时对应的报错一致
+            void checkBinary(BinaryOp op, const Expr& lhs, const Expr& rhs, Location location) const {
+                const StaticKind ka = exprKind(lhs), kb = exprKind(rhs);
+                const bool ab = ka == StaticKind::Bool, bb = kb == StaticKind::Bool;
+                auto failAt = [&location](const std::string& message) { throw Error(location, message); };
+                switch (op) {
+                    case BinaryOp::Add: case BinaryOp::Sub: case BinaryOp::Mul: case BinaryOp::Div:
+                    case BinaryOp::IntDiv: case BinaryOp::Mod: case BinaryOp::Pow: {
+                        if (ab || bb) failAt("布尔值不能参与算术运算");
+                        if (ka == StaticKind::Array || kb == StaticKind::Array) failAt("数组不能参与算术运算");
+                        if (ka == StaticKind::Object || kb == StaticKind::Object) failAt("对象不能参与算术运算");
+                        if (ka == StaticKind::Null || kb == StaticKind::Null) failAt("null 不能参与算术运算");
+                        if (ka == StaticKind::Enum || kb == StaticKind::Enum) failAt("枚举不能参与算术运算");
+                        if (ka == StaticKind::Other || kb == StaticKind::Other) failAt("该类型的值不能参与算术运算");
+                        if (ka == StaticKind::Set || kb == StaticKind::Set) {
+                            if (op != BinaryOp::Add && op != BinaryOp::Sub && op != BinaryOp::Mul) failAt("集合只能进行并、差、交运算");
+                            if ((ka == StaticKind::Set && kb != StaticKind::Unknown && kb != StaticKind::Set) ||
+                                (kb == StaticKind::Set && ka != StaticKind::Unknown && ka != StaticKind::Set)) {
+                                failAt("集合只能与集合进行运算");
+                            }
+                        }
+                        if (ka == StaticKind::Tuple || kb == StaticKind::Tuple) {
+                            const StaticKind other = ka == StaticKind::Tuple ? kb : ka;
+                            if (other == StaticKind::String || other == StaticKind::Array || other == StaticKind::Object ||
+                                other == StaticKind::Null || other == StaticKind::Set || other == StaticKind::Other || other == StaticKind::Enum) {
+                                failAt("元组只能与元组或数值进行运算");
+                            }
+                        }
+                        if (ka == StaticKind::String || kb == StaticKind::String) {
+                            if (op != BinaryOp::Add) failAt("字符串只能进行拼接运算");
+                            if ((ka == StaticKind::String && kb != StaticKind::Unknown && kb != StaticKind::String) ||
+                                (kb == StaticKind::String && ka != StaticKind::Unknown && ka != StaticKind::String)) {
+                                failAt("字符串只能与字符串拼接");
+                            }
+                        }
+                        break;
+                    }
+                    case BinaryOp::Equal: case BinaryOp::NotEqual: {
+                        if ((ka == StaticKind::Int && kb == StaticKind::Float) || (ka == StaticKind::Float && kb == StaticKind::Int)) {
+                            failAt("整数与浮点数不能直接比较，须显式转换");
+                        }
+                        if ((ka == StaticKind::Enum && (kb == StaticKind::Int || kb == StaticKind::Float)) ||
+                            (kb == StaticKind::Enum && (ka == StaticKind::Int || ka == StaticKind::Float))) {
+                            if (ka == StaticKind::Float || kb == StaticKind::Float) failAt("不能比较枚举和浮点数");
+                            failAt("不能比较枚举和整数");
+                        }
+                        if ((ab && (kb == StaticKind::Int || kb == StaticKind::Float)) ||
+                            (bb && (ka == StaticKind::Int || ka == StaticKind::Float))) {
+                            if (ka == StaticKind::Float || kb == StaticKind::Float) failAt("不能比较布尔值和浮点数");
+                            failAt("不能比较布尔值和整数");
+                        }
+                        break;
+                    }
+                    case BinaryOp::Less: case BinaryOp::LessEqual: case BinaryOp::Greater: case BinaryOp::GreaterEqual: {
+                        if (ab || bb) failAt("不能对布尔值进行大小比较");
+                        if ((ka == StaticKind::Int && kb == StaticKind::Float) || (ka == StaticKind::Float && kb == StaticKind::Int)) {
+                            failAt("整数与浮点数不能直接比较大小，须显式转换");
+                        }
+                        const bool na = ka == StaticKind::Int || ka == StaticKind::Float;
+                        const bool nb = kb == StaticKind::Int || kb == StaticKind::Float;
+                        if (ka != StaticKind::Unknown && kb != StaticKind::Unknown && (!na || !nb) &&
+                            !(ka == StaticKind::String && kb == StaticKind::String) &&
+                            !(ka == StaticKind::Enum && kb == StaticKind::Enum)) {
+                            failAt("不能比较不同类型的大小");
+                        }
+                        break;
+                    }
+                    case BinaryOp::And: case BinaryOp::Or: {
+                        if ((ka != StaticKind::Unknown && ka != StaticKind::Bool) || (kb != StaticKind::Unknown && kb != StaticKind::Bool)) {
+                            failAt("逻辑运算只能用于布尔值");
+                        }
+                        break;
+                    }
+                }
+            }
+
+            // 条件必须是布尔值：静态可判为非布尔的条件在编译期拒绝，须写成显式比较
+            void checkCondition(const Expr& expr) const {
+                const StaticKind kind = exprKind(expr);
+                if (kind == StaticKind::Tuple) throw Error(expr.location, "条件不能是元组");
+                if (kind == StaticKind::Enum) throw Error(expr.location, "条件不能是枚举");
+                if (kind != StaticKind::Unknown && kind != StaticKind::Bool) throw Error(expr.location, "条件必须是布尔值");
+            }
+
+            // 取负只能用于数值
+            void checkNegate(const Expr& expr, Location location) const {
+                switch (exprKind(expr)) {
+                    case StaticKind::Bool: throw Error(location, "不能对布尔值取负");
+                    case StaticKind::String: throw Error(location, "不能对字符串取负");
+                    case StaticKind::Array: case StaticKind::Object: throw Error(location, "不能对数组或对象取负");
+                    case StaticKind::Null: throw Error(location, "不能对 null 取负");
+                    case StaticKind::Set: throw Error(location, "不能对集合取负");
+                    case StaticKind::Other: throw Error(location, "不能对该类型的值取负");
+                    case StaticKind::Enum: throw Error(location, "不能对枚举取负");
+                    default: break;
+                }
+            }
+
             // switch 操作数{case 表达式: 语句…}：第一个匹配的 case 执行，↓ 落入下一个
             // case 的候选表达式：'|'/'||' 是候选之间的分隔符，在这里停下（优先级从 1 起），逐个与操作数相等比较
             ExprPtr parseCaseCondition() { return isFlow(peek()) ? parseExpression() : parseBinary(1); }
@@ -491,6 +703,7 @@ namespace rp {
                 while (!accept("}")) {
                     if (peek().kind == TokenKind::End) fail("switch 中应为 'case 表达式:' 或 '}'");
                     if (!peek().isWord("case")) fail("switch 中应为 'case 表达式:'");
+                    const Location caseLocation = peek().location;
                     next();
                     SwitchStmt::Case instance;
                     const Mode before = std::exchange(mode, Mode::Branch);
@@ -501,6 +714,11 @@ namespace rp {
                     }
                     mode = before;
                     instance.conditional = instance.conditions.size() == 1 && isBooleanExpr(*instance.conditions.front());
+                    if (!instance.conditional) {
+                        for (const ExprPtr& candidate : instance.conditions) {
+                            checkBinary(BinaryOp::Equal, *stmt.value, *candidate, caseLocation);
+                        }
+                    }
                     expect(":");
                     instance.body = parseStatements(true);
                     stmt.cases.push_back(std::move(instance));
@@ -2077,6 +2295,7 @@ namespace rp {
                     fail("循环变量的 ':' 后应为范围，如 a:0→10");
                 } else {
                     header.condition = std::move(first);
+                    checkCondition(*header.condition);
                 }
                 this->mode = Mode::Normal;
                 if (initError && peek().is(";")) throw *initError;
@@ -2568,7 +2787,9 @@ namespace rp {
                 if (!peek().is("-")) return parseAtom();
                 Location location = next().location;
                 if (peek().kind == TokenKind::Number) return parseNumber("-");
-                return makeExpr(location, NegateExpr{parseAtom()});
+                ExprPtr operand = parseAtom();
+                checkNegate(*operand, location);
+                return makeExpr(location, NegateExpr{std::move(operand)});
             }
 
             // 各项都是变量的元组、配对，可以逐项赋值
@@ -2859,9 +3080,13 @@ namespace rp {
                             if (isFlow(next())) requireRightSide();
                             compare.operands.push_back(parseBinary(comparison + 1));
                         }
+                        for (size_t i = 0; i + 1 < compare.operands.size(); ++i) {
+                            checkBinary(compare.ops[i], *compare.operands[i], *compare.operands[i + 1], location);
+                        }
                         lhs = makeExpr(location, std::move(compare));
                         continue;
                     }
+                    checkBinary(op, *lhs, *rhs, location);
                     lhs = makeExpr(location, BinaryExpr{op, std::move(lhs), std::move(rhs)});
                 }
             }
@@ -2882,7 +3107,9 @@ namespace rp {
                 // 负数直接解析，否则无法表示最小的64位整数
                 bool alone = !isTightRun(1, false) && !isPair(1) && !isPower(1);
                 if (peek().kind == TokenKind::Number && alone) return parseNumber("-");
-                return makeExpr(location, NegateExpr{parseUnary()});
+                ExprPtr operand = parseUnary();
+                checkNegate(*operand, location);
+                return makeExpr(location, NegateExpr{std::move(operand)});
             }
 
             // a**b，也可写作 a*↑b
@@ -2908,7 +3135,9 @@ namespace rp {
                 DepthGuard guard(*this);
                 Location location = peek().location;
                 index += peek().is("**") ? 1 : 2;
-                return makeExpr(location, BinaryExpr{BinaryOp::Pow, std::move(base), parseUnary()});
+                ExprPtr exponent = parseUnary();
+                checkBinary(BinaryOp::Pow, *base, *exponent, location);
+                return makeExpr(location, BinaryExpr{BinaryOp::Pow, std::move(base), std::move(exponent)});
             }
 
             ExprPtr parsePrimary() {

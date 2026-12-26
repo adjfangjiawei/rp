@@ -69,13 +69,13 @@ namespace {
         check("print(a)", "0\n");
         check("a=5\nb=a*2+1\na=b-a\nprint a print b", "6\n11\n");
         check("a=1;a=a+1;print(a)", "2\n");
-        checkError("print true*2", "无法对布尔值和整数进行算术运算");
-        checkError("print (1<2)*(3<4)", "无法对布尔值和布尔值进行算术运算");
-        checkError("print true==1", "无法对布尔值和整数进行比较大小");
+        checkError("print true*2", "布尔值不能参与算术运算");
+        checkError("print (1<2)*(3<4)", "布尔值不能参与算术运算");
+        checkError("print true==1", "不能比较布尔值和整数");
         check("while b<1{b↑a↑} print a", "0\n");
         check("x=0 while i<3{i↑ x=i*i}print x print i", "9\n3\n");
         check("n=0 while i<3{ j=0 while j<4{j↑n↑} i↑ } print n", "12\n");
-        check("while 0{a↑} print a", "0\n");
+        check("while false{a↑} print a", "0\n");
         check("while(b<3){b↑}print b", "3\n");
         check("变量=3 变量↑ print 变量", "4\n");
         check("a↑ // 自增↑\n/* 注释 */ print a", "1\n");
@@ -85,12 +85,13 @@ namespace {
     void testExpressions() {
         check("print 1+2*3 print (1+2)*3 print 10-3-2", "7\n9\n5\n");
         check("print -7//2 print 7%3", "-3\n1\n");
-        check("print 1+1==2 print 3!=3 print 2>=3 print 1==1.0", "true\nfalse\nfalse\ntrue\n");
+        check("print 1+1==2 print 3!=3 print 2>=3", "true\nfalse\nfalse\n");
+        checkError("print 1==1.0", "整数与浮点数不能直接比较");
         check("print 1.5+1 print 3.0 print 1e3 print 7.0/2", "2.5\n3.0\n1000.0\n3.5\n");
         check("print 9223372036854775807 print -9223372036854775808", "9223372036854775807\n-9223372036854775808\n");
         checkError("print 1/a", "1:8 除数为0");
         checkError("print 1.0/0", "除数为0");
-        checkError("a=1 while 1{a=a*2}", "整数溢出");
+        checkError("a=1 while true{a=a*2}", "整数溢出");
         checkError("print 9223372036854775808", "超出64位");
         checkError("print 1e999", "超出范围");
         checkError("print 010", "0 开头");
@@ -196,7 +197,7 @@ namespace {
         check("a=\"x\" b=1 print a↑b↑ print @\"a\",1@↑ print \"a\"↑↓\"\"", "\"xx\",2\n\"aa\",2\na\n");
         check("a=\"x\";→a↑;print a==\" \" a=\"x\" a↑→b print b", "true\nxx\n");
         for (const char* source : {"print \"a\"↑↑", "print \"a\"↑↑2", "a=\"a\" a↑↑", "print @1,\"a\"@↑↑2"}) checkError(source, "不支持连续的");
-        checkError("a=\"x\" while 1{a↑}", "过长");
+        checkError("a=\"x\" while true{a↑}", "过长");
         checkError("b=\"x\" b↑↑\"world\"", "不支持连续的");
         checkError("b=\"x\" b↑↑↑2", "不支持连续的");
 
@@ -502,7 +503,7 @@ namespace {
         checkError("json a{x:1} a↑", "无法对对象和整数进行算术运算");
         checkError("a=\"x\" print a<1", "无法对字符串和整数比较大小");
         checkError("json a" + std::string(100000, '['), "嵌套过深");
-        checkError("a=0 while 1{json a{x:a}}", "嵌套过深");
+        checkError("a=0 while true{json a{x:a}}", "嵌套过深");
     }
 
     void testKeys() {
@@ -573,7 +574,7 @@ namespace {
         checkError("a=[1] print a[\"x\"]", "下标 'x' 不是整数");
         checkError("a=[1] print a[0", "应为 ']'");
         checkError("a=1 print a.x", "无法从整数中取");
-        checkError("a={} while 1{a.x=a}", "嵌套过深");
+        checkError("a={} while true{a.x=a}", "嵌套过深");
     }
 
     void testBind() {
@@ -609,7 +610,7 @@ namespace {
         check(value + "a.hello bind a a↑ print a print b", "6\n6\n");
         check("a={\"x\":{\"y\":1}} a.x bind b b.y bind c c=2 print a a=0 c=3 print b",
               "{\"x\":{\"y\":2}}\n{\"y\":3}\n");
-        checkError("a={\"x\":0} a.x bind b while 1{b=a}", "嵌套过深");
+        checkError("a={\"x\":0} a.x bind b while true{b=a}", "嵌套过深");
         // 绑定可以构造任意长的嵌套：打印时报错，释放时不能耗尽栈
         const std::string chain = "a={\"x\":0} a.x bind b while i<200000{b={\"x\":0} b.x bind b i↑}";
         check(chain + "print b", "0\n");
@@ -805,7 +806,7 @@ namespace {
         check("a=[] while i:0→3{x={} x.n=i a←←←x} print a", "[{\"n\":0},{\"n\":1},{\"n\":2}]\n");
         check("a=[] while i:0→3{x=i a[i] bind x} a[0]=9 print a", "[9,1,2]\n");
         check("while i:0→2{if x=7;x{print x} print x x=1}", "7\n0\n7\n0\n");
-        check("while i:0→2{if global n=0;1{n↑ print n} print n}", "1\n0\n2\n0\n");
+        check("while i:0→2{if global n=0;true{n↑ print n} print n}", "1\n0\n2\n0\n");
         check("f r ↑{r=0 while i:0→3{x↑ r↑x}} a=9 while a=f();a<5{a↑ y↑ print y} print a", "1\n1\n9\n");
         check("f n ↓{while i:0→2{x↑n if n{f(n-1)} print x}} f(1)", "0\n0\n1\n0\n0\n1\n");
         check("f a ↑{a↑} while i:0→2{f(x) print x}", "1\n1\n");
@@ -843,7 +844,7 @@ namespace {
         check("a=1 b=[2] while @a,b@→c;n<1{n↑ c[1]=3} print @b,c@", "[2],0\n");
 
         // if
-        check("if 1{print 5} if 0{print 6}", "5\n");
+        check("if true{print 5} if false{print 6}", "5\n");
         check("a=1 if a=1{a=2} if(a=1){a=3} print a", "2\n");
         check("if 1←2{print 1} if 1→2{print 2} if 2→1{print 3} if 2←2{print 4}", "1\n3\n");
         check("a=5 if a←1;a<3{print a} print a", "1\n5\n");
@@ -851,9 +852,9 @@ namespace {
         check("a=2 b=5 if a↑b→6{print a}", "7\n");
         check("a=2 if a+1←-1{print 1} if(-1←a+1){print 2} if (a→1)==true{print 3}", "2\n3\n");
         check("a=2 if a←←→19{print a} if a→→1←3{print a}", "20\n2\n");
-        check("if ;1{print 1} if (a=3;a=3){print a}", "1\n3\n");
+        check("if ;true{print 1} if (a=3;a=3){print a}", "1\n3\n");
         check("while i:0→4{if i%2=1{print i}}", "1\n3\n");
-        check("a=if 1{print a}", "none\n");
+        check("a=if true{print a}", "none\n");
 
         checkError("if a→{}", "缺少右侧");
         checkError("if ←a{}", "缺少左侧");
@@ -865,7 +866,7 @@ namespace {
         checkError("if @1,2@{}", "条件不能是元组");
         checkError("if a:0→3{}", "");
         checkError("if=1", "");
-        checkError("while if 1{};a{}", "");
+        checkError("while if true{};a{}", "");
     }
 
     void testPriority() {
@@ -957,16 +958,16 @@ namespace {
         check("a=2 " + grade, "2\n");
         check("a=1 " + grade, "1\n");
         check("a=0 " + grade, "0\n");
-        check("if 0{print 1}else if 1{print 2}else{print 3}", "2\n");
-        check("if 0{print 1}\nelse(a=0){print 2}\nprint 3", "2\n3\n");
-        check("if 0{} else 0{print 1} print 2", "2\n");
+        check("if false{print 1}else if true{print 2}else{print 3}", "2\n");
+        check("if false{print 1}\nelse(a=0){print 2}\nprint 3", "2\n3\n");
+        check("if false{} else false{print 1} print 2", "2\n");
         // 后面的分支能用前面的初始化，条件成立后不再求值
         check("a=9 b=8 if a=1;a→2{} else b=a+1;b→5{} else{print @a,b@ c=b} print @a,b,c@", "1,2\n9,8,2\n");
-        check("if 1{} else a↑{} print a if 0{} else a↑{} print a", "0\n1\n");
-        check("if 1{if 0{print 1} else{print 2}} else{print 3}", "2\n");
+        check("if true{} else a↑{} print a if false{} else a↑{} print a", "0\n1\n");
+        check("if true{if false{print 1} else{print 2}} else{print 3}", "2\n");
         checkError("else{}", "没有对应的 if");
-        checkError("if 1{} else{} else{}", "没有条件");
-        checkError("if 1{} else if{}", "缺少条件");
+        checkError("if true{} else{} else{}", "没有条件");
+        checkError("if true{} else if{}", "缺少条件");
         checkError("else=1", "");
     }
 
@@ -1104,7 +1105,7 @@ ab
 1,0
 2,1
 )");
-        check(R"(global n hi{n↑} f x ↓{if hi;n>1{print n hi} print n} n=1 f(0) if f(0);1{print n})", R"(2
+        check(R"(global n hi{n↑} f x ↓{if hi;n>1{print n hi} print n} n=1 f(0) if f(0);true{print n})", R"(2
 1
 2
 1
@@ -1122,7 +1123,7 @@ true
 9
 9
 )");
-        check(R"(f x ↑{x↑} b={"k":[1]} f(b.k[0]) f(b.k[3]) if f(b.new);1{print b} print b)", R"({"k":[2,0,0,1],"new":1}
+        check(R"(f x ↑{x↑} b={"k":[1]} f(b.k[0]) f(b.k[3]) if f(b.new);true{print b} print b)", R"({"k":[2,0,0,1],"new":1}
 {"k":[2,0,0,1]}
 )");
         check(R"(f k ↓,r ↑{r={k:1,z:2} r.k↑} print f("key") i=1 global a=[5,6] g i ↓{print a.i} g(0) print a.i)", R"({"key":2,"":2}
@@ -1257,7 +1258,7 @@ x
 6
 1
 )");
-        check(R"(f k ↓{if global n=0;1{n↑ if k>0{f(k-1)} print n}} f(3) f(0))", R"(4
+        check(R"(f k ↓{if global n=0;true{n↑ if k>0{f(k-1)} print n}} f(3) f(0))", R"(4
 4
 4
 4
@@ -1278,7 +1279,7 @@ x
 3
 4
 )");
-        check(R"(c r ↑{if global n=5;1{n↑ r=n}} if c(x);x{print x} print c())", R"(6
+        check(R"(c r ↑{if global n=5;true{n↑ r=n}} if c(x);x{print x} print c())", R"(6
 7
 )");
         check(R"(f k ↓{if k{global a=3} print a a↑} f(0) f(0))", R"(3
@@ -1287,7 +1288,7 @@ x
         check(R"(f{global a={k:1} global b bind a a.k↑ print b} f f)", R"({" ":1}
 {"  ":1}
 )");
-        check(R"(global a=1 while i<3{i↑ if global a={"z":5};1{a.z↑ print a.z}} print a)", R"(6
+        check(R"(global a=1 while i<3{i↑ if global a={"z":5};true{a.z↑ print a.z}} print a)", R"(6
 7
 8
 1
@@ -1315,7 +1316,7 @@ x
         checkError(R"(f a ↑{} f(1))", R"(必须是变量)");
         checkError(R"(f a ↓{} f(1,2))", R"(需要 1 个参数)");
         checkError(R"(f a ↓,b ↑{} f(1,2,3))", R"(省略输出参数时为 1 个)");
-        checkError(R"(if 1{f{}})", R"(函数不能定义在 while、if)");
+        checkError(R"(if true{f{}})", R"(函数不能定义在 while、if)");
         checkError(R"(g{f{}} f())", R"(没有定义函数 'f')");
         checkError(R"(f a{})", R"('↓')");
         checkError(R"(f a ↓{} f b ↓{})", R"(已定义)");
@@ -1430,7 +1431,7 @@ p{k:[1,9,3,4],i:1}
         checkError(R"(struct p{a=p()} p())", R"(函数调用嵌套过深)");
         check(R"(struct p{a ↑ ↑ r{if a<200{a↑ r()} }} x=p() x.r() print x.a)", R"(200
 )");
-        checkError(R"(if 1{struct p{}})", R"(结构体不能定义在 while、if)");
+        checkError(R"(if true{struct p{}})", R"(结构体不能定义在 while、if)");
         checkError(R"(struct p↑q{})", R"('↑' 后应为已定义的结构体)");
         checkError(R"(struct p{a ↑ a ↓})", R"(变量 'a' 重复)");
         checkError(R"(struct p{} struct p{})", R"(结构体 'p' 已定义)");
@@ -1664,7 +1665,7 @@ Cat
         checkError(R"~(enum h{A,B} j=h.C)~", R"~(1:17 枚举 h 中没有 'C')~");
         checkError(R"~(enum h{A,B} h=3)~", R"~(1:13 'h' 是枚举，应写作 h.A)~");
         checkError(R"~(enum{A,B} A=3)~", R"~(1:11 'A' 是枚举中的一项，不能作变量)~");
-        checkError(R"~(enum{A,B} print A+1)~", R"~(1:18 无法对枚举和整数进行算术运算)~");
+        checkError(R"~(enum{A,B} print A+1)~", R"~(枚举不能参与算术运算)~");
         checkError(R"~(enum{A,B} if A{print 1})~", R"~(1:14 条件不能是枚举)~");
         checkError(R"~(enum{A,B} A)~", R"~(1:12 此处应为 '='、'↑'、'↓' 或其他运算符)~");
         check(R"~(if h=1{} enum h{A}
@@ -1789,8 +1790,8 @@ u{z:4,y:1}
 true
 )~");
         checkError(R"~(struct p{x ↑ ↑ m{f{x↑} struct i{↑ g{f}} t=i() t.g()}} a=p() a.m())~", R"~(1:37 函数 'f' 属于结构体 p 的实例，不能在另一个结构体中调用)~");
-        checkError(R"~(if 1{enum a{B}})~", R"~(1:6 枚举不能定义在 while、if 中)~");
-        checkError(R"~(if 1{f{print 1}})~", R"~(1:6 函数不能定义在 while、if 的 '{}' 中)~");
+        checkError(R"~(if true{enum a{B}})~", R"~(1:9 枚举不能定义在 while、if 中)~");
+        checkError(R"~(if true{f{print 1}})~", R"~(1:9 函数不能定义在 while、if 的 '{}' 中)~");
         checkError(R"~(f{g{print 1} g{}})~", R"~(1:14 函数 'g' 已定义；若是调用，请写成 g(...))~");
         check(R"~(f{g{print 1} g} g{print 2} f g)~", R"~(1
 2
@@ -2081,8 +2082,8 @@ p{a:[1,2]}
 )~");
         // 条件以集合开头
         check("x=3 s={1,2} if {x}-s=={,}{print 1} else{print 2} if ({x}-s!={,}){print 3} if({x}-{3}=={,}){print 4}", "2\n3\n4\n");
-        check("x=1 s={1,2} if 0{} else {x}-s=={,}{print 1} else{print 2} if 0{} else if {x}-s=={,}{print 5}", "1\n5\n");
-        check("if 0{} else{a=1} -5→b print a print b if 0{} else{a↑} →b print a print b", "1\n-5\n2\n0\n");
+        check("x=1 s={1,2} if false{} else {x}-s=={,}{print 1} else{print 2} if false{} else if {x}-s=={,}{print 5}", "1\n5\n");
+        check("if false{} else{a=1} -5→b print a print b if false{} else{a↑} →b print a print b", "1\n-5\n2\n0\n");
         check("n=0 m=0 s={1,2,3} while {1,2}-s=={,}{s↓{2} n↑} print n while i=0;{i}-{0,1}=={,}{i↑ m↑} print m", "1\n2\n");
 
         // 数组的项数相同时逐项赋值，否则整个赋给每一项
@@ -2418,7 +2419,7 @@ struct 点{x ↑=1;y ↑;↑ 移动 d ↓{x↑d}}
         checkError("import \"1-2\"", "不能作名字");
         checkError("import", "import 后应为");
         check("a=\nimport 几何 print a==none print 几何.次数", "true\n0\n");
-        for (const char* source : {"if 1{import 几何}", "f{import 几何}", "struct s{import 几何}", "if import 几何;1{}"}) checkError(source, "");
+        for (const char* source : {"if true{import 几何}", "f{import 几何}", "struct s{import 几何}", "if import 几何;true{}"}) checkError(source, "");
 
         // 命名模块：module 声明的模块可散在多个文件里，仍是同一个模块；模块可套模块，↑ 层层穿透导出时才能全名导入
         writeFile("包.rp", "module std{↑ module hello{↑ hello r ↑{r=42} ↑ x=5}}\n");
