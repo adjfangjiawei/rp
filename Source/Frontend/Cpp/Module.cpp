@@ -63,7 +63,7 @@ namespace rp::modules {
             return buffer;
         }
 
-        std::string configHashHex() { return fnvHex(fnvMix(14695981039346656037ULL, "rp-module-interface-v3|rpc-2")); }
+        std::string configHashHex() { return fnvHex(fnvMix(14695981039346656037ULL, "rp-module-interface-v5|rpc-2")); }
 
         std::filesystem::path configCacheDir() { return cacheDirectory() / configHashHex(); }
 
@@ -125,7 +125,8 @@ namespace rp::modules {
         }
 
         struct NamedDecl {
-            std::string full;
+            std::string segment;
+            int parent = -1;
             int line = 1;
             int col = 1;
             std::map<std::string, DeclaredChild> children;
@@ -149,11 +150,12 @@ namespace rp::modules {
                 std::string children;
                 for (const auto& [childName, child] : decl.children) {
                     if (!children.empty()) children += ",";
-                    children += childName + "=" + child.full + ":" + (child.exported ? "1" : "0") + ":" + std::to_string(child.line) + ":" +
+                    children += childName + ":" + (child.exported ? "1" : "0") + ":" + std::to_string(child.line) + ":" +
                                 std::to_string(child.col);
                 }
                 if (children.empty()) children = "-";
-                records.push_back("module " + decl.full + " " + std::to_string(decl.line) + " " + std::to_string(decl.col) + " " + children);
+                records.push_back("module " + std::to_string(decl.parent) + " " + decl.segment + " " + std::to_string(decl.line) + " " +
+                                  std::to_string(decl.col) + " " + children);
             }
             for (const Action& action : parsed.actions) {
                 if (action.isImport) {
@@ -171,7 +173,7 @@ namespace rp::modules {
             for (const std::string& record : records) checksums.push_back(fnvHex(fnvMix(14695981039346656037ULL, record + "\n")));
 
             std::string header;
-            header += "rp-module-interface 3\nconfig " + configHashHex() + "\ncontent " + contentHash + "\nstem " + parsed.stem +
+            header += "rp-module-interface 5\nconfig " + configHashHex() + "\ncontent " + contentHash + "\nstem " + parsed.stem +
                       "\nledger " + std::to_string(size) + " " + std::to_string(mtime) + " " + contentHash + "\nindex " +
                       std::to_string(records.size()) + "\n";
             const std::string checksumLine = "index-checksum 0000000000000000\n";
@@ -179,7 +181,7 @@ namespace rp::modules {
             const size_t moduleCount = parsed.declared.size();
             auto indexLine = [&](size_t i, uint64_t offset) {
                 if (i < moduleCount) {
-                    return "module " + parsed.declared[i].full + " " + std::to_string(offset) + " " +
+                    return "module " + std::to_string(i) + " " + std::to_string(offset) + " " +
                            std::to_string(records[i].size() + 1) + " " + checksums[i] + "\n";
                 }
                 return "action " + std::to_string(i - moduleCount) + " " + std::to_string(offset) + " " +
@@ -267,7 +269,7 @@ namespace rp::modules {
             std::vector<IndexEntry> entries;
             try {
                 std::string_view line = nextLine();  // 阶段一：头（只读视图头部若干行）
-                if (line != "rp-module-interface 3") return false;
+                if (line != "rp-module-interface 5") return false;
                 line = nextLine();
                 const auto config = splitTokens(line);
                 if (config.size() != 2 || config[0] != "config" || config[1] != configHashHex()) return false;
@@ -314,33 +316,33 @@ namespace rp::modules {
                     if (fnvHex(fnvMix(14695981039346656037ULL, record)) != entry.checksum) return false;
                     const auto t = splitTokens(record);
                     if (entry.module) {
-                        if (t.size() != 5 || t[0] != "module" || t[1] != entry.key) return false;
+                        if (t.size() != 6 || t[0] != "module") return false;
+                        if (parseULL(std::string_view(entry.key)) != data.modules.size()) return false;
                         NamedDecl decl;
-                        decl.full = std::string(t[1]);
-                        decl.line = parseInt(t[2]);
-                        decl.col = parseInt(t[3]);
-                        if (t[4] != "-") {
-                            const std::string_view spec = t[4];
+                        decl.parent = parseInt(t[1]);
+                        if (decl.parent < -1 || decl.parent >= (int)data.modules.size()) return false;
+                        decl.segment = std::string(t[2]);
+                        decl.line = parseInt(t[3]);
+                        decl.col = parseInt(t[4]);
+                        if (t[5] != "-") {
+                            const std::string_view spec = t[5];
                             size_t begin = 0;
                             while (begin < spec.size()) {
                                 const size_t comma = spec.find(',', begin);
                                 const std::string_view item =
                                     spec.substr(begin, comma == std::string_view::npos ? std::string_view::npos : comma - begin);
-                                const size_t eq = item.find('=');
-                                const size_t c1 = eq == std::string_view::npos ? std::string_view::npos : item.find(':', eq);
+                                const size_t c1 = item.find(':');
                                 const size_t c2 = c1 == std::string_view::npos ? std::string_view::npos : item.find(':', c1 + 1);
                                 const size_t c3 = c2 == std::string_view::npos ? std::string_view::npos : item.find(':', c2 + 1);
-                                if (eq == std::string_view::npos || c1 == std::string_view::npos || c2 == std::string::npos ||
-                                    c3 == std::string_view::npos)
+                                if (c1 == std::string_view::npos || c2 == std::string_view::npos || c3 == std::string_view::npos)
                                     return false;
                                 const std::string_view flag = item.substr(c1 + 1, c2 - c1 - 1);
                                 if (flag != "0" && flag != "1") return false;
                                 DeclaredChild child;
-                                child.full = std::string(item.substr(eq + 1, c1 - eq - 1));
                                 child.exported = flag == "1";
                                 child.line = parseInt(item.substr(c2 + 1, c3 - c2 - 1));
                                 child.col = parseInt(item.substr(c3 + 1));
-                                decl.children[std::string(item.substr(0, eq))] = child;
+                                decl.children[std::string(item.substr(0, c1))] = child;
                                 if (comma == std::string_view::npos) break;
                                 begin = comma + 1;
                             }
@@ -474,8 +476,7 @@ namespace rp::modules {
                         InterfaceData data;
                         if (readInterface(configCacheDir() / (idx->second.content + ".rpmod"), data) && data.stem == key.stem().string()) {
                             for (const NamedDecl& decl : data.modules) {
-                                const std::vector<std::string> parts = splitDotted(decl.full);
-                                if (!parts.empty() && !parts[0].empty()) names.insert(parts[0]);
+                                if (decl.parent < 0 && !decl.segment.empty()) names.insert(decl.segment);
                             }
                         }
                     }
@@ -554,11 +555,13 @@ namespace rp::modules {
             const std::string previous = loc == module.childDeclLocations.end()
                                              ? "声明位置未知"
                                              : "在 " + describeLocation(loc->second) + " 声明";
-            throw Error(declaration, "子模块 '" + module.full + "." + childName + "' 导出标志冲突：此前" + previous + "为" +
+            const size_t dot = childFull.rfind('.');
+            const std::string parentFull = dot == std::string::npos ? childFull : childFull.substr(0, dot);
+            throw Error(declaration, "子模块 '" + parentFull + "." + childName + "' 导出标志冲突：此前" + previous + "为" +
                                          (existing->second ? "导出" : "私有") + "，此处声明为" + (exported ? "导出" : "私有") +
                                          "，不能合并");
         }
-        module.children[childName] = childFull;
+        module.children.insert(childName);
         module.childExported[childName] = exported;
         if (!module.childDeclLocations.count(childName)) module.childDeclLocations[childName] = declaration;
     }
@@ -656,21 +659,31 @@ namespace rp::modules {
                 Location& loc = action.isImport ? action.import.location : action.unimport.location;
                 loc.file = display;
             }
+            std::vector<std::string> fulls;
+            fulls.reserve(data.modules.size());
             for (const auto& decl : data.modules) {
-                NamedModule& module = named[decl.full];
-                module.full = decl.full;
+                std::string full;
+                if (decl.parent >= 0) {
+                    full = fulls[(size_t)decl.parent];
+                    full += '.';
+                }
+                full += decl.segment;
+                fulls.push_back(std::move(full));
+                const std::string& fullRef = fulls.back();
+                DeclaredModule record;
+                record.segment = decl.segment;
+                record.parent = decl.parent;
+                record.line = decl.line;
+                record.col = decl.col;
+                record.children = decl.children;
+                loaded.parsed.declared.push_back(record);
+                NamedModule& module = named[fullRef];
                 module.declLine = decl.line;
                 module.declCol = decl.col;
                 module.files.insert(canonicalPath);
-                DeclaredModule record;
-                record.full = decl.full;
-                record.line = decl.line;
-                record.col = decl.col;
                 for (const auto& [childName, child] : decl.children) {
-                    record.children[childName] = child;
-                    mergeChildModule(module, childName, child.full, child.exported, {display, child.line, child.col});
+                    mergeChildModule(module, childName, fullRef + "." + childName, child.exported, {display, child.line, child.col});
                 }
-                loaded.parsed.declared.push_back(std::move(record));
             }
             if (idx == interfaceIndex.end() || idx->second.mtime != mtime || idx->second.content != hitHash) {
                 interfaceIndex[canonicalPath.string()] = {hitHash, fileSize, mtime};
@@ -709,7 +722,6 @@ namespace rp::modules {
             const std::string prefix = joinParts(parts, i + 1);
             if (!named.count(prefix)) {
                 NamedModule module;
-                module.full = prefix;
                 if (i + 1 == parts.size()) {
                     module.files.insert(file);
                 }
@@ -912,13 +924,7 @@ namespace rp::modules {
                 if (!exists) {
                     throw Error(request.location, "'" + prefix + "' 中没有 '" + parts[i] + "'，不能 unimport");
                 }
-                if (i + 1 < parts.size()) {
-                    const auto child = definition.children.find(parts[i]);
-                    if (child == definition.children.end()) {
-                        throw Error(request.location, "'" + prefix + "." + parts[i] + "' 中没有 '" + parts[i + 1] + "'，不能 unimport");
-                    }
-                    full = child->second;
-                }
+                if (i + 1 < parts.size()) full += "." + parts[i];
                 prefix += "." + parts[i];
             }
         } else {
@@ -1002,25 +1008,33 @@ namespace rp::modules {
         const auto cached = keys.find(canonicalPath);
         if (cached != keys.end()) return cached->second;
         const ResolvedFile& file = resolvedFiles.at(canonicalPath);
-        std::string records = "stem=" + file.parsed.stem + "\n";
-        for (const DeclaredModule& decl : file.parsed.declared) {
-            records += "module " + decl.full + " " + std::to_string(decl.line) + ":" + std::to_string(decl.col);
+        // 流式哈希：逐piece喂给 fnvMix，与拼整串再哈希字节序列一致，但深嵌套时
+        // 不再额外物化一份 O(总全名长) 的 records 字符串。
+        uint64_t hash = fnvMix(14695981039346656037ULL, "stem=" + file.parsed.stem + "\n");
+        std::vector<uint64_t> fullHash(file.parsed.declared.size(), 14695981039346656037ULL);
+        for (size_t di = 0; di < file.parsed.declared.size(); ++di) {
+            const DeclaredModule& decl = file.parsed.declared[di];
+            uint64_t fh = decl.parent >= 0 && (size_t)decl.parent < di ? fullHash[(size_t)decl.parent] : 14695981039346656037ULL;
+            if (decl.parent >= 0) fh = fnvMix(fh, ".");
+            fh = fnvMix(fh, decl.segment);
+            fullHash[di] = fh;
+            uint64_t rec = fnvMix(fh, " " + std::to_string(decl.line) + ":" + std::to_string(decl.col));
             for (const auto& [childName, child] : decl.children) {
-                records += " " + childName + "=" + child.full + ":" + (child.exported ? "1" : "0") + ":" + std::to_string(child.line) + ":" +
-                           std::to_string(child.col);
+                rec = fnvMix(rec, " " + childName + ":" + (child.exported ? "1" : "0") + ":" + std::to_string(child.line) + ":" +
+                                      std::to_string(child.col));
             }
-            records += "\n";
+            hash = fnvMix(hash, fnvHex(rec));
         }
-        for (const auto& action : file.parsed.actions) {
+        for (const Action& action : file.parsed.actions) {
             if (action.isImport) {
-                records += "import " + action.import.bindName + " " + joinParts(action.import.parts, action.import.parts.size()) + " " +
-                           std::to_string(action.import.location.line) + ":" + std::to_string(action.import.location.col) + "\n";
+                hash = fnvMix(hash, "import " + action.import.bindName + " " +
+                                        joinParts(action.import.parts, action.import.parts.size()) + " " +
+                                        std::to_string(action.import.location.line) + ":" + std::to_string(action.import.location.col) + "\n");
             } else {
-                records += "unimport " + joinParts(action.unimport.parts, action.unimport.parts.size()) + " " +
-                           std::to_string(action.unimport.location.line) + ":" + std::to_string(action.unimport.location.col) + "\n";
+                hash = fnvMix(hash, "unimport " + joinParts(action.unimport.parts, action.unimport.parts.size()) + " " +
+                                        std::to_string(action.unimport.location.line) + ":" + std::to_string(action.unimport.location.col) + "\n");
             }
         }
-        uint64_t hash = fnvMix(14695981039346656037ULL, records);
         std::vector<std::filesystem::path> deps = file.parsed.directDeps;
         std::sort(deps.begin(), deps.end(), [](const std::filesystem::path& a, const std::filesystem::path& b) { return a.string() < b.string(); });
         deps.erase(std::unique(deps.begin(), deps.end()), deps.end());

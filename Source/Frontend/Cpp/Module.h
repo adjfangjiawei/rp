@@ -25,8 +25,7 @@ namespace rp::modules {
 
     // 一个命名模块（可以由多个文件各写一段 module 声明合起来）
     struct NamedModule {
-        std::string full;                                        // 如 std.hello
-        std::map<std::string, std::string> children;             // 子模块名 -> 全名
+        std::set<std::string> children;                          // 子模块段名集合（全名 = 父全名 + "." + 段名，不重复存全名值）
         std::map<std::string, bool> childExported;               // 子模块是否被 ↑ 导出
         std::map<std::string, Location> childDeclLocations;      // 子模块首次声明位置（导出冲突与导出链诊断用）
         std::set<std::filesystem::path> files;                   // 写了它的文件
@@ -41,15 +40,17 @@ namespace rp::modules {
 
     // 单个文件内的一次子模块声明记录（进接口与内容键，与全局合并结果分离，避免加载顺序污染）
     struct DeclaredChild {
-        std::string full;
-        bool exported = false;
+        bool exported = false;  // 全名 = 父模块全名 + "." + 子名，不再重复存（进接口/内容键时按此拼）
         int line = 1;
         int col = 1;
+        std::size_t declaredIndex = 0;  // 该子模块记录在 ParsedFile::declared 中的下标（解析期维护，不进接口）
     };
 
-    // 单个文件内对一个命名模块的声明记录
+    // 单个文件内对一个命名模块的声明记录：只存本段名与父记录下标，全名需要时沿父链临时拼
+    // （深嵌套下存全名副本会叠加成 O(深度^2) 内存）。
     struct DeclaredModule {
-        std::string full;
+        std::string segment;
+        int parent = -1;  // 父记录在 declared 中的下标，-1 为顶层
         int line = 1;
         int col = 1;
         std::map<std::string, DeclaredChild> children;
