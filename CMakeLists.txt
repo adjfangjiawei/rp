@@ -17,6 +17,9 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 
+# 重构骨架：旧前端（已删除）与 Library 的目标与测试，默认跳过
+option(RP_REFACTOR_SKELETON "重构骨架：跳过已删除的旧前端目标与测试" ON)
+
 # 合并编译（unity build）：把一组 .cpp 依次 #include 进一个翻译单元，项目头与标准头只解析一次，
 # 每个 .cpp 里的匿名名字空间随之合并——现有的同名助手签名都不同（findOperator/splice/take），
 # 靠参数区分重载，后包含的文件看不见先包含文件之后才声明的名字，没有歧义。RuntimeApi.cpp 有全局
@@ -35,6 +38,7 @@ function(rp_unity output)
         file(WRITE ${output} "${content}")
     endif()
 endfunction()
+if(NOT RP_REFACTOR_SKELETON)
 rp_unity(${CMAKE_BINARY_DIR}/RpUnityEmbed.cpp
     ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/CppParser.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Error.cpp
     ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Embed.cpp)
@@ -53,9 +57,11 @@ rp_unity(${CMAKE_BINARY_DIR}/RpUnityRuntimeA.cpp
 rp_unity(${CMAKE_BINARY_DIR}/RpUnityRuntimeB.cpp
     ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Host.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Cpp.cpp
     ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/RuntimeApi.cpp)
+endif()
 rp_unity(${CMAKE_BINARY_DIR}/RpUnityBackend.cpp
     ${CMAKE_SOURCE_DIR}/Source/Backend/Compile.cpp ${CMAKE_SOURCE_DIR}/Source/Backend/Link.cpp
     ${CMAKE_SOURCE_DIR}/Source/Backend/Process.cpp)
+if(NOT RP_REFACTOR_SKELETON)
 rp_unity(${CMAKE_BINARY_DIR}/RpSupportUnityA.cpp
     ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Bytes.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Value.cpp
     ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Runtime.cpp ${CMAKE_SOURCE_DIR}/Source/Backend/Process.cpp)
@@ -63,7 +69,9 @@ rp_unity(${CMAKE_BINARY_DIR}/RpSupportUnityB.cpp
     ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Cpp.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/CppParser.cpp
     ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Error.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Host.cpp
     ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/RuntimeApi.cpp ${CMAKE_BINARY_DIR}/BridgeText.cpp)
+endif()
 
+if(NOT RP_REFACTOR_SKELETON)
 # 标准库用 rp 和 extern "cpp" 写成，由 rpembed 嵌入。后面列出的较大，另成一部分，用到时才解析；
 # 基结构体所在的文件在前，C++ 部分只能使用排在前面的
 set(RP_EMBED_SOURCES ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Embed.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/CppParser.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Error.cpp)
@@ -170,7 +178,9 @@ target_compile_definitions(rp PRIVATE RP_BRIDGE_LIGHT=1)
 # SupportIR.cpp 只是把支持代码 IR 原文以字符串字面量编进二进制，-O0 编译远比 -O3 快
 set_source_files_properties(${CMAKE_BINARY_DIR}/SupportIR.cpp PROPERTIES COMPILE_OPTIONS -O0)
 
-# 后端：用 LLVM 把 IR 编译为机器码。两个版本的 rpc 共用
+endif()
+
+# 后端：用 LLVM 把 IR 编译为机器码
 option(RP_LLVM "把 LLVM 链接进 rpc，使它能够编译；没有时只能解释执行" ON)
 if(NOT RP_LLVM)
     message(FATAL_ERROR "后端必须把 LLVM 链接进来编译 IR（-DRP_LLVM 必须为 ON），不使用外部 clang++ 编译 IR")
@@ -201,9 +211,12 @@ if(RP_LLVM)
 endif()
 
 if(NOT MSVC)
-    foreach(target rp rpbackend)
+    foreach(target rpbackend)
         target_compile_options(${target} PRIVATE -Wall -Wextra)
     endforeach()
+    if(TARGET rp)
+        target_compile_options(rp PRIVATE -Wall -Wextra)
+    endif()
 endif()
 
 # 编译出的程序是动态库，使用执行它的程序中的 rp_*
@@ -230,30 +243,15 @@ function(rp_exports target)
     endif()
 endfunction()
 
-# 重构骨架（refactor 分支）：Rp 前端与 Library 在本分支清空，默认跳过依赖它们的目标与测试
-option(RP_REFACTOR_SKELETON "重构骨架：跳过依赖 Rp 前端/Library 的目标与测试" ON)
-
-# rpc：用 C++ 写的版本
+# rpc：C++ 前端（只解析命令行、调用后端编译 IR 并链接，见 Source/Frontend/Cpp/Main.cpp）
 add_executable(rpc Source/Frontend/Cpp/Main.cpp)
-target_compile_definitions(rpc PRIVATE RP_BRIDGE_LIGHT=1)
-target_link_libraries(rpc PRIVATE rp rpbackend)
-rp_exports(rpc)
-add_executable(rprun Source/Frontend/Cpp/Run.cpp)
-target_compile_definitions(rprun PRIVATE RP_BRIDGE_LIGHT=1)
-target_link_libraries(rprun PRIVATE rp rpbackend Threads::Threads)
-rp_exports(rprun)
-
-# rp-refactor：重构中的 C++ 编译版前端（只解析命令行、调用后端编译 IR 并链接，见 Source/Frontend/CppRefactor/Main.cpp）
-if(RP_REFACTOR_SKELETON)
-    add_executable(rp-refactor Source/Frontend/CppRefactor/Main.cpp)
-    target_link_libraries(rp-refactor PRIVATE rpbackend)
-endif()
+target_link_libraries(rpc PRIVATE rpbackend)
 
 # 种子翻译单元共用一份 -O0 预编译头（项目头与常用标准头只解析一次，每个单元约省 0.3~0.6s，
 # Main.cpp 亦然）；clang 按 __OPTIMIZE__ 校验，故只给统一用 -O0 的种子目标，Debug 与 MSVC 不用。
 # PCH 带 -fPIC 构建：lib 的源文件本就是 PIC 的；Main/Run 与 rpembed 是可执行文件目标，
 # 给它们的源文件补上 -fPIC 与 PCH 对齐。后端翻译单元不用（要引 LLVM 的 C 头，PCH 盖不住）
-if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND NOT MSVC AND NOT CMAKE_CROSSCOMPILING AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
+if(NOT RP_REFACTOR_SKELETON AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND NOT MSVC AND NOT CMAKE_CROSSCOMPILING AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
     set(RP_SEED_PCH ${CMAKE_BINARY_DIR}/RpSeedPch.h.pch)
     add_custom_command(OUTPUT ${RP_SEED_PCH}
         COMMAND ${CMAKE_CXX_COMPILER} -std=c++20 -O0 -fPIC -DRP_BRIDGE_LIGHT=1 -x c++-header
@@ -281,7 +279,7 @@ endif()
 
 # 原生桥的预编译头（全量 Bridge.h + 各块共用的标准头，见 NativePch.h）：随 rpc 一起建成，
 # rpc-rp0/rpc-rp 的原生桥翻译单元直接加载。只给 -O0 的原生桥目标用（与种子 PCH 同样的限制：不要 Debug/MSVC/交叉）
-if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND NOT MSVC AND NOT CMAKE_CROSSCOMPILING AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
+if(NOT RP_REFACTOR_SKELETON AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND NOT MSVC AND NOT CMAKE_CROSSCOMPILING AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
     set(RP_NATIVE_PCH ${CMAKE_BINARY_DIR}/RpNativePch.h.pch)
     add_custom_command(OUTPUT ${RP_NATIVE_PCH}
         COMMAND ${CMAKE_CXX_COMPILER} -std=c++20 -O2 -fPIC -DNDEBUG -x c++-header
@@ -380,10 +378,12 @@ else()
 endif()
 
 enable_testing()
-add_executable(RpTests Tests/RpTests.cpp)
-target_link_libraries(RpTests PRIVATE rp rpbackend)
-target_compile_definitions(RpTests PRIVATE RP_SOURCE="${CMAKE_SOURCE_DIR}" RP_BRIDGE_LIGHT=1)
-rp_exports(RpTests)
+if(NOT RP_REFACTOR_SKELETON)
+    add_executable(RpTests Tests/RpTests.cpp)
+    target_link_libraries(RpTests PRIVATE rp rpbackend)
+    target_compile_definitions(RpTests PRIVATE RP_SOURCE="${CMAKE_SOURCE_DIR}" RP_BRIDGE_LIGHT=1)
+    rp_exports(RpTests)
+endif()
 set(RP_COMPARE -)
 if(TARGET rpc-rp0)
     # 用 rp 写的版本生成各个用例的 IR，供 RpTests 与 C++ 写的版本比较
