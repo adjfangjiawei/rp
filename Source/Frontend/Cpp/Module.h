@@ -135,6 +135,7 @@ namespace rp::modules {
         std::map<std::filesystem::path, std::string> keys;
         std::map<std::string, CacheIndexEntry> interfaceIndex;
         bool interfaceIndexLoaded = false;
+        bool interfaceIndexDirty = false;  // 索引条目延迟到 resolve 结束一次落盘（见 persistInterfaceIndex）
         std::map<std::filesystem::path, DirectoryMap> directoryMaps;
         bool directoryMapsLoaded = false;
         std::vector<std::filesystem::path> resolvingStack;   // 互导时的环路径按此报告
@@ -149,8 +150,19 @@ namespace rp::modules {
         std::vector<std::filesystem::path> collectNamedFiles(const std::string& full) const;
         void attachModuleFile(const std::string& dotted, const std::filesystem::path& file);
         void ensureInterfaceIndexLoaded();
+        void persistInterfaceIndex();
         void ensureDirectoryMapsLoaded();
         void persistDirectoryMaps();
+        // 目录条目/指纹/规范键的进程内缓存：rpc 运行期间不修改源码目录，
+        // 跨进程仍逐次重算指纹校验持久映射，故缓存不改变发现语义，
+        // 只消除“每条 import 重算整目录指纹”的 O(导入数×文件数) 平方项。
+        struct DirectoryFacts {
+            std::vector<std::filesystem::path> entries;
+            std::string fingerprint;
+            std::filesystem::path key;
+        };
+        std::map<std::string, DirectoryFacts> directoryFactsCache;
+        const DirectoryFacts& directoryFacts(const std::filesystem::path& directory);
     };
 
     // 模块文件的缓存目录：$RP_MODULE_CACHE，否则 $XDG_CACHE_HOME/rp/modules 或 ~/.cache/rp/modules

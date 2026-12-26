@@ -82,9 +82,13 @@ namespace rp::modules {
         }
 
         bool readTextFile(const std::filesystem::path& path, std::string& out) {
-            std::ifstream input(path, std::ios::binary);
+            std::ifstream input(path, std::ios::binary | std::ios::ate);
             if (!input) return false;
-            out.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+            const std::streampos end = input.tellg();
+            if (end < 0) return false;
+            out.resize(static_cast<size_t>(end));
+            input.seekg(0);
+            if (end > 0 && !input.read(out.data(), static_cast<std::streamsize>(end))) return false;
             return true;
         }
 
@@ -459,9 +463,9 @@ namespace rp::modules {
         }
 
         std::map<std::string, std::vector<std::filesystem::path>> scanDirectoryRoots(
-            const std::filesystem::path& directory, const std::map<std::string, CacheIndexEntry>& interfaceIndex) {
+            const std::vector<std::filesystem::path>& entries, const std::map<std::string, CacheIndexEntry>& interfaceIndex) {
             std::map<std::string, std::vector<std::filesystem::path>> roots;
-            for (const std::filesystem::path& entry : directoryRpEntries(directory)) {
+            for (const std::filesystem::path& entry : entries) {
                 std::error_code error;
                 const std::filesystem::path canon = std::filesystem::canonical(entry, error);
                 const std::filesystem::path key = error ? entry : canon;
@@ -608,6 +612,17 @@ namespace rp::modules {
 
     void System::persistDirectoryMaps() { writeDirectoryMapsFile(directoryMaps); }
 
+    const System::DirectoryFacts& System::directoryFacts(const std::filesystem::path& directory) {
+        const std::string key = directory.empty() ? std::string(".") : directory.lexically_normal().string();
+        const auto found = directoryFactsCache.find(key);
+        if (found != directoryFactsCache.end()) return found->second;
+        DirectoryFacts facts;
+        facts.entries = directoryRpEntries(directory);
+        facts.fingerprint = directoryFingerprint(facts.entries);
+        facts.key = canonical(directory);
+        return directoryFactsCache.emplace(key, std::move(facts)).first->second;
+    }
+
     ResolvedFile& System::loadParsed(const std::filesystem::path& canonicalPath, const Location& location, const std::string& display) {
         const auto existing = resolvedFiles.find(canonicalPath);
         if (existing != resolvedFiles.end()) return existing->second;
@@ -687,7 +702,7 @@ namespace rp::modules {
             }
             if (idx == interfaceIndex.end() || idx->second.mtime != mtime || idx->second.content != hitHash) {
                 interfaceIndex[canonicalPath.string()] = {hitHash, fileSize, mtime};
-                writeIndex(cfgDir / "index.tsv", interfaceIndex);
+                interfaceIndexDirty = true;  // 延迟落盘：resolve 结束统一写，避免每文件全量重写 O(N^2)
             }
         } else {
             loaded.parsed.source = source;
@@ -698,7 +713,7 @@ namespace rp::modules {
                 const std::string text = serializeInterface(loaded.parsed, contentHash, source.size(), mtime);
                 writeAtomic(cfgDir / (contentHash + ".rpmod"), text);
                 interfaceIndex[canonicalPath.string()] = {contentHash, fileSize, mtime};
-                writeIndex(cfgDir / "index.tsv", interfaceIndex);
+                interfaceIndexDirty = true;  // 同上，延迟到 resolve 结束一次落盘
             } catch (...) {
             }
         }
@@ -763,9 +778,10 @@ namespace rp::modules {
         // 重扫只 peek 顶层 module 声明并把“根名→文件”持久化，供下次指纹命中时复用。
         ensureInterfaceIndexLoaded();
         ensureDirectoryMapsLoaded();
-        const std::filesystem::path dirKey = canonical(directory);
-        const std::vector<std::filesystem::path> dirEntries = directoryRpEntries(directory);
-        const std::string fingerprint = directoryFingerprint(dirEntries);
+        const DirectoryFacts& facts = directoryFacts(directory);
+        const std::filesystem::path& dirKey = facts.key;
+        const std::vector<std::filesystem::path>& dirEntries = facts.entries;
+        const std::string& fingerprint = facts.fingerprint;
         auto tryFiles = [&](const std::vector<std::filesystem::path>& files) {
             for (const std::filesystem::path& file : files) {
                 if (file == fromFile || resolvedFiles.count(file)) continue;
@@ -796,7 +812,7 @@ namespace rp::modules {
             rebuilt = true;
             DirectoryMap fresh;
             fresh.fingerprint = fingerprint;
-            fresh.roots = scanDirectoryRoots(directory, interfaceIndex);
+            fresh.roots = scanDirectoryRoots(dirEntries, interfaceIndex);
             directoryMaps[dirKey] = fresh;
             persistDirectoryMaps();
             const auto rit = fresh.roots.find(parts[0]);
@@ -981,10 +997,25 @@ namespace rp::modules {
         resolved.insert(canonicalPath);
     }
 
+    void System::persistInterfaceIndex() {
+        // writeIndex 内部在咨询锁内读现有索引合并后全量重写；每文件调用一次是
+        // O(文件数^2) 字节读写（5000 文件实测逾百秒）。改为 resolve 结束/出错时
+        // 只调用一次：合并语义不变，只是落盘粒度从单文件变为整轮运行。
+        if (!interfaceIndexDirty) return;
+        writeIndex(configCacheDir() / "index.tsv", interfaceIndex);
+        interfaceIndexDirty = false;
+    }
+
     void System::resolve() {
-        for (const std::filesystem::path& argument : argumentFiles) {
-            resolveFile(argument, {argumentFiles.front().string(), 1, 1});
+        try {
+            for (const std::filesystem::path& argument : argumentFiles) {
+                resolveFile(argument, {argumentFiles.front().string(), 1, 1});
+            }
+        } catch (...) {
+            persistInterfaceIndex();
+            throw;
         }
+        persistInterfaceIndex();
     }
 
     std::vector<std::filesystem::path> System::linkOrder() const {
