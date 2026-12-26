@@ -241,8 +241,7 @@ namespace rp {
                 const bool leftBool = std::holds_alternative<bool>(lhs.data), rightBool = std::holds_alternative<bool>(rhs.data);
                 const bool leftNumber = std::holds_alternative<long long>(lhs.data) || std::holds_alternative<double>(lhs.data);
                 const bool rightNumber = std::holds_alternative<long long>(rhs.data) || std::holds_alternative<double>(rhs.data);
-                if ((leftBool && rightNumber) || (rightBool && leftNumber))
-                    throw Error(location, std::string("无法对") + lhs.typeName() + "和" + rhs.typeName() + "进行比较大小");
+                if ((leftBool && rightNumber) || (rightBool && leftNumber)) { throw Error(location, std::string("无法对") + lhs.typeName() + "和" + rhs.typeName() + "进行比较大小"); }
                 return {op == BinaryOp::Equal ? equal(lhs, rhs, location) : !equal(lhs, rhs, location)};
             }
 
@@ -674,8 +673,7 @@ namespace rp {
             const bool leftBool = std::holds_alternative<bool>(lhs.data), rightBool = std::holds_alternative<bool>(rhs.data);
             const bool leftNumber = std::holds_alternative<long long>(lhs.data) || std::holds_alternative<double>(lhs.data);
             const bool rightNumber = std::holds_alternative<long long>(rhs.data) || std::holds_alternative<double>(rhs.data);
-            if ((leftBool && rightNumber) || (rightBool && leftNumber))
-                throw Error(location, std::string("无法对") + lhs.typeName() + "和" + rhs.typeName() + "进行比较大小");
+            if ((leftBool && rightNumber) || (rightBool && leftNumber)) { throw Error(location, std::string("无法对") + lhs.typeName() + "和" + rhs.typeName() + "进行比较大小"); }
         }
         if (lhs.pointer() || rhs.pointer()) {
             if (lhs.pointer() && rhs.pointer()) {
@@ -784,7 +782,7 @@ namespace rp {
 
         const auto test = [&](const Value& self, BinaryOp op, const Value& other, bool expected = true) -> std::optional<Value> {
             auto result = attempt(self, op, other);
-            if (result) result = Value{static_cast<long long>(truth(*result, location) == expected)};
+            if (result) result = Value{truth(*result, location) == expected};
             return result;
         };
         // 左侧的重载优先；没有时用右侧的，或由相反的比较得到
@@ -1138,9 +1136,8 @@ namespace rp {
         for (const StructType* current = type; current; current = current->base) {
             const auto& candidates = static_cast<const Type*>(current)->methodsNamed(target);
             if (!candidates.empty()) {
-                invocation.method = candidates.front();
-                introduced = current;
-                break;
+                if (!invocation.method) invocation.method = candidates.front();  // 调用取最派生的重写
+                introduced = current;  // 一直走到最基的声明者，它决定私有的范围
             }
         }
         if (!invocation.method) {

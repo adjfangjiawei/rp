@@ -3,6 +3,8 @@ A rp language compiler
 
 写法紧凑的小语言，由 `rp`（用 rp 写的编译器，构建时先由 C++ 写的 `rpc` 编译出来）经 LLVM 编译为机器码后执行，也可以生成独立的程序。
 
+> 注：C++ 写的种子编译器 `rpc`（`Source/Frontend/Cpp`）不再维护，仅在构建开始时把 rp 写的编译器引导出来；语言实现此后以 `rp`（`Source/Frontend/Rp`）为准，两者结果须保持一致（由版本对比测试保证）。
+
 ```
 while b<3{b↑} print b        // 3
 a={hello:5},a.hello="world"  // {"world":5}

@@ -28,7 +28,7 @@ struct 插件{
         tell(r)
     }
     perform name ↓,given ↓,r ↑{
-        if has(members,name)=0{r={"ok":0,"error":"没有函数 "+name,"line":0}} else name="highlight"{r=paint(given.lines)} else{r=apply(name,given)}
+        if has(members,name)==false{r={"ok":false,"error":"没有函数 "+name,"line":0}} else name="highlight"{r=paint(given.lines)} else{r=apply(name,given)}
     }
     apply name ↓,given ↓,r ↑{
         f=target.member(name) p=pairs(f.form().params) args=[]
@@ -40,9 +40,9 @@ struct 插件{
         a=[] f=target.member("highlight") state=0 i=0 n=len(lines) two=count(values(f.form().params),"↑")>1
         while i<n{
             r=attempt(f,[lines[i],state]) v=r.value
-            if r.ok=0{i=n} else{if two{a[i]=v[0] state=v[1]} else{a[i]=v} i↑}
+            if r.ok==false{i=n} else{if two{a[i]=v[0] state=v[1]} else{a[i]=v} i↑}
         }
-        if n=0{r={"ok":1}} r.value=a
+        if n=0{r={"ok":true}} r.value=a
     }
     ↑
 }

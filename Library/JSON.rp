@@ -24,7 +24,7 @@ struct _reader{
 
     hex4 r ↑{
         global hexes=set("0123456789abcdefABCDEF")
-        s="" while 0→4{if _in(c[i],hexes)=0{bad} s↑(c[i]) i↑}
+        s="" while 0→4{if _in(c[i],hexes)==false{bad} s↑(c[i]) i↑}
         r=frombase(s,16)
     }
     escape r ↑{

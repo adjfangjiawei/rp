@@ -207,7 +207,7 @@ struct 值↑错误.错误{
             if kindof(o)=="ptr"{
                 if o["target"]!=none{
                     if cellsreg[o["target"]][6]==cellsreg[target][6]{
-                        if has(o,"weak")&&(weakalive(o)){r=true} else has(o,"weak")==0{r=true}
+                        if has(o,"weak")&&(weakalive(o)){r=true} else has(o,"weak")==false{r=true}
                     }
                 }
             }

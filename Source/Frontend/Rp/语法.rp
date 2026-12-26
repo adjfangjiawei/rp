@@ -22,7 +22,7 @@ functions r ↑{
     }
 }
 // 标准库的函数 id 的各个参数是不是只读取的输入，这样的不必复制
-viewed id ↓,r ↑{global seen={} k=str(id) if has(seen,k){r=seen[k]} else{x=解析() r=x.viewed(id) seen[k]=r}}
+viewed id ↓,r ↑{global seen={} k=str(id) c=seen[k] if type(c)=="数组"{r=c} else{x=解析() r=x.viewed(id) seen[k]=r}}
 ↑
 
 struct 解析{
@@ -40,6 +40,9 @@ struct 解析{
     parents=[]; owners=[]; tables=[]     // 各个作用域：外层、所属的结构体、其中的定义
     scope=-1; owner=-1; current=-1       // 正在解析的作用域、结构体、函数
     later={}                             // 标准库中还没有解析的函数、结构体，和它们开始的位置
+    ownmaps=[]; ownlens=[]; ownready=[]; fieldmaps=[]; fieldlens=[]; fieldready=[]; nestedmaps=[]; nestedready=[]; nest8len=[]; nest9len=[]; itemmaps=[]; itemlen=[]; itemready=[]   // 结构体的函数、变量、嵌套类型按名字缓存，下标是结构体
+    defver=0; structver=0; pfcache={}   // tables 与结构体成员的变化次数，plainfunction 的缓存按这个失效
+    enpos=-2; enscope=-2; enval=none; enver=-1   // entity 在当前位置的缓存
     calls=[]                             // [调用,作用域]，全部解析完后才查找，因此可以先调用后定义
     used={}                              // 用作变量的名字，y(5) 中的 y 可以是其中之一
     known={}; order=[]                   // 当前函数中已出现的变量 [名字,行,列]，循环体结束时去掉其中新出现的
@@ -100,7 +103,10 @@ struct 解析{
     prepare text ↓{
         kinds=[] texts=[] rows=[] columns=[] spaces=[] ends=[] signs=[] words=[] names=[] arrows=[] flows=[]
         e=lexInto(text,reservedwords,kinds,texts,rows,columns,spaces,ends,signs,words,names,arrows,flows) if len(e){stop(e[1],e[2],e[0])}
-        scope=space(-1,-1)
+        n=len(kinds)-1 pad=0 while pad<4{
+            kinds←←←kinds[n] texts←←←texts[n] rows←←←rows[n] columns←←←columns[n] spaces←←←spaces[n] ends←←←ends[n] signs←←←signs[n] words←←←words[n] names←←←names[n] arrows←←←arrows[n] flows←←←flows[n] pad↑
+        }
+        scope=space(-1,-1) enpos=-2
     }
     isreserved s ↓,r ↑{global reserved=set(reservedwords) r=has(reserved,s)}
     space parent ↓,structure ↓,r ↑{r=len(tables) parents[r]=parent owners[r]=structure tables[r]={}}
@@ -113,7 +119,12 @@ struct 解析{
 
     mention name ↓,row ↓,column ↓{used[name]=1 if known[name]{} else{known[name]=1 order←←←[name,row,column]}}
     // 去掉第 n 个以后出现的变量，返回它们
-    forget n ↓,r ↑{r=[] if len(order)→n{r=slice(order,n) order=slice(order,0,n) while i:0→len(r){known→→→(r[i][0])}}}
+    forget n ↓,r ↑{
+        r=[] if len(order)→n{
+            r=slice(order,n)
+            while len(order)→n{known→→→(order[len(order)-1][0]) order→→→}
+        }
+    }
 
     // ---- 标准库 ----
 
@@ -121,7 +132,7 @@ struct 解析{
     ↑ viewed id ↓,r ↑{
         t=树.nodes[id] a=t[5] r=[] while i:0→len(a){r[i]=0 if (a[i][1]==false)&&(len(t[17])>0){r[i]=onlyread(a[i][0],t[17])}}
     }
-    ↑ guarded self ↓,name ↓,a ↓,r ↑{t=attempt(self.member(name),a) if (t.ok==0)&&(树.trouble==none){error(str(t.line)+"："+t.error)} r=t.value}  // attempt 的 ok 是整数 1/0
+    ↑ guarded self ↓,name ↓,a ↓,r ↑{t=attempt(self.member(name),a) if t.ok{} else (树.trouble==none){error(str(t.line)+"："+t.error)} r=t.value}  // attempt 的 ok 是布尔值
     ↑ loadpart k ↓{
         if k==1{树.needbasic=1} else{树.needextra=1}
         if 树.shared[k]=none{
@@ -137,10 +148,10 @@ struct 解析{
         p=q[0] scope=q[1] owner=q[2] current=q[3] blocks=q[4] inits=q[5] heading=q[6] mode=q[7] tuple=q[8] closed=q[9] filling=q[10] known=k order=o
     }
     // 标准库的 rp 函数的各个版本，from 为 0 时供用户的程序使用，否则是从标准库的这一部分中使用
-    fillnatives{ if nativesready==0{a=库.系统.natives() while i:0→len(a){树.natives[a[i][0]]=[int(a[i][1]),int(a[i][2]),int(a[i][3])]} nativesready=1} }
+    ↑ fillnatives{ if nativesready==0{a=库.系统.natives() while i:0→len(a){树.natives[a[i][0]]=[int(a[i][1]),int(a[i][2]),int(a[i][3])]} nativesready=1} }
     versions name ↓,from ↓,r ↑{
         fillnatives() r=[] loadpart(1)
-        if from{r=forms(name,from)} if len(r)=0{r=forms(name,1)} if (len(r)==0)&&(from==0)&&(has(树.natives,name)==0){loadpart(2) r=forms(name,2)}  // 已是 native 的不必再到第二部分找 Rp 版本
+        if from{r=forms(name,from)} if len(r)=0{r=forms(name,1)} if (len(r)==0)&&(from==0)&&(has(树.natives,name)==false){loadpart(2) r=forms(name,2)}  // 已是 native 的不必再到第二部分找 Rp 版本
     }
     forms name ↓,k ↓,r ↑{r=[] 树.parts[k].demand(name) if has(树.shared[k],name){r=树.shared[k][name]}}
     onlyread name ↓,range ↓,r ↑{
@@ -165,7 +176,7 @@ struct 解析{
     }
     // 标准库内部的函数可以写出输出参数，从而修改传入的变量；省略输出参数时不会
     maywrite name ↓,n ↓,from ↓,r ↑{
-        fillnatives() r=0 if starts(name,"_")&&(has(树.natives,name)==0){
+        fillnatives() r=0 if starts(name,"_")&&(has(树.natives,name)==false){
             a=versions(name,from) r=0 if len(a)==0{r=1} while i:0→len(a){if a[i][0]=n{if 树.nodes[a[i][1]][15]{r=1}}}
         }
     }
@@ -174,43 +185,69 @@ struct 解析{
 
     // 定义是 [函数,结构体,枚举,枚举中的一项,变量]，没有的为 -1；模块有结构体和变量，变量平时为空
     lookup name ↓,s ↓,r ↑{
-        r=[-1,-1,-1,-1,""] if library{if has(later,name){if texts[later[name][0]]="struct"{late(name)}}}
+        if library{if has(later,name){if texts[later[name][0]]="struct"{late(name)}}}
+        r=none
         while s>=0{
             e=tables[s][name]
             if type(e)=="数组"{r=e s=-1} else{
                 t=owners[s] s=parents[s] if t>=0{e=nested(t,name) if e!=none{r=e s=-1}}
             }
         }
+        if r==none{r=[-1,-1,-1,-1,""]}
     }
-    // 结构体中定义的结构体、枚举，包括继承来的
+    // 结构体中定义的结构体、枚举，包括继承来的。结果按结构体分层缓存，只扫描新增的，定义途中也能用；
+    // 每层只含本结构体定义的，沿基结构体逐层找，第一个命中的就是结果（与原来从头扫描的顺序相同）
     nested t ↓,name ↓,r ↑{
         r=none
         while t>=0{
-            a=树.nodes[t][8] while i:0→len(a){if r=none{if 树.nodes[a[i]][4]=name{r=[-1,a[i],-1,-1,""]}}}
-            a=树.nodes[t][9] while i:0→len(a){if r=none{
-                x=树.nodes[a[i]][4] if x=name{r=[-1,-1,a[i],-1,""]} else x=""{k=item(a[i],name) if k>=0{r=[-1,-1,a[i],k,""]}}
-            }}
-            t=树.nodes[t][5] if r!=none{t=-1}
+            e=nestedlevel(t,name) if type(e)=="数组"{r=e t=-1} else{t=树.nodes[t][5]}
         }
     }
-    item id ↓,name ↓,r ↑{r=-1 a=树.nodes[id][5] while i:0→len(a){if a[i][0]=name{r=i}}}
+    nestedlevel t ↓,name ↓,r ↑{
+        ready=0 if t<len(nestedready){ready=nestedready[t]}
+        if ready==0{nestedmaps[t]={} nest8len[t]=0 nest9len[t]=0 nestedready[t]=1}
+        a=树.nodes[t][8] n=len(a) s=nest8len[t]
+        while i:s→n{x=树.nodes[a[i]][4] if type(nestedmaps[t][x])!="数组"{nestedmaps[t][x]=[-1,a[i],-1,-1,""]}}
+        nest8len[t]=n
+        a=树.nodes[t][9] n=len(a) s=nest9len[t]
+        while i:s→n{
+            id=a[i] if type(nestedmaps[t][树.nodes[id][4]])!="数组"{nestedmaps[t][树.nodes[id][4]]=[-1,-1,id,-1,""]}
+            items=树.nodes[id][5] while j:0→len(items){x=items[j][0] if type(nestedmaps[t][x])!="数组"{nestedmaps[t][x]=[-1,-1,id,j,""]}}
+        }
+        nest9len[t]=n
+        v=nestedmaps[t][name] r=v if type(v)!="数组"{r=none}
+    }
+    item id ↓,name ↓,r ↑{ready=0 if id<len(itemready){ready=itemready[id]} if ready==0{itemmaps[id]={} itemlen[id]=0 itemready[id]=1} a=树.nodes[id][5] s=itemlen[id] while i:s→len(a){x=a[i][0] if itemmaps[id][x]==0{itemmaps[id][x]=i+1}} itemlen[id]=len(a) r=itemmaps[id][name]-1}
     // 从 i 处的单词开始的定义，如 h、h.Dog、p.q；最后另加一项，为占用的 token 数
     entity i ↓,r ↑{
-        r=[-1,-1,-1,-1,""] n=0
-        if names[i]{
-            r=lookup(texts[i],scope) n=1
-            while going=1;going{
-                going=0 if (((r[1]>=0)||((r[2]>=0)&&(r[3]<0)))&&(signs[i+n]==".")&&(kinds[i+n+1]=="词")){
-                    name=texts[i+n+1]
-                    if r[1]>=0{e=nested(r[1],name)} else{
-                        k=item(r[2],name) if k<0{stop(rows[i+n+1],columns[i+n+1],"枚举 "+树.nodes[r[2]][4]+" 中没有 '"+name+"'")}
-                        e=[-1,-1,r[2],k,""]
+        if (library==0)&&(i==enpos)&&(scope==enscope)&&(structver==enver){r=enval} else{
+            r=[-1,-1,-1,-1,""] n=0
+            if names[i]{
+                s=scope while s>=0{
+                    if has(树.removed,s){if has(树.removed[s],texts[i]){stop(rows[i],columns[i],"'" + texts[i] + "' 已被 unimport，不能使用")}}
+                    s=parents[s]
+                }
+                r=lookup(texts[i],scope) n=1 dotted=texts[i]
+                while going=1;going{
+                    going=0 if (((r[1]>=0)||((r[2]>=0)&&(r[3]<0)))&&(signs[i+n]==".")&&(kinds[i+n+1]=="词")){
+                        name=texts[i+n+1]
+                        if r[1]>=0{e=nested(r[1],name)} else{
+                            k=item(r[2],name) if k<0{stop(rows[i+n+1],columns[i+n+1],"枚举 "+树.nodes[r[2]][4]+" 中没有 '"+name+"'")}
+                            e=[-1,-1,r[2],k,""]
+                        }
+                        if e!=none{
+                            dotted=dotted+"."+name s=scope while s>=0{
+                                if has(树.removedpaths,s){if has(树.removedpaths[s],dotted){stop(rows[i+n+1],columns[i+n+1],"'" + dotted + "' 已被 unimport，不能使用")}}
+                                s=parents[s]
+                            }
+                            r=e n↑2 going=1
+                        }
                     }
-                    if e!=none{r=e n↑2 going=1}
                 }
             }
+            r[5]=n
+            if library==0{enpos=i enscope=scope enver=structver enval=r}
         }
-        r[5]=n
     }
     istype e ↓,r ↑{r=(e[4]=="")&&((e[1]>=0)||((e[2]>=0)&&(e[3]<0)))}
     // 当前位置是枚举的一项，或 p.q() 这样建立定义在结构体中的结构体
@@ -223,6 +260,10 @@ struct 解析{
     describe e ↓,r ↑{r="枚举" if e[3]>=0{r="枚举中一项"} else e[4]!=""{r="模块"} else e[0]>=0{r="函数"} else e[1]>=0{r="结构体"}}
     // 在当前作用域中加入一个定义
     define name ↓,e ↓,row ↓,column ↓{
+        if has(树.removed,scope){树.removed[scope]→→→name}
+        if has(树.removedpaths,scope){
+            a=keys(树.removedpaths[scope]) while i:0→len(a){if (a[i]==name)||starts(a[i],name+"."){树.removedpaths[scope]→→→a[i]}}
+        }
         old=tables[scope][name]
         if type(old)=="数组"{
             if (old[0]>=0)&&(e[0]>=0){stop(row,column,"函数 '"+name+"' 已定义；若是调用，请写成 "+name+"(...)")}
@@ -232,11 +273,27 @@ struct 解析{
         t=owners[scope]
         if t>=0{if (own(t,name)>=0)||(field(t,name)!=none){stop(row,column,"'"+name+"' 已是结构体的成员")}}
         if (e[2]>=0)&&(current>=0)&&(t<0){if isparameter(name){stop(row,column,"'"+name+"' 已是参数")}}
-        tables[scope][name]=e
+        tables[scope][name]=e defver↑ enpos=-2
     }
     // 结构体自己的函数、变量，不含继承来的
-    own t ↓,name ↓,r ↑{r=-1 a=树.nodes[t][7] while i:0→len(a){if r<0{if 树.nodes[a[i]][4]=name{r=a[i]}}}}
-    field t ↓,name ↓,r ↑{r=none a=树.nodes[t][6] while i:0→len(a){if a[i][0]=name{r=a[i]}}}
+    own t ↓,name ↓,r ↑{
+        a=树.nodes[t][7] n=len(a) ready=0 if t<len(ownready){ready=ownready[t]}
+        if ready==0{ownmaps[t]={} ownlens[t]=0 ownready[t]=1}
+        c=ownlens[t] if c!=n{
+            while i:c→n{x=树.nodes[a[i]][4] if ownmaps[t][x]==0{ownmaps[t][x]=a[i]+1}}
+            ownlens[t]=n
+        }
+        r=ownmaps[t][name]-1
+    }
+    field t ↓,name ↓,r ↑{
+        a=树.nodes[t][6] n=len(a) ready=0 if t<len(fieldready){ready=fieldready[t]}
+        if ready==0{fieldmaps[t]={} fieldlens[t]=0 fieldready[t]=1}
+        c=fieldlens[t] if c!=n{
+            while i:c→n{x=a[i][0] if type(fieldmaps[t][x])!="数组"{fieldmaps[t][x]=a[i]}}
+            fieldlens[t]=n
+        }
+        r=none if type(fieldmaps[t][name])=="数组"{r=fieldmaps[t][name]}
+    }
     isparameter name ↓,r ↑{r=0 a=树.nodes[current][5] while i:0→len(a){if a[i][0]=name{r=1}}}
     // 枚举和其中的各项、模块是固定的，不能作变量
     rejectenum name ↓,row ↓,column ↓{
@@ -269,6 +326,10 @@ struct 解析{
         while going=1;going{
             if (signs[p]==";")||(signs[p]==","){p↑} else (kinds[p]=="尾")||(signs[p]=="}"){going=0} else isimport(){
                 importing() r=concat(r,树.pending) 树.pending=[]
+            } else isunimport(){unimporting()
+            } else ismoduledecl(){
+                if (blocks+inits>0)||(current>=0)||(owner>=0)||library{fail("module 只能写在文件的最外层")}
+                moduledecl(-1,false) r=concat(r,树.pending) 树.pending=[]
             } else{
                 shared=words[p]=="global" done=false if shared{done=declared()}
                 if done==false{s=statement() if shared&&(current>=0){树.nodes[current][11]←←←s} else{r←←←s}}
@@ -301,7 +362,7 @@ struct 解析{
         else w="enum"{r=make("枚句",row,column,enumerated())}
         else w="while"{
             p↑ if depth>=1000{fail("嵌套过深")} depth↑ h=headed(1) n=len(order) b=body() a=forget(n)
-            if current<0{q=a a=[] while i:0→len(q){if has(globals,q[i][0])=0{a←←←q[i]}}}
+            if current<0{q=a a=[] while i:0→len(q){if has(globals,q[i][0])==false{a←←←q[i]}}}
             depth↓ r=树.add(["当",file,row,column,h,b,a])
         } else w="if"{
             p↑ a=[branch(1)] last=false
@@ -431,7 +492,7 @@ struct 解析{
             if (signs[p]!="{")&&(signs[p]!="["){fail("此处应为 '='、'{' 或 '['")}
             if (signs[p]=="[")||isobject()||(signs[p+1]==","){v=primary()} else{
                 start=p n=len(calls) expect("{") v=expression()  // 只有一项时 {} 是包装，有多项时是集合
-                if signs[p]=","{p=start calls=slice(calls,0,n) v=primary()} else{expect("}")}
+                if signs[p]=","{p=start while len(calls)→n{calls→→→} v=primary()} else{expect("}")}
             }
             r=树.add(["赋",file,row,column,t,v,0])
         }
@@ -587,7 +648,7 @@ struct 解析{
     // 可见性写在左侧：↑ a、↑ get r ↑{}，↑ 是公有，↓ 是私有，都不写则由 section 决定；变量也可写在右侧：a ↑。
     // 单独一行的 ↑ 使 section 反转。紧挨着名字的 ↑ 是重写基结构体的函数
     member id ↓,section ↑{
-        if isimport(){importing()} else{
+        if isunimport(){if id!=module{fail("unimport 只能写在文件的最外层")} unimporting()} else if isimport(){importing()} else{
             public=section leading=arrows[p] alone=0
             if leading{
                 public=signs[p]=="↑" row=rows[p] column=columns[p] p↑
@@ -595,9 +656,11 @@ struct 解析{
                     if ((words[p]=="struct")||(words[p]=="enum")||isunnamed())&&(public==false){stop(row,column,"定义在结构体中的结构体和枚举总是公有的")}
                 }
             }
-            if alone{} else (words[p]=="struct")||isunnamed(){x=structured() 树.nodes[id][8]←←←x}
-            else words[p]="enum"{x=enumerated() 树.nodes[id][9]←←←x} else{
-                e=none if typelength(){e=entity(p) p↑(e[5])}  // h kind ↑=h.Cat
+            if alone{} else ismoduledecl(){
+                if id==module{moduledecl(-1,public)} else has(树.modpath,id)==false{fail("module 只能写在模块中")} else{moduledecl(id,public)}
+            } else (words[p]=="struct")||isunnamed(){x=structured() 树.nodes[id][8]←←←x structver↑}
+            else words[p]="enum"{x=enumerated() 树.nodes[id][9]←←←x structver↑} else{
+                e=none if typelength()&&isdefinition(1,1)==false{e=entity(p) p↑(e[5])}  // h kind ↑=h.Cat；`名字 参数{` 是函数定义（如模块里与模块同名的函数），优先按函数不按类型声明
                 if (signs[p]=="(")&&(e==none)&&(id!=module){if leading&&(public==false){fail("重载的运算符总是公有的")} operator(id)} else{
                     if names[p]==false{
                         if id=module{fail("此处应为模块的成员：变量、函数、结构体、枚举或 import")}
@@ -647,7 +710,7 @@ struct 解析{
             if overriding&&leading&&(x!=public){
                 kind="私有" if x{kind="公有"} stop(row,column,"重写的函数沿用基结构体中的可见性，'"+name+"' 是"+kind+"的")
             }
-            c=function(name,row,column) 树.nodes[c][13]=x 树.nodes[id][7]←←←c functionbody(c)
+            c=function(name,row,column) 树.nodes[c][13]=x 树.nodes[id][7]←←←c structver↑ functionbody(c)
         }
     }
     // 重载运算符：(+) o ↓,r ↑{}，(↓) n ↓{}，([]) r ↑{}。它是以 "(+)" 为名字的公有函数。取负没有输入，名字是 "(-x)"
@@ -666,7 +729,7 @@ struct 解析{
         x=method(树.nodes[id][5],name)
         if overriding&&(x[0]<0){stop(row,column,"基结构体中没有 '"+name+"'，不能重写")}
         if (overriding==false)&&(x[0]>=0){stop(row,column,"基结构体中已有 '"+name+"'，重写时写作 '"+name+"↑ 参数{...}'")}
-        c=function(name,row,column) 树.nodes[c][13]=1 树.nodes[id][7]←←←c functionbody(c)
+        c=function(name,row,column) 树.nodes[c][13]=1 树.nodes[id][7]←←←c structver↑ functionbody(c)
         unary=0 if index{unary=unary+1} if s=="-x"{unary=unary+1}
         if unary!=0&&(inputs<0){stop(row,column,"'"+name+"' 没有输入参数")}
         if operation&&(unary==0)&&(inputs!=1){stop(row,column,"'"+name+"' 应有一个输入参数，即右侧的值")}
@@ -682,15 +745,32 @@ struct 解析{
         if (blocks+inits>0)||(current>=0)||(owner!=module){fail("import 只能写在文件的最外层")}
         row=rows[p] column=columns[p] name="" if names[p]{name=texts[p] p↑2} p↑
         at=rows[p] from=columns[p] target=texts[p] quoted=kinds[p]=="串"
-        if ((kinds[p]!="串")&&(names[p]==false))||(target==""){stop(at,from,"import 后应为模块的名字，或加引号的路径")}
-        if kinds[p]!="尾"{p↑} path=target if extname(path)!=".rp"{path=path+".rp"}
-        if name=""{
-            name=stem(path) t=词法.tokens(name) ok=len(t)==2 if ok{ok=(t[0][0]=="词")&&(t[0][1]==name)&&(isreserved(name)==false)}
-            if ok==false{stop(at,from,"'"+name+"' 不能作名字，应写作 名字=import \""+target+"\"")}
+        if quoted{
+            p↑ if target==""{stop(at,from,"import 后应为模块的名字，或加引号的路径")}
+            if words[p]=="as"{if name!=""{stop(rows[p],columns[p],"导入已起了名字，不能再写 as 别名")} p↑ if names[p]==false{fail("as 后应为别名")} name=texts[p] p↑}
+            path=target if extname(path)!=".rp"{path=path+".rp"}
+            if name==""{
+                name=stem(path) t=词法.tokens(name) ok=len(t)==2 if ok{ok=(t[0][0]=="词")&&(t[0][1]==name)&&(isreserved(name)==false)}
+                if ok==false{stop(at,from,"'"+name+"' 不能作名字，应写作 名字=import \""+target+"\"")}
+            }
+            x=loadmodule(inthisdir(path),at,from) usemodule(name,x,row,column)
+        } else{
+            if names[p]==false{fail("import 后应为模块的名字，或加引号的路径")}
+            parts=[texts[p]] p↑
+            while (signs[p]==".")&&names[p+1]{p↑ parts←←←texts[p] p↑}
+            if words[p]=="as"{if name!=""{stop(rows[p],columns[p],"导入已起了名字，不能再写 as 别名")} p↑ if names[p]==false{fail("as 后应为别名")} name=texts[p] p↑}
+            dotted=join(parts,".") usename=name if usename==""{usename=parts[0]}
+            if len(parts)==1{
+                candidate=inthisdir(parts[0]+".rp")
+                if isfile(candidate){x=loadmodule(candidate,row,column) usemodule(usename,x,row,column)} else if ensurenamed(dotted,row,column){
+                    if name==""{bindnamedroot(parts[0],row,column,false)} else{bindnamedpath(dotted,name,row,column)}
+                } else{x=loadmodule(candidate,row,column) usemodule(usename,x,row,column)}
+            } else{
+                if ensurenamed(dotted,row,column)==false{stop(row,column,"找不到模块 "+dotted)}
+                validatepublicchain(parts,row,column)
+                if name==""{bindnamedroot(parts[0],row,column,false)} else{bindnamedpath(dotted,name,row,column)}
+            }
         }
-        folder=dirname(树.files[file][0]) if (folder!=".")&&(starts(path,"/")==false){path=folder+"/"+path}
-        x=0 if quoted{x=loadmodule(path,at,from)} else{x=loadmodule(path,row,column)}
-        usemodule(name,x,row,column)
     }
     stem path ↓,r ↑{r=basename(path) r=slice(r,0,len(r)-len(extname(r)))}
     // 项目中的文件不必写 import；一个文件能使用排在它前面的，主程序能使用全部
@@ -729,6 +809,213 @@ struct 解析{
         树.pending←←←make("构",row,column,id) 树.pending←←←(树.add(["赋",file,row,column,t,v,0]))
     }
 
+    // import 名… 相对写有 import 的文件的路径
+    inthisdir path ↓,r ↑{folder=dirname(树.files[file][0]) r=path if (folder!=".")&&(starts(path,"/")==false){r=folder+"/"+path}}
+    // module 名{...} 的形态才算模块声明；其余位置的 module 仍是普通变量名
+    ismoduledecl r ↑{r=(words[p]=="module")&&names[p+1]&&(signs[p+2]=="{")}
+    // 文件像不像模块文件、且最外层声明了根模块 root，如 module std{...}；顶层写着语句的是主程序，不能按模块解析
+    declaresmodule path ↓,root ↓,r ↑{
+        n0=len(树.files) text=readfile(path) 树.files=slice(树.files,0,n0) r=false if text!=none{
+            global statements0=set(["print","while","if","else","json","global","bind","unbind","delete"])
+            ts=词法.tokens(text) depth=0 declared=false bad=false i=0
+            while i<len(ts){
+                tk=ts[i] w=tk[1]
+                if tk[0]=="错"{stop(tk[2],tk[3],tk[1])}
+                if (w=="(")||(w=="[")||(w=="{"){depth↑} else (w==")")||(w=="]")||(w=="}"){depth↓}
+                if depth==0{
+                    if tk[0]=="词"{
+                        if w=="module"{if namesafter(ts,i){if ts[i+1][1]==root{declared=true}}} else has(statements0,w){bad=true}
+                    }
+                }
+                i↑
+            }
+            r=declared&&(bad==false)
+        }
+    }
+    namesafter ts ↓,i ↓,r ↑{r=(i+1<len(ts))&&(ts[i+1][0]=="词")}
+    // 把一个按路径找到的模块文件接成全名链上的一环，如 std/hello.rp 接到 std.hello；中间的环节按需建立空模块
+    attachmodulefile dotted ↓,def ↓,variable ↓{
+        parts=split(dotted,".") parent=-1 i=0
+        while i<len(parts)-1{
+            prefix=parts[0] j=1 while j<=i{prefix=prefix+"."+parts[j] j↑}
+            if has(树.named,prefix)==false{
+                created=structure(parts[i],1,1)
+                树.nodes[created][1]=0 树.nodes[created][2]=1 树.nodes[created][3]=1
+                cinit=树.nodes[created][10] 树.nodes[cinit][1]=0 树.nodes[cinit][2]=1 树.nodes[cinit][3]=1
+                树.named[prefix]=created 树.modpath[created]=prefix
+                if i==0{
+                    var="import @"+parts[0] 树.namedvar[parts[0]]=var oldfile=file file=0
+                    t=树.add(["名",0,1,1,var,[]]) v=typedvalue([-1,created,-1,-1,""],-1,1,1) file=oldfile
+                    树.pending←←←树.add(["构",0,1,1,created]) 树.pending←←←(树.add(["赋",0,1,1,t,v,0]))
+                } else{attachfield(parent,parts[i],created)}
+            }
+            parent=树.named[prefix] i↑
+        }
+        树.modpath[def]=dotted 树.named[dotted]=def
+        if len(parts)==1{树.namedvar[dotted]=variable} else{
+            found=false a=树.nodes[parent][6] while i:0→len(a){if a[i][0]==parts[len(parts)-1]{found=true}}
+            if found==false{attachfield(parent,parts[len(parts)-1],def)}
+        }
+    }
+    // 在 {1,1,第0个文件} 的位置建一条把子模块接进父模块初值的语句
+    attachfield parent ↓,name ↓,id ↓{
+        树.nodes[parent][8]←←←id 树.nodes[parent][6]←←←[name,true]
+        init=树.nodes[parent][10] 树.nodes[init][7][name]=1
+        a=树.nodes[parent][7] while i:0→len(a){树.nodes[a[i]][7][name]=1}
+        oldfile=file file=0
+        t=树.add(["名",0,1,1,name,[]]) v=typedvalue([-1,id,-1,-1,""],-1,1,1)
+        树.nodes[init][12]←←←树.add(["赋",0,1,1,t,v,0]) file=oldfile
+    }
+    // 让全名 dotted 的命名模块已注册：查项目文件、import 所在目录下的候选文件（a/b/c.rp、a/b.rp、a.rp）、声明了 module 首段的同目录文件
+    // 一个模块的内容可以散在多个文件中，所以找的时候项目文件、候选文件、同目录声明了同名模块的文件要全部载入后才判定，判定之前不能见一个就停
+    ensurenamed dotted ↓,row ↓,column ↓,r ↑{
+        r=false if has(树.named,dotted){r=true} else{
+            parts=split(dotted,".") here=树.files[file][0] herereal="" if here!=""{herereal=realpath(here)}
+            a=树.project going=true i=0
+            while (i<len(a))&&going{
+                path=a[i] i↑
+                if (herereal!="")&&(realpath(path)==herereal){going=false} else has(树.loaded,realpath(path))==false{loadmodule(path,row,column)}
+            }
+            leaf=none count=len(parts)
+            while count>0{
+                candidate=inthisdir(join(slice(parts,0,count),"/")+".rp")
+                if isfile(candidate){
+                    loaded=loadmodule(candidate,row,column)
+                    if 树.nodes[loaded[0]][4]==parts[len(parts)-1]{leaf=loaded}
+                }
+                count↓
+            }
+            folder="." if here!=""{folder=dirname(here) if folder==""{folder="."}}
+            failure=none failuretrouble=none listing=接口.系统.rawfiles(folder)
+            while i:0→len(listing){
+                fn=listing[i] ok=(extname(fn)==".rp") path=fn if folder!="."{path=folder+"/"+fn}
+                if ok&&(herereal!="")&&(realpath(path)==herereal){ok=false}
+                if ok{if declaresmodule(path,parts[0]){
+                    oldtrouble=树.trouble t=attempt(self.member("loadmodule"),[path,row,column])
+                    if t.ok==false{
+                        if failure==none{failure=t failuretrouble=树.trouble}
+                        树.trouble=oldtrouble
+                    }
+                }}
+            }
+            if has(树.named,dotted){r=true} else if leaf!=none{attachmodulefile(dotted,leaf[0],leaf[1]) r=true} else if failure!=none{
+                树.trouble=failuretrouble error(failure.error)
+            }
+        }
+    }
+    // 导入的每一层都须是导出的：std.hello 中的 hello 须在 std 中写作 ↑ module hello
+    validatepublicchain parts ↓,row ↓,column ↓{
+        def=树.named[parts[0]] prefix=parts[0]
+        while i:1→len(parts){
+            field=none nested=-1
+            a=树.nodes[def][6] while j:0→len(a){if a[j][0]==parts[i]{field=a[j]}}
+            a=树.nodes[def][8] while j:0→len(a){if 树.nodes[a[j]][4]==parts[i]{nested=a[j]}}
+            bad=field==none if bad==false{bad=field[1]==false} if bad||(nested<0){stop(row,column,"模块 '"+prefix+"' 中没有公有的 '"+parts[i]+"'，不能导入")}
+            def=nested prefix=prefix+"."+parts[i]
+        }
+    }
+    // 把根模块 name 绑到当前作用域；allow 时同文件重复声明或声明后导入不报错
+    bindnamedroot name ↓,row ↓,column ↓,allow ↓{
+        variable=树.namedvar[name] existing=tables[scope][name] done=false
+        if type(existing)=="数组"{if existing[4]==variable{
+            if has(implicit,name){implicit→→→name done=true} else if allow{done=true}
+        }}
+        if done==false{
+            if type(existing)=="数组"&&has(implicit,name){if existing[4]!=""{tables[scope]→→→name implicit→→→name}}
+            define(name,[-1,树.named[name],-1,-1,variable],row,column)
+            globals[variable]=1 if module>=0{树.nodes[树.nodes[module][10]][6][variable]=1}
+        }
+    }
+    // 把全名 dotted 的模块以 tag 绑定；根模块直接用它的实例变量，子模块生成一条从根实例取值的语句
+    bindnamedpath dotted ↓,tag ↓,row ↓,column ↓{
+        parts=split(dotted,".") variable=树.namedvar[parts[0]]
+        if len(parts)>1{
+            variable="import @"+dotted
+            if has(树.views,variable)==false{
+                树.views[variable]=1 segs=[]
+                while i:1→len(parts){segs←←←[0,parts[i],-1]}
+                v=树.add(["名",file,row,column,树.namedvar[parts[0]],segs])
+                t=树.add(["名",file,row,column,variable,[]])
+                树.pending←←←树.add(["赋",file,row,column,t,v,0])
+            }
+        }
+        define(tag,[-1,树.named[dotted],-1,-1,variable],row,column)
+        globals[variable]=1 if module>=0{树.nodes[树.nodes[module][10]][6][variable]=1}
+    }
+    // unimport 名…：让此后不再能使用导入的名字
+    isunimport r ↑{r=(words[p]=="unimport")&&names[p+1]}
+    unimporting{
+        if (blocks+inits>0)||(current>=0)||(owner!=module)||library{fail("unimport 只能写在文件的最外层")}
+        p↑ if names[p]==false{fail("unimport 后应为导入的名字")}
+        row=rows[p] column=columns[p] parts=[texts[p]] p↑
+        while (signs[p]==".")&&names[p+1]{p↑ parts←←←texts[p] p↑}
+        if len(parts)==1{
+            s=scope done=false
+            while (s>=0)&&(done==false){
+                e=tables[s][parts[0]]
+                if type(e)=="数组"{
+                    if e[4]==""{stop(row,column,"'"+parts[0]+"' 不是导入的模块名，不能 unimport")}
+                    tables[s]→→→parts[0] if has(树.removed,s)==false{树.removed[s]={}} 树.removed[s][parts[0]]=1 structver↑ done=true
+                }
+                s=parents[s]
+            }
+            if done==false{stop(row,column,"没有导入的模块名 '"+parts[0]+"'，不能 unimport")}
+        } else{
+            e=lookup(parts[0],scope)
+            if e[4]==""{stop(row,column,"'"+parts[0]+"' 不是导入的模块名，不能 unimport")}
+            def=e[1] prefix=parts[0]
+            while i:1→len(parts){
+                exists=own(def,parts[i])>=0 nested=-1
+                a=树.nodes[def][8] while j:0→len(a){if 树.nodes[a[j]][4]==parts[i]{exists=true nested=a[j]}}
+                a=树.nodes[def][9] while j:0→len(a){if 树.nodes[a[j]][4]==parts[i]{exists=true}}
+                if field(def,parts[i])!=none{exists=true}
+                if exists==false{stop(row,column,"'"+prefix+"' 中没有 '"+parts[i]+"'，不能 unimport")}
+                if (nested<0)&&(i+1<len(parts)){stop(row,column,"'"+prefix+"."+parts[i]+"' 中没有 '"+parts[i+1]+"'，不能 unimport")}
+                if nested>=0{def=nested}
+                prefix=prefix+"."+parts[i]
+            }
+            if has(树.removedpaths,scope)==false{树.removedpaths[scope]={}}
+            树.removedpaths[scope][join(parts,".")]=1 structver↑
+        }
+    }
+    // module 名{...}：声明（或继续声明）一个命名模块
+    moduledecl parent ↓,public ↓{
+        if library{fail("module 只能写在模块中")}
+        p↑ if names[p]==false{fail("module 后应为模块的名字")}
+        name=texts[p] row=rows[p] column=columns[p] p↑ expect("{")
+        path=name if parent>=0{path=树.modpath[parent]+"."+name}
+        inserted=(has(树.named,path)==false)
+        if inserted{def=structure(name,row,column) 树.named[path]=def 树.modpath[def]=path} else{def=树.named[path]}
+        if parent>=0{
+            if inserted{
+                a=树.nodes[parent][8] while i:0→len(a){if 树.nodes[a[i]][4]==name{stop(row,column,"'"+name+"' 已是结构体 \""+树.nodes[parent][4]+"\" 的成员")}}
+                a=树.nodes[parent][9] while i:0→len(a){if 树.nodes[a[i]][4]==name{stop(row,column,"'"+name+"' 已是结构体 \""+树.nodes[parent][4]+"\" 的成员")}}
+                a=树.nodes[parent][6] while i:0→len(a){if a[i][0]==name{stop(row,column,"'"+name+"' 与模块的变量重复")}}
+                if own(parent,name)>=0{stop(row,column,"'"+name+"' 与模块的函数重复")}
+                树.nodes[parent][8]←←←def 树.nodes[parent][6]←←←[name,public]
+                t=树.add(["名",file,row,column,name,[]]) v=typedvalue([-1,def,-1,-1,""],-1,row,column)
+                树.nodes[树.nodes[parent][10]][12]←←←树.add(["赋",file,row,column,t,v,0])
+            } else{
+                a=树.nodes[parent][6] while i:0→len(a){if a[i][0]==name{a[i][1]=a[i][1]||public}}
+            }
+        } else{
+            if inserted{
+                variable="import @"+name 树.namedvar[name]=variable
+                树.pending←←←make("构",row,column,def)
+                t=树.add(["名",file,row,column,variable,[]]) v=typedvalue([-1,def,-1,-1,""],-1,row,column)
+                树.pending←←←树.add(["赋",file,row,column,t,v,0])
+            }
+            bindnamedroot(name,row,column,true)
+        }
+        树.nodes[def][11]=0
+        t=attempt(self.member("members"),[def])
+        if t.ok==false{
+            if inserted{树.named→→→path 树.modpath→→→def if parent<0{树.namedvar→→→name}}
+            error(t.error)
+        }
+        expect("}")
+    }
+
     // ---- while、if 与 '{' 之间的部分 ----
 
     // 循环头是 [初始化,是否只执行一次,专有的变量,条件,循环变量,边界,是否向右]
@@ -756,7 +1043,11 @@ struct 解析{
         while going{
             if (signs[p]==";")||(signs[p]==","){p↑}
             else (words[p]=="case")||(signs[p]=="}")||(kinds[p]=="尾"){going=0}
-            else (signs[p]=="↓")&&ending(1){frow=rows[p] fcol=columns[p] p↑ r←←←make("落",frow,fcol,-1)}
+            else signs[p]=="↓"{
+                frow=rows[p] fcol=columns[p] p↑ if signs[p]==";"{p↑}
+                if (kinds[p]!="尾")&&(signs[p]!="}")&&(words[p]!="case")&&(rows[p]==frow){fail("'↓' 应单独写在一行，表示落到下一个 case")}
+                r←←←make("落",frow,fcol,-1)
+            }
             else{r←←←statement()}
         }
     }
@@ -765,12 +1056,17 @@ struct 解析{
         t=树.nodes[id] r=0
         if t[0]=="比"{r=1}
         else t[0]=="算"{
-            if (t[4]=="+")||(t[4]=="-")||(t[4]=="*")||(t[4]=="&&")||(t[4]=="||"){r=isbooleanexpr(t[5])&&isbooleanexpr(t[6])}
+            if (t[4]=="==")||(t[4]=="!=")||(t[4]=="<")||(t[4]=="<=")||(t[4]==">")||(t[4]==">=")||(t[4]=="&&")||(t[4]=="||"){r=1}
+            else (t[4]=="+")||(t[4]=="-")||(t[4]=="*"){r=isbooleanexpr(t[5])&&isbooleanexpr(t[6])}
         }
     }
     // 尝试解析之前的状态，失败时恢复
     save r ↑{r=[p,len(order),len(calls),depth,mode,tuple,closed,filling]}
-    restore a ↓{p=a[0] forget(a[1]) calls=slice(calls,0,a[2]) depth=a[3] mode=a[4] tuple=a[5] closed=a[6] filling=a[7] 树.trouble=none}
+    restore a ↓{
+        p=a[0] while len(order)→a[1]{known→→→(order[len(order)-1][0]) order→→→}
+        while len(calls)→a[2]{calls→→→}
+        depth=a[3] mode=a[4] tuple=a[5] closed=a[6] filling=a[7] 树.trouble=none
+    }
     // 当前的 '{' 是条件开头的集合而不是代码块，如 {x}-s=={,}：与它配对的 '}' 之后还有运算符或代码块
     startsset r ↑{
         global after={"{",")","+","-","*","=","==","!=","<",">","<=",">="}
@@ -798,7 +1094,7 @@ struct 解析{
     initialize r ↑{
         r=[[],[],[],none] a=save() i=inits inits↑ heading=1 statics={} declaring=0
         t=attempt(self.member("tryinitialize"),[]) heading=0 inits=i
-        if t.ok=0{
+        if t.ok==false{
             if (树.trouble==none)||declaring{error(t.error)}  // 条件中不会有 global，因此它的错误可以直接报告
             r[3]=树.trouble restore(a)
         } else t.value==none{restore(a)} else{r=[t.value[0],t.value[1],keys(statics),none]}
@@ -1091,7 +1387,7 @@ struct 解析{
             if arrows[p+1]||flows[p+1]{fail("变量前面只能有一个 '→' 或 '←'；移位写在变量后面，如 a→→、a←←")}
             clear=signs[p]=="→" p↑ first=-1 if names[p]||(signs[p]=="("){x=atom() first=pairs(x)}
             ok=false if first>=0{ok=istarget(first)} if ok==false{fail("前置的 '→'、'←' 后应为变量")}
-            if istight(p,1){first=chain(first,clear) clear=0} else clear=0{a=[[0,-1,0,0]]}
+            if istight(p,1){first=chain(first,clear) clear=0} else if clear{} else{a=[[0,-1,0,0]]}
         } else{first=binary(0)}
         if flows[p]||clear||len(a)||(signs[p]=="("){
             path=树.nodes[first][0]=="名" targets=istargets(first) s=runtext(p)
@@ -1122,18 +1418,51 @@ struct 解析{
         }
     }
     levelof op ↓,r ↑{
-        global levelkeys=["||","&&","==","!=","<","<=",">",">=","+","-","*","/","//","%"]
-        global levelvals=[0,1,2,2,3,3,3,3,4,4,5,5,5,5]
-        r=-1 i=0 while i<len(levelkeys){if levelkeys[i]==op{r=levelvals[i]} i↑}
+        global levels={"||":1,"&&":2,"==":3,"!=":3,"<":4,"<=":4,">":4,">=":4,"+":5,"-":5,"*":6,"/":6,"//":6,"%":6}
+        r=levels[op]-1   // 字典里没有 op 时取到整数 0，正好得到 -1
+    }
+    // *p=… 一类开头的语句停在 binary 前；C++ isPointerWriteHere
+    pointerwrite r ↑{
+        r=false
+        if mode==0{
+            pd=0 length=0 going=1
+            while going{
+                going=1
+                if signs[p+length]=="*"{pd↑ length↑} else signs[p+length]=="**"{pd=pd+2 length↑} else{going=0}
+                if pd>2{going=0}
+            }
+            if pd>0{
+                base=-1
+                if (words[p+length]=="variable")&&(signs[p+length+1]=="(")&&(spaces[p+length+1]==0){
+                    length↑ open=0 done=false
+                    while done==false{
+                        if kinds[p+length]=="尾"{length=-1 done=true} else{
+                            if signs[p+length]=="("{open↑}
+                            if signs[p+length]==")"{open↓ if open==0{done=true}}
+                            length↑
+                        }
+                    }
+                    if length>=0{base=p+length}
+                } else if names[p+length]{base=p+length length↑}
+                if base>=0{n=pathedby(base) r=signs[base+n]=="="}
+            }
+        }
+    }
+    pathedby i ↓,r ↑{e=entity(i) r=e[5]}
+    treehas id ↓,name ↓,r ↑{
+        r=false a=树.nodes[id][8] while i:0→len(a){if 树.nodes[a[i]][4]==name{r=true}}
+        a=树.nodes[id][9] while i:0→len(a){if 树.nodes[a[i]][4]==name{r=true}}
     }
     binary least ↓,r ↑{
         r=unary() op=signs[p] if mode{if op=="="{op="=="} if (mode==2)&&flows[p]&&((flows[p+1]==false)||spaces[p+1]){if op=="→"{op=">"} else{op="<"}}} level=levelof(op)
+        if ((op=="*")||(op=="**"))&&(pointerwrite()){level=-1}
         while level>=least{
             row=rows[p] column=columns[p] p↑ if flows[p-1]{rightside()}
             if (op=="/")&&(signs[p]=="↑"){p↑ op="//"}  // a/↑b：↑ 把 '/' 再重复一次，即 a//b
             x=binary(level+1) y=signs[p] if mode{if y=="="{y="=="} if (mode==2)&&flows[p]&&((flows[p+1]==false)||spaces[p+1]){if y=="→"{y=">"} else{y="<"}}} following=levelof(y)
+            if ((y=="*")||(y=="**"))&&(pointerwrite()){following=-1}
             if (level==3)&&(following==3){  // 连续的大小比较
-                a=[r,x] b=[op] while following=3{b←←←y p↑ if flows[p-1]{rightside()} x=binary(4) a←←←x y=signs[p] if mode{if y=="="{y="=="} if (mode==2)&&flows[p]&&((flows[p+1]==false)||spaces[p+1]){if y=="→"{y=">"} else{y="<"}}} following=levelof(y)}
+                a=[r,x] b=[op] while following=3{b←←←y p↑ if flows[p-1]{rightside()} x=binary(4) a←←←x y=signs[p] if mode{if y=="="{y="=="} if (mode==2)&&flows[p]&&((flows[p+1]==false)||spaces[p+1]){if y=="→"{y=">"} else{y="<"}}} following=levelof(y) if ((y=="*")||(y=="**"))&&(pointerwrite()){following=-1}}
                 r=树.add(["比",file,row,column,a,b])
             } else{r=树.add(["算",file,row,column,op,r,x])}
             op=y level=following
@@ -1158,7 +1487,7 @@ struct 解析{
                 t=树.nodes[r] if t[0]!="名"{fail("* 只能放在变量前面，如 *p")}
                 setstars(r,starcount)
             }
-            if (signs[p]=="**")||((signs[p]=="*")&&(signs[p+1]=="↑")){
+            if (((signs[p]=="**")||((signs[p]=="*")&&(signs[p+1]=="↑")))&&(pointerwrite()==false)){
                 if depth>=1000{fail("嵌套过深")} depth↑ row=rows[p] column=columns[p] p↑ if signs[p-1]="*"{p↑} x=unary() r=树.add(["算",file,row,column,"**",r,x]) depth↓
             }
         }
@@ -1178,8 +1507,8 @@ struct 解析{
         global values={"true":"真","false":"假","null":"空","none":"无"}
         k=kinds[p] s=signs[p] w=words[p] row=rows[p] column=columns[p]
         if k="数"{r=suffix(number(""))} else names[p]{
-            if (w=="address")&&(signs[p+1]=="(")&&(spaces[p+1]==0){
-                p↑2 x=expression() if signs[p]==")"{p↑} else{fail("此处应为 ')'")} r=make("址",row,column,x)
+            if ((w=="address")||(w=="getaddress"))&&(signs[p+1]=="(")&&(spaces[p+1]==0){
+                p↑2 x=expression() if signs[p]==")"{p↑} else{fail("此处应为 ')'")} r=make("址",row,column,x) 树.nodes[r][5]=0 if w=="getaddress"{树.nodes[r][5]=1}
             } else{
                 ok=(signs[p+1]=="(")&&(spaces[p+1]==0)&&(words[p]!="variable") if ok{ok=isarrowgroup(p+1)==false}
                 if ok{if depth>=1000{fail("嵌套过深")} depth↑ x=called(p) p↑ arguments(x) calls←←←[x,scope] r=suffix(x) depth↓}
@@ -1218,7 +1547,7 @@ struct 解析{
     }
     number sign ↓,r ↑{
         t=sign+texts[p] n=len(texts[p]) row=rows[p] column=columns[p] p↑ kind="整"
-        if isfloat(t){kind="浮" if attempt(self.member("parsefloat"),[t]).ok=0{stop(row,column,"浮点数超出范围")}} else n>18{
+        if isfloat(t){kind="浮" if attempt(self.member("parsefloat"),[t]).ok==false{stop(row,column,"浮点数超出范围")}} else n>18{
             most="9223372036854775807" if sign!=""{most="9223372036854775808"}
             if (n>19)||(texts[p-1]>most){stop(row,column,"整数超出64位范围")}
         }
@@ -1265,7 +1594,14 @@ struct 解析{
             }
         }
     }
-    plainfunction name ↓,r ↑{x=method(owner,name) r=x[0] if r<0{e=lookup(name,scope) r=e[0]}}
+    plainfunction name ↓,r ↑{
+        k=name+" "+str(owner)+" "+str(scope) c=pfcache[k] r=-2
+        if type(c)=="数组"{if (c[0]==defver)&&(c[1]==structver){r=c[2]}}
+        if r==-2{
+            x=method(owner,name) r=x[0] if r<0{e=lookup(name,scope) r=e[0]}
+            pfcache[k]=[defver,structver,r]
+        }
+    }
     // 名字、参数、参数的名字、单独成句、函数、标准库的函数（1 是 C++ 的，2 是 rp 的）、写在哪个结构体中、要建立的结构体、
     // 是结构体的函数、x.dog() 中的 x、j.dog() 中的 j
     called i ↓,r ↑{r=树.add(["调",file,rows[i],columns[i],texts[i],[],[],0,-1,0,owner,-1,0,-1,-1])}
@@ -1275,7 +1611,7 @@ struct 解析{
     }
     // 值后面的取值和函数调用
     suffix value ↓,r ↑{
-        if depth>=1000{fail("嵌套过深")} depth↑ r=value start=place(r) going=1
+        if depth>=1000{fail("嵌套过深")} depth↑ r=value t=树.nodes[r] srow=t[2] scol=t[3] if (t[0]=="名")&&(len(t)>6){srow=t[6] scol=t[7]} going=1
         while going{
             s=signs[p] going=0 made=0
             if (s=="(")&&(spaces[p]==0){if ismember(r)||isspecialize(r){made=isarrowgroup(p)==false}}
@@ -1292,7 +1628,7 @@ struct 解析{
                 }
             }
             if (going==0)&&((s==".")||((s=="[")&&(spaces[p]==0))){
-                x=树.add(["取",file,start[0],start[1],r,[],rows[p],columns[p]]) segments(x) r=x going=1
+                x=树.add(["取",file,srow,scol,r,[],rows[p],columns[p]]) segments(x) r=x going=1
             }
         }
         depth↓
@@ -1336,7 +1672,7 @@ struct 解析{
         e=lookup(name,s) found=(e[0]>=0)||(e[1]>=0)||(e[2]>=0)
         // y(5) 中的 y 不是函数的名字，而是放着函数的变量，与 y.call(5) 相同
         if (bound==0)&&(fixed<0)&&(found==false)&&(t[11]<0)&&used[name]{
-            x=method(inside,name) if x[0]<0{shared=0 if (library>0)||(starts(name,"_")==false){fillnatives() shared=has(树.natives,name) if shared==0{shared=len(versions(name,library))}}
+            x=method(inside,name) if x[0]<0{shared=0 if (library>0)||(starts(name,"_")==false){fillnatives() if has(树.natives,name){shared=1} if shared==0{shared=len(versions(name,library))}}
             if shared==0{
                 x=树.add(["名",file,row,column,name,[]]) name="call" 树.nodes[id][4]=name 树.nodes[id][13]=x bound=1 树.nodes[id][12]=1
             }}
@@ -1371,9 +1707,9 @@ struct 解析{
     }
     // 标准库的函数总是只传入输入参数。以 _ 开头的只在标准库内使用，全部参数都要写出，或省略全部输出参数
     resolvelibrary id ↓{
-        t=树.nodes[id] name=t[4] n=len(t[5]) inner=starts(name,"_") allowed=(library>0)||(inner==false) a=[] native=0
+        t=树.nodes[id] name=t[4] n=len(t[5]) inner=starts(name,"_") allowed=(library>0)||(inner==false) a=[] native=false
         if allowed{fillnatives() native=has(树.natives,name) a=versions(name,library)}
-        if native==0&&len(a)==0{stop(t[2],t[3],"没有定义函数 '"+name+"'")}
+        if native==false&&len(a)==0{stop(t[2],t[3],"没有定义函数 '"+name+"'")}
         if ((name=="max")||(name=="min"))&&(n>1){x=树.add(["数组",file,t[2],t[3],t[5]]) 树.nodes[id][5]=[x] n=1}  // max(1,2,3) 即 max([1,2,3])
         done=0 if native{if 树.natives[name][2]==1{树.needbasic=1} else{树.needextra=1} least=树.natives[name][0] most=树.natives[name][1] if least<=n<=most{done=1 树.nodes[id][9]=1}} else{least=a[0][0]}
         if done=0{

@@ -69,6 +69,9 @@ namespace {
         check("print(a)", "0\n");
         check("a=5\nb=a*2+1\na=b-a\nprint a print b", "6\n11\n");
         check("a=1;a=a+1;print(a)", "2\n");
+        checkError("print true*2", "无法对布尔值和整数进行算术运算");
+        checkError("print (1<2)*(3<4)", "无法对布尔值和布尔值进行算术运算");
+        checkError("print true==1", "无法对布尔值和整数进行比较大小");
         check("while b<1{b↑a↑} print a", "0\n");
         check("x=0 while i<3{i↑ x=i*i}print x print i", "9\n3\n");
         check("n=0 while i<3{ j=0 while j<4{j↑n↑} i↑ } print n", "12\n");
@@ -734,7 +737,7 @@ namespace {
         // 循环条件中的 '=' 是比较
         check("a=1 while(a=1){a=2} print a", "2\n");
         check("while a=0{a=5} print a", "5\n");
-        check("while(a=0)=1{a↑} print a", "1\n");
+        check("while(a=0)==true{a↑} print a", "1\n");
         check("while i↑=1{} print i", "2\n");
         check("n=0 b=3 while a↑b=3{n↑} print @a,n@", "6,1\n");
         check("b=0 a=1 while a==1{a=2 b=3} print @a,b@", "2,3\n");
@@ -846,7 +849,7 @@ namespace {
         check("a=5 if a←1;a<3{print a} print a", "1\n5\n");
         check("if a←1;a←3{print a a=2 print a} print a", "1\n2\n0\n");
         check("a=2 b=5 if a↑b→6{print a}", "7\n");
-        check("a=2 if a+1←-1{print 1} if(-1←a+1){print 2} if (a→1)=1{print 3}", "2\n3\n");
+        check("a=2 if a+1←-1{print 1} if(-1←a+1){print 2} if (a→1)==true{print 3}", "2\n3\n");
         check("a=2 if a←←→19{print a} if a→→1←3{print a}", "20\n2\n");
         check("if ;1{print 1} if (a=3;a=3){print a}", "1\n3\n");
         check("while i:0→4{if i%2=1{print i}}", "1\n3\n");
@@ -939,7 +942,7 @@ namespace {
         checkError("a++", "");
 
         // 连续比较
-        check("print 3>2>1 print 3>2>2 print 1<2<=2<3 print 1<5>2 print 1<2==1", "true\nfalse\ntrue\ntrue\nfalse\n");
+        check("print 3>2>1 print 3>2>2 print 1<2<=2<3 print 1<5>2 print 1<2==2<3", "true\nfalse\ntrue\ntrue\ntrue\n");
         check("if 3→2→1{print 1} if 3→1→2{print 2} if 1←3→2{print 3}", "1\n3\n");
         checkError("print (3→2)→1", "右侧必须是变量");
         check("print 5<1<b↑ print b", "false\n1\n");
@@ -1825,10 +1828,10 @@ print tobase(255,2) print tobase(-255,16) print hex(0) print bin(5) print fromba
 0
 118264581564861424
 976371285
-1
-0
-1
-0
+true
+false
+true
+false
 [2,3,5,7,11,13,17,19,23,29]
 [2,2,2,3,3,5]
 [97]
@@ -1864,16 +1867,16 @@ a |
 []
 ["a","b",""]
 ["a","b","c"]
-1
-1
-0
+true
+true
+false
 007
 a  |
 **ab***
-1
-0
-1
-1
+true
+false
+true
+true
 1 + x = 3.5
 a,1,[2,"b"]
 
@@ -1915,10 +1918,10 @@ cba
 none
 0
 1
-1
-0
-1
-0
+true
+false
+true
+false
 2
 2
 0
@@ -1941,7 +1944,7 @@ none
 [1,3,6]
 )~");
         check(R"~(print sort([3,1,2]) print sort(["b","a","ab"]) print sort({5,4}) print sort([]) p=[{"n":"x","a":3},{"n":"y","a":1},{"n":"z","a":3}] print sort(p,"a") print pluck(p,"n") print sort([[2,"b"],[1,"c"]],0) print unique([1,2,1,"a","a"]) print flatten([1,[2,[3]],{4}]) print chunk([1,2,3,4,5],2) print chunk("abcde",2) print zip([1,2,3],"ab") print transpose([[1,2,3],[4,5,6]]) print dot([1,2],[3,4]) print matmul([[1,2],[3,4]],[[5,6],[7,8]])
-seed(1) s=shuffle(range(10)) print len(unique(s)) print sort(s) c=choice([1,2]) print c>0 r=random(5,7) print (r>=5)*(r<7)
+seed(1) s=shuffle(range(10)) print len(unique(s)) print sort(s) c=choice([1,2]) print c>0 r=random(5,7) print r>=5 print r<7
 print get({"a":1},"a") print get({"a":1},"b") print get({"a":1},"b",9) print get([1,2],1) print get([1],5,0) print merge({"a":1,"b":2},{"b":3}) print pairs({"a":1,"b":[2]}) print object([["x",1],["y",[2]]]) print tally(["b","a","b"]) print tally("hello") print group(p,"a"))~", R"~([1,2,3]
 ["a","ab","b"]
 [4,5]
@@ -1959,8 +1962,9 @@ print get({"a":1},"a") print get({"a":1},"b") print get({"a":1},"b",9) print get
 [[19,22],[43,50]]
 10
 [0,1,2,3,4,5,6,7,8,9]
-1
-1
+true
+true
+true
 1
 none
 9
@@ -2021,8 +2025,8 @@ print pretty({"a":[1,"x",{}],"b":{"c":null},"d":[]}) print pretty("s") print par
 1797984000
 1797987723
 2000-02-29 00:00:00
-1
-0
+true
+false
 0-29-05-01 00:00:00
 )~");
         checkError(R"~(print timestamp(2026,2,30))~", R"~(1:7 日期不正确)~");
@@ -2130,8 +2134,8 @@ ayybyy
 ababab
 2
 none
-1
-1
+true
+true
 [2,3]
 好吗
 [1,2,3]
@@ -2146,7 +2150,7 @@ none
 ["a","b"]
 {1,2}
 浮点数
-1
+true
 )~");
         check(R"~(max a ↓,b ↓,r ↑{r=0} print max(1,2))~", R"~(0
 )~");
@@ -2197,7 +2201,7 @@ ab
         check(R"~(print type(none) print str([1,"a"]))~", R"~(none
 [1,"a"]
 )~");
-        check(R"~(print has("abc","b") print find("abc","z"))~", R"~(1
+        check(R"~(print has("abc","b") print find("abc","z"))~", R"~(true
 none
 )~");
     }
@@ -2313,9 +2317,9 @@ none
 
     void testAttempt() {
         const std::string part = "struct 甲{↑ f a ↓,r ↑{r=10/a} ↑ g{n↑} n ↑} x=甲() m=meta{x} ";
-        check(part + "r=attempt(m.member(\"f\"),[5]) print r.ok print r.value", "1\n2.0\n");
-        check(part + "r=attempt(m.member(\"f\"),[0]) print r.ok print r.error!=\"\" print r.line print 7", "0\ntrue\n1\n7\n");
-        check(part + "f=m.member(\"g\") r=attempt(f) r=attempt(f) print r.ok y=m.member(\"n\") print y", "1\n2\n");
+        check(part + "r=attempt(m.member(\"f\"),[5]) print r.ok print r.value", "true\n2.0\n");
+        check(part + "r=attempt(m.member(\"f\"),[0]) print r.ok print r.error!=\"\" print r.line print 7", "false\ntrue\n1\n7\n");
+        check(part + "f=m.member(\"g\") r=attempt(f) r=attempt(f) print r.ok y=m.member(\"n\") print y", "true\n2\n");
     }
 
     void testProject() {
@@ -2482,15 +2486,15 @@ struct 点{x ↑=1;y ↑;↑ 移动 d ↓{x↑d}}
 
     void testFiles() {
         check("mkdir(\"f1/子\") write(\"f1/a.txt\",\"你好\") append(\"f1/a.txt\",bytes([33])) print read(\"f1/a.txt\") print readbytes(\"f1/a.txt\",3) print readbytes(\"f1/a.txt\",1,2) print len(readbytes(\"f1/a.txt\",99,5)) "
-              "print files(\"f1\") print filesize(\"f1/a.txt\") print isfile(\"f1/a.txt\")+isdir(\"f1\")*2 print stat(\"f1/a.txt\").type print stat(\"没有\") "
+              "print files(\"f1\") print filesize(\"f1/a.txt\") print isfile(\"f1/a.txt\") print isdir(\"f1\") print stat(\"f1/a.txt\").type print stat(\"没有\") "
               "copy(\"f1/a.txt\",\"f1/b.txt\") move(\"f1/b.txt\",\"f1/子/c.txt\") print exists(\"f1/b.txt\") print read(\"f1/子/c.txt\") delete(\"f1/子/c.txt\") delete(\"f1/子\") delete(\"f1/a.txt\") delete(\"f1\") print exists(\"f1\")",
-              "你好!\nbytes([229,165,189,33])\nbytes([189,160])\n0\n[\"a.txt\",\"子\"]\n7\n3\n文件\nnone\n0\n你好!\n0\n");
+              "你好!\nbytes([229,165,189,33])\nbytes([189,160])\n0\n[\"a.txt\",\"子\"]\n7\ntrue\ntrue\n文件\nnone\nfalse\n你好!\nfalse\n");
         check("print basename(\"a/b.tar.gz\")+\" \"+dirname(\"a/b.c\")+\" \"+extname(\"a/b.tar.gz\")+\" \"+dirname(\"x\")+\" \"+dirname(\"/x\")+\" \"+extname(\".git\")", "b.tar.gz a .gz . / \n");
         // normpath 只在字符串上化简，realpath 查看磁盘，从根目录开始
         check("print normpath(\"a/b/../c\") print normpath(\"./x//y/\") print normpath(\"/a/./b\") print normpath(\"../x\") print normpath(\"a/../../b\") print normpath(\"\")",
               "a/c\nx/y/\n/a/b\n../x\n../b\n\n");
         check("mkdir(\"np/sub\") print basename(realpath(\"np/sub\")) print basename(realpath(\"np/sub/../.\")) delete(\"np/sub\") delete(\"np\") print exists(\"np\")",
-              "sub\nnp\n0\n");
+              "sub\nnp\nfalse\n");
         checkError("print realpath(\"没有这个\")", "无法查看 '没有这个'");
         // 映射：修改就是修改文件，赋值和传参后仍是同一个文件
         check("write(\"m1\",\"hello\") m=mmap(\"m1\") m[0]=72 print read(\"m1\") m←←←\"!!\" m→→→ print read(\"m1\") n=m n[6]=63 print read(\"m1\") n↑\"+\" n←← print read(\"m1\") "
@@ -2582,14 +2586,14 @@ struct 点{x ↑=1;y ↑;↑ 移动 d ↓{x↑d}}
             // 保存：没有改动的内容原样保留
             check("x=open(" + file + ") s=x[\"A&B\"] s.B1=1 s→→→\"D2\" s.B2=2.5 x.C.D9=false save(x,\"w1.xlsx\") y=open(\"w1.xlsx\") print x==y print y print exists(\"w1.xlsx\") "
                   "b=open(" + file + ") print len(b) delete(\"w1.xlsx\")",
-                  "true\n{\"A&B\":{\"A1\":\"甲\",\"B1\":1,\"C1\":\"#N/A\",\"A2\":\"富 文本\",\"B2\":2.5,\"C2\":true,\"A3\":\"中\\n<\",\"B3\":\"\"},\"C\":{\"A1\":1,\"B1\":\"x\",\"B2\":1500.0,\"D9\":false}}\n1\n2\n");
+                  "true\n{\"A&B\":{\"A1\":\"甲\",\"B1\":1,\"C1\":\"#N/A\",\"A2\":\"富 文本\",\"B2\":2.5,\"C2\":true,\"A3\":\"中\\n<\",\"B3\":\"\"},\"C\":{\"A1\":1,\"B1\":\"x\",\"B2\":1500.0,\"D9\":false}}\ntrue\n2\n");
             // 映射：每一步之后文件都是完整的
             const std::string mapped = "\"映射" + name + ".xlsx\"";  // 编译对照会同时执行多个用例，文件不能共用
             check("copy(" + file + "," + mapped + ") x=mmap(" + mapped + ") same r ↑{r=open(" + mapped + ")==mmap(" + mapped + ")} s=x[\"A&B\"] "
                   "s.B1=1 print same() s.C1=\"长一些的 & 文字\" print same() s.E5=2 print same() x.C.A1↑ print same() s.B1=\"=A1\" print same() b bind s.B3 b=7 print same() b↑ print s.B3 print same() "
                   "s→→→\"A1\" print same() s←←←{\"AA1\":1,\"Z1\":2,\"A100\":3} print same() x.\"C\"=\"改名\" print same() x.新={\"B2\":1} x.新.A1=\"=B2\" print same() x.改名.A1←→x.新.B2 print same() "
                   "x→→→\"A&B\" print same() s.A1=5 x.新={\"C3\":\"换\"} print same() x.副本=x.改名 x.副本.A1=0 print same() print open(" + mapped + ") delete(" + mapped + ")",
-                  "true\ntrue\ntrue\ntrue\ntrue\ntrue\n8\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n{{\"改名\":{\"A1\":1,\"B1\":\"x\",\"B2\":1500.0},\"新\":{\"C3\":\"换\"},\"副本\":{\"A1\":0,\"B1\":\"x\",\"B2\":1500.0}}\n");
+                  "true\ntrue\ntrue\ntrue\ntrue\ntrue\n8\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n{\"改名\":{\"A1\":1,\"B1\":\"x\",\"B2\":1500.0},\"新\":{\"C3\":\"换\"},\"副本\":{\"A1\":0,\"B1\":\"x\",\"B2\":1500.0}}\n");
         }
         // 样式、行高、列宽、合并的单元格保留；共用的公式拆开；计算次序去掉
         check("w=open(\"样例.xlsx\") w[\"A&B\"].A1=9 w[\"A&B\"].A2=none w[\"A&B\"]→→→\"B2\" save(w,\"w3.xlsx\") part name ↓,r ↑{d=readbytes(\"w3.xlsx\") i=find(d,\"PK\") while i!=none{"
@@ -2601,7 +2605,7 @@ struct 点{x ↑=1;y ↑;↑ 移动 d ↓{x↑d}}
               "<row r=\"5\" ht=\"9\"></row></sheetData><mergeCells><mergeCell ref=\"A8:B8\"/></mergeCells></worksheet>\n1\nfalse\n");
         // 新建
         check("x=open(\"w4.xlsx\") print x print exists(\"w4.xlsx\") x.表.A1=1 x.表.B1=chr(7)+\"<&>\" x.表[cell(27,1)]=\"=A1\" x.二=cells([[1,none,\"a\"],[2.5]]) save(x) print open(\"w4.xlsx\") print results(open(\"w4.xlsx\")).表.B28 delete(\"w4.xlsx\")",
-              "{}\n0\n{\"表\":{\"A1\":1,\"B1\":\"_x0007_<&>\",\"B28\":\"=A1\"},\"二\":{\"A1\":1,\"C1\":\"a\",\"A2\":2.5}}\nnone\n");
+              "{}\nfalse\n{\"表\":{\"A1\":1,\"B1\":\"_x0007_<&>\",\"B28\":\"=A1\"},\"二\":{\"A1\":1,\"C1\":\"a\",\"A2\":2.5}}\nnone\n");
         check("x=mmap(\"w5.xlsx\") print filesize(\"w5.xlsx\") while i:0→50{while j:0→5{x.甲[cell(i,j)]=i*j}} x.乙.A1=1 while i:20→0{x.乙[cell(i,20-i)]=i x.甲[cell(i,2)]=\"文\"} print open(\"w5.xlsx\")==x "
               "x.甲= print open(\"w5.xlsx\") save(x,\"w6.xlsx\") print open(\"w6.xlsx\")==x delete(\"w5.xlsx\") delete(\"w6.xlsx\")",
               "0\ntrue\n{\"甲\":{},\"乙\":{\"A1\":1,\"T2\":1,\"S3\":2,\"R4\":3,\"Q5\":4,\"P6\":5,\"O7\":6,\"N8\":7,\"M9\":8,\"L10\":9,\"K11\":10,\"J12\":11,\"I13\":12,\"H14\":13,\"G15\":14,\"F16\":15,\"E17\":16,\"D18\":17,\"C19\":18,\"B20\":19,\"A21\":20}}\ntrue\n");
@@ -2617,9 +2621,9 @@ struct 点{x ↑=1;y ↑;↑ 移动 d ↓{x↑d}}
 
     // 结构体中名字为 (运算符) 的函数
     void testOperators() {
-        const std::string type = "struct v{\n↑\nx\ny\n↑\n(+) o ↓,r ↑{r=v() r.x=x+o.x r.y=y+o.y}\n(-) o ↓,r ↑{r=v() r.x=x-o.x r.y=y-o.y}\n(-) r ↑{r=v() r.x=-x r.y=-y}\n(*) k ↓,r ↑{if type(k)=\"v\"{r=x*k.x+y*k.y} else{r=v() r.x=x*k r.y=y*k}}\n(//) k ↓,r ↑{r=v() r.x=x//k r.y=y//k}\n(**) k ↓,r ↑{r=x*x+y*y}\n(<) o ↓,r ↑{r=x*x+y*y<o.x*o.x+o.y*o.y}\n(==) o ↓,r ↑{r=0 if type(o)=\"v\"{r=x*x+y*y==o.x*o.x+o.y*o.y}}\n([]) r ↑{r=x}\n(←←←) n ↓{x=n}\n(↑↑↑) n ↓,r ↑{r=str(n)+\"!\"}\n}\nmk a ↓,b ↓,r ↑{r=v() r.x=a r.y=b}\na=mk(1,2) b=mk(3,4)\n";
-        check(type + "print a+b print a-b print -a print a*b print a*2 print 2*a print b//2 print b**2 print a print l==0", "v{x:4,y:6}\nv{x:-2,y:-2}\nv{x:-1,y:-2}\n11\nv{x:2,y:4}\nv{x:2,y:4}\nv{x:1,y:2}\n25\nv{x:1,y:2}\nfalse\n");
-        check(type + "print a<b print a>b print a<=b print a>=b print a==mk(2,1) print a!=b print a==5 print 5!=a print a<b<mk(9,9) if b→a{print \"大\"}", "true\nfalse\ntrue\nfalse\ntrue\ntrue\n0\ntrue\ntrue\n大\n");
+        const std::string type = "struct v{\n↑\nx\ny\n↑\n(+) o ↓,r ↑{r=v() r.x=x+o.x r.y=y+o.y}\n(-) o ↓,r ↑{r=v() r.x=x-o.x r.y=y-o.y}\n(-) r ↑{r=v() r.x=-x r.y=-y}\n(*) k ↓,r ↑{if type(k)=\"v\"{r=x*k.x+y*k.y} else{r=v() r.x=x*k r.y=y*k}}\n(//) k ↓,r ↑{r=v() r.x=x//k r.y=y//k}\n(**) k ↓,r ↑{r=x*x+y*y}\n(<) o ↓,r ↑{r=x*x+y*y<o.x*o.x+o.y*o.y}\n(==) o ↓,r ↑{r=false if type(o)=\"v\"{r=x*x+y*y==o.x*o.x+o.y*o.y}}\n([]) r ↑{r=x}\n(←←←) n ↓{x=n}\n(↑↑↑) n ↓,r ↑{r=str(n)+\"!\"}\n}\nmk a ↓,b ↓,r ↑{r=v() r.x=a r.y=b}\na=mk(1,2) b=mk(3,4)\n";
+        check(type + "print a+b print a-b print -a print a*b print a*2 print 2*a print b//2 print b**2 print a print l==0", "v{x:4,y:6}\nv{x:-2,y:-2}\nv{x:-1,y:-2}\n11\nv{x:2,y:4}\nv{x:2,y:4}\nv{x:1,y:2}\n25\nv{x:1,y:2}\ntrue\n");
+        check(type + "print a<b print a>b print a<=b print a>=b print a==mk(2,1) print a!=b print a==5 print 5!=a print a<b<mk(9,9) if b→a{print \"大\"}", "true\nfalse\ntrue\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\n大\n");
         check(type + "a↑b print a a↓b print a a↑↑2 print a k=5 k↑↑a print k print @a,b@*2", "v{x:4,y:6}\nv{x:1,y:2}\nv{x:2,y:4}\nv{x:10,y:20}\nv{x:4,y:8},v{x:6,y:8}\n");
         check(type + "l=[5,6,7,8] print l[a] l[b]=0 print l print sort([b,a,mk(0,1)]) print a←←←7 print a↑↑↑2 print a a→←b↑a print a print b", "6\n[5,6,7,0]\n[v{x:0,y:1},v{x:1,y:2},v{x:3,y:4}]\nv{x:7,y:2}\n2!\nv{x:7,y:2}\nv{x:14,y:4}\nv{x:10,y:6}\n");
         check(type + "struct w↑v{(+)↑ o ↓,r ↑{r=\"加\"}} print w()+a print a+w() print -w() print meta{a}.member(\"(+)\").call(b)", "加\nv{x:1,y:2}\nv{x:0,y:0}\nv{x:4,y:6}\n");
@@ -2777,7 +2781,7 @@ exportrp count, scale, table, any, sum, mixed, raw; } m.count() print m.count()
 f=m.member("scale") print f.specialize(int)(3) print f.specialize("T"=double,"N"=3)(1.5,1) print m.scale(2.5) t="float" print f.specialize("T"=t)
 print m.table(@5,"k"@,{1,2},true) print m.any(1,2.5) print m.any("a","b") print m.sum(1,2,3.5) print m.sum()
 print m.mixed(none) print [m.mixed(3)] print m.raw(bytes("a"),"b","c") print f.specialize("T"=int)==f.specialize(int) print f==m)rp",
-              "2\n9\n4.5\n7.5\ncpp{scale<float>}\n{\"k\":[1.5,2.0],\"n\":[2.0,1.0]}\n3.5\nab\n6.5\n0\n\"c\",[1,true],none\n[[\"c\",[1,true],3]]\nbytes([97,98,99])\n1\n0\n");
+              "2\n9\n4.5\n7.5\ncpp{scale<float>}\n{\"k\":[1.5,2.0],\"n\":[2.0,1.0]}\n3.5\nab\n6.5\n0\n\"c\",[1,true],none\n[[\"c\",[1,true],3]]\nbytes([97,98,99])\ntrue\nfalse\n");
         // 引用参数写回变量，与输出参数一样
         check(R"rp(m=extern "cpp"{ void up(std::map<std::string,int>& x){x["b"]=2;} template<class T> void push(std::vector<T>& v){v.push_back(v[0]);}
 void swap2(int& a,int& b){std::swap(a,b);} exportrp up,push,swap2; } global t={"a":1} set v ↓{m.up(t) m.up(v) print v} global m set2 v ↓{m.up(t) m.up(v) print v}
@@ -2943,7 +2947,7 @@ HTTP/1.1 400 -
         }
         thread.join();
         ::close(server);
-        const std::string expected = "abcdefg\n1\n1, 2\n404\nuntil close\n1\n";
+        const std::string expected = "abcdefg\ntrue\n1, 2\n404\nuntil close\n1\n";
         const bool asked = requests.starts_with("GET /a HTTP/1.1\r\n") && requests.find("GET /b?x=1 HTTP/1.1") != std::string::npos && requests.find("POST / HTTP/1.1") != std::string::npos;
         if (output.str() == expected && asked) return;
         ++failures;
@@ -2959,10 +2963,10 @@ save(p,"图.png") print image("图.png")==p delete("图.png"))rp", R"rp([255,0,0
 [255,255,255,255]
 [0,0,0,0]
 [0,255,0,136]
-1
-0
-0
-1
+true
+false
+false
+true
 8
 6
 [255,64,64,255]
@@ -2974,7 +2978,7 @@ save(p,"图.png") print image("图.png")==p delete("图.png"))rp", R"rp([255,0,0
 [76,76,76,255]
 [255,0,0,255]
 [0,0,0,0]
-1
+true
 )rp");
         check(R"rp(p=image(9,9,"white") p.move(1,1) p→→4 p↓3 print @p.x,p.y@ print p.at(3,1) print p.at(3,0) print p.at(5,4) print p.at(6,4) print p.at(6,2)
 p.clear("black") p.pen=none p.fill="white" p.circle(4,4,3) print p.at(4,4)[0] print p.at(0,0)[0] print p.at(4,1)[0]>100
@@ -2987,8 +2991,8 @@ p.clear("black") p.polygon([[0,0],[8,0],[8,8],[0,8]]) print p.at(4,4)[0])rp", R"
 [255,255,255,255]
 255
 0
-1
-1
+true
+true
 255
 )rp");
         check(R"rp(p=image(8,8,"white") print p.blur(2).at(3,3) print p.sharpen()==p print p.bright(0.5).at(0,0) print p.fade(0).at(0,0) print p.contrast(0).at(0,0) print p.resize(3,2)==image(3,2,"white")
@@ -3011,7 +3015,7 @@ true
         checkError(R"rp(save(image(1,1),"a.jpg"))rp", "只能写成 .png");
         checkError(R"rp(p=image(9,9) write("假字体.ttf","这不是一个字体文件，只是一段文字") p.font="假字体.ttf" p.text(0,0,"a",5))rp", "不是 TrueType");
         if (std::filesystem::exists("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")) {
-            check("p=image(60,20,\"white\") p.text(1,1,\"H\",16) n=0 while i:0→1200{n↑(p.data[4*i]<128)} print 20<n<80 print p.measure(\"HH\",16)==2*p.measure(\"H\",16) print p.measure(\"a\\nbbb\",9)==p.measure(\"bbb\",9)", "true\ntrue\ntrue\n");
+            check("p=image(60,20,\"white\") p.text(1,1,\"H\",16) n=0 while i:0→1200{if p.data[4*i]<128{n↑}} print 20<n<80 print p.measure(\"HH\",16)==2*p.measure(\"H\",16) print p.measure(\"a\\nbbb\",9)==p.measure(\"bbb\",9)", "true\ntrue\ntrue\n");
         }
     }
 
@@ -3035,7 +3039,7 @@ send s ↓,r ↑{d=connect("127.0.0.1",w.port) d←←←(s) w.step(1) w.step(1)
 ev s ↓,r ↑{r=send("POST /event HTTP/1.1\r\nHost: localhost\r\nX-RP: 1\r\nConnection: close\r\nContent-Length: "+str(len(bytes(s)))+"\r\n\r\n"+s)}
 global c=connect("127.0.0.1",w.port) c←←←"GET /stream HTTP/1.1\r\nHost: localhost\r\n\r\n" w.step(1) w.step(1)
 shown{
-    s=c.line() while starts(s,"data")==0{s=c.line()} r=parse(slice(s,6)) print r.html if r.error!=""{print r.error}
+    s=c.line() while starts(s,"data")==false{s=c.line()} r=parse(slice(s,6)) print r.html if r.error!=""{print r.error}
 }
 )rp";
         check(page + R"rp(shown print w.pages() ev("{\"set\":\"name\",\"value\":\"<b>\"}") shown ev("{\"call\":\"put\"}") shown print x.todo ev("{\"call\":\"bad\"}") shown

@@ -165,7 +165,7 @@ _translate f ↓,down ↓,right ↓,r ↑{
 }
 // ranged 表示在 : 的旁边，这时可以只有列或只有行，如 A:C
 _moveref b ↓,down ↓,right ↓,ranged ↓,r ↑{
-    r=str(b) i=b[0]==36 fixed=i col=0 row=0 a=i
+    r=str(b) fixed=b[0]==36 i=0 if fixed{i=1} col=0 row=0 a=i
     while 65<=b[i]<=90{col=col*26+b[i]-64 i↑} letters=i-a
     pinned=b[i]==36 if letters=0{pinned=fixed} else if pinned{i↑}
     a=i while 48<=b[i]<=57{row=row*10+b[i]-48 i↑} digits=i-a
@@ -214,7 +214,7 @@ struct _book{
     }
     fetch name ↓,r ↑{
         if has(fresh,name){r=fresh[name]} else{
-            if has(parts,name)=0{bad()}
+            if has(parts,name)==false{bad()}
             p=parts[name] r=_slice(data,p.at,p.at+p.packed)
             if p.method=8{r=inflate(r)} else p.method!=0{error("不支持的压缩方式")}
             if (len(r)!=p.size)||(crc32(r)!=p.crc){bad()}
@@ -225,13 +225,13 @@ struct _book{
     // 重新组成整个压缩包。没有新内容的部分原样复制；映射时，改过的工作表不压缩，放在最后，以便之后直接改写
     zip r ↑{
         plain=[] while i:0→len(order){s=sheets[order[i]] if s.stored{plain←←←s.part}}
-        k=keys(merge(parts,fresh)) names=[] while i:0→len(k){if has(plain,k[i])=0{names←←←k[i]}}
+        k=keys(merge(parts,fresh)) names=[] while i:0→len(k){if has(plain,k[i])==false{names←←←k[i]}}
         names=concat(names,plain) r=bytes(0) list=bytes(0) after={}
         while i:0→len(names){
             name=names[i] text=bytes(name) utf=0 if len(text)!=len(name){utf=2048}
             if has(fresh,name){
                 raw=fresh[name] p={"method":0,"crc":crc32(raw),"packed":len(raw),"size":len(raw)}
-                if has(plain,name)=0{small=deflate(raw) if len(small)←len(raw){raw=small p.method=8 p.packed=len(raw)}}
+                if has(plain,name)==false{small=deflate(raw) if len(small)←len(raw){raw=small p.method=8 p.packed=len(raw)}}
             } else{p=parts[name] raw=_slice(data,p.at,p.at+p.packed)}
             p.head=len(r) p.entry=len(list)
             same=_pack([20,2,utf,2,p.method,2,0,2,33,2,p.crc,4,p.packed,4,p.size,4,len(text),2,0,2])
@@ -366,7 +366,7 @@ struct _book{
     render id ↓,v ↓,r ↑{
         s=sheets[id] d=fetch(s.part) changed=s.changed added={} plain=s.plain
         if s.whole{changed=merge(merge({},v),keysof(id))}
-        k=keys(changed) while i:0→len(k){_at(k[i],row,col) if has(added,row)=0{added[str(row)]=[]} n=str(row) added[n]←←←[col,k[i]]}
+        k=keys(changed) while i:0→len(k){_at(k[i],row,col) if has(added,row)==false{added[str(row)]=[]} n=str(row) added[n]←←←[col,k[i]]}
         i=_find(d,"<sheetData") begin=_find(d,">",i)+1 stop=begin tailing=_slice(d,begin)
         if d[begin-2]!=47{stop=_find(d,"</sheetData>",begin) tailing=_slice(d,stop+12)}
         start=_slice(d,0,i) t=_tags(start,"dimension") if len(t){start=_put(start,t[0][0],t[0][1]+1,"") k=_find(start,"</dimension>") if k!=none{start=_put(start,k,k+12,"")}}
@@ -375,7 +375,7 @@ struct _book{
             e=_find(d,">",i) n=_attribute(d,i,e,"r") row↑ if n!=none{row=int(n)-1}
             end=e+1 inside=e if d[e-1]!=47{inside=_find(d,"</row>",e) end=inside+6}
             n=str(row) numbers←←←row
-            if plain&&has(added,n)==0{lines←←←_slice(d,i,end)} else{
+            if plain&&has(added,n)==false{lines←←←_slice(d,i,end)} else{
                 tag=_setattribute(_setattribute(str(_slice(d,i,e+1)),"spans",none),"r",none) if ends(tag,"/>"){tag=slice(tag,0,len(tag)-2)+">"}
                 old=[] cols=[] taken={} col=-1 j=_find(d,"<c",e,inside)
                 while j!=none{
@@ -395,7 +395,7 @@ struct _book{
                     if x!=""{old←←←x cols←←←col}
                     j=_find(d,"<c",close-1,inside)
                 }
-                if has(added,n){a=added[n] while j:0→len(a){if has(taken,a[j][1])=0{x=xml(a[j][1],get(v,a[j][1],none),none) if x!=""{old←←←x cols←←←a[j][0]}}} added→→→n}
+                if has(added,n){a=added[n] while j:0→len(a){if has(taken,a[j][1])==false{x=xml(a[j][1],get(v,a[j][1],none),none) if x!=""{old←←←x cols←←←a[j][0]}}} added→→→n}
                 lines←←←bytes("<row r=\""+str(row+1)+"\""+slice(tag,4)+join(ordered(old,cols))+"</row>")
             }
             i=_find(d,"<row",end-1,stop)
@@ -458,7 +458,7 @@ struct _book{
     }
     rewrite now ↓{
         d=_plain(fetch(main),"workbook") k=_plain(fetch(links),"Relationships") c=_plain(fetch("[Content_Types].xml"),"Types")
-        while i:0→len(order){id=order[i] if _in(id,set(now))=0{  // 已删除
+        while i:0→len(order){id=order[i] if _in(id,set(now))==false{  // 已删除
             s=sheets[id] discard(s.part) discard(dirname(s.part)+"/_rels/"+basename(s.part)+".rels")
             k=_without(k,"Relationship","Id",s.link) c=_without(c,"Override","PartName","/"+s.part) sheets[id]=none
         }}

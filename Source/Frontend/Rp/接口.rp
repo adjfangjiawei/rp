@@ -42,6 +42,15 @@ namespace compiler {
     }
 
     // [内容]，不能打开时为 []，不是 UTF-8 时为 [之前的内容,行,列]
+    // 目录中的各个名字，按目录迭代的次序（不排序），读不到时为空
+    std::vector<std::string> rawfiles(const std::string& path) {
+        std::error_code problem;
+        std::vector<std::string> result;
+        std::filesystem::directory_iterator it(path, problem);
+        for (; !problem && it != std::filesystem::directory_iterator(); it.increment(problem)) result.push_back(it->path().filename().string());
+        return result;
+    }
+
     std::vector<std::string> readsource(const std::string& path) {
         std::ifstream file(path, std::ios::binary);
         if (!file) return {};
@@ -429,5 +438,5 @@ namespace compiler {
     }
 
 }
-exportrp compiler::arguments, compiler::readsource, compiler::folder, compiler::report, compiler::cppblock, compiler::cppexports, compiler::cppmember, compiler::cppwrap, compiler::cppvalue, compiler::cpptext, compiler::cppidentity, compiler::cppname, compiler::cppform, compiler::cpppart, compiler::cppsetpart, compiler::cppcall, compiler::cppspecialize, compiler::foreigncall, compiler::librarycall, compiler::isstruct, compiler::isenum, compiler::isforeign, compiler::structname, compiler::foreignname, compiler::foreignid, compiler::vtypename, compiler::hosttext, compiler::hostequal, compiler::memberof, compiler::enumof, compiler::enuminfo, compiler::structof, compiler::structvalue, compiler::metaval, compiler::metainfo, compiler::watchedof, compiler::valfirst, compiler::ismapped, compiler::samehandle, compiler::bytesplice, compiler::byteset, compiler::bytefind, compiler::setof, compiler::tupleof, compiler::varkind, compiler::identityof, compiler::intval, compiler::dblval, compiler::boolval, compiler::strval, compiler::arrsize, compiler::arritem, compiler::objkey, compiler::structfields, compiler::mkarray, compiler::mkobj, compiler::setfirst, compiler::arrpush, compiler::objset, compiler::mkstruct, compiler::structset, compiler::hostbytes, compiler::cppwatch;
+exportrp compiler::arguments, compiler::rawfiles, compiler::readsource, compiler::folder, compiler::report, compiler::cppblock, compiler::cppexports, compiler::cppmember, compiler::cppwrap, compiler::cppvalue, compiler::cpptext, compiler::cppidentity, compiler::cppname, compiler::cppform, compiler::cpppart, compiler::cppsetpart, compiler::cppcall, compiler::cppspecialize, compiler::foreigncall, compiler::librarycall, compiler::isstruct, compiler::isenum, compiler::isforeign, compiler::structname, compiler::foreignname, compiler::foreignid, compiler::vtypename, compiler::hosttext, compiler::hostequal, compiler::memberof, compiler::enumof, compiler::enuminfo, compiler::structof, compiler::structvalue, compiler::metaval, compiler::metainfo, compiler::watchedof, compiler::valfirst, compiler::ismapped, compiler::samehandle, compiler::bytesplice, compiler::byteset, compiler::bytefind, compiler::setof, compiler::tupleof, compiler::varkind, compiler::identityof, compiler::intval, compiler::dblval, compiler::boolval, compiler::strval, compiler::arrsize, compiler::arritem, compiler::objkey, compiler::structfields, compiler::mkarray, compiler::mkobj, compiler::setfirst, compiler::arrpush, compiler::objset, compiler::mkstruct, compiler::structset, compiler::hostbytes, compiler::cppwatch;
 }

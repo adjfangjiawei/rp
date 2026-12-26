@@ -83,7 +83,7 @@ struct 表{
     ↑ 删条件 条件 ↓{
         行=载入() 新=[]
         i=0
-        while i<len(行) { if 条件.call(行[i])=0 { 新←←←行[i] } i↑ }
+        while i<len(行) { if 条件.call(行[i])==false { 新←←←行[i] } i↑ }
         存(新)
     }
     // 字段等于值的记录有多少条

@@ -472,7 +472,7 @@ namespace library {
         return status == network::Status::Timeout ? rp::value(0) : rp::value::bytes(data);
     }
     void _unread(std::int64_t id, const rp::value& x) { network::unread(id, contentOf(x)); }
-    int _send(std::int64_t id, const rp::value& x, double timeout) { return network::send(id, contentOf(x), timeout); }
+    bool _send(std::int64_t id, const rp::value& x, double timeout) { return network::send(id, contentOf(x), timeout); }
     // 有内容可读的各个编号
     std::vector<long long> _wait(const std::vector<long long>& ids, double timeout) { return network::wait(ids, timeout); }
     void _close(std::int64_t id) { network::close(id); }
@@ -520,7 +520,7 @@ query x ↓,r ↑{
 parseurl url ↓,r ↑{
     _text(url) url=split(url,"#")[0]
     k=find(url,"://") scheme="http" if k!=none{scheme=lower(slice(url,0,k)) url=slice(url,k+3)}
-    if _in(scheme,{"http","https"})=0{error("只支持 http 和 https，不能是 '"+scheme+"'")}
+    if _in(scheme,{"http","https"})==false{error("只支持 http 和 https，不能是 '"+scheme+"'")}
     a=array(url) while (i<len(a))&&(get(a,i)!="/")&&(get(a,i)!="?"){i↑}
     host=slice(url,0,i) path=_quoteurl(slice(url,i),_safeurl()) if starts(path,"/")==false{path="/"+path}
     port=80 if scheme="https"{port=443}
@@ -540,7 +540,7 @@ struct 连接{
     ↑
     id=0
     ↑ attach n ↓{id=n}
-    (←←←) x ↓{if id=0{error("还没有连接")} if _send(id,x,timeout)=0{error("无法发送，连接已断开或超时")}}
+    (←←←) x ↓{if id=0{error("还没有连接")} if _send(id,x,timeout)==false{error("无法发送，连接已断开或超时")}}
     (→→→) r ↑{
         if id=0{error("还没有连接")}
         r=_receive(id,65536,timeout) if r==0{error("等待 "+str(timeout)+" 秒后仍没有收到内容")}
@@ -711,7 +711,7 @@ fetch url ↓,options ↓,r ↑{
         x=_dial(replace(replace(u.host,"[",""),"]",""),u.port,u.scheme=="https",timeout)
         if type(x)="字符串"{error("无法连接 "+host+"："+x)}
         send=merge({"host":host,"user-agent":"rp","accept":"*/*","accept-encoding":"identity","connection":"close"},headers)
-        size=0 if sent{size=len(bytes(body))} if sent+_in(method,{"POST","PUT","PATCH"}){send["content-length"]=size}
+        size=0 if sent{size=len(bytes(body))} if sent&&_in(method,{"POST","PUT","PATCH"}){send["content-length"]=size}
         id=x[0] _send(id,method+" "+u.path+" HTTP/1.1\r\n"+_headers(send)+"\r\n",timeout) if sent{_send(id,body,timeout)}
         m=_http() m.response=1 m.bodyless=method=="HEAD"
         while (m.ready==0)&&(m.bad==""){
@@ -733,13 +733,13 @@ fetch url ↓,options ↓,r ↑{
     }
 }
 post url ↓,x ↓,r ↑{r=fetch(url,{"body":x})}
-download url ↓,path ↓{x=fetch(url) if x.ok()=0{error("无法下载 "+url+"，状态为 "+str(x.status))} write(path,x.body)}
+download url ↓,path ↓{x=fetch(url) if x.ok()==false{error("无法下载 "+url+"，状态为 "+str(x.status))} write(path,x.body)}
 
 // ---- 服务端 ----
 
 reply status ↓,x ↓,r ↑{r=reply(status,x,{})}
 reply status ↓,x ↓,headers ↓,r ↑{
-    _integer(status) if (100<=status<1000)=0{error("状态应为三位数")}
+    _integer(status) if (100<=status<1000)==false{error("状态应为三位数")}
     r=响应() r.status=status _content(x,kind,body) r.headers=merge({"content-type":kind},headers) r.body=body
 }
 redirect url ↓,r ↑{r=reply(302,"",{"location":_quoteurl(url,_safeurl())})}
@@ -750,7 +750,7 @@ mime path ↓,r ↑{
 // 目录 folder 中的文件作为响应，path 来自请求，不能用 .. 离开这个目录
 sendfile folder ↓,path ↓,r ↑{
     p=split(path,"/") if last(p)=""{p→→ p←←←"index.html"}
-    good=0 if set(p)*{"",".",".."}=={,}{path=folder+"/"+join(p,"/") if has(path,chr(0))=0{good=isfile(path)}}
+    good=0 if set(p)*{"",".",".."}=={,}{path=folder+"/"+join(p,"/") if has(path,chr(0))==false{good=isfile(path)}}
     if good{r=reply(200,readbytes(path),{"content-type":mime(path)})} else{r=reply(404,"没有这个文件")}
 }
 
@@ -799,12 +799,12 @@ struct 网站{
         q=请求() q.method=a[0] q.path=_unquote(p[0]) q.query=query(join(p←←1,"?")) q.headers=h q.body=clients[k].body
         close=(lower(get(h,"connection",""))=="close")||(last(a)=="HTTP/1.0") clients[k].next()
         r=route(q) if log{print format("{} {} {}",[q.method,q.path,r.status])}
-        if keep(k,r){clients[k].active=9999999999} else{if (_reply(int(k),q.method,close,r)==0)||close{drop(k)}}
+        if keep(k,r){clients[k].active=9999999999} else{if (_reply(int(k),q.method,close,r)==false)||close{drop(k)}}
     }
     keep k ↓,x ↓,r ↑{r=0}  // 供 界面.rp 重写：连接留下来，以后再发送
     route q ↓,r ↑{
         p=split(q.path,"/") name=get(p,1,"") if name=""{name="index"} q.rest=join(p←←2,"/")
-        if callable(name)=0{q.rest=join(p←←1,"/") name="other"}
+        if callable(name)==false{q.rest=join(p←←1,"/") name="other"}
         if callable(name){r=perform(name,q)} else{r=reply(404,"没有这个页面")}
     }
     callable name ↓,r ↑{r=false m=get(members,name) if m!=none{if starts(name,"(")=false{r=has(m,"params")&&(m.public==true)}}}

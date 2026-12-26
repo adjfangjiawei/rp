@@ -40,7 +40,7 @@ trim s ↓,r ↑{r=rtrim(ltrim(s))}
 
 split s ↓,r ↑{
     _text(s) c=array(s+" ") r=[] part=[]
-    while i:0→len(c){if _blank(c[i])==0{part←←←c[i]} else len(part){r←←←join(part) part=;}}
+    while i:0→len(c){if _blank(c[i])==false{part←←←c[i]} else len(part){r←←←join(part) part=;}}
 }
 split s ↓,sep ↓,r ↑{if type(s)="字节"{r=_splitbytes(s,sep)} else{r=_splittext(s,sep)}}
 _splitbytes s ↓,sep ↓,r ↑{

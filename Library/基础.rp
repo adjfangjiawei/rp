@@ -172,7 +172,7 @@ namespace library {
     }
     rp::value keys(const rp::value& x) { return members(x, true); }
     rp::value values(const rp::value& x) { return members(x, false); }
-    int _has(const rp::value& x, std::string_view k) {
+    bool _has(const rp::value& x, std::string_view k) {
         if (!x.isObject()) reject("对象", x);
         return x.has(k);
     }
@@ -703,6 +703,10 @@ namespace library {
                 const LexSeg& seg = segs[i];
                 k = seg.kind;
                 std::string t = seg.text;
+                if (i == 0 && t.rfind("\xEF\xBB\xBF", 0) == 0) {  // 跳过 BOM，与 C++ 词法器一致
+                    t = t.substr(3);
+                    if (t.empty()) { ++i; continue; }
+                }
                 std::int64_t at = line, from = column;
                 ++i;
                 if (k == "空") {

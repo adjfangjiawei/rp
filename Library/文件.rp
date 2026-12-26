@@ -255,7 +255,7 @@ exportrp library::stat, library::files, library::removeFile as delete, library::
 }
 
 exists path ↓,r ↑{r=stat(path)!=none}
-_kind path ↓,kind ↓,r ↑{s=stat(path) if s!=none{r=s.type==kind}}
+_kind path ↓,kind ↓,r ↑{r=false s=stat(path) if s!=none{r=s.type==kind}}
 isfile path ↓,r ↑{r=_kind(path,"文件")}
 isdir path ↓,r ↑{r=_kind(path,"目录")}
 filesize path ↓,r ↑{s=stat(path) if s=none{error("文件 '"+path+"' 不存在")} r=s.size}
@@ -292,7 +292,7 @@ mmap path ↓,r ↑{
     r=_map(path)
     if _isbook(path){
         k=_identity(path)
-        if has(books,k)=0{books[k]=_openbook(path,r,1)}
+        if has(books,k)==false{books[k]=_openbook(path,r,1)}
         r=books[k]
     }
 }

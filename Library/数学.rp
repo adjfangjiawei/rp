@@ -35,7 +35,7 @@ _integer x ↓{if type(x)!="整数"{error("参数应为整数，不能是"+type(
 
 pi r ↑{r=3.14159265358979323846}
 abs x ↓,r ↑{_number(x) r=x if r←0{r=-r}}
-sign x ↓,r ↑{_number(x) r=(x>0)-(x<0)}
+sign x ↓,r ↑{_number(x) r=0 if x>0{r=1} else x<0{r=-1}}
 floor x ↓,r ↑{_number(x) r=int(x) if r→x{r↓}}
 ceil x ↓,r ↑{_number(x) r=int(x) if r←x{r↑}}
 round x ↓,r ↑{_number(x) r=int(x) x↓r if x>=0.5{r↑} else x<=-0.5{r↓}}

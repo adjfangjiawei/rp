@@ -4,6 +4,12 @@
 nodes=[]
 files=[]           // 用到的各个文件 [路径,内容]，第一个是主程序
 loaded={}          // 各个模块 [结构体,变量]，键为文件的实际路径，正在解析时为 none
+named={}           // 命名的模块：全名到结构体编号，可由多个文件共同声明
+namedvar={}        // 根模块的全名到保存实例的变量
+views={}           // 已生成“子模块实例”取值的变量
+modpath={}         // 结构体编号到模块的全名（具名模块才有）
+removed={}         // 被 unimport 失效的名字：[作用域][名字]
+removedpaths={}    // 被 unimport 失效的全名，如 hello.hello：[作用域][全名]
 pending=[]         // 建立各个模块的语句，被依赖的在前
 project=[]         // 项目中的其他文件，不必写 import
 trouble=none       // 第一个错误 [文件,行,列,原因]

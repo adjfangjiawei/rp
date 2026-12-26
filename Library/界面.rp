@@ -17,7 +17,7 @@ struct 元素{
     self r ↑{r=元素() r.tag=tag r.attributes=attributes r.items=items r.picture=picture}
     // 改变样式后的元素，如 {"color":"red","width":200}，数字以像素为单位
     ↑ style x ↓,r ↑{
-        a=pairs(x) s=get(attributes,"style","") while i:0→len(a){v=a[i][1] if _in(type(v),{"整数","浮点数"})&&has({"opacity":1,"flex":1,"font-weight":1,"line-height":1,"z-index":1},a[i][0])==0{v=str(v)+"px"} s=s+a[i][0]+":"+str(v)+";"}
+        a=pairs(x) s=get(attributes,"style","") while i:0→len(a){v=a[i][1] if _in(type(v),{"整数","浮点数"})&&has({"opacity":1,"flex":1,"font-weight":1,"line-height":1,"z-index":1},a[i][0])==false{v=str(v)+"px"} s=s+a[i][0]+":"+str(v)+";"}
         r=self() r.attributes.style=s
     }
 }
@@ -77,24 +77,24 @@ _quotehtml s ↓,r ↑{r=replace(replace(replace(replace(str(s),"&","&amp;"),"<"
 struct _screen↑网站{
     app; known={}; streams=[]; images={}; older={}; title="rp"; local=1; problem=""; shown=none; pinged=0
     ↑ prepare x ↓,options ↓{app=x known=x.form().members title=str(get(options,"title",x.name())) local=_in(get(options,"host","127.0.0.1"),{"127.0.0.1","localhost"})}
-    public name ↓,call ↓,r ↑{r=false m=get(known,name) if m!=none{r=(m.public==true)&&((has(m,"params")!=0)==call)&&(starts(name,"(")==false)}}
+    public name ↓,call ↓,r ↑{r=false m=get(known,name) if m!=none{r=(m.public==true)&&(has(m,"params")==call)&&(starts(name,"(")==false)}}
 
     // 元素的 HTML。x 是相连的变量的值
     html e ↓,r ↑{
         if type(e)!="元素"{r=_quotehtml(e)} else{
             t=e.attributes inside="" v=get(t,"data-set")
             if v!=none{
-                x=0 if public(v,0){x=app.member(v)} else{problem="没有公有的变量 '"+v+"'"} kind=get(t,"type","")
+                x=0 if public(v,false){x=app.member(v)} else{problem="没有公有的变量 '"+v+"'"} kind=get(t,"type","")
                 if e.tag="select"{while i:0→len(e.items){if e.items[i].attributes.value=str(x){e.items[i].attributes.selected=""}}} else kind="checkbox"{if x{t.checked=""}} else{
                     if (type(x)=="整数")&&(kind!="number")&&(kind!="range"){if x=0{x=""}}  // 还没有赋值
                     if e.tag="textarea"{inside=_quotehtml(x)} else{t.value=x}
                 }
             }
-            if get(t,"data-call")!=none{if public(t["data-call"],1)=0{problem="没有公有的函数 '"+t["data-call"]+"'"}}
+            if get(t,"data-call")!=none{if public(t["data-call"],true)==false{problem="没有公有的函数 '"+t["data-call"]+"'"}}
             if e.picture!=none{k=str(crc32(e.picture))+".png" images[k]=e.picture t.src="image/"+k}
             a=pairs(t) while i:0→len(a){a[i]=" "+a[i][0]+"=\""+_quotehtml(a[i][1])+"\""}
             part=[inside] while i:0→len(e.items){part←←←html(e.items[i])}
-            r="<"+e.tag+join(a)+">" if _in(e.tag,{"input","img","br","hr"})=0{r=r+join(part)+"</"+e.tag+">"}
+            r="<"+e.tag+join(a)+">" if _in(e.tag,{"input","img","br","hr"})==false{r=r+join(part)+"</"+e.tag+">"}
         }
     }
     attempt f ↓,args ↓,r ↑{
@@ -109,8 +109,8 @@ struct _screen↑网站{
     text r ↑{r=str({"html":shown,"error":problem})}
     event x ↓{
         if has(x,"call"){
-            if public(x.call,1){args=[] if has(x,"arg"){args=[x.arg]} attempt(app.member(x.call),args)}
-        } else public(str(get(x,"set")),0){
+            if public(x.call,true){args=[] if has(x,"arg"){args=[x.arg]} attempt(app.member(x.call),args)}
+        } else public(str(get(x,"set")),false){
             v bind app.member(x.set) y=x.value
             if type(y)="布尔值"{y=int(y)} else type(v)!="字符串"{y=number(y)} if y!=none{v=y}
         }
