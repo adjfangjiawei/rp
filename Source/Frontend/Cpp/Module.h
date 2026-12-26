@@ -8,7 +8,9 @@
 #include <vector>
 
 // rp 模块语法（文档第 12 节）：真词法/语法解析（不是字符串查找）、导入解析、可见性检查、
-// 逆依赖预编译缓存键与接口。只管模块本身的特性；函数体与语句的代码生成不在本文件。
+// 逆依赖预编译缓存键与接口。只实现模块机制本身（import/unimport/module 与成员声明
+// 的名字、种类与导出标志）；函数体、变量初值、结构体/枚举内部、语句、表达式等其它
+// 语言特性不在本文件实现，解析时只跳读其边界。
 namespace rp::modules {
 
     struct Location {
@@ -107,7 +109,7 @@ namespace rp::modules {
         std::map<std::filesystem::path, std::string> keys;
 
         std::filesystem::path canonical(const std::filesystem::path& path) const;
-        ResolvedFile& loadParsed(const std::filesystem::path& canonicalPath, const Location& location, bool isMain, const std::string& display);
+        ResolvedFile& loadParsed(const std::filesystem::path& canonicalPath, const Location& location, const std::string& display);
         void resolveFile(const std::filesystem::path& canonicalPath, const Location& location);
         void processImport(ResolvedFile& file, const ImportRequest& request);
         void processUnimport(ResolvedFile& file, const UnimportRequest& request);
