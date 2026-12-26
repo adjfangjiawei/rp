@@ -28,9 +28,31 @@ namespace rp::modules {
         std::string full;                                        // 如 std.hello
         std::map<std::string, std::string> children;             // 子模块名 -> 全名
         std::map<std::string, bool> childExported;               // 子模块是否被 ↑ 导出
+        std::map<std::string, Location> childDeclLocations;      // 子模块首次声明位置（导出冲突与导出链诊断用）
         std::set<std::filesystem::path> files;                   // 写了它的文件
         int declLine = 1;
         int declCol = 1;
+    };
+
+    // 把一次子模块声明合并进父模块：同一子模块在多文件以不同导出标志声明时在合并点报错，
+    // 不再按“或”静默合并。declaration 为本次声明位置。
+    void mergeChildModule(NamedModule& module, const std::string& childName, const std::string& childFull, bool exported,
+                          const Location& declaration);
+
+    // 单个文件内的一次子模块声明记录（进接口与内容键，与全局合并结果分离，避免加载顺序污染）
+    struct DeclaredChild {
+        std::string full;
+        bool exported = false;
+        int line = 1;
+        int col = 1;
+    };
+
+    // 单个文件内对一个命名模块的声明记录
+    struct DeclaredModule {
+        std::string full;
+        int line = 1;
+        int col = 1;
+        std::map<std::string, DeclaredChild> children;
     };
 
     struct ImportRequest {
@@ -57,6 +79,7 @@ namespace rp::modules {
         std::string source;
         std::string contentHash;                                                    // 源文本内容哈希（接口缓存定位）
         std::vector<Action> actions;                                        // import/unimport 按出现顺序
+        std::vector<DeclaredModule> declared;                               // 本文件 module 声明（进入接口/内容键）
         std::vector<std::filesystem::path> directDeps;                      // 解析出的直接依赖文件
         std::string key;                                                    // 预编译缓存键（resolve 后计算）
     };
@@ -65,6 +88,13 @@ namespace rp::modules {
         std::string content;          // 源码内容哈希（接口定位键）
         unsigned long long size = 0;
         unsigned long long mtime = 0;
+    };
+
+    // 一个目录的持久发现映射：指纹（全部 .rp 的文件名+size+mtime）与 根模块名->声明文件 列表。
+    // 指纹不变时直接用映射定位候选文件，不重扫目录、不 peek 源码；指纹变化才重扫且只 peek 模块声明。
+    struct DirectoryMap {
+        std::string fingerprint;
+        std::map<std::string, std::vector<std::filesystem::path>> roots;
     };
 
     struct Binding {
@@ -104,6 +134,9 @@ namespace rp::modules {
         std::map<std::filesystem::path, std::string> keys;
         std::map<std::string, CacheIndexEntry> interfaceIndex;
         bool interfaceIndexLoaded = false;
+        std::map<std::filesystem::path, DirectoryMap> directoryMaps;
+        bool directoryMapsLoaded = false;
+        std::vector<std::filesystem::path> resolvingStack;   // 互导时的环路径按此报告
 
         std::filesystem::path canonical(const std::filesystem::path& path) const;
         ResolvedFile& loadParsed(const std::filesystem::path& canonicalPath, const Location& location, const std::string& display);
@@ -114,9 +147,24 @@ namespace rp::modules {
         void validatePublicChain(const std::vector<std::string>& parts, const Location& location) const;
         std::vector<std::filesystem::path> collectNamedFiles(const std::string& full) const;
         void attachModuleFile(const std::string& dotted, const std::filesystem::path& file);
+        void ensureInterfaceIndexLoaded();
+        void ensureDirectoryMapsLoaded();
+        void persistDirectoryMaps();
     };
 
     // 模块文件的缓存目录：$RP_MODULE_CACHE，否则 $XDG_CACHE_HOME/rp/modules 或 ~/.cache/rp/modules
     std::filesystem::path cacheDirectory();
+
+    // 缓存输出的咨询锁（flock）：持有期间同输出的写入串行化，进程退出自动释放。锁文件为 <输出>.lock。
+    class FileLock {
+      public:
+        explicit FileLock(const std::filesystem::path& lockPath);
+        ~FileLock();
+        FileLock(const FileLock&) = delete;
+        FileLock& operator=(const FileLock&) = delete;
+
+      private:
+        int fd = -1;
+    };
 
 }  // namespace rp::modules

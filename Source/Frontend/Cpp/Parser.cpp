@@ -86,6 +86,14 @@ namespace rp::modules {
             out.actions.push_back(std::move(action));
         }
 
+        // 本文件对某个模块的声明记录在 out.declared 里的下标（没有则新建）
+        size_t declaredIndex(const std::string& full) const {
+            for (size_t i = 0; i < out.declared.size(); ++i) {
+                if (out.declared[i].full == full) return i;
+            }
+            return out.declared.size();
+        }
+
         void parseModuleDecl(bool exported, const std::string& parentPath) {
             ++pos;  // module
             const Token nameToken = take();
@@ -96,11 +104,26 @@ namespace rp::modules {
             module.files.insert(out.path);
             module.declLine = nameToken.location.line;
             module.declCol = nameToken.location.col;
+            size_t self = declaredIndex(full);
+            if (self == out.declared.size()) {
+                out.declared.push_back({full, nameToken.location.line, nameToken.location.col, {}});
+                self = out.declared.size() - 1;
+            } else {
+                out.declared[self].line = nameToken.location.line;
+                out.declared[self].col = nameToken.location.col;
+            }
             if (!parentPath.empty()) {
-                NamedModule& parent = named[parentPath];
-                parent.children[nameToken.text] = full;
-                const auto it = parent.childExported.find(nameToken.text);
-                parent.childExported[nameToken.text] = exported || (it != parent.childExported.end() && it->second);
+                // 全局合并：导出标志不一致在这里报错（mergeChildModule）；本文件记录跟随本次声明
+                mergeChildModule(named[parentPath], nameToken.text, full, exported, nameToken.location);
+                size_t parent = declaredIndex(parentPath);
+                if (parent == out.declared.size()) {
+                    out.declared.push_back({parentPath, nameToken.location.line, nameToken.location.col, {}});
+                    parent = out.declared.size() - 1;
+                }
+                auto& children = out.declared[parent].children;
+                if (!children.count(nameToken.text)) {
+                    children[nameToken.text] = {full, exported, nameToken.location.line, nameToken.location.col};
+                }
             }
             parseItems(Context::ModuleBlock, full);
             expectSymbol("}");

@@ -3,9 +3,16 @@
 #include "Lexer.h"
 #include "Parser.h"
 
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
+
 #include <algorithm>
+#include <atomic>
+#include <cerrno>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <functional>
 #include <optional>
 #include <cstdlib>
@@ -39,11 +46,6 @@ namespace rp::modules {
             return parts;
         }
 
-        std::string readAll(const std::filesystem::path& path) {
-            std::ifstream input(path, std::ios::binary);
-            return {std::istreambuf_iterator<char>(input), {}};
-        }
-
         uint64_t fnvMix(uint64_t hash, const std::string& text) {
             for (const unsigned char c : text) {
                 hash ^= c;
@@ -58,7 +60,23 @@ namespace rp::modules {
             return buffer;
         }
 
-        std::string configHashHex() { return fnvHex(fnvMix(14695981039346656037ULL, "rp-module-interface-v2|rpc-2")); }
+        std::string configHashHex() { return fnvHex(fnvMix(14695981039346656037ULL, "rp-module-interface-v3|rpc-2")); }
+
+        std::filesystem::path configCacheDir() { return cacheDirectory() / configHashHex(); }
+
+        std::string describeLocation(const Location& location) {
+            return location.file + ":" + std::to_string(location.line) + ":" + std::to_string(location.col);
+        }
+
+        unsigned long long statMtimeTicks(const std::filesystem::path& path, uint64_t* sizeOut = nullptr) {
+            std::error_code error;
+            if (sizeOut) {
+                const auto size = std::filesystem::file_size(path, error);
+                *sizeOut = error ? 0 : (uint64_t)size;
+            }
+            const auto written = std::filesystem::last_write_time(path, error);
+            return error ? 0ULL : (unsigned long long)written.time_since_epoch().count();
+        }
 
         bool readTextFile(const std::filesystem::path& path, std::string& out) {
             std::ifstream input(path, std::ios::binary);
@@ -67,10 +85,13 @@ namespace rp::modules {
             return true;
         }
 
-        bool writeAtomic(const std::filesystem::path& path, const std::string& content) {
+        // 调用方须已持 FileLock(path + ".lock")；临时文件带 pid+计数，rename 原子替换
+        bool writeAtomicUnlocked(const std::filesystem::path& path, const std::string& content) {
             std::error_code error;
             std::filesystem::create_directories(path.parent_path(), error);
-            const std::filesystem::path temp(path.string() + ".tmp");
+            static std::atomic<unsigned long long> counter{0};
+            const std::filesystem::path temp(path.string() + ".tmp." + std::to_string(::getpid()) + "." +
+                                             std::to_string(counter.fetch_add(1)));
             {
                 std::ofstream output(temp, std::ios::binary | std::ios::trunc);
                 if (!output) return false;
@@ -91,97 +112,176 @@ namespace rp::modules {
             return true;
         }
 
+        bool writeAtomic(const std::filesystem::path& path, const std::string& content) {
+            try {
+                FileLock lock(path.string() + ".lock");  // 每输出咨询锁：并发写同输出时串行化
+                return writeAtomicUnlocked(path, content);
+            } catch (...) {
+                return false;
+            }
+        }
+
         struct NamedDecl {
             std::string full;
             int line = 1;
             int col = 1;
-            std::map<std::string, std::string> children;
-            std::map<std::string, bool> exported;
+            std::map<std::string, DeclaredChild> children;
         };
 
         struct InterfaceData {
             std::string stem;
             std::string content;
-            std::string ledgerContent;
             uint64_t size = 0;
             unsigned long long mtime = 0;
             std::vector<NamedDecl> modules;
             std::vector<Action> actions;
         };
 
-        std::string serializeInterface(const ParsedFile& parsed, const std::map<std::string, NamedModule>& named,
-                                       const std::string& contentHash, uint64_t size, unsigned long long mtime) {
-            std::string body = "rp-module-interface 2\nconfig " + configHashHex() + "\ncontent " + contentHash + "\nstem " + parsed.stem +
-                               "\nledger " + std::to_string(size) + " " + std::to_string(mtime) + " " + contentHash + "\n";
-            for (const auto& [full, module] : named) {
-                if (!module.files.count(parsed.path)) continue;
+        // 接口 v3 分段格式：头段（版本/配置/内容/账本/索引条数）→索引段（每条记录的
+        //  kind/key/偏移/长度/校验，索引段整体校验）→记录段（module/action 各一行）。
+        // 读取走三阶段：头校验→索引校验→按索引偏移逐条读记录，不再整文件切行解析。
+        std::string serializeInterface(const ParsedFile& parsed, const std::string& contentHash, uint64_t size, unsigned long long mtime) {
+            std::vector<std::string> records;
+            for (const DeclaredModule& decl : parsed.declared) {
                 std::string children;
-                for (const auto& [childName, childFull] : module.children) {
+                for (const auto& [childName, child] : decl.children) {
                     if (!children.empty()) children += ",";
-                    children += childName + "=" + childFull + ":" + (module.childExported.at(childName) ? "1" : "0");
+                    children += childName + "=" + child.full + ":" + (child.exported ? "1" : "0") + ":" + std::to_string(child.line) + ":" +
+                                std::to_string(child.col);
                 }
                 if (children.empty()) children = "-";
-                body += "module " + full + " " + std::to_string(module.declLine) + " " + std::to_string(module.declCol) + " " + children + "\n";
+                records.push_back("module " + decl.full + " " + std::to_string(decl.line) + " " + std::to_string(decl.col) + " " + children);
             }
-            for (const auto& action : parsed.actions) {
+            for (const Action& action : parsed.actions) {
                 if (action.isImport) {
-                    body += "action import " + std::to_string(action.import.location.line) + " " + std::to_string(action.import.location.col) + " " +
-                            (action.import.bindName.empty() ? "-" : action.import.bindName) + " " +
-                            joinParts(action.import.parts, action.import.parts.size()) + "\n";
+                    records.push_back("action import " + std::to_string(action.import.location.line) + " " +
+                                      std::to_string(action.import.location.col) + " " +
+                                      (action.import.bindName.empty() ? "-" : action.import.bindName) + " " +
+                                      joinParts(action.import.parts, action.import.parts.size()));
                 } else {
-                    body += "action unimport " + std::to_string(action.unimport.location.line) + " " + std::to_string(action.unimport.location.col) + " " +
-                            joinParts(action.unimport.parts, action.unimport.parts.size()) + "\n";
+                    records.push_back("action unimport " + std::to_string(action.unimport.location.line) + " " +
+                                      std::to_string(action.unimport.location.col) + " " +
+                                      joinParts(action.unimport.parts, action.unimport.parts.size()));
                 }
             }
-            return body + "checksum " + fnvHex(fnvMix(14695981039346656037ULL, body)) + "\n";
+            std::vector<std::string> checksums;
+            for (const std::string& record : records) checksums.push_back(fnvHex(fnvMix(14695981039346656037ULL, record + "\n")));
+
+            std::string header;
+            header += "rp-module-interface 3\nconfig " + configHashHex() + "\ncontent " + contentHash + "\nstem " + parsed.stem +
+                      "\nledger " + std::to_string(size) + " " + std::to_string(mtime) + " " + contentHash + "\nindex " +
+                      std::to_string(records.size()) + "\n";
+            const std::string checksumLine = "index-checksum 0000000000000000\n";
+            const std::string recordsLine = "records\n";
+            const size_t moduleCount = parsed.declared.size();
+            auto indexLine = [&](size_t i, uint64_t offset) {
+                if (i < moduleCount) {
+                    return "module " + parsed.declared[i].full + " " + std::to_string(offset) + " " +
+                           std::to_string(records[i].size() + 1) + " " + checksums[i] + "\n";
+                }
+                return "action " + std::to_string(i - moduleCount) + " " + std::to_string(offset) + " " +
+                       std::to_string(records[i].size() + 1) + " " + checksums[i] + "\n";
+            };
+            std::vector<uint64_t> offsets(records.size(), 0);
+            for (int iteration = 0; iteration < 32; ++iteration) {
+                uint64_t position = header.size() + checksumLine.size() + recordsLine.size();
+                for (size_t i = 0; i < records.size(); ++i) position += indexLine(i, offsets[i]).size();
+                std::vector<uint64_t> next(records.size(), 0);
+                uint64_t current = position;
+                for (size_t i = 0; i < records.size(); ++i) {
+                    next[i] = current;
+                    current += records[i].size() + 1;
+                }
+                if (next == offsets) break;
+                offsets = next;
+            }
+            std::string indexSection;
+            for (size_t i = 0; i < records.size(); ++i) indexSection += indexLine(i, offsets[i]);
+            const std::string consumed = header + indexSection;
+            std::string text = consumed + "index-checksum " + fnvHex(fnvMix(14695981039346656037ULL, consumed)) + "\n" + recordsLine;
+            for (const std::string& record : records) text += record + "\n";
+            return text;
         }
 
-        bool parseInterface(const std::string& text, InterfaceData& data) {
-            const size_t cpos = text.rfind("\nchecksum ");
-            if (cpos == std::string::npos) return false;
-            const std::string body = text.substr(0, cpos + 1);
-            std::string expect;
-            {
-                std::istringstream tail(text.substr(cpos + 1));
-                std::string word;
-                if (!(tail >> word >> expect)) return false;
-            }
-            if (fnvHex(fnvMix(14695981039346656037ULL, body)) != expect) return false;
-            std::vector<std::string> lines;
-            {
-                std::istringstream input(body);
-                std::string line;
-                while (std::getline(input, line)) {
-                    if (!line.empty()) lines.push_back(line);
-                }
-            }
-            if (lines.size() < 5 || lines[0] != "rp-module-interface 2") return false;
-            const auto splitLine = [](const std::string& line) {
+        bool readInterface(const std::filesystem::path& path, InterfaceData& data) {
+            std::ifstream input(path, std::ios::binary);
+            if (!input) return false;
+            data = InterfaceData{};
+            const auto splitLine = [](const std::string& textline) {
                 std::vector<std::string> parts;
-                std::istringstream ss(line);
+                std::istringstream ss(textline);
                 std::string w;
                 while (ss >> w) parts.push_back(w);
                 return parts;
             };
+            std::string consumed;
+            std::string line;
+            auto nextLine = [&]() {
+                if (!std::getline(input, line)) return false;
+                if (!line.empty() && line.back() == '\r') line.pop_back();
+                consumed += line + "\n";
+                return true;
+            };
+            struct IndexEntry {
+                bool module = false;
+                std::string key;
+                uint64_t offset = 0;
+                uint64_t length = 0;
+                std::string checksum;
+            };
+            std::vector<IndexEntry> entries;
             try {
-                const auto config = splitLine(lines[1]);
+                if (!nextLine() || line != "rp-module-interface 3") return false;  // 阶段一：头
+                if (!nextLine()) return false;
+                const auto config = splitLine(line);
                 if (config.size() != 2 || config[0] != "config" || config[1] != configHashHex()) return false;
-                const auto content = splitLine(lines[2]);
+                if (!nextLine()) return false;
+                const auto content = splitLine(line);
                 if (content.size() != 2 || content[0] != "content") return false;
                 data.content = content[1];
-                const auto stemLine = splitLine(lines[3]);
+                if (!nextLine()) return false;
+                const auto stemLine = splitLine(line);
                 if (stemLine.size() != 2 || stemLine[0] != "stem") return false;
                 data.stem = stemLine[1];
-                const auto ledger = splitLine(lines[4]);
-                if (ledger.size() != 4 || ledger[0] != "ledger") return false;
+                if (!nextLine()) return false;
+                const auto ledger = splitLine(line);
+                if (ledger.size() != 4 || ledger[0] != "ledger" || ledger[3] != data.content) return false;
                 data.size = std::stoull(ledger[1]);
                 data.mtime = std::stoull(ledger[2]);
-                data.ledgerContent = ledger[3];
-                if (data.ledgerContent != data.content) return false;
-                for (size_t i = 5; i < lines.size(); ++i) {
-                    const auto t = splitLine(lines[i]);
-                    if (t.size() >= 2 && t[0] == "module") {
-                        if (t.size() != 5) return false;
+                if (!nextLine()) return false;
+                const auto index = splitLine(line);
+                if (index.size() != 2 || index[0] != "index") return false;
+                const unsigned long long count = std::stoull(index[1]);
+                for (unsigned long long i = 0; i < count; ++i) {  // 阶段二：索引
+                    if (!nextLine()) return false;
+                    const auto t = splitLine(line);
+                    if (t.size() != 5 || (t[0] != "module" && t[0] != "action")) return false;
+                    IndexEntry entry;
+                    entry.module = t[0] == "module";
+                    entry.key = t[1];
+                    entry.offset = std::stoull(t[2]);
+                    entry.length = std::stoull(t[3]);
+                    entry.checksum = t[4];
+                    entries.push_back(std::move(entry));
+                }
+                const std::string beforeChecksum = consumed;
+                if (!nextLine()) return false;
+                const auto checksum = splitLine(line);
+                if (checksum.size() != 2 || checksum[0] != "index-checksum" ||
+                    checksum[1] != fnvHex(fnvMix(14695981039346656037ULL, beforeChecksum)))
+                    return false;
+                if (!nextLine() || line != "records") return false;
+                for (const IndexEntry& entry : entries) {  // 阶段三：按偏移逐条读记录并验每条校验
+                    input.clear();
+                    input.seekg(static_cast<std::streamoff>(entry.offset));
+                    if (!input) return false;
+                    std::string record((size_t)entry.length, '\0');
+                    input.read(record.data(), (std::streamsize)entry.length);
+                    if (input.gcount() != (std::streamsize)entry.length) return false;
+                    if (fnvHex(fnvMix(14695981039346656037ULL, record)) != entry.checksum) return false;
+                    const auto t = splitLine(record);
+                    if (entry.module) {
+                        if (t.size() != 5 || t[0] != "module" || t[1] != entry.key) return false;
                         NamedDecl decl;
                         decl.full = t[1];
                         decl.line = std::stoi(t[2]);
@@ -190,15 +290,21 @@ namespace rp::modules {
                             size_t begin = 0;
                             while (begin < t[4].size()) {
                                 const size_t comma = t[4].find(',', begin);
-                                const std::string entry = t[4].substr(begin, comma == std::string::npos ? std::string::npos : comma - begin);
-                                const size_t eq = entry.find('=');
-                                const size_t colon = entry.rfind(':');
-                                if (eq == std::string::npos || colon == std::string::npos || colon <= eq + 1) return false;
-                                const char flag = entry.back();
-                                if (flag != '0' && flag != '1') return false;
-                                const std::string childName = entry.substr(0, eq);
-                                decl.children[childName] = entry.substr(eq + 1, colon - eq - 1);
-                                decl.exported[childName] = flag == '1';
+                                const std::string item = t[4].substr(begin, comma == std::string::npos ? std::string::npos : comma - begin);
+                                const size_t eq = item.find('=');
+                                const size_t c1 = item.find(':', eq);
+                                const size_t c2 = c1 == std::string::npos ? std::string::npos : item.find(':', c1 + 1);
+                                const size_t c3 = c2 == std::string::npos ? std::string::npos : item.find(':', c2 + 1);
+                                if (eq == std::string::npos || c1 == std::string::npos || c2 == std::string::npos || c3 == std::string::npos)
+                                    return false;
+                                const std::string flag = item.substr(c1 + 1, c2 - c1 - 1);
+                                if (flag != "0" && flag != "1") return false;
+                                DeclaredChild child;
+                                child.full = item.substr(eq + 1, c1 - eq - 1);
+                                child.exported = flag == "1";
+                                child.line = std::stoi(item.substr(c2 + 1, c3 - c2 - 1));
+                                child.col = std::stoi(item.substr(c3 + 1));
+                                decl.children[item.substr(0, eq)] = child;
                                 if (comma == std::string::npos) break;
                                 begin = comma + 1;
                             }
@@ -255,14 +361,190 @@ namespace rp::modules {
         }
 
         void writeIndex(const std::filesystem::path& path, const std::map<std::string, CacheIndexEntry>& index) {
-            std::string text;
-            for (const auto& [key, entry] : index) {
-                text += key + "\t" + entry.content + "\t" + std::to_string(entry.size) + "\t" + std::to_string(entry.mtime) + "\n";
+            try {
+                FileLock lock(path.string() + ".lock");
+                std::map<std::string, CacheIndexEntry> merged = readIndex(path);  // 锁内合并，避免并发进程丢条目
+                for (const auto& [key, entry] : index) merged[key] = entry;
+                std::string text;
+                for (const auto& [key, entry] : merged) {
+                    text += key + "\t" + entry.content + "\t" + std::to_string(entry.size) + "\t" + std::to_string(entry.mtime) + "\n";
+                }
+                writeAtomicUnlocked(path, text);
+            } catch (...) {
             }
-            writeAtomic(path, text);
+        }
+
+        // ---- 目录指纹与持久发现映射 ----
+        // 指纹只用 stat（文件名+size+mtime），不读文件内容。指纹不变时直接用持久映射
+        // （根名->声明文件）定位候选，不重扫目录、不 peek；指纹变化才重扫，且只 peek 模块声明行。
+
+        std::vector<std::filesystem::path> directoryRpEntries(const std::filesystem::path& directory) {
+            std::vector<std::filesystem::path> entries;
+            std::error_code error;
+            const std::filesystem::path dir = directory.empty() ? std::filesystem::path(".") : directory;
+            for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator(dir, error)) {
+                std::error_code ignored;
+                if (entry.path().extension() == ".rp" && entry.is_regular_file(ignored)) entries.push_back(entry.path());
+            }
+            std::sort(entries.begin(), entries.end(), [](const std::filesystem::path& a, const std::filesystem::path& b) {
+                return a.filename().string() != b.filename().string() ? a.filename().string() < b.filename().string()
+                                                                       : a.string() < b.string();
+            });
+            return entries;
+        }
+
+        std::string directoryFingerprint(const std::vector<std::filesystem::path>& entries) {
+            std::string facts;
+            for (const std::filesystem::path& entry : entries) {
+                uint64_t size = 0;
+                const unsigned long long mtime = statMtimeTicks(entry, &size);
+                facts += entry.filename().string() + "\t" + std::to_string(size) + "\t" + std::to_string(mtime) + "\n";
+            }
+            return fnvHex(fnvMix(14695981039346656037ULL, facts));
+        }
+
+        // 只 peek 顶层 module 声明的名字（嵌套 module 的根名取最外层），不做语法解析
+        std::set<std::string> peekTopLevelRoots(const std::string& source, const std::string& display) {
+            std::set<std::string> roots;
+            const std::vector<Token> tokens = tokenize(source, display);
+            int depth = 0;
+            for (size_t i = 0; i < tokens.size(); ++i) {
+                const Token& token = tokens[i];
+                if (token.kind == Token::Word && token.text == "module" && depth == 0 && i + 2 < tokens.size() &&
+                    tokens[i + 1].kind == Token::Word && tokens[i + 2].kind == Token::Symbol && tokens[i + 2].text == "{") {
+                    roots.insert(tokens[i + 1].text);
+                }
+                if (token.kind == Token::Symbol && token.text == "{") ++depth;
+                if (token.kind == Token::Symbol && token.text == "}" && depth > 0) --depth;
+            }
+            return roots;
+        }
+
+        std::map<std::string, std::vector<std::filesystem::path>> scanDirectoryRoots(
+            const std::filesystem::path& directory, const std::map<std::string, CacheIndexEntry>& interfaceIndex) {
+            std::map<std::string, std::vector<std::filesystem::path>> roots;
+            for (const std::filesystem::path& entry : directoryRpEntries(directory)) {
+                std::error_code error;
+                const std::filesystem::path canon = std::filesystem::canonical(entry, error);
+                const std::filesystem::path key = error ? entry : canon;
+                std::set<std::string> names;
+                std::string source;
+                if (readTextFile(entry, source)) {
+                    names = peekTopLevelRoots(source, entry.lexically_normal().string());
+                } else {
+                    // 源码不可读时用已索引接口的模块段作提示，实际加载由 loadParsed 校验
+                    const auto idx = interfaceIndex.find(key.string());
+                    if (idx != interfaceIndex.end()) {
+                        InterfaceData data;
+                        if (readInterface(configCacheDir() / (idx->second.content + ".rpmod"), data) && data.stem == key.stem().string()) {
+                            for (const NamedDecl& decl : data.modules) {
+                                const std::vector<std::string> parts = splitDotted(decl.full);
+                                if (!parts.empty() && !parts[0].empty()) names.insert(parts[0]);
+                            }
+                        }
+                    }
+                }
+                for (const std::string& name : names) roots[name].push_back(key);
+            }
+            return roots;
+        }
+
+        std::map<std::filesystem::path, DirectoryMap> readDirectoryMapsFile() {
+            std::map<std::filesystem::path, DirectoryMap> result;
+            std::string text;
+            if (!readTextFile(configCacheDir() / "directory.tsv", text)) return result;
+            std::istringstream input(text);
+            std::string line;
+            while (std::getline(input, line)) {
+                if (line.empty()) continue;
+                std::vector<std::string> fields;
+                size_t begin = 0;
+                while (true) {
+                    const size_t tab = line.find('\t', begin);
+                    fields.push_back(line.substr(begin, tab == std::string::npos ? std::string::npos : tab - begin));
+                    if (tab == std::string::npos) break;
+                    begin = tab + 1;
+                }
+                if (fields.size() != 4) continue;
+                DirectoryMap& map = result[std::filesystem::path(fields[0])];
+                map.fingerprint = fields[1];
+                if (fields[3] != "-" && !fields[3].empty()) {
+                    std::vector<std::filesystem::path> files;
+                    size_t at = 0;
+                    while (at <= fields[3].size()) {
+                        const size_t comma = fields[3].find(',', at);
+                        files.push_back(fields[3].substr(at, comma == std::string::npos ? std::string::npos : comma - at));
+                        if (comma == std::string::npos) break;
+                        at = comma + 1;
+                    }
+                    map.roots[fields[2]] = std::move(files);
+                }
+            }
+            return result;
+        }
+
+        void writeDirectoryMapsFile(const std::map<std::filesystem::path, DirectoryMap>& maps) {
+            const std::filesystem::path path = configCacheDir() / "directory.tsv";
+            try {
+                FileLock lock(path.string() + ".lock");
+                std::map<std::filesystem::path, DirectoryMap> merged = readDirectoryMapsFile();  // 锁内合并其他进程的目录
+                for (const auto& [directory, map] : maps) merged[directory] = map;
+                std::string text;
+                for (const auto& [directory, map] : merged) {
+                    for (const auto& [root, files] : map.roots) {
+                        std::string joined = "-";
+                        if (!files.empty()) {
+                            joined.clear();
+                            for (size_t i = 0; i < files.size(); ++i) {
+                                if (i) joined += ",";
+                                joined += files[i].string();
+                            }
+                        }
+                        text += directory.string() + "\t" + map.fingerprint + "\t" + root + "\t" + joined + "\n";
+                    }
+                }
+                writeAtomicUnlocked(path, text);
+            } catch (...) {
+            }
         }
 
     }  // namespace
+
+    void mergeChildModule(NamedModule& module, const std::string& childName, const std::string& childFull, bool exported,
+                          const Location& declaration) {
+        const auto existing = module.childExported.find(childName);
+        if (existing != module.childExported.end() && existing->second != exported) {
+            const auto loc = module.childDeclLocations.find(childName);
+            const std::string previous = loc == module.childDeclLocations.end()
+                                             ? "声明位置未知"
+                                             : "在 " + describeLocation(loc->second) + " 声明";
+            throw Error(declaration, "子模块 '" + module.full + "." + childName + "' 导出标志冲突：此前" + previous + "为" +
+                                         (existing->second ? "导出" : "私有") + "，此处声明为" + (exported ? "导出" : "私有") +
+                                         "，不能合并");
+        }
+        module.children[childName] = childFull;
+        module.childExported[childName] = exported;
+        if (!module.childDeclLocations.count(childName)) module.childDeclLocations[childName] = declaration;
+    }
+
+    FileLock::FileLock(const std::filesystem::path& lockPath) {
+        std::error_code error;
+        if (lockPath.has_parent_path()) std::filesystem::create_directories(lockPath.parent_path(), error);
+        fd = ::open(lockPath.c_str(), O_CREAT | O_RDWR, 0644);
+        if (fd < 0 || ::flock(fd, LOCK_EX) != 0) {
+            const int saved = errno;
+            if (fd >= 0) ::close(fd);
+            fd = -1;
+            throw std::runtime_error("不能建立缓存锁 " + lockPath.string() + "：" + std::strerror(saved));
+        }
+    }
+
+    FileLock::~FileLock() {
+        if (fd >= 0) {
+            ::flock(fd, LOCK_UN);
+            ::close(fd);
+        }
+    }
 
     // ---------------- System ----------------
 
@@ -272,6 +554,20 @@ namespace rp::modules {
         if (error) result = std::filesystem::absolute(path, error).lexically_normal();
         return result;
     }
+
+    void System::ensureInterfaceIndexLoaded() {
+        if (interfaceIndexLoaded) return;
+        interfaceIndex = readIndex(configCacheDir() / "index.tsv");
+        interfaceIndexLoaded = true;
+    }
+
+    void System::ensureDirectoryMapsLoaded() {
+        if (directoryMapsLoaded) return;
+        directoryMaps = readDirectoryMapsFile();
+        directoryMapsLoaded = true;
+    }
+
+    void System::persistDirectoryMaps() { writeDirectoryMapsFile(directoryMaps); }
 
     ResolvedFile& System::loadParsed(const std::filesystem::path& canonicalPath, const Location& location, const std::string& display) {
         const auto existing = resolvedFiles.find(canonicalPath);
@@ -287,19 +583,15 @@ namespace rp::modules {
             const auto wt = std::filesystem::last_write_time(canonicalPath, ec);
             if (!ec) mtime = (unsigned long long)wt.time_since_epoch().count();
         }
-        const std::filesystem::path cfgDir = cacheDirectory() / configHashHex();
-        if (!interfaceIndexLoaded) {
-            interfaceIndex = readIndex(cfgDir / "index.tsv");
-            interfaceIndexLoaded = true;
-        }
+        const std::filesystem::path cfgDir = configCacheDir();
+        ensureInterfaceIndexLoaded();
         InterfaceData data;
         bool hit = false;
         std::string hitHash;
         std::string source;
         const auto idx = interfaceIndex.find(canonicalPath.string());
         if (idx != interfaceIndex.end()) {  // 先按 stat 账本命中：不读源码、不词法、不解析
-            std::string text;
-            if (readTextFile(cfgDir / (idx->second.content + ".rpmod"), text) && parseInterface(text, data) && data.stem == stem &&
+            if (readInterface(cfgDir / (idx->second.content + ".rpmod"), data) && data.stem == stem &&
                 data.size == fileSize && idx->second.size == fileSize && idx->second.mtime == mtime && data.content == idx->second.content) {
                 hit = true;
                 hitHash = idx->second.content;
@@ -311,8 +603,7 @@ namespace rp::modules {
             if (!input) throw Error(location, "找不到模块 " + display);
             source.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
             contentHash = fnvHex(fnvMix(14695981039346656037ULL, source));
-            std::string text;
-            if (readTextFile(cfgDir / (contentHash + ".rpmod"), text) && parseInterface(text, data) && data.stem == stem &&
+            if (readInterface(cfgDir / (contentHash + ".rpmod"), data) && data.stem == stem &&
                 data.size == source.size() && data.content == contentHash) {  // 内容哈希命中（mtime 变了也认）
                 hit = true;
                 hitHash = contentHash;
@@ -335,10 +626,15 @@ namespace rp::modules {
                 module.declLine = decl.line;
                 module.declCol = decl.col;
                 module.files.insert(canonicalPath);
-                for (const auto& [childName, childFull] : decl.children) {
-                    module.children[childName] = childFull;
-                    module.childExported[childName] = decl.exported.at(childName);
+                DeclaredModule record;
+                record.full = decl.full;
+                record.line = decl.line;
+                record.col = decl.col;
+                for (const auto& [childName, child] : decl.children) {
+                    record.children[childName] = child;
+                    mergeChildModule(module, childName, child.full, child.exported, {display, child.line, child.col});
                 }
+                loaded.parsed.declared.push_back(std::move(record));
             }
             if (idx == interfaceIndex.end() || idx->second.mtime != mtime || idx->second.content != hitHash) {
                 interfaceIndex[canonicalPath.string()] = {hitHash, fileSize, mtime};
@@ -350,7 +646,7 @@ namespace rp::modules {
             const std::vector<Token> tokens = tokenize(source, display);
             parseModuleFile(tokens, loaded.parsed, named);
             try {  // 接口落盘失败不影响本次编译，只损失下次命中
-                const std::string text = serializeInterface(loaded.parsed, named, contentHash, source.size(), mtime);
+                const std::string text = serializeInterface(loaded.parsed, contentHash, source.size(), mtime);
                 writeAtomic(cfgDir / (contentHash + ".rpmod"), text);
                 interfaceIndex[canonicalPath.string()] = {contentHash, fileSize, mtime};
                 writeIndex(cfgDir / "index.tsv", interfaceIndex);
@@ -385,8 +681,7 @@ namespace rp::modules {
             }
             if (i > 0) {
                 NamedModule& parent = named[joinParts(parts, i)];
-                parent.children[parts[i]] = prefix;
-                parent.childExported[parts[i]] = true;
+                mergeChildModule(parent, parts[i], prefix, true, {file.string(), 1, 1});
             }
         }
     }
@@ -415,39 +710,49 @@ namespace rp::modules {
             if (candidate.stem().string() == parts.back()) { leaf = canon; haveLeaf = true; }
         }
         std::optional<Error> failure;
-        std::vector<std::filesystem::path> entries;
-        for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator(directory.empty() ? std::filesystem::path(".") : directory, error)) {
-            if (entry.path().extension() == ".rp") entries.push_back(entry.path());
-        }
-        std::sort(entries.begin(), entries.end());
-        for (const std::filesystem::path& entry : entries) {
-            const std::filesystem::path canon = canonical(entry);
-            if (canon == fromFile || resolvedFiles.count(canon)) continue;
-            if (interfaceIndex.count(canon.string())) {  // 已有接口账本：先走接口命中，避免为发现而重读源码
+        // 同目录发现：先算指纹。持久映射指纹命中时只按映射加载声明了该根名的文件
+        // （走接口账本，不 peek 无关文件、不用 stat 外的手段读源码）；不符或无映射才重扫，
+        // 重扫只 peek 顶层 module 声明并把“根名→文件”持久化，供下次指纹命中时复用。
+        ensureInterfaceIndexLoaded();
+        ensureDirectoryMapsLoaded();
+        const std::filesystem::path dirKey = canonical(directory);
+        const std::vector<std::filesystem::path> dirEntries = directoryRpEntries(directory);
+        const std::string fingerprint = directoryFingerprint(dirEntries);
+        auto tryFiles = [&](const std::vector<std::filesystem::path>& files) {
+            for (const std::filesystem::path& file : files) {
+                if (file == fromFile || resolvedFiles.count(file)) continue;
                 try {
-                    loadParsed(canon, location, entry.lexically_normal().string());
+                    loadParsed(file, location, file.lexically_normal().string());
                 } catch (const Error& caught) {
                     if (!failure) failure = caught;
                 }
                 if (named.count(dotted)) return true;
-                continue;
             }
-            bool declares = false;  // 先看它是否声明了 module <根>{...}，无关文件不解析
-            try {
-                const std::vector<Token> scanned = tokenize(readAll(entry), entry.lexically_normal().string());
-                for (size_t i = 0; i + 2 < scanned.size() && !declares; ++i) {
-                    declares = scanned[i].kind == Token::Word && scanned[i].text == "module" && scanned[i + 1].kind == Token::Word &&
-                               scanned[i + 1].text == parts[0] && scanned[i + 2].kind == Token::Symbol && scanned[i + 2].text == "{";
+            return named.count(dotted) != 0;
+        };
+        bool rebuilt = false;
+        const auto mapped = directoryMaps.find(dirKey);
+        if (mapped != directoryMaps.end() && mapped->second.fingerprint == fingerprint) {
+            const auto rit = mapped->second.roots.find(parts[0]);
+            if (rit == mapped->second.roots.end()) {
+                if (haveLeaf) {
+                    attachModuleFile(dotted, leaf);
+                    return true;
                 }
-            } catch (...) {
+                return false;
             }
-            if (!declares) continue;
-            try {
-                loadParsed(canon, location, entry.lexically_normal().string());
-            } catch (const Error& caught) {
-                if (!failure) failure = caught;
-            }
-            if (named.count(dotted)) return true;
+            if (tryFiles(rit->second)) return true;
+            directoryMaps.erase(mapped);  // 映射与实际不符（如 stat 未变的内容替换）：作废后重扫一次
+        }
+        if (!rebuilt) {
+            rebuilt = true;
+            DirectoryMap fresh;
+            fresh.fingerprint = fingerprint;
+            fresh.roots = scanDirectoryRoots(directory, interfaceIndex);
+            directoryMaps[dirKey] = fresh;
+            persistDirectoryMaps();
+            const auto rit = fresh.roots.find(parts[0]);
+            if (rit != fresh.roots.end() && tryFiles(rit->second)) return true;
         }
         if (named.count(dotted)) return true;
         if (haveLeaf) {
@@ -467,7 +772,15 @@ namespace rp::modules {
             const std::string full = prefix + "." + parts[i];
             const auto child = definition->children.find(parts[i]);
             const auto nested = named.find(full);
-            if (child == definition->children.end() || !definition->childExported.at(parts[i]) || nested == named.end()) {
+            if (child == definition->children.end() || nested == named.end()) {
+                throw Error(location, "模块 '" + prefix + "' 中没有公有的 '" + parts[i] + "'，不能导入");
+            }
+            if (!definition->childExported.at(parts[i])) {
+                const auto declared = definition->childDeclLocations.find(parts[i]);
+                if (declared != definition->childDeclLocations.end()) {
+                    throw Error(declared->second, "模块 '" + prefix + "' 中没有公有的 '" + parts[i] + "'，不能导入（声明在 " +
+                                                      describeLocation(declared->second) + "，导入在 " + describeLocation(location) + "）");
+                }
                 throw Error(location, "模块 '" + prefix + "' 中没有公有的 '" + parts[i] + "'，不能导入");
             }
             definition = &nested->second;
@@ -581,28 +894,48 @@ namespace rp::modules {
     void System::resolveFile(const std::filesystem::path& canonicalPath, const Location& location) {
         if (resolved.count(canonicalPath)) return;
         if (resolving.count(canonicalPath)) {
-            throw Error(location, "模块 " + canonicalPath.string() + " 正在导入，不能互相导入");
+            // 环路径按在途栈截取：<环起点> -> ... -> <当前> -> <环起点>
+            std::string cycle;
+            const auto begin = std::find(resolvingStack.begin(), resolvingStack.end(), canonicalPath);
+            if (begin == resolvingStack.end()) {
+                cycle = canonicalPath.string() + " -> " + canonicalPath.string();
+            } else {
+                for (auto it = begin; it != resolvingStack.end(); ++it) {
+                    if (it != begin) cycle += " -> ";
+                    cycle += it->string();
+                }
+                cycle += " -> " + canonicalPath.string();
+            }
+            throw Error(location, "模块互相导入，循环路径: " + cycle);
         }
         resolving.insert(canonicalPath);
-        ResolvedFile& file = resolvedFiles.at(canonicalPath);
-        file.bindings.clear();
-        const bool isMain = canonicalPath == mainFile;
-        const auto argumentIndex = std::find(argumentFiles.begin(), argumentFiles.end(), canonicalPath);
-        const bool isArgument = argumentIndex != argumentFiles.end();
-        for (const std::filesystem::path& argument : argumentFiles) {
-            if (argument == canonicalPath) continue;
-            const bool earlier = isArgument && std::find(argumentFiles.begin(), argumentIndex, argument) != argumentIndex;
-            if (isMain || !isArgument || earlier) {
-                file.bindings[argument.stem().string()] = {false, argument, ""};
+        resolvingStack.push_back(canonicalPath);
+        try {
+            ResolvedFile& file = resolvedFiles.at(canonicalPath);
+            file.bindings.clear();
+            const bool isMain = canonicalPath == mainFile;
+            const auto argumentIndex = std::find(argumentFiles.begin(), argumentFiles.end(), canonicalPath);
+            const bool isArgument = argumentIndex != argumentFiles.end();
+            for (const std::filesystem::path& argument : argumentFiles) {
+                if (argument == canonicalPath) continue;
+                const bool earlier = isArgument && std::find(argumentFiles.begin(), argumentIndex, argument) != argumentIndex;
+                if (isMain || !isArgument || earlier) {
+                    file.bindings[argument.stem().string()] = {false, argument, ""};
+                }
             }
-        }
-        const std::vector<Action> actions = file.parsed.actions;
-        for (const Action& action : actions) {
-            ResolvedFile& current = resolvedFiles.at(canonicalPath);
-            if (action.isImport) processImport(current, action.import);
-            else processUnimport(current, action.unimport);
+            const std::vector<Action> actions = file.parsed.actions;
+            for (const Action& action : actions) {
+                ResolvedFile& current = resolvedFiles.at(canonicalPath);
+                if (action.isImport) processImport(current, action.import);
+                else processUnimport(current, action.unimport);
+            }
+        } catch (...) {
+            resolving.erase(canonicalPath);
+            if (!resolvingStack.empty() && resolvingStack.back() == canonicalPath) resolvingStack.pop_back();
+            throw;
         }
         resolving.erase(canonicalPath);
+        resolvingStack.pop_back();
         resolved.insert(canonicalPath);
     }
 
@@ -634,11 +967,11 @@ namespace rp::modules {
         if (cached != keys.end()) return cached->second;
         const ResolvedFile& file = resolvedFiles.at(canonicalPath);
         std::string records = "stem=" + file.parsed.stem + "\n";
-        for (const auto& [full, module] : named) {
-            if (!module.files.count(file.parsed.path)) continue;
-            records += "module " + full + " " + std::to_string(module.declLine) + ":" + std::to_string(module.declCol);
-            for (const auto& [childName, childFull] : module.children) {
-                records += " " + childName + "=" + childFull + ":" + (module.childExported.at(childName) ? "1" : "0");
+        for (const DeclaredModule& decl : file.parsed.declared) {
+            records += "module " + decl.full + " " + std::to_string(decl.line) + ":" + std::to_string(decl.col);
+            for (const auto& [childName, child] : decl.children) {
+                records += " " + childName + "=" + child.full + ":" + (child.exported ? "1" : "0") + ":" + std::to_string(child.line) + ":" +
+                           std::to_string(child.col);
             }
             records += "\n";
         }
