@@ -107,7 +107,6 @@ namespace rp::modules {
         void parseItems(Context context, const std::string& modulePath) {
             bool sectionPublic = false;  // 单独一行的 ↑ 使此后的 module 默认导出
             while (true) {
-                while (isSymbol(";") || isSymbol(",")) ++pos;
                 if (peek().kind == Token::End) break;
                 if (isSymbol("}")) {
                     if (context == Context::FileTop) fail(peek().location, "多余的 '}'");
@@ -130,9 +129,6 @@ namespace rp::modules {
                         continue;
                     }
                     if (next.spaced) { exported = true; ++pos; }
-                } else if (isSymbol("↓") && peek(1).spaced) {
-                    exported = false;
-                    ++pos;
                 }
                 if (isModuleDeclStart()) {
                     parseModuleDecl(exported, modulePath);

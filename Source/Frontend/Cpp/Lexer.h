@@ -14,7 +14,7 @@ namespace rp::modules {
         enum Kind { Word, Symbol, End } kind = End;
         std::string text;
         Location location;
-        bool spaced = true;  // 与前一个 token 之间有空白/注释/换行
+        bool spaced = true;  // 与前一个 token 之间有空白/换行
     };
 
     std::vector<Token> tokenize(const std::string& source, const std::string& display);

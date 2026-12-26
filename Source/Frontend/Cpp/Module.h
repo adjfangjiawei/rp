@@ -32,7 +32,7 @@ namespace rp::modules {
     };
 
     struct ImportRequest {
-        std::vector<std::string> parts;         // 点分名字（非字符串时）
+        std::vector<std::string> parts;         // 点分模块名
         std::string bindName;                   // 别名或 = 前的名字，空则用默认名
         Location location;
     };
@@ -84,7 +84,7 @@ namespace rp::modules {
         const std::map<std::string, NamedModule>& namedModules() const { return named; }
         // 预编译缓存键：本文件内容 + 全部直接依赖的键，递归计算（resolve 后调用）
         std::string cacheKey(const std::filesystem::path& canonicalPath);
-        // 接口文本：模块及其成员的导出标记，写入预编译缓存
+        // 接口文本：模块与子模块的导出标记，写入预编译缓存
         std::string interfaceText(const std::filesystem::path& canonicalPath) const;
 
       private:
