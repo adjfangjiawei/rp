@@ -62,3 +62,6 @@ print(s+1)     // 字符串变量与整数算术，编译期漏检
   先摸清迁移量，再迁移后切回拦截）。
 - 关联：依赖字面量级检查的 `exprkind`/`checkbin` 设施；与"移除运行时判别"
   配套——编译期覆盖后运行时判别才可安全移除。
+
+---
+GitHub Issue: #4 https://github.com/adjfangjiawei/rp/issues/4（相关：#2、#3）

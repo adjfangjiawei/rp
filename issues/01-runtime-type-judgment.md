@@ -58,3 +58,6 @@ print(x==0)   // 编译通过，运行时才抛：无法对布尔值和整数进
 - 状态：未修复，立项于 `fix/compile-time-type-checks` 分支推进。
 - 关联：字面量级编译期拦截（进行中）、变量级类型追踪（待做）必须先落地，
   运行时判别移除后才不至于把错误变成静默误算。
+
+---
+GitHub Issue: #2 https://github.com/adjfangjiawei/rp/issues/2（相关：#3、#4）

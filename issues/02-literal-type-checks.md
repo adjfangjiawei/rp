@@ -51,3 +51,6 @@ print(null+1)             // null 参与算术
 - 连带修复：`Android/ide/*.rp`、`Android/插件/*.rp` 的 bool 旧写法迁移（同分支工作区）；
   `docs/语言特性.md` 中 `if 0` 样本改为 `if false`。
 - 关联：变量级追踪（另一 issue）、运行时判别移除（另一 issue）。
+
+---
+GitHub Issue: #3 https://github.com/adjfangjiawei/rp/issues/3（相关：#2、#4）
