@@ -4,7 +4,7 @@
 #include <string>
 #include <vector>
 
-// 后端内部工具：执行外部程序（链接器、系统编译器驱动）并读取它写出的日志
+// 后端内部工具：执行外部程序（链接器 ld）并读取它写出的日志
 namespace rp {
 
     std::vector<std::string> splitWords(const char* text);  // 以空白分隔，text 可以为空
