@@ -1,5 +1,8 @@
 #include "Module.h"
 
+#include "Lexer.h"
+#include "Parser.h"
+
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -35,400 +38,6 @@ namespace rp::modules {
             return parts;
         }
 
-        int codepointLength(unsigned char c) {
-            if (c < 0x80) return 1;
-            if ((c & 0xE0) == 0xC0) return 2;
-            if ((c & 0xF0) == 0xE0) return 3;
-            if ((c & 0xF8) == 0xF0) return 4;
-            return 1;
-        }
-
-        bool isWordCodepoint(const std::string& text, size_t i) {
-            const unsigned char c = static_cast<unsigned char>(text[i]);
-            return c >= 0x80 || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
-        }
-
-        // ---------------- 词法 ----------------
-
-        struct Token {
-            enum Kind { Word, Number, String, Symbol, End } kind = End;
-            std::string text;
-            Location location;
-            bool spaced = true;  // 与前一个 token 之间有空白/注释/换行
-        };
-
-        std::vector<Token> tokenize(const std::string& source, const std::string& display) {
-            std::vector<Token> tokens;
-            size_t i = 0;
-            int line = 1, col = 1;
-            bool spaced = true;
-            const size_t n = source.size();
-            auto starts = [&](const char* s) {
-                const size_t len = std::string(s).size();
-                return i + len <= n && source.compare(i, len, s) == 0;
-            };
-            auto advanceOne = [&]() {
-                if (i >= n) return;
-                if (source[i] == '\n') { ++line; col = 1; i += 1; return; }
-                i += (size_t)codepointLength(static_cast<unsigned char>(source[i]));
-                ++col;
-            };
-            auto advanceBytes = [&](size_t count) {
-                const size_t target = std::min(n, i + count);
-                while (i < target) advanceOne();
-            };
-            while (i < n) {
-                const unsigned char c = static_cast<unsigned char>(source[i]);
-                if (c == ' ' || c == '\t' || c == '\r') { ++i; ++col; spaced = true; continue; }
-                if (c == '\n') { ++i; ++line; col = 1; spaced = true; continue; }
-                if (starts("/*")) {
-                    const Location at{display, line, col};
-                    const size_t close = source.find("*/", i + 2);
-                    if (close == std::string::npos) throw Error(at, "注释未结束");
-                    advanceBytes(close + 2 - i);
-                    spaced = true;
-                    continue;
-                }
-                if (starts("//") && spaced) {  // 紧挨着操作数的 // 是整除，前面有空白才是注释
-                    while (i < n && source[i] != '\n') { ++i; ++col; }
-                    continue;
-                }
-                Token token;
-                token.location = {display, line, col};
-                token.spaced = spaced;
-                spaced = false;
-                if (c == '"') {
-                    token.kind = Token::String;
-                    advanceBytes(1);
-                    std::string value;
-                    while (i < n && source[i] != '"') {
-                        if (source[i] == '\\' && i + 1 < n) {
-                            const char e = source[i + 1];
-                            value += e == 'n' ? std::string("\n") : e == 't' ? std::string("\t") : e == 'r' ? std::string("\r") : std::string(1, e);
-                            advanceBytes(2);
-                        } else {
-                            const int len = codepointLength(static_cast<unsigned char>(source[i]));
-                            value.append(source, i, (size_t)len);
-                            advanceBytes((size_t)len);
-                        }
-                    }
-                    if (i >= n) throw Error(token.location, "字符串未结束");
-                    advanceBytes(1);
-                    token.text = value;
-                } else if (c >= '0' && c <= '9') {
-                    token.kind = Token::Number;
-                    const size_t begin = i;
-                    while (i < n && (isWordCodepoint(source, i) || source[i] == '.')) advanceBytes((size_t)codepointLength(static_cast<unsigned char>(source[i])));
-                    token.text = source.substr(begin, i - begin);
-                } else if (c >= 0x80 && (starts("↑") || starts("↓"))) {
-                    token.kind = Token::Symbol;
-                    const int len = codepointLength(c);
-                    token.text = source.substr(i, (size_t)len);
-                    advanceBytes((size_t)len);
-                } else if (c >= 0x80 || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_') {
-                    token.kind = Token::Word;
-                    const size_t begin = i;
-                    while (i < n && isWordCodepoint(source, i)) advanceBytes((size_t)codepointLength(static_cast<unsigned char>(source[i])));
-                    token.text = source.substr(begin, i - begin);
-                } else {
-                    token.kind = Token::Symbol;
-                    const int len = codepointLength(c);
-                    token.text = source.substr(i, (size_t)len);
-                    advanceBytes((size_t)len);
-                }
-                tokens.push_back(std::move(token));
-            }
-            Token end;
-            end.kind = Token::End;
-            end.location = {display, line, col};
-            tokens.push_back(end);
-            return tokens;
-        }
-
-        // ---------------- 语法（只认模块机制的声明边界） ----------------
-        // 本解析器只实现模块机制：import/unimport/module，以及成员声明的名字与导出标志。
-        // 函数体、变量初值、结构体/枚举内部、语句、表达式都只是跳读的不透明区间，
-        // 其语法与语义未实现，也不在此解析。
-
-        enum class Context { FileTop, ModuleBlock };
-
-        class Parser {
-          public:
-            Parser(const std::vector<Token>& tokens, ParsedFile& out, std::map<std::string, NamedModule>& named)
-                : tokens(tokens), out(out), named(named) {}
-
-            void parse() { parseItems(Context::FileTop, "", &out.members); }
-
-          private:
-            const std::vector<Token>& tokens;
-            ParsedFile& out;
-            std::map<std::string, NamedModule>& named;
-            size_t pos = 0;
-
-            const Token& peek(size_t k = 0) const { return tokens[std::min(pos + k, tokens.size() - 1)]; }
-            Token take() { return tokens[pos++]; }
-            bool isSymbol(const char* s, size_t k = 0) const { return peek(k).kind == Token::Symbol && peek(k).text == s; }
-            bool isWord(const char* s, size_t k = 0) const { return peek(k).kind == Token::Word && peek(k).text == s; }
-            [[noreturn]] void fail(const Location& at, const std::string& message) const { throw Error(at, message); }
-            void expectSymbol(const char* s) {
-                if (!isSymbol(s)) fail(peek().location, std::string("应为 '") + s + "'");
-                ++pos;
-            }
-
-            void recordMember(std::map<std::string, MemberInfo>* sink, const std::string& modulePath,
-                              const std::string& name, const MemberInfo& info) {
-                if (sink->count(name)) {
-                    fail(info.location, modulePath.empty() ? "'" + name + "' 已定义"
-                                                           : "模块 '" + modulePath + "' 中已有 '" + name + "'");
-                }
-                (*sink)[name] = info;
-                if (!modulePath.empty()) out.contributions[modulePath][name] = info;
-            }
-
-            // 函数声明与变量声明的区分只看声明头部：名字/逗号/↑/↓ 之后紧跟 '{' 即函数；
-            // 函数体只跳读，不实现其语法。
-            bool isFunctionAhead() const {
-                for (size_t j = pos; j < tokens.size(); ++j) {
-                    const Token& token = tokens[j];
-                    if (token.kind == Token::End) return false;
-                    if (token.kind == Token::Symbol && token.text == "{") return true;
-                    if (token.kind == Token::Word || token.kind == Token::Number) continue;
-                    if (token.kind == Token::Symbol && (token.text == "," || token.text == "↑" || token.text == "↓")) continue;
-                    return false;
-                }
-                return false;
-            }
-
-            void skipBlockRest(const Location& at) {  // '{' 已消耗
-                int depth = 1;
-                while (depth > 0 && peek().kind != Token::End) {
-                    if (isSymbol("{")) ++depth;
-                    else if (isSymbol("}")) --depth;
-                    ++pos;
-                }
-                if (depth > 0) fail(at, "缺 '}'");
-            }
-            void skipBlock() {
-                const Location at = peek().location;
-                expectSymbol("{");
-                skipBlockRest(at);
-            }
-
-            // 初值只跳读边界：深度 0 处遇到分隔符/闭合符、下一行行首、声明关键字或
-            // 导出标记即停；初值表达式的语法语义不在模块机制内，不实现。
-            void skipInitializerRest(const Location& eq) {
-                if (peek().location.line != eq.line) return;  // = 后同行无初值，如缺省赋值
-                int depth = 0;
-                bool consumed = false;
-                while (peek().kind != Token::End) {
-                    const Token& token = peek();
-                    if (depth == 0) {
-                        if (isSymbol("}") || isSymbol(";") || isSymbol(",") || isSymbol(")") || isSymbol("]")) break;
-                        if (consumed && token.location.line != eq.line) break;
-                        if (token.kind == Token::Word && (token.text == "import" || token.text == "unimport" || token.text == "module" ||
-                                                          token.text == "struct" || token.text == "enum")) break;
-                        if (token.kind == Token::Symbol && (token.text == "↑" || token.text == "↓") && token.spaced && consumed) break;
-                    }
-                    if (isSymbol("(") || isSymbol("[") || isSymbol("{")) ++depth;
-                    else if (isSymbol(")") || isSymbol("]") || isSymbol("}")) --depth;
-                    ++pos;
-                    consumed = true;
-                }
-            }
-
-            // ------- 各声明 -------
-            static bool isStatementKeyword(const std::string& word) {
-                static const std::set<std::string> keywords = {"print", "json", "while", "if", "else", "bind", "unbind", "extern", "true", "false", "null", "none", "meta", "global"};
-                return keywords.count(word) != 0;
-            }
-            bool isImportStart() const {
-                return isWord("import") || (peek().kind == Token::Word && isSymbol("=", 1) && isWord("import", 2));
-            }
-            bool isUnimportStart() const { return isWord("unimport") && peek(1).kind == Token::Word; }
-            bool isModuleDeclStart() const { return isWord("module") && peek(1).kind == Token::Word && isSymbol("{", 2); }
-
-            void parseImport() {
-                const Location at = peek().location;
-                ImportRequest request;
-                request.location = at;
-                if (peek().kind == Token::Word && isSymbol("=", 1)) {
-                    request.bindName = take().text;
-                    ++pos;  // =
-                }
-                ++pos;  // import
-                if (peek().kind == Token::String) {
-                    request.isString = true;
-                    request.pathText = take().text;
-                } else {
-                    if (peek().kind != Token::Word) fail(peek().location, "import 后应为模块的名字，或加引号的路径");
-                    request.parts.push_back(take().text);
-                    while (isSymbol(".") && peek(1).kind == Token::Word) {
-                        ++pos;
-                        request.parts.push_back(take().text);
-                    }
-                }
-                if (isWord("as")) {
-                    if (!request.bindName.empty()) fail(peek().location, "导入已起了名字，不能再写 as 别名");
-                    ++pos;
-                    if (peek().kind != Token::Word) fail(peek().location, "as 后应为别名");
-                    request.bindName = take().text;
-                }
-                Action action;
-                action.isImport = true;
-                action.import = std::move(request);
-                out.actions.push_back(std::move(action));
-            }
-
-            void parseUnimport() {
-                const Location at = peek().location;
-                ++pos;  // unimport
-                if (peek().kind != Token::Word) fail(peek().location, "unimport 后应为导入的名字");
-                UnimportRequest request;
-                request.location = at;
-                request.parts.push_back(take().text);
-                while (isSymbol(".") && peek(1).kind == Token::Word) {
-                    ++pos;
-                    request.parts.push_back(take().text);
-                }
-                Action action;
-                action.isImport = false;
-                action.unimport = std::move(request);
-                out.actions.push_back(std::move(action));
-            }
-
-            void parseModuleDecl(bool exported, const std::string& parentPath, std::map<std::string, MemberInfo>* parentSink) {
-                const Location at = peek().location;
-                ++pos;  // module
-                const Token nameToken = take();
-                expectSymbol("{");
-                const std::string full = parentPath.empty() ? nameToken.text : parentPath + "." + nameToken.text;
-                NamedModule& module = named[full];
-                module.full = full;
-                module.files.insert(out.path);
-                out.contributions.try_emplace(full);
-                if (!parentPath.empty()) {
-                    NamedModule& parent = named[parentPath];
-                    parent.children[nameToken.text] = full;
-                    const auto it = parent.childExported.find(nameToken.text);
-                    parent.childExported[nameToken.text] = exported || (it != parent.childExported.end() && it->second);
-                    auto existing = parentSink->find(nameToken.text);
-                    if (existing != parentSink->end() && existing->second.kind == "module") {
-                        existing->second.exported = existing->second.exported || exported;
-                    } else {
-                        recordMember(parentSink, parentPath, nameToken.text, {"module", exported, nameToken.location});
-                    }
-                }
-                parseItems(Context::ModuleBlock, full, &module.members);
-                expectSymbol("}");
-                (void)at;
-            }
-
-            void parseStruct(std::map<std::string, MemberInfo>* sink, const std::string& modulePath) {
-                ++pos;  // struct
-                if (peek().kind != Token::Word) {  // 无名结构体：只跳过整块，不记录
-                    skipBlock();
-                    return;
-                }
-                const Token nameToken = take();
-                expectSymbol("{");
-                skipBlockRest(nameToken.location);  // 结构体内部是其它语言特性，模块机制只登记名字
-                recordMember(sink, modulePath, nameToken.text, {"struct", true, nameToken.location});
-            }
-
-            void parseEnum(std::map<std::string, MemberInfo>* sink, const std::string& modulePath) {
-                ++pos;  // enum
-                if (peek().kind != Token::Word) fail(peek().location, "enum 后应为名字");
-                const Token nameToken = take();
-                expectSymbol("{");
-                skipBlockRest(nameToken.location);  // 枚举成员是其它语言特性，模块机制只登记名字
-                recordMember(sink, modulePath, nameToken.text, {"enum", true, nameToken.location});
-            }
-
-            // 变量尾部：可选的右侧 ↑（导出）、可选的 = 初值（只跳读边界，不实现表达式语法）
-            bool parseVarTail(bool exported) {
-                if (isSymbol("↑") && peek().spaced) {
-                    const Token& after = peek(1);
-                    if (after.kind == Token::End || after.text == "=" || after.text == "}" || after.text == ";" || after.text == ",") {
-                        exported = true;
-                        ++pos;
-                    }
-                }
-                if (isSymbol("=")) {
-                    const Token eq = take();
-                    skipInitializerRest(eq.location);
-                }
-                return exported;
-            }
-
-            void parseFuncOrVar(const std::string& modulePath, std::map<std::string, MemberInfo>* sink, bool exported) {
-                const Location at = peek().location;
-                const std::string name = take().text;  // 调用方已确认这是普通名字
-                if (isFunctionAhead()) {
-                    while (!isSymbol("{")) {
-                        if (peek().kind == Token::End) fail(at, "应为 '{'");
-                        if (peek().kind == Token::Word || peek().kind == Token::Number || isSymbol(",") || isSymbol("↑") || isSymbol("↓")) { ++pos; continue; }
-                        fail(at, "应为 '{'");
-                    }
-                    skipBlock();  // 函数体跳读，不实现其语法
-                    recordMember(sink, modulePath, name, {"func", exported, at});
-                    return;
-                }
-                exported = parseVarTail(exported);
-                recordMember(sink, modulePath, name, {"var", exported, at});
-            }
-
-            void parseItems(Context context, const std::string& modulePath, std::map<std::string, MemberInfo>* sink) {
-                bool sectionPublic = false;  // 单独一行的 ↑ 使此后默认导出
-                while (true) {
-                    while (isSymbol(";") || isSymbol(",")) ++pos;
-                    if (peek().kind == Token::End) break;
-                    if (isSymbol("}")) {
-                        if (context == Context::FileTop) fail(peek().location, "多余的 '}'");
-                        break;
-                    }
-                    if (isImportStart()) {
-                        parseImport();
-                        continue;
-                    }
-                    if (isUnimportStart()) {
-                        parseUnimport();
-                        continue;
-                    }
-                    bool exported = sectionPublic;
-                    bool leadingDown = false;
-                    if (isSymbol("↑")) {
-                        const Token& next = peek(1);
-                        if (next.kind == Token::End || next.location.line != peek().location.line || next.text == "}") {
-                            sectionPublic = !sectionPublic;
-                            ++pos;
-                            continue;
-                        }
-                        if (next.spaced) { exported = true; ++pos; }
-                    } else if (isSymbol("↓") && peek(1).spaced) {
-                        exported = false;
-                        leadingDown = true;
-                        ++pos;
-                    }
-                    if (isModuleDeclStart()) {
-                        parseModuleDecl(exported, modulePath, sink);
-                        continue;
-                    }
-                    if (isWord("struct") || isWord("enum")) {
-                        if (leadingDown) fail(peek().location, "定义在结构体中的结构体和枚举总是公有的");
-                        if (isWord("struct")) parseStruct(sink, modulePath); else parseEnum(sink, modulePath);
-                        continue;
-                    }
-                    if (peek().kind == Token::Word && !isStatementKeyword(peek().text)) {
-                        parseFuncOrVar(modulePath, sink, exported);
-                        continue;
-                    }
-                    // 语句与表达式语法不在模块机制内：不是六类声明的一律拒绝，不实现、不跳读
-                    fail(peek().location, "模块中只能有变量、函数、结构体、枚举、import 和 module 声明");
-                }
-            }
-
-        };
-
         std::string readAll(const std::filesystem::path& path) {
             std::ifstream input(path, std::ios::binary);
             return {std::istreambuf_iterator<char>(input), {}};
@@ -463,7 +72,7 @@ namespace rp::modules {
         loaded.parsed.stem = canonicalPath.stem().string();
         loaded.parsed.source = {std::istreambuf_iterator<char>(input), {}};
         const std::vector<Token> tokens = tokenize(loaded.parsed.source, display);
-        Parser(tokens, loaded.parsed, named).parse();
+        parseModuleFile(tokens, loaded.parsed, named);
         const auto [it, inserted] = resolvedFiles.emplace(canonicalPath, std::move(loaded));
         (void)inserted;
         return it->second;
@@ -487,7 +96,6 @@ namespace rp::modules {
                 module.full = prefix;
                 if (i + 1 == parts.size()) {
                     module.files.insert(file);
-                    module.members = resolvedFiles.at(file).parsed.members;
                 }
                 named[prefix] = module;
             }
@@ -595,24 +203,7 @@ namespace rp::modules {
             resolveFile(canon, request.location);
             return canon;
         };
-        if (request.isString) {
-            std::filesystem::path path = directory / request.pathText;
-            if (path.extension() != ".rp") path += ".rp";
-            const std::filesystem::path canon = loadAndResolve(path, path.lexically_normal().string());
-            binding = {false, canon, ""};
-            deps = {canon};
-            if (bindName.empty()) {
-                bindName = path.stem().string();
-                bool valid = !bindName.empty() && !(bindName[0] >= '0' && bindName[0] <= '9');
-                for (size_t i = 0; valid && i < bindName.size();) {
-                    if (!isWordCodepoint(bindName, i)) valid = false;
-                    i += (size_t)codepointLength(static_cast<unsigned char>(bindName[i]));
-                }
-                if (!valid) {
-                    throw Error(request.location, "'" + bindName + "' 不能作名字，应写作 名字=import \"" + request.pathText + "\"");
-                }
-            }
-        } else if (request.parts.size() == 1) {
+        if (request.parts.size() == 1) {
             const std::filesystem::path candidate = directory / (request.parts[0] + ".rp");
             std::error_code error;
             if (std::filesystem::is_regular_file(candidate, error)) {
@@ -675,7 +266,7 @@ namespace rp::modules {
             std::string full = root->second.full;
             for (size_t i = 1; i < parts.size(); ++i) {
                 const NamedModule& definition = named.at(full);
-                const bool exists = definition.members.count(parts[i]) || definition.children.count(parts[i]);
+                const bool exists = definition.children.count(parts[i]) != 0;
                 if (!exists) {
                     throw Error(request.location, "'" + prefix + "' 中没有 '" + parts[i] + "'，不能 unimport");
                 }
@@ -689,16 +280,7 @@ namespace rp::modules {
                 prefix += "." + parts[i];
             }
         } else {
-            const ResolvedFile& target = resolvedFiles.at(root->second.file);
-            for (size_t i = 1; i < parts.size(); ++i) {
-                if (!target.parsed.members.count(parts[i])) {
-                    throw Error(request.location, "'" + prefix + "' 中没有 '" + parts[i] + "'，不能 unimport");
-                }
-                if (i + 1 < parts.size()) {
-                    throw Error(request.location, "'" + prefix + "." + parts[i] + "' 中没有 '" + parts[i + 1] + "'，不能 unimport");
-                }
-                prefix += "." + parts[i];
-            }
+            throw Error(request.location, "'" + parts[0] + "' 中没有 '" + parts[1] + "'，不能 unimport");
         }
         file.removedPaths.insert(joinParts(parts, parts.size()));
     }
@@ -775,13 +357,11 @@ namespace rp::modules {
     std::string System::interfaceText(const std::filesystem::path& canonicalPath) const {
         const ParsedFile& parsed = resolvedFiles.at(canonicalPath).parsed;
         std::string out = "module " + parsed.stem + "\n";
-        for (const auto& [name, member] : parsed.members) {
-            out += "member " + parsed.stem + "." + name + " " + member.kind + (member.exported ? " 1\n" : " 0\n");
-        }
-        for (const auto& [full, members] : parsed.contributions) {
+        for (const auto& [full, module] : named) {
+            if (!module.files.count(parsed.path)) continue;
             out += "module " + full + "\n";
-            for (const auto& [name, member] : members) {
-                out += "member " + full + "." + name + " " + member.kind + (member.exported ? " 1\n" : " 0\n");
+            for (const auto& [childName, childFull] : module.children) {
+                out += "child " + childFull + (module.childExported.at(childName) ? " 1\n" : " 0\n");
             }
         }
         return out;

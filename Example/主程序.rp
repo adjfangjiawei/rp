@@ -1,0 +1,4 @@
+// 只使用 import/unimport（目标只能是模块名）与 module 声明演示模块机制。
+import 几何
+import std.hello
+unimport std

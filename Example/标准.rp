@@ -1,0 +1,2 @@
+// 命名模块：module std 里嵌套 hello 与 工具，须用 ↑ module 逐层导出后才能按全名导入。
+module std{↑ module hello{}↑ module 工具{}}

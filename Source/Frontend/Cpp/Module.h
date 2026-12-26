@@ -7,10 +7,9 @@
 #include <string>
 #include <vector>
 
-// rp 模块语法（文档第 12 节）：真词法/语法解析（不是字符串查找）、导入解析、可见性检查、
-// 逆依赖预编译缓存键与接口。只实现模块机制本身（import/unimport/module 与成员声明
-// 的名字、种类与导出标志）；函数体、变量初值、结构体/枚举内部、语句、表达式等其它
-// 语言特性不在本文件实现，解析时只跳读其边界。
+// rp 模块语法（文档第 12 节）：导入解析、可见性检查、逆依赖预编译缓存键与接口；
+// 词法见 Lexer.h、语法分析见 Parser.h。本文件只实现模块系统，不处理变量、函数、
+// 结构体、枚举等非 import/module 声明。
 namespace rp::modules {
 
     struct Location {
@@ -24,24 +23,15 @@ namespace rp::modules {
         Error(Location location, const std::string& message) : std::runtime_error(message), location(std::move(location)) {}
     };
 
-    struct MemberInfo {
-        std::string kind;  // var / func / struct / enum / module
-        bool exported = false;
-        Location location;
-    };
-
     // 一个命名模块（可以由多个文件各写一段 module 声明合起来）
     struct NamedModule {
         std::string full;                                        // 如 std.hello
-        std::map<std::string, MemberInfo> members;               // 直接成员
         std::map<std::string, std::string> children;             // 子模块名 -> 全名
         std::map<std::string, bool> childExported;               // 子模块是否被 ↑ 导出
         std::set<std::filesystem::path> files;                   // 写了它的文件
     };
 
     struct ImportRequest {
-        bool isString = false;                  // 名字=import "..." 或 import "..."
-        std::string pathText;                   // 字符串路径（isString 时）
         std::vector<std::string> parts;         // 点分名字（非字符串时）
         std::string bindName;                   // 别名或 = 前的名字，空则用默认名
         Location location;
@@ -63,8 +53,6 @@ namespace rp::modules {
         std::filesystem::path path;
         std::string stem;
         std::string source;
-        std::map<std::string, MemberInfo> members;                          // 文件顶层声明
-        std::map<std::string, std::map<std::string, MemberInfo>> contributions;  // 各命名模块在本文件的成员
         std::vector<Action> actions;                                        // import/unimport 按出现顺序
         std::vector<std::filesystem::path> directDeps;                      // 解析出的直接依赖文件
         std::string key;                                                    // 预编译缓存键（resolve 后计算）
