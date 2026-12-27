@@ -14,7 +14,7 @@ import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 RPC = os.environ.get('RP_RPC') or str(ROOT / 'build' / 'bin' / 'rpc')
-BASE = pathlib.Path(tempfile.gettempdir()) / 'rp-fn-examples'
+BASE = pathlib.Path('/home/user/scratch/rp-fn-examples')
 
 results = []
 
@@ -51,10 +51,13 @@ def nm_dynsym(path):
     return p.stdout
 
 
-def compile_case(name, files, args, out_name, dynsym_must=(), dynsym_must_not=(), call_suffix=None):
+def compile_case(name, files, args, out_name, dynsym_must=(), dynsym_must_not=(), call_suffix=None, expect_rc=0):
     d = make(name, files)
     out = d / out_name
     p = run(d, [str(d / a) for a in args] + ['-o', str(out), '--no-link-stdlib'])
+    if expect_rc != 0:
+        check(name, p.returncode == expect_rc and not out.exists(), f'rc={p.returncode}')
+        return d, out
     ok = p.returncode == 0 and out.exists()
     detail = f'rc={p.returncode} {(p.stderr.strip().splitlines() or [""])[0]}'
     if ok and out_name.endswith('.so'):
@@ -180,12 +183,14 @@ def main():
         'a.rp': 'module M{↑ f{g()}}\n',
         'b.rp': 'module M{g{}}\n'}, ['main.rp', 'a.rp', 'b.rp'], 'out.so',
         dynsym_must=('top',), dynsym_must_not=('g',), call_suffix='top')
-    compile_case('exe-main-func', {
-        'main.rp': 'main{f()}\nf{}\n'}, ['main.rp'], 'prog')
-    compile_case('exe-top-call', {
-        'main.rp': 'f{}\nf()\n'}, ['main.rp'], 'prog')
+    # 入口写在入口文件全局：函数任意命名，顶层调用即启动执行（不需要定义 main 函数）
+    compile_case('exe-entry-any-name', {
+        'main.rp': 'run{f()}\nf{}\nrun()\n'}, ['main.rp'], 'prog')
+    # 函数名恰好叫 main 也只是普通函数，顶层调用到才执行；全部内容可写在入口文件全局
+    compile_case('exe-entry-all-global', {
+        'main.rp': 'main{}\n甲{}\nmain()\n甲()\n'}, ['main.rp'], 'prog')
     compile_case('exe-cross-module', {
-        'main.rp': 'import M\nmain{M.f()}\n',
+        'main.rp': 'import M\nM.f()\n',
         'a.rp': 'module M{↑ f{}}\n'}, ['main.rp', 'a.rp'], 'prog')
     compile_case('object-only', {
         'lib.rp': '↑ f{}\n'}, ['lib.rp'], 'out.o')

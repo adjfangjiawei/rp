@@ -57,7 +57,7 @@ namespace rp::cli {
 
     }  // namespace
 
-    std::string moduleIr(const rp::modules::System& system, const rp::modules::ResolvedFile& file, bool isEntry) {
+    std::string moduleIr(const rp::modules::System& system, const rp::modules::ResolvedFile& file, bool isEntry, bool forExecutable) {
         const rp::modules::ParsedFile& pf = file.parsed;
         bool hasTopCall = false;
         for (const rp::modules::CallSite& call : pf.calls) {
@@ -112,21 +112,10 @@ namespace rp::cli {
             ir += initSym;
             ir += ", ptr null }]\n";
         }
-        // C 入口：定义了顶层 main 函数的程序调它；只有顶层调用的入口程序 main 只返回
-        // （顶层调用已由 global_ctors 执行）。其余不生成 main（作库时不需要）
-        int mainFunc = -1;
-        for (int fi = 0; fi < (int)pf.functions.size(); ++fi) {
-            const rp::modules::FunctionDecl& fn = pf.functions[(size_t)fi];
-            if (fn.parentFunc < 0 && fn.name == "main") {
-                mainFunc = fi;
-                break;
-            }
-        }
-        if (mainFunc >= 0) {
-            ir += "define i32 @main() {\nentry:\n  call void @";
-            ir += functionSymbol(system, pf.fileId, mainFunc);
-            ir += "()\n  ret i32 0\n}\n";
-        } else if (isEntry && hasTopCall) {
+        // C 入口（内部符号，不需用户定义任何特殊函数）：入口文件的顶层调用已由
+        // global_ctors 在启动时执行；编可执行程序时补一个只返回 0 的入口使链接成立，
+        // 函数名叫什么都与入口无关（叫 main 的函数也只是普通函数，被顶层调用到才执行）。
+        if (isEntry && (forExecutable || hasTopCall)) {
             ir += "define i32 @main() {\nentry:\n  ret i32 0\n}\n";
         }
         return ir;

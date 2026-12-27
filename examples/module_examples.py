@@ -10,7 +10,7 @@ import os, pathlib, shutil, subprocess, sys, tempfile, threading, time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 RPC = os.environ.get('RP_RPC') or str(ROOT / 'build' / 'bin' / 'rpc')
-BASE = pathlib.Path(tempfile.gettempdir()) / 'rp-examples'
+BASE = pathlib.Path('/home/user/scratch/rp-examples')
 
 
 def make_case(suite, results, default_runs):

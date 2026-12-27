@@ -56,7 +56,7 @@ namespace rp::cli {
         }
         if (options.output.ends_with(".o")) {
             if (order.size() != 1) throw std::runtime_error("多个模块不能只编译成一个目标文件，请输出 .so 或可执行程序");
-            rp::backend::compile(moduleIr(system, system.file(order[0]), true), options.output, options.level);
+            rp::backend::compile(moduleIr(system, system.file(order[0]), true, false), options.output, options.level);
             return 0;
         }
         const fs::path cache = rp::modules::cacheDirectory();
@@ -66,7 +66,8 @@ namespace rp::cli {
         for (const fs::path& path : order) {
             items.push_back({path, system.file(path).parsed.stem, cache / (system.cacheKey(path) + ".o"),
                              system.directDepPaths(path),
-                             moduleIr(system, system.file(path), path == system.entryFile())});
+                             moduleIr(system, system.file(path), path == system.entryFile(),
+                                        !options.output.ends_with(".o") && !options.output.ends_with(".so"))});
         }
         buildCachedObjects(items, resolveJobs(options), options.level);
         std::vector<fs::path> objects;
@@ -177,8 +178,6 @@ namespace {
             if (key == keys.end()) throw std::runtime_error("扫描映射缺少 cache-key: " + path.string());
             items.push_back({path, path.stem().string(), cache / (key->second + ".o"), depsByPath[path], ""});
         }
-        // 入口取映射末节点（链接逆后序中主程序最后输出）；仅用于生成 main 兜底
-        const fs::path scanEntry = nodes.back();
         const auto resolveIrs = [&]() {
             rp::modules::System sys;
             sys.configureKeyDimensions(options.level,
@@ -189,7 +188,8 @@ namespace {
                 std::error_code ec;
                 fs::path canon = fs::canonical(nodes[i], ec);
                 if (ec) canon = fs::absolute(nodes[i], ec).lexically_normal();
-                items[i].ir = moduleIr(sys, sys.file(canon), nodes[i] == scanEntry);
+                items[i].ir = moduleIr(sys, sys.file(canon), nodes[i] == nodes.back(),
+                                       !options.output.ends_with(".o") && !options.output.ends_with(".so"));
             }
         };
         if (options.output.ends_with(".o")) {

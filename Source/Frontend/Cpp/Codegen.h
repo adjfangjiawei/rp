@@ -10,8 +10,9 @@
 // 的文件返回空模块文本（与骨架阶段对象字节一致）。
 namespace rp::cli {
 
-    // 为一个已解析文件生成 IR。isEntry 为入口文件（第一个命令行文件），顶层调用
-    // 只生成一次的初始化在各文件以 global_ctors 挂接，入口的 C main 由此兜底。
-    std::string moduleIr(const rp::modules::System& system, const rp::modules::ResolvedFile& file, bool isEntry);
+    // 为一个已解析文件生成 IR。顶层调用只生成一次的初始化在各文件以 global_ctors 挂接。
+    // 入口不需要用户定义任何特殊函数：入口文件的顶层调用在启动时执行，生成器在编可执行
+    // 程序时为入口文件补 C 入口符号（编 .o/.so 时仅当入口文件有顶层调用才补）。
+    std::string moduleIr(const rp::modules::System& system, const rp::modules::ResolvedFile& file, bool isEntry, bool forExecutable);
 
 }  // namespace rp::cli
