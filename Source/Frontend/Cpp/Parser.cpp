@@ -342,6 +342,8 @@ namespace rp::modules {
             size_t i = off;
             bool arrow = false;
             if (isSymbol("↑", i)) { arrow = true; ++i; }
+            // ↑ 与名字不在同一行时不是变量声明（↑ 单独一行是段落导出开关，见主循环），不劫持
+            if (arrow && peek(i).line > peek(off).line) return false;
             if (peek(i).kind == Token::Word && peek(i).text == "global") return isNameAt(i + 1);
             if (peek(i).kind == Token::Word && peek(i).text == "extern") return isNameAt(i + 1);
             if (!isNameAt(i)) return false;
@@ -404,6 +406,7 @@ namespace rp::modules {
                 if (atTop) fail(at, "extern 只能在函数体内声明");
                 stmt.name = std::string(take().text);
                 stmt.lhsParts.push_back(stmt.name);
+                if (isSymbol(".")) fail(stmt.location, "extern 只能写简单变量名");
                 if (isSymbol(":")) {
                     ++pos;
                     expectSymbol("=");

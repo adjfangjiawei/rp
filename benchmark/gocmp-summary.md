@@ -88,3 +88,15 @@ bool 声明/赋值同型（rp vardecl/varbody vs Go 包级 bool + 函数内局�
 | varbody30000 | 0.87 | 1.95 | 1.31 | 1.49x |
 
 热点与优化：首版 vardecl5000 scan 1.68s——`Variables.cpp` 逐函数全量扫变量表收集本函数语句是平方项；改按文件预分桶（varsByFunc/childrenByParent）后 scan 0.52s、so 1.43s（results-var.jsonl 为改前、results-var2.jsonl 为改后）。单文件大函数体（varbody）差距主要在 LLVM 文本 IR 解析与链接，与既有结论一致，前端扫描仍显著快于 Go 全编译。
+
+## #20 变量边界扩充轮（results-varpre.jsonl / results-varpost.jsonl / results-gocmp-var2.jsonl）
+
+新增场景：vardecl20000、varglobal（单段落 n 真全局 × n 函数读）、vardotted（n 文件逐个点分读）、varchain（单函数局部链）、varimportdep（n 函数单导入）。
+
+热点（perf 定性 + 前后对照）：
+
+1. **可见性快照拷贝（主热点，已修）**：首版逐函数拷贝定义点可见名表，单段落万级真全局时平方膨胀——varglobal3000 scan 8.26s/RSS 719MB。改处理序序号惰性判定（声明/创建序号 < 定义序号且取较晚者）后 scan **0.13s**、so 0.40s、RSS 54MB。
+2. vardotted1000 scan 6.69s 与既有 manyfiles2000x1（10.7s）同族，perf 为字符串操作弥散开销（导入机器逐文件加载/账本），非变量逻辑平方项，未单独处理。
+3. vardecl20000 scan 1.96s（20000 段落块）：主成分为解析与界面登记。
+
+同型对照（rp so vs Go build 冷）：vardecl20000 5.37s vs 7.00s（rp 快）；varglobal3000 0.37s vs 0.56s（rp 快）；vardotted200 4.53s vs 5.10s（rp 快）。变量场景下 rp 单进程增量加载无每包独立编译进程开销。

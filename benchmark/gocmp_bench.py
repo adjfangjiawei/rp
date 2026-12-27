@@ -340,6 +340,25 @@ def go_varbody(n):
             'run.go': 'package main\nfunc run(){\n' + ''.join(lines) + '}\n'}
 
 
+def go_varglobal(n):
+    parts = ['package main\nfunc main(){}\n']
+    for i in range(n):
+        parts.append(f'var a{i} bool\n')
+    for i in range(n):
+        parts.append(f'func f{i}(){{ b:=a{i}; _=b }}\n')
+    return {'main.go': parts[0], 'v.go': ''.join(parts[1:])}
+
+
+def go_vardotted(n):
+    files = {}
+    for i in range(n):
+        files[f'm{i}/m.go'] = f'package m{i}\nvar A bool = true\n'
+    imp = ''.join(f'\tm{i} "gocmp/m{i}"\n' for i in range(n))
+    reads = ''.join(f'\tx{i} := m{i}.A; _ = x{i}\n' for i in range(n))
+    files['main.go'] = 'package main\nimport (\n' + imp + ')\nfunc main(){\n' + reads + '}\n'
+    return files
+
+
 def go_idxdir(n):
     # 同目录 n 文件单包：编译时读入整目录（与 rp 冷发现需 peek 全目录同型）
     files = {f'f{i}.go': f'package main\nfunc F{i}(){{}}\n' for i in range(n - 1)}
@@ -425,6 +444,9 @@ def build_table():
         add(f'vardecl{n}', lambda n=n: (bf.vardecl(n), ['m.rp']), lambda n=n: go_vardecl(n))
     for n in (10000, 30000):
         add(f'varbody{n}', lambda n=n: (bf.varbody(n), ['m.rp']), lambda n=n: go_varbody(n))
+    add('vardecl20000', lambda: (bf.vardecl(20000), ['m.rp']), lambda: go_vardecl(20000))
+    add('varglobal3000', lambda: (bf.varglobal(3000), ['m.rp']), lambda: go_varglobal(3000))
+    add('vardotted200', lambda: (bf.vardotted(200)[0], bf.vardotted(200)[1]), lambda: go_vardotted(200), timeout=300)
     for n in (100, 300, 600):
         add(f'maxdag{n}', lambda n=n: rp_maxdag(n), lambda n=n: go_maxdag(n), timeout=600)
     return t

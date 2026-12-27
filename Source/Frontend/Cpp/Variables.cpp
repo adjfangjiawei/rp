@@ -43,14 +43,16 @@ namespace rp::modules {
         for (const auto& path : filePaths_) totalVars += resolvedFiles.at(path).parsed.variables.size();
         if (totalVars == 0) return;
 
-        struct TrueCell { int fileId; bool exported = false; };
-        struct BlockCell { std::string scope; bool exported = false; Location exportLoc; bool hasExportLoc = false; };
+        struct TrueCell { int fileId; bool exported = false; long long declSeq = 0; };
+        struct BlockCell { std::string scope; bool exported = false; Location exportLoc; bool hasExportLoc = false; long long createSeq = 0; };
         struct CellRef { VarBinding kind = VarBinding::Unresolved; int fileId = -1; int block = -1; };
-        // 函数可见性快照：定义点处本块已绑定的名字（块变量/真全局）与段落作用域键
-        struct FuncSnap { std::unordered_map<std::string, VarBinding> outer; std::string scope; int blockId = -1; };
+        // 函数可见性快照：定义点序号（处理序 event 计数）。外层可见性按序号惰性判定
+        // （真全局声明序号/块变量创建序号 < 定义序号且取较晚者），免逐函数拷贝可见名表
+        // （单段落万级真全局 × 万级函数时拷贝是平方项，实测 varglobal3000 scan 8.3s）。
+        struct FuncSnap { std::string scope; int fid = -1; int blockId = -1; long long seq = 0; };
+        long long curSeq = 0;  // 处理序 event 序号（主遍每事件递增）
 
         std::unordered_map<std::string, TrueCell> trueCells;    // scope\x1fname -> 真全局单元
-        std::unordered_map<std::string, std::vector<std::string>> scopeTrueNames;  // scope -> 已声明真全局名（处理序追加）
         std::unordered_map<std::string, BlockCell> blockCells;  // fid\x1fblock\x1fname -> 块变量单元
         std::vector<std::pair<VarStmt*, int>> deferred;         // 点分路径语句第二遍处理（出口表齐全后）
 
@@ -80,6 +82,18 @@ namespace rp::modules {
                 return {kind, it == trueCells.end() ? fid : it->second.fileId, -1};
             }
             return {kind, fid, block};
+        };
+
+        // 定义点可见的外层归属：真全局声明与本块块变量创建均在定义序号之前者，更晚成立者胜
+        // （块变量先建、真全局后声明时，定义在声明后的函数绑真全局，先于声明的绑块变量）
+        const auto visibleBinding = [&](const FuncSnap& snap, const std::string& name) -> VarBinding {
+            VarBinding best = VarBinding::Unresolved;
+            long long bestSeq = -1;
+            const auto tit = trueCells.find(trueKey(snap.scope, name));
+            if (tit != trueCells.end() && tit->second.declSeq < snap.seq) { best = VarBinding::TrueGlobal; bestSeq = tit->second.declSeq; }
+            const auto bit = blockCells.find(blockKey(snap.fid, snap.blockId, name));
+            if (bit != blockCells.end() && bit->second.createSeq < snap.seq && bit->second.createSeq > bestSeq) best = VarBinding::BlockGlobal;
+            return best;
         };
 
         // 函数体递归解析（须在含快照的上下文中调用；定义点快照已由块顶层处理时存入 snaps）
@@ -142,8 +156,7 @@ namespace rp::modules {
                                     setOuterCells(stmt.valueBinding, stmt.valueScope, stmt.valueCellFile, stmt.valueCellBlock, sit->second, rname);
                                 else
                                     stmt.valueBinding = sit->second;
-                            } else if (snap.outer.count(rname)) {
-                                const VarBinding kind = snap.outer.at(rname);
+                            } else if (const VarBinding kind = visibleBinding(snap, rname); kind != VarBinding::Unresolved) {
                                 state[rname] = kind;
                                 setOuterCells(stmt.valueBinding, stmt.valueScope, stmt.valueCellFile, stmt.valueCellBlock, kind, rname);
                             } else {
@@ -189,11 +202,11 @@ namespace rp::modules {
                             break;
                         case VarForm::ExternDecl:
                         case VarForm::ExternAssign: {
-                            const auto oit = snap.outer.find(name);
-                            if (oit == snap.outer.end())
+                            const VarBinding kind = visibleBinding(snap, name);
+                            if (kind == VarBinding::Unresolved)
                                 throw Error(stmt.location, "extern '" + name + "' 找不到外层变量");
-                            state[name] = oit->second;
-                            setOuterCells(stmt.binding, stmt.cellScope, stmt.cellFile, stmt.cellBlock, oit->second, name);
+                            state[name] = kind;
+                            setOuterCells(stmt.binding, stmt.cellScope, stmt.cellFile, stmt.cellBlock, kind, name);
                             break;
                         }
                     }
@@ -251,25 +264,17 @@ namespace rp::modules {
                 }
                 BlockCell& cell = blockCells[blockKey(fid, blockId, name)];
                 cell.scope = scope;
+                cell.createSeq = curSeq;
                 cell.exported = exported;
                 if (exported) { cell.exportLoc = loc; cell.hasExportLoc = true; }
                 bb[name] = VarBinding::BlockGlobal;
                 return {VarBinding::BlockGlobal, fid, blockId};
             };
             for (const TopEv& ev : events) {
+                ++curSeq;
                 if (ev.isFunc) {
                     const FunctionDecl& fn = pf.functions[(size_t)ev.idx];
-                    FuncSnap snap;
-                    snap.scope = scopeKeyOf(fid, fn.segment);
-                    snap.blockId = fn.blockId;
-                    const auto bit = blockBound.find(fn.blockId);
-                    if (bit != blockBound.end()) snap.outer = bit->second;
-                    // 快照只保留块变量；真全局可见性按定义点查 trueCells 已有条目补入
-                    for (auto it = snap.outer.begin(); it != snap.outer.end();) {
-                        if (it->second != VarBinding::BlockGlobal) it = snap.outer.erase(it);
-                        else ++it;
-                    }
-                    for (const std::string& tname : scopeTrueNames[snap.scope]) snap.outer[tname] = VarBinding::TrueGlobal;
+                    FuncSnap snap{scopeKeyOf(fid, fn.segment), fid, fn.blockId, curSeq};
                     snaps[((long long)fid << 32) | (unsigned int)ev.idx] = snap;
                     resolveFuncBody(fid, ev.idx, snaps[((long long)fid << 32) | (unsigned int)ev.idx]);
                     continue;
@@ -301,8 +306,7 @@ namespace rp::modules {
                         const std::string tk = trueKey(scope, name);
                         if (trueCells.count(tk))
                             throw Error(stmt.location, "变量 '" + name + "' 重复声明：真全局变量只能声明一次");
-                        trueCells.emplace(tk, TrueCell{fid, stmt.exported});
-                        scopeTrueNames[scope].push_back(name);
+                        trueCells.emplace(tk, TrueCell{fid, stmt.exported, curSeq});
                         stmt.binding = VarBinding::TrueGlobal;
                         stmt.cellScope = scope;
                         stmt.cellFile = fid;
@@ -388,6 +392,8 @@ namespace rp::modules {
                     return failWith("模块 '" + parts[0] + "' 中没有公有的 '" + mid.back() + "'");
                 return "@f" + std::to_string(binding->fileId);
             }
+            if (!stmtSegment.empty() && joinParts(modParts, modParts.size()) == stmtSegment)
+                return stmtSegment;  // 自己段落的导出变量免 import（与函数限定调用同口径）
             if (!stmtSegment.empty()) {  // 无绑定：段内子模块短路径免 import（与函数限定调用同口径）
                 std::vector<std::string> asLocal = splitDotted(stmtSegment);
                 asLocal.insert(asLocal.end(), modParts.begin(), modParts.end());

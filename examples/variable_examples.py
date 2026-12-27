@@ -284,4 +284,327 @@ scan_case('reserved-name', {'main.rp': 'true:=false\n'}, ['main.rp'], 1, '文件
 scan_case('global-missing-name', {'m.rp': 'module M{global :=true}\n', 'main.rp': 'import M\n'},
           ['main.rp', 'm.rp'], 1, '文件里只能有')
 
+
+# ================= 边界扩充（形态/绑定/导出/点分/单独 import/缓存/规模） =================
+
+def warm_case(name, files, args, pairs):
+    d = make(name, files)
+    outs = []
+    ok = True
+    detail = ''
+    for k in (1, 2):
+        out = d / f'warm{k}.so'
+        p = run(d, [str(d / a) for a in args] + ['-o', str(out), '--no-link-stdlib'])
+        if p.returncode != 0 or not out.exists():
+            ok, detail = False, f'run{k} rc={p.returncode}'
+            break
+        outs.append(out.read_bytes())
+    if ok and outs[0] != outs[1]:
+        ok, detail = False, '两次编译 .so 字节不一致（暖缓存接口恢复漂移）'
+    if ok:
+        try:
+            ok, detail = expect_cells(pairs)(ctypes.CDLL(str(d / 'warm2.so')), nm_symbols(d / 'warm2.so'))
+        except Exception as e:
+            ok, detail = False, f'{type(e).__name__}: {e}'
+    check(name, ok, detail)
+
+
+def fromscan_case(name, files, args, pairs):
+    d = make(name, files)
+    p = run(d, ['--scan'] + [str(d / a) for a in args])
+    ok = p.returncode == 0
+    detail = f'scan rc={p.returncode}'
+    if ok:
+        (d / 'map.txt').write_text(p.stdout)
+        out = d / 'fs.so'
+        q = run(d, ['--from-scan', str(d / 'map.txt'), '-o', str(out), '--no-link-stdlib'])
+        ok = q.returncode == 0 and out.exists()
+        detail = f'from-scan rc={q.returncode} {(q.stderr.strip().splitlines() or [""])[0]}'
+    if ok:
+        try:
+            ok, detail = expect_cells(pairs)(ctypes.CDLL(str(out)), nm_symbols(out))
+        except Exception as e:
+            ok, detail = False, f'{type(e).__name__}: {e}'
+    check(name, ok, detail)
+
+
+# ---- 形态边界 ----
+scan_case('form-spaced-coloneq', {'m.rp': 'module M{a : = true}\n', 'main.rp': 'import M\n'}, ['main.rp', 'm.rp'], 0)
+scan_case('form-semis-one-line', {'m.rp': 'module M{a=true; b=false; c=true;}\n', 'main.rp': 'import M\n'}, ['main.rp', 'm.rp'], 0)
+scan_case('form-no-semi-one-line', {'m.rp': 'module M{a=true b=false}\n', 'main.rp': 'import M\n'}, ['main.rp', 'm.rp'], 0)
+scan_case('form-missing-value-assign', {'m.rp': 'module M{a=}\n', 'main.rp': 'import M\n'}, ['main.rp', 'm.rp'], 1, '赋的值只能写')
+scan_case('form-missing-value-coloneq', {'m.rp': 'module M{a:=}\n', 'main.rp': 'import M\n'}, ['main.rp', 'm.rp'], 1, '赋的值只能写')
+scan_case('form-double-eq', {'m.rp': 'module M{a==true}\n', 'main.rp': 'import M\n'}, ['main.rp', 'm.rp'], 1, '赋的值只能写')
+scan_case('form-expr-plus-top', {'m.rp': 'module M{a=b+c}\n', 'main.rp': 'import M\n'}, ['main.rp', 'm.rp'], 1, '文件里只能有')
+scan_case('form-trailing-dot-top', {'m.rp': 'module M{a=b.}\n', 'main.rp': 'import M\n'}, ['main.rp', 'm.rp'], 1, '文件里只能有')
+scan_case('form-call-as-value', {'m.rp': 'module M{a=f()}\n↑f{}}\n', 'main.rp': 'import M\n'}, ['main.rp', 'm.rp'], 1, '文件里只能有')
+scan_case('form-extern-dotted', {'m.rp': 'module M{↑f{extern a.b}}\n', 'main.rp': 'import M\n'}, ['main.rp', 'm.rp'], 1, 'extern 只能写简单变量名')
+scan_case('form-reserved-none-lhs', {'m.rp': 'module M{none=true}\n', 'main.rp': 'import M\n'}, ['main.rp', 'm.rp'], 1, '文件里只能有')
+scan_case('form-ref-keyword-name', {'m.rp': 'module M{a=global}\n', 'main.rp': 'import M\n'}, ['main.rp', 'm.rp'], 0)
+scan_case('form-long-name', {'m.rp': 'module M{' + 'a' * 200 + '=true\nx=' + 'a' * 200 + '}\n', 'main.rp': 'import M\n'},
+          ['main.rp', 'm.rp'], 0)
+
+def verify_unicode(lib, syms):
+    xs = block_syms(syms, 'x')
+    return len(xs) == 1 and cell(lib, xs[0]) == TRUE, f'x={[cell(lib, x) for x in xs]}'
+so_case('form-unicode-name',
+        {'m.rp': 'module M{变量甲1=true\nx=变量甲1}\n', 'main.rp': 'import M\n'},
+        ['main.rp', 'm.rp'], verify_unicode)
+
+# ---- ↑ 导出开关与逐句形态 ----
+so_case('arrow-toggle-exports-following',
+        {'m.rp': 'module M{\n↑\na:=true\nb:=true}\n', 'main.rp': 'import M\nx=M.a\ny=M.b\n'},
+        ['main.rp', 'm.rp'], expect_cells([(true_sym('M', 'a'), TRUE), (true_sym('M', 'b'), TRUE)]))
+scan_case('arrow-stmt-only-self', {'m.rp': 'module M{↑a:=true\nb:=true}\n', 'main.rp': 'import M\nx=M.a\n'},
+          ['main.rp', 'm.rp'], 0)
+scan_case('arrow-stmt-not-following', {'m.rp': 'module M{↑a:=true\nb:=true}\n', 'main.rp': 'import M\ny=M.b\n'},
+          ['main.rp', 'm.rp'], 1, '没有导出的变量')
+scan_case('arrow-both-kinds-exported-ok', {'t.rp': 'module t{↑a;}\nmodule t{↑a:=true}\n', 'main.rp': 'import t\n'},
+          ['main.rp', 't.rp'], 0)
+
+# ---- 块顶层绑定边界 ----
+def verify_read_first(lib, syms):
+    a = block_syms(syms, 'a')
+    x = block_syms(syms, 'x')
+    ok = len(a) == 1 and len(x) == 1 and cell(lib, a[0]) == TRUE and cell(lib, x[0]) == NONE
+    return ok, f'a={[cell(lib, s) for s in a]} x={[cell(lib, s) for s in x]}'
+so_case('bind-read-first-then-write',
+        {'m.rp': 'module M{x=a\na=true}\n', 'main.rp': 'import M\n'},
+        ['main.rp', 'm.rp'], verify_read_first)
+
+def verify_decl_then_true(lib, syms):
+    a = block_syms(syms, 'a')
+    ok = len(a) == 1 and cell(lib, a[0]) == TRUE and cell(lib, true_sym('M', 'a')) == FALSE
+    return ok, f'block={[cell(lib, s) for s in a]} true={cell(lib, true_sym("M", "a"))}'
+so_case('bind-block-decl-then-priority-true',
+        {'m.rp': 'module M:priority 1{a;\na=true}\nmodule M{a:=false}\n', 'main.rp': 'import M\n'},
+        ['main.rp', 'm.rp'], verify_decl_then_true)
+
+so_case('bind-semi-after-true-writes-none',
+        {'m.rp': 'module M{↑a:=true}\nmodule M{a;}\n', 'main.rp': 'import M\n'},
+        ['main.rp', 'm.rp'], expect_cells([(true_sym('M', 'a'), NONE)]))
+scan_case('bind-dup-true-same-block', {'m.rp': 'module M{a:=true\na:=false}\n', 'main.rp': 'import M\n'},
+          ['main.rp', 'm.rp'], 1, '重复声明')
+
+def verify_nested_plain(lib, syms):
+    a = block_syms(syms, 'a')
+    ok = cell(lib, true_sym('M', 'a')) == FALSE and len(a) == 1 and cell(lib, a[0]) == TRUE
+    return ok, f'block={[cell(lib, s) for s in a]} true={cell(lib, true_sym("M", "a"))}'
+so_case('bind-nested-segment-plain',
+        {'m.rp': 'module M{global a=false\nmodule sub{a=true}}\n', 'main.rp': 'import M\n'},
+        ['main.rp', 'm.rp'], verify_nested_plain)
+scan_case('bind-nested-dotted-unexported-sub',
+          {'m.rp': 'module M{module sub{↑a:=true}}\n', 'main.rp': 'import M\nx=M.sub.a\n'},
+          ['main.rp', 'm.rp'], 1, '没有公有的')
+so_case('bind-nested-dotted-exported-sub',
+        {'m.rp': 'module M{↑ module sub{↑a:=true}}\n', 'main.rp': 'import M\nx=M.sub.a\n'},
+        ['main.rp', 'm.rp'], expect_cells([(true_sym('M$dsub', 'a'), TRUE)]))  # 符号中 '.' 转义为 $d
+
+scan_case('bind-filetop-two-files',
+          {'a.rp': 'x:=true\n', 'b.rp': 'x:=false\n', 'main.rp': 'import a\nimport b\n'},
+          ['main.rp', 'a.rp', 'b.rp'], 0)
+so_case('bind-filetop-vs-segment',
+        {'m.rp': 'x:=true\nmodule M{x:=false}\n'},
+        ['m.rp'], expect_cells([(true_sym('M', 'x'), FALSE)]))
+
+def verify_no_filetop_leak(lib, syms):
+    call_func(lib, syms, 'f')
+    f0a = 'rpG$$x40f1$a'  # m.rp 为第二个加载文件（文件号 1）
+    ok = f0a in syms and cell(lib, f0a) == FALSE and true_sym('M', 'a') not in syms
+    return ok, f'filetop={cell(lib, f0a) if f0a in syms else "missing"}'
+so_case('bind-segment-func-no-filetop',
+        {'m.rp': 'global a=false\nmodule M{↑f{b=a\na=true}}\n', 'main.rp': 'import M\nM.f()\n'},
+        ['main.rp', 'm.rp'], verify_no_filetop_leak)
+
+def verify_read_block_outer(lib, syms):
+    a = block_syms(syms, 'a')
+    call_func(lib, syms, 'f')
+    return len(a) == 1 and cell(lib, a[0]) == TRUE, f'block={[cell(lib, s) for s in a]}'
+so_case('bind-func-read-blockvar-outer',
+        {'m.rp': 'module M{a=false\n↑f{b=a\na=true}}\n', 'main.rp': 'import M\nM.f()\n'},
+        ['main.rp', 'm.rp'], verify_read_block_outer)
+
+def verify_read_after_def(lib, syms):
+    a = block_syms(syms, 'a')
+    call_func(lib, syms, 'f')
+    return len(a) == 1 and cell(lib, a[0]) == FALSE, f'block={[cell(lib, s) for s in a]}'
+so_case('bind-func-read-before-blockvar-created',
+        {'m.rp': 'module M{↑f{b=a\na=true}\na=false}\n', 'main.rp': 'import M\nM.f()\n'},
+        ['main.rp', 'm.rp'], verify_read_after_def)
+
+def verify_true_rhs_own(lib, syms):
+    blocks = sorted(cell(lib, s) for s in block_syms(syms, 'a'))
+    ok = cell(lib, true_sym('M', 'a')) == NONE and blocks == [NONE, TRUE]
+    return ok, f'true={cell(lib, true_sym("M", "a"))} blocks={blocks}'
+so_case('bind-true-decl-rhs-own-name',
+        {'m.rp': 'module M:priority 1{a=true}\nmodule M{↑a:=a}\n', 'main.rp': 'import M\n'},
+        ['main.rp', 'm.rp'], verify_true_rhs_own)
+
+# ---- 函数体内绑定边界 ----
+so_case('fbind-self-assign-reads-first',
+        {'m.rp': 'module M{global a=false\n↑f{a=a\na=true}}\n', 'main.rp': 'import M\nM.f()\n'},
+        ['main.rp', 'm.rp'], with_calls(['f'], [(true_sym('M', 'a'), TRUE)]))
+so_case('fbind-semi-reinits-local',
+        {'m.rp': 'module M{global a=false\n↑f{a=true\na;\nb=a}}\n', 'main.rp': 'import M\nM.f()\n'},
+        ['main.rp', 'm.rp'], with_calls(['f'], [(true_sym('M', 'a'), FALSE)]))
+so_case('fbind-extern-then-semi-rebinds-local',
+        {'m.rp': 'module M{global a=false\n↑f{extern a\na=true\na;\na=false}}\n', 'main.rp': 'import M\nM.f()\n'},
+        ['main.rp', 'm.rp'], with_calls(['f'], [(true_sym('M', 'a'), TRUE)]))
+
+def verify_global_after_reads(lib, syms):
+    call_func(lib, syms, 'f')
+    priv = [s for s in syms if s.startswith('rpP$') and s.endswith('$a') and not s.endswith('$init')]
+    ok = len(priv) == 1 and cell(lib, priv[0]) == TRUE and cell(lib, true_sym('M', 'a')) == FALSE
+    return ok, f'priv={[cell(lib, p) for p in priv]} true={cell(lib, true_sym("M", "a"))}'
+so_case('fbind-global-after-reads',
+        {'m.rp': 'module M{global a=false\n↑f{b=a\nglobal a=true\nb=a}}\n', 'main.rp': 'import M\nM.f()\n'},
+        ['main.rp', 'm.rp'], verify_global_after_reads)
+
+def verify_private_rhs_own(lib, syms):
+    call_func(lib, syms, 'f')
+    priv = [s for s in syms if s.startswith('rpP$') and s.endswith('$own') and not s.endswith('$init')]
+    return len(priv) == 1 and cell(lib, priv[0]) == NONE, f'priv={[cell(lib, p) for p in priv]}'
+so_case('fbind-private-rhs-own-name',
+        {'m.rp': 'module M{↑f{global own=own}}\n', 'main.rp': 'import M\nM.f()\n'},
+        ['main.rp', 'm.rp'], verify_private_rhs_own)
+
+so_case('fbind-nested-reads-segment-outer',
+        {'m.rp': 'module M{global a=false\n↑f{a=true\ng()\ng{b=a\na=true}}}\n', 'main.rp': 'import M\nM.f()\n'},
+        ['main.rp', 'm.rp'], with_calls(['f'], [(true_sym('M', 'a'), TRUE)]))
+scan_case('fbind-nested-deep',
+          {'m.rp': 'module M{↑f{g{h{x=true\ny=x}}}}\n', 'main.rp': 'import M\n'},
+          ['main.rp', 'm.rp'], 0)
+
+def verify_nested_private(lib, syms):
+    call_func(lib, syms, 'f')
+    priv = [s for s in syms if s.startswith('rpP$') and s.endswith('$own') and not s.endswith('$init')]
+    return len(priv) == 1 and cell(lib, priv[0]) == TRUE, f'priv={[cell(lib, p) for p in priv]}'
+so_case('fbind-nested-private',
+        {'m.rp': 'module M{↑f{g()\ng{global own=false\nown=true}}}\n', 'main.rp': 'import M\nM.f()\n'},
+        ['main.rp', 'm.rp'], verify_nested_private)
+
+# ---- 导出边界 ----
+def verify_export_created_then_marked(lib, syms):
+    a = block_syms(syms, 'a')
+    y = block_syms(syms, 'y')
+    ok = len(a) == 1 and cell(lib, a[0]) == NONE and len(y) == 1 and cell(lib, y[0]) == NONE
+    return ok, f'a={[cell(lib, s) for s in a]} y={[cell(lib, s) for s in y]}'
+so_case('export-read-created-then-marked',
+        {'m.rp': 'module t{x=a\n↑a;}\n', 'main.rp': 'import t\ny=t.a\n'},
+        ['main.rp', 'm.rp'], verify_export_created_then_marked)
+
+def verify_export_block_over_unexported_true(lib, syms):
+    y = block_syms(syms, 'y')
+    ok = cell(lib, true_sym('t', 'a')) == FALSE and len(y) == 1 and cell(lib, y[0]) == TRUE
+    return ok, f'y={[cell(lib, s) for s in y]} true={cell(lib, true_sym("t", "a"))}'
+so_case('export-block-when-true-unexported',
+        {'m.rp': 'module t:priority 1{↑a\na=true}\nmodule t{a:=false}\n', 'main.rp': 'import t\ny=t.a\n'},
+        ['main.rp', 'm.rp'], verify_export_block_over_unexported_true)
+scan_case('export-two-segments-same-name-ok',
+          {'m.rp': 'module t{↑a}\nmodule u{↑a}\n', 'main.rp': 'import t\nimport u\n'},
+          ['main.rp', 'm.rp'], 0)
+
+# ---- 点分边界 ----
+so_case('dotted-alias-eq',
+        {'m.rp': 'module M{↑a:=true}\n', 'main.rp': 'm=import M\ny=m.a\n'},
+        ['main.rp', 'm.rp'], expect_cells([(true_sym('M', 'a'), TRUE)]))
+scan_case('dotted-alias-as',
+          {'m.rp': 'module M{↑a:=true}\n', 'main.rp': 'import M as m\ny=m.a\n'},
+          ['main.rp', 'm.rp'], 0)
+so_case('dotted-write-in-func',
+        {'m.rp': 'module M{import N\n↑f{b=N.a\nN.a=false}}\n',
+         'n.rp': 'module N{↑a:=true}\n', 'main.rp': 'import M\nM.f()\n'},
+        ['main.rp', 'm.rp', 'n.rp'], with_calls(['f'], [(true_sym('N', 'a'), FALSE)]))
+scan_case('dotted-after-unimport',
+          {'m.rp': 'module M{↑a:=true}\n', 'main.rp': 'import M\nunimport M\nx=M.a\n'},
+          ['main.rp', 'm.rp'], 1, '还没有导入')
+so_case('dotted-own-segment-no-import',
+        {'m.rp': 'module M{↑a:=true\n↑f{b=M.a\nM.a=false}}\n', 'main.rp': 'import M\nM.f()\n'},
+        ['main.rp', 'm.rp'], with_calls(['f'], [(true_sym('M', 'a'), FALSE)]))
+scan_case('dotted-to-function', {'m.rp': 'module M{↑a:=true\n↑f{}}\n', 'main.rp': 'import M\nx=M.f\n'},
+          ['main.rp', 'm.rp'], 1, '没有导出的变量')
+scan_case('dotted-to-submodule', {'m.rp': 'module M{↑ module sub{↑a:=true}}\n', 'main.rp': 'import M\nx=M.sub\n'},
+          ['main.rp', 'm.rp'], 1, '没有导出的变量')
+scan_case('dotted-write-unexported',
+          {'m.rp': 'module M{a:=true}\n', 'main.rp': 'import M\nM.a=false\n'},
+          ['main.rp', 'm.rp'], 1, '没有导出的变量')
+
+def verify_dotted_write_block(lib, syms):
+    a = block_syms(syms, 'a')
+    return len(a) == 1 and cell(lib, a[0]) == FALSE and true_sym('t', 'a') not in syms, f'block={[cell(lib, s) for s in a]}'
+so_case('dotted-write-block-exported',
+        {'m.rp': 'module t:priority 1{↑a\na=true}\n', 'main.rp': 'import t\nt.a=false\n'},
+        ['main.rp', 'm.rp'], verify_dotted_write_block)
+
+def deep_dotted(depth):
+    inner = '↑x:=true'
+    for i in range(depth, 0, -1):
+        inner = f'↑ module s{i}{{{inner}}}'
+    seg = '.'.join(f's{i}' for i in range(1, depth + 1))
+    return {'m.rp': f'module M{{{inner}}}\n', 'main.rp': 'import M\ny=M.' + seg + '.x\n'}, seg
+
+_files, _seg = deep_dotted(6)
+so_case('dotted-deep-6', _files, ['main.rp', 'm.rp'], expect_cells([(true_sym('M$d' + _seg.replace('.', '$d'), 'x'), TRUE)]))  # 符号中 '.' 转义为 $d
+_files120, _seg120 = deep_dotted(120)
+scan_case('dotted-deep-120', _files120, ['main.rp', 'm.rp'], 0)
+
+# ---- 单独 import 边界 ----
+scan_case('imp-dep-via-dotted-read',
+          {'m.rp': 'module M{import N\n↑f{b=N.a}}\n', 'n.rp': 'module N{↑a:=true}\n',
+           'main.rp': 'import M.f\n'},
+          ['main.rp', 'm.rp', 'n.rp'], 1, '不能单独 import')
+scan_case('imp-dep-via-extern',
+          {'m.rp': 'module M{global a=false\n↑f{extern a\na=true}}\n', 'main.rp': 'import M.f\n'},
+          ['main.rp', 'm.rp'], 1, '不能单独 import')
+scan_case('imp-private-only-ok',
+          {'m.rp': 'module M{↑f{global own=false\nown=true}}\n', 'main.rp': 'import M.f\nf()\n'},
+          ['main.rp', 'm.rp'], 0)
+scan_case('imp-local-only-ok',
+          {'m.rp': 'module M{↑f{a=true}}\n', 'main.rp': 'import M.f\nf()\n'},
+          ['main.rp', 'm.rp'], 0)
+scan_case('imp-dep-cycle',
+          {'m.rp': 'module M{global a=false\n↑f{g()}\n↑g{f()\nb=a}}\n', 'main.rp': 'import M.f\n'},
+          ['main.rp', 'm.rp'], 1, '不能单独 import')
+scan_case('imp-dep-cross-file-transitive',
+          {'m.rp': 'module M{import N\n↑f{N.g()}}\n',
+           'n.rp': 'module N{global a=false\n↑g{b=a}}\n', 'main.rp': 'import M.f\n'},
+          ['main.rp', 'm.rp', 'n.rp'], 1, '不能单独 import')
+scan_case('imp-whole-module-dep-ok',
+          {'m.rp': 'module M{global a=false\n↑f{b=a}}\n', 'main.rp': 'import M\nM.f()\n'},
+          ['main.rp', 'm.rp'], 0)
+
+# ---- 接口/缓存边界 ----
+warm_case('cache-warm-roundtrip',
+          {'m.rp': 'module M:priority 1{a=true\n↑show{}}\nmodule M{↑a:=false}\n', 'main.rp': 'import M\nM.show()\n'},
+          ['main.rp', 'm.rp'], [(true_sym('M', 'a'), FALSE)])
+fromscan_case('cache-fromscan-var',
+              {'m.rp': 'module M{global a=false\n↑f{b=a\na=true}}\n', 'main.rp': 'import M\nM.f()\n'},
+              ['main.rp', 'm.rp'], [(true_sym('M', 'a'), TRUE)])  # main 顶层调用 M.f() 先读后写外层
+
+def verify_changed_value():
+    d = make('cache-changed-value-invalidates', {'m.rp': 'module M{↑a:=false}\n', 'main.rp': 'import M\n'})
+    out1, out2 = d / 'v1.so', d / 'v2.so'
+    p1 = run(d, [str(d / 'main.rp'), str(d / 'm.rp'), '-o', str(out1), '--no-link-stdlib'])
+    (d / 'm.rp').write_text('module M{↑a:=true}\n')
+    p2 = run(d, [str(d / 'main.rp'), str(d / 'm.rp'), '-o', str(out2), '--no-link-stdlib'])
+    ok = p1.returncode == 0 and p2.returncode == 0
+    detail = f'rc={p1.returncode}/{p2.returncode}'
+    if ok:
+        v1 = cell(ctypes.CDLL(str(out1)), true_sym('M', 'a'))
+        v2 = cell(ctypes.CDLL(str(out2)), true_sym('M', 'a'))
+        ok = v1 == FALSE and v2 == TRUE
+        detail = f'before={v1} after={v2}'
+    check('cache-changed-value-invalidates', ok, detail)
+verify_changed_value()
+
+# ---- 规模边界（正确性） ----
+many_locals = ''.join(f'v{i};\nv{i}=true\n' for i in range(500))
+exe_case('scale-many-locals-500',
+         {'m.rp': '↑ run{' + many_locals + '}\n', 'main.rp': 'import m\nm.run()\n'},
+         ['main.rp', 'm.rp'])
+many_globals = ''.join(f'global a{i}=false\n' for i in range(300))
+scan_case('scale-many-globals-300',
+          {'m.rp': 'module M{' + many_globals + '}\n', 'main.rp': 'import M\n'},
+          ['main.rp', 'm.rp'], 0)
+
 print(f'TOTAL {sum(results)}/{len(results)} ALL_OK={all(results)}')

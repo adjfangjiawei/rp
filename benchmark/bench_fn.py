@@ -157,6 +157,53 @@ def varbody(n):
     return {'m.rp': '↑ run{' + chr(10) + chr(10).join(lines) + chr(10) + '}' + chr(10) + 'run()' + chr(10)}
 
 
+def varglobal(n):
+    # 单段落 n 个真全局 + n 个函数各先读一个真全局（快照可见性面积）
+    parts = ['module M{' + chr(10)]
+    for i in range(n):
+        parts.append(f'global a{i}=false' + chr(10))
+    for i in range(n):
+        parts.append(f'↑ f{i}{{b=a{i}' + chr(10) + '}' + chr(10))
+    parts.append('}' + chr(10))
+    return {'m.rp': ''.join(parts)}
+
+
+def vardotted(n):
+    # n 个文件各导出一个真全局，主文件逐个点分读入并写本块变量
+    files = {}
+    for i in range(n):
+        files[f'm{i}.rp'] = f'module M{i}{{↑a=true}}' + chr(10)
+    main = []
+    for i in range(n):
+        main.append(f'import M{i}' + chr(10))
+    for i in range(n):
+        main.append(f'x{i}=M{i}.a' + chr(10))
+    files['main.rp'] = ''.join(main)
+    return files, ['main.rp']
+
+
+def varchain(n):
+    # 单函数内 n 局部变量链式引用赋值
+    lines = ['v0=true']
+    for i in range(1, n):
+        lines.append(f'v{i}=v{i-1}')
+    return {'m.rp': '↑ run{' + chr(10) + chr(10).join(lines) + chr(10) + '}' + chr(10) + 'run()' + chr(10)}
+
+
+def varimportdep(n):
+    # n 个独立函数的单导入（绑定扫描 + 依赖闭包面积）
+    defs = ['module M{global a=false' + chr(10)]
+    for i in range(n):
+        defs.append(f'↑ f{i}{{}}' + chr(10))
+    defs.append('}' + chr(10))
+    main = []
+    for i in range(n):
+        main.append(f'import M.f{i}' + chr(10))
+    for i in range(n):
+        main.append(f'f{i}()' + chr(10))
+    return {'m.rp': ''.join(defs), 'main.rp': ''.join(main)}, ['main.rp', 'm.rp']
+
+
 def bodyflood(n):
     lines = []
     for i in range(n):
@@ -395,6 +442,18 @@ def main():
         results.extend(scenario(f'vardecl{n}', vardecl(n), ['m.rp'], modes=('scan', 'so')))
     for n in (10000, 30000):
         results.extend(scenario(f'varbody{n}', varbody(n), ['m.rp'], modes=('scan', 'so')))
+    for n in (20000,):
+        results.extend(scenario(f'vardecl{n}', vardecl(n), ['m.rp'], modes=('scan', 'so')))
+    for n in (1000, 3000):
+        results.extend(scenario(f'varglobal{n}', varglobal(n), ['m.rp'], modes=('scan', 'so')))
+    files, entry = vardotted(200)
+    results.extend(scenario('vardotted200', files, entry, modes=('scan', 'so')))
+    files, entry = vardotted(1000)
+    results.extend(scenario('vardotted1000', files, entry, modes=('scan',)))
+    for n in (10000, 30000):
+        results.extend(scenario(f'varchain{n}', varchain(n), ['m.rp'], modes=('scan', 'so')))
+    files, entry = varimportdep(2000)
+    results.extend(scenario('varimportdep2000', files, entry, modes=('scan', 'so')))
     out = BASE / f'results-{LABEL}.jsonl'
     with out.open('w') as fh:
         for r in results:
