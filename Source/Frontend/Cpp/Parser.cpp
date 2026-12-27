@@ -156,7 +156,7 @@ namespace rp::modules {
             bool created = false;
             const int myNode = named.intern(parentNode, segmentName, &created);
             NamedModule& module = named[myNode];
-            module.files.insert(out.path);
+            named.addFile(myNode, out.path);
             module.declLine = nameToken.line;
             module.declCol = nameToken.col;
             // 父节点登记子导出标志（父下标即节点身份，无需全名查找）

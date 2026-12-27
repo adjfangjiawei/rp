@@ -34,7 +34,9 @@ namespace rp::modules {
 
     struct NamedModule {
         std::map<std::string, NamedChild> children;  // 子名 -> 子记录（三表合一：存在/导出/位置/子节点下标）
-        std::set<std::filesystem::path> files;   // 在哪些文件里声明了本（命名）模块
+        std::vector<std::filesystem::path> files;  // 在哪些文件里声明了本（命名）模块（插入序, addFile 去重追加）
+                                                                                            // 旧 std::set 每登记一对(节点,文件)分配一个红黑节点且使 collectNamedFiles
+                                                                                            // 每次按迭代器逐节点遍历; 向量追加便宜且收集可按游标增量进行
         int declLine = 1;
         int declCol = 1;
     };
@@ -94,6 +96,15 @@ namespace rp::modules {
                 name += *chain[i];
             }
             return name;
+        }
+        // 登记声明文件: 同文件在一次加载中可重复登记同一节点(module 可在本文件内重开),
+        // 加载是单线程连续事件(同一文件的登记集不会与其他文件交错), 故重复登记必落在
+        // 向量尾部, 只需比尾元素即去重, 免线性扫描(同根数万文件时全表扫描为 O(N^2) 比较)。
+        // 跨加载重复登记不可能: 文件成功加载后 resolvedFiles 守卫不再进入, 失败回滚已摘除。
+        void addFile(int index, const std::filesystem::path& file) {
+            std::vector<std::filesystem::path>& files = nodes[(size_t)index].files;
+            if (!files.empty() && files.back() == file) return;
+            files.push_back(file);
         }
         size_t size() const { return nodes.size(); }
         bool emptyNode(int index) const { return nodes[(size_t)index].files.empty(); }
@@ -186,6 +197,8 @@ namespace rp::modules {
     struct DirectoryMap {
         std::string fingerprint;
         std::map<std::string, std::vector<std::filesystem::path>> roots;
+        std::map<std::string, size_t> rootCursors;  // 运行时字段（不落盘）：每根名候选表中已确认加载的前缀长度，
+                                                    // tryFiles 从游标续扫，免每条 import 从头 count 已加载文件（同根万文件平方项）
     };
 
     struct Binding {
@@ -197,6 +210,7 @@ namespace rp::modules {
 
     struct ResolvedFile {
         ParsedFile parsed;
+        std::unordered_map<int, size_t> attachedCounts;  // 命名节点下标 -> 本文件已收集进 directDeps 的该节点文件数(collectNamedFiles 增量游标)
         std::map<std::string, Binding> bindings;  // 本文件里能用的模块名
         std::set<std::string> removed;            // 被 unimport 整体失效的名字
         std::set<std::string> removedPaths;       // 被 unimport 失效的全名
@@ -252,7 +266,7 @@ namespace rp::modules {
         void processUnimport(ResolvedFile& file, const UnimportRequest& request);
         bool ensureNamed(const std::string& dotted, const std::filesystem::path& fromFile, const Location& location);
         void validatePublicChain(const std::vector<std::string>& parts, const Location& location) const;
-        std::vector<std::filesystem::path> collectNamedFiles(const std::vector<std::string>& parts) const;
+        std::vector<std::filesystem::path> collectNamedFiles(const std::vector<std::string>& parts, ResolvedFile& importer);
         void attachModuleFile(const std::string& dotted, const std::filesystem::path& file);
         void ensureInterfaceIndexLoaded();
         void persistInterfaceIndex();

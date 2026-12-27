@@ -970,7 +970,15 @@ namespace rp::modules {
             named_.nodes.resize(registryBefore);
             named_.segments.resize(registryBefore);
             named_.parents.resize(registryBefore);
-            for (size_t i = 0; i < registryBefore; ++i) named_[i].files.erase(canonicalPath);
+            for (size_t i = 0; i < registryBefore; ++i) {
+                std::vector<std::filesystem::path>& files = named_[i].files;
+                if (!files.empty() && files.back() == canonicalPath) {
+                    files.pop_back();  // 本次加载的登记必在尾部(加载事件连续无交错)
+                } else {
+                    const auto it = std::find(files.begin(), files.end(), canonicalPath);
+                    if (it != files.end()) files.erase(it);
+                }
+            }
         };
         if (hit) {
             loaded.parsed.contentHash = hitHash;
@@ -998,7 +1006,7 @@ namespace rp::modules {
                 NamedModule& module = named_[myNode];
                 module.declLine = decl.line;
                 module.declCol = decl.col;
-                module.files.insert(canonicalPath);
+                named_.addFile(myNode, canonicalPath);
             }
             for (size_t di = 0; di < data.modules.size(); ++di) {
                 const auto& decl = data.modules[di];
@@ -1052,7 +1060,7 @@ namespace rp::modules {
             cur = named_.intern(cur, parts[i]);
             mergeChildModule(*this, named_.parents[(size_t)cur], parts[i], true, {file.string(), 1, 1});
         }
-        named_[cur].files.insert(file);
+        named_.addFile(cur, file);
     }
 
     bool System::ensureNamed(const std::string& dotted, const std::filesystem::path& fromFile, const Location& location) {
@@ -1084,17 +1092,32 @@ namespace rp::modules {
         const std::filesystem::path& dirKey = facts.key;
         const std::vector<std::filesystem::path>& dirEntries = facts.entries;
         const std::string& fingerprint = facts.fingerprint;
-        auto tryFiles = [&](const std::vector<std::filesystem::path>& files) {
-            for (const std::filesystem::path& file : files) {
-                if (file == fromFile || resolvedFiles.count(file)) continue;
-                try {
-                    loadParsed(file, location, file.lexically_normal().string());
-                } catch (const Error& caught) {
-                    if (!failure) failure = caught;
+        // tryFiles 按根名游标续扫：游标之前条目已确认加载（成功 loadParsed 过或已在表内），
+        // 跳过它们不再逐个 resolvedFiles.count（同根万文件 x 万条 import 的平方探查）。
+        // 加载失败的条目不越过游标：下次仍会重试该文件（与旧每次重扫重试语义一致），
+        // 其后已加载的条目由 count 跳过——失败文件存在时多次 import 本就要反复重试解析，
+        // 不在优化范围内。游标只在本次 tryFiles 扫过连续已加载前缀后推进。
+        auto tryFiles = [&](const std::vector<std::filesystem::path>& files, size_t& cursor) {
+            size_t pending = cursor;
+            const auto finish = [&](bool ok) {
+                cursor = pending;
+                return ok;
+            };
+            for (size_t idx = cursor; idx < files.size(); ++idx) {
+                const std::filesystem::path& file = files[idx];
+                if (file == fromFile || resolvedFiles.count(file)) {
+                    if (idx == pending) ++pending;
+                } else {
+                    try {
+                        loadParsed(file, location, file.lexically_normal().string());
+                        if (idx == pending) ++pending;
+                    } catch (const Error& caught) {
+                        if (!failure) failure = caught;
+                    }
                 }
-                if (named_.lookup(parts) >= 0) return true;
+                if (named_.lookup(parts) >= 0) return finish(true);
             }
-            return named_.lookup(parts) >= 0 != 0;
+            return finish(named_.lookup(parts) >= 0);
         };
         bool rebuilt = false;
         const auto mapped = directoryMaps.find(dirKey);
@@ -1107,7 +1130,7 @@ namespace rp::modules {
                 }
                 return false;
             }
-            if (tryFiles(rit->second)) return true;
+            if (tryFiles(rit->second, mapped->second.rootCursors[parts[0]])) return true;
             directoryMaps.erase(mapped);  // 映射与实际不符（如 stat 未变的内容替换）：作废后重扫一次
         }
         if (!rebuilt) {
@@ -1117,8 +1140,10 @@ namespace rp::modules {
             fresh.roots = scanDirectoryRoots(dirEntries, interfaceIndex);
             directoryMaps[dirKey] = fresh;
             persistDirectoryMaps();
-            const auto rit = fresh.roots.find(parts[0]);
-            if (rit != fresh.roots.end() && tryFiles(rit->second)) return true;
+            const auto rit = directoryMaps[dirKey].roots.find(parts[0]);
+            if (rit != directoryMaps[dirKey].roots.end()) {
+                if (tryFiles(rit->second, directoryMaps[dirKey].rootCursors[parts[0]])) return true;
+            }
         }
         if (named_.lookup(parts) >= 0) return true;
         if (haveLeaf) {
@@ -1155,9 +1180,13 @@ namespace rp::modules {
         }
     }
 
-    std::vector<std::filesystem::path> System::collectNamedFiles(const std::vector<std::string>& parts) const {
-        // 不在此去重：前缀文件集可能有交叠，去重由 finishImport 的 directDepsSet 完成；
-        // 此处只按前缀顺序拼接（每文件一次路径拷贝），避免逐条 import 重建排序集合。
+    std::vector<std::filesystem::path> System::collectNamedFiles(const std::vector<std::string>& parts, ResolvedFile& importer) {
+        // 按收集方在每个前缀节点的已收集计数(游标)增量返回新文件: 同根数万文件、每文件一个子模块时,
+        // 旧实现每条 import 重新枚举根节点全部文件并逐个哈希探查已加载表 + 向量拷贝, 总量
+        // O(导入数 x 根文件数) 平方膨胀(same_root 20000 实测逾 300s); 增量后每对(节点,文件)的
+        // 收集方拷贝只发生一次。每块按路径排序后拼接: 与旧"全量排序集逐条去重"首现顺序一致
+        // (新文件在当日排序全集中的相对序即块内排序序)，directDeps/cacheKey/linkOrder 输出不变。
+        // 跨前缀交叠去重仍由 finishImport 的 directDepsSet 完成。
         // 节点行走：逐层 intern 表查子下标，不拼前缀全名（深路径省 O(深度^2) 拼接）。
         std::vector<std::filesystem::path> result;
         int cur = 0;
@@ -1166,8 +1195,17 @@ namespace rp::modules {
             if (it == named_[cur].children.end() || it->second.childIndex < 0) break;
             cur = it->second.childIndex;
             const NamedModule& node = named_[cur];
-            for (const std::filesystem::path& file : node.files) {
-                if (resolvedFiles.count(file)) result.push_back(file);
+            size_t& attached = importer.attachedCounts[cur];
+            if (attached < node.files.size()) {
+                std::vector<std::filesystem::path> chunk;
+                chunk.reserve(node.files.size() - attached);
+                for (size_t i = attached; i < node.files.size(); ++i) {
+                    // 双重防御: 只带已加载文件(回滚后理论上不含失败文件)
+                    if (resolvedFiles.count(node.files[i])) chunk.push_back(node.files[i]);
+                }
+                attached = node.files.size();
+                std::sort(chunk.begin(), chunk.end());
+                result.insert(result.end(), chunk.begin(), chunk.end());
             }
         }
         return result;
@@ -1214,7 +1252,7 @@ namespace rp::modules {
             }
             if (ensureNamed(request.parts[0], file.parsed.path, request.location)) {
                 pending.binding = {true, {}, named_.lookup(request.parts)};
-                pending.deps = collectNamedFiles(request.parts);
+                pending.deps = collectNamedFiles(request.parts, file);
                 pending.bindName = request.bindName.empty() ? request.parts[0] : request.bindName;
                 finishImport(file, pending, request.location);
                 return true;
@@ -1231,7 +1269,7 @@ namespace rp::modules {
             throw Error(request.location, "找不到模块 " + dotted);
         }
         validatePublicChain(request.parts, request.location);
-        pending.deps = collectNamedFiles(request.parts);
+        pending.deps = collectNamedFiles(request.parts, file);
         if (request.bindName.empty()) {
             pending.bindName = request.parts[0];
             // 无别名点分导入绑定根名到根节点(旧语义 full=parts[0]): 多条 std.x 导入共用

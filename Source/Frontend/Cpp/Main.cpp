@@ -225,7 +225,9 @@ namespace {
                 const auto& module = reg[(int)idx];
                 if (module.files.empty()) continue;  // 纯中间节点（仅导出标志/路径前缀）不输出，与旧全名表一致
                 std::cout << "module " << reg.fullName((int)idx);
-                for (const fs::path& f : module.files) std::cout << ' ' << f.string();
+                std::vector<fs::path> moduleFiles(module.files.begin(), module.files.end());
+                std::sort(moduleFiles.begin(), moduleFiles.end());
+                for (const fs::path& f : moduleFiles) std::cout << ' ' << f.string();
                 std::cout << '\n';
             }
             return 0;
