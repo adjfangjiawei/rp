@@ -76,9 +76,9 @@ namespace rp::modules {
         int& keyOptLevel() { static int level = 1; return level; }
         std::string& keyTarget() { static std::string target; return target; }
 
-        std::string configHashHex() {
+        std::string configHashHexImpl() {
             return fnvHex(fnvMix(14695981039346656037ULL,
-                                 "rp-module-interface-v7|rpc-2|opt=" + std::to_string(keyOptLevel()) + "|target=" + keyTarget()));
+                                 "rp-module-interface-v8|rpc-2|opt=" + std::to_string(keyOptLevel()) + "|target=" + keyTarget()));
         }
 
         // 接口缓存文件名: 内容哈希与文件 stem 的配对哈希(见 loadParsed 调用点说明)。
@@ -89,7 +89,14 @@ namespace rp::modules {
             return fnvHex(h) + ".rpmod";
         }
 
-        std::filesystem::path configCacheDir() { return cacheDirectory() / configHashHex(); }
+        // 动作记录文件名与声明接口同哈希配对、异后缀（接口 v8 的 .bnd 分离，见 serializeInterface）
+        std::string bindingFileName(const std::string& contentHash, const std::string& stem) {
+            std::string name = interfaceFileName(contentHash, stem);
+            name.replace(name.size() - 6, 6, ".bnd");
+            return name;
+        }
+
+        std::filesystem::path configCacheDir() { return cacheDirectory() / configHashHexImpl(); }
 
         std::string describeLocation(const Location& location) {
             return location.file + ":" + std::to_string(location.line) + ":" + std::to_string(location.col);
@@ -118,13 +125,29 @@ namespace rp::modules {
         }
 
         unsigned long long statMtimeTicks(const std::filesystem::path& path, uint64_t* sizeOut = nullptr) {
+            // 会话级跳验（.timestamp 式）：同一路径一次进程运行内只 stat 一次——目录指纹与
+            // loadParsed 账本对同一文件先后 stat、发现重试对未命中文件反复探测的重复系统调用由此免除。
+            // 失败（不存在）不缓存：发现重试语义要求失败文件下次仍重试（与 canonicalCache 策略一致）。
+            // 代价是运行期不感知"同一进程内文件被改"，与 canonicalCache 同一模型（批处理构建以进程为单位）。
+            struct StatMemo {
+                unsigned long long ticks;
+                uint64_t size;
+            };
+            static std::unordered_map<std::filesystem::path, StatMemo> memo;
+            const auto cached = memo.find(path);
+            if (cached != memo.end()) {
+                if (sizeOut) *sizeOut = cached->second.size;
+                return cached->second.ticks;
+            }
             struct stat info {};
             if (::stat(path.c_str(), &info) != 0) {
                 if (sizeOut) *sizeOut = 0;
                 return 0ULL;
             }
-            if (sizeOut) *sizeOut = S_ISREG(info.st_mode) ? (uint64_t)info.st_size : 0;
-            return ticksFromStat(info);
+            const StatMemo entry{ticksFromStat(info), S_ISREG(info.st_mode) ? (uint64_t)info.st_size : 0};
+            memo.emplace(path, entry);
+            if (sizeOut) *sizeOut = entry.size;
+            return entry.ticks;
         }
 
         bool readTextFile(const std::filesystem::path& path, std::string& out) {
@@ -174,6 +197,34 @@ namespace rp::modules {
             }
         }
 
+        // 接口配对落盘（v8 .rpmod+.bnd）：单锁临界区内先原子写 .rpmod、再直写 .bnd。
+        // 写者由同一把锁串行化（锁名取自 .rpmod 路径，配对写方纪律一致）；直写省临时文件+rename
+        // 一轮（双写各付一轮锁+临时文件在 chain 十万文件冷扫描曾测 +2.6s 退化）。撕裂的 .bnd
+        // 只会被读侧逐条校验拒绝并触发重解析重写（索引在 resolve 结束才落盘，不会先指向坏文件）。
+        bool writeInterfacePair(const std::filesystem::path& rpmodPath, const std::string& rpmodText,
+                                const std::filesystem::path& bndPath, const std::string& bndText) {
+            try {
+                FileLock lock(rpmodPath.string() + ".lock");
+                if (!writeAtomicUnlocked(rpmodPath, rpmodText)) return false;
+                // .bnd 裸 fd 直写（十万文件级冷扫描下省去 iostream 开流成本，实测约 0.3s 量级）
+                const int fd = ::open(bndPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+                if (fd < 0) return false;
+                size_t done = 0;
+                while (done < bndText.size()) {
+                    const ssize_t part = ::write(fd, bndText.data() + done, bndText.size() - done);
+                    if (part <= 0) {
+                        ::close(fd);
+                        return false;
+                    }
+                    done += (size_t)part;
+                }
+                ::close(fd);
+                return true;
+            } catch (...) {
+                return false;
+            }
+        }
+
         struct NamedDecl {
             std::string segment;
             int parent = -1;
@@ -213,9 +264,13 @@ namespace rp::modules {
 
         // 接口序列化：记录按需重建两遍(先算长度/校验与索引偏移, 后写入正文), 输出字节与旧实现逐字一致,
         // 但不再为每条记录与每条校验存一份字符串(深嵌套/大文件时省去数万次分配)。
-        std::string serializeInterface(const ParsedFile& parsed, const std::string& contentHash, uint64_t size, unsigned long long mtime) {
+        // 接口 v8：声明记录落 .rpmod、动作记录落 .bnd（GCC 式定位与成员分离）
+        // 两文件共享配置/内容/账本头，各自独立索引与整体校验；命中路径按需分读
+        // （探测只读 .rpmod，后续代码生成可只读 .bnd），任一文件损坏即整体未命中重解析。
+        std::pair<std::string, std::string> serializeInterface(const ParsedFile& parsed, const std::string& contentHash, uint64_t size, unsigned long long mtime) {
             const size_t moduleCount = parsed.declared.size();
-            const size_t recordCount = moduleCount + parsed.actions.size();
+            const size_t actionCount = parsed.actions.size();
+            const size_t recordCount = moduleCount + actionCount;
             std::string scratch;
                         const auto buildRecord = [&](size_t i, std::string& out) {
                 out.clear();
@@ -231,11 +286,11 @@ namespace rp::modules {
                     out += ' ';
                     appendUint(out, decl.col);
                     out += ' ';
-                    if (decl.children.empty()) {
+                    if (decl.childHead < 0) {
                         out += '-';
                     } else {
                         bool firstChild = true;
-                        for (const DeclaredChild& child : decl.children) {
+                        for (const DeclaredChild& child : parsed.childrenOf(decl)) {
                             if (!firstChild) out += ',';
                             firstChild = false;
                             out += child.name;
@@ -297,7 +352,7 @@ namespace rp::modules {
             size_t estimate = 0;
             for (const DeclaredModule& decl : parsed.declared) {
                 estimate += 28 + decl.segment.size();
-                for (const DeclaredChild& child : decl.children) estimate += child.name.size() + 14;
+                for (const DeclaredChild& child : parsed.childrenOf(decl)) estimate += child.name.size() + 14;
             }
             for (const Action& action : parsed.actions) {
                 estimate += 40;
@@ -309,81 +364,93 @@ namespace rp::modules {
                     estimate += action.unimport.segment.size();
                 }
             }
-            std::string recordsText;
-            recordsText.reserve(estimate);
+            std::string modulesText;
+            std::string actionsText;
+            modulesText.reserve(estimate);
             for (size_t i = 0; i < recordCount; ++i) {
                 buildRecord(i, scratch);
                 recordSizes.push_back(scratch.size());
                 uint64_t h = fnvMix(14695981039346656037ULL, scratch);
                 h = fnvMix(h, "\n");
                 checksums.push_back(h);
-                recordsText += scratch;
-                recordsText += '\n';
+                std::string& partText = i < moduleCount ? modulesText : actionsText;
+                partText += scratch;
+                partText += '\n';
             }
 
-            std::string header = "rp-module-interface 7\nconfig ";
-            header += configHashHex();
-            header += "\ncontent ";
-            header += contentHash;
-            header += "\nstem ";
-            header += parsed.stem;
-            header += "\nledger ";
-            appendUint(header, size);
-            header += ' ';
-            appendUint(header, mtime);
-            header += ' ';
-            header += contentHash;
-            header += "\nindex ";
-            appendUint(header, recordCount);
-            header += '\n';
+            std::string headerCommon = "config ";
+            headerCommon += configHashHexImpl();
+            headerCommon += "\ncontent ";
+            headerCommon += contentHash;
+            headerCommon += "\nstem ";
+            headerCommon += parsed.stem;
+            headerCommon += "\nledger ";
+            appendUint(headerCommon, size);
+            headerCommon += ' ';
+            appendUint(headerCommon, mtime);
+            headerCommon += ' ';
+            headerCommon += contentHash;
+            headerCommon += '\n';
             const std::string checksumLine = "index-checksum 0000000000000000\n";
             const std::string recordsLine = "records\n";
-            auto indexLineLength = [&](size_t i, uint64_t offset) -> size_t {
-                // "module i off len hex\n" / "action i off len hex\n"：仅算字符数，不拼字符串
-                const size_t num = i < moduleCount ? i : i - moduleCount;
-                return 7 + digits10(num) + 1 + digits10(offset) + 1 + digits10(recordSizes[i] + 1) + 1 + 16 + 1;
-            };
-            std::vector<uint64_t> offsets(recordCount, 0);
-            std::vector<uint64_t> nextOffsets(recordCount, 0);
-            for (int iteration = 0; iteration < 32; ++iteration) {
-                uint64_t position = header.size() + checksumLine.size() + recordsLine.size();
-                for (size_t i = 0; i < recordCount; ++i) position += indexLineLength(i, offsets[i]);
-                uint64_t current = position;
-                for (size_t i = 0; i < recordCount; ++i) {
-                    nextOffsets[i] = current;
-                    current += recordSizes[i] + 1;
+            // 单文件拼装（.rpmod/.bnd 共用同一组装）：版本行+公共头+本文件索引计数，
+            // 索引序号为本文件内序号，偏移不动点在本文件内迭代；字段/校验格式与 v7 单文件版同构。
+            const auto assemble = [&](const char* firstLine, bool isModule, size_t partBegin, size_t partCount,
+                                      const std::string& partText) -> std::string {
+                std::string header = firstLine;
+                header += headerCommon;
+                header += "index ";
+                appendUint(header, partCount);
+                header += '\n';
+                const auto indexLineLength = [&](size_t num, uint64_t offset, size_t recSize) -> size_t {
+                    // "module i off len hex\n" / "action i off len hex\n"：仅算字符数，不拼字符串
+                    return 7 + digits10(num) + 1 + digits10(offset) + 1 + digits10(recSize + 1) + 1 + 16 + 1;
+                };
+                std::vector<uint64_t> offsets(partCount, 0);
+                std::vector<uint64_t> nextOffsets(partCount, 0);
+                for (int iteration = 0; iteration < 32; ++iteration) {
+                    uint64_t position = header.size() + checksumLine.size() + recordsLine.size();
+                    for (size_t k = 0; k < partCount; ++k) position += indexLineLength(k, offsets[k], recordSizes[partBegin + k]);
+                    uint64_t current = position;
+                    for (size_t k = 0; k < partCount; ++k) {
+                        nextOffsets[k] = current;
+                        current += recordSizes[partBegin + k] + 1;
+                    }
+                    if (nextOffsets == offsets) break;
+                    offsets.swap(nextOffsets);
                 }
-                if (nextOffsets == offsets) break;
-                offsets.swap(nextOffsets);
-            }
-
-            std::string text;
-            text.reserve(header.size() + checksumLine.size() + recordsLine.size() + recordsText.size() + recordCount * 40);
-            text += header;
-            for (size_t i = 0; i < recordCount; ++i) {
-                text += i < moduleCount ? "module " : "action ";
-                appendUint(text, i < moduleCount ? i : i - moduleCount);
-                text += ' ';
-                appendUint(text, offsets[i]);
-                text += ' ';
-                appendUint(text, recordSizes[i] + 1);
-                text += ' ';
-                appendHex64(text, checksums[i]);
+                std::string text;
+                text.reserve(header.size() + checksumLine.size() + recordsLine.size() + partText.size() + partCount * 40);
+                text += header;
+                for (size_t k = 0; k < partCount; ++k) {
+                    text += isModule ? "module " : "action ";
+                    appendUint(text, k);
+                    text += ' ';
+                    appendUint(text, offsets[k]);
+                    text += ' ';
+                    appendUint(text, recordSizes[partBegin + k] + 1);
+                    text += ' ';
+                    appendHex64(text, checksums[partBegin + k]);
+                    text += '\n';
+                }
+                // 索引整体校验覆盖已写出的头+索引段(text 前缀), 直接在视图上算, 免 consumed 拷贝
+                const uint64_t indexHash = fnvMix(14695981039346656037ULL, std::string_view(text));
+                text += "index-checksum ";
+                appendHex64(text, indexHash);
                 text += '\n';
-            }
-            // 索引整体校验覆盖已写出的头+索引段(text 前缀), 直接在视图上算, 免 consumed 拷贝
-            const uint64_t indexHash = fnvMix(14695981039346656037ULL, std::string_view(text));
-            text += "index-checksum ";
-            appendHex64(text, indexHash);
-            text += '\n';
-            text += recordsLine;
-            text += recordsText;
-            return text;
+                text += recordsLine;
+                text += partText;
+                return text;
+            };
+            return {assemble("rp-module-interface 8\n", true, 0, moduleCount, modulesText),
+                    assemble("rp-binding-data 8\n", false, moduleCount, actionCount, actionsText)};
         }
 
         // 接口读取（mmap）：文件映射后按头→索引→记录三阶段在视图上前进，
         // 记录只按索引偏移取其字节范围并逐条校验；未被索引的字节不触碰（由 OS 按页换入）。
-        bool readInterface(const std::filesystem::path& path, InterfaceData& data, bool modulesOnly = false) {
+        // modulesOnly/actionsOnly：只物化对应类记录（逐条校验仍全做）；v8 两文件各含一类，
+        // 调用方分读 .rpmod/.bnd 后自行合并（data 在入口重置，合并须用临时 InterfaceData）
+        bool readInterface(const std::filesystem::path& path, InterfaceData& data, bool modulesOnly = false, bool actionsOnly = false) {
             const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
             if (fd < 0) return false;
             struct stat info {};
@@ -490,10 +557,10 @@ namespace rp::modules {
             std::vector<IndexEntry> entries;
             try {
                 std::string_view line = nextLine();  // 阶段一：头（只读视图头部若干行）
-                if (line != "rp-module-interface 7") return false;
+                if (line != "rp-module-interface 8" && line != "rp-binding-data 8") return false;
                 line = nextLine();
                 const auto config = splitTokens(line);
-                if (config.count != 2 || config[0] != "config" || config[1] != configHashHex()) return false;
+                if (config.count != 2 || config[0] != "config" || config[1] != configHashHexImpl()) return false;
                 line = nextLine();
                 const auto content = splitTokens(line);
                 if (content.count != 2 || content[0] != "content") return false;
@@ -533,13 +600,14 @@ namespace rp::modules {
                     return false;
                 line = nextLine();
                 if (line != "records") return false;
-                data.modules.reserve(entries.size());
+                if (!actionsOnly) data.modules.reserve(entries.size());
                 if (!modulesOnly) data.actions.reserve(entries.size());
                 for (const IndexEntry& entry : entries) {  // 阶段三：按索引偏移读记录字节并验每条校验
                     if (entry.offset > size || entry.length > size - (size_t)entry.offset) return false;
                     const std::string_view record = whole.substr((size_t)entry.offset, (size_t)entry.length);
                     if (fnvMix(14695981039346656037ULL, record) != entry.checksum) return false;
                     if (!entry.module && modulesOnly) continue;  // 只需声明时跳过动作记录物化（逐条校验仍做）
+                    if (entry.module && actionsOnly) continue;   // 只需动作时跳过声明记录物化（逐条校验仍做）
                     const auto t = splitTokens(record);
                     if (entry.module) {
                         if (t.count != 6 || t[0] != "module") return false;
@@ -710,12 +778,13 @@ namespace rp::modules {
                 const std::map<std::string, CacheIndexEntry> fresh = loadedIndex ? *loadedIndex : readIndex(dir / "index.tsv");
                 for (const auto& entry : fresh) {
                     referenced.insert(interfaceFileName(entry.second.content, std::filesystem::path(entry.first).stem().string()));
+                    referenced.insert(bindingFileName(entry.second.content, std::filesystem::path(entry.first).stem().string()));
                 }
                 const auto cutoff = std::filesystem::file_time_type::clock::now() - std::chrono::hours(24 * days);
                 std::error_code error;
                 for (const std::filesystem::directory_entry& item : std::filesystem::directory_iterator(dir, error)) {
                     const std::filesystem::path& path = item.path();
-                    if (path.extension() != ".rpmod") continue;
+                    if (path.extension() != ".rpmod" && path.extension() != ".bnd") continue;
                     if (referenced.count(path.filename().string())) continue;
                     std::error_code timeError;
                     const auto written = std::filesystem::last_write_time(path, timeError);
@@ -909,7 +978,7 @@ namespace rp::modules {
             number.clear(); appendUint(number, (uint64_t)decl.line); rec = fnvMix(rec, number);
             rec = fnvMix(rec, ":");
             number.clear(); appendUint(number, (uint64_t)decl.col); rec = fnvMix(rec, number);
-            for (const DeclaredChild& child : decl.children) {
+            for (const DeclaredChild& child : parsed.childrenOf(decl)) {
                 rec = fnvMix(rec, " ");
                 rec = fnvMix(rec, child.name);
                 rec = fnvMix(rec, child.exported ? ":1:" : ":0:");
@@ -1025,14 +1094,7 @@ namespace rp::modules {
         if (existing != resolvedFiles.end()) return existing->second;
         const std::string stem = canonicalPath.stem().string();
         uint64_t fileSize = 0;
-        unsigned long long mtime = 0;
-        {
-            struct stat info {};
-            if (::stat(canonicalPath.c_str(), &info) == 0 && S_ISREG(info.st_mode)) {
-                fileSize = (uint64_t)info.st_size;
-                mtime = ticksFromStat(info);
-            }
-        }
+        const unsigned long long mtime = statMtimeTicks(canonicalPath, &fileSize);  // 会话级备忘：与指纹统计同源复用
         const std::filesystem::path cfgDir = configCacheDir();
         ensureInterfaceIndexLoaded();
         InterfaceData data;
@@ -1041,8 +1103,13 @@ namespace rp::modules {
         std::string source;
         const auto idx = interfaceIndex.find(canonicalPath.string());
         if (idx != interfaceIndex.end()) {  // 先按 stat 账本命中：不读源码、不词法、不解析
-            if (readInterface(cfgDir / interfaceFileName(idx->second.content, stem), data) && data.stem == stem &&
+            InterfaceData bndData;
+            const bool pairOk = readInterface(cfgDir / interfaceFileName(idx->second.content, stem), data, true) &&
+                                readInterface(cfgDir / bindingFileName(idx->second.content, stem), bndData, false, true) &&
+                                bndData.stem == stem && bndData.content == idx->second.content && bndData.size == fileSize;
+            if (pairOk && data.stem == stem &&
                 data.size == fileSize && idx->second.size == fileSize && idx->second.mtime == mtime && data.content == idx->second.content) {
+                data.actions = std::move(bndData.actions);  // .rpmod 与 .bnd 成对命中才算命中（任一损坏走重解析并重写两文件）
                 hit = true;
                 hitHash = idx->second.content;
             }
@@ -1051,8 +1118,12 @@ namespace rp::modules {
         if (!hit) {
             if (!readTextFile(canonicalPath, source)) throw Error(location, "找不到模块 " + display);
             contentHash = fnvHex(fnvMix(14695981039346656037ULL, source));
-            if (readInterface(cfgDir / interfaceFileName(contentHash, stem), data) && data.stem == stem &&
-                data.size == source.size() && data.content == contentHash) {  // 内容哈希命中（mtime 变了也认）
+            InterfaceData bndData;
+            const bool pairOk = readInterface(cfgDir / interfaceFileName(contentHash, stem), data) &&
+                                readInterface(cfgDir / bindingFileName(contentHash, stem), bndData, false, true) &&
+                                bndData.stem == stem && bndData.content == contentHash && bndData.size == source.size();
+            if (pairOk && data.stem == stem && data.size == source.size() && data.content == contentHash) {  // 内容哈希命中（mtime 变了也认）
+                data.actions = std::move(bndData.actions);
                 hit = true;
                 hitHash = contentHash;
             }
@@ -1110,7 +1181,15 @@ namespace rp::modules {
                 record.parent = decl.parent;
                 record.line = decl.line;
                 record.col = decl.col;
-                record.children = decl.children;
+                // 子项顺序入竞技场挂链（NamedDecl 子项已按段名有序，与解析收尾序一致）
+                for (const DeclaredChild& child : decl.children) {
+                    const int ci = (int)loaded.parsed.childArena.size();
+                    loaded.parsed.childArena.push_back(child);
+                    if (record.childHead < 0) record.childHead = ci;
+                    else loaded.parsed.childArena[(size_t)record.childTail].nextSibling = ci;
+                    record.childTail = ci;
+                    ++record.childCount;
+                }
                 loaded.parsed.declared.push_back(record);
                 NamedModule& module = named_[myNode];
                 module.declLine = decl.line;
@@ -1142,8 +1221,9 @@ namespace rp::modules {
                 throw;
             }
             try {  // 接口落盘失败不影响本次编译，只损失下次命中
-                const std::string text = serializeInterface(loaded.parsed, contentHash, source.size(), mtime);
-                writeAtomic(cfgDir / interfaceFileName(contentHash, stem), text);
+                const auto texts = serializeInterface(loaded.parsed, contentHash, source.size(), mtime);
+                writeInterfacePair(cfgDir / interfaceFileName(contentHash, stem), texts.first,
+                                   cfgDir / bindingFileName(contentHash, stem), texts.second);
                 interfaceIndex[canonicalPath.string()] = {contentHash, fileSize, mtime};
                 interfaceIndexDirty = true;  // 同上，延迟到 resolve 结束一次落盘
             } catch (...) {
@@ -1926,7 +2006,7 @@ namespace rp::modules {
             compDeps[c] = std::move(deps);
         }
         // 凝聚图后序算键：依赖 SCC 先于本 SCC（配置哈希只算一次，值与旧实现逐次调用一致）
-        const std::string cfg = configHashHex();
+        const std::string cfg = configHashHexImpl();
         std::vector<std::string> compKey(comps.size());
         std::vector<char> compDone(comps.size(), 0);
         const auto finishComp = [&](int c) {
@@ -1981,6 +2061,8 @@ namespace rp::modules {
             }
         }
     }
+
+    std::string configHashHex() { return configHashHexImpl(); }
 
     std::filesystem::path cacheDirectory() {
         std::error_code error;

@@ -20,6 +20,7 @@ namespace rp::modules {
             if (tokens.size() > 4096) {
                 const size_t declReserve = tokens.size() / 4 + 16;
                 out.declared.reserve(declReserve);
+                out.childArena.reserve(declReserve);
                 named.reserveForAdditional(declReserve);
             }
         }
@@ -63,10 +64,21 @@ namespace rp::modules {
                 }
                 fail(locOf(peek()), "文件里只能有 import、unimport 和 module 声明");
             }
-            // 子项收尾排序：按段名升序，与旧 std::map 迭代序一致（接口记录与内容哈希字节不变）
-            for (DeclaredModule& decl : out.declared) {
-                std::sort(decl.children.begin(), decl.children.end(),
-                          [](const DeclaredChild& a, const DeclaredChild& b) { return a.name < b.name; });
+            // 子项收尾排序：按段名升序重挂链，与旧 std::map 迭代序一致（接口记录与内容哈希字节不变）
+            {
+                std::vector<int> chain;
+                for (DeclaredModule& decl : out.declared) {
+                    if (decl.childHead < 0 || out.childArena[(size_t)decl.childHead].nextSibling < 0) continue;
+                    chain.clear();
+                    for (int ci = decl.childHead; ci >= 0; ci = out.childArena[(size_t)ci].nextSibling) chain.push_back(ci);
+                    std::sort(chain.begin(), chain.end(),
+                              [&](int a, int b) { return out.childArena[(size_t)a].name < out.childArena[(size_t)b].name; });
+                    for (size_t k = 0; k < chain.size(); ++k) {
+                        out.childArena[(size_t)chain[k]].nextSibling = k + 1 < chain.size() ? chain[k + 1] : -1;
+                    }
+                    decl.childHead = chain.front();
+                    decl.childTail = chain.back();
+                }
             }
         }
 
@@ -243,30 +255,34 @@ namespace rp::modules {
                     out.declared[self].col = nameToken.col;
                 } else {
                     self = out.declared.size();
-                    out.declared.push_back({segmentName, -1, nameToken.line, nameToken.col, {}});
+                    out.declared.push_back({segmentName, -1, nameToken.line, nameToken.col});
                     topDeclared[segmentName] = self;
                 }
             } else {
                 // 小 fanout（深嵌套链每父至多一子项）线性扫描即可，哈希纯开销；
                 // fanout 达阈值时把已有子项一次灌入 childPos，此后该父走哈希路径（宽父防平方退化）。
-                if (out.declared[parent.declared].children.size() < 16) {
+                if (out.declared[parent.declared].childCount < 16) {
                     DeclaredModule& parentDecl = out.declared[parent.declared];
-                    size_t pos = parentDecl.children.size();
-                    for (size_t i = 0; i < parentDecl.children.size(); ++i) {
-                        if (parentDecl.children[i].name == segmentName) { pos = i; break; }
+                    int foundIdx = -1;
+                    for (int ci = parentDecl.childHead; ci >= 0; ci = out.childArena[(size_t)ci].nextSibling) {
+                        if (out.childArena[(size_t)ci].name == segmentName) { foundIdx = ci; break; }
                     }
-                    if (pos < parentDecl.children.size()) {
-                        self = parentDecl.children[pos].declaredIndex;
+                    if (foundIdx >= 0) {
+                        self = out.childArena[(size_t)foundIdx].declaredIndex;
                         out.declared[self].line = nameToken.line;
                         out.declared[self].col = nameToken.col;
                     } else {
                         self = out.declared.size();
-                        out.declared.push_back({segmentName, (int)parent.declared, nameToken.line, nameToken.col, {}});
+                        out.declared.push_back({segmentName, (int)parent.declared, nameToken.line, nameToken.col});
+                        const int childIdx = (int)out.childArena.size();
+                        out.childArena.push_back({segmentName, exported, nameToken.line, nameToken.col, self});
                         DeclaredModule& pd = out.declared[parent.declared];
-                        pd.children.push_back({segmentName, exported, nameToken.line, nameToken.col, self});
-                        if (pd.children.size() == 16) {
-                            for (size_t i = 0; i < pd.children.size(); ++i) {
-                                childPos.emplace(ChildPosKey{parent.declared, pd.children[i].name}, i);
+                        if (pd.childHead < 0) pd.childHead = childIdx;
+                        else out.childArena[(size_t)pd.childTail].nextSibling = childIdx;
+                        pd.childTail = childIdx;
+                        if (++pd.childCount == 16) {
+                            for (int ci = pd.childHead; ci >= 0; ci = out.childArena[(size_t)ci].nextSibling) {
+                                childPos.emplace(ChildPosKey{parent.declared, out.childArena[(size_t)ci].name}, (size_t)ci);
                             }
                         }
                     }
@@ -274,15 +290,20 @@ namespace rp::modules {
                     const ChildPosKey key{parent.declared, segmentName};
                     const auto found = childPos.find(key);
                     if (found != childPos.end()) {
-                        self = out.declared[parent.declared].children[found->second].declaredIndex;
+                        self = out.childArena[found->second].declaredIndex;
                         out.declared[self].line = nameToken.line;
                         out.declared[self].col = nameToken.col;
                     } else {
                         self = out.declared.size();
-                        out.declared.push_back({segmentName, (int)parent.declared, nameToken.line, nameToken.col, {}});
-                        childPos.emplace(key, out.declared[parent.declared].children.size());
-                        out.declared[parent.declared].children.push_back(
-                            {segmentName, exported, nameToken.line, nameToken.col, self});
+                        out.declared.push_back({segmentName, (int)parent.declared, nameToken.line, nameToken.col});
+                        const int childIdx = (int)out.childArena.size();
+                        out.childArena.push_back({segmentName, exported, nameToken.line, nameToken.col, self});
+                        childPos.emplace(key, (size_t)childIdx);
+                        DeclaredModule& pd = out.declared[parent.declared];
+                        if (pd.childHead < 0) pd.childHead = childIdx;
+                        else out.childArena[(size_t)pd.childTail].nextSibling = childIdx;
+                        pd.childTail = childIdx;
+                        ++pd.childCount;
                     }
                 }
             }

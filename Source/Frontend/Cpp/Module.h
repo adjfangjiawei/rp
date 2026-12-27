@@ -213,6 +213,7 @@ namespace rp::modules {
         int line = 1;
         int col = 1;
         std::size_t declaredIndex = 0;  // 该子模块记录在 ParsedFile::declared 中的下标（解析期维护，不进接口）
+        int nextSibling = -1;           // 同父子项在 ParsedFile::childArena 中的下一兄弟下标（-1=链尾；解析期挂链、收尾排序后按段名序）
     };
 
     // 单个文件内对一个命名模块的声明记录：只存本段名与父记录下标，全名需要时沿父链临时拼
@@ -222,7 +223,28 @@ namespace rp::modules {
         int parent = -1;  // 父记录在 declared 中的下标，-1 为顶层
         int line = 1;
         int col = 1;
-        std::vector<DeclaredChild> children;  // 按段名排序存放（解析收尾排序；接口读入记录本身有序）
+        // 子项存 ParsedFile::childArena 竞技场（头/尾/计数挂链），不再每模块一个 vector：
+        // 深嵌套下每模块至多一两个子项、每向量一次堆分配（百万级模块时分配次数与碎片显著），
+        // 竞技场单次增长、解析期按插入序挂链、收尾按段名排序重挂链，迭代序与旧向量逐字一致。
+        int childHead = -1;
+        int childTail = -1;
+        int childCount = 0;
+    };
+
+    // 声明子项链视图：沿 nextSibling 迭代（收尾排序后段名升序，与旧向量序一致）
+    struct DeclaredChildren {
+        const DeclaredChild* arena = nullptr;
+        int head = -1;
+        struct Iterator {
+            const DeclaredChild* arena;
+            int idx;
+            const DeclaredChild& operator*() const { return arena[idx]; }
+            Iterator& operator++() { idx = arena[idx].nextSibling; return *this; }
+            bool operator!=(const Iterator& other) const { return idx != other.idx; }
+        };
+        Iterator begin() const { return {arena, head}; }
+        Iterator end() const { return {arena, -1}; }
+        bool empty() const { return head < 0; }
     };
 
     struct ImportRequest {
@@ -253,12 +275,14 @@ namespace rp::modules {
         std::string contentHash;                                                    // 源文本内容哈希（接口缓存定位）
         std::vector<Action> actions;                                        // import/unimport 按出现顺序
         std::vector<DeclaredModule> declared;                               // 本文件 module 声明（进入接口/内容键）
+        std::vector<DeclaredChild> childArena;                              // 本文件全部声明子项竞技场（下标即链节点身份）
         std::vector<std::filesystem::path> directDeps;                      // 解析出的直接依赖文件（插入序, 已去重）
         std::unordered_set<std::filesystem::path> directDepsSet;        // directDeps 去重索引: collectNamedFiles
                                                                             // 每次返回全部前缀文件, 同一文件可被同一文件的多条 import
                                                                             // 重复带入; 不去重时 directDeps 膨胀为 O(导入数*前缀文件数)
                                                                             // 并放大 cacheKey/linkOrder 的后续处理(同根 2000 实测超时)
         std::string key;                                                    // 预编译缓存键（resolve 后计算）
+        DeclaredChildren childrenOf(const DeclaredModule& decl) const { return {childArena.data(), decl.childHead}; }
     };
 
     struct CacheIndexEntry {
@@ -425,6 +449,7 @@ namespace rp::modules {
     };
 
     // 模块文件的缓存目录：$RP_MODULE_CACHE，否则 $XDG_CACHE_HOME/rp/modules 或 ~/.cache/rp/modules
+    std::string configHashHex();  // 当前编译参数配置键摘要（--scan 的 compile-manifest 行与 --from-scan 校验共用）
     std::filesystem::path cacheDirectory();
 
     // 缓存输出的咨询锁（flock）：持有期间同输出的写入串行化，进程退出自动释放。锁文件为 <输出>.lock。

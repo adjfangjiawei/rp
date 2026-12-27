@@ -260,6 +260,9 @@ namespace {
                 for (const fs::path& f : moduleFiles) std::cout << ' ' << f.string();
                 std::cout << '\n';
             }
+            // 编译参数清单（扫描侧归一化，对应 Clang applyDiscoveredDependencies 写入的 compile_commands.json）：
+            // 绑定本扫描文件产生时的配置（opt/target/接口版本），--from-scan 据此校验拒绝错配消费
+            std::cout << "compile-manifest " << rp::modules::configHashHex() << '\n';
             return 0;
         }
         if (options.output.ends_with(".o")) {
@@ -346,6 +349,13 @@ namespace {
                 keys[fs::path(std::string(rest.substr(0, split)))] = key;
             } else if (kind == "module") {
                 continue;  // 扫描阶段的模块映射在第二阶段不需要重查
+            } else if (kind == "compile-manifest") {
+                // 存在清单行时须与当前运行配置一致（旧扫描文件无此行则跳过校验，向后兼容）：
+                // 缓存键虽已内嵌配置，但账本/接口按当前配置目录装载，清单不一致意味着整批键与接口成对错位
+                const std::string manifest(rest);
+                if (!isCacheKeyText(manifest)) throw std::runtime_error(where + "的 compile-manifest 不合法: " + manifest);
+                if (manifest != rp::modules::configHashHex())
+                    throw std::runtime_error(where + "的 compile-manifest 与当前编译参数不一致，请以相同参数重新扫描");
             } else {
                 throw std::runtime_error(where + "无法识别: " + lineText);
             }
