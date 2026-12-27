@@ -1,0 +1,547 @@
+// 接口 v8 文本序列化/读取（三阶段定位校验、按需分读）与接口索引存储（账本读写、闲置龄剪枝）。
+// 声明与记录结构见 Interface.h；写入走 FsUtil 的原子写/配对写。
+#include "ModuleInternal.h"
+
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+namespace rp::modules {
+
+        std::pair<std::string, std::string> serializeInterface(const ParsedFile& parsed, const std::string& contentHash, uint64_t size, unsigned long long mtime) {
+            const size_t moduleCount = parsed.declared.size();
+            const size_t actionCount = parsed.actions.size();
+            const size_t recordCount = moduleCount + actionCount;
+            std::string scratch;
+                        const auto buildRecord = [&](size_t i, std::string& out) {
+                out.clear();
+                if (i < moduleCount) {
+                    const DeclaredModule& decl = parsed.declared[i];
+                    out += "module ";
+                    if (decl.parent < 0) out += "-1";
+                    else appendUint(out, (uint64_t)decl.parent);
+                    out += ' ';
+                    out += decl.segment;
+                    out += ' ';
+                    appendUint(out, decl.line);
+                    out += ' ';
+                    appendUint(out, decl.col);
+                    out += ' ';
+                    if (decl.childHead < 0) {
+                        out += '-';
+                    } else {
+                        bool firstChild = true;
+                        for (const DeclaredChild& child : parsed.childrenOf(decl)) {
+                            if (!firstChild) out += ',';
+                            firstChild = false;
+                            out += child.name;
+                            out += ':';
+                            out += child.exported ? '1' : '0';
+                            out += ':';
+                            appendUint(out, child.line);
+                            out += ':';
+                            appendUint(out, child.col);
+                        }
+                    }
+                } else {
+                    const Action& action = parsed.actions[i - moduleCount];
+                    const auto appendJoined = [&](const std::vector<std::string>& parts) {
+                        for (size_t pi = 0; pi < parts.size(); ++pi) {
+                            if (pi) out += '.';
+                            out += parts[pi];
+                        }
+                    };
+                    if (action.isImport) {
+                        out += "action import ";
+                        appendUint(out, action.location.line);
+                        out += ' ';
+                        appendUint(out, action.location.col);
+                        out += ' ';
+                        out += action.bindName.empty() ? "-" : action.bindName;
+                        out += ' ';
+                        if (action.parts.empty()) out += '-';
+                        else appendJoined(action.parts);
+                        out += ' ';
+                        if (action.path.empty()) {
+                            out += '-';
+                        } else {
+                            appendUint(out, (uint64_t)action.path.size());
+                            out += ':';
+                            out += action.path;
+                        }
+                        out += ' ';
+                        out += action.segment.empty() ? "-" : action.segment;
+                    } else {
+                        out += "action unimport ";
+                        appendUint(out, action.location.line);
+                        out += ' ';
+                        appendUint(out, action.location.col);
+                        out += ' ';
+                        appendJoined(action.parts);
+                        out += ' ';
+                        out += action.segment.empty() ? "-" : action.segment;
+                    }
+                }
+            };
+
+            std::vector<size_t> recordSizes;
+            std::vector<uint64_t> checksums;
+            recordSizes.reserve(recordCount);
+            checksums.reserve(recordCount);
+            // 记录正文单遍建成（旧实现第二遍逐条 buildRecord 重拼进 text，正文构建成本付两遍）：
+            // 先算尺寸/校验并把正文顺序落入 recordsText，偏移不动点只用尺寸做算术，最后拼装落盘。
+            size_t estimate = 0;
+            for (const DeclaredModule& decl : parsed.declared) {
+                estimate += 28 + decl.segment.size();
+                for (const DeclaredChild& child : parsed.childrenOf(decl)) estimate += child.name.size() + 14;
+            }
+            for (const Action& action : parsed.actions) {
+                estimate += 40;
+                if (action.isImport) {
+                    for (const std::string& part : action.parts) estimate += part.size() + 1;
+                    estimate += action.path.size() + action.bindName.size() + action.segment.size();
+                } else {
+                    for (const std::string& part : action.parts) estimate += part.size() + 1;
+                    estimate += action.segment.size();
+                }
+            }
+            std::string modulesText;
+            std::string actionsText;
+            modulesText.reserve(estimate);
+            for (size_t i = 0; i < recordCount; ++i) {
+                buildRecord(i, scratch);
+                recordSizes.push_back(scratch.size());
+                uint64_t h = fnvMix(14695981039346656037ULL, scratch);
+                h = fnvMix(h, "\n");
+                checksums.push_back(h);
+                std::string& partText = i < moduleCount ? modulesText : actionsText;
+                partText += scratch;
+                partText += '\n';
+            }
+
+            std::string headerCommon = "config ";
+            headerCommon += configHashHexImpl();
+            headerCommon += "\ncontent ";
+            headerCommon += contentHash;
+            headerCommon += "\nstem ";
+            headerCommon += parsed.stem;
+            headerCommon += "\nledger ";
+            appendUint(headerCommon, size);
+            headerCommon += ' ';
+            appendUint(headerCommon, mtime);
+            headerCommon += ' ';
+            headerCommon += contentHash;
+            headerCommon += '\n';
+            const std::string checksumLine = "index-checksum 0000000000000000\n";
+            const std::string recordsLine = "records\n";
+            // 单文件拼装（.rpmod/.bnd 共用同一组装）：版本行+公共头+本文件索引计数，
+            // 索引序号为本文件内序号，偏移不动点在本文件内迭代；字段/校验格式与 v7 单文件版同构。
+            const auto assemble = [&](const char* firstLine, bool isModule, size_t partBegin, size_t partCount,
+                                      const std::string& partText) -> std::string {
+                std::string header = firstLine;
+                header += headerCommon;
+                header += "index ";
+                appendUint(header, partCount);
+                header += '\n';
+                const auto indexLineLength = [&](size_t num, uint64_t offset, size_t recSize) -> size_t {
+                    // "module i off len hex\n" / "action i off len hex\n"：仅算字符数，不拼字符串
+                    return 7 + digits10(num) + 1 + digits10(offset) + 1 + digits10(recSize + 1) + 1 + 16 + 1;
+                };
+                std::vector<uint64_t> offsets(partCount, 0);
+                std::vector<uint64_t> nextOffsets(partCount, 0);
+                for (int iteration = 0; iteration < 32; ++iteration) {
+                    uint64_t position = header.size() + checksumLine.size() + recordsLine.size();
+                    for (size_t k = 0; k < partCount; ++k) position += indexLineLength(k, offsets[k], recordSizes[partBegin + k]);
+                    uint64_t current = position;
+                    for (size_t k = 0; k < partCount; ++k) {
+                        nextOffsets[k] = current;
+                        current += recordSizes[partBegin + k] + 1;
+                    }
+                    if (nextOffsets == offsets) break;
+                    offsets.swap(nextOffsets);
+                }
+                std::string text;
+                text.reserve(header.size() + checksumLine.size() + recordsLine.size() + partText.size() + partCount * 40);
+                text += header;
+                for (size_t k = 0; k < partCount; ++k) {
+                    text += isModule ? "module " : "action ";
+                    appendUint(text, k);
+                    text += ' ';
+                    appendUint(text, offsets[k]);
+                    text += ' ';
+                    appendUint(text, recordSizes[partBegin + k] + 1);
+                    text += ' ';
+                    appendHex64(text, checksums[partBegin + k]);
+                    text += '\n';
+                }
+                // 索引整体校验覆盖已写出的头+索引段(text 前缀), 直接在视图上算, 免 consumed 拷贝
+                const uint64_t indexHash = fnvMix(14695981039346656037ULL, std::string_view(text));
+                text += "index-checksum ";
+                appendHex64(text, indexHash);
+                text += '\n';
+                text += recordsLine;
+                text += partText;
+                return text;
+            };
+            return {assemble("rp-module-interface 8\n", true, 0, moduleCount, modulesText),
+                    assemble("rp-binding-data 8\n", false, moduleCount, actionCount, actionsText)};
+        }
+
+        // 接口读取（mmap）：文件映射后按头→索引→记录三阶段在视图上前进，
+        // 记录只按索引偏移取其字节范围并逐条校验；未被索引的字节不触碰（由 OS 按页换入）。
+        // modulesOnly/actionsOnly：只物化对应类记录（逐条校验仍全做）；v8 两文件各含一类，
+        // 调用方分读 .rpmod/.bnd 后自行合并（data 在入口重置，合并须用临时 InterfaceData）
+
+        bool readInterface(const std::filesystem::path& path, InterfaceData& data, bool modulesOnly, bool actionsOnly) {
+            const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+            if (fd < 0) return false;
+            struct stat info {};
+            if (::fstat(fd, &info) != 0 || info.st_size <= 0) {
+                ::close(fd);
+                return false;
+            }
+            const size_t size = (size_t)info.st_size;
+            void* mapped = nullptr;
+            struct MappingGuard {
+                void* address;
+                size_t length;
+                int fd;
+                ~MappingGuard() {
+                    if (address) ::munmap(address, length);
+                    ::close(fd);
+                }
+            };
+            std::string owned;
+            // 小接口(常态: 每文件数百字节~数十 KB)直接 read 入缓冲: open/read/close 三个
+            // 系统调用, 省去 mmap/munmap 与按页换入; 大接口(深嵌套单文件 MB 级)仍 mmap,
+            // 按索引偏移只触碰被读记录的页, 不整文件拷贝。
+            if (size <= 65536) {
+                owned.resize(size);
+                size_t got = 0;
+                while (got < size) {
+                    const ssize_t part = ::read(fd, owned.data() + got, size - got);
+                    if (part <= 0) { ::close(fd); return false; }
+                    got += (size_t)part;
+                }
+            } else {
+                mapped = ::mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0);
+                if (mapped == MAP_FAILED) { ::close(fd); return false; }
+            }
+            MappingGuard guard{mapped, size, fd};
+            const std::string_view whole = mapped ? std::string_view(static_cast<const char*>(mapped), size)
+                                                  : std::string_view(owned);
+            data = InterfaceData{};
+            // 栈上分词(免每行/每记录一次 vector 分配); 超过 8 个 token 以 count=9 哨兵
+            // 让所有既有“t.size()==N”检查失败, 与旧的“多于预期即拒绝”语义一致。
+            struct SplitTokens {
+                std::string_view parts[8];
+                size_t count = 0;
+                const std::string_view& operator[](size_t i) const { return parts[i]; }
+            };
+            const auto splitTokens = [](std::string_view text) {
+                SplitTokens result;
+                size_t i = 0;
+                while (i < text.size()) {
+                    while (i < text.size() && (text[i] == ' ' || text[i] == '\t' || text[i] == '\r' || text[i] == '\n')) ++i;
+                    if (i >= text.size()) break;
+                    const size_t begin = i;
+                    while (i < text.size() && text[i] != ' ' && text[i] != '\t' && text[i] != '\r' && text[i] != '\n') ++i;
+                    if (result.count >= 8) { result.count = 9; return result; }
+                    result.parts[result.count++] = text.substr(begin, i - begin);
+                }
+                return result;
+            };
+            // 手工十进制解析: 旧 std::stoull(std::string(...)) 每字段一次堆分配+locale+异常路径;
+            // 非法字符/空串仍抛异常被外层捕获拒绝, 与旧语义一致。
+            const auto parseULL = [](std::string_view text) -> unsigned long long {
+                if (text.empty()) throw std::runtime_error("bad number");
+                unsigned long long value = 0;
+                for (const char ch : text) {
+                    if (ch < '0' || ch > '9') throw std::runtime_error("bad number");
+                    value = value * 10ULL + (unsigned long long)(ch - '0');
+                }
+                return value;
+            };
+            const auto parseInt = [&](std::string_view text) -> int {
+                if (!text.empty() && text[0] == '-') return -(int)parseULL(text.substr(1));
+                return (int)parseULL(text);
+            };
+            const auto parseHex64 = [](std::string_view text, uint64_t& value) -> bool {
+                if (text.size() != 16) return false;
+                uint64_t result = 0;
+                for (const char ch : text) {
+                    result <<= 4;
+                    if (ch >= '0' && ch <= '9') result |= (uint64_t)(ch - '0');
+                    else if (ch >= 'a' && ch <= 'f') result |= (uint64_t)(ch - 'a' + 10);
+                    else if (ch >= 'A' && ch <= 'F') result |= (uint64_t)(ch - 'A' + 10);
+                    else return false;
+                }
+                value = result;
+                return true;
+            };
+            size_t cursor = 0;
+            auto nextLine = [&]() -> std::string_view {
+                if (cursor >= whole.size()) return {};
+                const size_t newline = whole.find('\n', cursor);
+                if (newline == std::string_view::npos) return {};
+                std::string_view line = whole.substr(cursor, newline - cursor);
+                cursor = newline + 1;
+                if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+                return line;
+            };
+            struct IndexEntry {
+                bool module = false;
+                std::string_view key;
+                uint64_t offset = 0;
+                uint64_t length = 0;
+                uint64_t checksum = 0;
+            };
+            std::vector<IndexEntry> entries;
+            try {
+                std::string_view line = nextLine();  // 阶段一：头（只读视图头部若干行）
+                if (line != "rp-module-interface 8" && line != "rp-binding-data 8") return false;
+                line = nextLine();
+                const auto config = splitTokens(line);
+                if (config.count != 2 || config[0] != "config" || config[1] != configHashHexImpl()) return false;
+                line = nextLine();
+                const auto content = splitTokens(line);
+                if (content.count != 2 || content[0] != "content") return false;
+                data.content = std::string(content[1]);
+                line = nextLine();
+                const auto stemLine = splitTokens(line);
+                if (stemLine.count != 2 || stemLine[0] != "stem") return false;
+                data.stem = std::string(stemLine[1]);
+                line = nextLine();
+                const auto ledger = splitTokens(line);
+                if (ledger.count != 4 || ledger[0] != "ledger" || ledger[3] != data.content) return false;
+                data.size = parseULL(ledger[1]);
+                data.mtime = parseULL(ledger[2]);
+                line = nextLine();
+                const auto index = splitTokens(line);
+                if (index.count != 2 || index[0] != "index") return false;
+                const unsigned long long count = parseULL(index[1]);
+                entries.reserve(count <= size ? (size_t)count : 0);  // 畸形大计数不预留(后续逐行必失败)
+                for (unsigned long long i = 0; i < count; ++i) {  // 阶段二：索引（整体校验在下方）
+                    line = nextLine();
+                    const auto t = splitTokens(line);
+                    if (t.count != 5 || (t[0] != "module" && t[0] != "action")) return false;
+                    IndexEntry entry;
+                    entry.module = t[0] == "module";
+                    entry.key = t[1];
+                    entry.offset = parseULL(t[2]);
+                    entry.length = parseULL(t[3]);
+                    if (!parseHex64(t[4], entry.checksum)) return false;
+                    entries.push_back(entry);
+                }
+                const size_t beforeChecksum = cursor;
+                line = nextLine();
+                const auto checksum = splitTokens(line);
+                uint64_t wantChecksum = 0;
+                if (checksum.count != 2 || checksum[0] != "index-checksum" || !parseHex64(checksum[1], wantChecksum) ||
+                    wantChecksum != fnvMix(14695981039346656037ULL, whole.substr(0, beforeChecksum)))
+                    return false;
+                line = nextLine();
+                if (line != "records") return false;
+                if (!actionsOnly) data.modules.reserve(entries.size());
+                if (!modulesOnly) data.actions.reserve(entries.size());
+                for (const IndexEntry& entry : entries) {  // 阶段三：按索引偏移读记录字节并验每条校验
+                    if (entry.offset > size || entry.length > size - (size_t)entry.offset) return false;
+                    const std::string_view record = whole.substr((size_t)entry.offset, (size_t)entry.length);
+                    if (fnvMix(14695981039346656037ULL, record) != entry.checksum) return false;
+                    if (!entry.module && modulesOnly) continue;  // 只需声明时跳过动作记录物化（逐条校验仍做）
+                    if (entry.module && actionsOnly) continue;   // 只需动作时跳过声明记录物化（逐条校验仍做）
+                    const auto t = splitTokens(record);
+                    if (entry.module) {
+                        if (t.count != 6 || t[0] != "module") return false;
+                        if (parseULL(std::string_view(entry.key)) != data.modules.size()) return false;
+                        NamedDecl decl;
+                        decl.parent = parseInt(t[1]);
+                        if (decl.parent < -1 || decl.parent >= (int)data.modules.size()) return false;
+                        decl.segment = std::string(t[2]);
+                        decl.line = parseInt(t[3]);
+                        decl.col = parseInt(t[4]);
+                        if (t[5] != "-") {
+                            const std::string_view spec = t[5];
+                            size_t begin = 0;
+                            while (begin < spec.size()) {
+                                const size_t comma = spec.find(',', begin);
+                                const std::string_view item =
+                                    spec.substr(begin, comma == std::string_view::npos ? std::string_view::npos : comma - begin);
+                                const size_t c1 = item.find(':');
+                                const size_t c2 = c1 == std::string_view::npos ? std::string_view::npos : item.find(':', c1 + 1);
+                                const size_t c3 = c2 == std::string_view::npos ? std::string_view::npos : item.find(':', c2 + 1);
+                                if (c1 == std::string_view::npos || c2 == std::string_view::npos || c3 == std::string_view::npos)
+                                    return false;
+                                const std::string_view flag = item.substr(c1 + 1, c2 - c1 - 1);
+                                if (flag != "0" && flag != "1") return false;
+                                DeclaredChild child;
+                                child.exported = flag == "1";
+                                child.line = parseInt(item.substr(c2 + 1, c3 - c2 - 1));
+                                child.col = parseInt(item.substr(c3 + 1));
+                                child.name = std::string(item.substr(0, c1));
+                                decl.children.push_back(child);
+                                if (comma == std::string_view::npos) break;
+                                begin = comma + 1;
+                            }
+                        }
+                        data.modules.push_back(std::move(decl));
+                    } else if (t.count >= 2 && t[0] == "action" && t[1] == "import") {
+                        if (t.count < 6) return false;
+                        Action action;
+                        action.isImport = true;
+                        action.location = {"", parseInt(t[2]), parseInt(t[3])};
+                        action.bindName = t[4] == "-" ? "" : std::string(t[4]);
+                        action.parts = t[5] == "-" ? std::vector<std::string>{} : splitDotted(std::string(t[5]));
+                        // 第 7 字段为引号路径(长度前缀, 可含空格): 不能用 splitTokens 整条切分,
+                        // 手工扫过前 6 个字段后取其余字节(v6 记录恒有此字段, "-" 表示无路径)。
+                        size_t scanPos = 0;
+                        for (int k = 0; k < 6; ++k) {
+                            while (scanPos < record.size() && record[scanPos] == ' ') ++scanPos;
+                            while (scanPos < record.size() && record[scanPos] != ' ') ++scanPos;
+                        }
+                        if (scanPos >= record.size() || record[scanPos] != ' ') return false;
+                        const std::string_view rest = record.substr(scanPos + 1);
+                        std::string_view segToken;
+                        if (!rest.empty() && rest.front() == '-') {
+                            if (rest.size() < 3 || rest[1] != ' ') return false;
+                            segToken = rest.substr(2);
+                        } else {
+                            const size_t colon = rest.find(':');
+                            if (colon == std::string_view::npos) return false;
+                            const unsigned long long pathLen = parseULL(rest.substr(0, colon));
+                            const size_t pathEnd = colon + 1 + (size_t)pathLen;
+                            if (rest.size() <= pathEnd || rest[pathEnd] != ' ') return false;
+                            action.path = std::string(rest.substr(colon + 1, (size_t)pathLen));
+                            segToken = rest.substr(pathEnd + 1);
+                        }
+                        if (!segToken.empty() && segToken.back() == '\n') segToken.remove_suffix(1);
+                        if (segToken.empty() || segToken.find(' ') != std::string_view::npos) return false;
+                        action.segment = segToken == "-" ? "" : std::string(segToken);
+                        data.actions.push_back(std::move(action));
+                    } else if (t.count >= 2 && t[0] == "action" && t[1] == "unimport") {
+                        if (t.count != 6) return false;
+                        Action action;
+                        action.isImport = false;
+                        action.location = {"", parseInt(t[2]), parseInt(t[3])};
+                        action.parts = splitDotted(std::string(t[4]));
+                        action.segment = t[5] == "-" ? "" : std::string(t[5]);
+                        data.actions.push_back(std::move(action));
+                    } else {
+                        return false;
+                    }
+                }
+            } catch (...) {
+                return false;
+            }
+            return true;
+        }
+
+        std::map<std::string, CacheIndexEntry> readIndex(const std::filesystem::path& path) {
+            std::map<std::string, CacheIndexEntry> result;
+            std::string text;
+            if (!readTextFile(path, text)) return result;
+            // 手工按行/制表分段 + 手工十进制解析(旧 istringstream+stoull 每行构造流并分配):
+            // 字段数异常或数字非法跳过该行, 与旧 catch 后 continue 语义一致(含负号回绕)。
+            const auto parseLegacyULL = [](std::string_view field, unsigned long long& value) -> bool {
+                if (field.empty()) return false;
+                bool negative = false;
+                if (field[0] == '-') { negative = true; field.remove_prefix(1); }
+                else if (field[0] == '+') field.remove_prefix(1);
+                if (field.empty()) return false;
+                unsigned long long parsed = 0;
+                for (const char ch : field) {
+                    if (ch < '0' || ch > '9') return false;
+                    parsed = parsed * 10ULL + (unsigned long long)(ch - '0');
+                }
+                value = negative ? 0ULL - parsed : parsed;
+                return true;
+            };
+            const std::string_view whole(text);
+            size_t cursor = 0;
+            while (cursor < whole.size()) {
+                const size_t newline = whole.find('\n', cursor);
+                const std::string_view line = whole.substr(cursor, newline == std::string_view::npos ? std::string_view::npos : newline - cursor);
+                cursor = newline == std::string_view::npos ? whole.size() : newline + 1;
+                if (line.empty()) continue;
+                std::string_view fields[4];
+                size_t fieldCount = 0;
+                size_t begin = 0;
+                while (true) {
+                    const size_t tab = line.find('\t', begin);
+                    const std::string_view field = line.substr(begin, tab == std::string_view::npos ? std::string_view::npos : tab - begin);
+                    if (fieldCount >= 4) { fieldCount = 5; break; }
+                    fields[fieldCount++] = field;
+                    if (tab == std::string_view::npos) break;
+                    begin = tab + 1;
+                }
+                if (fieldCount != 4) continue;
+                unsigned long long size = 0, mtime = 0;
+                if (!parseLegacyULL(fields[2], size) || !parseLegacyULL(fields[3], mtime)) continue;
+                result[std::string(fields[0])] = {std::string(fields[1]), size, mtime};
+            }
+            return result;
+        }
+
+        void writeIndex(const std::filesystem::path& path, const std::map<std::string, CacheIndexEntry>& index) {
+            try {
+                FileLock lock(path.string() + ".lock");
+                std::map<std::string, CacheIndexEntry> merged = readIndex(path);  // 锁内合并，避免并发进程丢条目
+                for (const auto& [key, entry] : index) merged[key] = entry;
+                std::string text;
+                for (const auto& [key, entry] : merged) {
+                    text += key + "\t" + entry.content + "\t" + std::to_string(entry.size) + "\t" + std::to_string(entry.mtime) + "\n";
+                }
+                writeAtomicUnlocked(path, text);
+            } catch (...) {
+            }
+        }
+
+
+        // 缓存剪枝（按闲置时长）：接口文件名由 (内容哈希,stem) 派生，内容变更后的旧接口成孤儿，
+        // 长期运行下缓存目录只增不减。落盘轮次结束时扫一遍：未被现行索引引用、且在
+        // RP_MODULE_CACHE_PRUNE_DAYS 天（默认 30，<=0 关闭）内未被写过的 .rpmod 删除。
+        // 只在本次运行索引规模达阈值的轮次执行（小运行不为大缓存目录付扫描成本）；
+        // 年龄阈值同时保护并发进程刚写出、尚未进索引的文件。任何失败一律吞掉，绝不影响编译。
+
+        void pruneStaleInterfaces(size_t indexSize, const std::map<std::string, CacheIndexEntry>* loadedIndex) {
+            try {
+                if (indexSize < 256) return;
+                long days = 30;
+                if (const char* env = std::getenv("RP_MODULE_CACHE_PRUNE_DAYS"); env && *env) {
+                    char* end = nullptr;
+                    days = std::strtol(env, &end, 10);
+                    if (end == env) days = 30;
+                }
+                if (days <= 0) return;
+                if (days > 36500) days = 36500;
+                const std::filesystem::path dir = configCacheDir();
+                std::unordered_set<std::string> referenced;
+                // 索引已完整加载在内存时引用集即内存映射（免落盘后回读解析整份 index.tsv）；
+                // 未加载才回读（writeIndex 已把本轮条目合并落盘，回读结果即当前引用集）
+                const std::map<std::string, CacheIndexEntry> fresh = loadedIndex ? *loadedIndex : readIndex(dir / "index.tsv");
+                for (const auto& entry : fresh) {
+                    referenced.insert(interfaceFileName(entry.second.content, std::filesystem::path(entry.first).stem().string()));
+                    referenced.insert(bindingFileName(entry.second.content, std::filesystem::path(entry.first).stem().string()));
+                }
+                const auto cutoff = std::filesystem::file_time_type::clock::now() - std::chrono::hours(24 * days);
+                std::error_code error;
+                for (const std::filesystem::directory_entry& item : std::filesystem::directory_iterator(dir, error)) {
+                    const std::filesystem::path& path = item.path();
+                    if (path.extension() != ".rpmod" && path.extension() != ".bnd") continue;
+                    if (referenced.count(path.filename().string())) continue;
+                    std::error_code timeError;
+                    const auto written = std::filesystem::last_write_time(path, timeError);
+                    if (timeError || written >= cutoff) continue;
+                    std::error_code removeError;
+                    std::filesystem::remove(path, removeError);
+                }
+            } catch (...) {
+            }
+        }
+
+        // ---- 目录指纹与持久发现映射 ----
+        // 指纹只用 stat（文件名+size+mtime），不读文件内容。指纹不变时直接用持久映射
+        // （根名->声明文件）定位候选，不重扫目录、不 peek；指纹变化才重扫，且只 peek 模块声明行。
+
+}  // namespace rp::modules

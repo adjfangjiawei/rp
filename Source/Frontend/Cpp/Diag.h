@@ -19,4 +19,8 @@ namespace rp::modules {
         Error(Location location, const std::string& message) : std::runtime_error(message), location(std::move(location)) {}
     };
 
+    inline std::string describeLocation(const Location& location) {
+        return location.file + ":" + std::to_string(location.line) + ":" + std::to_string(location.col);
+    }
+
 }  // namespace rp::modules
