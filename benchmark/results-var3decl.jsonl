@@ -1,0 +1,3 @@
+{"scenario": "vardecl40000", "mode": "scan", "sec": 4.344, "rssMB": 304.8, "rc": 0, "ok": true}
+{"scenario": "vardecl40000", "mode": "scan-warm", "sec": 5.324, "rssMB": 313.3, "rc": 0, "ok": true}
+{"scenario": "vardecl40000", "mode": "so", "sec": 10.685, "rssMB": 685.4, "rc": 0, "ok": true}

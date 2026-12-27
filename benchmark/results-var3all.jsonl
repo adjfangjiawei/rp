@@ -1,0 +1,3 @@
+{"scenario": "varall12000", "mode": "scan", "sec": 2.223, "rssMB": 181.0, "rc": 0, "ok": true}
+{"scenario": "varall12000", "mode": "scan-warm", "sec": 2.951, "rssMB": 189.6, "rc": 0, "ok": true}
+{"scenario": "varall12000", "mode": "so", "sec": 5.99, "rssMB": 345.7, "rc": 0, "ok": true}

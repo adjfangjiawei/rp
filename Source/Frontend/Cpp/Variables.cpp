@@ -392,8 +392,13 @@ namespace rp::modules {
                     return failWith("模块 '" + parts[0] + "' 中没有公有的 '" + mid.back() + "'");
                 return "@f" + std::to_string(binding->fileId);
             }
-            if (!stmtSegment.empty() && joinParts(modParts, modParts.size()) == stmtSegment)
-                return stmtSegment;  // 自己段落的导出变量免 import（与函数限定调用同口径）
+            if (!stmtSegment.empty()) {
+                // 目标模块即本段落或其后代段落（段内子模块）时免 import（与函数限定调用同口径）
+                const std::vector<std::string> segParts = splitDotted(stmtSegment);
+                bool ownChain = modParts.size() >= segParts.size();
+                for (size_t i = 0; ownChain && i < segParts.size(); ++i) ownChain = modParts[i] == segParts[i];
+                if (ownChain && named_.lookup(modParts) >= 0) return joinParts(modParts, modParts.size());
+            }
             if (!stmtSegment.empty()) {  // 无绑定：段内子模块短路径免 import（与函数限定调用同口径）
                 std::vector<std::string> asLocal = splitDotted(stmtSegment);
                 asLocal.insert(asLocal.end(), modParts.begin(), modParts.end());
@@ -469,6 +474,25 @@ namespace rp::modules {
                 ResolvedFile& file = resolvedFiles.at(filePaths_[(size_t)fid]);
                 const auto checkBinding = [&](const std::pair<std::string, std::string>& key, const Binding& binding) {
                     if (!binding.isFunction || !dependsOnVars(binding.fileId, binding.funcIndex)) return;
+                    // 同文件同段落另有整模块绑定指向同一目标模块时，模块顶层已随整模块导入执行，依赖安全，放行
+                    {
+                        const ParsedFile& targetPf = resolvedFiles.at(filePaths_[(size_t)binding.fileId]).parsed;
+                        const FunctionDecl& targetFn = targetPf.functions[(size_t)binding.funcIndex];
+                        const int targetNode = targetFn.segment.empty() ? -1 : named_.lookup(splitDotted(targetFn.segment));
+                        const auto hasWhole = [&](const std::pair<std::string, std::string>& k2, const Binding& b2) {
+                            if (b2.isFunction || k2.first != key.first) return false;
+                            // 整文件绑定导入（fileId 命中）时该文件顶层已执行，段落内函数同样安全
+                            return b2.named ? (targetNode >= 0 && b2.nodeIndex == targetNode)
+                                            : (b2.fileId == binding.fileId);
+                        };
+                        bool exempt = false;
+                        if (file.bindings.big) {
+                            for (const auto& [k2, b2] : *file.bindings.big) if (hasWhole(k2, b2)) { exempt = true; break; }
+                        } else {
+                            for (const auto& [k2, b2] : file.bindings.small) if (hasWhole(k2, b2)) { exempt = true; break; }
+                        }
+                        if (exempt) return;
+                    }
                     Location loc{filePaths_[(size_t)fid].string(), 1, 1};
                     for (const Action& action : file.parsed.actions) {
                         if (!action.isImport || action.segment != key.first) continue;

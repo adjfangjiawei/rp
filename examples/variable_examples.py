@@ -607,4 +607,181 @@ scan_case('scale-many-globals-300',
           {'m.rp': 'module M{' + many_globals + '}\n', 'main.rp': 'import M\n'},
           ['main.rp', 'm.rp'], 0)
 
+
+# ================= 第二批边界（priority 深水/嵌套/交错/豁免/缓存/规模） =================
+
+# ---- priority ----
+def verify_prio_same(lib, syms):
+    a = block_syms(syms, 'a')
+    ok = len(a) == 1 and cell(lib, a[0]) == TRUE and cell(lib, true_sym('M', 'a')) == FALSE
+    return ok, f'block={[cell(lib, x) for x in a]} true={cell(lib, true_sym("M", "a"))}'
+so_case('prio-same-value-source-order',
+        {'m.rp': 'module M:priority 1{a=true}\nmodule M:priority 1{a:=false}\n', 'main.rp': 'import M\n'},
+        ['main.rp', 'm.rp'], verify_prio_same)
+scan_case('prio-negative-reject', {'m.rp': 'module M:priority -1{a:=true}\n', 'main.rp': 'import M\n'},
+          ['main.rp', 'm.rp'], 1, 'priority 后应为数字')
+scan_case('prio-max-value', {'m.rp': 'module M:priority 1000000000{a:=true}\n', 'main.rp': 'import M\n'},
+          ['main.rp', 'm.rp'], 0)
+
+def verify_prio_three(lib, syms):
+    a = block_syms(syms, 'a')
+    ok = cell(lib, true_sym('M', 'a')) == FALSE and len(a) == 1 and cell(lib, a[0]) == TRUE
+    return ok, f'block={[cell(lib, x) for x in a]} true={cell(lib, true_sym("M", "a"))}'
+so_case('prio-three-blocks-mixed',
+        {'m.rp': 'module M:priority 1{a=true}\nmodule M{a:=false}\nmodule M{a=true}\nmodule M{a=false}\n',
+         'main.rp': 'import M\n'},
+        ['main.rp', 'm.rp'], verify_prio_three)
+
+# ---- 嵌套段落 ----
+so_case('nest-both-scopes-true',
+        {'m.rp': 'module M{global a=false\nmodule sub{global a=true}}\n', 'main.rp': 'import M\n'},
+        ['main.rp', 'm.rp'], expect_cells([(true_sym('M', 'a'), FALSE), (true_sym('M$dsub', 'a'), TRUE)]))
+so_case('nest-var-named-like-segment',
+        {'m.rp': 'module a{a:=true}\n', 'main.rp': 'import a\n'},
+        ['main.rp', 'm.rp'], expect_cells([(true_sym('a', 'a'), TRUE)]))
+
+def verify_parent_dotted_child(lib, syms):
+    call_func(lib, syms, 'f')
+    return cell(lib, true_sym('M$dsub', 'a')) == FALSE, f'child={cell(lib, true_sym("M$dsub", "a"))}'
+so_case('nest-parent-func-dotted-child',
+        {'m.rp': 'module M{↑ module sub{↑a:=true}\n↑f{M.sub.a=false}}\n', 'main.rp': 'import M\nM.f()\n'},
+        ['main.rp', 'm.rp'], verify_parent_dotted_child)
+
+# ---- 函数体语句边界交错 ----
+so_case('body-var-after-nested-def',
+        {'m.rp': 'module M{global a=false\n↑f{g{} a=true}}\n', 'main.rp': 'import M\nM.f()\n'},
+        ['main.rp', 'm.rp'], with_calls(['f'], [(true_sym('M', 'a'), FALSE)]))
+so_case('body-var-after-bare-call',
+        {'m.rp': 'module M{global a=false\n↑g{b=true}\n↑f{g a=true}}\n', 'main.rp': 'import M\nM.f()\n'},
+        ['main.rp', 'm.rp'], with_calls(['f'], [(true_sym('M', 'a'), FALSE)]))
+so_case('body-var-after-paren-call',
+        {'m.rp': 'module M{global a=false\n↑g{b=true}\n↑f{g() a=true}}\n', 'main.rp': 'import M\nM.f()\n'},
+        ['main.rp', 'm.rp'], with_calls(['f'], [(true_sym('M', 'a'), FALSE)]))
+so_case('body-var-in-bare-block',
+        {'m.rp': 'module M{global a=false\n↑f{{a=true}}}\n', 'main.rp': 'import M\nM.f()\n'},
+        ['main.rp', 'm.rp'], with_calls(['f'], [(true_sym('M', 'a'), FALSE)]))
+so_case('body-if-word-junk-not-parsed',
+        {'m.rp': 'module M{global a=false\n↑f{if a=true}}\n', 'main.rp': 'import M\nM.f()\n'},
+        ['main.rp', 'm.rp'], with_calls(['f'], [(true_sym('M', 'a'), FALSE)]))
+scan_case('body-string-value-reject', {'m.rp': 'module M{↑f{a="s"}}\n', 'main.rp': 'import M\n'},
+          ['main.rp', 'm.rp'], 1, '赋的值只能写')
+scan_case('form-crlf-lines', {'m.rp': 'module M{global a=false\r\n↑f{b=a\r\na=true}}\r\n', 'main.rp': 'import M\r\nM.f()\r\n'},
+          ['main.rp', 'm.rp'], 0)
+scan_case('form-eof-no-newline', {'m.rp': 'module M{a:=true}', 'main.rp': 'import M'},
+          ['main.rp', 'm.rp'], 0)
+scan_case('form-decl-rhs-dotted-self', {'m.rp': 'module M{↑a:=M.a}\n', 'main.rp': 'import M\n'},
+          ['main.rp', 'm.rp'], 0)
+
+# ---- extern / 专有深水 ----
+so_case('fbind-extern-binds-blockvar',
+        {'m.rp': 'module M{a=false\n↑f{extern a\na=true}}\n', 'main.rp': 'import M\nM.f()\n'},
+        ['main.rp', 'm.rp'], lambda lib, syms: (call_func(lib, syms, 'f'),
+            (len(block_syms(syms, 'a')) == 1 and cell(lib, block_syms(syms, 'a')[0]) == TRUE,
+             'block ok'))[1])
+
+def verify_extern_true_latest(lib, syms):
+    call_func(lib, syms, 'f')
+    a = block_syms(syms, 'a')
+    ok = cell(lib, true_sym('M', 'a')) == TRUE and len(a) == 1 and cell(lib, a[0]) == FALSE
+    return ok, f'true={cell(lib, true_sym("M", "a"))} block={[cell(lib, x) for x in a]}'
+so_case('fbind-extern-picks-true-when-both',
+        {'m.rp': 'module M:priority 1{a=false}\nmodule M{a:=false\n↑f{extern a\na=true}}\n', 'main.rp': 'import M\nM.f()\n'},
+        ['main.rp', 'm.rp'], verify_extern_true_latest)
+so_case('fbind-extern-in-nested',
+        {'m.rp': 'module M{global a=false\n↑f{g{extern a\na=true} g()}}\n', 'main.rp': 'import M\nM.f()\n'},
+        ['main.rp', 'm.rp'], with_calls(['f'], [(true_sym('M', 'a'), TRUE)]))
+
+def verify_semi_after_global(lib, syms):
+    call_func(lib, syms, 'g')
+    priv = [s for s in syms if s.startswith('rpP$') and s.endswith('$own') and not s.endswith('$init')]
+    return len(priv) == 1 and cell(lib, priv[0]) == NONE, f'priv={[cell(lib, x) for x in priv]}'
+so_case('fbind-semi-after-global-private',
+        {'m.rp': 'module M{↑g{global own=false\nown;}}\n', 'main.rp': 'import M\nM.g()\n'},
+        ['main.rp', 'm.rp'], verify_semi_after_global)
+
+def verify_assign_before_global(lib, syms):
+    call_func(lib, syms, 'f')
+    priv = [s for s in syms if s.startswith('rpP$') and s.endswith('$a') and not s.endswith('$init')]
+    ok = len(priv) == 1 and cell(lib, priv[0]) == TRUE and cell(lib, true_sym('M', 'a')) == TRUE
+    return ok, f'priv={[cell(lib, x) for x in priv]}'
+so_case('fbind-assign-before-global',
+        {'m.rp': 'module M{global a=true\n↑f{a=false\nglobal a=true}}\n', 'main.rp': 'import M\nM.f()\n'},
+        ['main.rp', 'm.rp'], verify_assign_before_global)
+
+def verify_nested_cant_read_private(lib, syms):
+    call_func(lib, syms, 'f')
+    priv = [s for s in syms if s.startswith('rpP$') and s.endswith('$own') and not s.endswith('$init')]
+    return len(priv) == 1 and cell(lib, priv[0]) == TRUE, f'priv={[cell(lib, x) for x in priv]}'
+so_case('fbind-nested-reads-not-private',
+        {'m.rp': 'module M{↑f{global own=true\ng{x=own}\ng()}}\n', 'main.rp': 'import M\nM.f()\n'},
+        ['main.rp', 'm.rp'], verify_nested_cant_read_private)
+
+# ---- 顶层语句与调用交错 ----
+def verify_top_interleave(lib, syms):
+    ok = cell(lib, true_sym('M', 'a')) == FALSE and cell(lib, true_sym('M', 'b')) == TRUE
+    return ok, f'a={cell(lib, true_sym("M", "a"))} b={cell(lib, true_sym("M", "b"))}'
+so_case('top-interleave-call-between-writes',
+        {'m.rp': 'module M{global b=false\nglobal a=false\n↑f{extern b\nb=a}\na=true\nf()\na=false}\n',
+         'main.rp': 'import M\n'},
+        ['main.rp', 'm.rp'], verify_top_interleave)
+
+# ---- 导出/重复跨文件 ----
+scan_case('export-dup-cross-file',
+          {'a.rp': 'module t{↑a}\n', 'b.rp': 'module t{↑a}\n', 'main.rp': 'import t\n'},
+          ['main.rp', 'a.rp', 'b.rp'], 1, '有两个')
+so_case('export-assign-marks-true',
+        {'m.rp': 'module M{a:=true}\nmodule M{↑a=false}\n', 'main.rp': 'import M\nx=M.a\n'},
+        ['main.rp', 'm.rp'], expect_cells([(true_sym('M', 'a'), FALSE)]))
+
+# ---- 单独 import 深水 ----
+scan_case('imp-dep-via-dotted-write',
+          {'m.rp': 'module M{import N\n↑f{N.a=false}}\n', 'n.rp': 'module N{↑a:=true}\n', 'main.rp': 'import M.f\n'},
+          ['main.rp', 'm.rp', 'n.rp'], 1, '不能单独 import')
+scan_case('imp-dep-via-nested-call',
+          {'m.rp': 'module M{global a=false\n↑f{g()\ng{b=a}}}\n', 'main.rp': 'import M.f\n'},
+          ['main.rp', 'm.rp'], 1, '不能单独 import')
+scan_case('imp-filetop-func-dep',
+          {'m.rp': 'global a=false\n↑f{b=a}\n', 'main.rp': 'import m.f\nf()\n'},
+          ['main.rp', 'm.rp'], 1, '不能单独 import')
+scan_case('imp-filetop-func-independent',
+          {'m.rp': '↑f{}\n', 'main.rp': 'import m.f\nf()\n'},
+          ['main.rp', 'm.rp'], 0)
+scan_case('imp-whole-plus-single-ok',
+          {'m.rp': 'module M{global a=false\n↑f{b=a}}\n', 'main.rp': 'import M\nimport M.f\nf()\n'},
+          ['main.rp', 'm.rp'], 0)
+scan_case('imp-single-plus-whole-ok',
+          {'m.rp': 'module M{global a=false\n↑f{b=a}}\n', 'main.rp': 'import M.f\nimport M\nM.f()\n'},
+          ['main.rp', 'm.rp'], 0)
+
+# ---- 缓存深水 ----
+warm_case('cache-warm-allforms',
+          {'m.rp': 'module M{global a=false\n↑f{extern a\na=true\nglobal own\nown=false}}\n',
+           'main.rp': 'import M\nM.f()\n'},
+          ['main.rp', 'm.rp'], [(true_sym('M', 'a'), TRUE)])
+
+def verify_scan_warm_identical():
+    d = make('cache-scan-warm-identical', {'m.rp': 'module M{global a=false\n↑f{b=a}}\n', 'main.rp': 'import M\n'})
+    p1 = run(d, ['--scan', str(d / 'main.rp'), str(d / 'm.rp')])
+    p2 = run(d, ['--scan', str(d / 'main.rp'), str(d / 'm.rp')])
+    check('cache-scan-warm-identical', p1.returncode == 0 and p1.stdout == p2.stdout and p1.stdout != b'',
+          f'rc={p1.returncode}/{p2.returncode} equal={p1.stdout == p2.stdout}')
+verify_scan_warm_identical()
+
+# ---- 规模正确性 ----
+def deep_seg(depth):
+    inner = '↑x:=true'
+    for i in range(depth, 0, -1):
+        inner = f'↑ module s{i}{{{inner}}}'
+    seg = '.'.join(f's{i}' for i in range(1, depth + 1))
+    return {'m.rp': f'module M{{{inner}}}\n', 'main.rp': 'import M\ny=M.' + seg + '.x\n'}
+scan_case('scale-deepseg-500', deep_seg(500), ['main.rp', 'm.rp'], 0)
+many_globals2 = ''.join(f'global a{i}=false\n' for i in range(2000))
+scan_case('scale-many-globals-2000',
+          {'m.rp': 'module M{' + many_globals2 + '}\n', 'main.rp': 'import M\n'},
+          ['main.rp', 'm.rp'], 0)
+many_body = ''.join(f'v{i};\nv{i}=true\nw{i}=v{i}\n' for i in range(2000))
+exe_case('scale-many-body-2000',
+         {'m.rp': '↑ run{' + many_body + '}\n', 'main.rp': 'import m\nm.run()\n'},
+         ['main.rp', 'm.rp'])
+
 print(f'TOTAL {sum(results)}/{len(results)} ALL_OK={all(results)}')

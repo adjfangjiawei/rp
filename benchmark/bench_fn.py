@@ -204,6 +204,20 @@ def varimportdep(n):
     return {'m.rp': ''.join(defs), 'main.rp': ''.join(main)}, ['main.rp', 'm.rp']
 
 
+def varall(n):
+    # n 组混合形态段落：真全局/块变量/专有/extern/点分/嵌套段（#20 全表单文件名）
+    parts = []
+    for i in range(n):
+        parts.append(f'module S{i}{{global a{i}=false' + chr(10) +
+                     f'b{i}=true' + chr(10) +
+                     f'↑ f{i}{{extern a{i}' + chr(10) + f'a{i}=true' + chr(10) +
+                     f'global own{i}=true' + chr(10) + f'own{i}=b{i}' + chr(10) +
+                     f'x{i}=a{i}' + chr(10) + '}' + chr(10) +
+                     f'↑ module sub{i}{{↑ y{i}=true}}' + chr(10) +
+                     f'↑ g{i}{{z{i}=S{i}.sub{i}.y{i}}}' + chr(10) + '}' + chr(10))
+    return {'m.rp': ''.join(parts)}
+
+
 def bodyflood(n):
     lines = []
     for i in range(n):
@@ -450,10 +464,16 @@ def main():
     results.extend(scenario('vardotted200', files, entry, modes=('scan', 'so')))
     files, entry = vardotted(1000)
     results.extend(scenario('vardotted1000', files, entry, modes=('scan',)))
+    files, entry = vardotted(2000)
+    results.extend(scenario('vardotted2000', files, entry, modes=('scan',)))
     for n in (10000, 30000):
         results.extend(scenario(f'varchain{n}', varchain(n), ['m.rp'], modes=('scan', 'so')))
     files, entry = varimportdep(2000)
     results.extend(scenario('varimportdep2000', files, entry, modes=('scan', 'so')))
+    results.extend(scenario('vardecl40000', vardecl(40000), ['m.rp']))
+    results.extend(scenario('varbody40000', varbody(40000), ['m.rp']))
+    results.extend(scenario('varglobal10000', varglobal(10000), ['m.rp'], modes=('scan', 'so')))
+    results.extend(scenario('varall12000', varall(12000), ['m.rp']))
     out = BASE / f'results-{LABEL}.jsonl'
     with out.open('w') as fh:
         for r in results:
