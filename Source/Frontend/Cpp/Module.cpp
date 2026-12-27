@@ -1039,11 +1039,9 @@ namespace rp::modules {
 
     void System::addArgumentFile(const std::filesystem::path& path) {
         const std::filesystem::path canon = canonical(path);
-        const bool isMain = argumentFiles.empty();
         loadParsed(canon, {path.lexically_normal().string(), 1, 1}, path.lexically_normal().string());
-        argumentIndex.emplace(canon, argumentFiles.size());  // 首次下标为准(与旧 std::find 语义一致)
+        argumentByStem.emplace(canon.stem().string(), canon);  // 按模块名登记(文件名 stem), 首次为准, 与顺序无关
         argumentFiles.push_back(canon);
-        if (isMain) mainFile = canon;
     }
 
     void System::attachModuleFile(const std::string& dotted, const std::filesystem::path& file) {
@@ -1059,14 +1057,10 @@ namespace rp::modules {
 
     bool System::ensureNamed(const std::string& dotted, const std::filesystem::path& fromFile, const Location& location) {
         const std::vector<std::string> parts = splitDotted(dotted);
+        // 命令行文件已在 addArgumentFile 时全部加载并按名登记, 上面 lookup 未命中即不在其中;
+        // 以下按路径与同目录发现查找, 一律按模块名, 与命令行顺序无关。
         if (named_.lookup(parts) >= 0) return true;
         std::error_code error;
-        for (const std::filesystem::path& argument : argumentFiles) {
-            if (argument == fromFile && fromFile != mainFile) break;  // 模块只能用排在它前面的文件里声明的
-            loadParsed(argument, location, argument.string());
-            if (named_.lookup(parts) >= 0) return true;
-        }
-        if (named_.lookup(parts) >= 0) return true;
         const std::filesystem::path directory = fromFile.parent_path();
         std::filesystem::path leaf;
         bool haveLeaf = false;
@@ -1207,6 +1201,17 @@ namespace rp::modules {
                 pending.bindName = request.bindName.empty() ? request.parts[0] : request.bindName;
                 return false;
             }
+            const auto stemIt = argumentByStem.find(request.parts[0]);
+            if (stemIt != argumentByStem.end()) {
+                // 按模块名引用一起编译的文件: 与命令行顺序、同目录与否无关(同目录已在上分支按路径命中)。
+                depCanon = stemIt->second;
+                loadParsed(depCanon, request.location, depCanon.lexically_normal().string());
+                depLocation = request.location;
+                pending.binding = {false, depCanon, -1};
+                pending.deps = {depCanon};
+                pending.bindName = request.bindName.empty() ? request.parts[0] : request.bindName;
+                return false;
+            }
             if (ensureNamed(request.parts[0], file.parsed.path, request.location)) {
                 pending.binding = {true, {}, named_.lookup(request.parts)};
                 pending.deps = collectNamedFiles(request.parts);
@@ -1319,19 +1324,10 @@ namespace rp::modules {
                 if (!fr.started) {
                     fr.started = true;
                     ResolvedFile& file = resolvedFiles.at(fr.path);
+                    // 本文件的绑定只来自它自己的显式 import: 命令行顺序不产生任何隐含绑定——
+                    // 主程序用模块、模块用模块都必须按名写 import(模块内用其导出的内层模块除外, 那是
+                    // 名字解析规则而非命令行顺序); 文件在不在、同目录与否、排在第几位都不影响可用性。
                     file.bindings.clear();
-                    const bool isMain = fr.path == mainFile;
-                    const auto argumentIt = argumentIndex.find(fr.path);
-                    const bool isArgument = argumentIt != argumentIndex.end();
-                    const size_t argumentPos = isArgument ? argumentIt->second : 0;
-                    for (size_t ai = 0; ai < argumentFiles.size(); ++ai) {
-                        const std::filesystem::path& argument = argumentFiles[ai];
-                        if (argument == fr.path) continue;
-                        const bool earlier = isArgument && ai < argumentPos;
-                        if (isMain || !isArgument || earlier) {
-                            file.bindings[argument.stem().string()] = {false, argument, -1};
-                        }
-                    }
                 }
                 if (fr.hasPending) {
                     fr.hasPending = false;

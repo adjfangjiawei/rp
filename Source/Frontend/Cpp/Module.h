@@ -205,7 +205,8 @@ namespace rp::modules {
     class System {
       public:
         friend void mergeChildModule(System&, int, const std::string&, bool, const Location&);
-        // 解析并登记一个命令行文件；第一个是主程序（其余的自动成为模块，不必写 import）
+        // 解析并登记一个命令行文件；第一个是主程序（入口），其余的与主程序一起编译；
+        // 全部文件按模块名登记供任何文件 import 引用，与命令行顺序无关，不产生任何隐含绑定
         void addArgumentFile(const std::filesystem::path& path);
         // 解析全部 import/unimport（按需加载被导入的文件），做可见性链与互相导入检查
         void resolve();
@@ -220,8 +221,8 @@ namespace rp::modules {
         std::unordered_map<std::filesystem::path, ResolvedFile> resolvedFiles;  // unordered：路径键查找走哈希，避免同根发现等路径上 O(logN) 次 path 比较（全仓库无序迭代依赖）
         NamedRegistry named_;
         std::vector<std::filesystem::path> argumentFiles;
-        std::unordered_map<std::filesystem::path, size_t> argumentIndex;  // 路径->首次下标: resolveFile 启动帧免每文件 O(参数数^2) 线性查找
-        std::filesystem::path mainFile;
+        std::unordered_map<std::string, std::filesystem::path> argumentByStem;  // 文件名 stem -> 首次登记的命令行文件(规范路径):
+                                                                                  // 单段 import 按模块名引用共同编译的文件, 与顺序/同目录与否无关
         std::unordered_set<std::filesystem::path> resolving;
         std::unordered_set<std::filesystem::path> resolved;
         std::unordered_map<std::filesystem::path, std::string> keys;
