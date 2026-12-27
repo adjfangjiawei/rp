@@ -64,6 +64,33 @@ namespace rp::modules {
                 hash = fnvMix(hash, "\n");
             }
         }
+        // 无参函数/调用记录进本地哈希（#18 F5）：记录变化即键变（源文本之外的接口命中路径同样覆盖）
+        for (const FunctionDecl& fn : parsed.functions) {
+            hash = fnvMix(hash, "function ");
+            hash = fnvMix(hash, fn.name);
+            hash = fnvMix(hash, " ");
+            hash = fnvMix(hash, fn.segment);
+            hash = fnvMix(hash, " ");
+            number.clear(); appendUint(number, (uint64_t)(fn.parentFunc + 1)); hash = fnvMix(hash, number);
+            hash = fnvMix(hash, fn.exported ? ":1:" : ":0:");
+            number.clear(); appendUint(number, (uint64_t)fn.location.line); hash = fnvMix(hash, number);
+            hash = fnvMix(hash, ":");
+            number.clear(); appendUint(number, (uint64_t)fn.location.col); hash = fnvMix(hash, number);
+            hash = fnvMix(hash, "\n");
+        }
+        for (const CallSite& call : parsed.calls) {
+            hash = fnvMix(hash, "call ");
+            hash = fnvMix(hash, call.segment);
+            hash = fnvMix(hash, " ");
+            number.clear(); appendUint(number, (uint64_t)(call.enclosingFunc + 1)); hash = fnvMix(hash, number);
+            hash = fnvMix(hash, call.paren ? ":1:" : ":0:");
+            hash = fnvMix(hash, joinParts(call.parts, call.parts.size()));
+            hash = fnvMix(hash, " ");
+            number.clear(); appendUint(number, (uint64_t)call.location.line); hash = fnvMix(hash, number);
+            hash = fnvMix(hash, ":");
+            number.clear(); appendUint(number, (uint64_t)call.location.col); hash = fnvMix(hash, number);
+            hash = fnvMix(hash, "\n");
+        }
         return hash;
     }
 
