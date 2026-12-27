@@ -1,0 +1,179 @@
+#pragma once
+
+#include <filesystem>
+#include <map>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+#include "Diag.h"
+#include "Registry.h"
+
+// 已加载文件的内存模型（声明层）：解析产物（ParsedFile：动作/声明/直接依赖边）、
+// 段落绑定（Binding/BindingMap）、增量收集游标（AttachedCounts）与解析后状态（ResolvedFile）。
+// 全部文件单进程驻留至代码生成，边与绑定均以文件号/节点下标紧凑存储（见各结构注释）。
+namespace rp::modules {
+
+    // 一条 import/unimport 动作：两类请求字段大半重合，合并为单份结构（旧版
+    // Action 内嵌 ImportRequest+UnimportRequest 两份、每条恒定多驻一份未用请求，
+    // 动作数十万级时白占数十 MB）。unimport 时 path/bindName 恒空。
+    struct Action {
+        bool isImport = true;
+        std::vector<std::string> parts;         // 点分模块名（引号路径导入时为空）
+        std::string path;                       // 引号路径（名字=import "..." / import "..."）：非空时按路径导入（相对导入者所在文件，.rp 可省略），parts 不用
+        std::string bindName;                   // 别名或 = 前的名字，空则用默认名（unimport 恒空）
+        std::string segment;                    // 所在模块段落路径（点分，空=文件顶层段）
+        Location location;
+    };
+
+    // 解析一个 .rp 文件得到的模块文件（不写 module 时整个文件就是一个模块）
+    struct ParsedFile {
+        std::filesystem::path path;
+        std::string stem;
+        std::string source;
+        std::string contentHash;                                                    // 源文本内容哈希（接口缓存定位）
+        std::vector<Action> actions;                                        // import/unimport 按出现顺序
+        std::vector<DeclaredModule> declared;                               // 本文件 module 声明（进入接口/内容键）
+        std::vector<DeclaredChild> childArena;                              // 本文件全部声明子项竞技场（下标即链节点身份）
+        int fileId = -1;                                                  // System 文件号（filePaths 下标，加载序，emplace 时赋）
+        // 直接依赖存文件号而非 path 副本：每条边免一份 path 堆分配（导入边数可达十万级，
+        // 每边一份 _List+长路径串分配是全流程峰值 RSS 的主要构成之一）；路径文本只在
+        // System::filePaths_/resolvedFiles 键各存一份。插入序、已去重（见 addDirectDep）。
+        std::vector<int> directDeps;
+        // 去重索引仅大扇出时才建（int 键哈希集）；小扇出线性扫 int 向量足够且零分配。
+        // collectNamedFiles 每次返回全部前缀文件, 同一文件可被同一文件的多条 import
+        // 重复带入; 不去重时 directDeps 膨胀为 O(导入数*前缀文件数)
+        // 并放大 cacheKey/linkOrder 的后续处理(同根 2000 实测超时)
+        std::unique_ptr<std::unordered_set<int>> directDepsIndex;
+        void addDirectDep(int depId) {
+            static constexpr size_t kIndexThreshold = 512;
+            if (directDepsIndex) {
+                if (directDepsIndex->insert(depId).second) directDeps.push_back(depId);
+                return;
+            }
+            for (const int seen : directDeps) {
+                if (seen == depId) return;
+            }
+            directDeps.push_back(depId);
+            if (directDeps.size() == kIndexThreshold) {
+                directDepsIndex = std::make_unique<std::unordered_set<int>>(directDeps.begin(), directDeps.end());
+            }
+        }
+        std::string key;                                                    // 预编译缓存键（resolve 后计算）
+        DeclaredChildren childrenOf(const DeclaredModule& decl) const { return {childArena.data(), decl.childHead}; }
+    };
+
+    struct CacheIndexEntry {
+        std::string content;          // 源码内容哈希（接口定位键）
+        unsigned long long size = 0;
+        unsigned long long mtime = 0;
+    };
+
+    // 一个目录的持久发现映射：指纹（全部 .rp 的文件名+size+mtime）与 根模块名->声明文件 列表。
+    // 指纹不变时直接用映射定位候选文件，不重扫目录、不 peek 源码；指纹变化才重扫且只 peek 模块声明。
+    struct DirectoryMap {
+        std::string fingerprint;
+        std::map<std::string, std::vector<std::filesystem::path>> roots;
+        std::map<std::string, size_t> rootCursors;  // 运行时字段（不落盘）：每根名候选表中已确认加载的前缀长度，
+                                                    // tryFiles 从游标续扫，免每条 import 从头 count 已加载文件（同根万文件平方项）
+    };
+
+    struct Binding {
+        bool named = false;                 // false: 文件模块，true: 命名模块
+        int fileId = -1;                    // 文件模块时：System 文件号（filePaths 下标）；path 全程只参与相等冲突判定，存号与存路径等价且免每绑定一份 path 堆分配
+        int nodeIndex = -1;                 // 命名模块：登记表节点下标（全名仅诊断时现拼）
+        bool operator==(const Binding& o) const { return named == o.named && fileId == o.fileId && nodeIndex == o.nodeIndex; }
+    };
+
+    struct BindingKeyHash {
+        size_t operator()(const std::pair<std::string, std::string>& key) const {
+            const size_t h1 = std::hash<std::string>{}(key.first);
+            const size_t h2 = std::hash<std::string>{}(key.second);
+            return h1 ^ (h2 + 0x9e3779b9u + (h1 << 6) + (h1 >> 2));
+        }
+    };
+
+    // 绑定表：小规模线性向量（免每文件一 unordered_map 的桶数组与逐条节点分配——
+    // 完全图下每文件数百条时节点分配与碎片是可见开销），超阈值整体迁移哈希表；
+    // 绑定从不被迭代导出，两种表示对输出无差别
+    struct BindingMap {
+        using Key = std::pair<std::string, std::string>;
+        using Map = std::unordered_map<Key, Binding, BindingKeyHash>;
+        static constexpr size_t kBigThreshold = 32;
+        std::vector<std::pair<Key, Binding>> small;
+        std::unique_ptr<Map> big;
+        const Binding* find(const Key& key) const {
+            if (big) {
+                const auto it = big->find(key);
+                return it == big->end() ? nullptr : &it->second;
+            }
+            for (const auto& e : small) {
+                if (e.first == key) return &e.second;
+            }
+            return nullptr;
+        }
+        void insertOrAssign(const Key& key, const Binding& value) {
+            if (big) {
+                (*big)[key] = value;
+                return;
+            }
+            for (auto& e : small) {
+                if (e.first == key) {
+                    e.second = value;
+                    return;
+                }
+            }
+            small.emplace_back(key, value);
+            if (small.size() > kBigThreshold) {
+                big = std::make_unique<Map>();
+                big->reserve(small.size() * 2);
+                for (auto& e : small) big->emplace(std::move(e.first), std::move(e.second));
+                small.clear();
+                small.shrink_to_fit();
+            }
+        }
+        void erase(const Key& key) {
+            if (big) {
+                big->erase(key);
+                return;
+            }
+            for (size_t i = 0; i < small.size(); ++i) {
+                if (small[i].first == key) {
+                    small[i] = std::move(small.back());
+                    small.pop_back();
+                    return;
+                }
+            }
+        }
+        void clear() {
+            small.clear();
+            if (big) big->clear();
+        }
+    };
+
+    // collectNamedFiles 增量游标（命名节点下标 -> 本文件已收集进 directDeps 的文件数）：
+    // 条目数通常不多，线性向量免每文件一哈希表
+    struct AttachedCounts {
+        std::vector<std::pair<int, size_t>> entries;
+        size_t& operator[](int key) {
+            for (auto& e : entries) {
+                if (e.first == key) return e.second;
+            }
+            entries.emplace_back(key, size_t{0});
+            return entries.back().second;
+        }
+    };
+
+    struct ResolvedFile {
+        ParsedFile parsed;
+        AttachedCounts attachedCounts;
+        // 绑定按 (段落, 名字) 键控只在本文件有效（见 BindingMap）
+        BindingMap bindings;
+        std::unordered_set<std::pair<std::string, std::string>, BindingKeyHash> removed;       // 被 unimport 整体失效的 (段落, 名字)
+        std::unordered_set<std::pair<std::string, std::string>, BindingKeyHash> removedPaths;  // 被 unimport 失效的 (段落, 全名)
+    };
+
+}  // namespace rp::modules
