@@ -8,46 +8,46 @@
 
 | case | scale | nodes | edges | bytes | mode | 秒 | outcome | exit |
 |---|---|---|---|---|---|---|---|---|
-| bipartite_oneway_20x20 | 40 | 41 | 400 | 4830 | scan | 0.033 | success | 0 |
-| bipartite_oneway_50x100 | 150 | 151 | 5000 | 59190 | scan | 0.147 | success | 0 |
-| bipartite_oneway_100x100 | 200 | 201 | 10000 | 122290 | scan | 0.264 | success | 0 |
+| bipartite_oneway_20x20 | 40 | 41 | 400 | 4830 | scan | 0.034 | success | 0 |
+| bipartite_oneway_50x100 | 150 | 151 | 5000 | 59190 | scan | 0.136 | success | 0 |
+| bipartite_oneway_100x100 | 200 | 201 | 10000 | 122290 | scan | 0.245 | success | 0 |
 
-对数-对数拟合斜率（仅 success 点，粗略复杂度指数）: 1.23
+对数-对数拟合斜率（仅 success 点，粗略复杂度指数）: 1.18
 
 ## chain
 
 | case | scale | nodes | edges | bytes | mode | 秒 | outcome | exit |
 |---|---|---|---|---|---|---|---|---|
-| chain_10 | 10 | 11 | 9 | 100 | compile | 0.031 | success | 0 |
-| chain_100 | 100 | 101 | 99 | 1090 | compile | 0.041 | success | 0 |
-| chain_1000 | 1000 | 1001 | 999 | 11890 | compile | 0.212 | success | 0 |
-| chain_5000 | 5000 | 5001 | 4999 | 63890 | scan | 0.586 | success | 0 |
-| chain_20000 | 20000 | 20001 | 19999 | 268890 | scan | 2.452 | success | 0 |
-| chain_100000 | 100000 | 100001 | 99999 | 1388890 | scan | 12.531 | success | 0 |
+| chain_10 | 10 | 11 | 9 | 100 | compile | 0.036 | success | 0 |
+| chain_100 | 100 | 101 | 99 | 1090 | compile | 0.047 | success | 0 |
+| chain_1000 | 1000 | 1001 | 999 | 11890 | compile | 0.235 | success | 0 |
+| chain_5000 | 5000 | 5001 | 4999 | 63890 | scan | 0.582 | success | 0 |
+| chain_20000 | 20000 | 20001 | 19999 | 268890 | scan | 2.446 | success | 0 |
+| chain_100000 | 100000 | 100001 | 99999 | 1388890 | scan | 13.104 | success | 0 |
 
-对数-对数拟合斜率（仅 success 点，粗略复杂度指数）: 0.67
+对数-对数拟合斜率（仅 success 点，粗略复杂度指数）: 0.65
 
 ## complete_dag
 
 | case | scale | nodes | edges | bytes | mode | 秒 | outcome | exit |
 |---|---|---|---|---|---|---|---|---|
-| complete_dag_10 | 10 | 11 | 45 | 550 | scan | 0.024 | success | 0 |
-| complete_dag_50 | 50 | 51 | 1225 | 13970 | scan | 0.047 | success | 0 |
-| complete_dag_100 | 100 | 101 | 4950 | 55495 | scan | 0.137 | success | 0 |
-| complete_dag_200 | 200 | 201 | 19900 | 236095 | scan | 0.494 | success | 0 |
-| complete_dag_300 | 300 | 301 | 44850 | 536695 | scan | 1.107 | success | 0 |
+| complete_dag_10 | 10 | 11 | 45 | 550 | scan | 0.027 | success | 0 |
+| complete_dag_50 | 50 | 51 | 1225 | 13970 | scan | 0.059 | success | 0 |
+| complete_dag_100 | 100 | 101 | 4950 | 55495 | scan | 0.171 | success | 0 |
+| complete_dag_200 | 200 | 201 | 19900 | 236095 | scan | 0.513 | success | 0 |
+| complete_dag_300 | 300 | 301 | 44850 | 536695 | scan | 0.984 | success | 0 |
 
-对数-对数拟合斜率（仅 success 点，粗略复杂度指数）: 1.13
+对数-对数拟合斜率（仅 success 点，粗略复杂度指数）: 1.06
 
 ## complete_mutual
 
 | case | scale | nodes | edges | bytes | mode | 秒 | outcome | exit |
 |---|---|---|---|---|---|---|---|---|
-| complete_mutual_10 | 10 | 11 | 90 | 1000 | scan | 0.027 | error | 1 |
-| complete_mutual_50 | 50 | 51 | 2450 | 27000 | scan | 0.021 | error | 1 |
-| complete_mutual_100 | 100 | 101 | 9900 | 109000 | scan | 0.021 | error | 1 |
-| complete_mutual_200 | 200 | 201 | 39800 | 458000 | scan | 0.022 | error | 1 |
-| complete_mutual_300 | 300 | 301 | 89700 | 1047000 | scan | 0.029 | error | 1 |
+| complete_mutual_10 | 10 | 11 | 90 | 1000 | scan | 0.026 | error | 1 |
+| complete_mutual_50 | 50 | 51 | 2450 | 27000 | scan | 0.028 | error | 1 |
+| complete_mutual_100 | 100 | 101 | 9900 | 109000 | scan | 0.028 | error | 1 |
+| complete_mutual_200 | 200 | 201 | 39800 | 458000 | scan | 0.027 | error | 1 |
+| complete_mutual_300 | 300 | 301 | 89700 | 1047000 | scan | 0.027 | error | 1 |
 
 非 success 点: 10=error, 50=error, 100=error, 200=error, 300=error
 
@@ -55,22 +55,22 @@
 
 | case | scale | nodes | edges | bytes | mode | 秒 | outcome | exit |
 |---|---|---|---|---|---|---|---|---|
-| deep_dotted_repeat_200x5000 | 5000 | 2 | 5000 | 4488487 | scan | 2.457 | success | 0 |
+| deep_dotted_repeat_200x5000 | 5000 | 2 | 5000 | 4488487 | scan | 2.521 | success | 0 |
 
 ## deep_nesting
 
 | case | scale | nodes | edges | bytes | mode | 秒 | outcome | exit |
 |---|---|---|---|---|---|---|---|---|
 | deep_nesting_10 | 10 | 1 | 10 | 111 | compile | 0.022 | success | 0 |
-| deep_nesting_100 | 100 | 1 | 100 | 1101 | compile | 0.025 | success | 0 |
-| deep_nesting_1000 | 1000 | 1 | 1000 | 11001 | compile | 0.035 | success | 0 |
-| deep_nesting_5000 | 5000 | 1 | 5000 | 55001 | compile | 0.080 | success | 0 |
-| deep_nesting_10000 | 10000 | 1 | 10000 | 110001 | compile | 0.165 | success | 0 |
+| deep_nesting_100 | 100 | 1 | 100 | 1101 | compile | 0.026 | success | 0 |
+| deep_nesting_1000 | 1000 | 1 | 1000 | 11001 | compile | 0.036 | success | 0 |
+| deep_nesting_5000 | 5000 | 1 | 5000 | 55001 | compile | 0.091 | success | 0 |
+| deep_nesting_10000 | 10000 | 1 | 10000 | 110001 | compile | 0.139 | success | 0 |
 | deep_nesting_20000 | 20000 | 1 | 20000 | 220001 | compile | 0.255 | success | 0 |
-| deep_nesting_50000 | 50000 | 1 | 50000 | 550001 | compile | 0.580 | success | 0 |
-| deep_nesting_100000 | 100000 | 1 | 100000 | 1100001 | compile | 1.140 | success | 0 |
-| deep_nesting_500000 | 500000 | 1 | 500000 | 5500001 | compile | 5.769 | success | 0 |
-| deep_huge_1000000 | 1000000 | 1 | 1000000 | 11000001 | compile | 11.473 | success | 0 |
+| deep_nesting_50000 | 50000 | 1 | 50000 | 550001 | compile | 0.590 | success | 0 |
+| deep_nesting_100000 | 100000 | 1 | 100000 | 1100001 | compile | 1.176 | success | 0 |
+| deep_nesting_500000 | 500000 | 1 | 500000 | 5500001 | compile | 6.200 | success | 0 |
+| deep_huge_1000000 | 1000000 | 1 | 1000000 | 11000001 | compile | 11.781 | success | 0 |
 
 对数-对数拟合斜率（仅 success 点，粗略复杂度指数）: 0.57
 
@@ -78,38 +78,38 @@
 
 | case | scale | nodes | edges | bytes | mode | 秒 | outcome | exit |
 |---|---|---|---|---|---|---|---|---|
-| deep_named_1000 | 1000 | 1 | 1000 | 13891 | compile | 0.041 | success | 0 |
-| deep_named_10000 | 10000 | 1 | 10000 | 148891 | compile | 0.140 | success | 0 |
+| deep_named_1000 | 1000 | 1 | 1000 | 13891 | compile | 0.057 | success | 0 |
+| deep_named_10000 | 10000 | 1 | 10000 | 148891 | compile | 0.146 | success | 0 |
 
 ## discovery_cold
 
 | case | scale | nodes | edges | bytes | mode | 秒 | outcome | exit |
 |---|---|---|---|---|---|---|---|---|
-| discovery_cold_1000 | 1000 | 1002 | 1 | 56 | compile | 0.051 | success | 0 |
-| discovery_cold_5000 | 5000 | 5002 | 1 | 56 | compile | 0.096 | success | 0 |
-| discovery_cold_20000 | 20000 | 20002 | 1 | 56 | compile | 0.305 | success | 0 |
+| discovery_cold_1000 | 1000 | 1002 | 1 | 56 | compile | 0.055 | success | 0 |
+| discovery_cold_5000 | 5000 | 5002 | 1 | 56 | compile | 0.097 | success | 0 |
+| discovery_cold_20000 | 20000 | 20002 | 1 | 56 | compile | 0.334 | success | 0 |
 
-对数-对数拟合斜率（仅 success 点，粗略复杂度指数）: 0.59
+对数-对数拟合斜率（仅 success 点，粗略复杂度指数）: 0.60
 
 ## discovery_warm
 
 | case | scale | nodes | edges | bytes | mode | 秒 | outcome | exit |
 |---|---|---|---|---|---|---|---|---|
-| discovery_warm_1000 | 1000 | 1002 | 1 | 56 | compile | 0.024 | success | 0 |
-| discovery_warm_5000 | 5000 | 5002 | 1 | 56 | compile | 0.048 | success | 0 |
-| discovery_warm_20000 | 20000 | 20002 | 1 | 56 | compile | 0.119 | success | 0 |
+| discovery_warm_1000 | 1000 | 1002 | 1 | 56 | compile | 0.026 | success | 0 |
+| discovery_warm_5000 | 5000 | 5002 | 1 | 56 | compile | 0.045 | success | 0 |
+| discovery_warm_20000 | 20000 | 20002 | 1 | 56 | compile | 0.124 | success | 0 |
 
-对数-对数拟合斜率（仅 success 点，粗略复杂度指数）: 0.53
+对数-对数拟合斜率（仅 success 点，粗略复杂度指数）: 0.52
 
 ## head_cycle
 
 | case | scale | nodes | edges | bytes | mode | 秒 | outcome | exit |
 |---|---|---|---|---|---|---|---|---|
-| headcycle_k2_n5000 | 2 | 5001 | 5000 | 63900 | scan | 0.036 | error | 1 |
-| headcycle_k10_n5000 | 10 | 5001 | 5000 | 63900 | scan | 0.032 | error | 1 |
-| headcycle_k100_n5000 | 100 | 5001 | 5000 | 63900 | scan | 0.041 | error | 1 |
-| headcycle_k1000_n5000 | 1000 | 5001 | 5000 | 63900 | scan | 0.123 | error | 1 |
-| headcycle_k4000_n5000 | 4000 | 5001 | 5000 | 63900 | scan | 0.380 | error | 1 |
+| headcycle_k2_n5000 | 2 | 5001 | 5000 | 63900 | scan | 0.034 | error | 1 |
+| headcycle_k10_n5000 | 10 | 5001 | 5000 | 63900 | scan | 0.033 | error | 1 |
+| headcycle_k100_n5000 | 100 | 5001 | 5000 | 63900 | scan | 0.046 | error | 1 |
+| headcycle_k1000_n5000 | 1000 | 5001 | 5000 | 63900 | scan | 0.129 | error | 1 |
+| headcycle_k4000_n5000 | 4000 | 5001 | 5000 | 63900 | scan | 0.435 | error | 1 |
 
 非 success 点: 2=error, 10=error, 100=error, 1000=error, 4000=error
 
@@ -117,10 +117,10 @@
 
 | case | scale | nodes | edges | bytes | mode | 秒 | outcome | exit |
 |---|---|---|---|---|---|---|---|---|
-| hub_mutual_100 | 100 | 101 | 198 | 2080 | scan | 0.018 | error | 1 |
-| hub_mutual_1000 | 1000 | 1001 | 1998 | 21880 | scan | 0.026 | error | 1 |
-| hub_mutual_10000 | 10000 | 10001 | 19998 | 228880 | scan | 0.092 | error | 1 |
-| hub_mutual_20000 | 20000 | 20001 | 39998 | 468880 | scan | 0.171 | error | 1 |
+| hub_mutual_100 | 100 | 101 | 198 | 2080 | scan | 0.026 | error | 1 |
+| hub_mutual_1000 | 1000 | 1001 | 1998 | 21880 | scan | 0.033 | error | 1 |
+| hub_mutual_10000 | 10000 | 10001 | 19998 | 228880 | scan | 0.100 | error | 1 |
+| hub_mutual_20000 | 20000 | 20001 | 39998 | 468880 | scan | 0.205 | error | 1 |
 
 非 success 点: 100=error, 1000=error, 10000=error, 20000=error
 
@@ -128,75 +128,88 @@
 
 | case | scale | nodes | edges | bytes | mode | 秒 | outcome | exit |
 |---|---|---|---|---|---|---|---|---|
-| independent_10 | 10 | 11 | 0 | 100 | compile | 0.029 | success | 0 |
-| independent_100 | 100 | 101 | 0 | 1090 | compile | 0.044 | success | 0 |
-| independent_1000 | 1000 | 1001 | 0 | 11890 | compile | 0.209 | success | 0 |
-| independent_5000 | 5000 | 5001 | 0 | 63890 | scan | 0.598 | success | 0 |
-| independent_20000 | 20000 | 20001 | 0 | 268890 | scan | 2.494 | success | 0 |
+| independent_10 | 10 | 11 | 0 | 100 | compile | 0.034 | success | 0 |
+| independent_100 | 100 | 101 | 0 | 1090 | compile | 0.047 | success | 0 |
+| independent_1000 | 1000 | 1001 | 0 | 11890 | compile | 0.243 | success | 0 |
+| independent_5000 | 5000 | 5001 | 0 | 63890 | scan | 0.602 | success | 0 |
+| independent_20000 | 20000 | 20001 | 0 | 268890 | scan | 2.435 | success | 0 |
 
-对数-对数拟合斜率（仅 success 点，粗略复杂度指数）: 0.59
+对数-对数拟合斜率（仅 success 点，粗略复杂度指数）: 0.57
 
 ## independent_compile
 
 | case | scale | nodes | edges | bytes | mode | 秒 | outcome | exit |
 |---|---|---|---|---|---|---|---|---|
-| independent_compile_5000 | 5000 | 5001 | 0 | 63890 | compile | 0.998 | success | 0 |
+| independent_compile_5000 | 5000 | 5001 | 0 | 63890 | compile | 0.995 | success | 0 |
 
 ## independent_warm
 
 | case | scale | nodes | edges | bytes | mode | 秒 | outcome | exit |
 |---|---|---|---|---|---|---|---|---|
-| independent_5000_warmcache | 5000 | 5001 | 0 | 63890 | scan | 0.425 | success | 0 |
+| independent_5000_warmcache | 5000 | 5001 | 0 | 63890 | scan | 0.478 | success | 0 |
 
 ## layered_complete_dag
 
 | case | scale | nodes | edges | bytes | mode | 秒 | outcome | exit |
 |---|---|---|---|---|---|---|---|---|
 | layered_2x10 | 20 | 21 | 100 | 1110 | scan | 0.030 | success | 0 |
-| layered_5x20 | 100 | 101 | 1600 | 17610 | scan | 0.053 | success | 0 |
-| layered_10x30 | 300 | 301 | 8100 | 95110 | scan | 0.195 | success | 0 |
-| layered_10x100 | 1000 | 1001 | 90000 | 1080010 | scan | 1.828 | success | 0 |
-| layered_20x50 | 1000 | 1001 | 47500 | 567510 | scan | 1.038 | success | 0 |
+| layered_5x20 | 100 | 101 | 1600 | 17610 | scan | 0.067 | success | 0 |
+| layered_10x30 | 300 | 301 | 8100 | 95110 | scan | 0.196 | success | 0 |
+| layered_10x100 | 1000 | 1001 | 90000 | 1080010 | scan | 1.682 | success | 0 |
+| layered_20x50 | 1000 | 1001 | 47500 | 567510 | scan | 0.987 | success | 0 |
 
-对数-对数拟合斜率（仅 success 点，粗略复杂度指数）: 1.03
+对数-对数拟合斜率（仅 success 点，粗略复杂度指数）: 1.00
 
 ## maximal_dag
 
 | case | scale | nodes | edges | bytes | mode | 秒 | outcome | exit |
 |---|---|---|---|---|---|---|---|---|
-| maximal_dag_100 | 100 | 101 | 4950 | 54595 | scan | 0.141 | success | 0 |
-| maximal_dag_300 | 300 | 301 | 44850 | 513795 | scan | 1.068 | success | 0 |
-| maximal_dag_600 | 600 | 601 | 179700 | 2102595 | scan | 4.189 | success | 0 |
-| maximal_dag_800 | 800 | 801 | 319600 | 3761795 | scan | 7.610 | success | 0 |
+| maximal_dag_100 | 100 | 101 | 4950 | 54595 | scan | 0.137 | success | 0 |
+| maximal_dag_300 | 300 | 301 | 44850 | 513795 | scan | 1.022 | success | 0 |
+| maximal_dag_600 | 600 | 601 | 179700 | 2102595 | scan | 3.999 | success | 0 |
+| maximal_dag_800 | 800 | 801 | 319600 | 3761795 | scan | 7.087 | success | 0 |
 
-对数-对数拟合斜率（仅 success 点，粗略复杂度指数）: 1.91
+对数-对数拟合斜率（仅 success 点，粗略复杂度指数）: 1.90
 
 ## multi_arg
 
 | case | scale | nodes | edges | bytes | mode | 秒 | outcome | exit |
 |---|---|---|---|---|---|---|---|---|
 | multi_arg_crossdir_import | 3 | 3 | 0 | 11 | scan | 0.023 | success | 0 |
-| multi_arg_mutual_cycle | 3 | 3 | 0 | 22 | scan | 0.022 | error | 1 |
-| multi_arg_no_implicit_binding | 3 | 3 | 0 | 13 | scan | 0.018 | error | 1 |
-| multi_arg_reverse_import | 3 | 3 | 0 | 11 | scan | 0.018 | success | 0 |
+| multi_arg_mutual_cycle | 3 | 3 | 0 | 22 | scan | 0.021 | error | 1 |
+| multi_arg_no_implicit_binding | 3 | 3 | 0 | 13 | scan | 0.021 | error | 1 |
+| multi_arg_reverse_import | 3 | 3 | 0 | 11 | scan | 0.021 | success | 0 |
 
 非 success 点: 3=error, 3=error
+
+## quoted_path
+
+| case | scale | nodes | edges | bytes | mode | 秒 | outcome | exit |
+|---|---|---|---|---|---|---|---|---|
+| quoted_path_subdir_import | 2 | 2 | 0 | 22 | scan | 0.020 | success | 0 |
+| loaded_by_name_crossdir | 3 | 3 | 0 | 44 | scan | 0.020 | success | 0 |
+| quoted_path_cycle | 3 | 3 | 0 | 53 | scan | 0.021 | error | 1 |
+| quoted_path_noext_parent | 3 | 3 | 0 | 44 | scan | 0.020 | success | 0 |
+
+对数-对数拟合斜率（仅 success 点，粗略复杂度指数）: 0.08
+
+非 success 点: 3=error
 
 ## repeated_import
 
 | case | scale | nodes | edges | bytes | mode | 秒 | outcome | exit |
 |---|---|---|---|---|---|---|---|---|
-| repeated_import_10000 | 10000 | 2 | 10000 | 100000 | scan | 0.164 | success | 0 |
+| repeated_import_10000 | 10000 | 2 | 10000 | 100000 | scan | 0.138 | success | 0 |
 
 ## ring_cycle
 
 | case | scale | nodes | edges | bytes | mode | 秒 | outcome | exit |
 |---|---|---|---|---|---|---|---|---|
-| ring_10 | 10 | 11 | 10 | 200 | scan | 0.022 | error | 1 |
-| ring_100 | 100 | 101 | 100 | 2180 | scan | 0.029 | error | 1 |
+| ring_10 | 10 | 11 | 10 | 200 | scan | 0.020 | error | 1 |
+| ring_100 | 100 | 101 | 100 | 2180 | scan | 0.028 | error | 1 |
 | ring_1000 | 1000 | 1001 | 1000 | 23780 | scan | 0.116 | error | 1 |
-| ring_5000 | 5000 | 5001 | 5000 | 127780 | scan | 0.491 | error | 1 |
-| ring_20000 | 20000 | 20001 | 20000 | 537780 | scan | 1.913 | error | 1 |
+| ring_5000 | 5000 | 5001 | 5000 | 127780 | scan | 0.535 | error | 1 |
+| ring_20000 | 20000 | 20001 | 20000 | 537780 | scan | 2.227 | error | 1 |
 
 非 success 点: 10=error, 100=error, 1000=error, 5000=error, 20000=error
 
@@ -204,20 +217,20 @@
 
 | case | scale | nodes | edges | bytes | mode | 秒 | outcome | exit |
 |---|---|---|---|---|---|---|---|---|
-| same_root_files100x1 | 100 | 101 | 100 | 5180 | scan | 0.036 | success | 0 |
-| same_root_files500x2 | 1000 | 501 | 1000 | 46060 | scan | 0.109 | success | 0 |
-| same_root_files2000x1 | 2000 | 2001 | 2000 | 109780 | scan | 0.303 | success | 0 |
-| same_root_files5000x1 | 5000 | 5001 | 5000 | 277780 | scan | 0.754 | success | 0 |
-| same_root_files20000x1 | 20000 | 20001 | 20000 | 1137780 | scan | 3.109 | success | 0 |
+| same_root_files100x1 | 100 | 101 | 100 | 5180 | scan | 0.037 | success | 0 |
+| same_root_files500x2 | 1000 | 501 | 1000 | 46060 | scan | 0.112 | success | 0 |
+| same_root_files2000x1 | 2000 | 2001 | 2000 | 109780 | scan | 0.313 | success | 0 |
+| same_root_files5000x1 | 5000 | 5001 | 5000 | 277780 | scan | 0.763 | success | 0 |
+| same_root_files20000x1 | 20000 | 20001 | 20000 | 1137780 | scan | 3.346 | success | 0 |
 
-对数-对数拟合斜率（仅 success 点，粗略复杂度指数）: 0.85
+对数-对数拟合斜率（仅 success 点，粗略复杂度指数）: 0.86
 
 ## self_import
 
 | case | scale | nodes | edges | bytes | mode | 秒 | outcome | exit |
 |---|---|---|---|---|---|---|---|---|
-| self_import_n100 | 100 | 101 | 1 | 1100 | scan | 0.021 | error | 1 |
-| self_import_n5000 | 5000 | 5001 | 1 | 63900 | scan | 0.062 | error | 1 |
+| self_import_n100 | 100 | 101 | 1 | 1100 | scan | 0.020 | error | 1 |
+| self_import_n5000 | 5000 | 5001 | 1 | 63900 | scan | 0.077 | error | 1 |
 
 非 success 点: 100=error, 5000=error
 
@@ -225,25 +238,25 @@
 
 | case | scale | nodes | edges | bytes | mode | 秒 | outcome | exit |
 |---|---|---|---|---|---|---|---|---|
-| toggle_import_50000 | 50000 | 2 | 50000 | 550000 | scan | 0.518 | success | 0 |
+| toggle_import_50000 | 50000 | 2 | 50000 | 550000 | scan | 0.491 | success | 0 |
 
 ## tree_dag
 
 | case | scale | nodes | edges | bytes | mode | 秒 | outcome | exit |
 |---|---|---|---|---|---|---|---|---|
-| tree_100 | 100 | 101 | 99 | 1090 | compile | 0.056 | success | 0 |
-| tree_1000 | 1000 | 1001 | 999 | 11890 | compile | 0.205 | success | 0 |
-| tree_10000 | 10000 | 10001 | 9999 | 128890 | scan | 1.079 | success | 0 |
+| tree_100 | 100 | 101 | 99 | 1090 | compile | 0.052 | success | 0 |
+| tree_1000 | 1000 | 1001 | 999 | 11890 | compile | 0.260 | success | 0 |
+| tree_10000 | 10000 | 10001 | 9999 | 128890 | scan | 1.268 | success | 0 |
 
-对数-对数拟合斜率（仅 success 点，粗略复杂度指数）: 0.64
+对数-对数拟合斜率（仅 success 点，粗略复杂度指数）: 0.69
 
 ## two_cluster_mutual
 
 | case | scale | nodes | edges | bytes | mode | 秒 | outcome | exit |
 |---|---|---|---|---|---|---|---|---|
-| two_clusters_10_10 | 20 | 21 | 180 | 2100 | scan | 0.023 | error | 1 |
-| two_clusters_50_50 | 100 | 101 | 4900 | 54500 | scan | 0.020 | error | 1 |
-| two_clusters_100_200 | 300 | 301 | 49700 | 589000 | scan | 0.021 | error | 1 |
+| two_clusters_10_10 | 20 | 21 | 180 | 2100 | scan | 0.025 | error | 1 |
+| two_clusters_50_50 | 100 | 101 | 4900 | 54500 | scan | 0.023 | error | 1 |
+| two_clusters_100_200 | 300 | 301 | 49700 | 589000 | scan | 0.029 | error | 1 |
 
 非 success 点: 20=error, 100=error, 300=error
 
@@ -251,8 +264,8 @@
 
 | case | scale | nodes | edges | bytes | mode | 秒 | outcome | exit |
 |---|---|---|---|---|---|---|---|---|
-| wide_siblings_10000 | 10000 | 1 | 10000 | 198906 | compile | 0.211 | success | 0 |
-| top_siblings_100000 | 100000 | 1 | 100000 | 1888890 | compile | 1.488 | success | 0 |
-| wide_siblings_100000 | 100000 | 1 | 100000 | 2088906 | compile | 1.760 | success | 0 |
+| wide_siblings_10000 | 10000 | 1 | 10000 | 198906 | compile | 0.189 | success | 0 |
+| top_siblings_100000 | 100000 | 1 | 100000 | 1888890 | compile | 1.482 | success | 0 |
+| wide_siblings_100000 | 100000 | 1 | 100000 | 2088906 | compile | 1.764 | success | 0 |
 
-对数-对数拟合斜率（仅 success 点，粗略复杂度指数）: 0.89
+对数-对数拟合斜率（仅 success 点，粗略复杂度指数）: 0.93

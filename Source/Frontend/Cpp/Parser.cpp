@@ -95,6 +95,20 @@ namespace rp::modules {
         bool isUnimportStart() const { return isWord("unimport") && peek(1).kind == Token::Word; }
         bool isModuleDeclStart() const { return isWord("module") && peek(1).kind == Token::Word && isSymbol("{", 2); }
 
+        // 引号路径内容反转义: \" 与 \\ 还原为字符本身, 其余反斜杠原样保留(路径分隔归一化由文件系统层负责)
+        static std::string unquotePath(std::string_view raw) {
+            std::string result;
+            result.reserve(raw.size());
+            for (size_t i = 0; i < raw.size(); ++i) {
+                if (raw[i] == '\\' && i + 1 < raw.size() && (raw[i + 1] == '"' || raw[i + 1] == '\\')) {
+                    result += raw[++i];
+                } else {
+                    result += raw[i];
+                }
+            }
+            return result;
+        }
+
         void parseImport() {
             const Location at = locOf(peek());
             ImportRequest request;
@@ -104,7 +118,24 @@ namespace rp::modules {
                 ++pos;  // =
             }
             ++pos;  // import
-            if (peek().kind != Token::Word) fail(locOf(peek()), "import 后只能接模块名");
+            if (peek().kind == Token::String) {
+                // 引号路径: 使用其他目录文件的写法(名字=import "..." 或 import "..."), 路径相对本文件; .rp 可省略(解析时补)
+                const Token pathToken = take();
+                if (pathToken.unterminated) fail(locOf(pathToken), "字符串没有结束（缺少结束的引号）");
+                request.path = unquotePath(pathToken.text);
+                if (isWord("as")) {
+                    if (!request.bindName.empty()) fail(locOf(peek()), "导入已起了名字，不能再写 as 别名");
+                    ++pos;
+                    if (peek().kind != Token::Word) fail(locOf(peek()), "as 后应为别名");
+                    request.bindName = std::string(take().text);
+                }
+                Action action;
+                action.isImport = true;
+                action.import = std::move(request);
+                out.actions.push_back(std::move(action));
+                return;
+            }
+            if (peek().kind != Token::Word) fail(locOf(peek()), "import 后只能接模块名或引号路径");
             request.parts.push_back(std::string(take().text));
             while (isSymbol(".") && peek(1).kind == Token::Word) {
                 ++pos;

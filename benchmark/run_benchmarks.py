@@ -297,6 +297,24 @@ def build_cases(huge_deep=0):
     cases.append(case("multi_arg_no_implicit_binding", "multi_arg", 3,
                       multi_builder({"主.rp": "", "甲.rp": "unimport 乙\n", "sub/乙.rp": ""}, ["甲.rp", "sub/乙.rp"]),
                       mode="scan"))
+    # 引号路径导入(其他目录文件): 相对导入者文件解析, .rp 可省略; 已加载文件按名跨目录引用
+    def path_builder(files, args):
+        def build(directory):
+            size = write_files(directory, files)
+            return {"nodes": len(files), "edges": 0, "source_bytes": size, "main": "主.rp", "args": args}
+        return build
+    cases.append(case("quoted_path_subdir_import", "quoted_path", 2,
+                      path_builder({"主.rp": "g=import \"sub/乙.rp\"\n", "sub/乙.rp": ""}, []),
+                      mode="scan"))
+    cases.append(case("quoted_path_noext_parent", "quoted_path", 3,
+                      path_builder({"主.rp": "甲=import \"x/甲.rp\"\n", "x/甲.rp": "e=import \"../sub/乙\"\n", "sub/乙.rp": ""}, []),
+                      mode="scan"))
+    cases.append(case("quoted_path_cycle", "quoted_path", 3,
+                      path_builder({"主.rp": "a=import \"x/a1.rp\"\n", "x/a1.rp": "b=import \"a2.rp\"\n", "x/a2.rp": "a=import \"a1.rp\"\n"}, []),
+                      mode="scan"))
+    cases.append(case("loaded_by_name_crossdir", "quoted_path", 3,
+                      path_builder({"主.rp": "e=import \"sub/乙.rp\"\nimport 甲\n", "y/甲.rp": "import 乙\n", "sub/乙.rp": ""}, ["y/甲.rp"]),
+                      mode="scan"))
     return cases
 
 

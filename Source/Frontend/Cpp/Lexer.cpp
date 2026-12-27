@@ -53,6 +53,23 @@ namespace rp::modules {
                 token.text = std::string_view(source).substr(i, 3);
                 i += 3;
                 ++col;
+            } else if (c == '"') {
+                // 字符串: text 只含引号内原始内容(转义不展开, 由 Parser 在 import 路径处展开);
+                // 反斜杠转义下一字符(免 " 误判闭合); 换行/文件结束未闭合则标 unterminated 交语法层报错。
+                token.kind = Token::String;
+                advanceOne();  // 开引号
+                const size_t contentBegin = i;
+                bool closed = false;
+                while (i < n) {
+                    const char ch = source[i];
+                    if (ch == '\n') break;
+                    if (ch == '\\' && i + 1 < n && source[i + 1] != '\n') { advanceOne(); advanceOne(); continue; }
+                    if (ch == '"') { closed = true; break; }
+                    advanceOne();
+                }
+                token.text = std::string_view(source).substr(contentBegin, i - contentBegin);
+                token.unterminated = !closed;
+                if (closed) advanceOne();  // 闭引号
             } else if (c >= 0x80 || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_') {
                 token.kind = Token::Word;
                 const size_t begin = i;

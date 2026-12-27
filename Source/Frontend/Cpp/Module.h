@@ -154,7 +154,8 @@ namespace rp::modules {
     };
 
     struct ImportRequest {
-        std::vector<std::string> parts;         // 点分模块名
+        std::vector<std::string> parts;         // 点分模块名（引号路径导入时为空）
+        std::string path;                       // 引号路径（名字=import "..." / import "..."）：非空时按路径导入（相对导入者所在文件，.rp 可省略），parts 不用
         std::string bindName;                   // 别名或 = 前的名字，空则用默认名
         Location location;
     };
@@ -235,8 +236,8 @@ namespace rp::modules {
         std::unordered_map<std::filesystem::path, ResolvedFile> resolvedFiles;  // unordered：路径键查找走哈希，避免同根发现等路径上 O(logN) 次 path 比较（全仓库无序迭代依赖）
         NamedRegistry named_;
         std::vector<std::filesystem::path> argumentFiles;
-        std::unordered_map<std::string, std::filesystem::path> argumentByStem;  // 文件名 stem -> 首次登记的命令行文件(规范路径):
-                                                                                  // 单段 import 按模块名引用共同编译的文件, 与顺序/同目录与否无关
+        std::unordered_map<std::string, std::filesystem::path> loadedByStem;  // 文件名 stem -> 首次加载的文件(规范路径):
+                                                                                  // 单段 import 按模块名先查已加载文件(共同编译/已导入过的), 与目录/顺序无关
         std::unordered_set<std::filesystem::path> resolving;
         std::unordered_set<std::filesystem::path> resolved;
         std::unordered_map<std::filesystem::path, std::string> keys;

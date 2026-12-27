@@ -69,7 +69,7 @@ namespace rp::modules {
             return n;
         }
 
-        std::string configHashHex() { return fnvHex(fnvMix(14695981039346656037ULL, "rp-module-interface-v5|rpc-2")); }
+        std::string configHashHex() { return fnvHex(fnvMix(14695981039346656037ULL, "rp-module-interface-v6|rpc-2")); }
 
         // 接口缓存文件名: 内容哈希与文件 stem 的配对哈希(见 loadParsed 调用点说明)。
         std::string interfaceFileName(const std::string& contentHash, const std::string& stem) {
@@ -248,7 +248,16 @@ namespace rp::modules {
                         out += ' ';
                         out += action.import.bindName.empty() ? "-" : action.import.bindName;
                         out += ' ';
-                        appendJoined(action.import.parts);
+                        if (action.import.parts.empty()) out += '-';
+                        else appendJoined(action.import.parts);
+                        out += ' ';
+                        if (action.import.path.empty()) {
+                            out += '-';
+                        } else {
+                            appendUint(out, (uint64_t)action.import.path.size());
+                            out += ':';
+                            out += action.import.path;
+                        }
                     } else {
                         out += "action unimport ";
                         appendUint(out, action.unimport.location.line);
@@ -274,7 +283,7 @@ namespace rp::modules {
                 checksums.push_back(h);
             }
 
-            std::string header = "rp-module-interface 5\nconfig ";
+            std::string header = "rp-module-interface 6\nconfig ";
             header += configHashHex();
             header += "\ncontent ";
             header += contentHash;
@@ -447,7 +456,7 @@ namespace rp::modules {
             std::vector<IndexEntry> entries;
             try {
                 std::string_view line = nextLine();  // 阶段一：头（只读视图头部若干行）
-                if (line != "rp-module-interface 5") return false;
+                if (line != "rp-module-interface 6") return false;
                 line = nextLine();
                 const auto config = splitTokens(line);
                 if (config.count != 2 || config[0] != "config" || config[1] != configHashHex()) return false;
@@ -531,12 +540,28 @@ namespace rp::modules {
                         }
                         data.modules.push_back(std::move(decl));
                     } else if (t.count >= 2 && t[0] == "action" && t[1] == "import") {
-                        if (t.count != 6) return false;
+                        if (t.count < 6) return false;
                         Action action;
                         action.isImport = true;
                         action.import.location = {"", parseInt(t[2]), parseInt(t[3])};
                         action.import.bindName = t[4] == "-" ? "" : std::string(t[4]);
-                        action.import.parts = splitDotted(std::string(t[5]));
+                        action.import.parts = t[5] == "-" ? std::vector<std::string>{} : splitDotted(std::string(t[5]));
+                        // 第 7 字段为引号路径(长度前缀, 可含空格): 不能用 splitTokens 整条切分,
+                        // 手工扫过前 6 个字段后取其余字节(v6 记录恒有此字段, "-" 表示无路径)。
+                        size_t scanPos = 0;
+                        for (int k = 0; k < 6; ++k) {
+                            while (scanPos < record.size() && record[scanPos] == ' ') ++scanPos;
+                            while (scanPos < record.size() && record[scanPos] != ' ') ++scanPos;
+                        }
+                        if (scanPos >= record.size() || record[scanPos] != ' ') return false;
+                        const std::string_view rest = record.substr(scanPos + 1);
+                        if (rest != "-") {
+                            const size_t colon = rest.find(':');
+                            if (colon == std::string_view::npos) return false;
+                            const unsigned long long pathLen = parseULL(rest.substr(0, colon));
+                            if (rest.size() != colon + 1 + pathLen) return false;
+                            action.import.path = std::string(rest.substr(colon + 1));
+                        }
                         data.actions.push_back(std::move(action));
                     } else if (t.count >= 2 && t[0] == "action" && t[1] == "unimport") {
                         if (t.count != 5) return false;
@@ -833,6 +858,8 @@ namespace rp::modules {
                 hash = fnvMix(hash, " ");
                 hash = mixParts(hash, action.import.parts);
                 hash = fnvMix(hash, " ");
+                hash = fnvMix(hash, action.import.path);
+                hash = fnvMix(hash, " ");
                 hash = fnvMix(hash, std::to_string(action.import.location.line));
                 hash = fnvMix(hash, ":");
                 hash = fnvMix(hash, std::to_string(action.import.location.col));
@@ -1042,13 +1069,13 @@ namespace rp::modules {
         }
         const auto [it, inserted] = resolvedFiles.emplace(canonicalPath, std::move(loaded));
         (void)inserted;
+        loadedByStem.emplace(canonicalPath.stem().string(), canonicalPath);  // 按模块名登记已加载文件(首次为准): 单段 import 先查此处, 与目录/顺序无关
         return it->second;
     }
 
     void System::addArgumentFile(const std::filesystem::path& path) {
         const std::filesystem::path canon = canonical(path);
-        loadParsed(canon, {path.lexically_normal().string(), 1, 1}, path.lexically_normal().string());
-        argumentByStem.emplace(canon.stem().string(), canon);  // 按模块名登记(文件名 stem), 首次为准, 与顺序无关
+        loadParsed(canon, {path.lexically_normal().string(), 1, 1}, path.lexically_normal().string());  // 加载时已在 loadedByStem 按名登记
         argumentFiles.push_back(canon);
     }
 
@@ -1227,23 +1254,37 @@ namespace rp::modules {
                                    std::filesystem::path& depCanon, Location& depLocation) {
         pending = ImportPending{};
         const std::filesystem::path directory = file.parsed.path.parent_path();
+        if (!request.path.empty()) {
+            // 引号路径导入: 相对本文件所在目录(写有 import 的文件)解析, .rp 可省略时补齐;
+            // 绑定名取 = 前的名字/as 别名, 否则目标文件 stem。走子帧 resolve: 环检测与依赖登记与普通文件导入一致。
+            std::filesystem::path candidate = directory / std::filesystem::path(request.path);
+            if (candidate.extension() != ".rp") candidate += ".rp";
+            depCanon = canonical(candidate);
+            loadParsed(depCanon, request.location, candidate.lexically_normal().string());
+            depLocation = request.location;
+            pending.binding = {false, depCanon, -1};
+            pending.deps = {depCanon};
+            pending.bindName = request.bindName.empty() ? candidate.stem().string() : request.bindName;
+            return false;
+        }
         if (request.parts.size() == 1) {
-            const std::string leafName = request.parts[0] + ".rp";
-            const std::filesystem::path candidate = directory / leafName;
-            if (directoryFileNames(directory).count(leafName)) {
-                depCanon = canonical(candidate);
-                loadParsed(depCanon, request.location, candidate.lexically_normal().string());
+            // 先按模块名查已加载文件(一起编译的/已导入过的, 见 loadedByStem): 与命令行顺序、
+            // 是否同目录无关(文档次序: 已声明过的在按路径查找之前); 未加载才按路径在同目录找文件。
+            const auto stemIt = loadedByStem.find(request.parts[0]);
+            if (stemIt != loadedByStem.end()) {
+                depCanon = stemIt->second;
+                loadParsed(depCanon, request.location, depCanon.lexically_normal().string());
                 depLocation = request.location;
                 pending.binding = {false, depCanon, -1};
                 pending.deps = {depCanon};
                 pending.bindName = request.bindName.empty() ? request.parts[0] : request.bindName;
                 return false;
             }
-            const auto stemIt = argumentByStem.find(request.parts[0]);
-            if (stemIt != argumentByStem.end()) {
-                // 按模块名引用一起编译的文件: 与命令行顺序、同目录与否无关(同目录已在上分支按路径命中)。
-                depCanon = stemIt->second;
-                loadParsed(depCanon, request.location, depCanon.lexically_normal().string());
+            const std::string leafName = request.parts[0] + ".rp";
+            const std::filesystem::path candidate = directory / leafName;
+            if (directoryFileNames(directory).count(leafName)) {
+                depCanon = canonical(candidate);
+                loadParsed(depCanon, request.location, candidate.lexically_normal().string());
                 depLocation = request.location;
                 pending.binding = {false, depCanon, -1};
                 pending.deps = {depCanon};
