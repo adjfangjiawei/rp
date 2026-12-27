@@ -315,6 +315,32 @@ def build_cases(huge_deep=0):
     cases.append(case("loaded_by_name_crossdir", "quoted_path", 3,
                       path_builder({"主.rp": "e=import \"sub/乙.rp\"\nimport 甲\n", "y/甲.rp": "import 乙\n", "sub/乙.rp": ""}, ["y/甲.rp"]),
                       mode="scan"))
+    # 模块段落隔离/禁令/依赖求值(M1-M3): 段落绑定、不能导入自己、子模块禁导入直系父模块、兄弟全名导入、点分依赖内动作求值、点分间接环
+    cases.append(case("segment_roundtrip_ok", "module_segment", 1,
+                      path_builder({"主.rp": "module 一{import \"几何.rp\"\nunimport 几何}\n", "几何.rp": ""}, []),
+                      mode="scan"))
+    cases.append(case("segment_cross_unimport_error", "module_segment", 1,
+                      path_builder({"主.rp": "module 一{import 几何}\nmodule 二{unimport 几何}\n", "几何.rp": ""}, []),
+                      mode="scan"))
+    cases.append(case("segment_nested_penetration_error", "module_segment", 1,
+                      path_builder({"主.rp": "module 一{import 几何\nmodule 子{unimport 几何}}\n", "几何.rp": ""}, []),
+                      mode="scan"))
+    cases.append(case("module_self_import_error", "module_segment", 1,
+                      path_builder({"主.rp": "module std{import std}\n"}, []),
+                      mode="scan"))
+    cases.append(case("module_direct_parent_import_error", "module_segment", 1,
+                      path_builder({"主.rp": "module std{↑ module hello{import std}}\n"}, []),
+                      mode="scan"))
+    cases.append(case("module_sibling_import_ok", "module_segment", 1,
+                      path_builder({"主.rp": "module std{↑ module 甲{}\n↑ module 乙{import std.甲}}\n"}, []),
+                      mode="scan"))
+    cases.append(case("dotted_dep_internal_error", "module_segment", 1,
+                      path_builder({"主.rp": "import std.hello\n", "a.rp": "module std{↑ module hello{unimport 几何}}\n", "几何.rp": ""}, []),
+                      mode="scan"))
+    cases.append(case("dotted_indirect_cycle", "module_segment", 1,
+                      path_builder({"主.rp": "import A\n", "a.rp": "module A{import B}\n", "b.rp": "module B{import C}\n", "c.rp": "module C{import A}\n"}, []),
+                      mode="scan"))
+
     return cases
 
 

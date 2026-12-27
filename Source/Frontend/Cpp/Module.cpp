@@ -69,7 +69,7 @@ namespace rp::modules {
             return n;
         }
 
-        std::string configHashHex() { return fnvHex(fnvMix(14695981039346656037ULL, "rp-module-interface-v6|rpc-2")); }
+        std::string configHashHex() { return fnvHex(fnvMix(14695981039346656037ULL, "rp-module-interface-v7|rpc-2")); }
 
         // 接口缓存文件名: 内容哈希与文件 stem 的配对哈希(见 loadParsed 调用点说明)。
         std::string interfaceFileName(const std::string& contentHash, const std::string& stem) {
@@ -258,6 +258,8 @@ namespace rp::modules {
                             out += ':';
                             out += action.import.path;
                         }
+                        out += ' ';
+                        out += action.import.segment.empty() ? "-" : action.import.segment;
                     } else {
                         out += "action unimport ";
                         appendUint(out, action.unimport.location.line);
@@ -265,6 +267,8 @@ namespace rp::modules {
                         appendUint(out, action.unimport.location.col);
                         out += ' ';
                         appendJoined(action.unimport.parts);
+                        out += ' ';
+                        out += action.unimport.segment.empty() ? "-" : action.unimport.segment;
                     }
                 }
             };
@@ -283,7 +287,7 @@ namespace rp::modules {
                 checksums.push_back(h);
             }
 
-            std::string header = "rp-module-interface 6\nconfig ";
+            std::string header = "rp-module-interface 7\nconfig ";
             header += configHashHex();
             header += "\ncontent ";
             header += contentHash;
@@ -456,7 +460,7 @@ namespace rp::modules {
             std::vector<IndexEntry> entries;
             try {
                 std::string_view line = nextLine();  // 阶段一：头（只读视图头部若干行）
-                if (line != "rp-module-interface 6") return false;
+                if (line != "rp-module-interface 7") return false;
                 line = nextLine();
                 const auto config = splitTokens(line);
                 if (config.count != 2 || config[0] != "config" || config[1] != configHashHex()) return false;
@@ -555,20 +559,30 @@ namespace rp::modules {
                         }
                         if (scanPos >= record.size() || record[scanPos] != ' ') return false;
                         const std::string_view rest = record.substr(scanPos + 1);
-                        if (rest != "-") {
+                        std::string_view segToken;
+                        if (!rest.empty() && rest.front() == '-') {
+                            if (rest.size() < 3 || rest[1] != ' ') return false;
+                            segToken = rest.substr(2);
+                        } else {
                             const size_t colon = rest.find(':');
                             if (colon == std::string_view::npos) return false;
                             const unsigned long long pathLen = parseULL(rest.substr(0, colon));
-                            if (rest.size() != colon + 1 + pathLen) return false;
-                            action.import.path = std::string(rest.substr(colon + 1));
+                            const size_t pathEnd = colon + 1 + (size_t)pathLen;
+                            if (rest.size() <= pathEnd || rest[pathEnd] != ' ') return false;
+                            action.import.path = std::string(rest.substr(colon + 1, (size_t)pathLen));
+                            segToken = rest.substr(pathEnd + 1);
                         }
+                        if (!segToken.empty() && segToken.back() == '\n') segToken.remove_suffix(1);
+                        if (segToken.empty() || segToken.find(' ') != std::string_view::npos) return false;
+                        action.import.segment = segToken == "-" ? "" : std::string(segToken);
                         data.actions.push_back(std::move(action));
                     } else if (t.count >= 2 && t[0] == "action" && t[1] == "unimport") {
-                        if (t.count != 5) return false;
+                        if (t.count != 6) return false;
                         Action action;
                         action.isImport = false;
                         action.unimport.location = {"", parseInt(t[2]), parseInt(t[3])};
                         action.unimport.parts = splitDotted(std::string(t[4]));
+                        action.unimport.segment = t[5] == "-" ? "" : std::string(t[5]);
                         data.actions.push_back(std::move(action));
                     } else {
                         return false;
@@ -860,6 +874,8 @@ namespace rp::modules {
                 hash = fnvMix(hash, " ");
                 hash = fnvMix(hash, action.import.path);
                 hash = fnvMix(hash, " ");
+                hash = fnvMix(hash, action.import.segment);
+                hash = fnvMix(hash, " ");
                 hash = fnvMix(hash, std::to_string(action.import.location.line));
                 hash = fnvMix(hash, ":");
                 hash = fnvMix(hash, std::to_string(action.import.location.col));
@@ -867,6 +883,8 @@ namespace rp::modules {
             } else {
                 hash = fnvMix(hash, "unimport ");
                 hash = mixParts(hash, action.unimport.parts);
+                hash = fnvMix(hash, " ");
+                hash = fnvMix(hash, action.unimport.segment);
                 hash = fnvMix(hash, " ");
                 hash = fnvMix(hash, std::to_string(action.unimport.location.line));
                 hash = fnvMix(hash, ":");
@@ -1242,17 +1260,34 @@ namespace rp::modules {
         for (const std::filesystem::path& dep : pending.deps) {
             if (file.parsed.directDepsSet.insert(dep).second) file.parsed.directDeps.push_back(dep);
         }
-        const auto existing = file.bindings.find(pending.bindName);
+        const std::pair<std::string, std::string> key{pending.segment, pending.bindName};
+        const auto existing = file.bindings.find(key);
         if (existing != file.bindings.end() && !(existing->second == pending.binding)) {
             throw Error(location, "'" + pending.bindName + "' 已定义");
         }
-        file.bindings[pending.bindName] = pending.binding;
-        file.removed.erase(pending.bindName);
+        file.bindings[key] = pending.binding;
+        file.removed.erase(key);
     }
 
     bool System::processImportStep(ResolvedFile& file, const ImportRequest& request, ImportPending& pending,
                                    std::filesystem::path& depCanon, Location& depLocation) {
         pending = ImportPending{};
+        pending.segment = request.segment;
+        if (request.path.empty() && !request.parts.empty()) {
+            // 禁令校验（仅声明层）：模块不能导入自己，子模块不能导入直系父模块。
+            // 所在段落全名：命名段落为段落路径，文件顶层段为本文件 stem（未具名模块名）。
+            const std::string target = joinParts(request.parts, request.parts.size());
+            const std::string containing = request.segment.empty() ? file.parsed.stem : request.segment;
+            if (target == containing) {
+                throw Error(request.location, "模块不能导入自己（" + target + "）");
+            }
+            if (!request.segment.empty()) {
+                const std::vector<std::string> segParts = splitDotted(request.segment);
+                if (segParts.size() >= 2 && target == joinParts(segParts, segParts.size() - 1)) {
+                    throw Error(request.location, "子模块不能导入直系父模块（" + target + "）");
+                }
+            }
+        }
         const std::filesystem::path directory = file.parsed.path.parent_path();
         if (!request.path.empty()) {
             // 引号路径导入: 相对本文件所在目录(写有 import 的文件)解析, .rp 可省略时补齐;
@@ -1294,9 +1329,15 @@ namespace rp::modules {
             if (ensureNamed(request.parts[0], file.parsed.path, request.location)) {
                 pending.binding = {true, {}, named_.lookup(request.parts)};
                 pending.deps = collectNamedFiles(request.parts, file);
+                pending.deps.erase(std::remove(pending.deps.begin(), pending.deps.end(), file.parsed.path), pending.deps.end());
                 pending.bindName = request.bindName.empty() ? request.parts[0] : request.bindName;
-                finishImport(file, pending, request.location);
-                return true;
+                if (pending.deps.empty()) {
+                    finishImport(file, pending, request.location);
+                    return true;
+                }
+                depCanon = pending.deps.front();
+                depLocation = request.location;
+                return false;
             }
             // 给出原来的“找不到”报错：loadParsed 对不存在的文件抛错；文件存在则 resolve 后结束本条
             depCanon = canonical(candidate);
@@ -1320,22 +1361,29 @@ namespace rp::modules {
             pending.bindName = request.bindName;
             pending.binding = {true, {}, named_.lookup(request.parts)};
         }
-        finishImport(file, pending, request.location);
-        return true;
+        pending.deps.erase(std::remove(pending.deps.begin(), pending.deps.end(), file.parsed.path), pending.deps.end());
+        if (pending.deps.empty()) {
+            finishImport(file, pending, request.location);
+            return true;
+        }
+        depCanon = pending.deps.front();
+        depLocation = request.location;
+        return false;
     }
 
     void System::processUnimport(ResolvedFile& file, const UnimportRequest& request) {
         const std::vector<std::string>& parts = request.parts;
+        const std::pair<std::string, std::string> key{request.segment, parts[0]};
         if (parts.size() == 1) {
-            const auto it = file.bindings.find(parts[0]);
+            const auto it = file.bindings.find(key);
             if (it == file.bindings.end()) {
                 throw Error(request.location, "没有导入的模块名 '" + parts[0] + "'，不能 unimport");
             }
             file.bindings.erase(it);
-            file.removed.insert(parts[0]);
+            file.removed.insert(key);
             return;
         }
-        const auto root = file.bindings.find(parts[0]);
+        const auto root = file.bindings.find(key);
         if (root == file.bindings.end()) {
             throw Error(request.location, "'" + parts[0] + "' 不是导入的模块名，不能 unimport");
         }
@@ -1353,7 +1401,7 @@ namespace rp::modules {
         } else {
             throw Error(request.location, "'" + parts[0] + "' 中没有 '" + parts[1] + "'，不能 unimport");
         }
-        file.removedPaths.insert(joinParts(parts, parts.size()));
+        file.removedPaths.insert({request.segment, joinParts(parts, parts.size())});
     }
 
     void System::resolveFile(const std::filesystem::path& canonicalPath, const Location& location) {
@@ -1412,6 +1460,18 @@ namespace rp::modules {
                     fr.hasPending = false;
                     ImportPending pending = std::move(fr.pending);
                     const Location loc = fr.pendingLocation;
+                    bool pushed = false;
+                    while (!pending.noop && pending.depIndex < pending.deps.size()) {
+                        const std::filesystem::path dep = pending.deps[pending.depIndex++];
+                        if (resolved.count(dep)) continue;
+                        fr.pending = std::move(pending);  // deps 向量移动赋值：逐个拷贝会在万级依赖下成平方开销
+                        fr.hasPending = true;
+                        fr.pendingLocation = loc;
+                        pushFrame(dep, loc);  // 子帧完成后从这里续跑（已 resolve 的依赖直接跳过）
+                        pushed = true;
+                        break;
+                    }
+                    if (pushed) continue;
                     ++fr.next;
                     if (!pending.noop) finishImport(resolvedFiles.at(fr.path), pending, loc);
                     continue;

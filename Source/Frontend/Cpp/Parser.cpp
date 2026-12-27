@@ -113,6 +113,7 @@ namespace rp::modules {
             const Location at = locOf(peek());
             ImportRequest request;
             request.location = at;
+            request.segment = currentFull;  // 所在模块段落路径（文件顶层为空）
             if (peek().kind == Token::Word && isSymbol("=", 1)) {
                 request.bindName = std::string(take().text);
                 ++pos;  // =
@@ -159,6 +160,7 @@ namespace rp::modules {
             if (peek().kind != Token::Word) fail(locOf(peek()), "unimport 后应为导入的名字");
             UnimportRequest request;
             request.location = at;
+            request.segment = currentFull;  // 所在模块段落路径（文件顶层为空）
             request.parts.push_back(std::string(take().text));
             while (isSymbol(".") && peek(1).kind == Token::Word) {
                 ++pos;

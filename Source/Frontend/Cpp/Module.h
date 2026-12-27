@@ -157,11 +157,13 @@ namespace rp::modules {
         std::vector<std::string> parts;         // 点分模块名（引号路径导入时为空）
         std::string path;                       // 引号路径（名字=import "..." / import "..."）：非空时按路径导入（相对导入者所在文件，.rp 可省略），parts 不用
         std::string bindName;                   // 别名或 = 前的名字，空则用默认名
+        std::string segment;                    // 所在模块段落路径（点分，空=文件顶层段）
         Location location;
     };
 
     struct UnimportRequest {
         std::vector<std::string> parts;
+        std::string segment;                    // 所在模块段落路径（点分，空=文件顶层段）
         Location location;
     };
 
@@ -212,9 +214,9 @@ namespace rp::modules {
     struct ResolvedFile {
         ParsedFile parsed;
         std::unordered_map<int, size_t> attachedCounts;  // 命名节点下标 -> 本文件已收集进 directDeps 的该节点文件数(collectNamedFiles 增量游标)
-        std::map<std::string, Binding> bindings;  // 本文件里能用的模块名
-        std::set<std::string> removed;            // 被 unimport 整体失效的名字
-        std::set<std::string> removedPaths;       // 被 unimport 失效的全名
+        std::map<std::pair<std::string, std::string>, Binding> bindings;  // (段落, 名字) -> 绑定：只在所在文件段落有效
+        std::set<std::pair<std::string, std::string>> removed;            // 被 unimport 整体失效的 (段落, 名字)
+        std::set<std::pair<std::string, std::string>> removedPaths;       // 被 unimport 失效的 (段落, 全名)
     };
 
     class System {
@@ -257,7 +259,9 @@ namespace rp::modules {
             bool noop = false;  // 候选“找不到”路径：仅 resolve 后结束本条动作，不记账
             Binding binding;
             std::string bindName;
+            std::string segment;                // 所在模块段落路径（点分，空=文件顶层段）
             std::vector<std::filesystem::path> deps;
+            size_t depIndex = 0;                // 续跑时下一个待 resolve 的依赖下标
         };
         // 返回 true 表示本条 import 已完成；false 表示依赖已 loadParsed、
         // 路径与位置已写入 depCanon/depLocation，待子帧 resolve 完成后续跑。
