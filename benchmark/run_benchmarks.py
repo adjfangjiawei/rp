@@ -155,6 +155,13 @@ def build_cases(huge_deep=0):
         cases.append(case(f"complete_dag_{n}", "complete_dag", n,
                           graph_builder(n, lambda c: {i: list(range(i + 1, c)) for i in range(c - 1)}),
                           mode="scan"))
+    # 最大 DAG（传递竞赛图）：节点 i 同时 import 前面全部 i-1 个节点（边 j->i, j<i），
+    # 边数 = n(n-1)/2；每边至少驻留一份依赖记录，scan 输出亦含全部边行。1000 档需约
+    # 50 万边 * 常驻 ~1KB/边 > 700MB，2GB 沙箱不可行，故上限 600 并在 summary 注明下界。
+    for n in (100, 300, 600):
+        cases.append(case(f"maximal_dag_{n}", "maximal_dag", n,
+                          graph_builder(n, lambda c: {i: list(range(i)) for i in range(c)}),
+                          mode="scan", timeout=180 if n >= 600 else 60))
     # 完全互引（有向完全图，无自环）：必为循环
     for n in (10, 50, 100, 200, 300):
         cases.append(case(f"complete_mutual_{n}", "complete_mutual", n,

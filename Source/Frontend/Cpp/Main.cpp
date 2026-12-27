@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <unordered_map>
 #include <sstream>
 #include <mutex>
 #include <thread>
@@ -107,34 +108,60 @@ namespace {
     // 调用方给定的 items 顺序即链接顺序（扫描阶段确定的逆后序）。
     void buildCachedObjects(const std::vector<ObjectItem>& items, int jobs, int level) {
         namespace fs = std::filesystem;
-        std::map<fs::path, size_t> indexByPath;
+        std::unordered_map<fs::path, size_t> indexByPath;
         for (size_t i = 0; i < items.size(); ++i) indexByPath.emplace(items[i].path, i);
         std::vector<int> memo(items.size(), -1);
         std::vector<char> state(items.size(), 0);
-        std::vector<size_t> stack;
-        std::function<int(size_t)> levelOf = [&](size_t i) -> int {
-            if (memo[i] >= 0) return memo[i];
-            if (state[i] == 1) {
-                std::string cycle;
-                const auto begin = std::find(stack.begin(), stack.end(), i);
-                for (auto it = begin; it != stack.end(); ++it) {
-                    if (it != begin) cycle += " -> ";
-                    cycle += items[*it].path.string();
+        // 层号改显式栈迭代 DFS(原递归 levelOf 在长链依赖上吃栈; memo/环路径语义与递归版一致:
+        // 依赖按 deps 原序处理, 帧耗尽后层号 = max(依赖层号+1, 0), 环报错路径同格式)。
+        struct LevelFrame {
+            size_t index;
+            size_t next = 0;
+            int best = 0;
+        };
+        const auto computeLevel = [&](size_t root) {
+            if (memo[root] >= 0) return;
+            std::vector<LevelFrame> frames;
+            std::vector<size_t> stack;
+            state[root] = 1;
+            frames.push_back(LevelFrame{root, 0, 0});
+            stack.push_back(root);
+            while (!frames.empty()) {
+                LevelFrame& frame = frames.back();
+                const size_t i = frame.index;
+                if (frame.next < items[i].deps.size()) {
+                    const fs::path& dep = items[i].deps[frame.next++];
+                    const auto it = indexByPath.find(dep);
+                    if (it == indexByPath.end()) continue;
+                    const size_t j = it->second;
+                    if (memo[j] >= 0) {
+                        frame.best = std::max(frame.best, memo[j] + 1);
+                        continue;
+                    }
+                    if (state[j] == 1) {
+                        std::string cycle;
+                        const auto begin = std::find(stack.begin(), stack.end(), j);
+                        for (auto k = begin; k != stack.end(); ++k) {
+                            if (k != begin) cycle += " -> ";
+                            cycle += items[*k].path.string();
+                        }
+                        cycle += " -> " + items[j].path.string();
+                        throw std::runtime_error("依赖图存在循环: " + cycle);
+                    }
+                    state[j] = 1;
+                    frames.push_back(LevelFrame{j, 0, 0});
+                    stack.push_back(j);
+                    continue;
                 }
-                cycle += " -> " + items[i].path.string();
-                throw std::runtime_error("依赖图存在循环: " + cycle);
+                memo[i] = frame.best;
+                state[i] = 2;
+                frames.pop_back();
+                stack.pop_back();
             }
-            state[i] = 1;
-            stack.push_back(i);
-            int result = 0;
-            for (const fs::path& dep : items[i].deps) {
-                const auto it = indexByPath.find(dep);
-                if (it != indexByPath.end()) result = std::max(result, levelOf(it->second) + 1);
-            }
-            stack.pop_back();
-            state[i] = 2;
-            memo[i] = result;
-            return result;
+        };
+        const auto levelOf = [&](size_t i) -> int {
+            computeLevel(i);
+            return memo[i];
         };
         std::map<int, std::vector<size_t>> layers;
         for (size_t i = 0; i < items.size(); ++i) layers[levelOf(i)].push_back(i);
@@ -193,8 +220,11 @@ namespace {
                 for (const fs::path& dep : deps) std::cout << "depends-on " << dep.string() << '\n';
                 std::cout << "cache-key " << path.string() << ' ' << system.cacheKey(path) << '\n';
             }
-            for (const auto& [full, module] : system.namedModules()) {
-                std::cout << "module " << full;
+            const auto& reg = system.registry();
+            for (size_t idx = 1; idx < reg.size(); ++idx) {
+                const auto& module = reg[(int)idx];
+                if (module.files.empty()) continue;  // 纯中间节点（仅导出标志/路径前缀）不输出，与旧全名表一致
+                std::cout << "module " << reg.fullName((int)idx);
                 for (const fs::path& f : module.files) std::cout << ' ' << f.string();
                 std::cout << '\n';
             }
@@ -245,46 +275,53 @@ namespace {
         std::ifstream input(options.fromScan);
         if (!input) throw std::runtime_error("不能读取扫描映射 " + options.fromScan);
         std::vector<fs::path> nodes;
-        std::map<fs::path, size_t> nodeIndex;
-        std::map<fs::path, std::vector<fs::path>> depsByPath;
-        std::map<fs::path, std::string> keys;
+        std::unordered_map<fs::path, size_t> nodeIndex;
+        std::unordered_map<fs::path, std::vector<fs::path>> depsByPath;
+        std::unordered_map<fs::path, std::string> keys;
         std::string lineText;
         size_t lineNo = 0;
         while (std::getline(input, lineText)) {
             ++lineNo;
-            std::vector<std::string> words;
-            {
-                std::istringstream stream(lineText);
-                std::string word;
-                while (stream >> word) words.push_back(word);
-            }
-            if (words.empty()) continue;
+            // 手工分段: 首词为行类型, 其后为路径(可含空格, 与旧 joinWords 拼接等价地取子串);
+            // cache-key 行末词为键。逐行 istringstream+words 分配在十万行扫描文件上开销显著。
+            const std::string_view line(lineText);
+            size_t begin = 0;
+            while (begin < line.size() && (line[begin] == ' ' || line[begin] == '\t')) ++begin;
+            if (begin >= line.size()) continue;
+            size_t kindEnd = begin;
+            while (kindEnd < line.size() && line[kindEnd] != ' ' && line[kindEnd] != '\t') ++kindEnd;
+            const std::string_view kind = line.substr(begin, kindEnd - begin);
+            size_t restBegin = kindEnd;
+            while (restBegin < line.size() && (line[restBegin] == ' ' || line[restBegin] == '\t')) ++restBegin;
+            const std::string_view rest = line.substr(restBegin);
             const std::string where = "扫描映射第 " + std::to_string(lineNo) + " 行";
-            if (words[0] == "file") {
-                if (words.size() < 2) throw std::runtime_error(where + "缺少文件路径");
-                const fs::path path(joinWords(words, 1, words.size()));
+            if (kind == "file") {
+                if (rest.empty()) throw std::runtime_error(where + "缺少文件路径");
+                const fs::path path = std::string(rest);
                 if (nodeIndex.count(path)) throw std::runtime_error(where + "重复列出文件 " + path.string());
                 nodeIndex[path] = nodes.size();
                 nodes.push_back(path);
                 depsByPath[path] = {};
-            } else if (words[0] == "depends-on") {
-                if (words.size() < 2 || nodes.empty()) throw std::runtime_error(where + "的 depends-on 没有所属文件");
-                const fs::path dep(joinWords(words, 1, words.size()));
-                std::vector<fs::path>& deps = depsByPath[nodes.back()];
-                if (std::find(deps.begin(), deps.end(), dep) == deps.end()) deps.push_back(dep);
-            } else if (words[0] == "cache-key") {
-                if (words.size() < 3) throw std::runtime_error(where + "缺少缓存键");
-                const std::string key = words.back();
+            } else if (kind == "depends-on") {
+                if (rest.empty() || nodes.empty()) throw std::runtime_error(where + "的 depends-on 没有所属文件");
+                depsByPath[nodes.back()].push_back(fs::path(std::string(rest)));
+            } else if (kind == "cache-key") {
+                size_t split = rest.rfind(' ');
+                if (split == std::string_view::npos) split = rest.rfind('\t');
+                if (split == std::string_view::npos) throw std::runtime_error(where + "缺少缓存键");
+                const std::string key(rest.substr(split + 1));
                 if (!isCacheKeyText(key)) throw std::runtime_error(where + "的缓存键不合法: " + key);
-                keys[fs::path(joinWords(words, 1, words.size() - 1))] = key;
-            } else if (words[0] == "module") {
+                keys[fs::path(std::string(rest.substr(0, split)))] = key;
+            } else if (kind == "module") {
                 continue;  // 扫描阶段的模块映射在第二阶段不需要重查
             } else {
                 throw std::runtime_error(where + "无法识别: " + lineText);
             }
         }
         if (nodes.empty()) throw std::runtime_error("扫描映射为空");
-        for (const auto& [path, deps] : depsByPath) {
+        for (auto& [path, deps] : depsByPath) {
+            std::sort(deps.begin(), deps.end());
+            deps.erase(std::unique(deps.begin(), deps.end()), deps.end());
             for (const fs::path& dep : deps) {
                 if (!nodeIndex.count(dep)) throw std::runtime_error("扫描映射的 depends-on 引用了未列出的文件: " + dep.string());
             }
@@ -313,6 +350,7 @@ namespace {
 }  // namespace
 
 int main(int argc, char* argv[]) {
+    std::ios::sync_with_stdio(false);  // --scan 大输出(边数十万行)免同步流逐次刷新; cerr tie 仍保证错误前刷新
     Options options;
     for (int i = 1; i < argc; ++i) {
         const std::string argument = argv[i];
@@ -365,9 +403,17 @@ int main(int argc, char* argv[]) {
         if (!options.fromScan.empty()) return runFromScan(options);
         if (options.input.ends_with(".rp")) return runModuleProgram(options);
         if (!options.files.empty()) return usage(argv[0]);  // 多文件只用于 .rp 模块
-        std::ifstream file(options.input, std::ios::binary);
-        if (!file) throw std::runtime_error("不能读取文件 " + options.input);
-        const std::string ir((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+        std::string ir;
+        {
+            std::ifstream file(options.input, std::ios::binary | std::ios::ate);
+            if (!file) throw std::runtime_error("不能读取文件 " + options.input);
+            const std::streampos end = file.tellg();
+            if (end < 0) throw std::runtime_error("不能读取文件 " + options.input);
+            ir.resize(static_cast<size_t>(end));
+            file.seekg(0);
+            if (end > 0 && !file.read(ir.data(), static_cast<std::streamsize>(end)))
+                throw std::runtime_error("不能读取文件 " + options.input);
+        }
 
         namespace fs = std::filesystem;
         if (options.output.ends_with(".o")) {  // 只编译：IR -> 目标文件

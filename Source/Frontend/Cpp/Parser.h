@@ -10,6 +10,6 @@
 // 并把 module 声明登记进命名模块表。变量、函数、结构体、枚举等声明不在此处理（出现即拒绝）。
 namespace rp::modules {
 
-    void parseModuleFile(const std::vector<Token>& tokens, ParsedFile& out, std::map<std::string, NamedModule>& named);
+    void parseModuleFile(const std::vector<Token>& tokens, ParsedFile& out, NamedRegistry& named);
 
 }  // namespace rp::modules

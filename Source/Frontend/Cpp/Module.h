@@ -26,19 +26,103 @@ namespace rp::modules {
     };
 
     // 一个命名模块（可以由多个文件各写一段 module 声明合起来）
+    struct NamedChild {
+        bool exported = false;
+        Location declaration;             // 首次声明位置（冲突/私有诊断用）；未声明时 file 为空
+        int childIndex = -1;              // 全局登记节点下标；-1 表示仅声明过导出标志尚无节点
+    };
+
     struct NamedModule {
-        std::set<std::string> children;                          // 子模块段名集合（全名 = 父全名 + "." + 段名，不重复存全名值）
-        std::map<std::string, bool> childExported;               // 子模块是否被 ↑ 导出
-        std::map<std::string, Location> childDeclLocations;      // 子模块首次声明位置（导出冲突与导出链诊断用）
-        std::set<std::filesystem::path> files;                   // 写了它的文件
+        std::map<std::string, NamedChild> children;  // 子名 -> 子记录（三表合一：存在/导出/位置/子节点下标）
+        std::set<std::filesystem::path> files;   // 在哪些文件里声明了本（命名）模块
         int declLine = 1;
         int declCol = 1;
     };
 
+    // 命名模块登记表（驻留 interning）：节点以"(父下标, 段名)"身份存放，深嵌套时
+    // 总占用 O(总段长)，不再以全名为键存 O(深度^2) 字节；全名只在确实需要输出/诊断
+    // 时由父链现拼（深度 d 拼一次 O(d)，确有输出处才付）。
+    struct NamedRegistry {
+        std::vector<NamedModule> nodes;        // 下标即节点身份；0 号为空根（段名空、files 空）
+        std::vector<std::string> segments;     // 每节点段名（根为空串）
+        std::vector<int> parents;              // 每节点父下标（根为 -1）
+        // 子节点登记唯一存于父节点的 children 表(NamedChild.childIndex): 旧实现另有
+        // 平行 childIndex 表(子名->下标)与段名多份副本, 每节点多一棵 map 与一份键拷贝——
+        // 深嵌套/海量命名模块下内存与分配显著。占位条目(childIndex>=0 但 declaration
+        // 尚未落盘)表示"节点已建、导出标志未合并", 合并冲突判断以 declaration 是否
+        // 已落盘为准(见 mergeChildModule), 与旧 try_emplace 的 inserted 语义等价。
+
+        NamedRegistry() { reset(); }
+        void reset() {
+            nodes.clear(); segments.clear(); parents.clear();
+            nodes.emplace_back(); segments.emplace_back(""); parents.push_back(-1);
+        }
+        // 取/建（父, 段名）节点；created 非空时回填是否新建
+        int intern(int parent, const std::string& segment, bool* created = nullptr) {
+            const auto found = nodes[(size_t)parent].children.find(segment);
+            if (found != nodes[(size_t)parent].children.end() && found->second.childIndex >= 0) {
+                if (created) *created = false;
+                return found->second.childIndex;
+            }
+            const int idx = (int)segments.size();
+            segments.push_back(segment);
+            parents.push_back(parent);
+            nodes.emplace_back();
+            // 节点向量可能已扩容, 重新取父节点引用; 已有仅标志条目则原地补下标保字段
+            nodes[(size_t)parent].children[segment].childIndex = idx;
+            if (created) *created = true;
+            return idx;
+        }
+        // 按段序列从根行走；任一层缺失(或仅有导出标志尚无节点)返回 -1
+        int lookup(const std::vector<std::string>& parts) const {
+            int cur = 0;
+            for (const std::string& part : parts) {
+                const auto it = nodes[(size_t)cur].children.find(part);
+                if (it == nodes[(size_t)cur].children.end() || it->second.childIndex < 0) return -1;
+                cur = it->second.childIndex;
+            }
+            return cur;
+        }
+        // 沿父链现拼全名（单次 O(全长)：诊断/输出/表键处）
+        std::string fullName(int index) const {
+            // 先收段链再正向拼接：单次 O(总段长)（旧实现逐段前置插入为 O(深度×全长)，深链时为三次方字节搬运）
+            std::vector<const std::string*> chain;
+            for (int cur = index; cur > 0; cur = parents[(size_t)cur]) chain.push_back(&segments[(size_t)cur]);
+            std::string name;
+            for (size_t i = chain.size(); i-- > 0; ) {
+                if (i + 1 < chain.size()) name += '.';
+                name += *chain[i];
+            }
+            return name;
+        }
+        size_t size() const { return nodes.size(); }
+        bool emptyNode(int index) const { return nodes[(size_t)index].files.empty(); }
+        bool count(int index) const { return index >= 0 && (size_t)index < nodes.size(); }
+        NamedModule& operator[](int index) { return nodes[(size_t)index]; }
+        const NamedModule& operator[](int index) const { return nodes[(size_t)index]; }
+        // 兼容旧接口：按全名取节点指针（仅当确需全名时）；找不到返回 nullptr
+        const NamedModule* findByFull(const std::string& full, int* index = nullptr) const {
+            const std::vector<std::string> parts = splitDottedText(full);
+            const int idx = lookup(parts);
+            if (idx < 0) return nullptr;
+            if (index) *index = idx;
+            return &nodes[(size_t)idx];
+        }
+        static std::vector<std::string> splitDottedText(const std::string& dotted) {
+            std::vector<std::string> out;
+            size_t start = 0;
+            while (start <= dotted.size()) {
+                const size_t dot = dotted.find('.', start);
+                if (dot == std::string::npos) { out.push_back(dotted.substr(start)); break; }
+                out.push_back(dotted.substr(start, dot - start));
+                start = dot + 1;
+            }
+            return out;
+        }
+    };
+
     // 把一次子模块声明合并进父模块：同一子模块在多文件以不同导出标志声明时在合并点报错，
-    // 不再按“或”静默合并。declaration 为本次声明位置。
-    void mergeChildModule(NamedModule& module, const std::string& childName, const std::string& childFull, bool exported,
-                          const Location& declaration);
+    // 不再按“或”静默合并。declaration 为本次声明位置。（System 的 friend，见类内声明）
 
     // 单个文件内的一次子模块声明记录（进接口与内容键，与全局合并结果分离，避免加载顺序污染）
     struct DeclaredChild {
@@ -83,8 +167,11 @@ namespace rp::modules {
         std::string contentHash;                                                    // 源文本内容哈希（接口缓存定位）
         std::vector<Action> actions;                                        // import/unimport 按出现顺序
         std::vector<DeclaredModule> declared;                               // 本文件 module 声明（进入接口/内容键）
-        std::vector<std::filesystem::path> directDeps;                      // 解析出的直接依赖文件（插入序）
-        std::unordered_set<std::filesystem::path> directDepsSet;        // directDeps 的去重索引：逐条 import 插入时 O(1) 判重，避免线性查找与集插入的路径比较平方项
+        std::vector<std::filesystem::path> directDeps;                      // 解析出的直接依赖文件（插入序, 已去重）
+        std::unordered_set<std::filesystem::path> directDepsSet;        // directDeps 去重索引: collectNamedFiles
+                                                                            // 每次返回全部前缀文件, 同一文件可被同一文件的多条 import
+                                                                            // 重复带入; 不去重时 directDeps 膨胀为 O(导入数*前缀文件数)
+                                                                            // 并放大 cacheKey/linkOrder 的后续处理(同根 2000 实测超时)
         std::string key;                                                    // 预编译缓存键（resolve 后计算）
     };
 
@@ -104,8 +191,8 @@ namespace rp::modules {
     struct Binding {
         bool named = false;                 // false: 文件模块，true: 命名模块
         std::filesystem::path file;         // 文件模块时
-        std::string full;                   // 命名模块时（全名）
-        bool operator==(const Binding& o) const { return named == o.named && file == o.file && full == o.full; }
+        int nodeIndex = -1;                 // 命名模块：登记表节点下标（全名仅诊断时现拼）
+        bool operator==(const Binding& o) const { return named == o.named && file == o.file && nodeIndex == o.nodeIndex; }
     };
 
     struct ResolvedFile {
@@ -117,6 +204,7 @@ namespace rp::modules {
 
     class System {
       public:
+        friend void mergeChildModule(System&, int, const std::string&, bool, const Location&);
         // 解析并登记一个命令行文件；第一个是主程序（其余的自动成为模块，不必写 import）
         void addArgumentFile(const std::filesystem::path& path);
         // 解析全部 import/unimport（按需加载被导入的文件），做可见性链与互相导入检查
@@ -124,18 +212,19 @@ namespace rp::modules {
         // 链接顺序：依赖在前，主程序在其依赖之后
         std::vector<std::filesystem::path> linkOrder() const;
         const ResolvedFile& file(const std::filesystem::path& canonicalPath) const;
-        const std::map<std::string, NamedModule>& namedModules() const { return named; }
+        const NamedRegistry& registry() const { return named_; }
         // 预编译缓存键：本文件内容 + 全部直接依赖的键，递归计算（resolve 后调用）
         std::string cacheKey(const std::filesystem::path& canonicalPath);
 
       private:
         std::unordered_map<std::filesystem::path, ResolvedFile> resolvedFiles;  // unordered：路径键查找走哈希，避免同根发现等路径上 O(logN) 次 path 比较（全仓库无序迭代依赖）
-        std::map<std::string, NamedModule> named;
+        NamedRegistry named_;
         std::vector<std::filesystem::path> argumentFiles;
+        std::unordered_map<std::filesystem::path, size_t> argumentIndex;  // 路径->首次下标: resolveFile 启动帧免每文件 O(参数数^2) 线性查找
         std::filesystem::path mainFile;
-        std::set<std::filesystem::path> resolving;
-        std::set<std::filesystem::path> resolved;
-        std::map<std::filesystem::path, std::string> keys;
+        std::unordered_set<std::filesystem::path> resolving;
+        std::unordered_set<std::filesystem::path> resolved;
+        std::unordered_map<std::filesystem::path, std::string> keys;
         std::map<std::string, CacheIndexEntry> interfaceIndex;
         bool interfaceIndexLoaded = false;
         bool interfaceIndexDirty = false;  // 索引条目延迟到 resolve 结束一次落盘（见 persistInterfaceIndex）
@@ -162,7 +251,7 @@ namespace rp::modules {
         void processUnimport(ResolvedFile& file, const UnimportRequest& request);
         bool ensureNamed(const std::string& dotted, const std::filesystem::path& fromFile, const Location& location);
         void validatePublicChain(const std::vector<std::string>& parts, const Location& location) const;
-        std::vector<std::filesystem::path> collectNamedFiles(const std::string& full) const;
+        std::vector<std::filesystem::path> collectNamedFiles(const std::vector<std::string>& parts) const;
         void attachModuleFile(const std::string& dotted, const std::filesystem::path& file);
         void ensureInterfaceIndexLoaded();
         void persistInterfaceIndex();
@@ -177,7 +266,15 @@ namespace rp::modules {
             std::filesystem::path key;
         };
         std::map<std::string, DirectoryFacts> directoryFactsCache;
+        mutable std::unordered_map<std::filesystem::path, std::filesystem::path> canonicalCache;  // 路径规范化结果缓存：完全图等场景每条边都重复 canonical 同一目标，未缓存时 syscall 主导
         const DirectoryFacts& directoryFacts(const std::filesystem::path& directory);
+        // 目录内 .rp 文件名集合的进程内缓存(只 readdir 取名, 不做指纹 stat):
+        // 单段 import 存在性判断由"每边一次 is_regular_file stat"改为"每目录一次 readdir",
+        // 完全图等场景边数远多于文件数时省去绝大多数 stat; 不存在时仍走 ensureNamed 原路径。
+        std::map<std::string, std::unordered_set<std::string>> directoryFileNamesCache;
+        const std::unordered_set<std::string>& directoryFileNames(const std::filesystem::path& directory);
+        std::map<std::string, std::vector<std::filesystem::path>> scanDirectoryRoots(
+            const std::vector<std::filesystem::path>& entries, const std::map<std::string, CacheIndexEntry>& interfaceIndex);
     };
 
     // 模块文件的缓存目录：$RP_MODULE_CACHE，否则 $XDG_CACHE_HOME/rp/modules 或 ~/.cache/rp/modules

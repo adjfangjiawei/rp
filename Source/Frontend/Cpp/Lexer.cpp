@@ -23,53 +23,59 @@ namespace rp::modules {
 
     std::vector<Token> tokenize(const std::string& source, const std::string& display) {
         std::vector<Token> tokens;
+        const size_t n = source.size();
+        tokens.reserve(n / 6 + 16);
         size_t i = 0;
         int line = 1, col = 1;
         bool spaced = true;
-        const size_t n = source.size();
-        auto starts = [&](const char* s) {
-            const size_t len = std::string(s).size();
-            return i + len <= n && source.compare(i, len, s) == 0;
-        };
         auto advanceOne = [&]() {
             if (i >= n) return;
             if (source[i] == '\n') { ++line; col = 1; i += 1; return; }
             i += (size_t)codepointLength(static_cast<unsigned char>(source[i]));
             ++col;
         };
-        auto advanceBytes = [&](size_t count) {
-            const size_t target = std::min(n, i + count);
-            while (i < target) advanceOne();
-        };
         while (i < n) {
             const unsigned char c = static_cast<unsigned char>(source[i]);
             if (c == ' ' || c == '\t' || c == '\r') { ++i; ++col; spaced = true; continue; }
             if (c == '\n') { ++i; ++line; col = 1; spaced = true; continue; }
             Token token;
-            token.location = {display, line, col};
+            token.file = &display;
+            token.line = line;
+            token.col = col;
             token.spaced = spaced;
             spaced = false;
-            if (c >= 0x80 && (starts("↑") || starts("↓"))) {
+            // ↑(U+2191)/↓(U+2193) 的 UTF-8 为 E2 86 91/93: 直接字节判断, 免旧 starts() 每
+            // 次构造 std::string 再比较的分配与扫描。
+            const bool arrow = c == 0xE2 && i + 2 < n && static_cast<unsigned char>(source[i + 1]) == 0x86 &&
+                               (static_cast<unsigned char>(source[i + 2]) == 0x91 || static_cast<unsigned char>(source[i + 2]) == 0x93);
+            if (arrow) {
                 token.kind = Token::Symbol;
-                const int len = codepointLength(c);
-                token.text = source.substr(i, (size_t)len);
-                advanceBytes((size_t)len);
+                token.text = std::string_view(source).substr(i, 3);
+                i += 3;
+                ++col;
             } else if (c >= 0x80 || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_') {
                 token.kind = Token::Word;
                 const size_t begin = i;
-                while (i < n && isWordCodepoint(source, i)) advanceBytes((size_t)codepointLength(static_cast<unsigned char>(source[i])));
-                token.text = source.substr(begin, i - begin);
+                while (i < n && isWordCodepoint(source, i)) {
+                    const size_t len = (size_t)codepointLength(static_cast<unsigned char>(source[i]));
+                    i += len;
+                    ++col;
+                }
+                token.text = std::string_view(source).substr(begin, i - begin);
             } else {
                 token.kind = Token::Symbol;
-                const int len = codepointLength(c);
-                token.text = source.substr(i, (size_t)len);
-                advanceBytes((size_t)len);
+                const size_t len = (size_t)codepointLength(c);
+                token.text = std::string_view(source).substr(i, len);
+                i += len;
+                ++col;
             }
-            tokens.push_back(std::move(token));
+            tokens.push_back(token);
         }
         Token end;
         end.kind = Token::End;
-        end.location = {display, line, col};
+        end.file = &display;
+        end.line = line;
+        end.col = col;
         tokens.push_back(end);
         return tokens;
     }

@@ -93,16 +93,30 @@ namespace rp::backend {
         const Owner<LLVMOpaqueModule, LLVMDisposeModule> module(parsed);
 
         const std::string triple = targetTriple();
-        LLVMTargetRef target = nullptr;
-        if (LLVMGetTargetFromTriple(triple.c_str(), &target, &message)) throw Failure("LLVM 不支持目标 " + triple + "：" + take(message));
-        const LLVMCodeGenOptLevel levels[] = {LLVMCodeGenLevelNone, LLVMCodeGenLevelLess, LLVMCodeGenLevelDefault, LLVMCodeGenLevelAggressive};
-        const Owner<LLVMOpaqueTargetMachine, LLVMDisposeTargetMachine> machine(
-            LLVMCreateTargetMachine(target, triple.c_str(), "", "", levels[level < 0 ? 0 : level > 3 ? 3 : level], LLVMRelocPIC, LLVMCodeModelDefault));
-        if (!machine) throw Failure("LLVM 不能为 " + triple + " 生成代码");
+        const int optLevel = level < 0 ? 0 : level > 3 ? 3 : level;
+        // TargetMachine 创建昂贵且与模块无关: 按 (三元组, 优化级) 每线程缓存一份机器与布局,
+        // 并行编译时各线程各用自己的实例(同实例并发 emit 非线程安全, 故不能共享单例)。
+        struct MachineCache {
+            std::string triple;
+            int level = -1;
+            Owner<LLVMOpaqueTargetMachine, LLVMDisposeTargetMachine> machine;
+            Owner<LLVMOpaqueTargetData, LLVMDisposeTargetData> layout;
+        };
+        thread_local MachineCache cache;
+        if (cache.level != optLevel || cache.triple != triple || !cache.machine) {
+            LLVMTargetRef target = nullptr;
+            if (LLVMGetTargetFromTriple(triple.c_str(), &target, &message)) throw Failure("LLVM 不支持目标 " + triple + "：" + take(message));
+            const LLVMCodeGenOptLevel levels[] = {LLVMCodeGenLevelNone, LLVMCodeGenLevelLess, LLVMCodeGenLevelDefault, LLVMCodeGenLevelAggressive};
+            cache.machine = Owner<LLVMOpaqueTargetMachine, LLVMDisposeTargetMachine>(
+                LLVMCreateTargetMachine(target, triple.c_str(), "", "", levels[optLevel], LLVMRelocPIC, LLVMCodeModelDefault));
+            if (!cache.machine) throw Failure("LLVM 不能为 " + triple + " 生成代码");
+            cache.layout = Owner<LLVMOpaqueTargetData, LLVMDisposeTargetData>(LLVMCreateTargetDataLayout(cache.machine.get()));
+            cache.triple = triple;
+            cache.level = optLevel;
+        }
         LLVMSetTarget(module.get(), triple.c_str());
-        const Owner<LLVMOpaqueTargetData, LLVMDisposeTargetData> layout(LLVMCreateTargetDataLayout(machine.get()));
-        LLVMSetModuleDataLayout(module.get(), layout.get());
-        if (LLVMTargetMachineEmitToFile(machine.get(), module.get(), const_cast<char*>(object.c_str()), LLVMObjectFile, &message)) {
+        LLVMSetModuleDataLayout(module.get(), cache.layout.get());
+        if (LLVMTargetMachineEmitToFile(cache.machine.get(), module.get(), const_cast<char*>(object.c_str()), LLVMObjectFile, &message)) {
             throw Failure("LLVM 编译失败：" + take(message));
         }
     }
