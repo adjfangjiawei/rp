@@ -1304,6 +1304,93 @@ namespace rp::modules {
         }
         file.bindings[key] = pending.binding;
         file.removed.erase(key);
+        recordImportEdges(file.parsed.path, pending, location);
+    }
+
+    void System::recordImportEdges(const std::filesystem::path& importerPath, const ImportPending& pending, const Location& location) {
+        // 节点键与绑定键同一粒度：段落内导入的导入者是段落全名，文件顶层导入的导入者是文件节点；
+        // 文件被导入即整文件求值（其全部段落动作都会执行），故另有 文件->根模块 的包含边，
+        // 子段落的进出则由各段落自身的导入语句边连接。环的判定见 checkImportCycles。
+        const std::string from = pending.segment.empty() ? "f:" + importerPath.string() : "m:" + pending.segment;
+        if (!pending.targetName.empty()) importEdges.push_back({from, "m:" + pending.targetName, location});
+        for (const std::filesystem::path& dep : pending.deps) {
+            const std::string depKey = "f:" + dep.string();
+            importEdges.push_back({from, depKey, location});
+            const auto it = resolvedFiles.find(dep);
+            if (it == resolvedFiles.end()) continue;
+            for (const DeclaredModule& decl : it->second.parsed.declared) {
+                if (decl.parent >= 0) continue;  // 只记根模块（其全名即段名）；子段落节点由段落导入边连接
+                const std::string rootKey = "m:" + decl.segment;
+                importEdges.push_back({from, rootKey, location});
+                importEdges.push_back({depKey, rootKey, Location{dep.string(), decl.line, decl.col}});
+            }
+        }
+    }
+
+    void System::checkImportCycles() {
+        if (importEdges.empty()) return;
+        // 边去重（同源同目标只留一条，位置取首条）+ 节点编号（键序即编号序，保证报告确定性）
+        std::sort(importEdges.begin(), importEdges.end(), [](const ImportEdge& a, const ImportEdge& b) {
+            return a.from != b.from ? a.from < b.from : a.to < b.to;
+        });
+        importEdges.erase(std::unique(importEdges.begin(), importEdges.end(),
+                                       [](const ImportEdge& a, const ImportEdge& b) { return a.from == b.from && a.to == b.to; }),
+                           importEdges.end());
+        std::vector<std::string> keys;
+        keys.reserve(importEdges.size() * 2);
+        for (const ImportEdge& e : importEdges) {
+            keys.push_back(e.from);
+            keys.push_back(e.to);
+        }
+        std::sort(keys.begin(), keys.end());
+        keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
+        std::unordered_map<std::string, int> ids;
+        ids.reserve(keys.size() * 2);
+        for (size_t i = 0; i < keys.size(); ++i) ids.emplace(keys[i], (int)i);
+        std::vector<std::vector<size_t>> adj(keys.size());  // 边已按 (from,to) 排序，邻接天然有序
+        for (size_t i = 0; i < importEdges.size(); ++i) adj[(size_t)ids[importEdges[i].from]].push_back(i);
+        const auto display = [](const std::string& key) {
+            return key.front() == 'm' ? key.substr(2) : std::filesystem::path(key.substr(2)).stem().string();
+        };
+        std::vector<char> color(keys.size(), 0);  // 0 白 1 灰 2 黑
+        struct DfsFrame {
+            int node;
+            size_t next;
+        };
+        std::vector<DfsFrame> stack;
+        std::vector<int> path;  // 灰节点路径，与 stack 同步
+        for (size_t start = 0; start < keys.size(); ++start) {
+            if (color[start] != 0) continue;
+            color[start] = 1;
+            stack.push_back({(int)start, 0});
+            path.push_back((int)start);
+            while (!stack.empty()) {
+                DfsFrame& fr = stack.back();
+                if (fr.next >= adj[(size_t)fr.node].size()) {
+                    color[(size_t)fr.node] = 2;
+                    stack.pop_back();
+                    path.pop_back();
+                    continue;
+                }
+                const size_t edgeIdx = adj[(size_t)fr.node][fr.next++];
+                const int targetNode = ids[importEdges[edgeIdx].to];
+                if (color[(size_t)targetNode] == 1) {
+                    std::string cycle;
+                    const auto begin = std::find(path.begin(), path.end(), targetNode);
+                    for (auto it = begin; it != path.end(); ++it) {
+                        if (it != begin) cycle += " -> ";
+                        cycle += display(keys[(size_t)*it]);
+                    }
+                    cycle += " -> " + display(keys[(size_t)targetNode]);
+                    throw Error(importEdges[edgeIdx].at, "模块互相导入，循环路径: " + cycle);
+                }
+                if (color[(size_t)targetNode] == 0) {
+                    color[(size_t)targetNode] = 1;
+                    stack.push_back({targetNode, 0});
+                    path.push_back(targetNode);
+                }
+            }
+        }
     }
 
     bool System::processImportStep(ResolvedFile& file, const ImportRequest& request, ImportPending& pending,
@@ -1365,6 +1452,7 @@ namespace rp::modules {
             }
             if (ensureNamed(request.parts[0], file.parsed.path, request.location)) {
                 pending.binding = {true, {}, named_.lookup(request.parts)};
+                pending.targetName = request.parts[0];
                 pending.deps = collectNamedFiles(request.parts, file);
                 pending.deps.erase(std::remove(pending.deps.begin(), pending.deps.end(), file.parsed.path), pending.deps.end());
                 pending.bindName = request.bindName.empty() ? request.parts[0] : request.bindName;
@@ -1380,6 +1468,8 @@ namespace rp::modules {
             depCanon = canonical(candidate);
             loadParsed(depCanon, request.location, candidate.lexically_normal().string());
             depLocation = request.location;
+            pending.deps = {depCanon};
+            recordImportEdges(file.parsed.path, pending, request.location);
             pending.noop = true;
             return false;
         }
@@ -1388,6 +1478,7 @@ namespace rp::modules {
             throw Error(request.location, "找不到模块 " + dotted);
         }
         validatePublicChain(request.parts, request.location, request.segment);
+        pending.targetName = dotted;
         pending.deps = collectNamedFiles(request.parts, file);
         if (request.bindName.empty()) {
             pending.bindName = request.parts[0];
@@ -1456,25 +1547,12 @@ namespace rp::modules {
             Location pendingLocation{};
         };
         std::vector<Frame> stack;
-        const auto pushFrame = [&](const std::filesystem::path& path, const Location& loc) {
-            if (resolved.count(path)) return false;
-            if (resolving.count(path)) {
-                // 环路径按在途栈截取：<环起点> -> ... -> <当前> -> <环起点>
-                std::string cycle;
-                const auto begin = std::find(resolvingStack.begin(), resolvingStack.end(), path);
-                if (begin == resolvingStack.end()) {
-                    cycle = path.string() + " -> " + path.string();
-                } else {
-                    for (auto it = begin; it != resolvingStack.end(); ++it) {
-                        if (it != begin) cycle += " -> ";
-                        cycle += it->string();
-                    }
-                    cycle += " -> " + path.string();
-                }
-                throw Error(loc, "模块互相导入，循环路径: " + cycle);
-            }
+        const auto pushFrame = [&](const std::filesystem::path& path, const Location&) {
+            // 已 resolve 或正在 resolve（栈上祖先帧）都不重入：前者续跑尾部，后者是模块图中的回边。
+            // 环与否在 resolve 末尾按模块图统一判定（checkImportCycles），不再按文件帧判环——
+            // 同一文件不同模块段落经第三方互指不会再被误判成环，报告也直接用模块全名。
+            if (resolved.count(path) || resolving.count(path)) return false;
             resolving.insert(path);
-            resolvingStack.push_back(path);
             Frame frame;
             frame.path = path;
             frame.actions = &resolvedFiles.at(path).parsed.actions;
@@ -1500,7 +1578,7 @@ namespace rp::modules {
                     bool pushed = false;
                     while (!pending.noop && pending.depIndex < pending.deps.size()) {
                         const std::filesystem::path dep = pending.deps[pending.depIndex++];
-                        if (resolved.count(dep)) continue;
+                        if (resolved.count(dep) || resolving.count(dep)) continue;  // 在途祖先帧的回边：绑定照常完成，环由模块图判定
                         fr.pending = std::move(pending);  // deps 向量移动赋值：逐个拷贝会在万级依赖下成平方开销
                         fr.hasPending = true;
                         fr.pendingLocation = loc;
@@ -1516,7 +1594,6 @@ namespace rp::modules {
                 if (fr.next >= fr.actions->size()) {
                     const std::filesystem::path done = fr.path;
                     resolving.erase(done);
-                    resolvingStack.pop_back();
                     resolved.insert(done);
                     stack.pop_back();
                     continue;
@@ -1539,10 +1616,7 @@ namespace rp::modules {
                 pushFrame(depCanon, depLocation);  // 已 resolve 时返回 false：下一轮直接续跑尾部
             }
         } catch (...) {
-            for (auto it = stack.rbegin(); it != stack.rend(); ++it) {
-                resolving.erase(it->path);
-                if (!resolvingStack.empty() && resolvingStack.back() == it->path) resolvingStack.pop_back();
-            }
+            for (auto it = stack.rbegin(); it != stack.rend(); ++it) resolving.erase(it->path);
             throw;
         }
     }
@@ -1561,6 +1635,7 @@ namespace rp::modules {
             for (const std::filesystem::path& argument : argumentFiles) {
                 resolveFile(argument, {argumentFiles.front().string(), 1, 1});
             }
+            checkImportCycles();  // 模块图环检测：处理帧只防重入，文件帧回边是否成环在此按模块全名判定并报告
         } catch (...) {
             persistInterfaceIndex();
             throw;
@@ -1606,41 +1681,154 @@ namespace rp::modules {
     }
 
     std::string System::cacheKey(const std::filesystem::path& canonicalPath) {
-        const auto rootCached = keys.find(canonicalPath);
-        if (rootCached != keys.end()) return rootCached->second;
-        // 显式后序栈迭代(原递归 cacheKey 在导入链万层深度靠栈余量, 十万层必-overflow):
-        // 帧保存已排序去重的依赖表与下标, 依赖全部入表后才算本文件键并回填 memo,
-        // 混入顺序与递归版一致(依赖按排序序逐个混入), 故所有键值不变。
-        struct Frame {
-            std::filesystem::path path;
-            std::vector<std::filesystem::path> deps;
-            size_t next = 0;
-        };
-        std::vector<Frame> stack;
-        std::unordered_set<std::filesystem::path> inStack;
-        const auto pushFrame = [&](const std::filesystem::path& path) {
-            stack.push_back(Frame{path, sortedUniqueDeps(resolvedFiles.at(path).parsed), 0});
-            inStack.insert(path);
-        };
-        pushFrame(canonicalPath);
-        while (!stack.empty()) {
-            Frame& frame = stack.back();
-            if (frame.next < frame.deps.size()) {
-                const std::filesystem::path dep = frame.deps[frame.next++];
-                if (keys.count(dep)) continue;
-                if (inStack.count(dep)) throw std::runtime_error("依赖图存在循环: " + dep.string() + "（cacheKey）");
-                pushFrame(dep);
-                continue;
-            }
-            const std::filesystem::path path = frame.path;
-            uint64_t hash = localContentHash(resolvedFiles.at(path).parsed);
-            for (const std::filesystem::path& dep : frame.deps) hash = fnvMix(hash, keys.at(dep));
-            const std::string key = fnvHex(fnvMix(14695981039346656037ULL, configHashHex() + ":" + fnvHex(hash)));
-            keys[path] = key;
-            inStack.erase(path);
-            stack.pop_back();
-        }
+        const auto it = keys.find(canonicalPath);
+        if (it != keys.end()) return it->second;
+        computeAllKeys();
         return keys.at(canonicalPath);
+    }
+
+    void System::computeAllKeys() {
+        if (keysReady) return;
+        keysReady = true;
+        // 文件级依赖图的键：模块图无环时文件图仍可环（同一文件的多个模块段落经第三方文件互指），
+        // 旧递归在文件环上无定义。按 SCC 凝聚算键：单例 SCC（无自环）逐字沿用旧递归公式
+        // （本地哈希顺次混入排序去重依赖的键），既有键值不变；多节点/自环 SCC 用凝聚键——
+        // 成员本地哈希按路径序、外部依赖 SCC 键按序混入，结果与计算入口无关；
+        // 成员文件键再混入自身本地哈希，同 SCC 内各文件互不相同。
+        std::vector<std::filesystem::path> nodes;
+        nodes.reserve(resolvedFiles.size());
+        for (const auto& entry : resolvedFiles) nodes.push_back(entry.first);
+        std::sort(nodes.begin(), nodes.end());
+        std::unordered_map<std::filesystem::path, std::vector<std::filesystem::path>> depsOf;
+        std::unordered_map<std::filesystem::path, uint64_t> locals;
+        depsOf.reserve(nodes.size() * 2);
+        locals.reserve(nodes.size() * 2);
+        std::unordered_map<std::filesystem::path, std::vector<std::filesystem::path>> radj;
+        radj.reserve(nodes.size() * 2);
+        for (const std::filesystem::path& node : nodes) {
+            const ParsedFile& parsed = resolvedFiles.at(node).parsed;
+            locals.emplace(node, localContentHash(parsed));
+            std::vector<std::filesystem::path> deps = sortedUniqueDeps(parsed);
+            for (const std::filesystem::path& dep : deps) radj[dep].push_back(node);
+            depsOf.emplace(node, std::move(deps));
+        }
+        // Kosaraju 第一遍：迭代 DFS 算完成序（起点与邻接均按排序序，结果确定，不受哈希表迭代序影响）
+        std::vector<std::filesystem::path> finishOrder;
+        finishOrder.reserve(nodes.size());
+        std::unordered_set<std::filesystem::path> visited;
+        visited.reserve(nodes.size() * 2);
+        struct DfsFrame {
+            std::filesystem::path path;
+            size_t next;
+        };
+        for (const std::filesystem::path& start : nodes) {
+            if (!visited.insert(start).second) continue;
+            std::vector<DfsFrame> stack;
+            stack.push_back({start, 0});
+            while (!stack.empty()) {
+                DfsFrame& fr = stack.back();
+                const std::vector<std::filesystem::path>& deps = depsOf.at(fr.path);
+                if (fr.next < deps.size()) {
+                    const std::filesystem::path dep = deps[fr.next++];
+                    if (visited.insert(dep).second) stack.push_back({dep, 0});
+                    continue;
+                }
+                finishOrder.push_back(fr.path);
+                stack.pop_back();
+            }
+        }
+        // Kosaraju 第二遍：逆图按完成序逆序遍历得各 SCC（成员按路径排序）
+        std::unordered_map<std::filesystem::path, int> compOf;
+        compOf.reserve(nodes.size() * 2);
+        std::vector<std::vector<std::filesystem::path>> comps;
+        for (size_t oi = finishOrder.size(); oi-- > 0;) {
+            const std::filesystem::path& start = finishOrder[oi];
+            if (compOf.count(start)) continue;
+            const int cid = (int)comps.size();
+            std::vector<std::filesystem::path> members;
+            std::vector<std::filesystem::path> stack{start};
+            compOf.emplace(start, cid);
+            while (!stack.empty()) {
+                const std::filesystem::path cur = stack.back();
+                stack.pop_back();
+                members.push_back(cur);
+                const auto it = radj.find(cur);
+                if (it == radj.end()) continue;
+                for (const std::filesystem::path& pre : it->second) {
+                    if (compOf.emplace(pre, cid).second) stack.push_back(pre);
+                }
+            }
+            std::sort(members.begin(), members.end());
+            comps.push_back(std::move(members));
+        }
+        // 凝聚图邻接：每个 SCC 的外部依赖 SCC（去重，按最小成员路径排序保证遍历确定）
+        std::vector<std::vector<int>> compDeps(comps.size());
+        for (size_t c = 0; c < comps.size(); ++c) {
+            std::vector<int> deps;
+            for (const std::filesystem::path& member : comps[c]) {
+                for (const std::filesystem::path& dep : depsOf.at(member)) {
+                    const int dc = compOf.at(dep);
+                    if (dc != (int)c) deps.push_back(dc);
+                }
+            }
+            std::sort(deps.begin(), deps.end());
+            deps.erase(std::unique(deps.begin(), deps.end()), deps.end());
+            std::sort(deps.begin(), deps.end(), [&](int a, int b) { return comps[(size_t)a].front() < comps[(size_t)b].front(); });
+            compDeps[c] = std::move(deps);
+        }
+        // 凝聚图后序算键：依赖 SCC 先于本 SCC
+        std::vector<std::string> compKey(comps.size());
+        std::vector<char> compDone(comps.size(), 0);
+        const auto finishComp = [&](int c) {
+            const std::vector<std::filesystem::path>& members = comps[(size_t)c];
+            bool cyclic = members.size() > 1;
+            if (!cyclic) {
+                for (const std::filesystem::path& dep : depsOf.at(members[0])) {
+                    if (dep == members[0]) cyclic = true;  // 自环
+                }
+            }
+            if (!cyclic) {
+                // 旧递归公式逐字复刻：本地哈希顺次混入排序去重依赖的键（成员以文件为单位时键即 SCC 键）
+                const std::filesystem::path& f = members[0];
+                uint64_t hash = locals.at(f);
+                for (const std::filesystem::path& dep : depsOf.at(f)) hash = fnvMix(hash, keys.at(dep));
+                const std::string key = fnvHex(fnvMix(14695981039346656037ULL, configHashHex() + ":" + fnvHex(hash)));
+                keys[f] = key;
+                compKey[(size_t)c] = key;
+                return;
+            }
+            uint64_t h = fnvMix(14695981039346656037ULL, "rp-file-scc-cycle");
+            for (const std::filesystem::path& member : members) h = fnvMix(h, fnvHex(locals.at(member)));
+            std::vector<std::string> depKeys;
+            for (const int dc : compDeps[(size_t)c]) depKeys.push_back(compKey[(size_t)dc]);
+            std::sort(depKeys.begin(), depKeys.end());
+            for (const std::string& k : depKeys) h = fnvMix(h, k);
+            const std::string ck = fnvHex(fnvMix(14695981039346656037ULL, configHashHex() + ":" + fnvHex(h)));
+            compKey[(size_t)c] = ck;
+            for (const std::filesystem::path& member : members) {
+                keys[member] = fnvHex(fnvMix(14695981039346656037ULL, ck + ":" + fnvHex(locals.at(member))));
+            }
+        };
+        struct CompFrame {
+            int c;
+            size_t next;
+        };
+        for (size_t start = 0; start < comps.size(); ++start) {
+            if (compDone[start]) continue;
+            std::vector<CompFrame> stack;
+            stack.push_back({(int)start, 0});
+            while (!stack.empty()) {
+                CompFrame& fr = stack.back();
+                if (fr.next < compDeps[(size_t)fr.c].size()) {
+                    const int dc = compDeps[(size_t)fr.c][fr.next++];
+                    if (!compDone[(size_t)dc]) stack.push_back({dc, 0});
+                    continue;
+                }
+                finishComp(fr.c);
+                compDone[(size_t)fr.c] = 1;
+                stack.pop_back();
+            }
+        }
     }
 
     std::filesystem::path cacheDirectory() {

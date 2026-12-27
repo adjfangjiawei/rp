@@ -246,12 +246,21 @@ namespace rp::modules {
         std::unordered_set<std::filesystem::path> resolving;
         std::unordered_set<std::filesystem::path> resolved;
         std::unordered_map<std::filesystem::path, std::string> keys;
+        bool keysReady = false;  // cacheKey 已整体算完（computeAllKeys）
         std::map<std::string, CacheIndexEntry> interfaceIndex;
         bool interfaceIndexLoaded = false;
         bool interfaceIndexDirty = false;  // 索引条目延迟到 resolve 结束一次落盘（见 persistInterfaceIndex）
         std::map<std::filesystem::path, DirectoryMap> directoryMaps;
         bool directoryMapsLoaded = false;
-        std::vector<std::filesystem::path> resolvingStack;   // 互导时的环路径按此报告
+        // 模块图边（节点键："m:<模块全名>" 或 "f:<文件路径>"）：resolve 期处理帧只防重入，
+        // 环检测与报告在 resolve 末尾按此图统一做（checkImportCycles），不再按文件帧判环——
+        // 同一文件不同模块段落经第三方互指不再被误判成环，报告直接用模块全名。
+        struct ImportEdge {
+            std::string from;
+            std::string to;
+            Location at;  // 该导入语句位置（环报告定位用）
+        };
+        std::vector<ImportEdge> importEdges;
 
         std::filesystem::path canonical(const std::filesystem::path& path) const;
         ResolvedFile& loadParsed(const std::filesystem::path& canonicalPath, const Location& location, const std::string& display);
@@ -263,6 +272,7 @@ namespace rp::modules {
             Binding binding;
             std::string bindName;
             std::string segment;                // 所在模块段落路径（点分，空=文件顶层段）
+            std::string targetName;             // 命名导入的目标全名（纯文件导入为空，模块图边用）
             std::vector<std::filesystem::path> deps;
             size_t depIndex = 0;                // 续跑时下一个待 resolve 的依赖下标
         };
@@ -271,6 +281,12 @@ namespace rp::modules {
         bool processImportStep(ResolvedFile& file, const ImportRequest& request, ImportPending& pending,
                                std::filesystem::path& depCanon, Location& depLocation);
         void finishImport(ResolvedFile& file, const ImportPending& pending, const Location& location);
+        // 记模块图边：导入者（段落或文件节点）-> 命名目标/各依赖文件/其根模块，及文件->根模块的包含边
+        void recordImportEdges(const std::filesystem::path& importerPath, const ImportPending& pending, const Location& location);
+        // resolve 末尾按模块图检环：迭代 DFS 找首个环，报告模块全名（文件节点以 stem 显示）
+        void checkImportCycles();
+        // 文件图 SCC 凝聚整体算键（cacheKey 首次调用触发）：单例 SCC 沿用旧递归公式，文件环走凝聚键
+        void computeAllKeys();
         void processUnimport(ResolvedFile& file, const UnimportRequest& request);
         bool ensureNamed(const std::string& dotted, const std::filesystem::path& fromFile, const Location& location);
         void validatePublicChain(const std::vector<std::string>& parts, const Location& location, const std::string& segment) const;

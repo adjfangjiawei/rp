@@ -125,6 +125,10 @@ def suite_module(results):
     case('misc02-同根多文件子模块合并导入', {'主.rp':'import std.a\nimport std.b\n','a.rp':'module std{↑ module a{}}\n','b.rp':'module std{↑ module b{}}\n'}, ['主.rp','a.rp','b.rp'], 0)
     case('misc03-别名点分导入后unimport别名', {'主.rp':'h=import std.hello\nunimport h\n','a.rp':'module std{↑ module hello{}}\n'}, ['主.rp','a.rp'], 0)
     case('misc04-无别名点分导入unimport内层路径', {'主.rp':'import std.hello\nunimport std.hello\n','a.rp':'module std{↑ module hello{}}\n'}, ['主.rp','a.rp'], 0)
+    case('cyc07-同文件两段落经第三方互指不误报', {'主.rp':'import std.a\n','a.rp':'module std{↑ module a{import X}\n↑ module b{}}\n','x.rp':'module X{import std.b}\n'}, ['主.rp','a.rp','x.rp'], 0)
+    case('cyc08-同文件段落经第三方成环报模块名', {'主.rp':'import std.a\n','a.rp':'module std{↑ module a{import X}\n↑ module b{import X}}\n','x.rp':'module X{import std.b}\n'}, ['主.rp','a.rp','x.rp'], 1, 'std.b')
+    case('cyc09-同文件两段落直接互导入成环', {'a.rp':'module std{↑ module a{import std.b}\n↑ module b{import std.a}}\n'}, ['a.rp'], 1, '循环路径')
+    case('cyc10-引号自导入成环', {'主.rp':'g=import "主.rp"\n'}, ['主.rp'], 1, '循环路径')
 
 def suite_pathprobe(results):
     case = make_case('pathprobe', results, 1)
