@@ -102,6 +102,11 @@ namespace {
 
     int runFromScan(const Options& options) {
         namespace fs = std::filesystem;
+        {   // 配置维度须与扫描时一致才算得出同一 compile-manifest（原实现漏注入必然不一致）
+            rp::modules::System configure;
+            configure.configureKeyDimensions(options.level,
+                                             options.target.empty() ? rp::backend::defaultTargetTriple() : options.target);
+        }
         std::ifstream input(options.fromScan);
         if (!input) throw std::runtime_error("不能读取扫描映射 " + options.fromScan);
         std::vector<fs::path> nodes;

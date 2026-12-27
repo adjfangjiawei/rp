@@ -246,18 +246,20 @@ namespace rp::modules {
             };
             std::vector<BodyFrame> bodyStack;
             bodyStack.push_back({firstFunc, 1});
+            bool stmtBoundary = true;  // 扫描状态：刚消费完一条完整语句形态（{ ; , } 或调用）后为真
             while (!bodyStack.empty()) {
                 if (peek().kind == Token::End) fail(locOf(peek()), "应为 '}'");
                 const int enclosing = bodyStack.back().func;
+                const bool boundary = stmtBoundary || atStatementBoundary(pos);
                 // 嵌套定义：语句边界处的 [↑]名字{
                 bool isDef = false;
                 bool defExported = false;
                 bool defArrow = false;
-                if (isSymbol("↑") && isNameAt(1) && isSymbol("{", 2) && peek(1).line == peek().line && atStatementBoundary(pos)) {
+                if (isSymbol("↑") && isNameAt(1) && isSymbol("{", 2) && peek(1).line == peek().line && boundary) {
                     isDef = true;
                     defArrow = true;
                     defExported = true;
-                } else if (isNameAt(0) && isSymbol("{", 1) && atStatementBoundary(pos)) {
+                } else if (isNameAt(0) && isSymbol("{", 1) && boundary) {
                     isDef = true;
                 }
                 if (isDef) {
@@ -267,15 +269,28 @@ namespace rp::modules {
                     const int idx = registerFunction(std::string(nameTok.text), out.functions[(size_t)enclosing].segment,
                                                      enclosing, defExported, locOf(nameTok));
                     bodyStack.push_back({idx, 1});
+                    stmtBoundary = true;
                     continue;
                 }
-                if (scanParenCall(enclosing)) continue;
-                if (scanBareCall(enclosing, true)) continue;
+                if (scanParenCall(enclosing)) {
+                    stmtBoundary = true;
+                    continue;
+                }
+                if (scanBareCall(enclosing, !boundary)) {
+                    stmtBoundary = true;
+                    continue;
+                }
                 const Token t = take();
                 if (t.kind == Token::Symbol && t.text == "{") {
                     ++bodyStack.back().depth;
+                    stmtBoundary = true;
                 } else if (t.kind == Token::Symbol && t.text == "}") {
+                    stmtBoundary = true;
                     if (--bodyStack.back().depth == 0) bodyStack.pop_back();
+                } else if (t.kind == Token::Symbol && (t.text == ";" || t.text == ",")) {
+                    stmtBoundary = true;
+                } else {
+                    stmtBoundary = false;
                 }
             }
         }

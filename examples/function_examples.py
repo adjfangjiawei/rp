@@ -1,0 +1,220 @@
+"""无参函数例子（#18）：定义登记/调用校验矩阵、函数导入、IR 编译链接与动态调用。
+
+用法：python3 examples/function_examples.py
+构建产物默认取仓库根目录下 build/bin/rpc，可用环境变量 RP_RPC 覆盖。
+每例独立子目录与 RP_MODULE_CACHE（冷缓存），断言 rc、错误子串、nm 符号与可执行行为。
+"""
+import ctypes
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+RPC = os.environ.get('RP_RPC') or str(ROOT / 'build' / 'bin' / 'rpc')
+BASE = pathlib.Path(tempfile.gettempdir()) / 'rp-fn-examples'
+
+results = []
+
+
+def check(name, ok, detail=''):
+    results.append(ok)
+    print(f"{'OK ' if ok else 'FAIL'} {name:44s} {detail[:140]}")
+
+
+def make(name, files):
+    d = BASE / name
+    d.mkdir(parents=True, exist_ok=True)
+    for fn, txt in files.items():
+        p = d / fn
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(txt)
+    return d
+
+
+def run(d, args):
+    env = dict(os.environ, RP_MODULE_CACHE=str(d / 'cache'))
+    return subprocess.run([RPC] + args, capture_output=True, text=True, env=env, timeout=120)
+
+
+def scan_case(name, files, args, expect_rc, sub=''):
+    d = make(name, files)
+    p = run(d, ['--scan'] + [str(d / a) for a in args])
+    err = (p.stderr.strip().splitlines() or [''])[0]
+    check(name, p.returncode == expect_rc and sub in err, f'rc={p.returncode} {err}')
+
+
+def nm_dynsym(path):
+    p = subprocess.run(['nm', '-D', str(path)], capture_output=True, text=True)
+    return p.stdout
+
+
+def compile_case(name, files, args, out_name, dynsym_must=(), dynsym_must_not=(), call_suffix=None):
+    d = make(name, files)
+    out = d / out_name
+    p = run(d, [str(d / a) for a in args] + ['-o', str(out), '--no-link-stdlib'])
+    ok = p.returncode == 0 and out.exists()
+    detail = f'rc={p.returncode} {(p.stderr.strip().splitlines() or [""])[0]}'
+    if ok and out_name.endswith('.so'):
+        dyn = nm_dynsym(out)
+        for sfx in dynsym_must:
+            if not any(line.strip().endswith('$' + sfx) for line in dyn.splitlines()):
+                ok = False
+                detail += f' 缺动态符号 ${sfx}'
+        for sfx in dynsym_must_not:
+            if any(line.strip().endswith('$' + sfx) for line in dyn.splitlines()):
+                ok = False
+                detail += f' 不应有动态符号 ${sfx}'
+        if ok and call_suffix:
+            sym = [line.split()[-1] for line in dyn.splitlines() if line.strip().endswith('$' + call_suffix)]
+            try:
+                lib = ctypes.CDLL(str(out))
+                fn = getattr(lib, sym[0])
+                fn.restype = None
+                fn.argtypes = []
+                fn()
+            except Exception as e:  # 加载/调用失败即本例失败
+                ok = False
+                detail += f' 调用失败: {e}'
+    if ok and not out_name.endswith(('.so', '.o')):
+        r = subprocess.run([str(out)], capture_output=True, timeout=30)
+        ok = r.returncode == 0
+        detail += f' run_rc={r.returncode}'
+    check(name, ok, detail)
+    return d, out
+
+
+def main():
+    shutil.rmtree(BASE, ignore_errors=True)
+    BASE.mkdir(parents=True, exist_ok=True)
+
+    # ---- 扫描正例：形态矩阵 ----
+    scan_case('top-def', {'m.rp': 'f{}\n'}, ['m.rp'], 0)
+    scan_case('exported-top', {'m.rp': '↑ f{}\n'}, ['m.rp'], 0)
+    scan_case('seg-def', {'m.rp': 'module M{↑ f{}}\n'}, ['m.rp'], 0)
+    scan_case('nested', {'m.rp': 'f{inner{} inner()}\n'}, ['m.rp'], 0)
+    scan_case('nested-two-level', {'m.rp': 'f{a{b{} b()} a()}\n'}, ['m.rp'], 0)
+    scan_case('paren-forward-top', {'m.rp': 'f()\nf{}\n'}, ['m.rp'], 0)
+    scan_case('bare-after-def', {'m.rp': 'f{}\nf\n'}, ['m.rp'], 0)
+    scan_case('recursion', {'m.rp': 'f{f()}\n'}, ['m.rp'], 0)
+    scan_case('body-forward-paren', {'m.rp': 'f{g() g{}}\n'}, ['m.rp'], 0)
+    scan_case('cross-file-segment', {
+        'main.rp': 'import M\nM.f()\n',
+        'a.rp': 'module M{↑ f{g()}}\n',
+        'b.rp': 'module M{g{}}\n'}, ['main.rp', 'a.rp', 'b.rp'], 0)
+    scan_case('qualified-file-module', {
+        'main.rp': 'import 几何\n几何.面积()\n',
+        '几何.rp': '↑ 面积{}\n'}, ['main.rp', '几何.rp'], 0)
+    scan_case('qualified-nested-module', {
+        'main.rp': 'import std.hello\nstd.hello.hello()\n',
+        'a.rp': 'module std{↑ module hello{↑ hello{}}}\n'}, ['main.rp', 'a.rp'], 0)
+    scan_case('import-func-name', {
+        'main.rp': 'import 几何.面积\n面积()\n',
+        '几何.rp': '↑ 面积{}\n'}, ['main.rp', '几何.rp'], 0)
+    scan_case('import-func-eq-alias', {
+        'main.rp': 's=import 几何.面积\ns()\n',
+        '几何.rp': '↑ 面积{}\n'}, ['main.rp', '几何.rp'], 0)
+    scan_case('import-func-as-alias', {
+        'main.rp': 'import 几何.面积 as s\ns()\n',
+        '几何.rp': '↑ 面积{}\n'}, ['main.rp', '几何.rp'], 0)
+    scan_case('unimport-func', {
+        'main.rp': 'import 几何.面积\nunimport 面积\n',
+        '几何.rp': '↑ 面积{}\n'}, ['main.rp', '几何.rp'], 0)
+    scan_case('segment-import-func', {
+        'main.rp': 'module M{↑ f{}}\nmodule N{import M.f\nh{f()}}\n'}, ['main.rp'], 0)
+    scan_case('same-module-unexported-qualified', {
+        'm.rp': 'module M{g{} f{M.g()}}\n'}, ['m.rp'], 0)
+    scan_case('body-unresolved-nojudge', {
+        'm.rp': 'f{unknown\nprint x}\n'}, ['m.rp'], 0)
+    scan_case('body-stmt-ignored', {
+        'm.rp': 'f{a=1 global a=2 print a}\n'}, ['m.rp'], 0)
+    scan_case('body-cross-segment-unregistered-nojudge', {
+        'm.rp': 'module A{f{}}\nmodule B{g{f()}}\n'}, ['m.rp'], 0)
+
+    # ---- 扫描反例 ----
+    scan_case('dup-same-file', {'m.rp': 'f{}\nf{}\n'}, ['m.rp'], 1, '已定义')
+    scan_case('dup-cross-file-segment', {
+        'main.rp': 'import M\n',
+        'a.rp': 'module M{f{}}\n',
+        'b.rp': 'module M{f{}}\n'}, ['main.rp', 'a.rp', 'b.rp'], 1, '已定义')
+    scan_case('dup-nested-same-parent', {'m.rp': 'f{a{} a{}}\n'}, ['m.rp'], 1, '已定义')
+    scan_case('bare-before-def-top', {'m.rp': 'f\nf{}\n'}, ['m.rp'], 1, '还没有定义')
+    scan_case('bare-before-def-body', {'m.rp': 'g{f f{}}\n'}, ['m.rp'], 1, '还没有定义')
+    scan_case('qualified-unexported', {
+        'main.rp': 'import M\nM.g()\n',
+        'a.rp': 'module M{g{}}\n'}, ['main.rp', 'a.rp'], 1, '没有公有的')
+    scan_case('qualified-nonexistent-func', {
+        'main.rp': 'import M\nM.x()\n',
+        'a.rp': 'module M{↑ f{}}\n'}, ['main.rp', 'a.rp'], 1, '没有函数')
+    scan_case('qualified-no-import', {
+        'main.rp': 'M.f()\n',
+        'a.rp': 'module M{↑ f{}}\n'}, ['main.rp', 'a.rp'], 1, '还没有导入')
+    scan_case('import-unexported-func', {
+        'main.rp': 'import M.g\n',
+        'a.rp': 'module M{g{}}\n'}, ['main.rp', 'a.rp'], 1, '没有公有的函数')
+    scan_case('import-nonexistent-func', {
+        'main.rp': 'import M.x\n',
+        'a.rp': 'module M{}\n'}, ['main.rp', 'a.rp'], 1, '找不到')
+    scan_case('nested-invisible-top', {'m.rp': 'f{inner{}}\ninner()\n'}, ['m.rp'], 1, '文件里只能有')
+    scan_case('bare-unresolved-top', {'m.rp': 'zzz\n'}, ['m.rp'], 1, '文件里只能有')
+    scan_case('unimport-then-use-top', {
+        'main.rp': 'import 几何.面积 as s\nunimport s\ns()\n',
+        '几何.rp': '↑ 面积{}\n'}, ['main.rp', '几何.rp'], 1, '文件里只能有')
+
+    # ---- 编译/链接/运行 ----
+    compile_case('so-exported-callable', {
+        'lib.rp': '↑ run{helper()}\nhelper{}\n'}, ['lib.rp'], 'out.so',
+        dynsym_must=('run',), call_suffix='run')
+    compile_case('so-cross-module', {
+        'main.rp': 'import M\n↑ top{M.f()}\n',
+        'a.rp': 'module M{↑ f{g()}}\n',
+        'b.rp': 'module M{g{}}\n'}, ['main.rp', 'a.rp', 'b.rp'], 'out.so',
+        dynsym_must=('top', 'f'), call_suffix='top')
+    compile_case('so-nested-outer', {
+        'lib.rp': '↑ outer{inner{} inner()}\n'}, ['lib.rp'], 'out.so',
+        dynsym_must=('outer',), call_suffix='outer')
+    compile_case('so-hidden-cross-file-segment', {
+        'main.rp': 'import M\n↑ top{M.f()}\n',
+        'a.rp': 'module M{↑ f{g()}}\n',
+        'b.rp': 'module M{g{}}\n'}, ['main.rp', 'a.rp', 'b.rp'], 'out.so',
+        dynsym_must=('top',), dynsym_must_not=('g',), call_suffix='top')
+    compile_case('exe-main-func', {
+        'main.rp': 'main{f()}\nf{}\n'}, ['main.rp'], 'prog')
+    compile_case('exe-top-call', {
+        'main.rp': 'f{}\nf()\n'}, ['main.rp'], 'prog')
+    compile_case('exe-cross-module', {
+        'main.rp': 'import M\nmain{M.f()}\n',
+        'a.rp': 'module M{↑ f{}}\n'}, ['main.rp', 'a.rp'], 'prog')
+    compile_case('object-only', {
+        'lib.rp': '↑ f{}\n'}, ['lib.rp'], 'out.o')
+
+    # ---- 两阶段：from-scan 冷（缺对象时按源生成）与暖（删源命中缓存） ----
+    d = make('fromscan-cold', {
+        'main.rp': 'import M\n↑ top{M.f()}\n',
+        'a.rp': 'module M{↑ f{}}\n'})
+    ps = run(d, ['--scan', str(d / 'main.rp')])
+    (d / 'map.txt').write_text(ps.stdout)
+    p = run(d, ['--from-scan', str(d / 'map.txt'), '-o', str(d / 'out.so'), '--no-link-stdlib'])
+    check('fromscan-cold', p.returncode == 0 and (d / 'out.so').exists() and '$top' in nm_dynsym(d / 'out.so'),
+          f'rc={p.returncode}')
+
+    d = make('fromscan-warm-deleted-src', {
+        'main.rp': 'import M\n↑ top{M.f()}\n',
+        'a.rp': 'module M{↑ f{}}\n'})
+    ps = run(d, ['--scan', str(d / 'main.rp')])
+    (d / 'map.txt').write_text(ps.stdout)
+    p0 = run(d, [str(d / 'main.rp'), '-o', str(d / 'first.so'), '--no-link-stdlib'])
+    for f in ('main.rp', 'a.rp'):
+        (d / f).unlink()
+    p = run(d, ['--from-scan', str(d / 'map.txt'), '-o', str(d / 'out.so'), '--no-link-stdlib'])
+    check('fromscan-warm-deleted-src', p0.returncode == 0 and p.returncode == 0 and (d / 'out.so').exists(),
+          f'rc0={p0.returncode} rc={p.returncode}')
+
+    print(f'TOTAL {sum(results)}/{len(results)} ALL_OK={all(results)}')
+    sys.exit(0 if all(results) else 1)
+
+
+if __name__ == '__main__':
+    main()

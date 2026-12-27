@@ -396,7 +396,7 @@ namespace rp::modules {
                     if (entry.offset > size || entry.length > size - (size_t)entry.offset) return false;
                     const std::string_view record = whole.substr((size_t)entry.offset, (size_t)entry.length);
                     if (fnvMix(14695981039346656037ULL, record) != entry.checksum) return false;
-                    if (entry.kind != 0 && modulesOnly) continue;  // 只需声明时跳过其余记录物化（逐条校验仍做）
+                    if (entry.kind == 1 && modulesOnly) continue;  // .rpmod 侧只需模块/函数/调用（v9 起同文件），只跳动作（逐条校验仍做）
                     if (entry.kind != 1 && actionsOnly) continue;  // 只需动作时跳过其余记录物化（逐条校验仍做）
                     const auto t = splitTokens(record);
                     if (entry.kind == 0) {
