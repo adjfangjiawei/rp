@@ -1398,18 +1398,18 @@ namespace rp::modules {
         pending = ImportPending{};
         pending.segment = request.segment;
         if (request.path.empty() && !request.parts.empty()) {
-            // 禁令校验（仅声明层）：模块不能导入自己，子模块不能导入直系父模块。
-            // 所在段落全名：命名段落为段落路径，文件顶层段为本文件 stem（未具名模块名）。
+            // 禁令校验（仅声明层）：模块不能导入自己；子模块不能导入祖先模块——沿父链上溯的
+            // 父、祖父、曾祖父等任何一级都不许导入（不只是紧挨着的那一层）。兄弟、父的兄弟、
+            // 兄弟的子模块等不在祖先链上的模块可全名导入。本校验在导出链校验之前，禁令优先。
+            // 所在段落全名：命名段落为段落路径，文件顶层段为本文件 stem（未具名模块名），顶层段无祖先。
             const std::string target = joinParts(request.parts, request.parts.size());
             const std::string containing = request.segment.empty() ? file.parsed.stem : request.segment;
             if (target == containing) {
                 throw Error(request.location, "模块不能导入自己（" + target + "）");
             }
-            if (!request.segment.empty()) {
-                const std::vector<std::string> segParts = splitDotted(request.segment);
-                if (segParts.size() >= 2 && target == joinParts(segParts, segParts.size() - 1)) {
-                    throw Error(request.location, "子模块不能导入直系父模块（" + target + "）");
-                }
+            if (!request.segment.empty() && target.size() < request.segment.size() &&
+                request.segment.compare(0, target.size(), target) == 0 && request.segment[target.size()] == '.') {
+                throw Error(request.location, "子模块不能导入祖先模块（" + target + "）");
             }
         }
         const std::filesystem::path directory = file.parsed.path.parent_path();

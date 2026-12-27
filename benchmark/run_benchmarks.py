@@ -315,7 +315,7 @@ def build_cases(huge_deep=0):
     cases.append(case("loaded_by_name_crossdir", "quoted_path", 3,
                       path_builder({"主.rp": "e=import \"sub/乙.rp\"\nimport 甲\n", "y/甲.rp": "import 乙\n", "sub/乙.rp": ""}, ["y/甲.rp"]),
                       mode="scan"))
-    # 模块段落隔离/禁令/依赖求值(M1-M3): 段落绑定、不能导入自己、子模块禁导入直系父模块、兄弟全名导入、点分依赖内动作求值、点分间接环
+    # 模块段落隔离/禁令/依赖求值(M1-M3): 段落绑定、不能导入自己、子模块禁导入祖先模块、兄弟全名导入、点分依赖内动作求值、点分间接环
     cases.append(case("segment_roundtrip_ok", "module_segment", 1,
                       path_builder({"主.rp": "module 一{import \"几何.rp\"\nunimport 几何}\n", "几何.rp": ""}, []),
                       mode="scan"))
