@@ -154,7 +154,32 @@ namespace rp::modules {
             if (prev.line < tokens[at].line) return true;
             return prev.kind == Token::Symbol && (prev.text == "{" || prev.text == ";" || prev.text == "," || prev.text == "}");
         }
+        // 同名判定键：嵌套作用域只看 (外层,名)，顶层看 (段落,名)，与旧线性扫描条件逐项一致。
+        static std::string funcKey(const std::string& name, const std::string& segment, int parent) {
+            return parent >= 0 ? "N" + std::to_string(parent) + '\x1f' + name : "T" + segment + '\x1f' + name;
+        }
+        std::unordered_map<std::string, int> funcIndex;  // >=64 定义后启用（小文件线性扫免哈希开销）
+        bool funcIndexReady = false;
         int registerFunction(const std::string& name, const std::string& segment, int parent, bool exported, const Location& loc) {
+            if (!funcIndexReady && out.functions.size() >= 64) {
+                funcIndex.reserve(out.functions.size() * 2);
+                for (int i = 0; i < (int)out.functions.size(); ++i) {
+                    const FunctionDecl& f = out.functions[(size_t)i];
+                    funcIndex.emplace(funcKey(f.name, f.segment, f.parentFunc), i);
+                }
+                funcIndexReady = true;
+            }
+            if (funcIndexReady) {
+                std::string key = funcKey(name, segment, parent);
+                const auto it = funcIndex.find(key);
+                if (it != funcIndex.end()) {
+                    fail(loc, "函数 '" + name + "' 已定义（此前在 " + describeLocation(out.functions[(size_t)it->second].location) + "）");
+                }
+                const int idx = (int)out.functions.size();
+                out.functions.push_back({name, segment, parent, exported, loc});
+                funcIndex.emplace(std::move(key), idx);
+                return idx;
+            }
             for (const FunctionDecl& f : out.functions) {
                 if (f.name == name && f.parentFunc == parent && (parent >= 0 || f.segment == segment)) {
                     fail(loc, "函数 '" + name + "' 已定义（此前在 " + describeLocation(f.location) + "）");

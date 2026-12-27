@@ -69,13 +69,27 @@ namespace rp::cli {
         if (pf.functions.empty() && !hasTopCall) return "; rp 预编译模块\n";
 
         std::string ir = "; rp module\n";
+        // 符号缓存与调用分桶：万级函数/调用时逐个函数全量扫 calls 与逐次重拼符号（含父链递归
+        // 与路径哈希）是平方项；桶与缓存只改遍历方式，生成字节与旧版逐项一致。
+        std::unordered_map<long long, std::string> symCache;
+        const auto symOf = [&](int fid, int fi) -> const std::string& {
+            const long long key = ((long long)fid << 32) | (unsigned int)(fi + 1);
+            const auto it = symCache.find(key);
+            if (it != symCache.end()) return it->second;
+            return symCache.emplace(key, functionSymbol(system, fid, fi)).first->second;
+        };
+        std::vector<std::vector<int>> callsByFunc(pf.functions.size());
+        for (int ci = 0; ci < (int)pf.calls.size(); ++ci) {
+            const int enc = pf.calls[(size_t)ci].enclosingFunc;
+            if (enc >= 0 && enc < (int)pf.functions.size()) callsByFunc[(size_t)enc].push_back(ci);
+        }
         // 跨文件被调函数的声明（导出的默认可见；未导出但同段跨文件调用的用 hidden，
         // 可静态链接不可见于动态符号表）。本文件定义的符号无需声明。
         {
             std::unordered_set<std::string> declared;
             for (const rp::modules::CallSite& call : pf.calls) {
                 if (call.targetFunc < 0 || call.targetFile == pf.fileId) continue;
-                const std::string sym = functionSymbol(system, call.targetFile, call.targetFunc);
+                const std::string& sym = symOf(call.targetFile, call.targetFunc);
                 if (!declared.insert(sym).second) continue;
                 ir += functionAt(system, call.targetFile, call.targetFunc).exported ? "declare void @" : "declare hidden void @";
                 ir += sym;
@@ -87,12 +101,13 @@ namespace rp::cli {
             const rp::modules::FunctionDecl& fn = pf.functions[(size_t)fi];
             const char* linkage = fn.parentFunc >= 0 ? "define internal void @" : (fn.exported ? "define void @" : "define hidden void @");
             ir += linkage;
-            ir += functionSymbol(system, pf.fileId, fi);
+            ir += symOf(pf.fileId, fi);
             ir += "() {\nentry:\n";
-            for (const rp::modules::CallSite& call : pf.calls) {
-                if (call.enclosingFunc != fi || call.targetFunc < 0) continue;
+            for (const int ci : callsByFunc[(size_t)fi]) {
+                const rp::modules::CallSite& call = pf.calls[(size_t)ci];
+                if (call.targetFunc < 0) continue;
                 ir += "  call void @";
-                ir += functionSymbol(system, call.targetFile, call.targetFunc);
+                ir += symOf(call.targetFile, call.targetFunc);
                 ir += "()\n";
             }
             ir += "  ret void\n}\n";
@@ -132,7 +147,7 @@ namespace rp::cli {
             ir += "() {\nentry:\n";
             for (const rp::modules::CallSite* call : topCalls) {
                 ir += "  call void @";
-                ir += functionSymbol(system, call->targetFile, call->targetFunc);
+                ir += symOf(call->targetFile, call->targetFunc);
                 ir += "()\n";
             }
             ir += "  ret void\n}\n";

@@ -106,6 +106,22 @@ namespace rp::modules {
         }
     }
 
+    void System::indexNewFuncFiles() {
+        while (funcImportIndexedFiles < filePaths_.size()) {
+            const int fid = (int)funcImportIndexedFiles++;
+            const ParsedFile& pf = resolvedFiles.at(filePaths_[(size_t)fid]).parsed;
+            for (int fi = 0; fi < (int)pf.functions.size(); ++fi) {
+                const FunctionDecl& fn = pf.functions[(size_t)fi];
+                if (fn.parentFunc >= 0) continue;
+                if (fn.segment.empty()) {
+                    funcImportTopIndex.emplace(pf.stem + '\x1f' + fn.name, std::make_pair(fid, fi));
+                } else {
+                    funcImportSegIndex.emplace(fn.segment + '\x1f' + fn.name, std::make_pair(fid, fi));
+                }
+            }
+        }
+    }
+
     bool System::processImportStep(ResolvedFile& file, const Action& request, ImportPending& pending,
                                    std::filesystem::path& depCanon, Location& depLocation) {
         pending = ImportPending{};
@@ -231,8 +247,7 @@ namespace rp::modules {
                 validatePublicChain(prefix, request.location, request.segment);
                 // 同段多文件时把声明了该根模块的候选文件全部加载（ensure 定位成功即停，
                 // 定义函数的那份文件可能尚未加载）；加载失败的候选跳过，最终找不到仍报错
-                const DirectoryFacts& facts = directoryFacts(directory);
-                const auto roots = scanDirectoryRoots(facts.entries, interfaceIndex);
+                const auto& roots = directoryRoots(directory);
                 const auto rit = roots.find(prefix[0]);
                 if (rit != roots.end()) {
                     for (const std::filesystem::path& cand : rit->second) {
@@ -255,22 +270,17 @@ namespace rp::modules {
                     pending.deps = {cand};
                 }
             }
-            // 找定义：段落函数优先于同名文件顶层函数（文件模块）
+            // 找定义：段落函数优先于同名文件顶层函数（文件模块）。增量索引与旧双重
+            // 线性扫描逐项一致（加载序首次命中优先，段落遍在文件顶层遍之前）。
+            indexNewFuncFiles();
             int foundFile = -1, foundFunc = -1;
-            for (int pass = 0; pass < 2 && foundFile < 0; ++pass) {
-                for (int fid2 = 0; fid2 < (int)filePaths_.size() && foundFile < 0; ++fid2) {
-                    const ParsedFile& pf = resolvedFiles.at(filePaths_[(size_t)fid2]).parsed;
-                    for (int fi2 = 0; fi2 < (int)pf.functions.size(); ++fi2) {
-                        const FunctionDecl& fn = pf.functions[(size_t)fi2];
-                        if (fn.parentFunc >= 0 || fn.name != fname) continue;
-                        const bool hit = pass == 0 ? (namedPrefix && fn.segment == prefixDotted)
-                                                   : (prefix.size() == 1 && fn.segment.empty() && pf.stem == prefix[0]);
-                        if (hit) {
-                            foundFile = fid2;
-                            foundFunc = fi2;
-                        }
-                    }
-                }
+            if (namedPrefix) {
+                const auto it = funcImportSegIndex.find(prefixDotted + '\x1f' + fname);
+                if (it != funcImportSegIndex.end()) { foundFile = it->second.first; foundFunc = it->second.second; }
+            }
+            if (foundFile < 0 && prefix.size() == 1) {
+                const auto it = funcImportTopIndex.find(prefix[0] + '\x1f' + fname);
+                if (it != funcImportTopIndex.end()) { foundFile = it->second.first; foundFunc = it->second.second; }
             }
             if (foundFile < 0) {
                 throw Error(request.location, "找不到模块 " + dotted);
@@ -397,6 +407,30 @@ namespace rp::modules {
             }
         }
 
+        // 每文件懒建索引：文件顶层名 -> 下标、(外层函数,名) -> 下标。旧实现每条裸名/
+        // 文件模块限定调用都线性扫调用方（或目标方）全部函数，万级定义即平方项。
+        // 键内嵌套名与顶层名首命中与线性扫描一致（同作用域重名已由 Parser/上一步拒绝）。
+        struct FileFuncIndex {
+            std::unordered_map<std::string, int> topByName;
+            std::unordered_map<std::string, int> nestedByParentName;
+        };
+        std::vector<std::unique_ptr<FileFuncIndex>> fileIndexes(filePaths_.size());
+        const auto fileIndex = [&](int fid) -> const FileFuncIndex& {
+            std::unique_ptr<FileFuncIndex>& slot = fileIndexes[(size_t)fid];
+            if (!slot) {
+                slot = std::make_unique<FileFuncIndex>();
+                const ParsedFile& parsed = resolvedFiles.at(filePaths_[(size_t)fid]).parsed;
+                for (int fi = 0; fi < (int)parsed.functions.size(); ++fi) {
+                    const FunctionDecl& fn = parsed.functions[(size_t)fi];
+                    if (fn.parentFunc >= 0) {
+                        slot->nestedByParentName.emplace(std::to_string(fn.parentFunc) + '\x1f' + fn.name, fi);
+                    } else if (fn.segment.empty()) {
+                        slot->topByName.emplace(fn.name, fi);
+                    }
+                }
+            }
+            return *slot;
+        };
         const auto findInModule = [&](const std::string& segmentKey, bool fileModule, int fileId, const std::string& name,
                                       int& outFile, int& outFunc) -> bool {
             if (!fileModule) {
@@ -406,16 +440,12 @@ namespace rp::modules {
                 outFunc = it->second.second;
                 return true;
             }
-            const ParsedFile& parsed = resolvedFiles.at(filePaths_[(size_t)fileId]).parsed;
-            for (int fi = 0; fi < (int)parsed.functions.size(); ++fi) {
-                const FunctionDecl& fn = parsed.functions[(size_t)fi];
-                if (fn.parentFunc < 0 && fn.segment.empty() && fn.name == name) {
-                    outFile = fileId;
-                    outFunc = fi;
-                    return true;
-                }
-            }
-            return false;
+            const FileFuncIndex& idx = fileIndex(fileId);
+            const auto it = idx.topByName.find(name);
+            if (it == idx.topByName.end()) return false;
+            outFile = fileId;
+            outFunc = it->second;
+            return true;
         };
 
         for (int fid = 0; fid < (int)filePaths_.size(); ++fid) {
@@ -486,13 +516,11 @@ namespace rp::modules {
                 } else {
                     // ---- 裸名调用：内层函数作用域 -> 段落作用域 -> 本文件顶层 -> 函数导入绑定 ----
                     bool found = false;
+                    const FileFuncIndex& callerIndex = fileIndex(fid);
                     for (int anc = call.enclosingFunc; anc >= 0 && !found;) {
-                        for (int fi = 0; fi < (int)callerParsed.functions.size(); ++fi) {
-                            const FunctionDecl& fn = callerParsed.functions[(size_t)fi];
-                            if (fn.parentFunc == anc && fn.name == fname) {
-                                outFile = fid; outFunc = fi; found = true; viaLocal = true;
-                                break;
-                            }
+                        const auto nit = callerIndex.nestedByParentName.find(std::to_string(anc) + '\x1f' + fname);
+                        if (nit != callerIndex.nestedByParentName.end()) {
+                            outFile = fid; outFunc = nit->second; found = true; viaLocal = true;
                         }
                         if (!found) anc = callerParsed.functions[(size_t)anc].parentFunc;
                     }
@@ -503,12 +531,9 @@ namespace rp::modules {
                         }
                     }
                     if (!found) {
-                        for (int fi = 0; fi < (int)callerParsed.functions.size(); ++fi) {
-                            const FunctionDecl& fn = callerParsed.functions[(size_t)fi];
-                            if (fn.parentFunc < 0 && fn.segment.empty() && fn.name == fname) {
-                                outFile = fid; outFunc = fi; found = true; viaLocal = true;
-                                break;
-                            }
+                        const auto tit = callerIndex.topByName.find(fname);
+                        if (tit != callerIndex.topByName.end()) {
+                            outFile = fid; outFunc = tit->second; found = true; viaLocal = true;
                         }
                     }
                     if (!found) {

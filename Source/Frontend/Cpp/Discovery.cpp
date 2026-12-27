@@ -18,6 +18,14 @@ namespace rp::modules {
         return directoryFactsCache.emplace(key, std::move(facts)).first->second;
     }
 
+    const std::map<std::string, std::vector<std::filesystem::path>>& System::directoryRoots(const std::filesystem::path& directory) {
+        const std::string key = directory.empty() ? std::string(".") : directory.lexically_normal().string();
+        const auto found = directoryRootsCache.find(key);
+        if (found != directoryRootsCache.end()) return found->second;
+        const DirectoryFacts& facts = directoryFacts(directory);
+        return directoryRootsCache.emplace(key, scanDirectoryRoots(facts.entries, interfaceIndex)).first->second;
+    }
+
     const std::unordered_set<std::string>& System::directoryFileNames(const std::filesystem::path& directory) {
         const std::string key = directory.empty() ? std::string(".") : directory.lexically_normal().string();
         const auto found = directoryFileNamesCache.find(key);
@@ -106,6 +114,7 @@ namespace rp::modules {
         // 加载失败的条目不越过游标：下次仍会重试该文件（与旧每次重扫重试语义一致），
         // 其后已加载的条目由 count 跳过——失败文件存在时多次 import 本就要反复重试解析，
         // 不在优化范围内。游标只在本次 tryFiles 扫过连续已加载前缀后推进。
+        bool loadAttempted = false;  // 本轮 tryFiles 是否真正发起过 loadParsed（区分映射不准与 parts 非模块）
         auto tryFiles = [&](const std::vector<std::filesystem::path>& files, size_t& cursor) {
             size_t pending = cursor;
             const auto finish = [&](bool ok) {
@@ -117,6 +126,7 @@ namespace rp::modules {
                 if (file == fromFile || resolvedFiles.count(file)) {
                     if (idx == pending) ++pending;
                 } else {
+                    loadAttempted = true;
                     try {
                         loadParsed(file, location, file.lexically_normal().string());
                         if (idx == pending) ++pending;
@@ -141,6 +151,16 @@ namespace rp::modules {
                 return false;
             }
             if (tryFiles(rit->second, mapped->second.rootCursors[parts[0]])) { if (nodeOut) *nodeOut = named_.lookup(parts); return true; }
+            if (!loadAttempted && !failure) {
+                // 候选文件全已加载且无加载失败：映射对该根名准确，parts 只是不是模块
+                // （如函数导入探路的末段函数名）——直接返回，不作废映射、不重扫整目录。
+                if (haveLeaf) {
+                    attachModuleFile(joinParts(parts, parts.size()), leaf);
+                    if (nodeOut) *nodeOut = named_.lookup(parts);
+                    return true;
+                }
+                return false;
+            }
             directoryMaps.erase(mapped);  // 映射与实际不符（如 stat 未变的内容替换）：作废后重扫一次
         }
         if (!rebuilt) {
