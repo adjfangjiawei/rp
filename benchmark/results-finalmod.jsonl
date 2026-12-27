@@ -1,0 +1,280 @@
+[
+ {
+  "case": "deep_nesting_10",
+  "group": "deep_nesting",
+  "scale": 10,
+  "mode": "compile",
+  "nodes": 1,
+  "edges": 10,
+  "source_bytes": 111,
+  "depth": 10,
+  "seconds": 0.057453,
+  "runs": [
+   {
+    "seconds": 0.060753,
+    "exit_code": 0,
+    "outcome": "success",
+    "message": ""
+   },
+   {
+    "seconds": 0.055299,
+    "exit_code": 0,
+    "outcome": "success",
+    "message": ""
+   },
+   {
+    "seconds": 0.057453,
+    "exit_code": 0,
+    "outcome": "success",
+    "message": ""
+   }
+  ],
+  "outcome": "success",
+  "exit_code": 0,
+  "message": ""
+ },
+ {
+  "case": "deep_nesting_100",
+  "group": "deep_nesting",
+  "scale": 100,
+  "mode": "compile",
+  "nodes": 1,
+  "edges": 100,
+  "source_bytes": 1101,
+  "depth": 100,
+  "seconds": 0.062387,
+  "runs": [
+   {
+    "seconds": 0.062387,
+    "exit_code": 0,
+    "outcome": "success",
+    "message": ""
+   },
+   {
+    "seconds": 0.078191,
+    "exit_code": 0,
+    "outcome": "success",
+    "message": ""
+   },
+   {
+    "seconds": 0.061114,
+    "exit_code": 0,
+    "outcome": "success",
+    "message": ""
+   }
+  ],
+  "outcome": "success",
+  "exit_code": 0,
+  "message": ""
+ },
+ {
+  "case": "deep_nesting_1000",
+  "group": "deep_nesting",
+  "scale": 1000,
+  "mode": "compile",
+  "nodes": 1,
+  "edges": 1000,
+  "source_bytes": 11001,
+  "depth": 1000,
+  "seconds": 0.08532,
+  "runs": [
+   {
+    "seconds": 0.085953,
+    "exit_code": 0,
+    "outcome": "success",
+    "message": ""
+   },
+   {
+    "seconds": 0.08532,
+    "exit_code": 0,
+    "outcome": "success",
+    "message": ""
+   },
+   {
+    "seconds": 0.084711,
+    "exit_code": 0,
+    "outcome": "success",
+    "message": ""
+   }
+  ],
+  "outcome": "success",
+  "exit_code": 0,
+  "message": ""
+ },
+ {
+  "case": "deep_nesting_5000",
+  "group": "deep_nesting",
+  "scale": 5000,
+  "mode": "compile",
+  "nodes": 1,
+  "edges": 5000,
+  "source_bytes": 55001,
+  "depth": 5000,
+  "seconds": 0.127484,
+  "runs": [
+   {
+    "seconds": 0.127484,
+    "exit_code": 0,
+    "outcome": "success",
+    "message": ""
+   }
+  ],
+  "outcome": "success",
+  "exit_code": 0,
+  "message": ""
+ },
+ {
+  "case": "deep_nesting_10000",
+  "group": "deep_nesting",
+  "scale": 10000,
+  "mode": "compile",
+  "nodes": 1,
+  "edges": 10000,
+  "source_bytes": 110001,
+  "depth": 10000,
+  "seconds": 0.174393,
+  "runs": [
+   {
+    "seconds": 0.174393,
+    "exit_code": 0,
+    "outcome": "success",
+    "message": ""
+   }
+  ],
+  "outcome": "success",
+  "exit_code": 0,
+  "message": ""
+ },
+ {
+  "case": "deep_nesting_20000",
+  "group": "deep_nesting",
+  "scale": 20000,
+  "mode": "compile",
+  "nodes": 1,
+  "edges": 20000,
+  "source_bytes": 220001,
+  "depth": 20000,
+  "seconds": 0.350962,
+  "runs": [
+   {
+    "seconds": 0.350962,
+    "exit_code": 0,
+    "outcome": "success",
+    "message": ""
+   }
+  ],
+  "outcome": "success",
+  "exit_code": 0,
+  "message": ""
+ },
+ {
+  "case": "deep_nesting_50000",
+  "group": "deep_nesting",
+  "scale": 50000,
+  "mode": "compile",
+  "nodes": 1,
+  "edges": 50000,
+  "source_bytes": 550001,
+  "depth": 50000,
+  "seconds": 0.499039,
+  "runs": [
+   {
+    "seconds": 0.499039,
+    "exit_code": 0,
+    "outcome": "success",
+    "message": ""
+   }
+  ],
+  "outcome": "success",
+  "exit_code": 0,
+  "message": ""
+ },
+ {
+  "case": "deep_nesting_100000",
+  "group": "deep_nesting",
+  "scale": 100000,
+  "mode": "compile",
+  "nodes": 1,
+  "edges": 100000,
+  "source_bytes": 1100001,
+  "depth": 100000,
+  "seconds": 0.91561,
+  "runs": [
+   {
+    "seconds": 0.91561,
+    "exit_code": 0,
+    "outcome": "success",
+    "message": ""
+   }
+  ],
+  "outcome": "success",
+  "exit_code": 0,
+  "message": ""
+ },
+ {
+  "case": "deep_nesting_500000",
+  "group": "deep_nesting",
+  "scale": 500000,
+  "mode": "compile",
+  "nodes": 1,
+  "edges": 500000,
+  "source_bytes": 5500001,
+  "depth": 500000,
+  "seconds": 4.722204,
+  "runs": [
+   {
+    "seconds": 4.722204,
+    "exit_code": 0,
+    "outcome": "success",
+    "message": ""
+   }
+  ],
+  "outcome": "success",
+  "exit_code": 0,
+  "message": ""
+ },
+ {
+  "case": "deep_named_1000",
+  "group": "deep_nesting_named",
+  "scale": 1000,
+  "mode": "compile",
+  "nodes": 1,
+  "edges": 1000,
+  "source_bytes": 13891,
+  "depth": 1000,
+  "seconds": 0.080673,
+  "runs": [
+   {
+    "seconds": 0.080673,
+    "exit_code": 0,
+    "outcome": "success",
+    "message": ""
+   }
+  ],
+  "outcome": "success",
+  "exit_code": 0,
+  "message": ""
+ },
+ {
+  "case": "deep_named_10000",
+  "group": "deep_nesting_named",
+  "scale": 10000,
+  "mode": "compile",
+  "nodes": 1,
+  "edges": 10000,
+  "source_bytes": 148891,
+  "depth": 10000,
+  "seconds": 0.151415,
+  "runs": [
+   {
+    "seconds": 0.151415,
+    "exit_code": 0,
+    "outcome": "success",
+    "message": ""
+   }
+  ],
+  "outcome": "success",
+  "exit_code": 0,
+  "message": ""
+ }
+]

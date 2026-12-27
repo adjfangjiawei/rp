@@ -4,6 +4,7 @@
 #include "Pipeline.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -33,25 +34,55 @@ namespace rp::cli {
 
         const std::vector<fs::path> order = system.linkOrder();
         if (options.scan) {
+            // 整表先拼进一缓冲一次写出：逐行 cout 插入符在深嵌套单文件（输出量 = O(总名长)）
+            // 下为可见常数开销（deep10000 scan 实测 6.25s 中输出路径占绝大部分）；
+            // 缓冲拼接为 memcpy 级，输出字节不变。
+            std::string out;
             for (const fs::path& path : order) {
-                std::cout << "file " << path.string() << '\n';
+                out += "file ";
+                out += path.string();
+                out += '\n';
                 std::vector<fs::path> deps = system.sortedDirectDepPaths(path);
-                for (const fs::path& dep : deps) std::cout << "depends-on " << dep.string() << '\n';
-                std::cout << "cache-key " << path.string() << ' ' << system.cacheKey(path) << '\n';
+                for (const fs::path& dep : deps) {
+                    out += "depends-on ";
+                    out += dep.string();
+                    out += '\n';
+                }
+                out += "cache-key ";
+                out += path.string();
+                out += ' ';
+                out += system.cacheKey(path);
+                out += '\n';
             }
             const auto& reg = system.registry();
+            std::string lastName;  // 上一行输出模块的全名单条备忘：本节点父即上节点时直接续拼
+            int lastIdx = -1;      // （深链登记序为父子相邻，免逐节点重走父链拼全名；输出量本身不变）
             for (size_t idx = 1; idx < reg.size(); ++idx) {
                 const auto& module = reg[(int)idx];
                 if (module.files.empty()) continue;  // 纯中间节点（仅导出标志/路径前缀）不输出，与旧全名表一致
-                std::cout << "module " << reg.fullName((int)idx);
+                out += "module ";
+                if (reg.parents[idx] == lastIdx) {
+                    lastName += '.';
+                    lastName += reg.segments[idx];
+                } else {
+                    lastName = reg.fullName((int)idx);
+                }
+                lastIdx = (int)idx;
+                out += lastName;
                 std::vector<fs::path> moduleFiles(module.files.begin(), module.files.end());
                 std::sort(moduleFiles.begin(), moduleFiles.end());
-                for (const fs::path& f : moduleFiles) std::cout << ' ' << f.string();
-                std::cout << '\n';
+                for (const fs::path& f : moduleFiles) {
+                    out += ' ';
+                    out += f.string();
+                }
+                out += '\n';
             }
             // 编译参数清单（扫描侧归一化，对应 Clang applyDiscoveredDependencies 写入的 compile_commands.json）：
             // 绑定本扫描文件产生时的配置（opt/target/接口版本），--from-scan 据此校验拒绝错配消费
-            std::cout << "compile-manifest " << rp::modules::configHashHex() << '\n';
+            out += "compile-manifest ";
+            out += rp::modules::configHashHex();
+            out += '\n';
+            std::fwrite(out.data(), 1, out.size(), stdout);
             return 0;
         }
         if (options.output.ends_with(".o")) {

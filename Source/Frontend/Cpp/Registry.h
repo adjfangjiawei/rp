@@ -139,10 +139,16 @@ namespace rp::modules {
         }
         // 沿父链现拼全名（单次 O(全长)：诊断/输出/表键处）
         std::string fullName(int index) const {
-            // 先收段链再正向拼接：单次 O(总段长)（旧实现逐段前置插入为 O(深度×全长)，深链时为三次方字节搬运）
+            // 先收段链再正向拼接：单次 O(总段长)（旧实现逐段前置插入为 O(深度×全长)，深链时为三次方字节搬运）。
+            // 预留总长：免逐段 append 的几何扩容拷贝（扫描输出对每节点各拼一次全名时为可见常数）。
             std::vector<std::string_view> chain;
-            for (int cur = index; cur > 0; cur = parents[(size_t)cur]) chain.push_back(segments[(size_t)cur]);
+            size_t total = 0;
+            for (int cur = index; cur > 0; cur = parents[(size_t)cur]) {
+                chain.push_back(segments[(size_t)cur]);
+                total += segments[(size_t)cur].size() + 1;
+            }
             std::string name;
+            name.reserve(total);
             for (size_t i = chain.size(); i-- > 0; ) {
                 if (i + 1 < chain.size()) name += '.';
                 name += chain[i];

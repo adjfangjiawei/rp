@@ -453,6 +453,17 @@ namespace rp::modules {
                 if (line != "records") return false;
                 if (!actionsOnly) data.modules.reserve(entries.size());
                 if (!modulesOnly) data.actions.reserve(entries.size());
+                if (!actionsOnly) {  // 函数/调用/变量三类按索引种类计数预留：免逐条 push_back 增长搬移（大文件数十万条记录时为可见份额）
+                    size_t funcCount = 0, callCount = 0, varCount = 0;
+                    for (const IndexEntry& e : entries) {
+                        if (e.kind == 2) ++funcCount;
+                        else if (e.kind == 3) ++callCount;
+                        else if (e.kind == 4) ++varCount;
+                    }
+                    data.functions.reserve(funcCount);
+                    data.calls.reserve(callCount);
+                    data.variables.reserve(varCount);
+                }
                 for (const IndexEntry& entry : entries) {  // 阶段三：按索引偏移读记录字节并验每条校验
                     if (entry.offset > size || entry.length > size - (size_t)entry.offset) return false;
                     const std::string_view record = whole.substr((size_t)entry.offset, (size_t)entry.length);

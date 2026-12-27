@@ -25,6 +25,26 @@ namespace rp::modules {
             return parts;
         }
 
+        std::string declaredFullName(const ParsedFile& parsed, size_t di) {
+            // 沿父链收集段名一次正向拼接（单条 O(全长)）：不得逐层 segment+'.'+full 重拼父名，
+            // 那是每条 O(深度 x 全长)、深链三次方字节搬运。调用方只对需要的条目
+            // （带 priority 的声明）调用，无 priority 的文件零成本。
+            std::vector<std::string_view> chain;
+            size_t total = 0;
+            for (int cur = (int)di; cur >= 0; cur = parsed.declared[(size_t)cur].parent) {
+                const std::string& seg = parsed.declared[(size_t)cur].segment;
+                chain.push_back(seg);
+                total += seg.size() + 1;
+            }
+            std::string full;
+            full.reserve(total);
+            for (size_t i = chain.size(); i-- > 0;) {
+                if (i + 1 < chain.size()) full += '.';
+                full += chain[i];
+            }
+            return full;
+        }
+
         uint64_t fnvMix(uint64_t hash, std::string_view text) {
             for (const unsigned char c : text) {
                 hash ^= c;

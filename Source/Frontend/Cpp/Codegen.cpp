@@ -281,15 +281,14 @@ namespace rp::cli {
             const std::string initSym = "rpInit$" + escapeSymbol(pf.stem) + "$h" + pathTag(pf.path);
             std::unordered_map<std::string, int> segPriority;
             bool anyPriority = false;
-            for (const rp::modules::DeclaredModule& decl : pf.declared) {
-                if (decl.priority >= 0) { anyPriority = true; break; }
-            }
-            if (anyPriority || hasTopVar) {
-                std::vector<std::string> fullNames(pf.declared.size());
-                for (size_t di = 0; di < pf.declared.size(); ++di) {
-                    const rp::modules::DeclaredModule& decl = pf.declared[di];
-                    fullNames[di] = decl.parent >= 0 ? fullNames[(size_t)decl.parent] + "." + decl.segment : decl.segment;
-                    if (decl.priority >= 0) segPriority.emplace(fullNames[di], decl.priority);
+            // 只对带 priority 的声明拼全名（沿父链 O(全长)）：全量备忘拼所有声明全名在深链
+            // 单文件下为 O(总名长)=O(深度^2) 字节；无 priority 时映射为空、keyOf 恒 INT_MAX，
+            // 与旧全量构建后空映射同果。
+            for (size_t di = 0; di < pf.declared.size(); ++di) {
+                const rp::modules::DeclaredModule& decl = pf.declared[di];
+                if (decl.priority >= 0) {
+                    anyPriority = true;
+                    segPriority.emplace(declaredFullName(pf, di), decl.priority);
                 }
             }
             const auto keyOf = [&](const std::string& segment) {

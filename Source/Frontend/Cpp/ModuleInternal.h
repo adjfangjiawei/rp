@@ -30,6 +30,7 @@ namespace rp::modules {
 
     std::string joinParts(const std::vector<std::string>& parts, size_t count);
     std::vector<std::string> splitDotted(const std::string& dotted);
+    std::string declaredFullName(const ParsedFile& parsed, size_t di);  // 单条声明沿父链一次拼全名 O(全长)
     uint64_t fnvMix(uint64_t hash, std::string_view text);
     std::string fnvHex(uint64_t hash);
     int& keyOptLevel();

@@ -25,6 +25,12 @@ namespace rp::modules {
                 out.declared.reserve(declReserve);
                 out.childArena.reserve(declReserve);
                 named.reserveForAdditional(declReserve);
+                // 记录向量同窗口预留：大文件逐条 push_back 的增长搬移与元素数同量级
+                // （VarStmt 数十万条时移动构造占解析尾部可见份额）；比例为粗估，宁少勿滥存常驻内存。
+                out.variables.reserve(declReserve / 2);
+                out.functions.reserve(declReserve / 4);
+                out.calls.reserve(declReserve / 4);
+                out.actions.reserve(declReserve / 8);
             }
         }
 

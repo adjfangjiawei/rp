@@ -80,10 +80,7 @@ namespace rp::modules {
                 for (size_t di = 0; di < parsed.declared.size(); ++di) {
                     const DeclaredModule& decl = parsed.declared[di];
                     if (decl.priority < 0) continue;
-                    std::string full = decl.segment;
-                    for (int par = decl.parent; par >= 0; par = parsed.declared[(size_t)par].parent) {
-                        full = parsed.declared[(size_t)par].segment + "." + full;
-                    }
+                    const std::string full = declaredFullName(parsed, di);  // 沿父链一次拼（勿逐层重拼父名）
                     const Location here{filePaths_[(size_t)fid].string(), decl.line, decl.col};
                     const auto [it, inserted] = seenPrio.emplace(full, PrioPrev{decl.priority, here});
                     if (!inserted && it->second.priority != decl.priority) {

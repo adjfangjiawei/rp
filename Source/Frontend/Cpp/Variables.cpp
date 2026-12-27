@@ -27,9 +27,16 @@ namespace rp::modules {
             hash = fnvMix(hash, stmt.exported ? ":1:" : ":0:");
             number.clear(); appendUint(number, (uint64_t)((stmt.colonEq ? 1u : 0u) | (stmt.shared ? 2u : 0u) | (stmt.importGlobal ? 4u : 0u) | (stmt.nameImplicit ? 8u : 0u))); hash = fnvMix(hash, number);
             hash = fnvMix(hash, ":");
-            hash = fnvMix(hash, joinParts(stmt.lhsParts, stmt.lhsParts.size()));
             hash = fnvMix(hash, ":");
-            hash = fnvMix(hash, joinParts(stmt.valueParts, stmt.valueParts.size()));
+            for (size_t pi = 0; pi < stmt.lhsParts.size(); ++pi) {  // 逐段混合与 joinParts 整串混合字节流逐字一致，免每语句两次拼串分配
+                if (pi) hash = fnvMix(hash, ".");
+                hash = fnvMix(hash, stmt.lhsParts[pi]);
+            }
+            hash = fnvMix(hash, ":");
+            for (size_t pi = 0; pi < stmt.valueParts.size(); ++pi) {
+                if (pi) hash = fnvMix(hash, ".");
+                hash = fnvMix(hash, stmt.valueParts[pi]);
+            }
             hash = fnvMix(hash, " ");
             number.clear(); appendUint(number, (uint64_t)stmt.location.line); hash = fnvMix(hash, number);
             hash = fnvMix(hash, ":");
@@ -412,13 +419,11 @@ namespace rp::modules {
             const int fid = pf.fileId;
             // 本文件段落 priority（与 Codegen 顶层排序同口径：全名 -> 显式数字）
             std::unordered_map<std::string, int> segPriority;
-            {
-                std::vector<std::string> fullNames(pf.declared.size());
-                for (size_t di = 0; di < pf.declared.size(); ++di) {
-                    const DeclaredModule& decl = pf.declared[di];
-                    fullNames[di] = decl.parent >= 0 ? fullNames[(size_t)decl.parent] + "." + decl.segment : decl.segment;
-                    if (decl.priority >= 0) segPriority.emplace(fullNames[di], decl.priority);
-                }
+            // 只对带 priority 的声明拼全名（沿父链 O(全长)）：全量备忘拼所有声明全名在深链
+            // 单文件下为 O(总名长)=O(深度^2) 字节，无 priority 时零成本。
+            for (size_t di = 0; di < pf.declared.size(); ++di) {
+                const DeclaredModule& decl = pf.declared[di];
+                if (decl.priority >= 0) segPriority.emplace(declaredFullName(pf, di), decl.priority);
             }
             const auto prioOf = [&](const std::string& segment) {
                 const auto it = segPriority.find(segment);

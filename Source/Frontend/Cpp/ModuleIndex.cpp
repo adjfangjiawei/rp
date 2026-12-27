@@ -59,12 +59,30 @@ namespace rp::modules {
         }
         std::vector<std::string> names;
         names.push_back(parsed.stem);  // 文件模块名（与 loadParsed 的 loadedByStem 同口径）
-        for (size_t di = 0; di < parsed.declared.size(); ++di) {
-            std::string full = parsed.declared[di].segment;
-            for (int par = parsed.declared[di].parent; par >= 0; par = parsed.declared[(size_t)par].parent) {
-                full = parsed.declared[(size_t)par].segment + "." + full;
+        {
+            // 全名沿父链备忘拼接（父下标恒小于子下标，声明按打开序追加）：逐节点回溯父链重拼
+            // 为每名 O(深度^2) 字符搬运，深链单文件下即三次方（deep_nesting 实测）。
+            // 超过上限的全名不登记：索引行长与全表体积随总名长增长，深链必爆（数十万级
+            // 名单行即 MB 级）；查找未命中时 Discovery 回落目录发现（指纹/持久映射），
+            // 语义不变，仅加速路径不覆盖该名。
+            static constexpr size_t kMaxIndexedNameLen = 2048;
+            std::vector<std::string> fullNames(parsed.declared.size());
+            std::vector<char> tooLong(parsed.declared.size(), 0);
+            for (size_t di = 0; di < parsed.declared.size(); ++di) {
+                const DeclaredModule& decl = parsed.declared[di];
+                if (decl.parent >= 0) {
+                    const size_t par = (size_t)decl.parent;
+                    if (tooLong[par] || fullNames[par].size() + 1 + decl.segment.size() > kMaxIndexedNameLen) {
+                        tooLong[di] = 1;
+                        continue;
+                    }
+                    fullNames[di] = fullNames[par] + "." + decl.segment;
+                } else {
+                    if (decl.segment.size() > kMaxIndexedNameLen) { tooLong[di] = 1; continue; }
+                    fullNames[di] = decl.segment;
+                }
+                names.push_back(fullNames[di]);
             }
-            names.push_back(full);
         }
         std::sort(names.begin(), names.end());
         names.erase(std::unique(names.begin(), names.end()), names.end());
