@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <functional>
 #include <optional>
 #include <string_view>
@@ -161,10 +162,86 @@ namespace rp::modules {
             return true;
         }
 
+        // 建目录备忘：同一目录单进程只 create_directories 一次（慢 FS 上逐文件检查父目录是显著元数据开销，
+        // <1000 模块 tmpfs 冷编译 0.47s vs JuiceFS 12.6s 的差距主要来自此类逐文件元数据往返）
+        void ensureDirectory(const std::filesystem::path& dir) {
+            if (dir.empty()) return;
+            static std::mutex mutex;
+            static std::unordered_set<std::string> ensured;
+            const std::string key = dir.string();
+            {
+                std::lock_guard<std::mutex> guard(mutex);
+                if (ensured.count(key)) return;
+            }
+            std::error_code error;
+            std::filesystem::create_directories(dir, error);
+            std::lock_guard<std::mutex> guard(mutex);
+            ensured.insert(key);
+        }
+
+        // 目录级共享咨询锁：同目录单进程复用同一 fd（open 只一次）+ 进程内互斥串行化短临界区，
+        // flock 仍保证进程间互斥。逐文件 FileLock 的建目录检查/open/flock/close 在慢 FS 上每文件
+        // 数毫秒，十万文件冷加载时是主要开销；此处临界区只包字节落盘，故可粗粒度按目录共享
+        struct SharedDirLock {
+            std::mutex mutex;
+            int fd = -1;
+        };
+        std::shared_ptr<SharedDirLock> dirLockFor(const std::filesystem::path& dir) {
+            static std::mutex mapMutex;
+            static std::unordered_map<std::string, std::shared_ptr<SharedDirLock>> locks;
+            std::lock_guard<std::mutex> guard(mapMutex);
+            auto& slot = locks[dir.string()];
+            if (!slot) {
+                slot = std::make_shared<SharedDirLock>();
+                ensureDirectory(dir);
+                slot->fd = ::open((dir / ".rp-dir.lock").c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0644);
+                if (slot->fd < 0)
+                    throw std::runtime_error("不能建立缓存目录锁 " + dir.string() + "：" + std::strerror(errno));
+            }
+            return slot;
+        }
+        struct DirLockGuard {
+            std::shared_ptr<SharedDirLock> lock;
+            explicit DirLockGuard(const std::filesystem::path& dir) : lock(dirLockFor(dir)) {
+                lock->mutex.lock();
+                if (::flock(lock->fd, LOCK_EX) != 0) {
+                    const int saved = errno;
+                    lock->mutex.unlock();
+                    lock.reset();
+                    throw std::runtime_error("不能建立缓存目录锁 " + dir.string() + "：" + std::strerror(saved));
+                }
+            }
+            ~DirLockGuard() {
+                if (lock) {
+                    ::flock(lock->fd, LOCK_UN);
+                    lock->mutex.unlock();
+                }
+            }
+            DirLockGuard(const DirLockGuard&) = delete;
+            DirLockGuard& operator=(const DirLockGuard&) = delete;
+        };
+
+        // 裸 fd 直写整文件（调用方已持锁串行化写者；撕裂只会被读侧校验拒绝并触发重写）
+        bool writeFileDirect(const std::filesystem::path& path, const std::string& content) {
+            const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+            if (fd < 0) return false;
+            size_t done = 0;
+            while (done < content.size()) {
+                const ssize_t part = ::write(fd, content.data() + done, content.size() - done);
+                if (part <= 0) {
+                    ::close(fd);
+                    return false;
+                }
+                done += (size_t)part;
+            }
+            ::close(fd);
+            return true;
+        }
+
         // 调用方须已持 FileLock(path + ".lock")；临时文件带 pid+计数，rename 原子替换
         bool writeAtomicUnlocked(const std::filesystem::path& path, const std::string& content) {
+            ensureDirectory(path.parent_path());
             std::error_code error;
-            std::filesystem::create_directories(path.parent_path(), error);
             static std::atomic<unsigned long long> counter{0};
             const std::filesystem::path temp(path.string() + ".tmp." + std::to_string(::getpid()) + "." +
                                              std::to_string(counter.fetch_add(1)));
@@ -197,29 +274,15 @@ namespace rp::modules {
             }
         }
 
-        // 接口配对落盘（v8 .rpmod+.bnd）：单锁临界区内先原子写 .rpmod、再直写 .bnd。
-        // 写者由同一把锁串行化（锁名取自 .rpmod 路径，配对写方纪律一致）；直写省临时文件+rename
-        // 一轮（双写各付一轮锁+临时文件在 chain 十万文件冷扫描曾测 +2.6s 退化）。撕裂的 .bnd
-        // 只会被读侧逐条校验拒绝并触发重解析重写（索引在 resolve 结束才落盘，不会先指向坏文件）。
+        // 接口配对落盘（v8 .rpmod+.bnd）：目录共享锁临界区内两文件直写。
+        // 写者由同一目录锁串行化（进程内互斥 + 进程间 flock，纪律一致）；直写省逐文件开锁、
+        // 临时文件与 rename 的元数据往返。撕裂文件只会被读侧逐条校验拒绝并触发重解析重写
+        // （索引在 resolve 结束才落盘，不会先指向坏文件）。
         bool writeInterfacePair(const std::filesystem::path& rpmodPath, const std::string& rpmodText,
                                 const std::filesystem::path& bndPath, const std::string& bndText) {
             try {
-                FileLock lock(rpmodPath.string() + ".lock");
-                if (!writeAtomicUnlocked(rpmodPath, rpmodText)) return false;
-                // .bnd 裸 fd 直写（十万文件级冷扫描下省去 iostream 开流成本，实测约 0.3s 量级）
-                const int fd = ::open(bndPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
-                if (fd < 0) return false;
-                size_t done = 0;
-                while (done < bndText.size()) {
-                    const ssize_t part = ::write(fd, bndText.data() + done, bndText.size() - done);
-                    if (part <= 0) {
-                        ::close(fd);
-                        return false;
-                    }
-                    done += (size_t)part;
-                }
-                ::close(fd);
-                return true;
+                DirLockGuard lock(rpmodPath.parent_path());
+                return writeFileDirect(rpmodPath, rpmodText) && writeFileDirect(bndPath, bndText);
             } catch (...) {
                 return false;
             }
@@ -945,8 +1008,7 @@ namespace rp::modules {
     }
 
     FileLock::FileLock(const std::filesystem::path& lockPath) {
-        std::error_code error;
-        if (lockPath.has_parent_path()) std::filesystem::create_directories(lockPath.parent_path(), error);
+        if (lockPath.has_parent_path()) ensureDirectory(lockPath.parent_path());
         fd = ::open(lockPath.c_str(), O_CREAT | O_RDWR, 0644);
         if (fd < 0 || ::flock(fd, LOCK_EX) != 0) {
             const int saved = errno;

@@ -79,36 +79,64 @@ namespace {
         return (int)std::min<long long>(std::max<long long>(jobs, 1), 64);
     }
 
-    // 把一个模块对象编入缓存：每输出咨询锁内编译到同目录临时文件再 rename，
-    // 锁内复查命中，并发双写只产出一份完整对象，半成品永不被命中。
+    // 把一个模块对象编入缓存。进程内按 (IR 文本, 优化级) 去重（备忘只在代表对象 rename 落盘后
+    // 登记，内容不可变故复制/硬链接安全）；备忘命中走无锁快路径：同目录硬链接一次元数据操作原子
+    // 呈现目标，失败回退临时文件复制+rename。未命中才取每输出咨询锁，锁内复查命中再编译到临时
+    // 文件 rename，并发双写只产出一份完整对象、半成品永不被命中。慢 FS 上逐对象开锁/建目录检查
+    // 是千级模块冷编译的主要开销（JuiceFS 实测占九成以上），故快路径不取文件锁。
     void compileCachedObject(const std::string& ir, const std::filesystem::path& object, int level) {
         namespace fs = std::filesystem;
-        rp::modules::FileLock lock(fs::path(object.string() + ".lock"));
         std::error_code error;
-        if (fs::exists(object, error)) return;
-        // 进程内按 (IR 文本, 优化级) 去重：相同 IR 本进程已编好时复制其对象字节，
-        // 代替重复调用 LLVM 编译（空模块场景上万模块 IR 全同，冷编译由逐个编变为编一次+复制；
-        // 目标三元组由进程环境决定，同一进程内恒定）。代表对象只在其 rename 落盘后登记，
-        // 登记后内容不可变（缓存文件一经生成不再修改），故复制安全；备忘锁只短持、不嵌套
-        // 获取文件锁的反序（文件锁已在上，本函数只在此处短取备忘锁后即放）。
         static std::mutex memoMutex;
         static std::unordered_map<std::string, fs::path> compiledByIr;
         const std::string memoKey = ir + "\x1f" + std::to_string(level);
+        static std::atomic<unsigned long long> counter{0};
+        const auto tempFor = [&]() {
+            return fs::path(object.string() + ".tmp." + std::to_string(::getpid()) + "." +
+                            std::to_string(counter.fetch_add(1)));
+        };
+        const auto copyRepresentative = [&](const fs::path& representative) {
+            fs::create_hard_link(representative, object, error);
+            if (!error) return;
+            error.clear();
+            if (fs::exists(object, error)) return;  // 并发者已建好（同一字节内容）
+            const fs::path temp = tempFor();
+            try {
+                fs::copy_file(representative, temp, error);
+                if (error) throw std::runtime_error("不能复制缓存对象 " + representative.string() + "：" + error.message());
+                fs::rename(temp, object, error);
+                if (error) throw std::runtime_error("不能写入缓存对象 " + object.string() + "：" + error.message());
+            } catch (...) {
+                std::error_code ignored;
+                fs::remove(temp, ignored);
+                throw;
+            }
+        };
         fs::path representative;
         {
             std::lock_guard<std::mutex> guard(memoMutex);
             const auto it = compiledByIr.find(memoKey);
             if (it != compiledByIr.end()) representative = it->second;
         }
-        static std::atomic<unsigned long long> counter{0};
-        const fs::path temp(object.string() + ".tmp." + std::to_string(::getpid()) + "." + std::to_string(counter.fetch_add(1)));
+        if (!representative.empty()) {
+            copyRepresentative(representative);  // 硬链接成败自带存在性判定, 免先 stat
+            return;
+        }
+        if (fs::exists(object, error)) return;  // 已缓存对象免锁返回(rename 原子发布, 存在即完整)
+        rp::modules::FileLock lock(fs::path(object.string() + ".lock"));
+        if (fs::exists(object, error)) return;
+        {
+            std::lock_guard<std::mutex> guard(memoMutex);
+            const auto it = compiledByIr.find(memoKey);
+            if (it != compiledByIr.end()) representative = it->second;
+        }
+        if (!representative.empty()) {
+            copyRepresentative(representative);
+            return;
+        }
+        const fs::path temp = tempFor();
         try {
-            if (!representative.empty()) {
-                fs::copy_file(representative, temp, error);
-                if (error) throw std::runtime_error("不能复制缓存对象 " + representative.string() + "：" + error.message());
-            } else {
-                rp::backend::compile(ir, temp, level);
-            }
+            rp::backend::compile(ir, temp, level);
             fs::rename(temp, object, error);
             if (error) throw std::runtime_error("不能写入缓存对象 " + object.string() + "：" + error.message());
         } catch (...) {
@@ -116,7 +144,7 @@ namespace {
             fs::remove(temp, ignored);
             throw;
         }
-        if (representative.empty()) {
+        {
             std::lock_guard<std::mutex> guard(memoMutex);
             compiledByIr.emplace(memoKey, object);  // 先到者为代表
         }
