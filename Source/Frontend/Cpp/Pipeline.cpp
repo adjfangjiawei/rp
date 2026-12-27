@@ -1,0 +1,186 @@
+// 两阶段编译管线实现：.rp 输入解析后的扫描图输出/对象构建/链接总入口（runModuleProgram），
+// 与只消费扫描映射的第二阶段（runFromScan）。构建原语见 ObjectBuild.cpp，IR 生成见 Codegen.cpp。
+
+#include "Pipeline.h"
+
+#include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+#include "Backend.h"
+#include "Codegen.h"
+#include "Module.h"
+#include "ObjectBuild.h"
+
+namespace rp::cli {
+
+    int runModuleProgram(const Options& options) {
+        namespace fs = std::filesystem;
+        rp::modules::System system;
+        // M6：优化级与目标三元组进配置/对象键（空目标取后端默认三元组，RP_TARGET 环境变量同效）；
+        // 真实代码生成接入前目标只影响键，对象字节不变。
+        system.configureKeyDimensions(options.level,
+                                      options.target.empty() ? rp::backend::defaultTargetTriple() : options.target);
+        system.addArgumentFile(options.input);
+        for (const std::string& file : options.files) system.addArgumentFile(file);
+        system.resolve();
+
+        const std::vector<fs::path> order = system.linkOrder();
+        if (options.scan) {
+            for (const fs::path& path : order) {
+                std::cout << "file " << path.string() << '\n';
+                std::vector<fs::path> deps = system.sortedDirectDepPaths(path);
+                for (const fs::path& dep : deps) std::cout << "depends-on " << dep.string() << '\n';
+                std::cout << "cache-key " << path.string() << ' ' << system.cacheKey(path) << '\n';
+            }
+            const auto& reg = system.registry();
+            for (size_t idx = 1; idx < reg.size(); ++idx) {
+                const auto& module = reg[(int)idx];
+                if (module.files.empty()) continue;  // 纯中间节点（仅导出标志/路径前缀）不输出，与旧全名表一致
+                std::cout << "module " << reg.fullName((int)idx);
+                std::vector<fs::path> moduleFiles(module.files.begin(), module.files.end());
+                std::sort(moduleFiles.begin(), moduleFiles.end());
+                for (const fs::path& f : moduleFiles) std::cout << ' ' << f.string();
+                std::cout << '\n';
+            }
+            // 编译参数清单（扫描侧归一化，对应 Clang applyDiscoveredDependencies 写入的 compile_commands.json）：
+            // 绑定本扫描文件产生时的配置（opt/target/接口版本），--from-scan 据此校验拒绝错配消费
+            std::cout << "compile-manifest " << rp::modules::configHashHex() << '\n';
+            return 0;
+        }
+        if (options.output.ends_with(".o")) {
+            if (order.size() != 1) throw std::runtime_error("多个模块不能只编译成一个目标文件，请输出 .so 或可执行程序");
+            rp::backend::compile(moduleIr(), options.output, options.level);
+            return 0;
+        }
+        const fs::path cache = rp::modules::cacheDirectory();
+        std::error_code error;
+        fs::create_directories(cache, error);
+        std::vector<ObjectItem> items;
+        for (const fs::path& path : order) {
+            items.push_back({path, system.file(path).parsed.stem, cache / (system.cacheKey(path) + ".o"),
+                             system.directDepPaths(path)});
+        }
+        buildCachedObjects(items, resolveJobs(options), options.level);
+        std::vector<fs::path> objects;
+        for (const ObjectItem& item : items) objects.push_back(item.object);
+        rp::backend::link(objects, options.output, options.libraries, options.output.ends_with(".so"));
+        return 0;
+    }
+
+namespace {
+
+    bool isCacheKeyText(const std::string& key) {
+        if (key.size() != 16) return false;
+        for (const char c : key) {
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+        }
+        return true;
+    }
+
+    std::string joinWords(const std::vector<std::string>& words, size_t begin, size_t end) {
+        std::string result;
+        for (size_t i = begin; i < end; ++i) {
+            if (i > begin) result += ' ';
+            result += words[i];
+        }
+        return result;
+    }
+
+    // 第二阶段：只读 --scan 写出的映射（file 顺序即链接顺序、depends-on 边、cache-key），
+    // 不打开任何 .rp 源码、不做导入解析；按映射建缓存对象后链接。映射可由不同进程在
+    // 源码已删除/不可读之后消费，对象命名仍由扫描阶段的内容键决定。
+
+}  // namespace
+
+    int runFromScan(const Options& options) {
+        namespace fs = std::filesystem;
+        std::ifstream input(options.fromScan);
+        if (!input) throw std::runtime_error("不能读取扫描映射 " + options.fromScan);
+        std::vector<fs::path> nodes;
+        std::unordered_map<fs::path, size_t> nodeIndex;
+        std::unordered_map<fs::path, std::vector<fs::path>> depsByPath;
+        std::unordered_map<fs::path, std::string> keys;
+        std::string lineText;
+        size_t lineNo = 0;
+        while (std::getline(input, lineText)) {
+            ++lineNo;
+            // 手工分段: 首词为行类型, 其后为路径(可含空格, 与旧 joinWords 拼接等价地取子串);
+            // cache-key 行末词为键。逐行 istringstream+words 分配在十万行扫描文件上开销显著。
+            const std::string_view line(lineText);
+            size_t begin = 0;
+            while (begin < line.size() && (line[begin] == ' ' || line[begin] == '\t')) ++begin;
+            if (begin >= line.size()) continue;
+            size_t kindEnd = begin;
+            while (kindEnd < line.size() && line[kindEnd] != ' ' && line[kindEnd] != '\t') ++kindEnd;
+            const std::string_view kind = line.substr(begin, kindEnd - begin);
+            size_t restBegin = kindEnd;
+            while (restBegin < line.size() && (line[restBegin] == ' ' || line[restBegin] == '\t')) ++restBegin;
+            const std::string_view rest = line.substr(restBegin);
+            const std::string where = "扫描映射第 " + std::to_string(lineNo) + " 行";
+            if (kind == "file") {
+                if (rest.empty()) throw std::runtime_error(where + "缺少文件路径");
+                const fs::path path = std::string(rest);
+                if (nodeIndex.count(path)) throw std::runtime_error(where + "重复列出文件 " + path.string());
+                nodeIndex[path] = nodes.size();
+                nodes.push_back(path);
+                depsByPath[path] = {};
+            } else if (kind == "depends-on") {
+                if (rest.empty() || nodes.empty()) throw std::runtime_error(where + "的 depends-on 没有所属文件");
+                depsByPath[nodes.back()].push_back(fs::path(std::string(rest)));
+            } else if (kind == "cache-key") {
+                size_t split = rest.rfind(' ');
+                if (split == std::string_view::npos) split = rest.rfind('\t');
+                if (split == std::string_view::npos) throw std::runtime_error(where + "缺少缓存键");
+                const std::string key(rest.substr(split + 1));
+                if (!isCacheKeyText(key)) throw std::runtime_error(where + "的缓存键不合法: " + key);
+                keys[fs::path(std::string(rest.substr(0, split)))] = key;
+            } else if (kind == "module") {
+                continue;  // 扫描阶段的模块映射在第二阶段不需要重查
+            } else if (kind == "compile-manifest") {
+                // 存在清单行时须与当前运行配置一致（旧扫描文件无此行则跳过校验，向后兼容）：
+                // 缓存键虽已内嵌配置，但账本/接口按当前配置目录装载，清单不一致意味着整批键与接口成对错位
+                const std::string manifest(rest);
+                if (!isCacheKeyText(manifest)) throw std::runtime_error(where + "的 compile-manifest 不合法: " + manifest);
+                if (manifest != rp::modules::configHashHex())
+                    throw std::runtime_error(where + "的 compile-manifest 与当前编译参数不一致，请以相同参数重新扫描");
+            } else {
+                throw std::runtime_error(where + "无法识别: " + lineText);
+            }
+        }
+        if (nodes.empty()) throw std::runtime_error("扫描映射为空");
+        for (auto& [path, deps] : depsByPath) {
+            std::sort(deps.begin(), deps.end());
+            deps.erase(std::unique(deps.begin(), deps.end()), deps.end());
+            for (const fs::path& dep : deps) {
+                if (!nodeIndex.count(dep)) throw std::runtime_error("扫描映射的 depends-on 引用了未列出的文件: " + dep.string());
+            }
+        }
+        const fs::path cache = rp::modules::cacheDirectory();
+        std::error_code error;
+        fs::create_directories(cache, error);
+        std::vector<ObjectItem> items;
+        for (const fs::path& path : nodes) {
+            const auto key = keys.find(path);
+            if (key == keys.end()) throw std::runtime_error("扫描映射缺少 cache-key: " + path.string());
+            items.push_back({path, path.stem().string(), cache / (key->second + ".o"), depsByPath[path]});
+        }
+        if (options.output.ends_with(".o")) {
+            if (items.size() != 1) throw std::runtime_error("多个模块不能只编译成一个目标文件，请输出 .so 或可执行程序");
+            rp::backend::compile(moduleIr(), options.output, options.level);
+            return 0;
+        }
+        buildCachedObjects(items, resolveJobs(options), options.level);
+        std::vector<fs::path> objects;
+        for (const ObjectItem& item : items) objects.push_back(item.object);
+        rp::backend::link(objects, options.output, options.libraries, options.output.ends_with(".so"));
+        return 0;
+    }
+
+}  // namespace rp::cli
