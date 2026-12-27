@@ -1,6 +1,6 @@
 ## 7. JSON
 
-`json a{...}` 与 `a={...}` 等价。值可以是任意表达式；`json a[...]` 是数组，`json a{...}` 的 `{}` 内也可以是单个其他 JSON。
+`json a{...}` 是 JSON 赋值的唯一正确写法，`json` 不可省略：写成 `a={...}` 不是 JSON 赋值。`json a[...]` 是数组，`json a{...}` 的 `{}` 内也可以是单个其他 JSON。里面的值按下面 7.1 的键与值形态书写（字面量、数组、`bind` 项）：
 
 ```rp
 json a{"n":1.5,"l":[1,true,null]} print a // => {"n":1.5,"l":[1,true,null]}
@@ -9,90 +9,104 @@ json a{[1,2]} print a // => [1,2]
 a="hello";json a{"old":a} print a // => {"old":"hello"}
 ```
 
-加引号的键重复时以最后一次为准。JSON 按值复制，`b=a` 之后修改 a 不影响 b。嵌套最多 1000 层。
+赋值是按值复制且彻底断绝：`b=a` 之后修改 a 不影响 b，`bind` 的部分也不例外，拷贝后的内容不再有任何绑定关系，只有具体值（见 8.5）。嵌套最多 1000 层：
+
+```rp
+json a{"x":1}
+b=a a["x"]=2 print b // => {"x":1}
+print a // => {"x":2}
+b="y" json c[b,bind b] b="z" print c // => ["y","z"]
+d=c b="w" print d // => ["y","z"]
+```
 
 ### 7.1 键名
 
-加引号的键是固定的名字。**不加引号的键取同名变量的值作为键名**，称为变量键。它是否与变量绑定，取决于变量是否早已存在：
+键只有两种形态，不再有未加引号键自动取变量值的旧写法：
 
-| 写法 | 键名 | 与变量 |
-|---|---|---|
-| `{hello:5}`，hello 在此第一次出现 | `""`（匿名键） | 由这个键声明 hello，并绑定 |
-| `{hello:5}`，hello 早已存在 | hello 当时的值 | 不绑定，之后互不影响 |
-| `{bind hello:5}` | hello 当时的值 | 绑定 |
+- **引号键**是固定文本。同一对象里重复出现时后写胜、先写的丢弃：`{"x":1,"x":2}` 实际只有一个条目 `{"x":2}`。
+- **bind 键**写 `bind <变量名>`：键文本取该变量当时的值，并与变量绑定，变量值变了键文本跟着变。多个 bind 键可以有相同文本、各成一条。
 
 ```rp
-a={hello:5} hello="x" print a // => {"x":5}
-b={hello:5} hello="y" print b // => {"x":5}
-c={bind hello:5} hello="z" print c // => {"z":5}
+json a{"x":1,"x":2} print a // => {"x":2}
+a="hello" json q{bind a:"world"} print q // => {"hello":"world"}
+a="hi" print q // => {"hi":"world"}
 ```
-
-可以有多个匿名键。变量的值是数字时，打印为文本键名。
-
-注意变量只在第一次出现时声明：循环中第二次执行 `{hello:5}` 时，hello 已经存在，不再绑定。需要每次都绑定时写 `bind`。
-
-### 7.2 `a.hello`
-
-先匹配变量键，再匹配普通键。只有与变量绑定的键，`a.hello` 才指键名，其余都指值：
-
-| a | `a.hello` 指 | 读取 | `a.hello="world"` 之后 |
-|---|---|---|---|
-| `{hello:5}`，hello 第一次出现 | **键名** | `""` | `{"world":5}` |
-| `{bind hello:5}`，hello 为 `"k"` | **键名** | `k` | `{"world":5}` |
-| `{hello:5}`，hello 早已是 `"k"` | **值** | `5` | `{"k":"world"}` |
-| `{"hello":5}` | **值** | `5` | `{"hello":"world"}` |
 
 ```rp
-a={hello:5},a.hello="world" print a // => {"world":5}
-print a.hello // => world
-print hello // => world
-print a.world // => 5
-b={hello:5},b.hello="dog" print b // => {"world":"dog"}
-c={"hello":5},c.hello="world" print c // => {"hello":"world"}
+a="" b="" json o{bind a:1,bind b:2} print o // => {"":1,"":2}
 ```
+
+变量的值是数字时，打印为文本键名。
+
+### 7.2 按键与按值访问
+
+先设 `d=3`、`a="hello"`，再写 `json q{bind a:"world","c":[1,2,bind d],"cc":"world"}`。q 的条目是：键 `"hello"`（bind 键，随 a）→ `"world"`；键 `"c"` → `[1,2,3]`；键 `"cc"` → `"world"`。按条目顺序，全部键文本是 `["hello","c","cc"]`。
+
+- `kv` 按键取对象的值，操作数可为变量或引号字符串键：`q.kv a` 与 `q.kv "hello"` 都得 `"world"`。
+- `vk` 按值反查键文本：`q.vk "world"` 得 `["hello","cc"]`（所有值等于给定值的键，按条目顺序）。值到键的反查只有 `vk` 一种写法。
+- `ks` 列出全部键文本，按条目顺序：`q.ks` 得 `["hello","c","cc"]`。
+- `v` 按键读值（键写引号文本）：`q.v"cc"` 得 `"world"`。`k` 按键读键名：`q.k"cc"` 得 `"cc"`。
+- 点后跟 bind 键的变量名或引号键，读的是键名本身：`q.a` 得 `"hello"`，`q."cc"` 得 `"cc"`。
+
+```rp
+d=3 a="hello" json q{bind a:"world","c":[1,2,bind d],"cc":"world"}
+print q.kv a // => world
+print q.kv "hello" // => world
+print q.vk "world" // => ["hello","cc"]
+print q.ks // => ["hello","c","cc"]
+print q.v"cc" // => world
+print q.k"cc" // => cc
+print q.a // => hello
+print q."cc" // => cc
+print q.v"c"[2] // => 3
+```
+
+链式也可以写：`v` 读出的值若是对象，可继续 `.v` 取下一层：
+
+```rp
+json q{"a":{"b":7}} print q.v"a".v"b" // => 7
+```
+
+访问不存在的键时，`kv`、`v`、`k` 返回错误码值（`error` 值，见第 15 节），不是缺省值；按键名读不存在的键，其结果尚待核对。
+
+改值与改键名分开写：改值用字符串下标 `a["键"]=值`，键名与绑定不变（7.3）；改键名用 `a."键"=值`（7.4）。
 
 ### 7.3 结尾的 `:` 表示改值
 
-`a.hello="world":` 总是修改值，键名不变，绑定也不变，之后可以再命名：
+`a["hello"]="world":` 总是修改值，键名不变，绑定也不变，之后可以再命名：
 
 ```rp
-a={hello:5},a.hello="world": print a // => {"":"world"}
-a.hello="kkkk" print a // => {"kkkk":"world"}
+a="hello" json q{bind a:"world"}
+q["hello"]="dog": print q // => {"hello":"dog"}
+a="hi" print q // => {"hi":"dog"}
 ```
 
 ### 7.4 `a."hello"` 总是指键名
 
 ```rp
-a={"hello":5} print a."hello" // => hello
+json a{"hello":5} print a."hello" // => hello
 a."hello"="dog" print a // => {"dog":5}
 ```
 
-键不存在时取缺省值，不会报错：读到 `""`，改名则新建一个值为 `0` 的键。
-
-```rp
-a={} print a."x"=="" // => true
-a."x"="dog" print a // => {"dog":0}
-```
-
-改成已存在的键名会报错，匿名键除外。
+按引号键重复的规则：改键名改成已有键文本时，后写胜、先写的丢弃。按键名读不存在的键的结果尚待核对。
 
 ### 7.5 嵌套、数组与新增
 
 ```rp
-a={"x":{"l":[3,4]}} print a.x.l.1 // => 4
-i=0 print a.x.l.i // => 3
-a.x.l.0↑ print a // => {"x":{"l":[4,4]}}
-a.y.z=1 print a // => {"x":{"l":[4,4]},"y":{"z":1}}
-print a.none // => 0
+json a{"x":{"l":[3,4]}}
+print a.v"x".v"l"[1] // => 4
+i=0 print a.v"x".v"l"[i] // => 3
+a["x"]["l"][0]↑ print a // => {"x":{"l":[4,4]}}
+a["y"]["z"]=1 print a // => {"x":{"l":[4,4]},"y":{"z":1}}
 ```
 
-- 读取不存在的键或数组元素得到 `0`，不会报错。
+- 按键访问不存在的键返回错误码（7.2），不是缺省值；数组元素越界读取得 `0`（7.6）。
 - 给不存在的键赋值会新增，中间缺少的部分自动创建：下一段是数字时创建数组，否则创建对象。
-- 只有路径的最后一段可能指键名，中间各段总是取值。
+- 只有路径的最后一段可能指键名（点后跟键名时），中间各段总是取值。
 
 ### 7.6 数组下标
 
-下标写作 `a[表达式]`（`[` 紧挨着 a）、`a.0` 或 `a.i`（取变量 i 的值），可以连写，如 `a[i][0].x`。
+下标写作 `a[表达式]`（`[` 紧挨着 a）、`a.0` 或 `a.i`（取变量 i 的值），可以连写，如 `a[i][0].v"x"`。
 
 直接写出的数组，第一个元素的下标是 0。下标可以是负数：第一个元素的下标总是最小的，最后一个总是最大的。给范围之外的下标赋值时，在前面或后面用 `0` 补齐，已有元素的下标不变：
 
@@ -116,5 +130,4 @@ a[k]↑ print a[k]+a["没有"] // => 6
 
 - 读取范围之外的下标得到 `0`，不改变数组。
 - 一次最多补 100 万个元素，再远则报错。
-- `b=a` 连同下标一起复制；`==` 只比较元素，不比较下标。
-
+- `b=a` 连同下标一起复制，拷贝后彻底断绝；`==` 只比较元素，不比较下标。
