@@ -54,5 +54,6 @@ namespace rp::modules {
     void writeDirectoryMapsFile(const std::map<std::filesystem::path, DirectoryMap>& maps);
     uint64_t localContentHash(const ParsedFile& parsed);
     uint64_t hashFunctionRecords(uint64_t hash, const ParsedFile& parsed);  // 函数/调用记录混合（Functions.cpp）
+    uint64_t hashVariableRecords(uint64_t hash, const ParsedFile& parsed);  // 变量记录混合（Variables.cpp）
 
 }  // namespace rp::modules

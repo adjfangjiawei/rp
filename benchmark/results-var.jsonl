@@ -1,0 +1,10 @@
+{"scenario": "vardecl100", "mode": "scan", "sec": 0.047, "rssMB": 48.4, "rc": 0, "ok": true}
+{"scenario": "vardecl100", "mode": "so", "sec": 0.102, "rssMB": 56.3, "rc": 0, "ok": true}
+{"scenario": "vardecl1000", "mode": "scan", "sec": 0.148, "rssMB": 54.3, "rc": 0, "ok": true}
+{"scenario": "vardecl1000", "mode": "so", "sec": 0.339, "rssMB": 70.6, "rc": 0, "ok": true}
+{"scenario": "vardecl5000", "mode": "scan", "sec": 1.677, "rssMB": 79.9, "rc": 0, "ok": true}
+{"scenario": "vardecl5000", "mode": "so", "sec": 2.575, "rssMB": 133.6, "rc": 0, "ok": true}
+{"scenario": "varbody10000", "mode": "scan", "sec": 0.29, "rssMB": 69.2, "rc": 0, "ok": true}
+{"scenario": "varbody10000", "mode": "so", "sec": 0.676, "rssMB": 115.1, "rc": 0, "ok": true}
+{"scenario": "varbody30000", "mode": "scan", "sec": 0.885, "rssMB": 112.3, "rc": 0, "ok": true}
+{"scenario": "varbody30000", "mode": "so", "sec": 1.958, "rssMB": 231.7, "rc": 0, "ok": true}

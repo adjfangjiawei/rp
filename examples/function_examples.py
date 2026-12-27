@@ -132,7 +132,9 @@ def main():
     scan_case('body-unresolved-nojudge', {
         'm.rp': 'f{unknown\nprint x}\n'}, ['m.rp'], 0)
     scan_case('body-stmt-ignored', {
-        'm.rp': 'f{a=1 global a=2 print a}\n'}, ['m.rp'], 0)
+        'm.rp': 'f{zzz(9) print 1}\n'}, ['m.rp'], 0)
+    scan_case('body-var-bad-value', {
+        'm.rp': 'f{a=1}\n'}, ['m.rp'], 1, '赋的值只能写')
     scan_case('body-cross-segment-unregistered-nojudge', {
         'm.rp': 'module A{f{}}\nmodule B{g{f()}}\n'}, ['m.rp'], 0)
 

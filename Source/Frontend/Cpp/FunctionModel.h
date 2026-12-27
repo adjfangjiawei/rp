@@ -18,6 +18,7 @@ namespace rp::modules {
         int parentFunc = -1;
         bool exported = false;
         Location location;
+        int blockId = 0;  // 定义所在模块代码块实例号（本文件内，变量可见性快照用，#20）
     };
 
     // 一条无参调用记录（#18）：parser 在顶层/段落顶层与函数体内扫描到的成句形态。

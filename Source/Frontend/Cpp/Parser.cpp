@@ -8,11 +8,12 @@ namespace rp::modules {
 
     namespace {
 
-    // ---------------- 语法分析（import/module 声明 + 无参函数扫描） ----------------
+    // ---------------- 语法分析（import/module 声明 + 无参函数扫描 + 变量扫描） ----------------
     // 本解析器实现 import/unimport/module 声明及其导出标记，并按 #18 识别无参函数
     // 定义（顶层/段落顶层/函数体内嵌套）与无参调用成句形态、登记进 ParsedFile；
-    // 函数体内其余内容只按括号配对扫描、不判定。带参形态不登记（未定义行为）。
-    // 变量、结构体、枚举等声明仍不在此处理（顶层出现即拒绝）。
+    // 按 #20 另扫描变量声明/赋值语句（块顶层与函数体内，见变量小节）；函数体内其余
+    // 内容只按括号配对扫描、不判定。带参形态不登记（未定义行为）。
+    // 结构体、枚举等声明仍不在此处理（顶层出现即拒绝）。
 
     class Parser {
       public:
@@ -56,6 +57,10 @@ namespace rp::modules {
                         continue;
                     }
                 }
+                if (varPatternAt(0)) {
+                    parseVarStmt(-1, stack.back().sectionPublic);
+                    continue;
+                }
                 bool exported = stack.back().sectionPublic;
                 if (isSymbol("↑")) {
                     const Token& next = peek(1);
@@ -73,7 +78,7 @@ namespace rp::modules {
                 }
                 if (scanParenCall(-1)) continue;
                 if (scanBareCall(-1, false)) continue;
-                fail(locOf(peek()), "文件里只能有 import、unimport 和 module 声明");
+                fail(locOf(peek()), "文件里只能有 import、unimport、module、函数定义、无参函数调用和变量声明/赋值");
             }
             // 子项收尾排序：按段名升序重挂链，与旧 std::map 迭代序一致（接口记录与内容哈希字节不变）
             {
@@ -121,7 +126,9 @@ namespace rp::modules {
             int nodeIndex = -1;         // 登记表节点下标（-1 为文件根）
             bool sectionPublic = false;
             size_t fullLength = 0;  // 本层全名长度，供回退时截断 currentFull
+            int blockId = 0;        // 本块实例号（#20：每出现一次 module 块递增，文件顶层为 0）
         };
+        int nextBlockId = 1;
         std::vector<Frame> stack;
         std::string currentFull;  // 当前嵌套链的全名：下行 append 段名、上行 resize 回退，避免每层重拼祖先链
         size_t pos = 0;
@@ -160,7 +167,7 @@ namespace rp::modules {
         }
         std::unordered_map<std::string, int> funcIndex;  // >=64 定义后启用（小文件线性扫免哈希开销）
         bool funcIndexReady = false;
-        int registerFunction(const std::string& name, const std::string& segment, int parent, bool exported, const Location& loc) {
+        int registerFunction(const std::string& name, const std::string& segment, int parent, bool exported, const Location& loc, int blockId) {
             if (!funcIndexReady && out.functions.size() >= 64) {
                 funcIndex.reserve(out.functions.size() * 2);
                 for (int i = 0; i < (int)out.functions.size(); ++i) {
@@ -176,7 +183,7 @@ namespace rp::modules {
                     fail(loc, "函数 '" + name + "' 已定义（此前在 " + describeLocation(out.functions[(size_t)it->second].location) + "）");
                 }
                 const int idx = (int)out.functions.size();
-                out.functions.push_back({name, segment, parent, exported, loc});
+                out.functions.push_back({name, segment, parent, exported, loc, blockId});
                 funcIndex.emplace(std::move(key), idx);
                 return idx;
             }
@@ -185,7 +192,7 @@ namespace rp::modules {
                     fail(loc, "函数 '" + name + "' 已定义（此前在 " + describeLocation(f.location) + "）");
                 }
             }
-            out.functions.push_back({name, segment, parent, exported, loc});
+            out.functions.push_back({name, segment, parent, exported, loc, blockId});
             return (int)out.functions.size() - 1;
         }
         // 顶层/段落顶层定义起点：[↑]名字{（↑ 与名字须同行；名字后直接跟 {，带参形态不在此列）
@@ -203,7 +210,7 @@ namespace rp::modules {
             if (isSymbol("↑")) ++pos;
             const Token nameTok = take();
             expectSymbol("{");
-            const int idx = registerFunction(std::string(nameTok.text), currentFull, -1, exported, locOf(nameTok));
+            const int idx = registerFunction(std::string(nameTok.text), currentFull, -1, exported, locOf(nameTok), stack.back().blockId);
             scanFunctionBody(idx);
         }
         // 带括号调用：[模块.]名字()（左括号紧挨名字、括号内为空）。带参形态（括号内非空）
@@ -292,8 +299,13 @@ namespace rp::modules {
                     const Token nameTok = take();
                     expectSymbol("{");
                     const int idx = registerFunction(std::string(nameTok.text), out.functions[(size_t)enclosing].segment,
-                                                     enclosing, defExported, locOf(nameTok));
+                                                     enclosing, defExported, locOf(nameTok), out.functions[(size_t)enclosing].blockId);
                     bodyStack.push_back({idx, 1});
+                    stmtBoundary = true;
+                    continue;
+                }
+                if (boundary && varPatternAt(0)) {
+                    parseVarStmt(enclosing, false);
                     stmtBoundary = true;
                     continue;
                 }
@@ -320,6 +332,122 @@ namespace rp::modules {
             }
         }
 
+
+        // ------- 变量声明/赋值扫描（#20） -------
+        // 形态（第 17 篇）：[↑]名字; / 名字:=值 / 名字=值 / global 名字[;|=值|:=值] /
+        // extern 名字[;|=值|:=值]（extern 只在函数体内，顶层由本小节拒绝）/ 点分写入 名字.名=值。
+        // 值只限字面量 true/false/none 与变量名（点分路径）。右值后可选一个 ';'。
+        // 归属（块变量/真全局/局部/专有）不在此判，登记后由 Variables.cpp 按处理序回填。
+        bool varPatternAt(size_t off) const {
+            size_t i = off;
+            bool arrow = false;
+            if (isSymbol("↑", i)) { arrow = true; ++i; }
+            if (peek(i).kind == Token::Word && peek(i).text == "global") return isNameAt(i + 1);
+            if (peek(i).kind == Token::Word && peek(i).text == "extern") return isNameAt(i + 1);
+            if (!isNameAt(i)) return false;
+            size_t j = i + 1;
+            while (isSymbol(".", j) && peek(j + 1).kind == Token::Word) j += 2;
+            if (isSymbol(";", j) || isSymbol("=", j)) return true;
+            if (isSymbol(":", j) && isSymbol("=", j + 1)) return true;
+            // ↑a 型导出声明（无分号、直接跟块尾/行尾）：a 初始化为 none 并导出（第 17 篇）
+            if (arrow && j == i + 1 && (isSymbol("}", j) || peek(j).kind == Token::End || peek(j).line > peek(i).line)) return true;
+            return false;
+        }
+        void parseVarValue(VarStmt& stmt) {
+            const Token& t = peek();
+            if (t.kind == Token::Word && t.text == "true") { stmt.valueKind = VarValueKind::TrueLit; ++pos; }
+            else if (t.kind == Token::Word && t.text == "false") { stmt.valueKind = VarValueKind::FalseLit; ++pos; }
+            else if (t.kind == Token::Word && t.text == "none") { stmt.valueKind = VarValueKind::NoneLit; ++pos; }
+            else if (t.kind == Token::Word) {
+                stmt.valueKind = VarValueKind::Ref;
+                stmt.valueParts.push_back(std::string(take().text));
+                while (isSymbol(".") && peek(1).kind == Token::Word) {
+                    ++pos;
+                    stmt.valueParts.push_back(std::string(take().text));
+                }
+            } else {
+                fail(locOf(t), "赋的值只能写 true、false、none 或变量名");
+            }
+            if (isSymbol(";")) ++pos;
+        }
+        void parseVarStmt(int enclosingFunc, bool exportedFlag) {
+            VarStmt stmt;
+            stmt.enclosingFunc = enclosingFunc;
+            stmt.segment = enclosingFunc >= 0 ? out.functions[(size_t)enclosingFunc].segment : currentFull;
+            stmt.blockId = enclosingFunc >= 0 ? out.functions[(size_t)enclosingFunc].blockId : stack.back().blockId;
+            stmt.location = locOf(peek());
+            if (isSymbol("↑")) { stmt.exported = true; ++pos; } else stmt.exported = exportedFlag;
+            const bool atTop = enclosingFunc < 0;
+            if (isWord("global")) {
+                ++pos;
+                if (!isNameAt(0)) fail(locOf(peek()), "global 后应为变量名");
+                stmt.name = std::string(take().text);
+                stmt.lhsParts.push_back(stmt.name);
+                if (isSymbol(":")) {
+                    ++pos;
+                    expectSymbol("=");
+                    stmt.form = VarForm::GlobalAssign;
+                    stmt.colonEq = true;
+                    parseVarValue(stmt);
+                } else if (isSymbol("=")) {
+                    ++pos;
+                    stmt.form = VarForm::GlobalAssign;
+                    parseVarValue(stmt);
+                } else {
+                    stmt.form = VarForm::GlobalSemi;
+                    if (isSymbol(";")) ++pos;
+                }
+            } else if (isWord("extern")) {
+                const Location at = locOf(peek());
+                ++pos;
+                if (!isNameAt(0)) fail(locOf(peek()), "extern 后应为变量名");
+                if (atTop) fail(at, "extern 只能在函数体内声明");
+                stmt.name = std::string(take().text);
+                stmt.lhsParts.push_back(stmt.name);
+                if (isSymbol(":")) {
+                    ++pos;
+                    expectSymbol("=");
+                    stmt.form = VarForm::ExternAssign;
+                    stmt.colonEq = true;
+                    parseVarValue(stmt);
+                } else if (isSymbol("=")) {
+                    ++pos;
+                    stmt.form = VarForm::ExternAssign;
+                    parseVarValue(stmt);
+                } else {
+                    stmt.form = VarForm::ExternDecl;
+                    if (isSymbol(";")) ++pos;
+                }
+            } else {
+                stmt.lhsParts.push_back(std::string(take().text));
+                while (isSymbol(".") && peek(1).kind == Token::Word) {
+                    ++pos;
+                    stmt.lhsParts.push_back(std::string(take().text));
+                }
+                stmt.name = stmt.lhsParts.back();
+                if (isSymbol(":")) {
+                    ++pos;
+                    expectSymbol("=");
+                    if (stmt.lhsParts.size() > 1) fail(stmt.location, "真全局声明只能写简单变量名");
+                    stmt.form = VarForm::ColonEq;
+                    stmt.colonEq = true;
+                    parseVarValue(stmt);
+                } else if (isSymbol("=")) {
+                    ++pos;
+                    stmt.form = VarForm::Assign;
+                    parseVarValue(stmt);
+                } else if (isSymbol(";")) {
+                    ++pos;
+                    if (stmt.lhsParts.size() > 1) fail(stmt.location, "变量声明只能写简单变量名");
+                    stmt.form = VarForm::DeclSemi;
+                } else {
+                    // ↑a 型：无分号导出声明
+                    if (stmt.lhsParts.size() > 1) fail(stmt.location, "变量声明只能写简单变量名");
+                    stmt.form = VarForm::DeclSemi;
+                }
+            }
+            out.variables.push_back(std::move(stmt));
+        }
 
         // ------- 各声明 -------
         bool isImportStart() const {
@@ -521,7 +649,7 @@ namespace rp::modules {
                                               "，此处为 " + std::to_string(priority) + "，不能合并");
                 }
             }
-            return {segmentName, self, myNode, false, currentFull.size()};
+            return {segmentName, self, myNode, false, currentFull.size(), nextBlockId++};
         }
 
     };

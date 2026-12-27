@@ -137,6 +137,26 @@ def topcalls(n):
     return {'m.rp': txt}
 
 
+def vardecl(n):
+    # n 个段落块：每块真全局声明、块内函数先读后写绑外层、局部声明与专有变量（#20）
+    parts = []
+    for i in range(n):
+        parts.append(f'module S{i}{{global a{i}=false' + chr(10) +
+                     f'↑ f{i}{{b=a{i}' + chr(10) + f'a{i}=true' + chr(10) +
+                     f'c{i};' + chr(10) + f'global own{i}=true' + chr(10) + 'own' + str(i) + '=b' + chr(10) + '}' + chr(10) + '}' + chr(10))
+    return {'m.rp': ''.join(parts)}
+
+
+def varbody(n):
+    # 单函数体内 n 组变量语句洪流：局部声明、引用赋值、交叉读写
+    lines = []
+    for i in range(n):
+        lines.append(f'v{i};')
+        lines.append(f'v{i}=true')
+        lines.append(f'w{i}=v{i}')
+    return {'m.rp': '↑ run{' + chr(10) + chr(10).join(lines) + chr(10) + '}' + chr(10) + 'run()' + chr(10)}
+
+
 def bodyflood(n):
     lines = []
     for i in range(n):
@@ -370,6 +390,11 @@ def main():
         results.extend(scenario_idx(f'idxdir{n}', idxdir(n), ['主.rp']))
     files, entry = crossfanin(2000, 1)
     results.extend(scenario('idxmany2000x1', files, entry, modes=('scan', 'scan-warm')))
+    # ---- #20 变量（bool/none 声明与赋值）----
+    for n in (100, 1000, 5000):
+        results.extend(scenario(f'vardecl{n}', vardecl(n), ['m.rp'], modes=('scan', 'so')))
+    for n in (10000, 30000):
+        results.extend(scenario(f'varbody{n}', varbody(n), ['m.rp'], modes=('scan', 'so')))
     out = BASE / f'results-{LABEL}.jsonl'
     with out.open('w') as fh:
         for r in results:

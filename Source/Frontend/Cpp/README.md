@@ -6,11 +6,11 @@
 与 `module` 声明（文件即模块、命名模块、多文件合并、嵌套、层层导出、按全名注册、互导报错）。
 完整边界见 GitHub #17「工作边界」一节与 `docs/语言特性/12-模块.md`。
 
-**声明层一律不实现**：变量、结构体、枚举（含"只登记名字/种类/导出标志"的登记式做法）、
+**声明层一律不实现**：结构体、枚举（含"只登记名字/种类/导出标志"的登记式做法）、
 语句、表达式、初值、类型语义、结构内部、枚举成员语义、变量 IR、`global` 语句与解析顺序、
 模块名作值（`x=几何` 后 `import x`）、使用点免导入求值、`meta{模块}`。词法/语法只服务于
-`import`/`unimport`/`module` 与无参函数定义/调用的识别（#18），出现其余内容 Parser 一律拒绝；
-函数体内非定义/调用内容只按括号配对扫描、不判定。变量声明另行立项（#20），落地方式见文末规划。规格各篇
+`import`/`unimport`/`module`、无参函数定义/调用（#18）与变量声明/赋值（#20）的识别，
+出现其余内容 Parser 一律拒绝；函数体内非定义/调用/变量内容只按括号配对扫描、不判定。规格各篇
 （`docs/语言特性/01`–`11`、`13`–`15`）是未来阶段的需求记录，**不是本目录的待办清单**；
 任何落入本目录的代码若实现了上述任一语义，视为越界，整项回滚。
 
@@ -40,7 +40,7 @@
 | `Cli.h` | `Options` 命令行选项结构 |
 | `Pipeline.cpp/.h` | `.rp` 总入口（扫描图输出或建对象链接）、`--from-scan` 第二阶段映射消费与校验 |
 | `ObjectBuild.cpp/.h` | 模块对象缓存构建：拓扑层并行、`compileCachedObject` 备忘/硬链接快路径/咨询锁、`resolveJobs` |
-| `Codegen.cpp/.h` | 模块 IR 生成（`moduleIr`）：按 #18 解析结果生成真实 IR（定义/调用/嵌套/导出链接可见性），无函数文件为空模块文本 |
+| `Codegen.cpp/.h` | 模块 IR 生成（`moduleIr`）：按 #18/#20 解析结果生成真实 IR（定义/调用/变量单元与槽位/嵌套/导出链接可见性），无函数文件为空模块文本 |
 
 模块系统（命名空间 `rp::modules`）：
 
@@ -48,10 +48,12 @@
 |---|---|
 | `Diag.h` | `Location`、`Error`、`describeLocation` |
 | `Lexer.cpp/.h` | 词法切分（视图 Token）与顶层声明名流式 peek |
-| `Parser.cpp/.h` | `import`/`unimport`/`module` 声明语法显式栈解析（递归下降的声明层子集），并扫描无参函数定义/调用登记进 `ParsedFile`（#18） |
+| `Parser.cpp/.h` | `import`/`unimport`/`module` 声明语法显式栈解析（递归下降的声明层子集），并扫描无参函数定义/调用（#18）与变量声明/赋值（#20）登记进 `ParsedFile` |
 | `Registry.h` + `Registry.cpp` | `NamedRegistry` 驻留登记表（interning、子边平表、段名竞技场池）；子模块声明合并冲突检查 |
 | `ModuleModel.h` | 已加载文件内存模型：`Action`、`ParsedFile`、绑定表、直接依赖边（文件号）、`ResolvedFile` |
 | `FunctionModel.h` | 无参函数声明层记录：`FunctionDecl`、`CallSite`（定义/调用的解析产物，跨文件目标由校验回填） |
+| `VariableModel.h` | 变量声明/赋值记录：`VarStmt`（源形态 + 绑定回填字段） |
+| `Variables.cpp` | 变量绑定判定（#20）：按处理序逐块回填块变量/真全局/局部/专有归属、重复真全局与导出同名检查、依赖禁单独 import、变量记录内容哈希混合 |
 | `System.h` | `System` 驱动类声明（加载/发现/求值/图/键）、`FileLock`、配置摘要与缓存目录声明 |
 | `ModuleInternal.h` | 仅本目录 TU 间共享的内部助手声明（非公共头，外部勿引用） |
 | `ModuleSystem.cpp` | 事务化加载（接口命中或解析、登记回滚）、显式栈迭代求值驱动 `resolveFile`/`resolve` |
@@ -59,8 +61,8 @@
 | `Resolve.cpp` | import 三形态步进处理、收集增量游标、绑定落实、可见性链与祖先禁令、unimport |
 | `Functions.cpp` | 无参函数跨文件面：函数导入增量索引（`indexNewFuncFiles`）、统一校验（`resolveFunctions`，含 `priority` 跨文件一致性、重复定义、调用目标解析）、函数/调用记录的内容哈希混合（`hashFunctionRecords`） |
 | `ModuleGraph.cpp` | 模块图建边与 resolve 末尾检环（全名路径报告） |
-| `CacheKey.cpp` | 本地内容哈希（函数/调用记录混合委托 `Functions.cpp` 的 `hashFunctionRecords`）、文件图 SCC 凝聚键、`linkOrder`、直接依赖路径出口、配置摘要/缓存目录定义 |
-| `Interface.cpp/.h` | 接口 v10 文本序列化/三阶段读取（按需分读，含函数/调用记录与块 priority）、接口账本索引读写与闲置龄剪枝 |
+| `CacheKey.cpp` | 本地内容哈希（函数/调用混合委托 `Functions.cpp`、变量混合委托 `Variables.cpp`）、文件图 SCC 凝聚键、`linkOrder`、直接依赖路径出口、配置摘要/缓存目录定义 |
+| `Interface.cpp/.h` | 接口 v11 文本序列化/三阶段读取（按需分读，含函数/调用/变量记录与块 priority）、接口账本索引读写与闲置龄剪枝 |
 | `DirectoryStore.cpp` | 目录指纹与持久发现映射（根名→声明文件）的落盘读写 |
 | `FsUtil.cpp` | stat 纪元校准与跳验备忘、原子写、目录共享锁、接口配对写、`FileLock` 实现 |
 | `Util.cpp` | 点分名拆合、FNV 哈希与配置摘要（M6 键维度）、缓存文件名、数字格式化 |
@@ -79,17 +81,10 @@
 无参函数已由 #18 入界并完成（定义登记、无参调用校验、递归、函数名导入、真实 IR 与完整
 编译链接；带参形态与类型系统后置）。语句、赋值、`global` 等非函数内容仍不判定、不处理。
 
-变量声明（#20，bool/none、无表达式运算）落地时按下列落点新增/扩展，不得再往既有大文件里堆：
-
-| 关注面 | 落点 |
-|---|---|
-| 记录类型 | 新头 `VariableModel.h`（声明/赋值记录，与 `FunctionModel.h` 同级，不塞进 `ModuleModel.h`） |
-| 解析扫描 | `Parser.cpp` 内新增独立小节（与无参函数扫描小节并列；类结构不变，只加小节） |
-| 跨文件校验（块绑定、真全局唯一、导出同名、依赖禁单独 import） | 新 TU `Variables.cpp`（与 `Functions.cpp` 同级，`resolve` 末尾在 `resolveFunctions` 后调用） |
-| 接口记录与内容哈希 | `Interface.cpp` 记录段 + `Variables.cpp` 的哈希混合（仿 `hashFunctionRecords`），接口升版走配置串隔离 |
-| IR 生成 | `Codegen.cpp` 扩展（全局量与局部量槽位按解析结果生成） |
-
-新增职责必须同时登记进本文件地图与 `CMakeLists.txt` 的 `rpc` target。
+变量声明已由 #20 入界并完成（bool/none 两型、无表达式运算）：记录在 `VariableModel.h`，
+扫描在 `Parser.cpp` 变量小节，绑定判定在 `Variables.cpp`，接口 v11 走配置串隔离，IR 在
+`Codegen.cpp`。后续新语义（参数/表达式/结构体等）须另行立项，并按同一分面方式新增头/TU，
+不得再往既有大文件里堆；新增职责必须同时登记进本文件地图与 `CMakeLists.txt` 的 `rpc` target。
 
 ## 组织纪律
 

@@ -323,6 +323,23 @@ def go_nestseg(depth):
     return files
 
 
+def go_vardecl(n):
+    # 同型：每函数一组包级 bool 变量 + 函数内先读后写 + 局部声明（#20 vardecl 同构）
+    parts = ['package main\nfunc main(){}\n']
+    for i in range(n):
+        parts.append(f'var a{i} bool\nvar own{i} bool\n')
+        parts.append(f'func f{i}(){{ b:=a{i}; a{i}=true; c:=false; _=c; own{i}=true; a{i}=b }}\n')
+    return {'main.go': parts[0], 'v.go': ''.join(parts[1:])}
+
+
+def go_varbody(n):
+    lines = []
+    for i in range(n):
+        lines.append(f'\tvar v{i} bool; v{i}=true; w{i}:=v{i}; _=w{i}\n')
+    return {'main.go': 'package main\nfunc main(){ run() }\n',
+            'run.go': 'package main\nfunc run(){\n' + ''.join(lines) + '}\n'}
+
+
 def go_idxdir(n):
     # 同目录 n 文件单包：编译时读入整目录（与 rp 冷发现需 peek 全目录同型）
     files = {f'f{i}.go': f'package main\nfunc F{i}(){{}}\n' for i in range(n - 1)}
@@ -404,6 +421,10 @@ def build_table():
     for n in (500, 2000, 5000):
         add(f'idxdir{n}', lambda n=n: (bf.idxdir(n), ['主.rp']), lambda n=n: go_idxdir(n))
     add('dupcross100x50', lambda: bf.dupcross(100, 50), lambda: go_dupcross(100, 50), rrc=1, grc=1)
+    for n in (100, 1000, 5000):
+        add(f'vardecl{n}', lambda n=n: (bf.vardecl(n), ['m.rp']), lambda n=n: go_vardecl(n))
+    for n in (10000, 30000):
+        add(f'varbody{n}', lambda n=n: (bf.varbody(n), ['m.rp']), lambda n=n: go_varbody(n))
     for n in (100, 300, 600):
         add(f'maxdag{n}', lambda n=n: rp_maxdag(n), lambda n=n: go_maxdag(n), timeout=600)
     return t

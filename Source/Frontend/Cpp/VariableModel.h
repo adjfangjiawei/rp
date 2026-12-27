@@ -1,0 +1,50 @@
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "Diag.h"
+
+// 变量声明/赋值记录（#20）：Parser 按出现顺序登记进 ParsedFile.variables。
+// 跨文件绑定判定（块变量/真全局/局部/专有）在 Variables.cpp 回填 binding 系列字段；
+// IR 生成在 Codegen.cpp，接口记录在 Interface.cpp（v11）。
+namespace rp::modules {
+
+    // 语句形态（Parser 按记号形态分类，Variables.cpp 按所在层解释）：
+    // DeclSemi `a;`；ColonEq `a:=v`；Assign `a=v`；
+    // GlobalSemi `global a`；GlobalAssign `global a=v`（colonEq 记是否带 :=）；
+    // ExternDecl `extern a`；ExternAssign `extern a=v`（同上）。
+    enum class VarForm : uint8_t { DeclSemi = 0, ColonEq = 1, Assign = 2, GlobalSemi = 3, GlobalAssign = 4, ExternDecl = 5, ExternAssign = 6 };
+
+    // 右值形态：无值（声明语句）/字面量 true/false/none/变量名引用（点分路径）。
+    enum class VarValueKind : uint8_t { ImplicitNone = 0, TrueLit = 1, FalseLit = 2, NoneLit = 3, Ref = 4 };
+
+    // 绑定归属（Variables.cpp 解析后回填）：BlockGlobal 模块代码块全局变量、
+    // TrueGlobal 真全局变量、Local 函数局部变量、PrivateGlobal 函数专有变量（global）。
+    enum class VarBinding : uint8_t { Unresolved = 0, BlockGlobal = 1, TrueGlobal = 2, Local = 3, PrivateGlobal = 4 };
+
+    struct VarStmt {
+        int enclosingFunc = -1;              // 直接所在函数下标（-1 = 块顶层）
+        std::string segment;                 // 所在模块段落全名（空 = 文件顶层段）
+        int blockId = 0;                     // 所在模块代码块实例号（本文件内，Parser 分配）
+        std::string name;                    // 简单名（点分写入时为末段名）
+        std::vector<std::string> lhsParts;   // 完整左值路径（长度 1 = 简单名）
+        VarForm form = VarForm::DeclSemi;
+        bool exported = false;               // ↑ 标记（块顶层声明时生效）
+        bool colonEq = false;                // global/extern 赋值是否带 :=
+        VarValueKind valueKind = VarValueKind::ImplicitNone;
+        std::vector<std::string> valueParts; // Ref 时的点分路径
+        Location location;
+        // ---- 解析回填（Variables.cpp，只在内存，接口不落盘此组字段）----
+        VarBinding binding = VarBinding::Unresolved;        // 左值归属
+        std::string cellScope;                              // Block/True 单元作用域键（段落全名；文件顶层为内部键）
+        int cellFile = -1;                                  // 单元所有者文件号
+        int cellBlock = -1;                                 // BlockGlobal 时的块实例号
+        VarBinding valueBinding = VarBinding::Unresolved;   // 右值引用归属
+        std::string valueScope;
+        int valueCellFile = -1;
+        int valueCellBlock = -1;
+    };
+
+}  // namespace rp::modules

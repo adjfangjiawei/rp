@@ -21,6 +21,8 @@ namespace rp::modules {
             number.clear(); appendUint(number, (uint64_t)fn.location.line); hash = fnvMix(hash, number);
             hash = fnvMix(hash, ":");
             number.clear(); appendUint(number, (uint64_t)fn.location.col); hash = fnvMix(hash, number);
+            hash = fnvMix(hash, ":");
+            number.clear(); appendUint(number, (uint64_t)(fn.blockId + 1)); hash = fnvMix(hash, number);  // v11：块实例号
             hash = fnvMix(hash, "\n");
         }
         for (const CallSite& call : parsed.calls) {

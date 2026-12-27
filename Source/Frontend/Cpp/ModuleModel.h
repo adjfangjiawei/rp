@@ -12,6 +12,7 @@
 #include "Diag.h"
 #include "Registry.h"
 #include "FunctionModel.h"
+#include "VariableModel.h"
 
 // 已加载文件的内存模型（声明层）：解析产物（ParsedFile：动作/声明/直接依赖边）、
 // 段落绑定（Binding/BindingMap）、增量收集游标（AttachedCounts）与解析后状态（ResolvedFile）。
@@ -31,6 +32,7 @@ namespace rp::modules {
     };
 
     // 无参函数定义/调用记录（FunctionDecl/CallSite）见 FunctionModel.h（#18）。
+    // 变量声明/赋值记录（VarStmt）见 VariableModel.h（#20）。
 
     // 解析一个 .rp 文件得到的模块文件（不写 module 时整个文件就是一个模块）
     struct ParsedFile {
@@ -41,6 +43,7 @@ namespace rp::modules {
         std::vector<Action> actions;                                        // import/unimport 按出现顺序
         std::vector<FunctionDecl> functions;                                // 无参函数定义（解析顺序）
         std::vector<CallSite> calls;                                        // 无参调用（扫描顺序）
+        std::vector<VarStmt> variables;                                     // 变量声明/赋值（出现顺序，#20）
         std::vector<DeclaredModule> declared;                               // 本文件 module 声明（进入接口/内容键）
         std::vector<DeclaredChild> childArena;                              // 本文件全部声明子项竞技场（下标即链节点身份）
         int fileId = -1;                                                  // System 文件号（filePaths 下标，加载序，emplace 时赋）

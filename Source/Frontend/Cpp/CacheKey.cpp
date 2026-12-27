@@ -70,6 +70,7 @@ namespace rp::modules {
         }
         // 无参函数/调用记录进本地哈希（#18 F5，混合逻辑在 Functions.cpp）：
         hash = hashFunctionRecords(hash, parsed);
+        hash = hashVariableRecords(hash, parsed);  // 变量声明/赋值记录（#20，空文件为恒等）
         return hash;
     }
 

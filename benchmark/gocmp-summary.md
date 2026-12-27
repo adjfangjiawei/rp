@@ -74,3 +74,17 @@
 3. computeAllKeys 依赖排序先转路径序 rank 再排普通 int（CacheKey.cpp），免比较器间接寻址，键值不变。
 
 复测（同口径）：decl30000 rp so 4.87s→1.62s（Go 冷建首轮 3.09s、复测 7.59s）；fanout30000 rp so 6.46s→1.97s（Go 4.40s/3.69s）；maxdag600 rp scan 10.71s→8.74s、so 11.07s→9.29s（Go 134.83s/125.68s）。单文件大表场景已反超 Go。后端剩余成本为文本 IR 解析与 None 级 codegen/链接（约 1.5–2s/3 万函数），bitcode 传输方式列为后续项。
+
+## #20 变量场景（results-var.jsonl / results-var2.jsonl / results-gocmp-var.jsonl）
+
+bool 声明/赋值同型（rp vardecl/varbody vs Go 包级 bool + 函数内局部声明赋值，走 `gocmp_bench.py vardecl,varbody`）：
+
+| 场景 | rp scan | rp so | Go build 冷 | rp so / Go |
+|---|---:|---:|---:|---:|
+| vardecl100 | 0.08 | 0.13 | 5.60 | 0.02x |
+| vardecl1000 | 0.15 | 0.35 | 0.66 | 0.53x |
+| vardecl5000 | 0.52 | 1.43 | 1.43 | 1.00x |
+| varbody10000 | 0.32 | 0.65 | 0.60 | 1.08x |
+| varbody30000 | 0.87 | 1.95 | 1.31 | 1.49x |
+
+热点与优化：首版 vardecl5000 scan 1.68s——`Variables.cpp` 逐函数全量扫变量表收集本函数语句是平方项；改按文件预分桶（varsByFunc/childrenByParent）后 scan 0.52s、so 1.43s（results-var.jsonl 为改前、results-var2.jsonl 为改后）。单文件大函数体（varbody）差距主要在 LLVM 文本 IR 解析与链接，与既有结论一致，前端扫描仍显著快于 Go 全编译。

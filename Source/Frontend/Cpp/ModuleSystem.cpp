@@ -112,6 +112,8 @@ namespace rp::modules {
             for (auto& fn : loaded.parsed.functions) fn.location.file = display;
             loaded.parsed.calls = std::move(data.calls);
             for (auto& call : loaded.parsed.calls) call.location.file = display;
+            loaded.parsed.variables = std::move(data.variables);  // v11 变量记录随接口命中恢复
+            for (auto& var : loaded.parsed.variables) var.location.file = display;
             loaded.parsed.actions = std::move(data.actions);  // data.modules 后续仍用，actions 只此一处消费，移动免一份深拷贝
             for (auto& action : loaded.parsed.actions) {
                 Location& loc = action.isImport ? action.location : action.location;
@@ -302,6 +304,7 @@ namespace rp::modules {
             }
             checkImportCycles();  // 模块图环检测：处理帧只防重入，文件帧回边是否成环在此按模块全名判定并报告
             resolveFunctions();   // 无参函数校验（#18）：全部文件加载与绑定落实后统一判定
+            resolveVariables();   // 变量绑定判定（#20）：处理序与出口/单独 import 三查在 Variables.cpp
         } catch (...) {
             persistInterfaceIndex();
             throw;

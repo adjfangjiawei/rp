@@ -15,8 +15,8 @@
 // ModuleSystem.cpp（加载/求值驱动）、Discovery.cpp（发现）、Resolve.cpp（import 处理与
 // 无参函数跨文件校验）、
 // ModuleGraph.cpp（模块图）、CacheKey.cpp（内容哈希与 SCC 键）。无参函数按 #18 入界
-// （登记/导入/校验在声明层，IR 生成在 Codegen）；变量/结构体/枚举等非 import/module
-// 内容仍不处理（顶层出现即由 Parser 拒绝）。
+//（登记/导入/校验在声明层，IR 生成在 Codegen）；变量声明/赋值按 #20 入界（扫描在 Parser，
+// 绑定判定在 Variables.cpp，IR 生成在 Codegen）；结构体/枚举等仍不处理（顶层出现即拒绝）。
 namespace rp::modules {
 
     class System {
@@ -123,6 +123,8 @@ namespace rp::modules {
         // 无参函数跨文件校验（#18）：同作用域重复定义、调用目标解析（作用域链/导入绑定/限定路径）
         // 与省括号已定义前提；resolve 末尾统一执行（全部文件已加载、绑定已落实）
         void resolveFunctions();
+        // 变量声明跨文件校验（#20）：resolveFunctions 之后统一执行（Variables.cpp）
+        void resolveVariables();
         // 按已切分的段名向量定位/加载命名模块（免全名字符串拆分往返）；nodeOut 非空时回带节点下标
         bool ensureNamedParts(const std::vector<std::string>& parts, const std::filesystem::path& fromFile, const Location& location, int* nodeOut = nullptr);
         void validatePublicChain(const std::vector<std::string>& parts, const Location& location, const std::string& segment) const;
