@@ -1,0 +1,11 @@
+{"scenario": "idxdir500", "mode": "scan-idx-cold", "sec": 0.482, "rssMB": 50.0, "rc": 0, "ok": true}
+{"scenario": "idxdir500", "mode": "scan-idx-hit", "sec": 0.042, "rssMB": 46.6, "rc": 0, "ok": true}
+{"scenario": "idxdir500", "mode": "scan-idx-miss", "sec": 0.285, "rssMB": 50.0, "rc": 0, "ok": true}
+{"scenario": "idxdir2000", "mode": "scan-idx-cold", "sec": 2.197, "rssMB": 54.8, "rc": 0, "ok": true}
+{"scenario": "idxdir2000", "mode": "scan-idx-hit", "sec": 0.081, "rssMB": 48.2, "rc": 0, "ok": true}
+{"scenario": "idxdir2000", "mode": "scan-idx-miss", "sec": 1.246, "rssMB": 54.9, "rc": 0, "ok": true}
+{"scenario": "idxdir5000", "mode": "scan-idx-cold", "sec": 6.105, "rssMB": 64.5, "rc": 0, "ok": true}
+{"scenario": "idxdir5000", "mode": "scan-idx-hit", "sec": 0.196, "rssMB": 48.5, "rc": 0, "ok": true}
+{"scenario": "idxdir5000", "mode": "scan-idx-miss", "sec": 3.418, "rssMB": 64.5, "rc": 0, "ok": true}
+{"scenario": "idxmany2000x1", "mode": "scan", "sec": 10.535, "rssMB": 72.5, "rc": 0, "ok": true}
+{"scenario": "idxmany2000x1", "mode": "scan-warm", "sec": 13.403, "rssMB": 72.3, "rc": 0, "ok": true}

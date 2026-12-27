@@ -9,20 +9,6 @@
 #include <algorithm>
 
 namespace rp::modules {
-    namespace {
-        std::vector<std::string> splitTabs(const std::string& line) {
-            std::vector<std::string> fields;
-            size_t begin = 0;
-            while (true) {
-                const size_t tab = line.find('\t', begin);
-                fields.push_back(line.substr(begin, tab == std::string::npos ? std::string::npos : tab - begin));
-                if (tab == std::string::npos) break;
-                begin = tab + 1;
-            }
-            return fields;
-        }
-    }  // namespace
-
     std::filesystem::path GlobalModuleIndex::indexPath() const {
         return configCacheDir() / "global-module-index.txt";
     }
@@ -44,19 +30,33 @@ namespace rp::modules {
                 if (line != "rp-global-module-index 1") return;  // 版本不符：整表作废，与旧发现路径一致
                 continue;
             }
-            const std::vector<std::string> f = splitTabs(line);
-            if (f.size() != 5 || f[0].empty() || f[1].empty()) continue;
-            const unsigned long long size = std::strtoull(f[3].c_str(), nullptr, 10);
-            const unsigned long long mtime = std::strtoull(f[4].c_str(), nullptr, 10);
-            byName_[f[0]].push_back({f[1], f[2], size, mtime});
-            byPath_[f[1]].push_back(f[0]);
+            // 按 tab 位置直接取字段（热路径每进程一次全表解析）：恰 4 个 tab 且 name/path 非空
+            const size_t t1 = line.find('\t');
+            const size_t t2 = t1 == std::string::npos ? t1 : line.find('\t', t1 + 1);
+            const size_t t3 = t2 == std::string::npos ? t2 : line.find('\t', t2 + 1);
+            const size_t t4 = t3 == std::string::npos ? t3 : line.find('\t', t3 + 1);
+            if (t4 == std::string::npos || line.find('\t', t4 + 1) != std::string::npos) continue;
+            if (t1 == 0 || t2 == t1 + 1) continue;
+            const std::string name = line.substr(0, t1);
+            const std::string path = line.substr(t1 + 1, t2 - t1 - 1);
+            const std::string content = line.substr(t2 + 1, t3 - t2 - 1);
+            const unsigned long long size = std::strtoull(line.c_str() + t3 + 1, nullptr, 10);
+            const unsigned long long mtime = std::strtoull(line.c_str() + t4 + 1, nullptr, 10);
+            byName_[name].push_back({path, content, size, mtime});
+            byPath_[path].push_back(name);
+            tripleByPath_.emplace(path, Entry{path, content, size, mtime});  // 同路径各名三元组一致，首见为准
         }
     }
 
     void GlobalModuleIndex::recordFile(const ParsedFile& parsed, const std::filesystem::path& canonicalPath,
                                        const std::string& contentHash, unsigned long long size, unsigned long long mtime) {
         ensureLoaded();
+        if (contentHash.empty()) return;  // 防御：空哈希不入索引（正常路径 loadParsed 恒传真哈希）
         const std::string pathStr = canonicalPath.string();
+        const auto tp = tripleByPath_.find(pathStr);
+        if (tp != tripleByPath_.end() && tp->second.content == contentHash && tp->second.size == size && tp->second.mtime == mtime) {
+            return;  // 模块名是内容与路径的纯函数：三元组未变则登记结果必同，跳过名字重建与比较（热运行每文件常数级成本）
+        }
         std::vector<std::string> names;
         names.push_back(parsed.stem);  // 文件模块名（与 loadParsed 的 loadedByStem 同口径）
         for (size_t di = 0; di < parsed.declared.size(); ++di) {
@@ -92,6 +92,7 @@ namespace rp::modules {
         }
         for (const std::string& name : names) byName_[name].push_back(fresh);
         byPath_[pathStr] = names;
+        tripleByPath_[pathStr] = fresh;
         dirty_ = true;
     }
 

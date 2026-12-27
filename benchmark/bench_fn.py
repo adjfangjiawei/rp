@@ -246,6 +246,59 @@ def nofuncchain(n):
     return files
 
 
+
+def idxdir(n):
+    # 同目录 n 个文件各声明一个模块，入口只 import Target（声明在最后的文件、文件名与模块名不符）：
+    # 字面路径探针必然落空，冷跑走整目录只问名 peek，之后可隔离测全局索引直达收益。
+    files = {f'f{i}.rp': f'module M{i}{{}}' + chr(10) for i in range(n - 1)}
+    files[f'f{n - 1}.rp'] = 'module Target{}' + chr(10)
+    files['主.rp'] = 'import Target' + chr(10)
+    return files
+
+
+def run_timed_scan(name, mode, d, cache, entry):
+    env = dict(os.environ, RP_MODULE_CACHE=str(cache))
+    args = [RPC, '--scan'] + [str(d / e) for e in entry]
+    peak = [0]
+
+    def poller(p):
+        while p.poll() is None:
+            try:
+                for line in pathlib.Path(f'/proc/{p.pid}/status').read_text().splitlines():
+                    if line.startswith('VmRSS:'):
+                        peak[0] = max(peak[0], int(line.split()[1]))
+            except Exception:
+                pass
+            time.sleep(0.005)
+
+    t0 = time.perf_counter()
+    p = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, env=env, cwd=d)
+    th = threading.Thread(target=poller, args=(p,), daemon=True)
+    th.start()
+    _, err = p.communicate()
+    dt = time.perf_counter() - t0
+    th.join(timeout=1)
+    ok = p.returncode == 0
+    print(f'{name:28s} {mode:6s} {dt:8.3f}s rss={peak[0]/1024:8.1f}MB rc={p.returncode} {"OK" if ok else "FAIL " + (err.strip().splitlines() or [""])[0][:80]}', flush=True)
+    return {'scenario': name, 'mode': mode, 'sec': round(dt, 3), 'rssMB': round(peak[0] / 1024, 1), 'rc': p.returncode, 'ok': ok}
+
+
+def scenario_idx(name, files, entry):
+    # 同缓存四段隔离：冷首跑建账本+目录映射+全局索引 → 删 directory.tsv 热跑（索引直达）
+    # → 再删 global-module-index.txt 热跑（整目录指纹+只问名 peek 回退）。hit 与 miss 之差即索引净收益。
+    if FILTER and FILTER not in name:
+        return []
+    d = gen(name, files)
+    cache = CACHE / (name + '-idx')
+    out = [run_timed_scan(name, 'scan-idx-cold', d, cache, entry)]
+    cfg = next(cache.glob('*/global-module-index.txt')).parent
+    (cfg / 'directory.tsv').unlink(missing_ok=True)
+    out.append(run_timed_scan(name, 'scan-idx-hit', d, cache, entry))
+    (cfg / 'global-module-index.txt').unlink(missing_ok=True)
+    out.append(run_timed_scan(name, 'scan-idx-miss', d, cache, entry))
+    return out
+
+
 def main():
     import shutil as _sh; _sh.rmtree(CACHE, ignore_errors=True); CACHE.mkdir(parents=True, exist_ok=True)
     for n in (100, 1000, 10000, 30000):
@@ -312,6 +365,11 @@ def main():
     results.extend(scenario('crossfanin100x20-jobs4', files, entry, modes=('so4',)))
     results.extend(scenario('fanout1000-exe', fanout(1000), ['m.rp'], modes=('exe',)))
     results.extend(scenario('tourn100-exe', tournament(100), ['m.rp'], modes=('exe',)))
+    # ---- 第三轮（全局索引/只问名扫描）----
+    for n in (500, 2000, 5000):
+        results.extend(scenario_idx(f'idxdir{n}', idxdir(n), ['主.rp']))
+    files, entry = crossfanin(2000, 1)
+    results.extend(scenario('idxmany2000x1', files, entry, modes=('scan', 'scan-warm')))
     out = BASE / f'results-{LABEL}.jsonl'
     with out.open('w') as fh:
         for r in results:

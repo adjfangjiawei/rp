@@ -348,6 +348,81 @@ def suite_keydims(results):
         print(f"{'OK ' if ok else 'FAIL'} {'keydims/' + name:34s}")
 
 
+def suite_globindex(results):
+    # 跨运行全局模块名索引（ModuleIndex）+ 只问名扫描回退（NameOnlyScan）：落盘全名与 stem、
+    # 热跑不重写索引、坏条目/坏版本整表回退、源码不可读走接口提示、删源文件索引不幻影。
+    base = BASE / 'globindex'
+    proj = base / 'proj'
+    proj.mkdir(parents=True, exist_ok=True)
+    (proj / '主程序.rp').write_text('import std.hello\nimport 几何\n')
+    (proj / '几何.rp').write_text('')
+    (proj / '标准.rp').write_text('module std { ↑ module hello {} }\n')
+    cache = base / 'cache'
+    env = dict(os.environ, RP_MODULE_CACHE=str(cache))
+
+    def scan(projdir, envmap):
+        p = subprocess.run([RPC, '--scan', str(projdir / '主程序.rp')],
+                           capture_output=True, text=True, env=envmap, timeout=60)
+        return p.returncode, p.stdout, p.stderr
+
+    rc1, out1, _ = scan(proj, env)
+    idxfiles = list(cache.rglob('global-module-index.txt'))
+    idx = idxfiles[0] if idxfiles else None
+    idxtext = idx.read_text() if idx else ''
+    stdpath = str((proj / '标准.rp').resolve())
+    c1 = rc1 == 0 and idx is not None and ('std.hello\t' + stdpath + '\t') in idxtext and ('标准\t' + stdpath + '\t') in idxtext
+    ino1 = idx.stat().st_ino if idx else -1
+    rc2, out2, _ = scan(proj, env)
+    c2 = rc2 == 0 and out2 == out1 and idx is not None and idx.stat().st_ino == ino1
+    # 坏哈希条目：回退旧发现路径，结果不变（且登记自愈）
+    if idx:
+        lines = idx.read_text().splitlines()
+        for i, ln in enumerate(lines):
+            f = ln.split('\t')
+            if len(f) == 5 and f[0] == 'std.hello':
+                f[2] = 'deadbeefdeadbeef'
+                lines[i] = '\t'.join(f)
+        idx.write_text('\n'.join(lines) + '\n')
+    rc3, out3, _ = scan(proj, env)
+    c3 = rc3 == 0 and out3 == out1
+    # 版本头不符：整表作废回退
+    if idx:
+        lines = idx.read_text().splitlines()
+        lines[0] = 'rp-global-module-index 99'
+        idx.write_text('\n'.join(lines) + '\n')
+    rc4, out4, _ = scan(proj, env)
+    c4 = rc4 == 0 and out4 == out1
+    # 源码不可读：目录只问名走接口模块段提示 + 账本命中加载
+    target = proj / '标准.rp'
+    target.chmod(0o000)
+    try:
+        rc5, out5, _ = scan(proj, env)
+    finally:
+        target.chmod(0o644)
+    c5 = rc5 == 0 and out5 == out1
+    # 删源文件：索引不得幻影命中（独立 proj/cache）
+    proj2 = base / 'proj2'
+    proj2.mkdir(parents=True, exist_ok=True)
+    (proj2 / '主程序.rp').write_text('import std.hello\n')
+    (proj2 / '标准.rp').write_text('module std { ↑ module hello {} }\n')
+    env2 = dict(os.environ, RP_MODULE_CACHE=str(base / 'cache2'))
+    rc6a, _, _ = scan(proj2, env2)
+    (proj2 / '标准.rp').unlink()
+    rc6, out6, err6 = scan(proj2, env2)
+    c6 = rc6a == 0 and rc6 == 1 and '找不到模块 std.hello' in err6
+    checks = [
+        ('首跑索引落盘含全名与stem', c1),
+        ('热跑输出不变且索引零重写', c2),
+        ('坏哈希条目回退旧发现', c3),
+        ('坏版本整表作废回退', c4),
+        ('源码不可读走接口提示', c5),
+        ('删源文件索引不幻影', c6),
+    ]
+    for name, ok in checks:
+        results.append(ok)
+        print(f"{'OK ' if ok else 'FAIL'} {'globindex/' + name:34s}")
+
+
 SUITES = [
     ('模块例子', suite_module),
     ('路径探针', suite_pathprobe),
@@ -355,6 +430,7 @@ SUITES = [
     ('诊断', suite_diag),
     ('作用域补充', suite_scope),
     ('键维度', suite_keydims),
+    ('全局索引', suite_globindex),
 ]
 
 

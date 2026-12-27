@@ -50,6 +50,7 @@ namespace rp::modules {
         bool dirty_ = false;
         std::map<std::string, std::vector<Entry>> byName_;
         std::map<std::string, std::vector<std::string>> byPath_;  // path → 该文件登记的全部名字
+        std::map<std::string, Entry> tripleByPath_;  // path → 已落盘三元组（快速路径：同内容同名，免重建名字列表）
     };
 
 }  // namespace rp::modules

@@ -73,6 +73,7 @@ namespace rp::modules {
                 hitHash = contentHash;
             }
         }
+        if (hit) contentHash = hitHash;  // 账本命中走 hitHash：局部 contentHash 只在未命中分支赋值，公共尾部的索引登记须用它，防空串毒化
         ResolvedFile loaded;
         loaded.parsed.path = canonicalPath;
         loaded.parsed.stem = stem;
