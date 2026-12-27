@@ -375,33 +375,33 @@ namespace rp::modules {
                     };
                     if (action.isImport) {
                         out += "action import ";
-                        appendUint(out, action.import.location.line);
+                        appendUint(out, action.location.line);
                         out += ' ';
-                        appendUint(out, action.import.location.col);
+                        appendUint(out, action.location.col);
                         out += ' ';
-                        out += action.import.bindName.empty() ? "-" : action.import.bindName;
+                        out += action.bindName.empty() ? "-" : action.bindName;
                         out += ' ';
-                        if (action.import.parts.empty()) out += '-';
-                        else appendJoined(action.import.parts);
+                        if (action.parts.empty()) out += '-';
+                        else appendJoined(action.parts);
                         out += ' ';
-                        if (action.import.path.empty()) {
+                        if (action.path.empty()) {
                             out += '-';
                         } else {
-                            appendUint(out, (uint64_t)action.import.path.size());
+                            appendUint(out, (uint64_t)action.path.size());
                             out += ':';
-                            out += action.import.path;
+                            out += action.path;
                         }
                         out += ' ';
-                        out += action.import.segment.empty() ? "-" : action.import.segment;
+                        out += action.segment.empty() ? "-" : action.segment;
                     } else {
                         out += "action unimport ";
-                        appendUint(out, action.unimport.location.line);
+                        appendUint(out, action.location.line);
                         out += ' ';
-                        appendUint(out, action.unimport.location.col);
+                        appendUint(out, action.location.col);
                         out += ' ';
-                        appendJoined(action.unimport.parts);
+                        appendJoined(action.parts);
                         out += ' ';
-                        out += action.unimport.segment.empty() ? "-" : action.unimport.segment;
+                        out += action.segment.empty() ? "-" : action.segment;
                     }
                 }
             };
@@ -420,11 +420,11 @@ namespace rp::modules {
             for (const Action& action : parsed.actions) {
                 estimate += 40;
                 if (action.isImport) {
-                    for (const std::string& part : action.import.parts) estimate += part.size() + 1;
-                    estimate += action.import.path.size() + action.import.bindName.size() + action.import.segment.size();
+                    for (const std::string& part : action.parts) estimate += part.size() + 1;
+                    estimate += action.path.size() + action.bindName.size() + action.segment.size();
                 } else {
-                    for (const std::string& part : action.unimport.parts) estimate += part.size() + 1;
-                    estimate += action.unimport.segment.size();
+                    for (const std::string& part : action.parts) estimate += part.size() + 1;
+                    estimate += action.segment.size();
                 }
             }
             std::string modulesText;
@@ -710,9 +710,9 @@ namespace rp::modules {
                         if (t.count < 6) return false;
                         Action action;
                         action.isImport = true;
-                        action.import.location = {"", parseInt(t[2]), parseInt(t[3])};
-                        action.import.bindName = t[4] == "-" ? "" : std::string(t[4]);
-                        action.import.parts = t[5] == "-" ? std::vector<std::string>{} : splitDotted(std::string(t[5]));
+                        action.location = {"", parseInt(t[2]), parseInt(t[3])};
+                        action.bindName = t[4] == "-" ? "" : std::string(t[4]);
+                        action.parts = t[5] == "-" ? std::vector<std::string>{} : splitDotted(std::string(t[5]));
                         // 第 7 字段为引号路径(长度前缀, 可含空格): 不能用 splitTokens 整条切分,
                         // 手工扫过前 6 个字段后取其余字节(v6 记录恒有此字段, "-" 表示无路径)。
                         size_t scanPos = 0;
@@ -732,20 +732,20 @@ namespace rp::modules {
                             const unsigned long long pathLen = parseULL(rest.substr(0, colon));
                             const size_t pathEnd = colon + 1 + (size_t)pathLen;
                             if (rest.size() <= pathEnd || rest[pathEnd] != ' ') return false;
-                            action.import.path = std::string(rest.substr(colon + 1, (size_t)pathLen));
+                            action.path = std::string(rest.substr(colon + 1, (size_t)pathLen));
                             segToken = rest.substr(pathEnd + 1);
                         }
                         if (!segToken.empty() && segToken.back() == '\n') segToken.remove_suffix(1);
                         if (segToken.empty() || segToken.find(' ') != std::string_view::npos) return false;
-                        action.import.segment = segToken == "-" ? "" : std::string(segToken);
+                        action.segment = segToken == "-" ? "" : std::string(segToken);
                         data.actions.push_back(std::move(action));
                     } else if (t.count >= 2 && t[0] == "action" && t[1] == "unimport") {
                         if (t.count != 6) return false;
                         Action action;
                         action.isImport = false;
-                        action.unimport.location = {"", parseInt(t[2]), parseInt(t[3])};
-                        action.unimport.parts = splitDotted(std::string(t[4]));
-                        action.unimport.segment = t[5] == "-" ? "" : std::string(t[5]);
+                        action.location = {"", parseInt(t[2]), parseInt(t[3])};
+                        action.parts = splitDotted(std::string(t[4]));
+                        action.segment = t[5] == "-" ? "" : std::string(t[5]);
                         data.actions.push_back(std::move(action));
                     } else {
                         return false;
@@ -1061,39 +1061,33 @@ namespace rp::modules {
         for (const Action& action : parsed.actions) {
             if (action.isImport) {
                 hash = fnvMix(hash, "import ");
-                hash = fnvMix(hash, action.import.bindName);
+                hash = fnvMix(hash, action.bindName);
                 hash = fnvMix(hash, " ");
-                hash = mixParts(hash, action.import.parts);
+                hash = mixParts(hash, action.parts);
                 hash = fnvMix(hash, " ");
-                hash = fnvMix(hash, action.import.path);
+                hash = fnvMix(hash, action.path);
                 hash = fnvMix(hash, " ");
-                hash = fnvMix(hash, action.import.segment);
+                hash = fnvMix(hash, action.segment);
                 hash = fnvMix(hash, " ");
-                number.clear(); appendUint(number, (uint64_t)action.import.location.line); hash = fnvMix(hash, number);
+                number.clear(); appendUint(number, (uint64_t)action.location.line); hash = fnvMix(hash, number);
                 hash = fnvMix(hash, ":");
-                number.clear(); appendUint(number, (uint64_t)action.import.location.col); hash = fnvMix(hash, number);
+                number.clear(); appendUint(number, (uint64_t)action.location.col); hash = fnvMix(hash, number);
                 hash = fnvMix(hash, "\n");
             } else {
                 hash = fnvMix(hash, "unimport ");
-                hash = mixParts(hash, action.unimport.parts);
+                hash = mixParts(hash, action.parts);
                 hash = fnvMix(hash, " ");
-                hash = fnvMix(hash, action.unimport.segment);
+                hash = fnvMix(hash, action.segment);
                 hash = fnvMix(hash, " ");
-                number.clear(); appendUint(number, (uint64_t)action.unimport.location.line); hash = fnvMix(hash, number);
+                number.clear(); appendUint(number, (uint64_t)action.location.line); hash = fnvMix(hash, number);
                 hash = fnvMix(hash, ":");
-                number.clear(); appendUint(number, (uint64_t)action.unimport.location.col); hash = fnvMix(hash, number);
+                number.clear(); appendUint(number, (uint64_t)action.location.col); hash = fnvMix(hash, number);
                 hash = fnvMix(hash, "\n");
             }
         }
         return hash;
     }
 
-    std::vector<std::filesystem::path> sortedUniqueDeps(const ParsedFile& parsed) {
-        std::vector<std::filesystem::path> deps = parsed.directDeps;
-        std::sort(deps.begin(), deps.end());  // path 比较即原生字符串序, 与旧 a.string()<b.string() 同序(键值不变), 且免每比较一次分配
-        deps.erase(std::unique(deps.begin(), deps.end()), deps.end());
-        return deps;
-    }
 
     // ---------------- System ----------------
 
@@ -1226,7 +1220,7 @@ namespace rp::modules {
             loaded.parsed.contentHash = hitHash;
             loaded.parsed.actions = std::move(data.actions);  // data.modules 后续仍用，actions 只此一处消费，移动免一份深拷贝
             for (auto& action : loaded.parsed.actions) {
-                Location& loc = action.isImport ? action.import.location : action.unimport.location;
+                Location& loc = action.isImport ? action.location : action.location;
                 loc.file = display;
             }
             // 接口命中：逐条 intern 登记（父下标即已登记节点），不再物化全名表——
@@ -1291,8 +1285,9 @@ namespace rp::modules {
             } catch (...) {
             }
         }
+        loaded.parsed.fileId = (int)filePaths_.size();
         const auto [it, inserted] = resolvedFiles.emplace(canonicalPath, std::move(loaded));
-        (void)inserted;
+        if (inserted) filePaths_.push_back(canonicalPath);
         loadedByStem.emplace(canonicalPath.stem().string(), canonicalPath);  // 按模块名登记已加载文件(首次为准): 单段 import 先查此处, 与目录/顺序无关
         return it->second;
     }
@@ -1458,7 +1453,7 @@ namespace rp::modules {
         // O(导入数 x 根文件数) 平方膨胀(same_root 20000 实测逾 300s); 增量后每对(节点,文件)的
         // 收集方拷贝只发生一次。每块按路径排序后拼接: 与旧"全量排序集逐条去重"首现顺序一致
         // (新文件在当日排序全集中的相对序即块内排序序)，directDeps/cacheKey/linkOrder 输出不变。
-        // 跨前缀交叠去重仍由 finishImport 的 directDepsSet 完成。
+        // 跨前缀交叠去重仍由 finishImport 的 addDirectDep（文件号）完成。
         // 节点行走：沿 parents 链上溯按根→目标序收集（与旧逐段行走块序一致，调用方保证目标链
         // 完整存在），全程数组读不做哈希探查（深路径下旧行走每步一 (父,段名) 哈希）。
         std::vector<std::filesystem::path> result;
@@ -1486,18 +1481,21 @@ namespace rp::modules {
 
     void System::finishImport(ResolvedFile& file, const ImportPending& pending, const Location& location) {
         for (const std::filesystem::path& dep : pending.deps) {
-            if (file.parsed.directDepsSet.insert(dep).second) file.parsed.directDeps.push_back(dep);
+            // deps 必为已加载文件（collectNamedFiles 已过滤 / processImportStep 已 loadParsed），
+            // 按路径在已加载表取其文件号存边；未命中理论不可达（旧实现此处必命中）
+            const auto depIt = resolvedFiles.find(dep);
+            if (depIt != resolvedFiles.end()) file.parsed.addDirectDep(depIt->second.parsed.fileId);
         }
         const std::pair<std::string, std::string> key{pending.segment, pending.bindName};
-        const auto existing = file.bindings.find(key);
-        if (existing != file.bindings.end() && !(existing->second == pending.binding)) {
+        const Binding* existing = file.bindings.find(key);
+        if (existing && !(*existing == pending.binding)) {
             throw Error(location, "'" + pending.bindName + "' 已定义");
         }
-        file.bindings[key] = pending.binding;
+        file.bindings.insertOrAssign(key, pending.binding);
         file.removed.erase(key);
         recordImportEdges(file.parsed.path, pending, location);
         // 点分命名导入（目标全名含至少两段）完成登记：登记表代际未变时的重复导入可直接复用
-        //（重复的边已在首条登记、依赖已在 directDepsSet 中，过程等价见 processImportStep）。
+        //（重复的边已在首条登记、依赖已在 directDeps 中，过程等价见 processImportStep）。
         if (pending.targetName.find('.') != std::string::npos) {
             std::string cacheKey = file.parsed.path.string();
             cacheKey += '\0'; cacheKey += pending.segment;
@@ -1648,7 +1646,7 @@ namespace rp::modules {
         }
     }
 
-    bool System::processImportStep(ResolvedFile& file, const ImportRequest& request, ImportPending& pending,
+    bool System::processImportStep(ResolvedFile& file, const Action& request, ImportPending& pending,
                                    std::filesystem::path& depCanon, Location& depLocation) {
         pending = ImportPending{};
         pending.segment = request.segment;
@@ -1676,7 +1674,7 @@ namespace rp::modules {
             depCanon = canonical(candidate);
             loadParsed(depCanon, request.location, candidate.lexically_normal().string());
             depLocation = request.location;
-            pending.binding = {false, depCanon, -1};
+            pending.binding = {false, resolvedFiles.at(depCanon).parsed.fileId, -1};
             pending.deps = {depCanon};
             pending.bindName = request.bindName.empty() ? candidate.stem().string() : request.bindName;
             return false;
@@ -1689,7 +1687,7 @@ namespace rp::modules {
                 depCanon = stemIt->second;
                 loadParsed(depCanon, request.location, depCanon.lexically_normal().string());
                 depLocation = request.location;
-                pending.binding = {false, depCanon, -1};
+                pending.binding = {false, resolvedFiles.at(depCanon).parsed.fileId, -1};
                 pending.deps = {depCanon};
                 pending.bindName = request.bindName.empty() ? request.parts[0] : request.bindName;
                 return false;
@@ -1700,14 +1698,14 @@ namespace rp::modules {
                 depCanon = canonical(candidate);
                 loadParsed(depCanon, request.location, candidate.lexically_normal().string());
                 depLocation = request.location;
-                pending.binding = {false, depCanon, -1};
+                pending.binding = {false, resolvedFiles.at(depCanon).parsed.fileId, -1};
                 pending.deps = {depCanon};
                 pending.bindName = request.bindName.empty() ? request.parts[0] : request.bindName;
                 return false;
             }
             int nodeIdx = -1;
             if (ensureNamedParts(request.parts, file.parsed.path, request.location, &nodeIdx)) {
-                pending.binding = {true, {}, nodeIdx};
+                pending.binding = {true, -1, nodeIdx};
                 pending.targetName = request.parts[0];
                 pending.deps = collectNamedFiles(nodeIdx, file);
                 pending.deps.erase(std::remove(pending.deps.begin(), pending.deps.end(), file.parsed.path), pending.deps.end());
@@ -1732,7 +1730,7 @@ namespace rp::modules {
         const std::string dotted = joinParts(request.parts, request.parts.size());
         // 重复导入短路（仅点分命名导入）：本文件内同一 (段落,绑定名,目标) 已完成、且登记表代际
         // 自首次完成以来未变时，首次的绑定结果与全路径重走逐项一致（依赖均已解析并在
-        // directDepsSet 中、模块图边已在首条登记去重），只须复刻 finishImport 的绑定段
+        // directDeps 中、模块图边已在首条登记去重），只须复刻 finishImport 的绑定段
         //（冲突照常检出、unimport 后的重新导入照常生效）；代际变化即整条失效重走全路径。
         {
             const std::string& effBind = request.bindName.empty() ? request.parts[0] : request.bindName;
@@ -1744,11 +1742,11 @@ namespace rp::modules {
             if (cached != dottedImportCache.end() && cached->second.second == named_.generation) {
                 const ImportPending& done = cached->second.first;
                 const std::pair<std::string, std::string> bkey{done.segment, done.bindName};
-                const auto existing = file.bindings.find(bkey);
-                if (existing != file.bindings.end() && !(existing->second == done.binding)) {
+                const Binding* existing = file.bindings.find(bkey);
+                if (existing && !(*existing == done.binding)) {
                     throw Error(request.location, "'" + done.bindName + "' 已定义");
                 }
-                file.bindings[bkey] = done.binding;
+                file.bindings.insertOrAssign(bkey, done.binding);
                 file.removed.erase(bkey);
                 return true;
             }
@@ -1764,10 +1762,10 @@ namespace rp::modules {
             pending.bindName = request.parts[0];
             // 无别名点分导入绑定根名到根节点(旧语义 full=parts[0]): 多条 std.x 导入共用
             // 同一 'std' 绑定不冲突, unimport std.x 的行走也从根节点起步。
-            pending.binding = {true, {}, named_.lookup({request.parts[0]})};
+            pending.binding = {true, -1, named_.lookup({request.parts[0]})};
         } else {
             pending.bindName = request.bindName;
-            pending.binding = {true, {}, targetNode};
+            pending.binding = {true, -1, targetNode};
         }
         pending.deps.erase(std::remove(pending.deps.begin(), pending.deps.end(), file.parsed.path), pending.deps.end());
         if (pending.deps.empty()) {
@@ -1779,25 +1777,25 @@ namespace rp::modules {
         return false;
     }
 
-    void System::processUnimport(ResolvedFile& file, const UnimportRequest& request) {
+    void System::processUnimport(ResolvedFile& file, const Action& request) {
         const std::vector<std::string>& parts = request.parts;
         const std::pair<std::string, std::string> key{request.segment, parts[0]};
         if (parts.size() == 1) {
-            const auto it = file.bindings.find(key);
-            if (it == file.bindings.end()) {
+            const Binding* it = file.bindings.find(key);
+            if (!it) {
                 throw Error(request.location, "没有导入的模块名 '" + parts[0] + "'，不能 unimport");
             }
-            file.bindings.erase(it);
+            file.bindings.erase(key);
             file.removed.insert(key);
             return;
         }
-        const auto root = file.bindings.find(key);
-        if (root == file.bindings.end()) {
+        const Binding* root = file.bindings.find(key);
+        if (!root) {
             throw Error(request.location, "'" + parts[0] + "' 不是导入的模块名，不能 unimport");
         }
         std::string prefix = parts[0];
-        if (root->second.named) {
-            int cur = root->second.nodeIndex;
+        if (root->named) {
+            int cur = root->nodeIndex;
             for (size_t i = 1; i < parts.size(); ++i) {
                 const NamedChild* edge = cur < 0 ? nullptr : named_.childEdge(cur, parts[i]);
                 if (!edge || edge->childIndex < 0) {
@@ -1880,13 +1878,13 @@ namespace rp::modules {
                 }
                 const Action& action = (*fr.actions)[fr.next];
                 if (!action.isImport) {
-                    processUnimport(resolvedFiles.at(fr.path), action.unimport);
+                    processUnimport(resolvedFiles.at(fr.path), action);
                     ++fr.next;
                     continue;
                 }
                 std::filesystem::path depCanon;
                 Location depLocation{};
-                const bool done = processImportStep(resolvedFiles.at(fr.path), action.import, fr.pending, depCanon, depLocation);
+                const bool done = processImportStep(resolvedFiles.at(fr.path), action, fr.pending, depCanon, depLocation);
                 if (done) {
                     ++fr.next;
                     continue;
@@ -1943,7 +1941,7 @@ namespace rp::modules {
                 const auto it = resolvedFiles.find(frame.path);
                 const size_t depCount = it == resolvedFiles.end() ? 0 : it->second.parsed.directDeps.size();
                 if (frame.next < depCount) {
-                    const std::filesystem::path dep = it->second.parsed.directDeps[frame.next++];
+                    const std::filesystem::path& dep = filePaths_[(size_t)it->second.parsed.directDeps[frame.next++]];
                     if (visited.insert(dep).second) stack.push_back(Frame{dep, 0});
                     continue;
                 }
@@ -1955,6 +1953,21 @@ namespace rp::modules {
     }
 
     const ResolvedFile& System::file(const std::filesystem::path& canonicalPath) const { return resolvedFiles.at(canonicalPath); }
+
+    std::vector<std::filesystem::path> System::directDepPaths(const std::filesystem::path& canonicalPath) const {
+        const std::vector<int>& ids = resolvedFiles.at(canonicalPath).parsed.directDeps;
+        std::vector<std::filesystem::path> deps;
+        deps.reserve(ids.size());
+        for (const int id : ids) deps.push_back(filePaths_[(size_t)id]);
+        return deps;
+    }
+
+    std::vector<std::filesystem::path> System::sortedDirectDepPaths(const std::filesystem::path& canonicalPath) const {
+        std::vector<std::filesystem::path> deps = directDepPaths(canonicalPath);
+        std::sort(deps.begin(), deps.end());  // path 比较即原生字符串序, 与旧 a.string()<b.string() 同序(键值不变)
+        deps.erase(std::unique(deps.begin(), deps.end()), deps.end());
+        return deps;
+    }
 
     void System::configureKeyDimensions(int optLevel, const std::string& target) {
         keyOptLevel() = optLevel < 0 ? 0 : optLevel > 3 ? 3 : optLevel;
@@ -1982,20 +1995,24 @@ namespace rp::modules {
         nodes.reserve(n);
         for (const auto& entry : resolvedFiles) nodes.push_back(entry.first);
         std::sort(nodes.begin(), nodes.end());
-        std::unordered_map<std::filesystem::path, int> indexOf;
-        indexOf.reserve(n * 2);
-        for (size_t i = 0; i < n; ++i) indexOf.emplace(nodes[i], (int)i);
+        // 文件号 -> 路径序排位（nodes 按路径排序，下标即路径序）：边存文件号，排位直查数组，
+        // 免旧 path->rank 哈希表（每文件一份 path 键副本 + 每边一次路径哈希）
+        std::vector<int> rankOfFileId(filePaths_.size(), -1);
+        for (size_t i = 0; i < n; ++i) rankOfFileId[(size_t)resolvedFiles.at(nodes[i]).parsed.fileId] = (int)i;
         std::vector<std::vector<int>> depsOf(n);
         std::vector<std::vector<int>> radj(n);
         std::vector<uint64_t> locals(n);
         for (size_t i = 0; i < n; ++i) {
             const ParsedFile& parsed = resolvedFiles.at(nodes[i]).parsed;
             locals[i] = localContentHash(parsed);
-            for (const std::filesystem::path& dep : sortedUniqueDeps(parsed)) {
-                const auto it = indexOf.find(dep);
-                if (it == indexOf.end()) continue;  // 依赖必在已加载集中，旧实现此处必然命中
-                depsOf[i].push_back(it->second);
-                radj[(size_t)it->second].push_back((int)i);
+            std::vector<int> depIds = parsed.directDeps;
+            std::sort(depIds.begin(), depIds.end(), [&](int a, int b) { return rankOfFileId[(size_t)a] < rankOfFileId[(size_t)b]; });
+            depIds.erase(std::unique(depIds.begin(), depIds.end()), depIds.end());
+            for (const int depId : depIds) {
+                const int rank = rankOfFileId[(size_t)depId];
+                if (rank < 0) continue;  // 依赖必在已加载集中，旧实现此处必然命中
+                depsOf[i].push_back(rank);
+                radj[(size_t)rank].push_back((int)i);
             }
         }
         // Kosaraju 第一遍：迭代 DFS 算完成序（起点与邻接均按路径序，结果确定）

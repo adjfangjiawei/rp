@@ -272,9 +272,7 @@ namespace {
         if (options.scan) {
             for (const fs::path& path : order) {
                 std::cout << "file " << path.string() << '\n';
-                std::vector<fs::path> deps = system.file(path).parsed.directDeps;
-                std::sort(deps.begin(), deps.end());
-                deps.erase(std::unique(deps.begin(), deps.end()), deps.end());
+                std::vector<fs::path> deps = system.sortedDirectDepPaths(path);
                 for (const fs::path& dep : deps) std::cout << "depends-on " << dep.string() << '\n';
                 std::cout << "cache-key " << path.string() << ' ' << system.cacheKey(path) << '\n';
             }
@@ -304,7 +302,7 @@ namespace {
         std::vector<ObjectItem> items;
         for (const fs::path& path : order) {
             items.push_back({path, system.file(path).parsed.stem, cache / (system.cacheKey(path) + ".o"),
-                             system.file(path).parsed.directDeps});
+                             system.directDepPaths(path)});
         }
         buildCachedObjects(items, resolveJobs(options), options.level);
         std::vector<fs::path> objects;

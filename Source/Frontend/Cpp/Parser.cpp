@@ -150,7 +150,8 @@ namespace rp::modules {
 
         void parseImport() {
             const Location at = locOf(peek());
-            ImportRequest request;
+            Action request;
+            request.isImport = true;
             request.location = at;
             request.segment = currentFull;  // 所在模块段落路径（文件顶层为空）
             if (peek().kind == Token::Word && isSymbol("=", 1)) {
@@ -169,10 +170,7 @@ namespace rp::modules {
                     if (peek().kind != Token::Word) fail(locOf(peek()), "as 后应为别名");
                     request.bindName = std::string(take().text);
                 }
-                Action action;
-                action.isImport = true;
-                action.import = std::move(request);
-                out.actions.push_back(std::move(action));
+                out.actions.push_back(std::move(request));
                 return;
             }
             if (peek().kind != Token::Word) fail(locOf(peek()), "import 后只能接模块名或引号路径");
@@ -187,17 +185,15 @@ namespace rp::modules {
                 if (peek().kind != Token::Word) fail(locOf(peek()), "as 后应为别名");
                 request.bindName = std::string(take().text);
             }
-            Action action;
-            action.isImport = true;
-            action.import = std::move(request);
-            out.actions.push_back(std::move(action));
+            out.actions.push_back(std::move(request));
         }
 
         void parseUnimport() {
             const Location at = locOf(peek());
             ++pos;  // unimport
             if (peek().kind != Token::Word) fail(locOf(peek()), "unimport 后应为导入的名字");
-            UnimportRequest request;
+            Action request;
+            request.isImport = false;
             request.location = at;
             request.segment = currentFull;  // 所在模块段落路径（文件顶层为空）
             request.parts.push_back(std::string(take().text));
@@ -205,10 +201,7 @@ namespace rp::modules {
                 ++pos;
                 request.parts.push_back(std::string(take().text));
             }
-            Action action;
-            action.isImport = false;
-            action.unimport = std::move(request);
-            out.actions.push_back(std::move(action));
+            out.actions.push_back(std::move(request));
         }
 
         // 深嵌套优化：父模块记录下标与父模块对象指针随显式栈下传，子记录查询只看
