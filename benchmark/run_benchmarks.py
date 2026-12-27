@@ -2,7 +2,9 @@
 """rp 模块系统 benchmark（仅 import/module/unimport 机制）。
 
 覆盖：深嵌套 module、导入链深度、完全无互引、树/DAG、分层全交叉边、
-完全互引（循环）、不同环长、枢纽互引、自环、同根多文件合并、目录发现冷/温缓存。
+完全互引（循环）、不同环长、枢纽互引、自环、同根多文件合并（含万文件级）、
+目录发现冷/温缓存、宽兄弟声明、重复点分导入、import/unimport 反复切换、
+多文件命令行按模块名引用（与顺序无关、无隐含绑定）。
 每例在子进程里以资源/超时隔离运行，崩溃（栈溢出等）如实记录为信号退出，
 不中断整套测量。结果写 JSON + Markdown 汇总；生成的 .rp 用例放在 --work 下，
 可用 --clean-work 删除（仓库不保存生成用例，只保存脚本与结果）。
@@ -58,7 +60,7 @@ def case(name, group, scale, builder, mode="compile", repeats=1, warmup=False, t
 def build_cases(huge_deep=0):
     cases = []
     # ---- 深嵌套：单文件 module 套娃（全名长度随深度线性增长、总存储二次） ----
-    for depth in (10, 100, 1000, 5000, 10000, 20000, 50000, 100000):
+    for depth in (10, 100, 1000, 5000, 10000, 20000, 50000, 100000, 500000):
         def make_deep(directory, depth=depth):
             directory.mkdir(parents=True, exist_ok=True)
             path = directory / "deep.rp"
@@ -122,8 +124,11 @@ def build_cases(huge_deep=0):
                           mode="compile" if n <= 1000 else "scan", repeats=3 if n <= 100 else 1))
     cases.append(case("independent_5000_warmcache", "independent_warm", 5000,
                       graph_builder(5000, lambda c: {}), mode="scan", warmup=True))
+    # 独立模块 compile 模式(冷对象): 空模块 IR 去重后冷编应贴近热编, 此例防回归
+    cases.append(case("independent_compile_5000", "independent_compile", 5000,
+                      graph_builder(5000, lambda c: {}), mode="compile"))
     # 导入链（深度 = N）
-    for n in (10, 100, 1000, 5000, 20000):
+    for n in (10, 100, 1000, 5000, 20000, 100000):
         cases.append(case(f"chain_{n}", "chain", n,
                           graph_builder(n, lambda c: {i: [i + 1] for i in range(c - 1)}, main_all=False),
                           mode="compile" if n <= 1000 else "scan"))
@@ -156,9 +161,9 @@ def build_cases(huge_deep=0):
                           graph_builder(n, lambda c: {i: list(range(i + 1, c)) for i in range(c - 1)}),
                           mode="scan"))
     # 最大 DAG（传递竞赛图）：节点 i 同时 import 前面全部 i-1 个节点（边 j->i, j<i），
-    # 边数 = n(n-1)/2；每边至少驻留一份依赖记录，scan 输出亦含全部边行。1000 档需约
-    # 50 万边 * 常驻 ~1KB/边 > 700MB，2GB 沙箱不可行，故上限 600 并在 summary 注明下界。
-    for n in (100, 300, 600):
+    # 边数 = n(n-1)/2；每边至少驻留一份依赖记录，scan 输出亦含全部边行。1000 档本机实测
+    # 13.4s/RSS 735MB（约 1.5KB/边），矩阵上限取 800（约 470MB）以兼顾其他机器内存。
+    for n in (100, 300, 600, 800):
         cases.append(case(f"maximal_dag_{n}", "maximal_dag", n,
                           graph_builder(n, lambda c: {i: list(range(i)) for i in range(c)}),
                           mode="scan", timeout=180 if n >= 600 else 60))
@@ -216,7 +221,7 @@ def build_cases(huge_deep=0):
         return {"nodes": 2, "edges": 10000, "source_bytes": size, "main": "main.rp"}
     cases.append(case("repeated_import_10000", "repeated_import", 10000, repeated_builder, mode="scan"))
     # 同根命名模块多文件合并：F 个文件各声明 module std 的一个子模块
-    for files_count, per_file in ((100, 1), (500, 2), (2000, 1)):
+    for files_count, per_file in ((100, 1), (500, 2), (2000, 1), (5000, 1), (20000, 1)):
         def same_root_builder(directory, files_count=files_count, per_file=per_file):
             files = {}
             imports = []
@@ -245,6 +250,53 @@ def build_cases(huge_deep=0):
                           mode="compile", timeout=120))
         cases.append(case(f"discovery_warm_{count}", "discovery_warm", count, discovery_builder,
                           mode="compile", warmup=True, timeout=120))
+    # 宽兄弟声明: 单文件一个父模块下万级子模块(父 children 表的查找/插入/序列化)
+    for count in (10000, 100000):
+        def wide_builder(directory, count=count):
+            text = "module root {\n" + "".join(f"↑ module c{i} {{}}\n" for i in range(count)) + "}\n"
+            size = write_files(directory, {"a.rp": text})
+            return {"nodes": 1, "edges": count, "source_bytes": size, "main": "a.rp"}
+        cases.append(case(f"wide_siblings_{count}", "wide_siblings", count, wide_builder,
+                          mode="compile", timeout=120))
+    # 单文件万级顶层兄弟声明(根 children 表)
+    for count in (100000,):
+        def topsib_builder(directory, count=count):
+            text = "".join(f"module top{i} {{}}\n" for i in range(count))
+            size = write_files(directory, {"a.rp": text})
+            return {"nodes": 1, "edges": count, "source_bytes": size, "main": "a.rp"}
+        cases.append(case(f"top_siblings_{count}", "wide_siblings", count, topsib_builder,
+                          mode="compile", timeout=120))
+    # import/unimport 反复切换(绑定增删循环)
+    def toggle_builder(directory):
+        size = write_files(directory, {"m0.rp": "", "main.rp": "import m0\nunimport m0\n" * 25000})
+        return {"nodes": 2, "edges": 50000, "source_bytes": size, "main": "main.rp"}
+    cases.append(case("toggle_import_50000", "toggle", 50000, toggle_builder, mode="scan"))
+    # 同一深点分全名被重复 import 万次(前缀链行走 + 依赖去重的重复成本)
+    def deepdotted_builder(directory):
+        depth = 200
+        decl = "module n0 {" + "".join(f"↑ module n{i} {{" for i in range(1, depth)) + "}" * depth + "\n"
+        dotted = ".".join(f"n{i}" for i in range(depth))
+        size = write_files(directory, {"a.rp": decl, "main.rp": f"import {dotted}\n" * 5000})
+        return {"nodes": 2, "edges": 5000, "source_bytes": size, "main": "main.rp"}
+    cases.append(case("deep_dotted_repeat_200x5000", "deep_dotted_repeat", 5000, deepdotted_builder, mode="scan"))
+    # 多文件命令行按模块名引用: 与顺序无关、无隐含绑定(此前顺序绑定的回归守卫)
+    def multi_builder(files, args):
+        def build(directory):
+            size = write_files(directory, files)
+            return {"nodes": len(files), "edges": 0, "source_bytes": size, "main": "主.rp", "args": args}
+        return build
+    cases.append(case("multi_arg_crossdir_import", "multi_arg", 3,
+                      multi_builder({"主.rp": "", "甲.rp": "import 乙\n", "sub/乙.rp": ""}, ["甲.rp", "sub/乙.rp"]),
+                      mode="scan"))
+    cases.append(case("multi_arg_reverse_import", "multi_arg", 3,
+                      multi_builder({"主.rp": "import 乙\n", "甲.rp": "", "sub/乙.rp": ""}, ["甲.rp", "sub/乙.rp"]),
+                      mode="scan"))
+    cases.append(case("multi_arg_mutual_cycle", "multi_arg", 3,
+                      multi_builder({"主.rp": "", "甲.rp": "import 乙\n", "sub/乙.rp": "import 甲\n"}, ["甲.rp", "sub/乙.rp"]),
+                      mode="scan"))
+    cases.append(case("multi_arg_no_implicit_binding", "multi_arg", 3,
+                      multi_builder({"主.rp": "", "甲.rp": "unimport 乙\n", "sub/乙.rp": ""}, ["甲.rp", "sub/乙.rp"]),
+                      mode="scan"))
     return cases
 
 
@@ -252,10 +304,11 @@ def run_one(rpc, case_dir, meta, spec, cache_dir, jobs, timeout):
     main = str(case_dir / meta["main"])
     env = dict(os.environ)
     env["RP_MODULE_CACHE"] = str(cache_dir)
+    extra = [str(case_dir / a) for a in meta.get("args", [])]
     if spec["mode"] == "scan":
-        cmd = [str(rpc), "--scan", main]
+        cmd = [str(rpc), "--scan", main, *extra]
     else:
-        cmd = [str(rpc), main, "-o", str(case_dir / "out.so"), "--no-link-stdlib", "--jobs", str(jobs)]
+        cmd = [str(rpc), main, *extra, "-o", str(case_dir / "out.so"), "--no-link-stdlib", "--jobs", str(jobs)]
     preexec = None
     if spec.get("memory_mb"):
         limit = int(spec["memory_mb"]) * 1024 * 1024

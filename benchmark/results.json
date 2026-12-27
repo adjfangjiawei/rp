@@ -8,22 +8,22 @@
   "edges": 10,
   "source_bytes": 111,
   "depth": 10,
-  "seconds": 0.025039,
+  "seconds": 0.022183,
   "runs": [
    {
-    "seconds": 0.026669,
+    "seconds": 0.025911,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
    },
    {
-    "seconds": 0.025039,
+    "seconds": 0.022183,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
    },
    {
-    "seconds": 0.023529,
+    "seconds": 0.021541,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
@@ -42,22 +42,22 @@
   "edges": 100,
   "source_bytes": 1101,
   "depth": 100,
-  "seconds": 0.024605,
+  "seconds": 0.025069,
   "runs": [
    {
-    "seconds": 0.024605,
+    "seconds": 0.025515,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
    },
    {
-    "seconds": 0.024225,
+    "seconds": 0.025069,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
    },
    {
-    "seconds": 0.02652,
+    "seconds": 0.024504,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
@@ -76,22 +76,22 @@
   "edges": 1000,
   "source_bytes": 11001,
   "depth": 1000,
-  "seconds": 0.03577,
+  "seconds": 0.034576,
   "runs": [
    {
-    "seconds": 0.035672,
+    "seconds": 0.034741,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
    },
    {
-    "seconds": 0.036207,
+    "seconds": 0.033993,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
    },
    {
-    "seconds": 0.03577,
+    "seconds": 0.034576,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
@@ -110,10 +110,10 @@
   "edges": 5000,
   "source_bytes": 55001,
   "depth": 5000,
-  "seconds": 0.088072,
+  "seconds": 0.080152,
   "runs": [
    {
-    "seconds": 0.088072,
+    "seconds": 0.080152,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
@@ -132,10 +132,10 @@
   "edges": 10000,
   "source_bytes": 110001,
   "depth": 10000,
-  "seconds": 0.13838,
+  "seconds": 0.165491,
   "runs": [
    {
-    "seconds": 0.13838,
+    "seconds": 0.165491,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
@@ -154,10 +154,10 @@
   "edges": 20000,
   "source_bytes": 220001,
   "depth": 20000,
-  "seconds": 0.27147,
+  "seconds": 0.25546,
   "runs": [
    {
-    "seconds": 0.27147,
+    "seconds": 0.25546,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
@@ -176,10 +176,10 @@
   "edges": 50000,
   "source_bytes": 550001,
   "depth": 50000,
-  "seconds": 0.589657,
+  "seconds": 0.579744,
   "runs": [
    {
-    "seconds": 0.589657,
+    "seconds": 0.579744,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
@@ -198,10 +198,10 @@
   "edges": 100000,
   "source_bytes": 1100001,
   "depth": 100000,
-  "seconds": 1.158853,
+  "seconds": 1.140027,
   "runs": [
    {
-    "seconds": 1.158853,
+    "seconds": 1.140027,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
@@ -212,26 +212,48 @@
   "message": ""
  },
  {
-  "case": "deep_huge_10000000",
+  "case": "deep_nesting_500000",
   "group": "deep_nesting",
-  "scale": 10000000,
+  "scale": 500000,
   "mode": "compile",
   "nodes": 1,
-  "edges": 10000000,
-  "source_bytes": 110000001,
-  "depth": 10000000,
-  "seconds": 2.51817,
+  "edges": 500000,
+  "source_bytes": 5500001,
+  "depth": 500000,
+  "seconds": 5.768877,
   "runs": [
    {
-    "seconds": 2.51817,
-    "exit_code": 1,
-    "outcome": "error",
-    "message": "std::bad_alloc"
+    "seconds": 5.768877,
+    "exit_code": 0,
+    "outcome": "success",
+    "message": ""
    }
   ],
-  "outcome": "error",
-  "exit_code": 1,
-  "message": "std::bad_alloc"
+  "outcome": "success",
+  "exit_code": 0,
+  "message": ""
+ },
+ {
+  "case": "deep_huge_1000000",
+  "group": "deep_nesting",
+  "scale": 1000000,
+  "mode": "compile",
+  "nodes": 1,
+  "edges": 1000000,
+  "source_bytes": 11000001,
+  "depth": 1000000,
+  "seconds": 11.473292,
+  "runs": [
+   {
+    "seconds": 11.473292,
+    "exit_code": 0,
+    "outcome": "success",
+    "message": ""
+   }
+  ],
+  "outcome": "success",
+  "exit_code": 0,
+  "message": ""
  },
  {
   "case": "deep_named_1000",
@@ -242,10 +264,10 @@
   "edges": 1000,
   "source_bytes": 13891,
   "depth": 1000,
-  "seconds": 0.050179,
+  "seconds": 0.040941,
   "runs": [
    {
-    "seconds": 0.050179,
+    "seconds": 0.040941,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
@@ -264,10 +286,10 @@
   "edges": 10000,
   "source_bytes": 148891,
   "depth": 10000,
-  "seconds": 0.145978,
+  "seconds": 0.139672,
   "runs": [
    {
-    "seconds": 0.145978,
+    "seconds": 0.139672,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
@@ -286,22 +308,22 @@
   "edges": 0,
   "source_bytes": 100,
   "depth": null,
-  "seconds": 0.033259,
+  "seconds": 0.028527,
   "runs": [
    {
-    "seconds": 0.033957,
+    "seconds": 0.028527,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
    },
    {
-    "seconds": 0.033259,
+    "seconds": 0.03318,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
    },
    {
-    "seconds": 0.030686,
+    "seconds": 0.027586,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
@@ -320,22 +342,22 @@
   "edges": 0,
   "source_bytes": 1090,
   "depth": null,
-  "seconds": 0.071559,
+  "seconds": 0.043712,
   "runs": [
    {
-    "seconds": 0.069195,
+    "seconds": 0.043712,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
    },
    {
-    "seconds": 0.071559,
+    "seconds": 0.044591,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
    },
    {
-    "seconds": 0.071896,
+    "seconds": 0.04291,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
@@ -354,10 +376,10 @@
   "edges": 0,
   "source_bytes": 11890,
   "depth": null,
-  "seconds": 0.477158,
+  "seconds": 0.209286,
   "runs": [
    {
-    "seconds": 0.477158,
+    "seconds": 0.209286,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
@@ -376,10 +398,10 @@
   "edges": 0,
   "source_bytes": 63890,
   "depth": null,
-  "seconds": 0.606962,
+  "seconds": 0.597891,
   "runs": [
    {
-    "seconds": 0.606962,
+    "seconds": 0.597891,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
@@ -398,10 +420,10 @@
   "edges": 0,
   "source_bytes": 268890,
   "depth": null,
-  "seconds": 2.639009,
+  "seconds": 2.493733,
   "runs": [
    {
-    "seconds": 2.639009,
+    "seconds": 2.493733,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
@@ -420,10 +442,32 @@
   "edges": 0,
   "source_bytes": 63890,
   "depth": null,
-  "seconds": 0.437554,
+  "seconds": 0.425483,
   "runs": [
    {
-    "seconds": 0.437554,
+    "seconds": 0.425483,
+    "exit_code": 0,
+    "outcome": "success",
+    "message": ""
+   }
+  ],
+  "outcome": "success",
+  "exit_code": 0,
+  "message": ""
+ },
+ {
+  "case": "independent_compile_5000",
+  "group": "independent_compile",
+  "scale": 5000,
+  "mode": "compile",
+  "nodes": 5001,
+  "edges": 0,
+  "source_bytes": 63890,
+  "depth": null,
+  "seconds": 0.998278,
+  "runs": [
+   {
+    "seconds": 0.998278,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
@@ -442,10 +486,10 @@
   "edges": 9,
   "source_bytes": 100,
   "depth": null,
-  "seconds": 0.048442,
+  "seconds": 0.031248,
   "runs": [
    {
-    "seconds": 0.048442,
+    "seconds": 0.031248,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
@@ -464,10 +508,10 @@
   "edges": 99,
   "source_bytes": 1090,
   "depth": null,
-  "seconds": 0.100522,
+  "seconds": 0.040634,
   "runs": [
    {
-    "seconds": 0.100522,
+    "seconds": 0.040634,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
@@ -486,10 +530,10 @@
   "edges": 999,
   "source_bytes": 11890,
   "depth": null,
-  "seconds": 0.777949,
+  "seconds": 0.211713,
   "runs": [
    {
-    "seconds": 0.777949,
+    "seconds": 0.211713,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
@@ -508,10 +552,10 @@
   "edges": 4999,
   "source_bytes": 63890,
   "depth": null,
-  "seconds": 0.597255,
+  "seconds": 0.586247,
   "runs": [
    {
-    "seconds": 0.597255,
+    "seconds": 0.586247,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
@@ -530,10 +574,32 @@
   "edges": 19999,
   "source_bytes": 268890,
   "depth": null,
-  "seconds": 2.447789,
+  "seconds": 2.451714,
   "runs": [
    {
-    "seconds": 2.447789,
+    "seconds": 2.451714,
+    "exit_code": 0,
+    "outcome": "success",
+    "message": ""
+   }
+  ],
+  "outcome": "success",
+  "exit_code": 0,
+  "message": ""
+ },
+ {
+  "case": "chain_100000",
+  "group": "chain",
+  "scale": 100000,
+  "mode": "scan",
+  "nodes": 100001,
+  "edges": 99999,
+  "source_bytes": 1388890,
+  "depth": null,
+  "seconds": 12.531168,
+  "runs": [
+   {
+    "seconds": 12.531168,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
@@ -552,10 +618,10 @@
   "edges": 99,
   "source_bytes": 1090,
   "depth": null,
-  "seconds": 0.078888,
+  "seconds": 0.056288,
   "runs": [
    {
-    "seconds": 0.078888,
+    "seconds": 0.056288,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
@@ -574,10 +640,10 @@
   "edges": 999,
   "source_bytes": 11890,
   "depth": null,
-  "seconds": 0.487012,
+  "seconds": 0.204694,
   "runs": [
    {
-    "seconds": 0.487012,
+    "seconds": 0.204694,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
@@ -596,10 +662,10 @@
   "edges": 9999,
   "source_bytes": 128890,
   "depth": null,
-  "seconds": 1.116838,
+  "seconds": 1.079108,
   "runs": [
    {
-    "seconds": 1.116838,
+    "seconds": 1.079108,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
@@ -618,10 +684,10 @@
   "edges": 100,
   "source_bytes": 1110,
   "depth": null,
-  "seconds": 0.027627,
+  "seconds": 0.029795,
   "runs": [
    {
-    "seconds": 0.027627,
+    "seconds": 0.029795,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
@@ -640,10 +706,10 @@
   "edges": 1600,
   "source_bytes": 17610,
   "depth": null,
-  "seconds": 0.053368,
+  "seconds": 0.053143,
   "runs": [
    {
-    "seconds": 0.053368,
+    "seconds": 0.053143,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
@@ -662,10 +728,10 @@
   "edges": 8100,
   "source_bytes": 95110,
   "depth": null,
-  "seconds": 0.196769,
+  "seconds": 0.194511,
   "runs": [
    {
-    "seconds": 0.196769,
+    "seconds": 0.194511,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
@@ -684,10 +750,10 @@
   "edges": 47500,
   "source_bytes": 567510,
   "depth": null,
-  "seconds": 1.098248,
+  "seconds": 1.038037,
   "runs": [
    {
-    "seconds": 1.098248,
+    "seconds": 1.038037,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
@@ -706,10 +772,10 @@
   "edges": 90000,
   "source_bytes": 1080010,
   "depth": null,
-  "seconds": 1.871031,
+  "seconds": 1.827844,
   "runs": [
    {
-    "seconds": 1.871031,
+    "seconds": 1.827844,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
@@ -728,10 +794,10 @@
   "edges": 45,
   "source_bytes": 550,
   "depth": null,
-  "seconds": 0.024475,
+  "seconds": 0.023607,
   "runs": [
    {
-    "seconds": 0.024475,
+    "seconds": 0.023607,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
@@ -750,10 +816,10 @@
   "edges": 1225,
   "source_bytes": 13970,
   "depth": null,
-  "seconds": 0.04833,
+  "seconds": 0.047116,
   "runs": [
    {
-    "seconds": 0.04833,
+    "seconds": 0.047116,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
@@ -772,10 +838,10 @@
   "edges": 4950,
   "source_bytes": 55495,
   "depth": null,
-  "seconds": 0.147582,
+  "seconds": 0.136803,
   "runs": [
    {
-    "seconds": 0.147582,
+    "seconds": 0.136803,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
@@ -794,10 +860,10 @@
   "edges": 19900,
   "source_bytes": 236095,
   "depth": null,
-  "seconds": 0.520133,
+  "seconds": 0.494036,
   "runs": [
    {
-    "seconds": 0.520133,
+    "seconds": 0.494036,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
@@ -816,10 +882,10 @@
   "edges": 44850,
   "source_bytes": 536695,
   "depth": null,
-  "seconds": 1.106834,
+  "seconds": 1.106721,
   "runs": [
    {
-    "seconds": 1.106834,
+    "seconds": 1.106721,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
@@ -838,10 +904,10 @@
   "edges": 4950,
   "source_bytes": 54595,
   "depth": null,
-  "seconds": 0.146097,
+  "seconds": 0.140846,
   "runs": [
    {
-    "seconds": 0.146097,
+    "seconds": 0.140846,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
@@ -860,10 +926,10 @@
   "edges": 44850,
   "source_bytes": 513795,
   "depth": null,
-  "seconds": 1.08203,
+  "seconds": 1.068351,
   "runs": [
    {
-    "seconds": 1.08203,
+    "seconds": 1.068351,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
@@ -882,10 +948,32 @@
   "edges": 179700,
   "source_bytes": 2102595,
   "depth": null,
-  "seconds": 4.307814,
+  "seconds": 4.189272,
   "runs": [
    {
-    "seconds": 4.307814,
+    "seconds": 4.189272,
+    "exit_code": 0,
+    "outcome": "success",
+    "message": ""
+   }
+  ],
+  "outcome": "success",
+  "exit_code": 0,
+  "message": ""
+ },
+ {
+  "case": "maximal_dag_800",
+  "group": "maximal_dag",
+  "scale": 800,
+  "mode": "scan",
+  "nodes": 801,
+  "edges": 319600,
+  "source_bytes": 3761795,
+  "depth": null,
+  "seconds": 7.610016,
+  "runs": [
+   {
+    "seconds": 7.610016,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
@@ -904,10 +992,10 @@
   "edges": 90,
   "source_bytes": 1000,
   "depth": null,
-  "seconds": 0.028076,
+  "seconds": 0.027036,
   "runs": [
    {
-    "seconds": 0.028076,
+    "seconds": 0.027036,
     "exit_code": 1,
     "outcome": "error",
     "message": "/tmp/rp-bench-work/complete_mutual_10/m1.rp:1:1: 错误: 模块互相导入，循环路径: /tmp/rp-bench-work/complete_mutual_10/m0.rp -> /tmp/rp-bench-work/complete_mutual_10/m1.rp -> /tmp/rp-bench-work/complete_mutual_10/m0"
@@ -926,10 +1014,10 @@
   "edges": 2450,
   "source_bytes": 27000,
   "depth": null,
-  "seconds": 0.020405,
+  "seconds": 0.020552,
   "runs": [
    {
-    "seconds": 0.020405,
+    "seconds": 0.020552,
     "exit_code": 1,
     "outcome": "error",
     "message": "/tmp/rp-bench-work/complete_mutual_50/m1.rp:1:1: 错误: 模块互相导入，循环路径: /tmp/rp-bench-work/complete_mutual_50/m0.rp -> /tmp/rp-bench-work/complete_mutual_50/m1.rp -> /tmp/rp-bench-work/complete_mutual_50/m0"
@@ -948,10 +1036,10 @@
   "edges": 9900,
   "source_bytes": 109000,
   "depth": null,
-  "seconds": 0.021764,
+  "seconds": 0.020737,
   "runs": [
    {
-    "seconds": 0.021764,
+    "seconds": 0.020737,
     "exit_code": 1,
     "outcome": "error",
     "message": "/tmp/rp-bench-work/complete_mutual_100/m1.rp:1:1: 错误: 模块互相导入，循环路径: /tmp/rp-bench-work/complete_mutual_100/m0.rp -> /tmp/rp-bench-work/complete_mutual_100/m1.rp -> /tmp/rp-bench-work/complete_mutual_10"
@@ -970,10 +1058,10 @@
   "edges": 39800,
   "source_bytes": 458000,
   "depth": null,
-  "seconds": 0.022341,
+  "seconds": 0.022182,
   "runs": [
    {
-    "seconds": 0.022341,
+    "seconds": 0.022182,
     "exit_code": 1,
     "outcome": "error",
     "message": "/tmp/rp-bench-work/complete_mutual_200/m1.rp:1:1: 错误: 模块互相导入，循环路径: /tmp/rp-bench-work/complete_mutual_200/m0.rp -> /tmp/rp-bench-work/complete_mutual_200/m1.rp -> /tmp/rp-bench-work/complete_mutual_20"
@@ -992,10 +1080,10 @@
   "edges": 89700,
   "source_bytes": 1047000,
   "depth": null,
-  "seconds": 0.024449,
+  "seconds": 0.029199,
   "runs": [
    {
-    "seconds": 0.024449,
+    "seconds": 0.029199,
     "exit_code": 1,
     "outcome": "error",
     "message": "/tmp/rp-bench-work/complete_mutual_300/m1.rp:1:1: 错误: 模块互相导入，循环路径: /tmp/rp-bench-work/complete_mutual_300/m0.rp -> /tmp/rp-bench-work/complete_mutual_300/m1.rp -> /tmp/rp-bench-work/complete_mutual_30"
@@ -1014,10 +1102,10 @@
   "edges": 10,
   "source_bytes": 200,
   "depth": null,
-  "seconds": 0.019673,
+  "seconds": 0.021891,
   "runs": [
    {
-    "seconds": 0.019673,
+    "seconds": 0.021891,
     "exit_code": 1,
     "outcome": "error",
     "message": "/tmp/rp-bench-work/ring_10/m9.rp:1:1: 错误: 模块互相导入，循环路径: /tmp/rp-bench-work/ring_10/m0.rp -> /tmp/rp-bench-work/ring_10/m1.rp -> /tmp/rp-bench-work/ring_10/m2.rp -> /tmp/rp-bench-work/ring_10/m3.rp -> /"
@@ -1036,10 +1124,10 @@
   "edges": 100,
   "source_bytes": 2180,
   "depth": null,
-  "seconds": 0.027891,
+  "seconds": 0.028691,
   "runs": [
    {
-    "seconds": 0.027891,
+    "seconds": 0.028691,
     "exit_code": 1,
     "outcome": "error",
     "message": "/tmp/rp-bench-work/ring_100/m99.rp:1:1: 错误: 模块互相导入，循环路径: /tmp/rp-bench-work/ring_100/m0.rp -> /tmp/rp-bench-work/ring_100/m1.rp -> /tmp/rp-bench-work/ring_100/m2.rp -> /tmp/rp-bench-work/ring_100/m3.r"
@@ -1058,10 +1146,10 @@
   "edges": 1000,
   "source_bytes": 23780,
   "depth": null,
-  "seconds": 0.125557,
+  "seconds": 0.116101,
   "runs": [
    {
-    "seconds": 0.125557,
+    "seconds": 0.116101,
     "exit_code": 1,
     "outcome": "error",
     "message": "/tmp/rp-bench-work/ring_1000/m999.rp:1:1: 错误: 模块互相导入，循环路径: /tmp/rp-bench-work/ring_1000/m0.rp -> /tmp/rp-bench-work/ring_1000/m1.rp -> /tmp/rp-bench-work/ring_1000/m2.rp -> /tmp/rp-bench-work/ring_100"
@@ -1080,10 +1168,10 @@
   "edges": 5000,
   "source_bytes": 127780,
   "depth": null,
-  "seconds": 0.532133,
+  "seconds": 0.490792,
   "runs": [
    {
-    "seconds": 0.532133,
+    "seconds": 0.490792,
     "exit_code": 1,
     "outcome": "error",
     "message": "/tmp/rp-bench-work/ring_5000/m4999.rp:1:1: 错误: 模块互相导入，循环路径: /tmp/rp-bench-work/ring_5000/m0.rp -> /tmp/rp-bench-work/ring_5000/m1.rp -> /tmp/rp-bench-work/ring_5000/m2.rp -> /tmp/rp-bench-work/ring_50"
@@ -1102,10 +1190,10 @@
   "edges": 20000,
   "source_bytes": 537780,
   "depth": null,
-  "seconds": 2.069395,
+  "seconds": 1.91285,
   "runs": [
    {
-    "seconds": 2.069395,
+    "seconds": 1.91285,
     "exit_code": 1,
     "outcome": "error",
     "message": "/tmp/rp-bench-work/ring_20000/m19999.rp:1:1: 错误: 模块互相导入，循环路径: /tmp/rp-bench-work/ring_20000/m0.rp -> /tmp/rp-bench-work/ring_20000/m1.rp -> /tmp/rp-bench-work/ring_20000/m2.rp -> /tmp/rp-bench-work/ri"
@@ -1124,10 +1212,10 @@
   "edges": 5000,
   "source_bytes": 63900,
   "depth": null,
-  "seconds": 0.038279,
+  "seconds": 0.035952,
   "runs": [
    {
-    "seconds": 0.038279,
+    "seconds": 0.035952,
     "exit_code": 1,
     "outcome": "error",
     "message": "/tmp/rp-bench-work/headcycle_k2_n5000/m1.rp:1:1: 错误: 模块互相导入，循环路径: /tmp/rp-bench-work/headcycle_k2_n5000/m0.rp -> /tmp/rp-bench-work/headcycle_k2_n5000/m1.rp -> /tmp/rp-bench-work/headcycle_k2_n5000/m0"
@@ -1146,10 +1234,10 @@
   "edges": 5000,
   "source_bytes": 63900,
   "depth": null,
-  "seconds": 0.033888,
+  "seconds": 0.032275,
   "runs": [
    {
-    "seconds": 0.033888,
+    "seconds": 0.032275,
     "exit_code": 1,
     "outcome": "error",
     "message": "/tmp/rp-bench-work/headcycle_k10_n5000/m9.rp:1:1: 错误: 模块互相导入，循环路径: /tmp/rp-bench-work/headcycle_k10_n5000/m0.rp -> /tmp/rp-bench-work/headcycle_k10_n5000/m1.rp -> /tmp/rp-bench-work/headcycle_k10_n500"
@@ -1168,10 +1256,10 @@
   "edges": 5000,
   "source_bytes": 63900,
   "depth": null,
-  "seconds": 0.039002,
+  "seconds": 0.040643,
   "runs": [
    {
-    "seconds": 0.039002,
+    "seconds": 0.040643,
     "exit_code": 1,
     "outcome": "error",
     "message": "/tmp/rp-bench-work/headcycle_k100_n5000/m99.rp:1:1: 错误: 模块互相导入，循环路径: /tmp/rp-bench-work/headcycle_k100_n5000/m0.rp -> /tmp/rp-bench-work/headcycle_k100_n5000/m1.rp -> /tmp/rp-bench-work/headcycle_k100"
@@ -1190,10 +1278,10 @@
   "edges": 5000,
   "source_bytes": 63900,
   "depth": null,
-  "seconds": 0.119156,
+  "seconds": 0.123115,
   "runs": [
    {
-    "seconds": 0.119156,
+    "seconds": 0.123115,
     "exit_code": 1,
     "outcome": "error",
     "message": "/tmp/rp-bench-work/headcycle_k1000_n5000/m999.rp:1:1: 错误: 模块互相导入，循环路径: /tmp/rp-bench-work/headcycle_k1000_n5000/m0.rp -> /tmp/rp-bench-work/headcycle_k1000_n5000/m1.rp -> /tmp/rp-bench-work/headcycle_"
@@ -1212,10 +1300,10 @@
   "edges": 5000,
   "source_bytes": 63900,
   "depth": null,
-  "seconds": 0.424669,
+  "seconds": 0.379996,
   "runs": [
    {
-    "seconds": 0.424669,
+    "seconds": 0.379996,
     "exit_code": 1,
     "outcome": "error",
     "message": "/tmp/rp-bench-work/headcycle_k4000_n5000/m3999.rp:1:1: 错误: 模块互相导入，循环路径: /tmp/rp-bench-work/headcycle_k4000_n5000/m0.rp -> /tmp/rp-bench-work/headcycle_k4000_n5000/m1.rp -> /tmp/rp-bench-work/headcycle"
@@ -1234,10 +1322,10 @@
   "edges": 180,
   "source_bytes": 2100,
   "depth": null,
-  "seconds": 0.023529,
+  "seconds": 0.022781,
   "runs": [
    {
-    "seconds": 0.023529,
+    "seconds": 0.022781,
     "exit_code": 1,
     "outcome": "error",
     "message": "/tmp/rp-bench-work/two_clusters_10_10/m1.rp:1:1: 错误: 模块互相导入，循环路径: /tmp/rp-bench-work/two_clusters_10_10/m0.rp -> /tmp/rp-bench-work/two_clusters_10_10/m1.rp -> /tmp/rp-bench-work/two_clusters_10_10/m0"
@@ -1256,10 +1344,10 @@
   "edges": 4900,
   "source_bytes": 54500,
   "depth": null,
-  "seconds": 0.026723,
+  "seconds": 0.019573,
   "runs": [
    {
-    "seconds": 0.026723,
+    "seconds": 0.019573,
     "exit_code": 1,
     "outcome": "error",
     "message": "/tmp/rp-bench-work/two_clusters_50_50/m1.rp:1:1: 错误: 模块互相导入，循环路径: /tmp/rp-bench-work/two_clusters_50_50/m0.rp -> /tmp/rp-bench-work/two_clusters_50_50/m1.rp -> /tmp/rp-bench-work/two_clusters_50_50/m0"
@@ -1278,10 +1366,10 @@
   "edges": 49700,
   "source_bytes": 589000,
   "depth": null,
-  "seconds": 0.023251,
+  "seconds": 0.021316,
   "runs": [
    {
-    "seconds": 0.023251,
+    "seconds": 0.021316,
     "exit_code": 1,
     "outcome": "error",
     "message": "/tmp/rp-bench-work/two_clusters_100_200/m1.rp:1:1: 错误: 模块互相导入，循环路径: /tmp/rp-bench-work/two_clusters_100_200/m0.rp -> /tmp/rp-bench-work/two_clusters_100_200/m1.rp -> /tmp/rp-bench-work/two_clusters_10"
@@ -1300,10 +1388,10 @@
   "edges": 198,
   "source_bytes": 2080,
   "depth": null,
-  "seconds": 0.020237,
+  "seconds": 0.017689,
   "runs": [
    {
-    "seconds": 0.020237,
+    "seconds": 0.017689,
     "exit_code": 1,
     "outcome": "error",
     "message": "/tmp/rp-bench-work/hub_mutual_100/m1.rp:1:1: 错误: 模块互相导入，循环路径: /tmp/rp-bench-work/hub_mutual_100/m0.rp -> /tmp/rp-bench-work/hub_mutual_100/m1.rp -> /tmp/rp-bench-work/hub_mutual_100/m0.rp"
@@ -1322,10 +1410,10 @@
   "edges": 1998,
   "source_bytes": 21880,
   "depth": null,
-  "seconds": 0.029102,
+  "seconds": 0.025854,
   "runs": [
    {
-    "seconds": 0.029102,
+    "seconds": 0.025854,
     "exit_code": 1,
     "outcome": "error",
     "message": "/tmp/rp-bench-work/hub_mutual_1000/m1.rp:1:1: 错误: 模块互相导入，循环路径: /tmp/rp-bench-work/hub_mutual_1000/m0.rp -> /tmp/rp-bench-work/hub_mutual_1000/m1.rp -> /tmp/rp-bench-work/hub_mutual_1000/m0.rp"
@@ -1344,10 +1432,10 @@
   "edges": 19998,
   "source_bytes": 228880,
   "depth": null,
-  "seconds": 0.096153,
+  "seconds": 0.091514,
   "runs": [
    {
-    "seconds": 0.096153,
+    "seconds": 0.091514,
     "exit_code": 1,
     "outcome": "error",
     "message": "/tmp/rp-bench-work/hub_mutual_10000/m1.rp:1:1: 错误: 模块互相导入，循环路径: /tmp/rp-bench-work/hub_mutual_10000/m0.rp -> /tmp/rp-bench-work/hub_mutual_10000/m1.rp -> /tmp/rp-bench-work/hub_mutual_10000/m0.rp"
@@ -1366,10 +1454,10 @@
   "edges": 39998,
   "source_bytes": 468880,
   "depth": null,
-  "seconds": 0.169666,
+  "seconds": 0.171136,
   "runs": [
    {
-    "seconds": 0.169666,
+    "seconds": 0.171136,
     "exit_code": 1,
     "outcome": "error",
     "message": "/tmp/rp-bench-work/hub_mutual_20000/m1.rp:1:1: 错误: 模块互相导入，循环路径: /tmp/rp-bench-work/hub_mutual_20000/m0.rp -> /tmp/rp-bench-work/hub_mutual_20000/m1.rp -> /tmp/rp-bench-work/hub_mutual_20000/m0.rp"
@@ -1388,10 +1476,10 @@
   "edges": 1,
   "source_bytes": 1100,
   "depth": null,
-  "seconds": 0.024043,
+  "seconds": 0.021334,
   "runs": [
    {
-    "seconds": 0.024043,
+    "seconds": 0.021334,
     "exit_code": 1,
     "outcome": "error",
     "message": "/tmp/rp-bench-work/self_import_n100/m0.rp:1:1: 错误: 模块互相导入，循环路径: /tmp/rp-bench-work/self_import_n100/m0.rp -> /tmp/rp-bench-work/self_import_n100/m0.rp"
@@ -1410,10 +1498,10 @@
   "edges": 1,
   "source_bytes": 63900,
   "depth": null,
-  "seconds": 0.060516,
+  "seconds": 0.062153,
   "runs": [
    {
-    "seconds": 0.060516,
+    "seconds": 0.062153,
     "exit_code": 1,
     "outcome": "error",
     "message": "/tmp/rp-bench-work/self_import_n5000/m0.rp:1:1: 错误: 模块互相导入，循环路径: /tmp/rp-bench-work/self_import_n5000/m0.rp -> /tmp/rp-bench-work/self_import_n5000/m0.rp"
@@ -1432,10 +1520,10 @@
   "edges": 400,
   "source_bytes": 4830,
   "depth": null,
-  "seconds": 0.035875,
+  "seconds": 0.033363,
   "runs": [
    {
-    "seconds": 0.035875,
+    "seconds": 0.033363,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
@@ -1454,10 +1542,10 @@
   "edges": 5000,
   "source_bytes": 59190,
   "depth": null,
-  "seconds": 0.147769,
+  "seconds": 0.146585,
   "runs": [
    {
-    "seconds": 0.147769,
+    "seconds": 0.146585,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
@@ -1476,10 +1564,10 @@
   "edges": 10000,
   "source_bytes": 122290,
   "depth": null,
-  "seconds": 0.271943,
+  "seconds": 0.264443,
   "runs": [
    {
-    "seconds": 0.271943,
+    "seconds": 0.264443,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
@@ -1498,10 +1586,10 @@
   "edges": 10000,
   "source_bytes": 100000,
   "depth": null,
-  "seconds": 0.184032,
+  "seconds": 0.164068,
   "runs": [
    {
-    "seconds": 0.184032,
+    "seconds": 0.164068,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
@@ -1520,10 +1608,10 @@
   "edges": 100,
   "source_bytes": 5180,
   "depth": null,
-  "seconds": 0.043379,
+  "seconds": 0.03602,
   "runs": [
    {
-    "seconds": 0.043379,
+    "seconds": 0.03602,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
@@ -1542,10 +1630,10 @@
   "edges": 1000,
   "source_bytes": 46060,
   "depth": null,
-  "seconds": 0.627611,
+  "seconds": 0.108515,
   "runs": [
    {
-    "seconds": 0.627611,
+    "seconds": 0.108515,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
@@ -1564,10 +1652,54 @@
   "edges": 2000,
   "source_bytes": 109780,
   "depth": null,
-  "seconds": 4.575817,
+  "seconds": 0.302679,
   "runs": [
    {
-    "seconds": 4.575817,
+    "seconds": 0.302679,
+    "exit_code": 0,
+    "outcome": "success",
+    "message": ""
+   }
+  ],
+  "outcome": "success",
+  "exit_code": 0,
+  "message": ""
+ },
+ {
+  "case": "same_root_files5000x1",
+  "group": "same_root_merge",
+  "scale": 5000,
+  "mode": "scan",
+  "nodes": 5001,
+  "edges": 5000,
+  "source_bytes": 277780,
+  "depth": null,
+  "seconds": 0.754375,
+  "runs": [
+   {
+    "seconds": 0.754375,
+    "exit_code": 0,
+    "outcome": "success",
+    "message": ""
+   }
+  ],
+  "outcome": "success",
+  "exit_code": 0,
+  "message": ""
+ },
+ {
+  "case": "same_root_files20000x1",
+  "group": "same_root_merge",
+  "scale": 20000,
+  "mode": "scan",
+  "nodes": 20001,
+  "edges": 20000,
+  "source_bytes": 1137780,
+  "depth": null,
+  "seconds": 3.108624,
+  "runs": [
+   {
+    "seconds": 3.108624,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
@@ -1586,10 +1718,10 @@
   "edges": 1,
   "source_bytes": 56,
   "depth": null,
-  "seconds": 0.046471,
+  "seconds": 0.051073,
   "runs": [
    {
-    "seconds": 0.046471,
+    "seconds": 0.051073,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
@@ -1608,10 +1740,10 @@
   "edges": 1,
   "source_bytes": 56,
   "depth": null,
-  "seconds": 0.03038,
+  "seconds": 0.02388,
   "runs": [
    {
-    "seconds": 0.03038,
+    "seconds": 0.02388,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
@@ -1630,10 +1762,10 @@
   "edges": 1,
   "source_bytes": 56,
   "depth": null,
-  "seconds": 0.109487,
+  "seconds": 0.096403,
   "runs": [
    {
-    "seconds": 0.109487,
+    "seconds": 0.096403,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
@@ -1652,10 +1784,10 @@
   "edges": 1,
   "source_bytes": 56,
   "depth": null,
-  "seconds": 0.050279,
+  "seconds": 0.048439,
   "runs": [
    {
-    "seconds": 0.050279,
+    "seconds": 0.048439,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
@@ -1674,10 +1806,10 @@
   "edges": 1,
   "source_bytes": 56,
   "depth": null,
-  "seconds": 0.329162,
+  "seconds": 0.305424,
   "runs": [
    {
-    "seconds": 0.329162,
+    "seconds": 0.305424,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
@@ -1696,10 +1828,10 @@
   "edges": 1,
   "source_bytes": 56,
   "depth": null,
-  "seconds": 0.118713,
+  "seconds": 0.119142,
   "runs": [
    {
-    "seconds": 0.118713,
+    "seconds": 0.119142,
     "exit_code": 0,
     "outcome": "success",
     "message": ""
@@ -1708,5 +1840,203 @@
   "outcome": "success",
   "exit_code": 0,
   "message": ""
+ },
+ {
+  "case": "wide_siblings_10000",
+  "group": "wide_siblings",
+  "scale": 10000,
+  "mode": "compile",
+  "nodes": 1,
+  "edges": 10000,
+  "source_bytes": 198906,
+  "depth": null,
+  "seconds": 0.210519,
+  "runs": [
+   {
+    "seconds": 0.210519,
+    "exit_code": 0,
+    "outcome": "success",
+    "message": ""
+   }
+  ],
+  "outcome": "success",
+  "exit_code": 0,
+  "message": ""
+ },
+ {
+  "case": "wide_siblings_100000",
+  "group": "wide_siblings",
+  "scale": 100000,
+  "mode": "compile",
+  "nodes": 1,
+  "edges": 100000,
+  "source_bytes": 2088906,
+  "depth": null,
+  "seconds": 1.760067,
+  "runs": [
+   {
+    "seconds": 1.760067,
+    "exit_code": 0,
+    "outcome": "success",
+    "message": ""
+   }
+  ],
+  "outcome": "success",
+  "exit_code": 0,
+  "message": ""
+ },
+ {
+  "case": "top_siblings_100000",
+  "group": "wide_siblings",
+  "scale": 100000,
+  "mode": "compile",
+  "nodes": 1,
+  "edges": 100000,
+  "source_bytes": 1888890,
+  "depth": null,
+  "seconds": 1.487986,
+  "runs": [
+   {
+    "seconds": 1.487986,
+    "exit_code": 0,
+    "outcome": "success",
+    "message": ""
+   }
+  ],
+  "outcome": "success",
+  "exit_code": 0,
+  "message": ""
+ },
+ {
+  "case": "toggle_import_50000",
+  "group": "toggle",
+  "scale": 50000,
+  "mode": "scan",
+  "nodes": 2,
+  "edges": 50000,
+  "source_bytes": 550000,
+  "depth": null,
+  "seconds": 0.518484,
+  "runs": [
+   {
+    "seconds": 0.518484,
+    "exit_code": 0,
+    "outcome": "success",
+    "message": ""
+   }
+  ],
+  "outcome": "success",
+  "exit_code": 0,
+  "message": ""
+ },
+ {
+  "case": "deep_dotted_repeat_200x5000",
+  "group": "deep_dotted_repeat",
+  "scale": 5000,
+  "mode": "scan",
+  "nodes": 2,
+  "edges": 5000,
+  "source_bytes": 4488487,
+  "depth": null,
+  "seconds": 2.456651,
+  "runs": [
+   {
+    "seconds": 2.456651,
+    "exit_code": 0,
+    "outcome": "success",
+    "message": ""
+   }
+  ],
+  "outcome": "success",
+  "exit_code": 0,
+  "message": ""
+ },
+ {
+  "case": "multi_arg_crossdir_import",
+  "group": "multi_arg",
+  "scale": 3,
+  "mode": "scan",
+  "nodes": 3,
+  "edges": 0,
+  "source_bytes": 11,
+  "depth": null,
+  "seconds": 0.022841,
+  "runs": [
+   {
+    "seconds": 0.022841,
+    "exit_code": 0,
+    "outcome": "success",
+    "message": ""
+   }
+  ],
+  "outcome": "success",
+  "exit_code": 0,
+  "message": ""
+ },
+ {
+  "case": "multi_arg_reverse_import",
+  "group": "multi_arg",
+  "scale": 3,
+  "mode": "scan",
+  "nodes": 3,
+  "edges": 0,
+  "source_bytes": 11,
+  "depth": null,
+  "seconds": 0.018122,
+  "runs": [
+   {
+    "seconds": 0.018122,
+    "exit_code": 0,
+    "outcome": "success",
+    "message": ""
+   }
+  ],
+  "outcome": "success",
+  "exit_code": 0,
+  "message": ""
+ },
+ {
+  "case": "multi_arg_mutual_cycle",
+  "group": "multi_arg",
+  "scale": 3,
+  "mode": "scan",
+  "nodes": 3,
+  "edges": 0,
+  "source_bytes": 22,
+  "depth": null,
+  "seconds": 0.021529,
+  "runs": [
+   {
+    "seconds": 0.021529,
+    "exit_code": 1,
+    "outcome": "error",
+    "message": "/tmp/rp-bench-work/multi_arg_mutual_cycle/sub/乙.rp:1:1: 错误: 模块互相导入，循环路径: /tmp/rp-bench-work/multi_arg_mutual_cycle/甲.rp -> /tmp/rp-bench-work/multi_arg_mutual_cycle/sub/乙.rp -> /tmp/rp-bench-work/mult"
+   }
+  ],
+  "outcome": "error",
+  "exit_code": 1,
+  "message": "/tmp/rp-bench-work/multi_arg_mutual_cycle/sub/乙.rp:1:1: 错误: 模块互相导入，循环路径: /tmp/rp-bench-work/multi_arg_mutual_cycle/甲.rp -> /tmp/rp-bench-work/multi_arg_mutual_cycle/sub/乙.rp -> /tmp/rp-bench-work/mult"
+ },
+ {
+  "case": "multi_arg_no_implicit_binding",
+  "group": "multi_arg",
+  "scale": 3,
+  "mode": "scan",
+  "nodes": 3,
+  "edges": 0,
+  "source_bytes": 13,
+  "depth": null,
+  "seconds": 0.018093,
+  "runs": [
+   {
+    "seconds": 0.018093,
+    "exit_code": 1,
+    "outcome": "error",
+    "message": "/tmp/rp-bench-work/multi_arg_no_implicit_binding/甲.rp:1:1: 错误: 没有导入的模块名 '乙'，不能 unimport"
+   }
+  ],
+  "outcome": "error",
+  "exit_code": 1,
+  "message": "/tmp/rp-bench-work/multi_arg_no_implicit_binding/甲.rp:1:1: 错误: 没有导入的模块名 '乙'，不能 unimport"
  }
 ]
