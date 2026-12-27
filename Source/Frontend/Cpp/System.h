@@ -11,9 +11,11 @@
 
 // 模块系统驱动 System：按需加载文件（接口命中或解析）、发现候选、处理 import/unimport、
 // 逆依赖求值、模块图环检测、直接依赖边与缓存键计算。类的方法按职责分布于
-// ModuleSystem.cpp（加载/求值驱动）、Discovery.cpp（发现）、Resolve.cpp（import 处理）、
-// ModuleGraph.cpp（模块图）、CacheKey.cpp（内容哈希与 SCC 键）。只实现声明层，
-// 不处理变量/函数/结构体/枚举等非 import/module 内容（出现即由 Parser 拒绝）。
+// ModuleSystem.cpp（加载/求值驱动）、Discovery.cpp（发现）、Resolve.cpp（import 处理与
+// 无参函数跨文件校验）、
+// ModuleGraph.cpp（模块图）、CacheKey.cpp（内容哈希与 SCC 键）。无参函数按 #18 入界
+// （登记/导入/校验在声明层，IR 生成在 Codegen）；变量/结构体/枚举等非 import/module
+// 内容仍不处理（顶层出现即由 Parser 拒绝）。
 namespace rp::modules {
 
     class System {

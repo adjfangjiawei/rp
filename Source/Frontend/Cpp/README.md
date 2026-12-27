@@ -39,7 +39,7 @@
 | `Cli.h` | `Options` 命令行选项结构 |
 | `Pipeline.cpp/.h` | `.rp` 总入口（扫描图输出或建对象链接）、`--from-scan` 第二阶段映射消费与校验 |
 | `ObjectBuild.cpp/.h` | 模块对象缓存构建：拓扑层并行、`compileCachedObject` 备忘/硬链接快路径/咨询锁、`resolveJobs` |
-| `Codegen.cpp/.h` | 模块 IR 生成点；当前为空模块桩（`moduleIr`），真实代码生成属骨架外（见文件头边界说明） |
+| `Codegen.cpp/.h` | 模块 IR 生成（`moduleIr`）：按 #18 解析结果生成真实 IR（定义/调用/嵌套/导出链接可见性），无函数文件为空模块文本 |
 
 模块系统（命名空间 `rp::modules`）：
 
@@ -47,7 +47,7 @@
 |---|---|
 | `Diag.h` | `Location`、`Error`、`describeLocation` |
 | `Lexer.cpp/.h` | 词法切分（视图 Token）与顶层声明名流式 peek |
-| `Parser.cpp/.h` | `import`/`unimport`/`module` 声明语法显式栈解析（递归下降的声明层子集），产出 `ParsedFile` 并登记声明 |
+| `Parser.cpp/.h` | `import`/`unimport`/`module` 声明语法显式栈解析（递归下降的声明层子集），并扫描无参函数定义/调用登记进 `ParsedFile`（#18） |
 | `Registry.h` + `Registry.cpp` | `NamedRegistry` 驻留登记表（interning、子边平表、段名竞技场池）；子模块声明合并冲突检查 |
 | `ModuleModel.h` | 已加载文件内存模型：`Action`、`ParsedFile`、绑定表、直接依赖边（文件号）、`ResolvedFile` |
 | `System.h` | `System` 驱动类声明（加载/发现/求值/图/键）、`FileLock`、配置摘要与缓存目录声明 |
@@ -57,7 +57,7 @@
 | `Resolve.cpp` | import 三形态步进处理、收集增量游标、绑定落实、可见性链与祖先禁令、unimport |
 | `ModuleGraph.cpp` | 模块图建边与 resolve 末尾检环（全名路径报告） |
 | `CacheKey.cpp` | 本地内容哈希、文件图 SCC 凝聚键、`linkOrder`、直接依赖路径出口、配置摘要/缓存目录定义 |
-| `Interface.cpp/.h` | 接口 v8 文本序列化/三阶段读取（按需分读）、接口账本索引读写与闲置龄剪枝 |
+| `Interface.cpp/.h` | 接口 v9 文本序列化/三阶段读取（按需分读，含函数/调用记录）、接口账本索引读写与闲置龄剪枝 |
 | `DirectoryStore.cpp` | 目录指纹与持久发现映射（根名→声明文件）的落盘读写 |
 | `FsUtil.cpp` | stat 纪元校准与跳验备忘、原子写、目录共享锁、接口配对写、`FileLock` 实现 |
 | `Util.cpp` | 点分名拆合、FNV 哈希与配置摘要（M6 键维度）、缓存文件名、数字格式化 |
