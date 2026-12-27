@@ -10,7 +10,7 @@ import os, pathlib, shutil, subprocess, sys, tempfile, threading, time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 RPC = os.environ.get('RP_RPC') or str(ROOT / 'build' / 'bin' / 'rpc')
-BASE = pathlib.Path('/home/user/scratch/rp-examples')
+BASE = ROOT / 'examples' / '_out' / 'rp-examples'
 
 
 def make_case(suite, results, default_runs):
@@ -70,6 +70,12 @@ def suite_module(results):
     case('prio06-同段冲突', {'主.rp':'module 一:priority 1{}\nmodule 一:priority 2{}\n'}, ['主.rp'], 1, 'priority 冲突')
     case('prio07-同段同值两次', {'主.rp':'module 一:priority 1{}\nmodule 一:priority 1{}\n'}, ['主.rp'], 0)
     case('prio08-数字后空格续数', {'主.rp':'module 一:priority 1 2{}\n'}, ['主.rp'], 1, "应为 '{'")
+    case('prio09-零与多位', {'主.rp':'module 一:priority 0{}\nmodule 二:priority 123{}\n'}, ['主.rp'], 0)
+    case('prio10-父子各带priority', {'主.rp':'module std:priority 1{↑ module hello:priority 2{}}\n'}, ['主.rp'], 0)
+    case('prio11-跨文件同段同值', {'主.rp':'import M\n','a.rp':'module M:priority 1{}\n','b.rp':'module M:priority 1{}\n'}, ['主.rp','a.rp','b.rp'], 0)
+    case('prio12-跨文件同段冲突', {'主.rp':'import M\n','a.rp':'module M:priority 1{}\n','b.rp':'module M:priority 2{}\n'}, ['主.rp','a.rp','b.rp'], 1, 'priority 冲突')
+    case('prio13-同段一带一不带', {'主.rp':'module 一:priority 3{}\nmodule 一{}\n'}, ['主.rp'], 0)
+    case('prio14-负号拒绝', {'主.rp':'module 一:priority -1{}\n'}, ['主.rp'], 1, 'priority 后应为数字')
     # 禁令
     case('ban01-导入自己具名', {'a.rp':'module std{import std}\n'}, ['a.rp'], 1, '不能导入自己')
     case('ban02-导入自己子模块', {'a.rp':'module std{↑ module hello{import std.hello}}\n'}, ['a.rp'], 1, '不能导入自己')

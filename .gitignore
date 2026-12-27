@@ -37,3 +37,5 @@ Build
 out.txt
 deprecate
 node_modules
+examples/_out/
+examples/_bench/

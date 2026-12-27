@@ -373,6 +373,30 @@ namespace rp::modules {
             totalFuncs += parsed.functions.size();
             totalCalls += parsed.calls.size();
         }
+        // priority 跨文件一致性（同段跨文件合并，与导出标志冲突同口径）：同段全名显式数字
+        // 必须唯一，不一致在后声明处报错。单文件内冲突已由 Parser 拒绝，这里管跨文件与接口恢复。
+        {
+            struct PrioPrev { int priority; Location location; };
+            std::unordered_map<std::string, PrioPrev> seenPrio;
+            for (int fid = 0; fid < (int)filePaths_.size(); ++fid) {
+                const ParsedFile& parsed = resolvedFiles.at(filePaths_[(size_t)fid]).parsed;
+                for (size_t di = 0; di < parsed.declared.size(); ++di) {
+                    const DeclaredModule& decl = parsed.declared[di];
+                    if (decl.priority < 0) continue;
+                    std::string full = decl.segment;
+                    for (int par = decl.parent; par >= 0; par = parsed.declared[(size_t)par].parent) {
+                        full = parsed.declared[(size_t)par].segment + "." + full;
+                    }
+                    const Location here{filePaths_[(size_t)fid].string(), decl.line, decl.col};
+                    const auto [it, inserted] = seenPrio.emplace(full, PrioPrev{decl.priority, here});
+                    if (!inserted && it->second.priority != decl.priority) {
+                        throw Error(here, "模块 '" + full + "' priority 冲突：此前为 " + std::to_string(it->second.priority) +
+                                              "，在 " + describeLocation(it->second.location) + "；此处为 " +
+                                              std::to_string(decl.priority) + "，不能合并");
+                    }
+                }
+            }
+        }
         if (totalFuncs == 0 && totalCalls == 0) return;
 
         // 同作用域同名重复定义（跨文件，段落顶层按段落全名合并判定；文件顶层按文件隔离；

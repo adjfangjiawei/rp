@@ -14,7 +14,7 @@ import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 RPC = os.environ.get('RP_RPC') or str(ROOT / 'build' / 'bin' / 'rpc')
-BASE = pathlib.Path('/home/user/scratch/rp-fn-examples')
+BASE = ROOT / 'examples' / '_out' / 'rp-fn-examples'
 
 results = []
 
@@ -202,6 +202,14 @@ def main():
     od = subprocess.run(['objdump', '-dr', str(d / 'ord.o')], capture_output=True, text=True).stdout if p.returncode == 0 else ''
     i1, i2, i3 = od.find('$fa-'), od.find('$fb-'), od.find('$fc-')
     check('priority-init-order', p.returncode == 0 and 0 < i1 < i2 < i3, f'pos={i1},{i2},{i3}')
+    # 嵌套段 priority：内层段的顶层调用按内层段数字排（编译运行冒烟）
+    compile_case('exe-priority-nested', {
+        'main.rp': 'module a:priority 1{module b:priority 2{fb()}}\n↑ fb{}\n'}, ['main.rp'], 'prog')
+    # 跨文件 priority：模块段带数字，限定路径调用照常解析链接
+    compile_case('so-priority-cross-file', {
+        'main.rp': 'import M\n↑ top{M.f()}\n',
+        'a.rp': 'module M:priority 1{↑ f{}}\n'}, ['main.rp', 'a.rp'], 'out.so',
+        dynsym_must=('top',), call_suffix='top')
     compile_case('object-only', {
         'lib.rp': '↑ f{}\n'}, ['lib.rp'], 'out.o')
 
@@ -224,6 +232,18 @@ def main():
     p = run(d, ['--from-scan', str(d / 'map.txt'), '-o', str(d / 'out.so'), '--no-link-stdlib'])
     check('fromscan-priority', p.returncode == 0 and (d / 'out.so').exists() and '$top' in nm_dynsym(d / 'out.so'),
           f'rc={p.returncode}')
+    # priority 接口恢复后删源暖读：记录里带数字，删源仍须能编
+    d = make('fromscan-priority-warm', {
+        'main.rp': 'import M\n↑ top{M.f()}\n',
+        'a.rp': 'module M:priority 3{↑ f{}}\n'})
+    ps = run(d, ['--scan', str(d / 'main.rp')])
+    (d / 'map.txt').write_text(ps.stdout)
+    p0 = run(d, [str(d / 'main.rp'), '-o', str(d / 'first.so'), '--no-link-stdlib'])
+    for f in ('main.rp', 'a.rp'):
+        (d / f).unlink()
+    p = run(d, ['--from-scan', str(d / 'map.txt'), '-o', str(d / 'out.so'), '--no-link-stdlib'])
+    check('fromscan-priority-warm', p0.returncode == 0 and p.returncode == 0 and (d / 'out.so').exists(),
+          f'rc0={p0.returncode} rc={p.returncode}')
 
     d = make('fromscan-warm-deleted-src', {
         'main.rp': 'import M\n↑ top{M.f()}\n',

@@ -1,0 +1,324 @@
+#!/usr/bin/env python3
+"""函数相关 benchmark 矩阵（--scan 冷/热、编 .so 冷），测墙钟与峰值 RSS。
+
+用法: RP_RPC=/path/to/rpc python3 bench_fn.py <label> [scenario子串过滤]
+结果写到同目录 results-<label>.jsonl。缓存目录在本目录下（RP_MODULE_CACHE），不用系统临时区。
+"""
+import json, os, pathlib, subprocess, sys, threading, time
+
+RPC = os.environ.get('RP_RPC', '/home/user/rp-refactor/build/bin/rpc')
+BASE = pathlib.Path(__file__).resolve().parent
+WORK = BASE / '_bench'
+SCEN = WORK / 'scenarios'
+CACHE = WORK / 'cache'
+LABEL = sys.argv[1] if len(sys.argv) > 1 else 'run'
+FILTER = sys.argv[2] if len(sys.argv) > 2 else ''
+
+
+def gen(name, files):
+    d = SCEN / name
+    d.mkdir(parents=True, exist_ok=True)
+    for fn, txt in files.items():
+        (d / fn).write_text(txt)
+    return d
+
+
+def measure(name, mode, files, entry, expect_rc=0):
+    d = gen(name, files)
+    cache = CACHE / (f'{name}-scan' if mode.startswith('scan') else f'{name}-{mode}')  # scan 与 scan-warm 共用同一缓存（第二次即接口命中）
+    env = dict(os.environ, RP_MODULE_CACHE=str(cache))
+    args = [RPC]
+    if mode.startswith('scan'):
+        args.append('--scan')
+    args += [str(d / e) for e in entry]
+    if mode == 'so':
+        args += ['-o', str(d / 'out.so'), '--no-link-stdlib']
+    elif mode == 'so4':
+        args += ['-o', str(d / 'out.so'), '--no-link-stdlib', '--jobs', '4']
+    elif mode == 'exe':
+        args += ['-o', str(d / 'prog'), '--no-link-stdlib']
+    peak = [0]
+
+    def poller(p):
+        while p.poll() is None:
+            try:
+                for line in pathlib.Path(f'/proc/{p.pid}/status').read_text().splitlines():
+                    if line.startswith('VmRSS:'):
+                        peak[0] = max(peak[0], int(line.split()[1]))
+            except Exception:
+                pass
+            time.sleep(0.005)
+
+    t0 = time.perf_counter()
+    p = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, env=env, cwd=d)
+    th = threading.Thread(target=poller, args=(p,), daemon=True)
+    th.start()
+    _, err = p.communicate()
+    dt = time.perf_counter() - t0
+    th.join(timeout=1)
+    ok = p.returncode == expect_rc
+    print(f'{name:28s} {mode:6s} {dt:8.3f}s rss={peak[0]/1024:8.1f}MB rc={p.returncode} {"OK" if ok else "FAIL " + (err.strip().splitlines() or [""])[0][:80]}', flush=True)
+    return {'scenario': name, 'mode': mode, 'sec': round(dt, 3), 'rssMB': round(peak[0] / 1024, 1), 'rc': p.returncode, 'ok': ok}
+
+
+def scenario(name, files, entry, modes=('scan', 'scan-warm', 'so'), expect_rc=0):
+    if FILTER and FILTER not in name:
+        return []
+    out = []
+    for m in modes:
+        if m == 'scan-warm':
+            # 同缓存第二次 --scan（接口命中）
+            out.append(measure(name, m, files, entry, expect_rc))
+        else:
+            # 换一个新缓存目录实现冷启动：名字带 cold 后缀与 warm 共用同一基础缓存的第一次
+            out.append(measure(name, m, files, entry, expect_rc))
+    return out
+
+
+results = []
+
+
+def decl(n):
+    return {'m.rp': ''.join(f'↑ f{i}{{}}' + chr(10) for i in range(n))}
+
+
+def fanout(n):
+    body = ''.join(f'f{i}()' + chr(10) for i in range(n))
+    defs = ''.join(f'f{i}{{}}' + chr(10) for i in range(n))
+    return {'m.rp': f'↑ run{{{body}}}' + chr(10) + defs + 'run()' + chr(10)}
+
+
+def tournament(n):
+    parts = []
+    for i in range(n):
+        calls = ''.join(f'f{j}()' + chr(10) for j in range(i))
+        parts.append(f'↑ f{i}{{{calls}}}' + chr(10))
+    return {'m.rp': ''.join(parts)}
+
+
+def chain(n):
+    parts = []
+    for i in range(n):
+        nxt = f'f{i+1}()' + chr(10) if i + 1 < n else ''
+        parts.append(f'↑ f{i}{{{nxt}}}' + chr(10))
+    return {'m.rp': ''.join(parts)}
+
+
+def nestdef(depth):
+    opens = ''.join(f'a{i}{{' + chr(10) for i in range(depth))
+    return {'m.rp': opens + '}' * depth + chr(10)}
+
+
+def nestseg(depth):
+    txt = ''.join(f'module a{i}{{' for i in range(depth)) + '↑ f{}' + '}' * depth
+    return {'m.rp': txt + chr(10)}
+
+
+def crossfanin(mods, per):
+    files = {}
+    for mi in range(mods):
+        body = ''.join(f'↑ f{j}{{}}' + chr(10) for j in range(per))
+        files[f'm{mi}.rp'] = f'module M{mi}{{' + body + '}'
+    main = ''.join(f'import M{mi}' + chr(10) for mi in range(mods))
+    main += ''.join(f'M{mi}.f{j}()' + chr(10) for mi in range(mods) for j in range(per))
+    files['main.rp'] = main
+    return files, ['main.rp'] + [f'm{mi}.rp' for mi in range(mods)]
+
+
+def importfunc(k):
+    defs = ''.join(f'↑ f{j}{{}}' + chr(10) for j in range(k))
+    main = ''.join(f'import M.f{j}' + chr(10) for j in range(k))
+    main += ''.join(f'f{j}()' + chr(10) for j in range(k))
+    return {'main.rp': main, 'a.rp': 'module M{' + defs + '}'}, ['main.rp', 'a.rp']
+
+
+def topcalls(n):
+    txt = ''.join(f'f{i}{{}}' + chr(10) + f'f{i}' + chr(10) for i in range(n))
+    return {'m.rp': txt}
+
+
+def bodyflood(n):
+    lines = []
+    for i in range(n):
+        lines.append(f'x{i}')            # 未登记裸名洪流（函数体内不判定）
+        lines.append(f'g{i % 100}()')    # 登记的带括号调用
+    defs = ''.join(f'g{i}{{}}' + chr(10) for i in range(100))
+    return {'m.rp': '↑ run{' + chr(10) + chr(10).join(lines) + chr(10) + '}' + chr(10) + defs}
+
+
+def duperr(n):
+    txt = ''.join(f'f{i}{{}}' + chr(10) for i in range(n)) + 'f0{}' + chr(10)
+    return {'m.rp': txt}
+
+
+def longname(n):
+    parts = []
+    for i in range(n):
+        nm = f'f{i}_' + 'x' * 110
+        parts.append(f'↑ {nm}{{' + nm + '()}' + chr(10))  # 自递归长名调用
+    return {'m.rp': ''.join(parts)}
+
+
+def diamond(depth):
+    files = {'l0a.rp': 'module L0a{↑ f{}}', 'l0b.rp': 'module L0b{↑ f{}}'}
+    for i in range(1, depth):
+        for side in 'ab':
+            files[f'l{i}{side}.rp'] = (
+                f'module L{i}{side}' + '{'
+                f'import L{i-1}a' + chr(10) + f'import L{i-1}b' + chr(10) +
+                f'↑ f{{L{i-1}a.f() L{i-1}b.f()}}' + '}')
+    return files, {'l0a.rp', 'l0b.rp'}
+
+
+def segmany(n):
+    inner = ''.join(f'module s{i}' + '{↑ f{}}' + chr(10) for i in range(n))
+    return {'m.rp': 'module M{' + inner + '}'}
+
+
+def segprio(n):
+    return {'m.rp': ''.join(f'module S{i}:priority {i % 7}' + '{↑ f{}}' + chr(10) for i in range(n))}
+
+
+def nestwide(n):
+    defs = ''.join(f'inner{i}{{}}' + chr(10) for i in range(n))
+    calls = ''.join(f'inner{i}()' + chr(10) for i in range(n))
+    return {'m.rp': '↑ outer{' + defs + calls + '}' + chr(10)}
+
+
+def recself(n):
+    return {'m.rp': ''.join(f'↑ f{i}{{f{i}()}}' + chr(10) for i in range(n))}
+
+
+def mutual(n):
+    parts = []
+    for i in range(0, n - 1, 2):
+        parts.append(f'↑ f{i}{{f{i+1}()}}' + chr(10))
+        parts.append(f'↑ f{i+1}{{f{i}()}}' + chr(10))
+    return {'m.rp': ''.join(parts)}
+
+
+def badatend(n):
+    body = ''.join(f'f{i}()' + chr(10) for i in range(n)) + 'ZZ.f()' + chr(10)
+    defs = ''.join(f'f{i}{{}}' + chr(10) for i in range(n))
+    return {'m.rp': '↑ run{' + body + '}' + chr(10) + defs}
+
+
+def dupcross(files_n, per):
+    files = {}
+    for fi in range(files_n):
+        body = ''.join(f'↑ f{j}{{}}' + chr(10) for j in range(per))
+        if fi == files_n - 1:
+            body += '↑ f0{}' + chr(10)  # 跨文件同段重复定义，校验阶段末端报错
+        files[f'm{fi}.rp'] = 'module M{' + body + '}'
+    return files, [f'm{fi}.rp' for fi in range(files_n)]
+
+
+def qualflood(n):
+    main = 'import M' + chr(10) + ('M.f()' + chr(10)) * n
+    return {'main.rp': main, 'a.rp': 'module M{↑ f{}}'}, ['main.rp', 'a.rp']
+
+
+def deepqual(depth):
+    opens = ''.join(f'↑ module a{i}' + '{' for i in range(depth))
+    deep = 'module A{' + opens + '↑ f{}' + '}' * depth + '}'
+    full = 'A.' + '.'.join(f'a{i}' for i in range(depth))
+    return {'deep.rp': deep, 'main.rp': f'import {full}' + chr(10) + f'{full}.f()' + chr(10)}, ['main.rp', 'deep.rp']
+
+
+def pipechain(n):
+    files = {'m0.rp': 'module M0{↑ f{}}'}
+    for i in range(1, n):
+        files[f'm{i}.rp'] = f'module M{i}' + '{' + f'import M{i-1}' + chr(10) + f'↑ f{{M{i-1}.f()}}' + '}'
+    return files, [f'm{i}.rp' for i in range(n)]
+
+
+def segimport(n):
+    files = {'base.rp': 'module Base{↑ f{}}'}
+    for i in range(n):
+        files[f's{i}.rp'] = f'module S{i}' + '{import Base' + chr(10) + '↑ use{Base.f()}}'
+    return files, ['base.rp'] + [f's{i}.rp' for i in range(n)]
+
+
+def nofuncchain(n):
+    files = {'m0.rp': ''}
+    for i in range(1, n):
+        files[f'm{i}.rp'] = f'import m{i-1}' + chr(10)
+    return files
+
+
+def main():
+    import shutil as _sh; _sh.rmtree(CACHE, ignore_errors=True); CACHE.mkdir(parents=True, exist_ok=True)
+    for n in (100, 1000, 10000, 30000):
+        results.extend(scenario(f'decl{n}', decl(n), ['m.rp']))
+    for n in (100, 1000, 10000, 30000):
+        results.extend(scenario(f'fanout{n}', fanout(n), ['m.rp']))
+    for n in (100, 200, 300):
+        results.extend(scenario(f'tourn{n}', tournament(n), ['m.rp'], modes=('scan', 'so')))
+    for n in (1000, 10000):
+        results.extend(scenario(f'chain{n}', chain(n), ['m.rp']))
+    results.extend(scenario('chain50000', chain(50000), ['m.rp'], modes=('scan',)))
+    for dep in (100, 500, 2000):
+        results.extend(scenario(f'nestdef{dep}', nestdef(dep), ['m.rp'], modes=('scan',)))
+    results.extend(scenario('nestdef500-so', nestdef(500), ['m.rp'], modes=('so',)))
+    for dep in (100, 1000):
+        results.extend(scenario(f'nestseg{dep}', nestseg(dep), ['m.rp'], modes=('scan',)))
+    files, entry = crossfanin(100, 20)
+    results.extend(scenario('crossfanin100x20', files, entry, modes=('scan', 'so')))
+    files, entry = crossfanin(500, 10)
+    results.extend(scenario('crossfanin500x10', files, entry, modes=('scan', 'so')))
+    files, entry = importfunc(100)
+    results.extend(scenario('importfunc100', files, entry, modes=('scan', 'so')))
+    files, entry = importfunc(1000)
+    results.extend(scenario('importfunc1000', files, entry, modes=('scan', 'so')))
+    files, entry = importfunc(5000)
+    results.extend(scenario('importfunc5000', files, entry, modes=('scan',)))
+    for n in (1000, 10000):
+        results.extend(scenario(f'topcalls{n}', topcalls(n), ['m.rp'], modes=('scan', 'so')))
+    for n in (10000, 50000):
+        results.extend(scenario(f'bodyflood{n}', bodyflood(n), ['m.rp'], modes=('scan',)))
+    results.extend(scenario('bodyflood10000-so', bodyflood(10000), ['m.rp'], modes=('so',)))
+    for n in (5000, 20000):
+        results.extend(scenario(f'duperr{n}', duperr(n), ['m.rp'], modes=('scan',), expect_rc=1))
+    for n in (1000, 5000):
+        results.extend(scenario(f'longname{n}', longname(n), ['m.rp'], modes=('scan', 'so')))
+    files, _ = diamond(30)
+    results.extend(scenario('diamond30', files, [f'l29a.rp', 'l29b.rp'] + [f'l{i}{s}.rp' for i in range(29) for s in 'ab'], modes=('scan', 'so')))
+    results.extend(scenario('nofuncchain2000', nofuncchain(2000), ['m1999.rp'], modes=('scan', 'so')))
+    # ---- 第二轮扩充（opt2）----
+    for n in (1000, 10000):
+        results.extend(scenario(f'segmany{n}', segmany(n), ['m.rp'], modes=('scan', 'so')))
+    for n in (2000, 10000):
+        results.extend(scenario(f'segprio{n}', segprio(n), ['m.rp'], modes=('scan', 'so')))
+    for n in (1000, 5000):
+        results.extend(scenario(f'nestwide{n}', nestwide(n), ['m.rp'], modes=('scan', 'so')))
+    results.extend(scenario('recself5000', recself(5000), ['m.rp'], modes=('scan', 'so')))
+    results.extend(scenario('mutual5000', mutual(5000), ['m.rp'], modes=('scan', 'so')))
+    results.extend(scenario('badatend10000', badatend(10000), ['m.rp'], modes=('scan',), expect_rc=1))
+    files, entry = dupcross(100, 50)
+    results.extend(scenario('dupcross100x50', files, entry, modes=('scan',), expect_rc=1))
+    files, entry = qualflood(20000)
+    results.extend(scenario('qualflood20000', files, entry, modes=('scan', 'so')))
+    files, entry = deepqual(50)
+    results.extend(scenario('deepqual50', files, entry, modes=('scan', 'so')))
+    files, entry = deepqual(200)
+    results.extend(scenario('deepqual200', files, entry, modes=('scan',)))
+    files, entry = pipechain(200)
+    results.extend(scenario('pipechain200', files, entry, modes=('scan', 'so')))
+    files, entry = segimport(500)
+    results.extend(scenario('segimport500', files, entry, modes=('scan', 'so')))
+    files, entry = crossfanin(2000, 1)
+    results.extend(scenario('manyfiles2000x1', files, entry, modes=('scan',)))
+    files, entry = crossfanin(100, 20)
+    results.extend(scenario('crossfanin100x20-jobs4', files, entry, modes=('so4',)))
+    results.extend(scenario('fanout1000-exe', fanout(1000), ['m.rp'], modes=('exe',)))
+    results.extend(scenario('tourn100-exe', tournament(100), ['m.rp'], modes=('exe',)))
+    out = BASE / f'results-{LABEL}.jsonl'
+    with out.open('w') as fh:
+        for r in results:
+            fh.write(json.dumps(r) + chr(10))
+    bad = [r for r in results if not r['ok']]
+    print(f'DONE {len(results)} runs, failures={len(bad)} -> {out}')
+
+
+if __name__ == '__main__':
+    main()
