@@ -222,6 +222,9 @@ namespace rp::modules {
     class System {
       public:
         friend void mergeChildModule(System&, int, const std::string&, bool, const Location&);
+        // M6 键维度：由 Main 在解析前注入优化级与目标三元组，进配置哈希（接口缓存目录与校验、cacheKey
+        // 派生的对象名都由它决定）。真实代码生成接入前目标只影响键、不改变对象字节；未注入时为 -O1 与空目标。
+        void configureKeyDimensions(int optLevel, const std::string& target);
         // 解析并登记一个命令行文件；第一个是主程序（入口），其余的与主程序一起编译；
         // 全部文件按模块名登记供任何文件 import 引用，与命令行顺序无关，不产生任何隐含绑定
         void addArgumentFile(const std::filesystem::path& path);

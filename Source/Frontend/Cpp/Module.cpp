@@ -69,7 +69,15 @@ namespace rp::modules {
             return n;
         }
 
-        std::string configHashHex() { return fnvHex(fnvMix(14695981039346656037ULL, "rp-module-interface-v7|rpc-2")); }
+        // M6 键维度（优化级、目标三元组）：配置哈希的输入，决定接口缓存目录、接口头校验与 cacheKey，
+        // 从而决定对象命名。空目标只在未注入时出现（Main 注入前已解析为后端默认三元组）。
+        int& keyOptLevel() { static int level = 1; return level; }
+        std::string& keyTarget() { static std::string target; return target; }
+
+        std::string configHashHex() {
+            return fnvHex(fnvMix(14695981039346656037ULL,
+                                 "rp-module-interface-v7|rpc-2|opt=" + std::to_string(keyOptLevel()) + "|target=" + keyTarget()));
+        }
 
         // 接口缓存文件名: 内容哈希与文件 stem 的配对哈希(见 loadParsed 调用点说明)。
         std::string interfaceFileName(const std::string& contentHash, const std::string& stem) {
@@ -1591,6 +1599,11 @@ namespace rp::modules {
     }
 
     const ResolvedFile& System::file(const std::filesystem::path& canonicalPath) const { return resolvedFiles.at(canonicalPath); }
+
+    void System::configureKeyDimensions(int optLevel, const std::string& target) {
+        keyOptLevel() = optLevel < 0 ? 0 : optLevel > 3 ? 3 : optLevel;
+        keyTarget() = target;
+    }
 
     std::string System::cacheKey(const std::filesystem::path& canonicalPath) {
         const auto rootCached = keys.find(canonicalPath);

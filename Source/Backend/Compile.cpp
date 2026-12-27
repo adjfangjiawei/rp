@@ -82,6 +82,8 @@ namespace rp::backend {
 
     }  // namespace
 
+    std::string defaultTargetTriple() { return targetTriple(); }
+
     void compile(const std::string& ir, const std::filesystem::path& object, int level) {
         initialize();
         const Owner<LLVMOpaqueContext, LLVMContextDispose> context(LLVMContextCreate());

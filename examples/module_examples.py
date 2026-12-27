@@ -280,12 +280,48 @@ def run_perf_probes():
     print('scan bytes', pathlib.Path('/home/user/chain100k.scan').stat().st_size)
     shutil.rmtree(d)
 
+def suite_keydims(results):
+    # M6 键维度：-O 级别与 --target 进配置/对象键（键随参数变化），空 IR 对象字节不变；同参数重跑键一致。
+    import hashlib
+    base = BASE / 'keydims' / 'proj'
+    base.mkdir(parents=True, exist_ok=True)
+    (base / 'main.rp').write_text('import std.hello\n')
+    (base / 'a.rp').write_text('module std { ↑ module hello {} }\n')
+
+    def trial(tag, flags):
+        cache = BASE / 'keydims' / f'cache-{tag}'
+        env = dict(os.environ, RP_MODULE_CACHE=str(cache))
+        s = subprocess.run([RPC, '--scan', str(base / 'main.rp')] + flags,
+                           capture_output=True, text=True, env=env, timeout=60)
+        keys = sorted(l.split()[-1] for l in s.stdout.splitlines() if l.startswith('cache-key'))
+        c = subprocess.run([RPC, str(base / 'main.rp'), '-o', str(BASE / 'keydims' / f'{tag}.so'),
+                            '--no-link-stdlib'] + flags, capture_output=True, text=True, env=env, timeout=60)
+        objs = {q.name: hashlib.md5(q.read_bytes()).hexdigest() for q in sorted(cache.glob('*.o'))}
+        ok = s.returncode == 0 and c.returncode == 0 and len(keys) == 2 and len(objs) == 2
+        return keys, objs, ok
+
+    k_def, o_def, ok1 = trial('default', [])
+    k_o0, o_o0, ok2 = trial('O0', ['-O0'])
+    k_o2, o_o2, ok3 = trial('O2', ['-O2'])
+    k_tg, o_tg, ok4 = trial('target', ['--target=aarch64-linux-gnu'])
+    k_o2b, o_o2b, ok5 = trial('O2again', ['-O2'])
+    checks = [
+        ('各级键互不相同', ok1 and ok2 and ok3 and ok4 and len({tuple(k_def), tuple(k_o0), tuple(k_o2), tuple(k_tg)}) == 4),
+        ('同参数重跑键一致', ok5 and k_o2b == k_o2 and set(o_o2b) == set(o_o2)),
+        ('对象字节不随参数变', ok1 and ok2 and ok3 and ok4 and len({*o_def.values(), *o_o0.values(), *o_o2.values(), *o_tg.values()}) == 1),
+    ]
+    for name, ok in checks:
+        results.append(ok)
+        print(f"{'OK ' if ok else 'FAIL'} {'keydims/' + name:34s}")
+
+
 SUITES = [
     ('模块例子', suite_module),
     ('路径探针', suite_pathprobe),
     ('参数探针', suite_arg),
     ('诊断', suite_diag),
     ('作用域补充', suite_scope),
+    ('键维度', suite_keydims),
 ]
 
 

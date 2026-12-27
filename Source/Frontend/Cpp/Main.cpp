@@ -26,12 +26,12 @@
 namespace {
 
     void printUsage(std::ostream& out, const char* program) {
-        out << "用法: " << program << " <IR文件> -o <输出> [--link-lib <库名>] [--no-link-stdlib] [-O0|-O1|-O2|-O3] [--jobs N]\n"
+        out << "用法: " << program << " <IR文件> -o <输出> [--link-lib <库名>] [--no-link-stdlib] [-O0|-O1|-O2|-O3] [--jobs N] [--target <三元组>]\n"
             << "      " << program << " <主程序.rp> [模块.rp…] -o <输出> [同上]\n"
             << "      " << program << " --scan <主程序.rp> [模块.rp…] > <映射文件>\n"
             << "      " << program << " --from-scan <映射文件> -o <输出> [--jobs N]\n"
             << "输出以 .o 结尾时只把 IR 编成目标文件，以 .so 结尾时链接为动态库，其余链接为可执行程序\n"
-            << "--link-lib <库名> 可重复：额外链接的系统库（默认链 stdc++，--no-link-stdlib 取消默认）；-O0 到 -O3 默认为 -O1\n";
+            << "--link-lib <库名> 可重复：额外链接的系统库（默认链 stdc++，--no-link-stdlib 取消默认）；-O0 到 -O3 默认为 -O1；--target <三元组> 指定目标并与级别一起进配置/对象键（默认后端三元组，RP_TARGET 同效，代码生成接入前目标只影响键）\n";
     }
 
     int usage(const char* program) {
@@ -45,6 +45,7 @@ namespace {
         std::vector<std::string> files;  // 一起编译的模块文件（第一个 .rp 是主程序）
         std::vector<std::string> libraries = {"stdc++"};  // 默认链 stdc++，--link-lib 增加、--no-link-stdlib 取消
         int level = 1;
+        std::string target;  // --target 目标三元组（空为后端默认/RP_TARGET），与 level 一起进配置与对象键（M6）
         int jobs = 0;       // 模块对象并行度，0 为按机器核数自动（RP_JOBS 可覆盖，上限 64）
         bool scan = false;  // 只输出依赖图与模块映射，不编译不链接
         std::string fromScan;  // 第二阶段：只消费 --scan 映射文件编译，不重解析源码
@@ -231,6 +232,10 @@ namespace {
     int runModuleProgram(const Options& options) {
         namespace fs = std::filesystem;
         rp::modules::System system;
+        // M6：优化级与目标三元组进配置/对象键（空目标取后端默认三元组，RP_TARGET 环境变量同效）；
+        // 真实代码生成接入前目标只影响键，对象字节不变。
+        system.configureKeyDimensions(options.level,
+                                      options.target.empty() ? rp::backend::defaultTargetTriple() : options.target);
         system.addArgumentFile(options.input);
         for (const std::string& file : options.files) system.addArgumentFile(file);
         system.resolve();
@@ -412,6 +417,10 @@ int main(int argc, char* argv[]) {
             addLibrary(options, argv[++i]);
         } else if (argument.starts_with("--link-lib=") && argument.size() > 11) {
             addLibrary(options, argument.substr(11));
+        } else if (argument == "--target" && i + 1 < argc) {
+            options.target = argv[++i];
+        } else if (argument.starts_with("--target=") && argument.size() > 9) {
+            options.target = argument.substr(9);
         } else if (argument.size() == 3 && argument.starts_with("-O") && argument[2] >= '0' && argument[2] <= '3') {
             options.level = argument[2] - '0';
         } else if (argument.starts_with("-")) {
