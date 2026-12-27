@@ -1,5 +1,6 @@
-// 接口 v9 文本序列化/读取（三阶段定位校验、按需分读）与接口索引存储（账本读写、闲置龄剪枝）。
-// v9 相对 v8：.rpmod 增函数/调用两类记录（#18），版本行与配置串同步升版（旧缓存靠新配置目录隔离）。
+// 接口 v10 文本序列化/读取（三阶段定位校验、按需分读）与接口索引存储（账本读写、闲置龄剪枝）。
+// v10 相对 v9：module 记录末增 priority 字段（块显式优先级，存值+1，0=未指定）；
+// v9 相对 v8：.rpmod 增函数/调用两类记录（#18）。版本行与配置串同步升版（旧缓存靠新配置目录隔离）。
 // 声明与记录结构见 Interface.h；写入走 FsUtil 的原子写/配对写。
 #include "ModuleInternal.h"
 
@@ -47,6 +48,8 @@ namespace rp::modules {
                             appendUint(out, child.col);
                         }
                     }
+                    out += ' ';
+                    appendUint(out, (uint64_t)(decl.priority + 1));
                 } else if (i < moduleCount + funcCount) {
                     const FunctionDecl& fn = parsed.functions[i - moduleCount];
                     out += "function ";
@@ -231,8 +234,8 @@ namespace rp::modules {
                 text += partText;
                 return text;
             };
-            return {assemble("rp-module-interface 9\n", true, 0, moduleCount + funcCount + callCount, modulesText),
-                    assemble("rp-binding-data 9\n", false, moduleCount + funcCount + callCount, actionCount, actionsText)};
+            return {assemble("rp-module-interface 10\n", true, 0, moduleCount + funcCount + callCount, modulesText),
+                    assemble("rp-binding-data 10\n", false, moduleCount + funcCount + callCount, actionCount, actionsText)};
         }
 
         // 接口读取（mmap）：文件映射后按头→索引→记录三阶段在视图上前进，
@@ -347,7 +350,7 @@ namespace rp::modules {
             std::vector<IndexEntry> entries;
             try {
                 std::string_view line = nextLine();  // 阶段一：头（只读视图头部若干行）
-                if (line != "rp-module-interface 9" && line != "rp-binding-data 9") return false;
+                if (line != "rp-module-interface 10" && line != "rp-binding-data 10") return false;
                 line = nextLine();
                 const auto config = splitTokens(line);
                 if (config.count != 2 || config[0] != "config" || config[1] != configHashHexImpl()) return false;
@@ -400,7 +403,7 @@ namespace rp::modules {
                     if (entry.kind != 1 && actionsOnly) continue;  // 只需动作时跳过其余记录物化（逐条校验仍做）
                     const auto t = splitTokens(record);
                     if (entry.kind == 0) {
-                        if (t.count != 6 || t[0] != "module") return false;
+                        if (t.count != 7 || t[0] != "module") return false;
                         if (parseULL(std::string_view(entry.key)) != data.modules.size()) return false;
                         NamedDecl decl;
                         decl.parent = parseInt(t[1]);
@@ -408,6 +411,7 @@ namespace rp::modules {
                         decl.segment = std::string(t[2]);
                         decl.line = parseInt(t[3]);
                         decl.col = parseInt(t[4]);
+                        decl.priority = parseInt(t[6]) - 1;
                         if (t[5] != "-") {
                             const std::string_view spec = t[5];
                             size_t begin = 0;

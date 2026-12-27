@@ -222,6 +222,7 @@ namespace rp::modules {
         int childHead = -1;
         int childTail = -1;
         int childCount = 0;
+        int priority = -1;  // 显式块优先级（-1 = 未指定）：module 名:priority 数字，数字小者处理顺序在前（#17/#18 补记，09.6/16 篇）
     };
 
     // 声明子项链视图：沿 nextSibling 迭代（收尾排序后段名升序，与旧向量序一致）

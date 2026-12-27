@@ -130,6 +130,7 @@ namespace rp::modules {
                 record.parent = decl.parent;
                 record.line = decl.line;
                 record.col = decl.col;
+                record.priority = decl.priority;  // v10 接口恢复块优先级
                 // 子项顺序入竞技场挂链（NamedDecl 子项已按段名有序，与解析收尾序一致）
                 for (const DeclaredChild& child : decl.children) {
                     const int ci = (int)loaded.parsed.childArena.size();

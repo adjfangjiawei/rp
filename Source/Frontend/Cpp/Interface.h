@@ -21,6 +21,7 @@ namespace rp::modules {
             int line = 1;
             int col = 1;
             std::vector<DeclaredChild> children;  // 接口文本中按段名有序，读入即有序
+            int priority = -1;  // v10：显式块优先级（-1 = 未指定），记录末字段存 priority+1
         };
 
         struct InterfaceData {

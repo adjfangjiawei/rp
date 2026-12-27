@@ -192,6 +192,16 @@ def main():
     compile_case('exe-cross-module', {
         'main.rp': 'import M\nM.f()\n',
         'a.rp': 'module M{↑ f{}}\n'}, ['main.rp', 'a.rp'], 'prog')
+    # priority 段序：数字小者先、无 priority 最后（init 内 call 顺序由下面的 objdump 例核对）
+    compile_case('exe-priority-segments', {
+        'main.rp': 'module a:priority 2{fb()}\nmodule b:priority 1{fa()}\n↑ fa{}\n↑ fb{}\n'}, ['main.rp'], 'prog')
+    # 顶层调用执行序核对：objdump 看 init 内 call 目标顺序 fa(1) -> fb(2) -> fc(无)
+    d = make('priority-init-order', {
+        'main.rp': 'module a:priority 2{fb()}\nmodule b:priority 1{fa()}\nmodule c{fc()}\n↑ fa{}\n↑ fb{}\n↑ fc{}\n'})
+    p = run(d, [str(d / 'main.rp'), '-o', str(d / 'ord.o'), '--no-link-stdlib'])
+    od = subprocess.run(['objdump', '-dr', str(d / 'ord.o')], capture_output=True, text=True).stdout if p.returncode == 0 else ''
+    i1, i2, i3 = od.find('$fa-'), od.find('$fb-'), od.find('$fc-')
+    check('priority-init-order', p.returncode == 0 and 0 < i1 < i2 < i3, f'pos={i1},{i2},{i3}')
     compile_case('object-only', {
         'lib.rp': '↑ f{}\n'}, ['lib.rp'], 'out.o')
 
@@ -203,6 +213,16 @@ def main():
     (d / 'map.txt').write_text(ps.stdout)
     p = run(d, ['--from-scan', str(d / 'map.txt'), '-o', str(d / 'out.so'), '--no-link-stdlib'])
     check('fromscan-cold', p.returncode == 0 and (d / 'out.so').exists() and '$top' in nm_dynsym(d / 'out.so'),
+          f'rc={p.returncode}')
+
+    # priority 记录进接口（v10）：from-scan 冷解析恢复后顺序键不变、编译成功
+    d = make('fromscan-priority', {
+        'main.rp': 'import M\n↑ top{M.f()}\n',
+        'a.rp': 'module M:priority 3{↑ f{}}\n'})
+    ps = run(d, ['--scan', str(d / 'main.rp')])
+    (d / 'map.txt').write_text(ps.stdout)
+    p = run(d, ['--from-scan', str(d / 'map.txt'), '-o', str(d / 'out.so'), '--no-link-stdlib'])
+    check('fromscan-priority', p.returncode == 0 and (d / 'out.so').exists() and '$top' in nm_dynsym(d / 'out.so'),
           f'rc={p.returncode}')
 
     d = make('fromscan-warm-deleted-src', {

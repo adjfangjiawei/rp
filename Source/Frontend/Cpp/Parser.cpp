@@ -301,7 +301,7 @@ namespace rp::modules {
             return isWord("import") || (peek().kind == Token::Word && isSymbol("=", 1) && isWord("import", 2));
         }
         bool isUnimportStart() const { return isWord("unimport") && peek(1).kind == Token::Word; }
-        bool isModuleDeclStart() const { return isWord("module") && peek(1).kind == Token::Word && isSymbol("{", 2); }
+        bool isModuleDeclStart() const { return isWord("module") && peek(1).kind == Token::Word && (isSymbol("{", 2) || isSymbol(":", 2)); }
 
         // 引号路径内容反转义: \" 与 \\ 还原为字符本身, 其余反斜杠原样保留(路径分隔归一化由文件系统层负责)
         static std::string unquotePath(std::string_view raw) {
@@ -381,6 +381,24 @@ namespace rp::modules {
             ++pos;  // module
             const Token nameToken = take();
             const std::string segmentName(nameToken.text);  // 段名物化一次: 登记/比较用 owning string
+            int priority = -1;  // 可选 :priority 数字（块处理顺序，数字小者先；块内语义不在此判）
+            if (isSymbol(":")) {
+                ++pos;
+                if (!isWord("priority")) fail(locOf(peek()), "module 名后只能写 :priority，后接数字");
+                ++pos;
+                // 数字在词法层是逐字符 Symbol token，连续数字（中间无空格）拼成整数
+                const Token& numTok = peek();
+                if (numTok.kind != Token::Symbol || numTok.text.size() != 1 || numTok.text[0] < '0' || numTok.text[0] > '9')
+                    fail(locOf(numTok), "priority 后应为数字");
+                long long value = 0;
+                while (peek().kind == Token::Symbol && peek().text.size() == 1 && peek().text[0] >= '0' && peek().text[0] <= '9' &&
+                       (value == 0 && &peek() == &numTok || !peek().spaced)) {
+                    value = value * 10 + (peek().text[0] - '0');
+                    if (value > 1000000000LL) fail(locOf(numTok), "priority 太大");
+                    ++pos;
+                }
+                priority = (int)value;
+            }
             expectSymbol("{");
             Frame& parent = stack.back();
             if (parent.nodeIndex >= 0) currentFull += '.';  // 仅已有父层时补分隔点（诊断/长度回退用）
@@ -467,6 +485,15 @@ namespace rp::modules {
                         pd.childTail = childIdx;
                         ++pd.childCount;
                     }
+                }
+            }
+            if (priority >= 0) {
+                DeclaredModule& selfDecl = out.declared[self];
+                if (selfDecl.priority < 0) {
+                    selfDecl.priority = priority;
+                } else if (selfDecl.priority != priority) {
+                    fail(locOf(nameToken), "模块 '" + full + "' priority 冲突：此前为 " + std::to_string(selfDecl.priority) +
+                                              "，此处为 " + std::to_string(priority) + "，不能合并");
                 }
             }
             return {segmentName, self, myNode, false, currentFull.size()};

@@ -27,6 +27,10 @@ namespace rp::modules {
                 rec = fnvMix(rec, ":");
                 number.clear(); appendUint(number, (uint64_t)child.col); rec = fnvMix(rec, number);
             }
+            if (decl.priority >= 0) {  // v10：显式优先级进内容键（无 priority 文件键值与 v9 期逐字一致）
+                rec = fnvMix(rec, " priority=");
+                number.clear(); appendUint(number, (uint64_t)decl.priority); rec = fnvMix(rec, number);
+            }
             hash = fnvMix(hash, fnvHex(rec));
         }
         // 逐片喂哈希（字节序列与旧拼整串一致，键值不变；免每条边一次大字符串分配）
@@ -98,6 +102,34 @@ namespace rp::modules {
     // ---------------- System ----------------
 
     std::vector<std::filesystem::path> System::linkOrder() const {
+        // 块 priority 的跨文件面：命令行根文件按文件内最小显式优先级稳定重排（数字小者先、
+        // 未指定者最后）后再做逆后序遍历；无任何 priority 时相对序与旧版逐项一致。
+        std::vector<std::filesystem::path> roots = argumentFiles;
+        {
+            std::vector<int> keys;
+            keys.reserve(roots.size());
+            bool anyPriority = false;
+            for (const std::filesystem::path& root : roots) {
+                int best = INT_MAX;
+                const auto it = resolvedFiles.find(root);
+                if (it != resolvedFiles.end()) {
+                    for (const DeclaredModule& decl : it->second.parsed.declared) {
+                        if (decl.priority >= 0 && decl.priority < best) best = decl.priority;
+                    }
+                }
+                if (best != INT_MAX) anyPriority = true;
+                keys.push_back(best);
+            }
+            if (anyPriority) {
+                std::vector<size_t> idx(roots.size());
+                for (size_t i = 0; i < idx.size(); ++i) idx[i] = i;
+                std::stable_sort(idx.begin(), idx.end(), [&](size_t a, size_t b) { return keys[a] < keys[b]; });
+                std::vector<std::filesystem::path> sorted;
+                sorted.reserve(roots.size());
+                for (const size_t i : idx) sorted.push_back(roots[i]);
+                roots = std::move(sorted);
+            }
+        }
         std::vector<std::filesystem::path> order;
         std::unordered_set<std::filesystem::path> visited;
         // 显式栈迭代 DFS: 帧存路径与已遍历依赖下标, 进入时标记 visited(同递归版),
@@ -108,7 +140,7 @@ namespace rp::modules {
             size_t next = 0;
         };
         std::vector<Frame> stack;
-        for (const std::filesystem::path& argument : argumentFiles) {
+        for (const std::filesystem::path& argument : roots) {
             if (!visited.insert(argument).second) continue;
             stack.push_back(Frame{argument, 0});
             while (!stack.empty()) {

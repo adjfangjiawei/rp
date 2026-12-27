@@ -3,7 +3,10 @@
 // 跨文件引用在链接时解析；无函数文件仍返回骨架阶段的空模块文本。
 #include "Codegen.h"
 
+#include <algorithm>
+#include <climits>
 #include <cstdio>
+#include <unordered_map>
 #include <unordered_set>
 
 #include "ModuleInternal.h"
@@ -95,16 +98,41 @@ namespace rp::cli {
             ir += "  ret void\n}\n";
         }
         // 顶层调用：每文件一次的初始化（全部已解析的顶层调用按序执行），经 global_ctors
-        // 在可执行程序启动/.so 装载时运行（与 12 篇“被导入时执行顶层语句”同口径）
+        // 在可执行程序启动/.so 装载时运行（与 12 篇“被导入时执行顶层语句”同口径）。
+        // 块 priority（09.6 篇）决定本文件内的执行顺序：数字小者先、无 priority 排显式之后、
+        // 同级保书写序；文件内无任何 priority 时与扫描序逐项一致（输出字节不变）。
         if (hasTopCall) {
             const std::string initSym = "rpInit$" + escapeSymbol(pf.stem) + "$h" + pathTag(pf.path);
+            std::vector<const rp::modules::CallSite*> topCalls;
+            for (const rp::modules::CallSite& call : pf.calls) {
+                if (call.enclosingFunc >= 0 || call.targetFunc < 0) continue;
+                topCalls.push_back(&call);
+            }
+            bool anyPriority = false;
+            for (const rp::modules::DeclaredModule& decl : pf.declared) {
+                if (decl.priority >= 0) { anyPriority = true; break; }
+            }
+            if (anyPriority) {
+                std::unordered_map<std::string, int> segPriority;
+                std::vector<std::string> fullNames(pf.declared.size());
+                for (size_t di = 0; di < pf.declared.size(); ++di) {
+                    const rp::modules::DeclaredModule& decl = pf.declared[di];
+                    fullNames[di] = decl.parent >= 0 ? fullNames[(size_t)decl.parent] + "." + decl.segment : decl.segment;
+                    if (decl.priority >= 0) segPriority.emplace(fullNames[di], decl.priority);
+                }
+                const auto keyOf = [&](const rp::modules::CallSite& call) {
+                    const auto it = segPriority.find(call.segment);
+                    return it == segPriority.end() ? INT_MAX : it->second;
+                };
+                std::stable_sort(topCalls.begin(), topCalls.end(),
+                                 [&](const rp::modules::CallSite* a, const rp::modules::CallSite* b) { return keyOf(*a) < keyOf(*b); });
+            }
             ir += "define internal void @";
             ir += initSym;
             ir += "() {\nentry:\n";
-            for (const rp::modules::CallSite& call : pf.calls) {
-                if (call.enclosingFunc >= 0 || call.targetFunc < 0) continue;
+            for (const rp::modules::CallSite* call : topCalls) {
                 ir += "  call void @";
-                ir += functionSymbol(system, call.targetFile, call.targetFunc);
+                ir += functionSymbol(system, call->targetFile, call->targetFunc);
                 ir += "()\n";
             }
             ir += "  ret void\n}\n";

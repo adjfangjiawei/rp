@@ -61,6 +61,15 @@ def suite_module(results):
     case('seg08-同段落别名冲突', {'主.rp':'module 一{g=import 几何\ng=import 乙}\n','几何.rp':'','乙.rp':''}, ['主.rp','几何.rp','乙.rp'], 1, '已定义')
     case('seg09-引号段落往返冷热两遍', {'主.rp':'module 一{g=import "几何.rp"\nunimport g}\n',**G}, ['主.rp'], 0)
     case('seg10-引号跨段unimport冷热两遍', {'主.rp':'module 一{g=import "几何.rp"}\nmodule 二{unimport g}\n',**G}, ['主.rp'], 1, '没有导入的模块名')
+    # priority 块优先级（09.6/16 篇：识别、记录、冲突判定）
+    case('prio01-接受', {'主.rp':'module 一:priority 1{}\n'}, ['主.rp'], 0)
+    case('prio02-导出子段多位数字', {'主.rp':'module std{↑ module hello:priority 12{}}\n'}, ['主.rp'], 0)
+    case('prio03-缺数字', {'主.rp':'module 一:priority {}\n'}, ['主.rp'], 1, 'priority 后应为数字')
+    case('prio04-坏关键字', {'主.rp':'module 一:foo 1{}\n'}, ['主.rp'], 1, '只能写 :priority')
+    case('prio05-非数字', {'主.rp':'module 一:priority x{}\n'}, ['主.rp'], 1, 'priority 后应为数字')
+    case('prio06-同段冲突', {'主.rp':'module 一:priority 1{}\nmodule 一:priority 2{}\n'}, ['主.rp'], 1, 'priority 冲突')
+    case('prio07-同段同值两次', {'主.rp':'module 一:priority 1{}\nmodule 一:priority 1{}\n'}, ['主.rp'], 0)
+    case('prio08-数字后空格续数', {'主.rp':'module 一:priority 1 2{}\n'}, ['主.rp'], 1, "应为 '{'")
     # 禁令
     case('ban01-导入自己具名', {'a.rp':'module std{import std}\n'}, ['a.rp'], 1, '不能导入自己')
     case('ban02-导入自己子模块', {'a.rp':'module std{↑ module hello{import std.hello}}\n'}, ['a.rp'], 1, '不能导入自己')

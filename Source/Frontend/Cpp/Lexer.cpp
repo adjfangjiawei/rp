@@ -97,7 +97,7 @@ namespace rp::modules {
 
     std::set<std::string> peekTopLevelRoots(const std::string& source) {
         // 单遍流式扫描（不物化 token 流）：分词规则与 tokenize 逐项一致（空白/箭头/引号字符串
-        // 跳过含转义与未闭合到换行/词起始与续接/单码点符号），只识别深度 0 的 `module 名 {`
+        // 跳过含转义与未闭合到换行/词起始与续接/单码点符号），只识别深度 0 的 `module 名 {` 与带 :priority 的形态
         // 并流式跟踪花括号深度。旧实现整文件 tokenize 后回扫（深/大文件每 token 一份 Token
         // + 向量分配），目录冷发现时对每个候选文件全量执行一遍。
         std::set<std::string> roots;
@@ -150,28 +150,37 @@ namespace rp::modules {
             }
             return {-1, {}};
         };
-        // 最近三 token 环形窗口：第 k 个 token 到达时，模式 `(k-2)=module (k-1)=名 k={` 恰好齐备，
-        // 其深度取 (k-2) 入窗时的深度（与旧回扫在 module 处所取深度一致）；窗口外 token 不再需要。
-        ScanTok ring[3];
-        int ringDepth[3] = {0, 0, 0};
-        size_t idx = 0;
+        // 状态机识别深度 0 的 `module 名 {` 与 `module 名:priority 数字 {`（与解析器形态一致）；
+        // 以 module token 处的深度为准（旧三 token 环形窗口同口径）。
+        int stage = 0;  // 0 空闲 1 已见 module 2 已见名 3 已见冒号 4 已见 priority 5 已见数字
+        int moduleDepth = 0;
+        std::string_view candName;
         int depth = 0;
         while (true) {
             const ScanTok tok = nextTok();
             if (tok.kind < 0) break;
-            if (idx >= 2) {
-                const ScanTok& m = ring[(idx - 2) % 3];
-                const ScanTok& nm = ring[(idx - 1) % 3];
-                if (m.kind == 0 && m.text == "module" && ringDepth[(idx - 2) % 3] == 0 &&
-                    nm.kind == 0 && tok.kind == 1 && tok.text == "{") {
-                    roots.insert(std::string(nm.text));
-                }
+            if (tok.kind == 1 && tok.text == "{" && moduleDepth == 0 && (stage == 2 || stage == 5)) {
+                roots.insert(std::string(candName));
             }
-            ring[idx % 3] = tok;
-            ringDepth[idx % 3] = depth;
+            if (stage == 1 && tok.kind == 0) {
+                candName = tok.text;
+                stage = 2;
+            } else if (tok.kind == 0 && tok.text == "module" && depth == 0) {
+                stage = 1;
+                moduleDepth = depth;
+            } else if (stage == 1) {
+                stage = 0;
+            } else if (stage == 2) {
+                stage = (tok.kind == 1 && tok.text == ":") ? 3 : 0;
+            } else if (stage == 3) {
+                stage = (tok.kind == 0 && tok.text == "priority") ? 4 : 0;
+            } else if (stage == 4) {
+                stage = (tok.kind == 1 && tok.text.size() == 1 && tok.text[0] >= '0' && tok.text[0] <= '9') ? 5 : 0;
+            } else if (stage == 5) {
+                if (!(tok.kind == 1 && tok.text.size() == 1 && tok.text[0] >= '0' && tok.text[0] <= '9')) stage = 0;
+            }
             if (tok.kind == 1 && tok.text == "{") ++depth;
             if (tok.kind == 1 && tok.text == "}" && depth > 0) --depth;
-            ++idx;
         }
         return roots;
     }
