@@ -270,7 +270,7 @@ namespace rp::modules {
         void finishImport(ResolvedFile& file, const ImportPending& pending, const Location& location);
         void processUnimport(ResolvedFile& file, const UnimportRequest& request);
         bool ensureNamed(const std::string& dotted, const std::filesystem::path& fromFile, const Location& location);
-        void validatePublicChain(const std::vector<std::string>& parts, const Location& location) const;
+        void validatePublicChain(const std::vector<std::string>& parts, const Location& location, const std::string& segment) const;
         std::vector<std::filesystem::path> collectNamedFiles(const std::vector<std::string>& parts, ResolvedFile& importer);
         void attachModuleFile(const std::string& dotted, const std::filesystem::path& file);
         void ensureInterfaceIndexLoaded();

@@ -205,22 +205,10 @@ namespace rp::modules {
             const size_t moduleCount = parsed.declared.size();
             const size_t recordCount = moduleCount + parsed.actions.size();
             std::string scratch;
-            std::string childrenSpec;
-            const auto buildRecord = [&](size_t i, std::string& out) {
+                        const auto buildRecord = [&](size_t i, std::string& out) {
                 out.clear();
                 if (i < moduleCount) {
                     const DeclaredModule& decl = parsed.declared[i];
-                    childrenSpec.clear();
-                    for (const auto& [childName, child] : decl.children) {
-                        if (!childrenSpec.empty()) childrenSpec += ',';
-                        childrenSpec += childName;
-                        childrenSpec += ':';
-                        childrenSpec += child.exported ? '1' : '0';
-                        childrenSpec += ':';
-                        appendUint(childrenSpec, child.line);
-                        childrenSpec += ':';
-                        appendUint(childrenSpec, child.col);
-                    }
                     out += "module ";
                     if (decl.parent < 0) out += "-1";
                     else appendUint(out, (uint64_t)decl.parent);
@@ -231,7 +219,22 @@ namespace rp::modules {
                     out += ' ';
                     appendUint(out, decl.col);
                     out += ' ';
-                    out += childrenSpec.empty() ? "-" : childrenSpec;
+                    if (decl.children.empty()) {
+                        out += '-';
+                    } else {
+                        bool firstChild = true;
+                        for (const auto& [childName, child] : decl.children) {
+                            if (!firstChild) out += ',';
+                            firstChild = false;
+                            out += childName;
+                            out += ':';
+                            out += child.exported ? '1' : '0';
+                            out += ':';
+                            appendUint(out, child.line);
+                            out += ':';
+                            appendUint(out, child.col);
+                        }
+                    }
                 } else {
                     const Action& action = parsed.actions[i - moduleCount];
                     const auto appendJoined = [&](const std::vector<std::string>& parts) {
@@ -842,18 +845,26 @@ namespace rp::modules {
 
     // 单文件的本地内容哈希(不含依赖): 与旧 cacheKey 前段逐字节一致(collect 后混入依赖键)。
     uint64_t localContentHash(const ParsedFile& parsed) {
-        uint64_t hash = fnvMix(14695981039346656037ULL, "stem=" + parsed.stem + "\n");
+        uint64_t hash = fnvMix(fnvMix(fnvMix(14695981039346656037ULL, "stem="), parsed.stem), "\n");
         std::vector<uint64_t> fullHash(parsed.declared.size(), 14695981039346656037ULL);
+        std::string number;  // 数字串复用缓冲，免逐条分配（喂入字节序列不变）
         for (size_t di = 0; di < parsed.declared.size(); ++di) {
             const DeclaredModule& decl = parsed.declared[di];
             uint64_t fh = decl.parent >= 0 && (size_t)decl.parent < di ? fullHash[(size_t)decl.parent] : 14695981039346656037ULL;
             if (decl.parent >= 0) fh = fnvMix(fh, ".");
             fh = fnvMix(fh, decl.segment);
             fullHash[di] = fh;
-            uint64_t rec = fnvMix(fh, " " + std::to_string(decl.line) + ":" + std::to_string(decl.col));
+            uint64_t rec = fnvMix(fh, " ");
+            number.clear(); appendUint(number, (uint64_t)decl.line); rec = fnvMix(rec, number);
+            rec = fnvMix(rec, ":");
+            number.clear(); appendUint(number, (uint64_t)decl.col); rec = fnvMix(rec, number);
             for (const auto& [childName, child] : decl.children) {
-                rec = fnvMix(rec, " " + childName + ":" + (child.exported ? "1" : "0") + ":" + std::to_string(child.line) + ":" +
-                                      std::to_string(child.col));
+                rec = fnvMix(rec, " ");
+                rec = fnvMix(rec, childName);
+                rec = fnvMix(rec, child.exported ? ":1:" : ":0:");
+                number.clear(); appendUint(number, (uint64_t)child.line); rec = fnvMix(rec, number);
+                rec = fnvMix(rec, ":");
+                number.clear(); appendUint(number, (uint64_t)child.col); rec = fnvMix(rec, number);
             }
             hash = fnvMix(hash, fnvHex(rec));
         }
@@ -876,9 +887,9 @@ namespace rp::modules {
                 hash = fnvMix(hash, " ");
                 hash = fnvMix(hash, action.import.segment);
                 hash = fnvMix(hash, " ");
-                hash = fnvMix(hash, std::to_string(action.import.location.line));
+                number.clear(); appendUint(number, (uint64_t)action.import.location.line); hash = fnvMix(hash, number);
                 hash = fnvMix(hash, ":");
-                hash = fnvMix(hash, std::to_string(action.import.location.col));
+                number.clear(); appendUint(number, (uint64_t)action.import.location.col); hash = fnvMix(hash, number);
                 hash = fnvMix(hash, "\n");
             } else {
                 hash = fnvMix(hash, "unimport ");
@@ -886,9 +897,9 @@ namespace rp::modules {
                 hash = fnvMix(hash, " ");
                 hash = fnvMix(hash, action.unimport.segment);
                 hash = fnvMix(hash, " ");
-                hash = fnvMix(hash, std::to_string(action.unimport.location.line));
+                number.clear(); appendUint(number, (uint64_t)action.unimport.location.line); hash = fnvMix(hash, number);
                 hash = fnvMix(hash, ":");
-                hash = fnvMix(hash, std::to_string(action.unimport.location.col));
+                number.clear(); appendUint(number, (uint64_t)action.unimport.location.col); hash = fnvMix(hash, number);
                 hash = fnvMix(hash, "\n");
             }
         }
@@ -1199,29 +1210,47 @@ namespace rp::modules {
         return false;
     }
 
-    void System::validatePublicChain(const std::vector<std::string>& parts, const Location& location) const {
+    void System::validatePublicChain(const std::vector<std::string>& parts, const Location& location, const std::string& segment) const {
+        // 所在段落是否为本次导入全名的前缀（循环外算一次，避免逐层重切段落串造成 O(深度^2)）
+        const std::vector<std::string> segParts = segment.empty() ? std::vector<std::string>{} : splitDotted(segment);
+        bool segIsPrefix = !segParts.empty() && segParts.size() <= parts.size();
+        if (segIsPrefix) {
+            for (size_t k = 0; k < segParts.size(); ++k) {
+                if (parts[k] != segParts[k]) { segIsPrefix = false; break; }
+            }
+        }
         int cur = named_.lookup({parts[0]});
         if (cur < 0) throw Error(location, "找不到模块 " + parts[0]);
-        std::string prefix = parts[0];
+        // 错误信息里的前缀名只在抛错时现拼（成功路径不再逐层拼接全名串，与旧逐层 prefix 字节一致）
+        const auto prefixUpTo = [&](size_t count) {
+            std::string prefix;
+            for (size_t k = 0; k < count; ++k) {
+                if (k) prefix += '.';
+                prefix += parts[k];
+            }
+            return prefix;
+        };
         for (size_t i = 1; i < parts.size(); ++i) {
             const NamedModule& definition = named_[cur];
             const auto child = definition.children.find(parts[i]);
             if (child == definition.children.end()) {
-                throw Error(location, "模块 '" + prefix + "' 中没有公有的 '" + parts[i] + "'，不能导入");
+                throw Error(location, "模块 '" + prefixUpTo(i) + "' 中没有公有的 '" + parts[i] + "'，不能导入");
             }
-            if (!child->second.exported) {
+            // 段落内部穿透：导入者段落是该层父前缀时不查导出标志（父模块内未导出子模块亦可达，
+            // 导出只决定上一级能不能用）；其余层仍逐层要求导出。
+            const bool insideContaining = segIsPrefix && segParts.size() <= i;
+            if (!insideContaining && !child->second.exported) {
                 if (!child->second.declaration.file.empty()) {
-                    throw Error(child->second.declaration, "模块 '" + prefix + "' 中没有公有的 '" + parts[i] + "'，不能导入（声明在 " +
+                    throw Error(child->second.declaration, "模块 '" + prefixUpTo(i) + "' 中没有公有的 '" + parts[i] + "'，不能导入（声明在 " +
                                                               describeLocation(child->second.declaration) + "，导入在 " + describeLocation(location) + "）");
                 }
-                throw Error(location, "模块 '" + prefix + "' 中没有公有的 '" + parts[i] + "'，不能导入");
+                throw Error(location, "模块 '" + prefixUpTo(i) + "' 中没有公有的 '" + parts[i] + "'，不能导入");
             }
             const int childNode = child->second.childIndex;
             if (childNode < 0) {
-                throw Error(location, "模块 '" + prefix + "' 中没有公有的 '" + parts[i] + "'，不能导入");
+                throw Error(location, "模块 '" + prefixUpTo(i) + "' 中没有公有的 '" + parts[i] + "'，不能导入");
             }
             cur = childNode;
-            prefix += "." + parts[i];
         }
     }
 
@@ -1350,7 +1379,7 @@ namespace rp::modules {
         if (!ensureNamed(dotted, file.parsed.path, request.location)) {
             throw Error(request.location, "找不到模块 " + dotted);
         }
-        validatePublicChain(request.parts, request.location);
+        validatePublicChain(request.parts, request.location, request.segment);
         pending.deps = collectNamedFiles(request.parts, file);
         if (request.bindName.empty()) {
             pending.bindName = request.parts[0];
