@@ -124,9 +124,9 @@ def with_calls(suffixes, pairs):
 # ---- 真全局：:=、global、声明后同名写同一变量 ----
 so_case('true-coloneq-false', {'m.rp': 'module M{↑a:=false}\n', 'main.rp': 'import M\n'},
         ['main.rp', 'm.rp'], expect_cells([(true_sym('M', 'a'), FALSE)]))
-so_case('true-global-eq', {'m.rp': 'module M{↑global a=true}\n', 'main.rp': 'import M\nx=M.a\n'},
+so_case('true-global-eq', {'m.rp': 'module M{↑global shared a=true}\n', 'main.rp': 'import M\nx=M.a\n'},
         ['main.rp', 'm.rp'], expect_cells([(true_sym('M', 'a'), TRUE)]))
-so_case('true-global-semi-none', {'m.rp': 'module M{global a\n↑f{b=a}}\n', 'main.rp': 'import M\n'},
+so_case('true-global-semi-none', {'m.rp': 'module M{global shared a\n↑f{b=a}}\n', 'main.rp': 'import M\n'},
         ['main.rp', 'm.rp'], expect_cells([(true_sym('M', 'a'), NONE)]))
 so_case('true-coloneq-none', {'m.rp': 'module M{↑a:=none}\n', 'main.rp': 'import M\n'},
         ['main.rp', 'm.rp'], expect_cells([(true_sym('M', 'a'), NONE)]))
@@ -171,16 +171,16 @@ so_case('func-def-before-decl-local',
         {'m.rp': 'module M{↑show{a=true}\n↑a:=false}\n', 'main.rp': 'import M\nM.show()\n'},
         ['main.rp', 'm.rp'], with_calls(['show'], [(true_sym('M', 'a'), FALSE)]))
 so_case('func-read-first-outer',
-        {'m.rp': 'module M{global a=false\n↑f{b=a\na=true}}\n', 'main.rp': 'import M\nM.f()\n'},
+        {'m.rp': 'module M{global shared a=false\n↑f{b=a\na=true}}\n', 'main.rp': 'import M\nM.f()\n'},
         ['main.rp', 'm.rp'], with_calls(['f'], [(true_sym('M', 'a'), TRUE)]))
 so_case('func-write-first-local',
-        {'m.rp': 'module M{global a=false\n↑g{a=true}}\n', 'main.rp': 'import M\nM.g()\n'},
+        {'m.rp': 'module M{global shared a=false\n↑g{a=true}}\n', 'main.rp': 'import M\nM.g()\n'},
         ['main.rp', 'm.rp'], with_calls(['g'], [(true_sym('M', 'a'), FALSE)]))
 so_case('func-semi-local',
-        {'m.rp': 'module M{global a=false\n↑f{a;\na=true}}\n', 'main.rp': 'import M\nM.f()\n'},
+        {'m.rp': 'module M{global shared a=false\n↑f{a;\na=true}}\n', 'main.rp': 'import M\nM.f()\n'},
         ['main.rp', 'm.rp'], with_calls(['f'], [(true_sym('M', 'a'), FALSE)]))
 so_case('func-coloneq-local',
-        {'m.rp': 'module M{global a=false\n↑f{a:=true}}\n', 'main.rp': 'import M\nM.f()\n'},
+        {'m.rp': 'module M{global shared a=false\n↑f{a:=true}}\n', 'main.rp': 'import M\nM.f()\n'},
         ['main.rp', 'm.rp'], with_calls(['f'], [(true_sym('M', 'a'), FALSE)]))
 
 def verify_private(lib, syms):
@@ -203,13 +203,13 @@ so_case('func-global-semi-private',
         ['main.rp', 'm.rp'], verify_private_semi)
 
 so_case('extern-write-outer',
-        {'m.rp': 'module M{global a=false\n↑f{extern a\na=true}}\n', 'main.rp': 'import M\nM.f()\n'},
+        {'m.rp': 'module M{global shared a=false\n↑f{extern a\na=true}}\n', 'main.rp': 'import M\nM.f()\n'},
         ['main.rp', 'm.rp'], with_calls(['f'], [(true_sym('M', 'a'), TRUE)]))
 so_case('extern-assign-first',
-        {'m.rp': 'module M{global a=false\n↑f{extern a=true}}\n', 'main.rp': 'import M\nM.f()\n'},
+        {'m.rp': 'module M{global shared a=false\n↑f{extern a=true}}\n', 'main.rp': 'import M\nM.f()\n'},
         ['main.rp', 'm.rp'], with_calls(['f'], [(true_sym('M', 'a'), TRUE)]))
 so_case('assign-from-var',
-        {'m.rp': 'module M{global a=false\nglobal b=true\n↑f{c=a\na=b}}\n', 'main.rp': 'import M\nM.f()\n'},
+        {'m.rp': 'module M{global shared a=false\nglobal shared b=true\n↑f{c=a\na=b}}\n', 'main.rp': 'import M\nM.f()\n'},
         ['main.rp', 'm.rp'], with_calls(['f'], [(true_sym('M', 'a'), TRUE), (true_sym('M', 'b'), TRUE)]))
 
 # ---- 点分：导入模块变量的读/写落到导出单元 ----
@@ -246,9 +246,9 @@ so_case('func-import-independent',
 # ---- 拒绝：重复、导出冲突、extern、点分、单独 import、坏形态 ----
 scan_case('dup-true-coloneq', {'m.rp': 'module M{a:=true}\nmodule M{a:=false}\n', 'main.rp': 'import M\n'},
           ['main.rp', 'm.rp'], 1, '重复声明')
-scan_case('dup-true-global', {'m.rp': 'module M{global x=true}\nmodule M{global x=false}\n', 'main.rp': 'import M\n'},
+scan_case('dup-true-global', {'m.rp': 'module M{global shared x=true}\nmodule M{global shared x=false}\n', 'main.rp': 'import M\n'},
           ['main.rp', 'm.rp'], 1, '重复声明')
-scan_case('dup-true-mixed', {'m.rp': 'module M{global x=true}\nmodule M{x:=false}\n', 'main.rp': 'import M\n'},
+scan_case('dup-true-mixed', {'m.rp': 'module M{global shared x=true}\nmodule M{x:=false}\n', 'main.rp': 'import M\n'},
           ['main.rp', 'm.rp'], 1, '重复声明')
 scan_case('two-exported-blocks', {'t.rp': 'module t{↑a}\nmodule t{↑a}\n', 'main.rp': 'import t\n'},
           ['main.rp', 't.rp'], 1, '有两个')
@@ -268,9 +268,12 @@ scan_case('func-import-dep-direct',
 scan_case('func-import-dep-transitive',
           {'m.rp': 'module M{global a=false\n↑f{g()}\n↑g{b=a}}\n', 'main.rp': 'import M.f\nf()\n'},
           ['main.rp', 'm.rp'], 1, '不能单独 import')
-# 变量成员 import：导入求值阶段即拒绝（M.a 不是模块、也不是函数），口径为拒绝单独 import 变量
-scan_case('var-member-import',
-          {'m.rp': 'module M{↑a:=true}\n', 'main.rp': 'import M.a\n'},
+# 变量成员 import（新口径）：先整模块导入再绑定单个变量并掩盖其余，裸名读写落源单元
+so_case('var-member-import-bind',
+        {'m.rp': 'module M{↑a:=true}\n', 'main.rp': 'import M.a\na=false\n'},
+        ['main.rp', 'm.rp'], expect_cells([(true_sym('M', 'a'), FALSE)]))
+scan_case('var-member-import-missing',
+          {'m.rp': 'module M{↑a:=true}\n', 'main.rp': 'import M.b\n'},
           ['main.rp', 'm.rp'], 1, '找不到模块')
 scan_case('bad-value-digit', {'m.rp': 'module M{a=1}\n', 'main.rp': 'import M\n'},
           ['main.rp', 'm.rp'], 1, '赋的值只能写')
@@ -391,7 +394,7 @@ def verify_nested_plain(lib, syms):
     ok = cell(lib, true_sym('M', 'a')) == FALSE and len(a) == 1 and cell(lib, a[0]) == TRUE
     return ok, f'block={[cell(lib, s) for s in a]} true={cell(lib, true_sym("M", "a"))}'
 so_case('bind-nested-segment-plain',
-        {'m.rp': 'module M{global a=false\nmodule sub{a=true}}\n', 'main.rp': 'import M\n'},
+        {'m.rp': 'module M{global shared a=false\nmodule sub{a=true}}\n', 'main.rp': 'import M\n'},
         ['main.rp', 'm.rp'], verify_nested_plain)
 scan_case('bind-nested-dotted-unexported-sub',
           {'m.rp': 'module M{module sub{↑a:=true}}\n', 'main.rp': 'import M\nx=M.sub.a\n'},
@@ -413,7 +416,7 @@ def verify_no_filetop_leak(lib, syms):
     ok = f0a in syms and cell(lib, f0a) == FALSE and true_sym('M', 'a') not in syms
     return ok, f'filetop={cell(lib, f0a) if f0a in syms else "missing"}'
 so_case('bind-segment-func-no-filetop',
-        {'m.rp': 'global a=false\nmodule M{↑f{b=a\na=true}}\n', 'main.rp': 'import M\nM.f()\n'},
+        {'m.rp': 'a:=false\nmodule M{↑f{b=a\na=true}}\n', 'main.rp': 'import M\nM.f()\n'},
         ['main.rp', 'm.rp'], verify_no_filetop_leak)
 
 def verify_read_block_outer(lib, syms):
@@ -442,13 +445,13 @@ so_case('bind-true-decl-rhs-own-name',
 
 # ---- 函数体内绑定边界 ----
 so_case('fbind-self-assign-reads-first',
-        {'m.rp': 'module M{global a=false\n↑f{a=a\na=true}}\n', 'main.rp': 'import M\nM.f()\n'},
+        {'m.rp': 'module M{global shared a=false\n↑f{a=a\na=true}}\n', 'main.rp': 'import M\nM.f()\n'},
         ['main.rp', 'm.rp'], with_calls(['f'], [(true_sym('M', 'a'), TRUE)]))
 so_case('fbind-semi-reinits-local',
-        {'m.rp': 'module M{global a=false\n↑f{a=true\na;\nb=a}}\n', 'main.rp': 'import M\nM.f()\n'},
+        {'m.rp': 'module M{global shared a=false\n↑f{a=true\na;\nb=a}}\n', 'main.rp': 'import M\nM.f()\n'},
         ['main.rp', 'm.rp'], with_calls(['f'], [(true_sym('M', 'a'), FALSE)]))
 so_case('fbind-extern-then-semi-rebinds-local',
-        {'m.rp': 'module M{global a=false\n↑f{extern a\na=true\na;\na=false}}\n', 'main.rp': 'import M\nM.f()\n'},
+        {'m.rp': 'module M{global shared a=false\n↑f{extern a\na=true\na;\na=false}}\n', 'main.rp': 'import M\nM.f()\n'},
         ['main.rp', 'm.rp'], with_calls(['f'], [(true_sym('M', 'a'), TRUE)]))
 
 def verify_global_after_reads(lib, syms):
@@ -457,7 +460,7 @@ def verify_global_after_reads(lib, syms):
     ok = len(priv) == 1 and cell(lib, priv[0]) == TRUE and cell(lib, true_sym('M', 'a')) == FALSE
     return ok, f'priv={[cell(lib, p) for p in priv]} true={cell(lib, true_sym("M", "a"))}'
 so_case('fbind-global-after-reads',
-        {'m.rp': 'module M{global a=false\n↑f{b=a\nglobal a=true\nb=a}}\n', 'main.rp': 'import M\nM.f()\n'},
+        {'m.rp': 'module M{global shared a=false\n↑f{b=a\nglobal a=true\nb=a}}\n', 'main.rp': 'import M\nM.f()\n'},
         ['main.rp', 'm.rp'], verify_global_after_reads)
 
 def verify_private_rhs_own(lib, syms):
@@ -469,7 +472,7 @@ so_case('fbind-private-rhs-own-name',
         ['main.rp', 'm.rp'], verify_private_rhs_own)
 
 so_case('fbind-nested-reads-segment-outer',
-        {'m.rp': 'module M{global a=false\n↑f{a=true\ng()\ng{b=a\na=true}}}\n', 'main.rp': 'import M\nM.f()\n'},
+        {'m.rp': 'module M{global shared a=false\n↑f{a=true\ng()\ng{b=a\na=true}}}\n', 'main.rp': 'import M\nM.f()\n'},
         ['main.rp', 'm.rp'], with_calls(['f'], [(true_sym('M', 'a'), TRUE)]))
 scan_case('fbind-nested-deep',
           {'m.rp': 'module M{↑f{g{h{x=true\ny=x}}}}\n', 'main.rp': 'import M\n'},
@@ -554,7 +557,7 @@ scan_case('imp-dep-via-dotted-read',
            'main.rp': 'import M.f\n'},
           ['main.rp', 'm.rp', 'n.rp'], 1, '不能单独 import')
 scan_case('imp-dep-via-extern',
-          {'m.rp': 'module M{global a=false\n↑f{extern a\na=true}}\n', 'main.rp': 'import M.f\n'},
+          {'m.rp': 'module M{global shared a=false\n↑f{extern a\na=true}}\n', 'main.rp': 'import M.f\n'},
           ['main.rp', 'm.rp'], 1, '不能单独 import')
 scan_case('imp-private-only-ok',
           {'m.rp': 'module M{↑f{global own=false\nown=true}}\n', 'main.rp': 'import M.f\nf()\n'},
@@ -578,7 +581,7 @@ warm_case('cache-warm-roundtrip',
           {'m.rp': 'module M:priority 1{a=true\n↑show{}}\nmodule M{↑a:=false}\n', 'main.rp': 'import M\nM.show()\n'},
           ['main.rp', 'm.rp'], [(true_sym('M', 'a'), FALSE)])
 fromscan_case('cache-fromscan-var',
-              {'m.rp': 'module M{global a=false\n↑f{b=a\na=true}}\n', 'main.rp': 'import M\nM.f()\n'},
+              {'m.rp': 'module M{global shared a=false\n↑f{b=a\na=true}}\n', 'main.rp': 'import M\nM.f()\n'},
               ['main.rp', 'm.rp'], [(true_sym('M', 'a'), TRUE)])  # main 顶层调用 M.f() 先读后写外层
 
 def verify_changed_value():
@@ -634,7 +637,7 @@ so_case('prio-three-blocks-mixed',
 
 # ---- 嵌套段落 ----
 so_case('nest-both-scopes-true',
-        {'m.rp': 'module M{global a=false\nmodule sub{global a=true}}\n', 'main.rp': 'import M\n'},
+        {'m.rp': 'module M{global shared a=false\nmodule sub{global shared a=true}}\n', 'main.rp': 'import M\n'},
         ['main.rp', 'm.rp'], expect_cells([(true_sym('M', 'a'), FALSE), (true_sym('M$dsub', 'a'), TRUE)]))
 so_case('nest-var-named-like-segment',
         {'m.rp': 'module a{a:=true}\n', 'main.rp': 'import a\n'},
@@ -649,19 +652,19 @@ so_case('nest-parent-func-dotted-child',
 
 # ---- 函数体语句边界交错 ----
 so_case('body-var-after-nested-def',
-        {'m.rp': 'module M{global a=false\n↑f{g{} a=true}}\n', 'main.rp': 'import M\nM.f()\n'},
+        {'m.rp': 'module M{global shared a=false\n↑f{g{} a=true}}\n', 'main.rp': 'import M\nM.f()\n'},
         ['main.rp', 'm.rp'], with_calls(['f'], [(true_sym('M', 'a'), FALSE)]))
 so_case('body-var-after-bare-call',
-        {'m.rp': 'module M{global a=false\n↑g{b=true}\n↑f{g a=true}}\n', 'main.rp': 'import M\nM.f()\n'},
+        {'m.rp': 'module M{global shared a=false\n↑g{b=true}\n↑f{g a=true}}\n', 'main.rp': 'import M\nM.f()\n'},
         ['main.rp', 'm.rp'], with_calls(['f'], [(true_sym('M', 'a'), FALSE)]))
 so_case('body-var-after-paren-call',
-        {'m.rp': 'module M{global a=false\n↑g{b=true}\n↑f{g() a=true}}\n', 'main.rp': 'import M\nM.f()\n'},
+        {'m.rp': 'module M{global shared a=false\n↑g{b=true}\n↑f{g() a=true}}\n', 'main.rp': 'import M\nM.f()\n'},
         ['main.rp', 'm.rp'], with_calls(['f'], [(true_sym('M', 'a'), FALSE)]))
 so_case('body-var-in-bare-block',
-        {'m.rp': 'module M{global a=false\n↑f{{a=true}}}\n', 'main.rp': 'import M\nM.f()\n'},
+        {'m.rp': 'module M{global shared a=false\n↑f{{a=true}}}\n', 'main.rp': 'import M\nM.f()\n'},
         ['main.rp', 'm.rp'], with_calls(['f'], [(true_sym('M', 'a'), FALSE)]))
 so_case('body-if-word-junk-not-parsed',
-        {'m.rp': 'module M{global a=false\n↑f{if a=true}}\n', 'main.rp': 'import M\nM.f()\n'},
+        {'m.rp': 'module M{global shared a=false\n↑f{if a=true}}\n', 'main.rp': 'import M\nM.f()\n'},
         ['main.rp', 'm.rp'], with_calls(['f'], [(true_sym('M', 'a'), FALSE)]))
 scan_case('body-string-value-reject', {'m.rp': 'module M{↑f{a="s"}}\n', 'main.rp': 'import M\n'},
           ['main.rp', 'm.rp'], 1, '赋的值只能写')
@@ -688,7 +691,7 @@ so_case('fbind-extern-picks-true-when-both',
         {'m.rp': 'module M:priority 1{a=false}\nmodule M{a:=false\n↑f{extern a\na=true}}\n', 'main.rp': 'import M\nM.f()\n'},
         ['main.rp', 'm.rp'], verify_extern_true_latest)
 so_case('fbind-extern-in-nested',
-        {'m.rp': 'module M{global a=false\n↑f{g{extern a\na=true} g()}}\n', 'main.rp': 'import M\nM.f()\n'},
+        {'m.rp': 'module M{global shared a=false\n↑f{g{extern a\na=true} g()}}\n', 'main.rp': 'import M\nM.f()\n'},
         ['main.rp', 'm.rp'], with_calls(['f'], [(true_sym('M', 'a'), TRUE)]))
 
 def verify_semi_after_global(lib, syms):
@@ -705,7 +708,7 @@ def verify_assign_before_global(lib, syms):
     ok = len(priv) == 1 and cell(lib, priv[0]) == TRUE and cell(lib, true_sym('M', 'a')) == TRUE
     return ok, f'priv={[cell(lib, x) for x in priv]}'
 so_case('fbind-assign-before-global',
-        {'m.rp': 'module M{global a=true\n↑f{a=false\nglobal a=true}}\n', 'main.rp': 'import M\nM.f()\n'},
+        {'m.rp': 'module M{global shared a=true\n↑f{a=false\nglobal a=true}}\n', 'main.rp': 'import M\nM.f()\n'},
         ['main.rp', 'm.rp'], verify_assign_before_global)
 
 def verify_nested_cant_read_private(lib, syms):
@@ -721,7 +724,7 @@ def verify_top_interleave(lib, syms):
     ok = cell(lib, true_sym('M', 'a')) == FALSE and cell(lib, true_sym('M', 'b')) == TRUE
     return ok, f'a={cell(lib, true_sym("M", "a"))} b={cell(lib, true_sym("M", "b"))}'
 so_case('top-interleave-call-between-writes',
-        {'m.rp': 'module M{global b=false\nglobal a=false\n↑f{extern b\nb=a}\na=true\nf()\na=false}\n',
+        {'m.rp': 'module M{global shared b=false\nglobal shared a=false\n↑f{extern b\nb=a}\na=true\nf()\na=false}\n',
          'main.rp': 'import M\n'},
         ['main.rp', 'm.rp'], verify_top_interleave)
 
@@ -755,7 +758,7 @@ scan_case('imp-single-plus-whole-ok',
 
 # ---- 缓存深水 ----
 warm_case('cache-warm-allforms',
-          {'m.rp': 'module M{global a=false\n↑f{extern a\na=true\nglobal own\nown=false}}\n',
+          {'m.rp': 'module M{global shared a=false\n↑f{extern a\na=true\nglobal own\nown=false}}\n',
            'main.rp': 'import M\nM.f()\n'},
           ['main.rp', 'm.rp'], [(true_sym('M', 'a'), TRUE)])
 
@@ -783,5 +786,103 @@ many_body = ''.join(f'v{i};\nv{i}=true\nw{i}=v{i}\n' for i in range(2000))
 exe_case('scale-many-body-2000',
          {'m.rp': '↑ run{' + many_body + '}\n', 'main.rp': 'import m\nm.run()\n'},
          ['main.rp', 'm.rp'])
+
+
+# ---- 新口径实现补例：shared/:=、成员导入绑入、↑ 再导出、函数内 import ----
+def verify_two_blocks(lib, syms):
+    a = block_syms(syms, 'a')
+    return len(a) == 2 and sorted(cell(lib, x) for x in a) == [FALSE, TRUE], f'blocks={[cell(lib, x) for x in a]}'
+so_case('new-global-plain-two-blocks',
+        {'m.rp': 'module M{global a=true}\nmodule M{a=false}\n', 'main.rp': 'import M\n'},
+        ['main.rp', 'm.rp'], verify_two_blocks)
+so_case('new-global-coloneq-true',
+        {'m.rp': 'module M{global a:=true}\nmodule M{a=false}\n', 'main.rp': 'import M\n'},
+        ['main.rp', 'm.rp'], expect_cells([(true_sym('M', 'a'), FALSE)]))
+so_case('new-global-shared-semi',
+        {'m.rp': 'module M{global shared a\n↑f{b=a}}\n', 'main.rp': 'import M\n'},
+        ['main.rp', 'm.rp'], expect_cells([(true_sym('M', 'a'), NONE)]))
+
+so_case('new-member-import-mask',
+        {'hello.rp': 'module hello{↑dog:=true\n↑cat:=true}\n',
+         'main.rp': 'import hello.dog as puppy\npuppy=false\ncat=false\n'},
+        ['main.rp', 'hello.rp'], expect_cells([(true_sym('hello', 'dog'), FALSE), (true_sym('hello', 'cat'), TRUE)]))
+so_case('new-member-import-seq-rebind',
+        {'a.rp': 'module A{↑x:=true}\n', 'b.rp': 'module B{↑y:=false}\n',
+         'main.rp': 'import A.x as v\nv=false\nimport B.y as v\nv=true\n'},
+        ['main.rp', 'a.rp', 'b.rp'], expect_cells([(true_sym('A', 'x'), FALSE), (true_sym('B', 'y'), TRUE)]))
+so_case('new-member-import-func-after',
+        {'hello.rp': 'module hello{↑dog:=true}\n',
+         'seg.rp': 'module segmod{import hello.dog as puppy\n↑f{b=puppy\npuppy=false}}\n',
+         'entry.rp': 'import segmod\nsegmod.f()\n'},
+        ['entry.rp', 'seg.rp', 'hello.rp'], with_calls(['f'], [(true_sym('hello', 'dog'), FALSE)]))
+scan_case('new-member-import-unexported',
+          {'hello.rp': 'module hello{dog:=true}\n', 'main.rp': 'import hello.dog\n'},
+          ['main.rp', 'hello.rp'], 1, '找不到模块')
+
+so_case('new-func-import-member-seq',
+        {'hello.rp': 'module hello{↑dog:=true\n↑cat:=false}\n',
+         'main.rp': 'module main{↑f{import hello.dog as x\nx=false\nimport hello.cat as x\nx=true}}\n'},
+        ['main.rp', 'hello.rp'], with_calls(['f'], [(true_sym('hello', 'dog'), FALSE), (true_sym('hello', 'cat'), TRUE)]))
+so_case('new-func-import-module-dotted',
+        {'a.rp': 'module std{↑ module hello{↑dog:=true}}\n',
+         'main.rp': 'module main{↑f{import std.hello as h\nh.dog=false}}\n'},
+        ['main.rp', 'a.rp'], with_calls(['f'], [(true_sym('std$dhello', 'dog'), FALSE)]))
+so_case('new-func-import-func-call',
+        {'hello.rp': 'module hello{global shared hit:=false\n↑bark{b=hit\nhit=true}}\n',
+         'main.rp': 'module main{↑f{import hello.bark\nbark()}}\n'},
+        ['main.rp', 'hello.rp'], with_calls(['f'], [(true_sym('hello', 'hit'), TRUE)]))
+so_case('new-func-import-then-extern',
+        {'hello.rp': 'module hello{↑dog:=true}\n',
+         'main.rp': 'module main{dog:=true\n↑f{import hello.dog as dog\ndog=false\nextern dog\ndog=true}}\n'},
+        ['main.rp', 'hello.rp'], with_calls(['f'], [(true_sym('hello', 'dog'), FALSE), (true_sym('main', 'dog'), TRUE)]))
+scan_case('new-func-shared-rejected',
+          {'main.rp': 'module main{↑f{global shared a=true}}\n'},
+          ['main.rp'], 1, 'shared 只能在段落顶层写')
+scan_case('new-func-reexport-rejected',
+          {'hello.rp': 'module hello{}\n', 'main.rp': 'module main{↑f{↑import hello}}\n'},
+          ['main.rp', 'hello.rp'], 1, '再导出只能在段落顶层写')
+
+so_case('new-reexport-flat',
+        {'a.rp': 'module std{↑ module hello{↑dog:=true\n↑x:=false\n↑bark{dog=false}}}\n',
+         'agg.rp': 'module big{↑import std.hello\n↑import std.hello as h\n↑mine:=true}\n',
+         'main.rp': 'import big\nbig.dog=false\nbig.h.x=true\nbig.bark()\n'},
+        ['main.rp', 'a.rp', 'agg.rp'],
+        expect_cells([(true_sym('std$dhello', 'dog'), FALSE), (true_sym('std$dhello', 'x'), TRUE), (true_sym('big', 'mine'), TRUE)]))
+so_case('new-reexport-bare-call-inside',
+        {'a.rp': 'module std{↑ module hello{global shared hit:=false\n↑bark{b=hit\nhit=true}}}\n',
+         'agg.rp': 'module big{↑import std.hello\n↑go{bark()}}\n',
+         'main.rp': 'import big\nbig.go()\n'},
+        ['main.rp', 'a.rp', 'agg.rp'], with_calls(['go'], [(true_sym('std$dhello', 'hit'), TRUE)]))
+so_case('new-reexport-member-single',
+        {'a.rp': 'module std{↑ module hello{↑dog:=true\n↑cat:=false}}\n',
+         'agg.rp': 'module big{↑import std.hello.dog}\n',
+         'main.rp': 'import big\nbig.dog=false\n'},
+        ['main.rp', 'a.rp', 'agg.rp'], expect_cells([(true_sym('std$dhello', 'dog'), FALSE)]))
+scan_case('new-reexport-member-missing',
+          {'a.rp': 'module std{↑ module hello{↑dog:=true}}\n',
+           'agg.rp': 'module big{↑import std.hello.nope}\n', 'main.rp': 'import big\n'},
+          ['main.rp', 'a.rp', 'agg.rp'], 1, '找不到模块')
+scan_case('new-reexport-func-conflict',
+          {'a.rp': 'module std{↑ module hello{↑f{}}}\n',
+           'agg.rp': 'module big{↑import std.hello\n↑f{}}\n', 'main.rp': 'import big\n'},
+          ['main.rp', 'a.rp', 'agg.rp'], 1, '冲突')
+scan_case('new-reexport-var-conflict',
+          {'a.rp': 'module std{↑ module hello{↑x:=true}}\n',
+           'agg.rp': 'module big{↑import std.hello\n↑x=false}\n', 'main.rp': 'import big\n'},
+          ['main.rp', 'a.rp', 'agg.rp'], 1, '冲突')
+
+so_case('new-shared-import-module',
+        {'a.rp': 'module std{↑ module hello{↑dog:=true}}\n',
+         'agg.rp': 'module big{↑global shared import std.hello as dog}\nmodule other{import std.hello as dog\ndog.dog=false}\n'},
+        ['agg.rp', 'a.rp'], expect_cells([(true_sym('big', 'dog'), NONE), (true_sym('std$dhello', 'dog'), FALSE)]))
+scan_case('new-shared-import-dup',
+          {'a.rp': 'module std{↑ module hello{↑dog:=true}\n↑ module other{↑cat:=true}}\n',
+           'agg.rp': 'module big{↑global shared import std.hello as dog}\nmodule big{↑global shared import std.other as dog}\n'},
+          ['agg.rp', 'a.rp'], 1, '已定义')
+so_case('new-global-import-func-access',
+        {'a.rp': 'module std{↑ module hello{↑dog:=true}}\n',
+         'agg.rp': 'module big{global import std.hello as dog\n↑show{dog.dog=false}}\n',
+         'main.rp': 'import big\nbig.show()\n'},
+        ['main.rp', 'a.rp', 'agg.rp'], with_calls(['show'], [(true_sym('std$dhello', 'dog'), FALSE)]))
 
 print(f'TOTAL {sum(results)}/{len(results)} ALL_OK={all(results)}')

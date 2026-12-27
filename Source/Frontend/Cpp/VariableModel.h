@@ -8,14 +8,16 @@
 
 // 变量声明/赋值记录（#20）：Parser 按出现顺序登记进 ParsedFile.variables。
 // 跨文件绑定判定（块变量/真全局/局部/专有）在 Variables.cpp 回填 binding 系列字段；
-// IR 生成在 Codegen.cpp，接口记录在 Interface.cpp（v11）。
+// IR 生成在 Codegen.cpp，接口记录在 Interface.cpp（v12：ImportBind 形态与 shared/导入标志）。
 namespace rp::modules {
 
     // 语句形态（Parser 按记号形态分类，Variables.cpp 按所在层解释）：
     // DeclSemi `a;`；ColonEq `a:=v`；Assign `a=v`；
     // GlobalSemi `global a`；GlobalAssign `global a=v`（colonEq 记是否带 :=）；
-    // ExternDecl `extern a`；ExternAssign `extern a=v`（同上）。
-    enum class VarForm : uint8_t { DeclSemi = 0, ColonEq = 1, Assign = 2, GlobalSemi = 3, GlobalAssign = 4, ExternDecl = 5, ExternAssign = 6 };
+    // ExternDecl `extern a`；ExternAssign `extern a=v`（同上）；
+    // ImportBind import 绑入语句（[↑][global[shared]] import … [as 名]，lhsParts 为源路径，
+    // name 为绑定名占位，effectiveName 由 Variables 分类时算出）。
+    enum class VarForm : uint8_t { DeclSemi = 0, ColonEq = 1, Assign = 2, GlobalSemi = 3, GlobalAssign = 4, ExternDecl = 5, ExternAssign = 6, ImportBind = 7 };
 
     // 右值形态：无值（声明语句）/字面量 true/false/none/变量名引用（点分路径）。
     enum class VarValueKind : uint8_t { ImplicitNone = 0, TrueLit = 1, FalseLit = 2, NoneLit = 3, Ref = 4 };
@@ -33,6 +35,9 @@ namespace rp::modules {
         VarForm form = VarForm::DeclSemi;
         bool exported = false;               // ↑ 标记（块顶层声明时生效）
         bool colonEq = false;                // global/extern 赋值是否带 :=
+        bool shared = false;                 // global shared（仅 global 后、段落顶层）；:= 只提供 shared 语义不自带 global
+        bool importGlobal = false;           // ImportBind 的 global 前缀（shared 时同为 true）
+        bool nameImplicit = false;           // ImportBind 绑定名未显式写出（as/= 均无），按源路径推导
         VarValueKind valueKind = VarValueKind::ImplicitNone;
         std::vector<std::string> valueParts; // Ref 时的点分路径
         Location location;
@@ -45,6 +50,10 @@ namespace rp::modules {
         std::string valueScope;
         int valueCellFile = -1;
         int valueCellBlock = -1;
+        std::string cellName;                // 单元符号用的名字（导入别名时与 name 不同，默认回填为 name）
+        std::string valueCellName;
+        int importRec = -1;                  // 绑到导入源单元的记录下标（Variables 导入表，第二遍回填 cellFile 等）
+        int valueImportRec = -1;
     };
 
 }  // namespace rp::modules

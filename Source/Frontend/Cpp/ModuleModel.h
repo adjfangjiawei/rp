@@ -29,6 +29,10 @@ namespace rp::modules {
         std::string bindName;                   // 别名或 = 前的名字，空则用默认名（unimport 恒空）
         std::string segment;                    // 所在模块段落路径（点分，空=文件顶层段）
         Location location;
+        bool reexported = false;                // ↑ 前缀：import 的成员扁平摊进本段落导出面（仅段落顶层）
+        bool globalImport = false;              // global 前缀（段落块绑定）
+        bool sharedImport = false;              // global shared 前缀（全模块唯一真全局绑定）
+        int enclosingFunc = -1;                 // 函数体内 import 的直接所在函数（-1 = 段落顶层）
     };
 
     // 无参函数定义/调用记录（FunctionDecl/CallSite）见 FunctionModel.h（#18）。
@@ -179,6 +183,34 @@ namespace rp::modules {
         }
     };
 
+    // 一条 ↑ 再导出登记（Resolve 处理 ↑import 时在 finishImport 落下）：目标模块（命名节点
+    // nodeIndex 或文件 fileId）的导出成员扁平进 ownerFile 的 segment 导出面；aliasExplicit
+    // 时改走 <本段落>.<bindName> 前缀；member 非空时只再导出该单个成员（变量或函数按名摊）。
+    struct ReexportRec {
+        std::string segment;      // 所在段落全名（空 = 文件顶层段）
+        std::string bindName;     // 有效绑定名（无别名时为默认名，仅 aliasExplicit 时用于前缀）
+        bool aliasExplicit = false;
+        int nodeIndex = -1;       // 命名目标节点（-1 = 文件目标）
+        int fileId = -1;          // 文件目标的 System 文件号
+        std::string member;       // 单成员再导出时的成员名（空 = 整模块）
+        Location location;
+        int ownerFile = -1;       // 登记所在文件的 System 文件号
+    };
+
+    inline std::string reexportOwnScope(const ReexportRec& rec) {
+        return rec.segment.empty() ? "@f" + std::to_string(rec.ownerFile) : rec.segment;
+    }
+    inline std::string reexportTargetScope(const ReexportRec& rec, const NamedRegistry& named) {
+        if (rec.nodeIndex >= 0) return named.fullName(rec.nodeIndex);
+        if (rec.fileId >= 0) return "@f" + std::to_string(rec.fileId);
+        return {};
+    }
+    inline std::string reexportDestScope(const ReexportRec& rec) {
+        if (!rec.member.empty() || !rec.aliasExplicit) return reexportOwnScope(rec);
+        if (rec.segment.empty()) return "@f" + std::to_string(rec.ownerFile) + "." + rec.bindName;
+        return rec.segment + "." + rec.bindName;
+    }
+
     struct ResolvedFile {
         ParsedFile parsed;
         AttachedCounts attachedCounts;
@@ -186,6 +218,10 @@ namespace rp::modules {
         BindingMap bindings;
         std::unordered_set<std::pair<std::string, std::string>, BindingKeyHash> removed;       // 被 unimport 整体失效的 (段落, 名字)
         std::unordered_set<std::pair<std::string, std::string>, BindingKeyHash> removedPaths;  // 被 unimport 失效的 (段落, 全名)
+        std::vector<ReexportRec> reexports;  // ↑ 再导出登记（源形态在 actions，展开判定在 Functions/Variables）
+        // 函数体内 import 的绑定：(直接所在函数, 绑定名) -> 目标（模块值或单个函数）；只在本函数有效，
+        // 函数内顺序换绑直接覆盖（Variables 的 ImportBind 语句为变量成员另行绑定单元）。
+        std::map<std::pair<int, std::string>, Binding> funcBindings;
     };
 
 }  // namespace rp::modules

@@ -103,6 +103,19 @@ namespace rp::modules {
             std::string targetName;             // 命名导入的目标全名（纯文件导入为空，模块图边用）
             std::vector<std::filesystem::path> deps;
             size_t depIndex = 0;                // 续跑时下一个待 resolve 的依赖下标
+            bool noBind = false;                // 变量成员 import：只加载整模块并记边，不进 bindings（绑定由 Variables 的 ImportBind 落单元）
+            int enclosingFunc = -1;             // 函数体内 import：完成后绑入 funcBindings 而非段落 bindings
+            bool reexport = false;              // ↑import：完成时登记一条 ReexportRec
+            bool aliasExplicit = false;         // bindName 是否显式写出（= 前缀名/as 别名）
+            int targetNode = -1;                // 再导出目标命名节点（无则 -1）
+            int targetFile = -1;                // 再导出目标文件号（命名目标时 -1）
+            std::string reexportMember;         // 单成员再导出的成员名（成员路径 import 时）
+            bool deferredMember = false;        // 成员路径先整模块加载、finishImport 时再定变量/函数归属
+            std::string deferredPrefix;         // deferredMember 时的源模块全名（文件模块为其 stem）
+            std::string deferredMemberName;     // deferredMember 时的末段成员名
+            bool deferredNamed = false;
+            int deferredNode = -1;
+            int deferredFile = -1;
         };
         // 点分命名导入完成缓存（键=文件路径\0段落\0绑定名\0目标全名，值=完成时的 pending 与登记表代际）：
         // 重复导入在代际未变时直接复用首次绑定完成（见 finishImport 存储、processImportStep 命中），

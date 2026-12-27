@@ -5,6 +5,8 @@
 // 以及内容哈希的函数/调用记录混合（hashFunctionRecords，供 CacheKey.cpp 调用）。
 #include "ModuleInternal.h"
 
+#include <set>
+
 namespace rp::modules {
 
     uint64_t hashFunctionRecords(uint64_t hash, const ParsedFile& parsed) {
@@ -150,20 +152,156 @@ namespace rp::modules {
             }
             return *slot;
         };
+        // ---- ↑ 再导出函数面展开：目标模块函数视为登记段落定义（同名异源报错），存储/符号归源文件 ----
+        struct ExpFuncInfo { std::pair<int, int> origin; Location loc; };
+        std::unordered_map<std::string, ExpFuncInfo> reexportedFuncs;  // dest\x1fname -> 源函数
+        std::unordered_map<int, std::unordered_map<std::string, ExpFuncInfo>> reexportedTopFuncs;  // dest 文件 -> 名 -> 源
+        {
+            bool anyRec = false;
+            for (const std::filesystem::path& fp : filePaths_)
+                if (!resolvedFiles.at(fp).reexports.empty()) { anyRec = true; break; }
+            if (anyRec) {
+                std::unordered_map<std::string, std::vector<std::pair<std::string, std::pair<int, int>>>> ownFuncsByScope;
+                for (const auto& [key, pr] : segmentScope) {
+                    const size_t sep = key.find('\x1f');
+                    ownFuncsByScope[key.substr(0, sep)].emplace_back(key.substr(sep + 1), pr);
+                }
+                const auto ownFuncsOf = [&](const std::string& scope, const std::string& onlyMember) {
+                    std::vector<std::pair<std::string, std::pair<int, int>>> out;
+                    if (scope.rfind("@f", 0) == 0) {
+                        const int tfid = std::stoi(scope.substr(2));
+                        if (tfid < 0 || tfid >= (int)filePaths_.size()) return out;
+                        for (const auto& [nm, fi] : fileIndex(tfid).topByName)
+                            if (onlyMember.empty() || nm == onlyMember) out.emplace_back(nm, std::make_pair(tfid, fi));
+                        return out;
+                    }
+                    const auto it = ownFuncsByScope.find(scope);
+                    if (it != ownFuncsByScope.end()) {
+                        for (const auto& [nm, pr] : it->second)
+                            if (onlyMember.empty() || nm == onlyMember) out.push_back({nm, pr});
+                    }
+                    return out;
+                };
+                const auto destDisplay = [&](const std::string& dest) {
+                    if (dest.rfind("@f", 0) == 0) {
+                        const int tfid = std::stoi(dest.substr(2));
+                        if (tfid >= 0 && tfid < (int)filePaths_.size()) return filePaths_[(size_t)tfid].stem().string();
+                    }
+                    return dest;
+                };
+                std::unordered_map<std::string, std::vector<const ReexportRec*>> recsByDest;
+                std::vector<const ReexportRec*> allRecs;
+                for (const std::filesystem::path& fp : filePaths_) {
+                    for (const ReexportRec& rec : resolvedFiles.at(fp).reexports) {
+                        allRecs.push_back(&rec);
+                        recsByDest[reexportDestScope(rec)].push_back(&rec);
+                    }
+                }
+                const std::function<void(const std::string&, const std::string&, const std::string&, const Location&,
+                                         std::set<std::string>&)> expandFuncs =
+                    [&](const std::string& dest, const std::string& src, const std::string& onlyMember,
+                        const Location& viaLoc, std::set<std::string>& visited) {
+                    if (!visited.insert(dest + '\x1f' + src + '\x1f' + onlyMember).second) return;
+                    for (const auto& [fname2, origin] : ownFuncsOf(src, onlyMember)) {
+                        if (dest.rfind("@f", 0) == 0) {
+                            const int dfid = std::stoi(dest.substr(2));
+                            const auto ownIt = fileIndex(dfid).topByName.find(fname2);
+                            if (ownIt != fileIndex(dfid).topByName.end()) {
+                                if (origin.first == dfid && origin.second == ownIt->second) continue;
+                                const FunctionDecl& prev = resolvedFiles.at(filePaths_[(size_t)dfid]).parsed.functions[(size_t)ownIt->second];
+                                throw Error(viaLoc, "再导出的函数 '" + fname2 + "' 与模块 '" + destDisplay(dest) +
+                                                        "' 中的函数冲突（此前定义在 " + describeLocation(prev.location) + "）");
+                            }
+                            auto& topMap = reexportedTopFuncs[dfid];
+                            const auto rit = topMap.find(fname2);
+                            if (rit != topMap.end()) {
+                                if (rit->second.origin == origin) continue;
+                                throw Error(viaLoc, "再导出的函数 '" + fname2 + "' 在模块 '" + destDisplay(dest) +
+                                                        "' 中有冲突的再导出（此前在 " + describeLocation(rit->second.loc) + "）");
+                            }
+                            topMap.emplace(fname2, ExpFuncInfo{origin, viaLoc});
+                        } else {
+                            const std::string key = dest + '\x1f' + fname2;
+                            const auto sit = segmentScope.find(key);
+                            if (sit != segmentScope.end()) {
+                                if (sit->second == origin) continue;
+                                const FunctionDecl& prev = resolvedFiles.at(filePaths_[(size_t)sit->second.first]).parsed.functions[(size_t)sit->second.second];
+                                throw Error(viaLoc, "再导出的函数 '" + fname2 + "' 与模块 '" + destDisplay(dest) +
+                                                        "' 中的函数冲突（此前定义在 " + describeLocation(prev.location) + "）");
+                            }
+                            const auto rit = reexportedFuncs.find(key);
+                            if (rit != reexportedFuncs.end()) {
+                                if (rit->second.origin == origin) continue;
+                                throw Error(viaLoc, "再导出的函数 '" + fname2 + "' 在模块 '" + destDisplay(dest) +
+                                                        "' 中有冲突的再导出（此前在 " + describeLocation(rit->second.loc) + "）");
+                            }
+                            reexportedFuncs.emplace(key, ExpFuncInfo{origin, viaLoc});
+                        }
+                    }
+                    // 子模块摊平：源模块已导出的直接子段落一并带到 dest.<子段名>（递归含更深层）
+                    if (onlyMember.empty() && !src.empty() && src[0] != '@') {
+                        const int srcNode = named_.lookup(splitDotted(src));
+                        if (srcNode >= 0) {
+                            for (const auto& [childScope, childFuncs] : ownFuncsByScope) {
+                                (void)childFuncs;
+                                if (childScope.size() <= src.size() + 1 || childScope.compare(0, src.size(), src) != 0 ||
+                                    childScope[src.size()] != '.') continue;
+                                const std::string childName = childScope.substr(src.size() + 1);
+                                if (childName.find('.') != std::string::npos) continue;
+                                const NamedChild* edge = named_.childEdge(srcNode, childName);
+                                if (!edge || !edge->exported) continue;
+                                expandFuncs(dest + "." + childName, childScope, "", viaLoc, visited);
+                            }
+                        }
+                    }
+                    const auto dit = recsByDest.find(src);
+                    if (dit != recsByDest.end()) {
+                        for (const ReexportRec* r2 : dit->second) {
+                            const std::string d2 = reexportDestScope(*r2);
+                            const std::string suffix = (d2.size() >= src.size() && d2.compare(0, src.size(), src) == 0)
+                                                           ? d2.substr(src.size()) : std::string{};
+                            const std::string target2 = reexportTargetScope(*r2, named_);
+                            if (target2.empty()) continue;
+                            expandFuncs(dest + suffix, target2, r2->member, r2->location, visited);
+                        }
+                    }
+                };
+                std::set<std::string> expandVisited;
+                for (const ReexportRec* rec : allRecs) {
+                    const std::string target = reexportTargetScope(*rec, named_);
+                    if (target.empty()) continue;
+                    expandFuncs(reexportDestScope(*rec), target, rec->member, rec->location, expandVisited);
+                }
+            }
+        }
         const auto findInModule = [&](const std::string& segmentKey, bool fileModule, int fileId, const std::string& name,
                                       int& outFile, int& outFunc) -> bool {
             if (!fileModule) {
                 const auto it = segmentScope.find(segmentKey + '\x1f' + name);
-                if (it == segmentScope.end()) return false;
-                outFile = it->second.first;
-                outFunc = it->second.second;
+                if (it != segmentScope.end()) {
+                    outFile = it->second.first;
+                    outFunc = it->second.second;
+                    return true;
+                }
+            const auto rit = reexportedFuncs.find(segmentKey + '\x1f' + name);
+                if (rit == reexportedFuncs.end()) return false;
+                outFile = rit->second.origin.first;
+                outFunc = rit->second.origin.second;
                 return true;
             }
             const FileFuncIndex& idx = fileIndex(fileId);
             const auto it = idx.topByName.find(name);
-            if (it == idx.topByName.end()) return false;
-            outFile = fileId;
-            outFunc = it->second;
+            if (it != idx.topByName.end()) {
+                outFile = fileId;
+                outFunc = it->second;
+                return true;
+            }
+            const auto fit = reexportedTopFuncs.find(fileId);
+            if (fit == reexportedTopFuncs.end()) return false;
+            const auto rit = fit->second.find(name);
+            if (rit == fit->second.end()) return false;
+            outFile = rit->second.origin.first;
+            outFunc = rit->second.origin.second;
             return true;
         };
 
@@ -178,6 +316,17 @@ namespace rp::modules {
                     // ---- 限定路径调用：模块.函数()（导出链按 09.4/12 篇校验） ----
                     std::vector<std::string> mid(call.parts.begin() + 1, call.parts.end() - 1);
                     const Binding* binding = file.bindings.find({call.segment, call.parts[0]});
+                    Binding funcBind;
+                    bool hasFuncBind = false;
+                    if (!binding && call.enclosingFunc >= 0) {
+                        // 函数内 import 的模块绑定只在所在函数（含嵌套后代）有效
+                        for (int anc = call.enclosingFunc; anc >= 0 && anc < (int)callerParsed.functions.size();) {
+                            const auto fit = file.funcBindings.find({anc, call.parts[0]});
+                            if (fit != file.funcBindings.end()) { funcBind = fit->second; hasFuncBind = true; break; }
+                            anc = callerParsed.functions[(size_t)anc].parentFunc;
+                        }
+                        if (hasFuncBind) binding = &funcBind;
+                    }
                     std::vector<std::string> globalParts;
                     bool isFileModule = false;
                     int fileModuleId = -1;
@@ -189,9 +338,14 @@ namespace rp::modules {
                         globalParts = splitDotted(named_.fullName(binding->nodeIndex));
                         globalParts.insert(globalParts.end(), mid.begin(), mid.end());
                         if (named_.lookup(globalParts) < 0) {
-                            throw Error(call.location, "模块 '" + call.parts[0] + "' 中没有公有的 '" + (mid.empty() ? fname : mid.back()) + "'，不能导入");
+                            // ↑别名再导出的虚作用域不在登记树中：函数面已有该函数时放行（跳过导出链登记树校验）
+                            const std::string joined = joinParts(globalParts, globalParts.size());
+                            if (reexportedFuncs.find(joined + '\x1f' + fname) == reexportedFuncs.end()) {
+                                throw Error(call.location, "模块 '" + call.parts[0] + "' 中没有公有的 '" + (mid.empty() ? fname : mid.back()) + "'，不能导入");
+                            }
+                        } else {
+                            validatePublicChain(globalParts, call.location, call.segment);
                         }
-                        validatePublicChain(globalParts, call.location, call.segment);
                     } else if (binding) {
                         if (!mid.empty()) {
                             throw Error(call.location, "模块 '" + call.parts[0] + "' 中没有公有的 '" + mid.back() + "'，不能导入");
@@ -204,6 +358,9 @@ namespace rp::modules {
                         std::vector<std::string> asLocal = splitDotted(call.segment);
                         asLocal.insert(asLocal.end(), asGlobal.begin(), asGlobal.end());
                         if (named_.lookup(asLocal) >= 0) {
+                            globalParts = std::move(asLocal);
+                            insideChain = true;
+                        } else if (reexportedFuncs.find(joinParts(asLocal, asLocal.size()) + '\x1f' + fname) != reexportedFuncs.end()) {
                             globalParts = std::move(asLocal);
                             insideChain = true;
                         } else if (named_.lookup(asGlobal) >= 0 &&
@@ -247,6 +404,13 @@ namespace rp::modules {
                         const auto it = segmentScope.find(call.segment + '\x1f' + fname);
                         if (it != segmentScope.end()) {
                             outFile = it->second.first; outFunc = it->second.second; found = true; viaLocal = true;
+                        } else {
+                            // ↑ 再导出摊入的函数在登记段落内按本段落定义解析（含裸名）
+                            const auto rit = reexportedFuncs.find(call.segment + '\x1f' + fname);
+                            if (rit != reexportedFuncs.end()) {
+                                outFile = rit->second.origin.first; outFunc = rit->second.origin.second;
+                                found = true; viaLocal = true;
+                            }
                         }
                     }
                     if (!found) {
@@ -258,6 +422,15 @@ namespace rp::modules {
                     if (!found) {
                         if (const Binding* b = file.bindings.find({call.segment, fname}); b && b->isFunction) {
                             outFile = b->fileId; outFunc = b->funcIndex; found = true;
+                        }
+                    }
+                    if (!found && call.enclosingFunc >= 0) {
+                        for (int anc = call.enclosingFunc; anc >= 0 && anc < (int)callerParsed.functions.size() && !found;) {
+                            const auto fit = file.funcBindings.find({anc, fname});
+                            if (fit != file.funcBindings.end() && fit->second.isFunction) {
+                                outFile = fit->second.fileId; outFunc = fit->second.funcIndex; found = true;
+                            }
+                            if (!found) anc = callerParsed.functions[(size_t)anc].parentFunc;
                         }
                     }
                     if (!found) {

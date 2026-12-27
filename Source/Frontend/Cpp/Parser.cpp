@@ -42,8 +42,8 @@ namespace rp::modules {
                     currentFull.resize(stack.back().fullLength);
                     continue;
                 }
-                if (isImportStart()) {
-                    parseImport();
+                if (importStartAt(0)) {
+                    parseImport(-1);
                     continue;
                 }
                 if (isUnimportStart()) {
@@ -304,6 +304,11 @@ namespace rp::modules {
                     stmtBoundary = true;
                     continue;
                 }
+                if (boundary && importStartAt(0)) {
+                    parseImport(enclosing);
+                    stmtBoundary = true;
+                    continue;
+                }
                 if (boundary && varPatternAt(0)) {
                     parseVarStmt(enclosing, false);
                     stmtBoundary = true;
@@ -382,6 +387,14 @@ namespace rp::modules {
             const bool atTop = enclosingFunc < 0;
             if (isWord("global")) {
                 ++pos;
+                // global shared：shared 上下文敏感（未保留字），只在后跟变量名且同行时作真全局标记；
+                // 否则 shared 本身是变量名（如 global shared; / global shared:=v）。
+                // := 只提供 shared 语义、不自带 global：global a:=v 的真全局来自 global+:= 组合（见 Variables）。
+                if (isWord("shared") && isNameAt(1) && peek(1).line == peek().line) {
+                    ++pos;
+                    stmt.shared = true;
+                    if (!atTop) fail(stmt.location, "shared 只能在段落顶层写");
+                }
                 if (!isNameAt(0)) fail(locOf(peek()), "global 后应为变量名");
                 stmt.name = std::string(take().text);
                 stmt.lhsParts.push_back(stmt.name);
@@ -456,6 +469,28 @@ namespace rp::modules {
         bool isImportStart() const {
             return isWord("import") || (peek().kind == Token::Word && isSymbol("=", 1) && isWord("import", 2));
         }
+        // 带前缀的 import 起点：[↑] [global [shared]] import（前缀链须同行相邻；name=import 形态不带前缀）。
+        // ↑ 单独成行仍是段落导出开关（不在此命中，归主循环处理）。
+        bool importStartAt(size_t off) const {
+            size_t i = off;
+            bool arrow = false;
+            if (isSymbol("↑", i)) {
+                if (peek(i + 1).line != peek(i).line) return false;
+                arrow = true;
+                ++i;
+            }
+            if (peek(i).kind == Token::Word && peek(i).text == "global") {
+                size_t j = i + 1;
+                if (peek(j).kind == Token::Word && peek(j).text == "shared") {
+                    if (peek(j + 1).line != peek(j).line) return false;
+                    ++j;
+                }
+                if (peek(j).kind == Token::Word && peek(j).text == "import" && peek(j).line == peek(i).line) return true;
+                return false;  // global 后不是 import：归变量声明形态
+            }
+            if (arrow) return isWord("import", i);
+            return isImportStart();
+        }
         bool isUnimportStart() const { return isWord("unimport") && peek(1).kind == Token::Word; }
         bool isModuleDeclStart() const { return isWord("module") && peek(1).kind == Token::Word && (isSymbol("{", 2) || isSymbol(":", 2)); }
 
@@ -473,12 +508,56 @@ namespace rp::modules {
             return result;
         }
 
-        void parseImport() {
+        void parseImport(int enclosingFunc) {
             const Location at = locOf(peek());
             Action request;
             request.isImport = true;
             request.location = at;
             request.segment = currentFull;  // 所在模块段落路径（文件顶层为空）
+            bool reexport = false, glob = false, shr = false;
+            if (isSymbol("↑")) { reexport = true; ++pos; }
+            if (isWord("global")) {
+                glob = true;
+                ++pos;
+                if (isWord("shared") && isWord("import", 1)) { shr = true; ++pos; }
+            }
+            if (enclosingFunc >= 0 && reexport) fail(at, "↑ 再导出只能在段落顶层写");
+            if (enclosingFunc >= 0 && (glob || shr)) fail(at, "函数内 import 不能写 global/shared");
+            request.reexported = reexport;
+            request.globalImport = glob;
+            request.sharedImport = shr;
+            request.enclosingFunc = enclosingFunc;
+            // 变量成员/别名模块/函数内 import 同步登记 ImportBind 语句（绑定单元由 Variables 按源分类落）；
+            // 纯 ↑import（无 global/shared）只登记再导出动作、不建裸名绑定语句。
+            const auto emitImportVarStmt = [&]() {
+                const bool explicitName = !request.bindName.empty();
+                if (!(enclosingFunc >= 0 || glob || shr || explicitName || request.parts.size() >= 2)) return;
+                if (reexport && !glob && !shr && enclosingFunc < 0) return;
+                VarStmt stmt;
+                stmt.enclosingFunc = enclosingFunc;
+                stmt.segment = enclosingFunc >= 0 ? out.functions[(size_t)enclosingFunc].segment : currentFull;
+                stmt.blockId = enclosingFunc >= 0 ? out.functions[(size_t)enclosingFunc].blockId : stack.back().blockId;
+                stmt.location = at;
+                stmt.form = VarForm::ImportBind;
+                stmt.valueKind = VarValueKind::NoneLit;
+                stmt.lhsParts = request.parts;
+                stmt.shared = shr;
+                stmt.importGlobal = glob;
+                stmt.nameImplicit = !explicitName;
+                stmt.exported = reexport;
+                if (explicitName) {
+                    stmt.name = request.bindName;
+                } else if (!request.parts.empty()) {
+                    stmt.name = request.parts.back();
+                } else {
+                    std::string simple = request.path;
+                    const size_t slash = simple.find_last_of("/\\");
+                    if (slash != std::string::npos) simple = simple.substr(slash + 1);
+                    if (simple.size() >= 3 && simple.compare(simple.size() - 3, 3, ".rp") == 0) simple.resize(simple.size() - 3);
+                    stmt.name = simple;
+                }
+                out.variables.push_back(std::move(stmt));
+            };
             if (peek().kind == Token::Word && isSymbol("=", 1)) {
                 request.bindName = std::string(take().text);
                 ++pos;  // =
@@ -495,6 +574,7 @@ namespace rp::modules {
                     if (peek().kind != Token::Word) fail(locOf(peek()), "as 后应为别名");
                     request.bindName = std::string(take().text);
                 }
+                emitImportVarStmt();
                 out.actions.push_back(std::move(request));
                 return;
             }
@@ -510,6 +590,7 @@ namespace rp::modules {
                 if (peek().kind != Token::Word) fail(locOf(peek()), "as 后应为别名");
                 request.bindName = std::string(take().text);
             }
+            emitImportVarStmt();
             out.actions.push_back(std::move(request));
         }
 

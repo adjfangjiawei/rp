@@ -9,7 +9,7 @@
 
 #include "ModuleModel.h"
 
-// 接口文件（.rpmod 声明＋函数/调用/变量记录 / .bnd 动作，v11）的文本序列化与接口索引存储：
+// 接口文件（.rpmod 声明＋函数/调用/变量记录 / .bnd 动作，v12）的文本序列化与接口索引存储：
 // 三段格式（头段→索引段→记录段，索引整体校验），写入产出成对文本，读取按需分读
 // （modulesOnly 只读声明供目录探测，actionsOnly 只读动作供后续代码生成消费）。
 // 接口索引（index.tsv）：内容哈希账本的读写与闲置龄剪枝。声明见本头，实现在 Interface.cpp。
@@ -33,7 +33,7 @@ namespace rp::modules {
             std::vector<Action> actions;
             std::vector<FunctionDecl> functions;  // v9：无参函数定义记录（#18）
             std::vector<CallSite> calls;          // v9：无参调用记录（#18）
-            std::vector<VarStmt> variables;       // v11：变量声明/赋值记录（#20）
+            std::vector<VarStmt> variables;       // v11 引入、v12 增 ImportBind：变量声明/赋值记录（#20）
         };
     std::pair<std::string, std::string> serializeInterface(const ParsedFile& parsed, const std::string& contentHash, uint64_t size, unsigned long long mtime);
     bool readInterface(const std::filesystem::path& path, InterfaceData& data, bool modulesOnly = false, bool actionsOnly = false);

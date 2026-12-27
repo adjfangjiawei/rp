@@ -4,6 +4,8 @@
 // 无参函数跨文件校验与函数导入增量索引在 Functions.cpp。
 #include "ModuleInternal.h"
 
+#include <set>
+
 namespace rp::modules {
 
     void System::validatePublicChain(const std::vector<std::string>& parts, const Location& location, const std::string& segment) const {
@@ -81,24 +83,139 @@ namespace rp::modules {
         return result;
     }
 
-    void System::finishImport(ResolvedFile& file, const ImportPending& pending, const Location& location) {
+    void System::finishImport(ResolvedFile& file, const ImportPending& pendingIn, const Location& location) {
+        ImportPending pending = pendingIn;
         for (const std::filesystem::path& dep : pending.deps) {
             // deps 必为已加载文件（collectNamedFiles 已过滤 / processImportStep 已 loadParsed），
             // 按路径在已加载表取其文件号存边；未命中理论不可达（旧实现此处必命中）
             const auto depIt = resolvedFiles.find(dep);
             if (depIt != resolvedFiles.end()) file.parsed.addDirectDep(depIt->second.parsed.fileId);
         }
-        const std::pair<std::string, std::string> key{pending.segment, pending.bindName};
-        const Binding* existing = file.bindings.find(key);
-        if (existing && !(*existing == pending.binding)) {
-            throw Error(location, "'" + pending.bindName + "' 已定义");
+        if (pending.deferredMember) {
+            // 成员路径整模块已加载/求值完毕：此刻定性为变量成员（不进 bindings）或单个函数绑定；
+            // 目标可能是源模块 ↑ 再导出的成员——沿再导出登记递归找（环以 visited 防护）。
+            indexNewFuncFiles();
+            const std::string scopeKey = pending.deferredNamed ? pending.deferredPrefix
+                                                               : "@f" + std::to_string(pending.deferredFile);
+            const auto scopeFiles = [&](const std::string& key) {
+                std::vector<int> fids;
+                if (key.rfind("@f", 0) == 0) {
+                    const int tfid = std::stoi(key.substr(2));
+                    if (tfid >= 0 && tfid < (int)filePaths_.size() && resolvedFiles.count(filePaths_[(size_t)tfid]))
+                        fids.push_back(tfid);
+                    return fids;
+                }
+                const int node = named_.lookup(splitDotted(key));
+                if (node < 0) return fids;
+                for (const std::filesystem::path& fp : named_[(size_t)node].files) {
+                    const auto it = resolvedFiles.find(fp);
+                    if (it != resolvedFiles.end()) fids.push_back(it->second.parsed.fileId);
+                }
+                return fids;
+            };
+            const auto ownFunc = [&](const std::string& key, const std::string& name, bool exportedOnly) {
+                for (const int tfid : scopeFiles(key)) {
+                    const ParsedFile& pf = resolvedFiles.at(filePaths_[(size_t)tfid]).parsed;
+                    for (int fi = 0; fi < (int)pf.functions.size(); ++fi) {
+                        const FunctionDecl& fn = pf.functions[(size_t)fi];
+                        if (fn.parentFunc >= 0 || fn.name != name) continue;
+                        if (key.rfind("@f", 0) == 0 ? !fn.segment.empty() : fn.segment != key) continue;
+                        if (exportedOnly && !fn.exported) continue;
+                        return std::make_pair(tfid, fi);
+                    }
+                }
+                return std::make_pair(-1, -1);
+            };
+            const auto ownVar = [&](const std::string& key, const std::string& name) {
+                for (const int tfid : scopeFiles(key)) {
+                    const ParsedFile& pf = resolvedFiles.at(filePaths_[(size_t)tfid]).parsed;
+                    for (const VarStmt& stmt : pf.variables) {
+                        if (stmt.enclosingFunc >= 0 || !stmt.exported || stmt.lhsParts.size() != 1 || stmt.name != name) continue;
+                        if (key.rfind("@f", 0) == 0 ? !stmt.segment.empty() : stmt.segment != key) continue;
+                        return true;
+                    }
+                }
+                return false;
+            };
+            const std::function<bool(const std::string&, const std::string&, bool, std::set<std::string>&, std::pair<int, int>&)>
+                viaReexports = [&](const std::string& key, const std::string& name, bool wantFunc,
+                                   std::set<std::string>& visited, std::pair<int, int>& out) -> bool {
+                if (!visited.insert(key).second) return false;
+                for (const std::filesystem::path& fp : filePaths_) {
+                    for (const ReexportRec& rec : resolvedFiles.at(fp).reexports) {
+                        const std::string target = reexportTargetScope(rec, named_);
+                        if (target != key) continue;
+                        if (!rec.member.empty() && rec.member != name) continue;
+                        if (wantFunc) {
+                            out = ownFunc(target, name, false);
+                            if (out.first >= 0) return true;
+                        } else if (ownVar(target, name)) {
+                            return true;
+                        }
+                        if (viaReexports(target, name, wantFunc, visited, out)) return true;
+                    }
+                }
+                return false;
+            };
+            const std::string& mname = pending.deferredMemberName;
+            std::set<std::string> visited;
+            std::pair<int, int> found{-1, -1};
+            if (ownVar(scopeKey, mname) || viaReexports(scopeKey, mname, false, visited, found)) {
+                pending.noBind = true;  // 变量成员：单元绑定由 Variables 的 ImportBind 语句落
+            } else {
+                found = ownFunc(scopeKey, mname, true);
+                if (found.first < 0) found = ownFunc(scopeKey, mname, false);
+                const bool directAny = found.first >= 0;
+                if (directAny) {
+                    const FunctionDecl& fn = resolvedFiles.at(filePaths_[(size_t)found.first]).parsed.functions[(size_t)found.second];
+                    if (!fn.exported) {
+                        throw Error(location, "模块 '" + pending.deferredPrefix + "' 中没有公有的函数 '" + mname +
+                                                  "'，不能导入（声明在 " + describeLocation(fn.location) + "）");
+                    }
+                } else {
+                    visited.clear();
+                    if (!viaReexports(scopeKey, mname, true, visited, found)) {
+                        throw Error(location, "找不到模块 " + pending.deferredPrefix + "." + mname);
+                    }
+                }
+                pending.binding = {false, true, found.first, -1, found.second};
+            }
+            pending.deferredMember = false;
         }
-        file.bindings.insertOrAssign(key, pending.binding);
-        file.removed.erase(key);
+        if (pending.enclosingFunc >= 0) {
+            // 函数内 import：绑定只进本函数表（同名后写覆盖即顺序换绑），不建段落级绑定
+            if (!pending.noBind) file.funcBindings[{pending.enclosingFunc, pending.bindName}] = pending.binding;
+        } else if (!pending.noBind) {
+            const std::pair<std::string, std::string> key{pending.segment, pending.bindName};
+            const Binding* existing = file.bindings.find(key);
+            if (existing && !(*existing == pending.binding)) {
+                throw Error(location, "'" + pending.bindName + "' 已定义");
+            }
+            file.bindings.insertOrAssign(key, pending.binding);
+            file.removed.erase(key);
+        }
         recordImportEdges(file.parsed.path, pending, location);
+        if (pending.reexport) {
+            ReexportRec rec;
+            rec.segment = pending.segment;
+            rec.bindName = pending.bindName;
+            rec.aliasExplicit = pending.aliasExplicit;
+            rec.nodeIndex = pending.targetNode;
+            rec.fileId = pending.targetFile;
+            if (rec.nodeIndex < 0 && rec.fileId < 0) {
+                if (pending.binding.named) rec.nodeIndex = pending.binding.nodeIndex;
+                else if (!pending.binding.isFunction) rec.fileId = pending.binding.fileId;
+            }
+            rec.member = pending.reexportMember;
+            rec.location = location;
+            rec.ownerFile = file.parsed.fileId;
+            file.reexports.push_back(std::move(rec));
+        }
         // 点分命名导入（目标全名含至少两段）完成登记：登记表代际未变时的重复导入可直接复用
         //（重复的边已在首条登记、依赖已在 directDeps 中，过程等价见 processImportStep）。
-        if (pending.targetName.find('.') != std::string::npos) {
+        // 函数内/再导出/变量成员导入不入缓存：缓存复用不建 funcBindings 与再导出登记。
+        if (!pending.noBind && pending.enclosingFunc < 0 && !pending.reexport &&
+            pending.targetName.find('.') != std::string::npos) {
             std::string cacheKey = file.parsed.path.string();
             cacheKey += '\0'; cacheKey += pending.segment;
             cacheKey += '\0'; cacheKey += pending.bindName;
@@ -111,6 +228,9 @@ namespace rp::modules {
                                    std::filesystem::path& depCanon, Location& depLocation) {
         pending = ImportPending{};
         pending.segment = request.segment;
+        pending.enclosingFunc = request.enclosingFunc;
+        pending.aliasExplicit = !request.bindName.empty();
+        pending.reexport = request.reexported;
         if (request.path.empty() && !request.parts.empty()) {
             // 禁令校验（仅声明层）：模块不能导入自己；子模块不能导入祖先模块——沿父链上溯的
             // 父、祖父、曾祖父等任何一级都不许导入（不只是紧挨着的那一层）。兄弟、父的兄弟、
@@ -136,6 +256,7 @@ namespace rp::modules {
             loadParsed(depCanon, request.location, candidate.lexically_normal().string());
             depLocation = request.location;
             pending.binding = {false, false, resolvedFiles.at(depCanon).parsed.fileId, -1};
+            pending.targetFile = pending.binding.fileId;
             pending.deps = {depCanon};
             pending.bindName = request.bindName.empty() ? candidate.stem().string() : request.bindName;
             return false;
@@ -149,6 +270,7 @@ namespace rp::modules {
                 loadParsed(depCanon, request.location, depCanon.lexically_normal().string());
                 depLocation = request.location;
                 pending.binding = {false, false, resolvedFiles.at(depCanon).parsed.fileId, -1};
+                pending.targetFile = pending.binding.fileId;
                 pending.deps = {depCanon};
                 pending.bindName = request.bindName.empty() ? request.parts[0] : request.bindName;
                 return false;
@@ -160,6 +282,7 @@ namespace rp::modules {
                 loadParsed(depCanon, request.location, candidate.lexically_normal().string());
                 depLocation = request.location;
                 pending.binding = {false, false, resolvedFiles.at(depCanon).parsed.fileId, -1};
+                pending.targetFile = pending.binding.fileId;
                 pending.deps = {depCanon};
                 pending.bindName = request.bindName.empty() ? request.parts[0] : request.bindName;
                 return false;
@@ -167,6 +290,7 @@ namespace rp::modules {
             int nodeIdx = -1;
             if (ensureNamedParts(request.parts, file.parsed.path, request.location, &nodeIdx)) {
                 pending.binding = {true, false, -1, nodeIdx};
+                pending.targetNode = nodeIdx;
                 pending.targetName = request.parts[0];
                 pending.deps = collectNamedFiles(nodeIdx, file);
                 pending.deps.erase(std::remove(pending.deps.begin(), pending.deps.end(), file.parsed.path), pending.deps.end());
@@ -200,7 +324,8 @@ namespace rp::modules {
             cacheKey += '\0'; cacheKey += effBind;
             cacheKey += '\0'; cacheKey += dotted;
             const auto cached = dottedImportCache.find(cacheKey);
-            if (cached != dottedImportCache.end() && cached->second.second == named_.generation) {
+            if (cached != dottedImportCache.end() && cached->second.second == named_.generation &&
+                request.enclosingFunc < 0 && !request.reexported) {
                 const ImportPending& done = cached->second.first;
                 const std::pair<std::string, std::string> bkey{done.segment, done.bindName};
                 const Binding* existing = file.bindings.find(bkey);
@@ -255,6 +380,43 @@ namespace rp::modules {
                     pending.deps = {cand};
                 }
             }
+            // 变量成员优先（新口径）：源模块已有同名导出变量记号时按变量导入——整模块先行加载，
+            // 绑定名到导出单元由 Variables 的 ImportBind 语句落（此处不进 bindings）。
+            const int prefixFileId = (!namedPrefix && prefix.size() == 1 && !pending.deps.empty())
+                                         ? resolvedFiles.at(pending.deps.front()).parsed.fileId : -1;
+            const std::string prefixScope = namedPrefix ? prefixDotted
+                                                        : (prefixFileId >= 0 ? "@f" + std::to_string(prefixFileId) : std::string{});
+            bool hasOwnVarNow = false;
+            if (!prefixScope.empty()) {
+                for (const std::filesystem::path& depPath : pending.deps) {
+                    const auto dit = resolvedFiles.find(depPath);
+                    if (dit == resolvedFiles.end()) continue;
+                    const ParsedFile& pf = dit->second.parsed;
+                    for (const VarStmt& stmt : pf.variables) {
+                        if (stmt.enclosingFunc >= 0 || !stmt.exported || stmt.lhsParts.size() != 1 || stmt.name != fname) continue;
+                        const bool inScope = prefixScope[0] == '@' ? (stmt.segment.empty() && pf.fileId == prefixFileId)
+                                                                   : (stmt.segment == prefixDotted);
+                        if (inScope) { hasOwnVarNow = true; break; }
+                    }
+                    if (hasOwnVarNow) break;
+                }
+            }
+            if (hasOwnVarNow) {
+                pending.noBind = true;
+                pending.targetName = prefixDotted;
+                pending.bindName = request.bindName.empty() ? fname : request.bindName;
+                pending.reexportMember = fname;
+                pending.targetNode = namedPrefix ? prefixNode : -1;
+                pending.targetFile = namedPrefix ? -1 : prefixFileId;
+                pending.deps.erase(std::remove(pending.deps.begin(), pending.deps.end(), file.parsed.path), pending.deps.end());
+                if (pending.deps.empty()) {
+                    finishImport(file, pending, request.location);
+                    return true;
+                }
+                depCanon = pending.deps.front();
+                depLocation = request.location;
+                return false;
+            }
             // 找定义：段落函数优先于同名文件顶层函数（文件模块）。增量索引与旧双重
             // 线性扫描逐项一致（加载序首次命中优先，段落遍在文件顶层遍之前）。
             indexNewFuncFiles();
@@ -268,6 +430,29 @@ namespace rp::modules {
                 if (it != funcImportTopIndex.end()) { foundFile = it->second.first; foundFunc = it->second.second; }
             }
             if (foundFile < 0) {
+                if (!prefixScope.empty()) {
+                    // 直接定义找不到：成员可能由源模块 ↑ 再导出摊入——先把整模块求值完，
+                    // finishImport 时再定性（变量/函数/仍无则报错）。
+                    pending.deferredMember = true;
+                    pending.deferredPrefix = prefixDotted;
+                    pending.deferredMemberName = fname;
+                    pending.deferredNamed = namedPrefix;
+                    pending.deferredNode = namedPrefix ? prefixNode : -1;
+                    pending.deferredFile = namedPrefix ? -1 : prefixFileId;
+                    pending.targetName = prefixDotted;
+                    pending.bindName = request.bindName.empty() ? fname : request.bindName;
+                    pending.reexportMember = fname;
+                    pending.targetNode = pending.deferredNode;
+                    pending.targetFile = pending.deferredFile;
+                    pending.deps.erase(std::remove(pending.deps.begin(), pending.deps.end(), file.parsed.path), pending.deps.end());
+                    if (pending.deps.empty()) {
+                        finishImport(file, pending, request.location);
+                        return true;
+                    }
+                    depCanon = pending.deps.front();
+                    depLocation = request.location;
+                    return false;
+                }
                 throw Error(request.location, "找不到模块 " + dotted);
             }
             const FunctionDecl& fn = resolvedFiles.at(filePaths_[(size_t)foundFile]).parsed.functions[(size_t)foundFunc];
@@ -280,6 +465,9 @@ namespace rp::modules {
                 pending.deps.push_back(foundPath);
             }
             pending.targetName = prefixDotted;
+            pending.reexportMember = fname;
+            pending.targetNode = namedPrefix ? prefixNode : -1;
+            pending.targetFile = namedPrefix ? -1 : foundFile;
             pending.binding = {false, true, foundFile, -1, foundFunc};
             pending.bindName = request.bindName.empty() ? fname : request.bindName;
             pending.deps.erase(std::remove(pending.deps.begin(), pending.deps.end(), file.parsed.path), pending.deps.end());
@@ -292,6 +480,7 @@ namespace rp::modules {
             return false;
         }
         validatePublicChain(request.parts, request.location, request.segment);
+        pending.targetNode = targetNode;
         pending.targetName = dotted;
         pending.deps = collectNamedFiles(targetNode, file);
         if (request.bindName.empty()) {

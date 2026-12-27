@@ -1,4 +1,6 @@
-// 接口 v11 文本序列化/读取（三阶段定位校验、按需分读）与接口索引存储（账本读写、闲置龄剪枝）。
+// 接口 v12 文本序列化/读取（三阶段定位校验、按需分读）与接口索引存储（账本读写、闲置龄剪枝）。
+// v12 相对 v11：variable 记录增 ImportBind 形态与 shared/importGlobal/nameImplicit 标志位；
+// action import 记录尾增 flags（↑/global/shared）与 enclosingFunc（函数内 import）。
 // v11 相对 v10：.rpmod 增 variable 记录（#20 变量声明/赋值源形态），function 记录末增块实例号。
 // v10 相对 v9：module 记录末增 priority 字段（块显式优先级，存值+1，0=未指定）；
 // v9 相对 v8：.rpmod 增函数/调用两类记录（#18）。版本行与配置串同步升版（旧缓存靠新配置目录隔离）。
@@ -99,14 +101,15 @@ namespace rp::modules {
                     if (var.blockId < 0) out += "-1";
                     else appendUint(out, (uint64_t)var.blockId);
                     out += ' ';
-                    // packed 紧凑字段（'.' 分隔，点分路径只出现在末字段）：form.vkind.exp.colonEq.line.col.name.lhs(+分隔).value
+                    // packed 紧凑字段（'.' 分隔，点分路径只出现在末字段）：form.vkind.exp.flags.line.col.name.lhs(+分隔).value
+                    // flags 位：1=colonEq 2=shared 4=importGlobal 8=nameImplicit
                     appendUint(out, (uint64_t)(uint8_t)var.form);
                     out += '.';
                     appendUint(out, (uint64_t)(uint8_t)var.valueKind);
                     out += '.';
                     out += var.exported ? '1' : '0';
                     out += '.';
-                    out += var.colonEq ? '1' : '0';
+                    appendUint(out, (uint64_t)((var.colonEq ? 1u : 0u) | (var.shared ? 2u : 0u) | (var.importGlobal ? 4u : 0u) | (var.nameImplicit ? 8u : 0u)));
                     out += '.';
                     appendUint(out, var.location.line);
                     out += '.';
@@ -155,6 +158,11 @@ namespace rp::modules {
                         }
                         out += ' ';
                         out += action.segment.empty() ? "-" : action.segment;
+                        out += ' ';
+                        appendUint(out, (uint64_t)((action.reexported ? 1u : 0u) | (action.globalImport ? 2u : 0u) | (action.sharedImport ? 4u : 0u)));
+                        out += ' ';
+                        if (action.enclosingFunc < 0) out += "-1";
+                        else appendUint(out, (uint64_t)action.enclosingFunc);
                     } else {
                         out += "action unimport ";
                         appendUint(out, action.location.line);
@@ -284,8 +292,8 @@ namespace rp::modules {
                 text += partText;
                 return text;
             };
-            return {assemble("rp-module-interface 11\n", true, 0, moduleCount + funcCount + callCount + varCount, modulesText),
-                    assemble("rp-binding-data 11\n", false, moduleCount + funcCount + callCount + varCount, actionCount, actionsText)};
+            return {assemble("rp-module-interface 12\n", true, 0, moduleCount + funcCount + callCount + varCount, modulesText),
+                    assemble("rp-binding-data 12\n", false, moduleCount + funcCount + callCount + varCount, actionCount, actionsText)};
         }
 
         // 接口读取（mmap）：文件映射后按头→索引→记录三阶段在视图上前进，
@@ -400,7 +408,7 @@ namespace rp::modules {
             std::vector<IndexEntry> entries;
             try {
                 std::string_view line = nextLine();  // 阶段一：头（只读视图头部若干行）
-                if (line != "rp-module-interface 11" && line != "rp-binding-data 11") return false;
+                if (line != "rp-module-interface 12" && line != "rp-binding-data 12") return false;
                 line = nextLine();
                 const auto config = splitTokens(line);
                 if (config.count != 2 || config[0] != "config" || config[1] != configHashHexImpl()) return false;
@@ -503,10 +511,10 @@ namespace rp::modules {
                         }
                         if (scanPos >= record.size() || record[scanPos] != ' ') return false;
                         const std::string_view rest = record.substr(scanPos + 1);
-                        std::string_view segToken;
+                        std::string_view tail;
                         if (!rest.empty() && rest.front() == '-') {
                             if (rest.size() < 3 || rest[1] != ' ') return false;
-                            segToken = rest.substr(2);
+                            tail = rest.substr(2);
                         } else {
                             const size_t colon = rest.find(':');
                             if (colon == std::string_view::npos) return false;
@@ -514,10 +522,24 @@ namespace rp::modules {
                             const size_t pathEnd = colon + 1 + (size_t)pathLen;
                             if (rest.size() <= pathEnd || rest[pathEnd] != ' ') return false;
                             action.path = std::string(rest.substr(colon + 1, (size_t)pathLen));
-                            segToken = rest.substr(pathEnd + 1);
+                            tail = rest.substr(pathEnd + 1);
                         }
-                        if (!segToken.empty() && segToken.back() == '\n') segToken.remove_suffix(1);
-                        if (segToken.empty() || segToken.find(' ') != std::string_view::npos) return false;
+                        if (!tail.empty() && tail.back() == '\n') tail.remove_suffix(1);
+                        // v12 尾：segment flags enclosingFunc（segment 本身无空格，逐个空格切出后两字段）
+                        const size_t sp1 = tail.find(' ');
+                        if (sp1 == std::string_view::npos) return false;
+                        const size_t sp2 = tail.find(' ', sp1 + 1);
+                        if (sp2 == std::string_view::npos) return false;
+                        const std::string_view segToken = tail.substr(0, sp1);
+                        const std::string_view encToken = tail.substr(sp2 + 1);
+                        if (segToken.empty() || encToken.empty() || encToken.find(' ') != std::string_view::npos) return false;
+                        const int actFlags = parseInt(tail.substr(sp1 + 1, sp2 - sp1 - 1));
+                        if (actFlags < 0 || actFlags > 7) return false;
+                        action.reexported = (actFlags & 1) != 0;
+                        action.globalImport = (actFlags & 2) != 0;
+                        action.sharedImport = (actFlags & 4) != 0;
+                        action.enclosingFunc = parseInt(encToken);
+                        if (action.enclosingFunc < -1) return false;
                         action.segment = segToken == "-" ? "" : std::string(segToken);
                         data.actions.push_back(std::move(action));
                     } else if (t.count >= 2 && t[0] == "action" && t[1] == "unimport") {
@@ -567,19 +589,26 @@ namespace rp::modules {
                         }
                         const int formNum = parseInt(fields[0]);
                         const int vkindNum = parseInt(fields[1]);
-                        if (formNum < 0 || formNum > 6 || vkindNum < 0 || vkindNum > 4) return false;
-                        if ((fields[2] != "0" && fields[2] != "1") || (fields[3] != "0" && fields[3] != "1")) return false;
+                        if (formNum < 0 || formNum > 7 || vkindNum < 0 || vkindNum > 4) return false;
+                        if (fields[2] != "0" && fields[2] != "1") return false;
+                        const int varFlags = parseInt(fields[3]);
+                        if (varFlags < 0 || varFlags > 15) return false;
                         var.form = static_cast<VarForm>(formNum);
                         var.valueKind = static_cast<VarValueKind>(vkindNum);
                         var.exported = fields[2] == "1";
-                        var.colonEq = fields[3] == "1";
+                        var.colonEq = (varFlags & 1) != 0;
+                        var.shared = (varFlags & 2) != 0;
+                        var.importGlobal = (varFlags & 4) != 0;
+                        var.nameImplicit = (varFlags & 8) != 0;
                         var.location = {"", parseInt(fields[4]), parseInt(fields[5])};
                         var.name = std::string(fields[6]);
                         {
                             std::string lhsText(fields[7]);
                             for (char& ch : lhsText) if (ch == '+') ch = '.';
-                            var.lhsParts = splitDotted(lhsText);
-                            if (var.lhsParts.empty() || var.lhsParts.back() != var.name) return false;
+                            // ImportBind 引号路径形态 lhsParts 为空（源在 Action 的 path）；其余形态末段须为 name
+                            var.lhsParts = lhsText.empty() ? std::vector<std::string>{} : splitDotted(lhsText);
+                            if (var.form != VarForm::ImportBind &&
+                                (var.lhsParts.empty() || var.lhsParts.back() != var.name)) return false;
                         }
                         if (var.valueKind == VarValueKind::Ref) {
                             if (rest.empty() || rest == "-") return false;

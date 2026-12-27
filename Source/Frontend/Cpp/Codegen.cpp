@@ -103,15 +103,16 @@ namespace rp::cli {
                         const std::string tmp = fresh();
                         ir += "  " + tmp + " = load i8, ptr " +
                               ptrOf(stmt.valueBinding, stmt.valueScope, stmt.valueCellFile, stmt.valueCellBlock,
-                                    stmt.valueParts.back()) +
+                                    stmt.valueCellName.empty() ? stmt.valueParts.back() : stmt.valueCellName) +
                               "\n";
                         return tmp;
                     }
                 }
                 return "0";
             };
-            if (stmt.form == VarForm::ExternDecl) return;  // 纯绑定声明，无运行时动作
-            const std::string lhsPtr = ptrOf(stmt.binding, stmt.cellScope, stmt.cellFile, stmt.cellBlock, stmt.name);
+            if (stmt.form == VarForm::ExternDecl || stmt.form == VarForm::ImportBind) return;  // 纯绑定声明，无运行时动作
+            const std::string lhsPtr = ptrOf(stmt.binding, stmt.cellScope, stmt.cellFile, stmt.cellBlock,
+                                             stmt.cellName.empty() ? stmt.name : stmt.cellName);
             if (stmt.binding == VarBinding::PrivateGlobal &&
                 (stmt.form == VarForm::GlobalSemi || stmt.form == VarForm::GlobalAssign)) {
                 // 专有变量：只在第一次执行到声明时赋值（守卫单元），之后保留
@@ -147,7 +148,8 @@ namespace rp::cli {
             if (call.enclosingFunc < 0 && call.targetFunc >= 0) hasTopCall = true;
         }
         for (const rp::modules::VarStmt& var : pf.variables) {
-            if (var.enclosingFunc < 0 && var.binding != rp::modules::VarBinding::Unresolved) { hasTopVar = true; break; }
+            if (var.enclosingFunc < 0 && var.form != rp::modules::VarForm::ImportBind &&
+                var.binding != rp::modules::VarBinding::Unresolved) { hasTopVar = true; break; }
         }
         if (pf.functions.empty() && !hasTopCall && !hasTopVar) return "; rp 预编译模块\n";
 
@@ -195,14 +197,16 @@ namespace rp::cli {
             };
             for (const VarStmt& stmt : pf.variables) {
                 if (stmt.binding == VarBinding::BlockGlobal || stmt.binding == VarBinding::TrueGlobal)
-                    addCell(cellSymbol(stmt.binding, stmt.cellScope, stmt.cellFile, stmt.cellBlock, stmt.name, pf.fileId, stmt.enclosingFunc), stmt.cellFile);
+                    addCell(cellSymbol(stmt.binding, stmt.cellScope, stmt.cellFile, stmt.cellBlock,
+                                       stmt.cellName.empty() ? stmt.name : stmt.cellName, pf.fileId, stmt.enclosingFunc), stmt.cellFile);
                 if (stmt.binding == VarBinding::PrivateGlobal) {
                     const std::string cell = privateCellSymbol(pf.fileId, stmt.enclosingFunc, stmt.name);
                     addCell(cell, pf.fileId);
                     addCell(cell + "$init", pf.fileId);
                 }
                 if (stmt.valueBinding == VarBinding::BlockGlobal || stmt.valueBinding == VarBinding::TrueGlobal)
-                    addCell(cellSymbol(stmt.valueBinding, stmt.valueScope, stmt.valueCellFile, stmt.valueCellBlock, stmt.valueParts.back(), pf.fileId, stmt.enclosingFunc), stmt.valueCellFile);
+                    addCell(cellSymbol(stmt.valueBinding, stmt.valueScope, stmt.valueCellFile, stmt.valueCellBlock,
+                                       stmt.valueCellName.empty() ? stmt.valueParts.back() : stmt.valueCellName, pf.fileId, stmt.enclosingFunc), stmt.valueCellFile);
                 if (stmt.valueBinding == VarBinding::PrivateGlobal) {
                     const std::string cell = privateCellSymbol(pf.fileId, stmt.enclosingFunc, stmt.valueParts.back());
                     addCell(cell, pf.fileId);
@@ -321,7 +325,8 @@ namespace rp::cli {
                 }
                 for (int vi = 0; vi < (int)pf.variables.size(); ++vi) {
                     const rp::modules::VarStmt& stmt = pf.variables[(size_t)vi];
-                    if (stmt.enclosingFunc >= 0 || stmt.binding == rp::modules::VarBinding::Unresolved) continue;
+                    if (stmt.enclosingFunc >= 0 || stmt.form == rp::modules::VarForm::ImportBind ||
+                        stmt.binding == rp::modules::VarBinding::Unresolved) continue;
                     events.push_back({keyOf(stmt.segment), stmt.location.line, stmt.location.col, false, vi, seq++});
                 }
                 std::stable_sort(events.begin(), events.end(), [](const TopEv& a, const TopEv& b) {
