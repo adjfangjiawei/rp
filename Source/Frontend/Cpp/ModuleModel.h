@@ -76,7 +76,9 @@ namespace rp::modules {
         // 并放大 cacheKey/linkOrder 的后续处理(同根 2000 实测超时)
         std::unique_ptr<std::unordered_set<int>> directDepsIndex;
         void addDirectDep(int depId) {
-            static constexpr size_t kIndexThreshold = 512;
+            // 阈值 64：线性扫在 512 以内时大扇出文件仍付出平方扫描（maxdag600 实测占扫描约 3%）；
+            // 超过 64 的文件才建哈希集，小扇出文件零分配不变。
+            static constexpr size_t kIndexThreshold = 64;
             if (directDepsIndex) {
                 if (directDepsIndex->insert(depId).second) directDeps.push_back(depId);
                 return;

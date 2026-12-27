@@ -66,3 +66,11 @@
 - 深嵌套：rp nestdef2000 scan 0.53s / so 1.53s 正常完成；Go 同型（嵌套函数字面量）depth500 已 200s+ 失败（1.4GB）、depth100 尚可（1.66s）——gc 对深层嵌套字面量存在病态开销（脚本对该两项设 120s 上限截断，热跑跳过）。
 - 热跑：rp scan 热与冷同级（接口命中免解析）；Go 热跑对小包海量场景仍有可观开销（segmany10000 热 488.8s 甚至慢于冷 327.2s，包加载与缓存校验成本不随缓存命中消失）。
 - 倍数极值（so/Go冷）：最小 segmany10000 0.008x，最大 importfunc5000 3.5x。
+
+## 优化后复测（results-postopt.jsonl，热点分析后三处改动）
+
+1. 后端 codegen 级别统一 None（Compile.cpp）：当前 IR 只有无参函数与调用，无算术/访存/分支可优化；实测 -O1 的 Less 级对 decl30000 比 None 慢约 3 倍（4.7s vs 1.5s），且 -O0/-O1/-O2 对象逐字节一致（fanout30000、crossfanin500x10 md5 复核一致），故统一 None（IR 扩展后需重评）。
+2. ParsedFile::addDirectDep 哈希索引阈值 512→64（ModuleModel.h）：maxdag600 perf 自身时间 3.21%→0.16%，墙钟在 IO 噪声内（扫描 10.71s→8.74s）。
+3. computeAllKeys 依赖排序先转路径序 rank 再排普通 int（CacheKey.cpp），免比较器间接寻址，键值不变。
+
+复测（同口径）：decl30000 rp so 4.87s→1.62s（Go 冷建首轮 3.09s、复测 7.59s）；fanout30000 rp so 6.46s→1.97s（Go 4.40s/3.69s）；maxdag600 rp scan 10.71s→8.74s、so 11.07s→9.29s（Go 134.83s/125.68s）。单文件大表场景已反超 Go。后端剩余成本为文本 IR 解析与 None 级 codegen/链接（约 1.5–2s/3 万函数），bitcode 传输方式列为后续项。

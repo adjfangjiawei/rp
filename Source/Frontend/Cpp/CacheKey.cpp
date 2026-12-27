@@ -212,12 +212,17 @@ namespace rp::modules {
         for (size_t i = 0; i < n; ++i) {
             const ParsedFile& parsed = resolvedFiles.at(nodes[i]).parsed;
             locals[i] = localContentHash(parsed);
-            std::vector<int> depIds = parsed.directDeps;
-            std::sort(depIds.begin(), depIds.end(), [&](int a, int b) { return rankOfFileId[(size_t)a] < rankOfFileId[(size_t)b]; });
-            depIds.erase(std::unique(depIds.begin(), depIds.end()), depIds.end());
-            for (const int depId : depIds) {
+            // 先转路径序排位再排普通 int（免比较器逐次间接寻址，行为与旧 fileId 排序逐项一致）
+            std::vector<int> depRanks;
+            depRanks.reserve(parsed.directDeps.size());
+            for (const int depId : parsed.directDeps) {
                 const int rank = rankOfFileId[(size_t)depId];
                 if (rank < 0) continue;  // 依赖必在已加载集中，旧实现此处必然命中
+                depRanks.push_back(rank);
+            }
+            std::sort(depRanks.begin(), depRanks.end());
+            depRanks.erase(std::unique(depRanks.begin(), depRanks.end()), depRanks.end());
+            for (const int rank : depRanks) {
                 depsOf[i].push_back(rank);
                 radj[(size_t)rank].push_back((int)i);
             }

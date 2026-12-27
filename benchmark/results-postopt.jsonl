@@ -1,0 +1,15 @@
+{"scen": "decl30000", "side": "rp", "mode": "scan", "sec": 0.336, "rssMB": 64.0, "rc": 0, "ok": true}
+{"scen": "decl30000", "side": "rp", "mode": "scan-warm", "sec": 0.19, "rssMB": 55.5, "rc": 0, "ok": true}
+{"scen": "decl30000", "side": "rp", "mode": "so", "sec": 1.621, "rssMB": 149.5, "rc": 0, "ok": true}
+{"scen": "decl30000", "side": "go", "mode": "build", "sec": 7.592, "rssMB": 346.1, "rc": 0, "ok": true}
+{"scen": "decl30000", "side": "go", "mode": "build-warm", "sec": 0.179, "rssMB": 16.3, "rc": 0, "ok": true}
+{"scen": "fanout30000", "side": "rp", "mode": "scan", "sec": 0.519, "rssMB": 79.9, "rc": 0, "ok": true}
+{"scen": "fanout30000", "side": "rp", "mode": "scan-warm", "sec": 0.821, "rssMB": 88.2, "rc": 0, "ok": true}
+{"scen": "fanout30000", "side": "rp", "mode": "so", "sec": 1.967, "rssMB": 170.4, "rc": 0, "ok": true}
+{"scen": "fanout30000", "side": "go", "mode": "build", "sec": 3.694, "rssMB": 448.7, "rc": 0, "ok": true}
+{"scen": "fanout30000", "side": "go", "mode": "build-warm", "sec": 0.156, "rssMB": 20.8, "rc": 0, "ok": true}
+{"scen": "maxdag600", "side": "rp", "mode": "scan", "sec": 8.741, "rssMB": 143.5, "rc": 0, "ok": true}
+{"scen": "maxdag600", "side": "rp", "mode": "scan-warm", "sec": 5.414, "rssMB": 140.8, "rc": 0, "ok": true}
+{"scen": "maxdag600", "side": "rp", "mode": "so", "sec": 9.291, "rssMB": 281.7, "rc": 0, "ok": true}
+{"scen": "maxdag600", "side": "go", "mode": "build", "sec": 125.683, "rssMB": 410.1, "rc": 0, "ok": true}
+{"scen": "maxdag600", "side": "go", "mode": "build-warm", "sec": 9.783, "rssMB": 167.6, "rc": 0, "ok": true}

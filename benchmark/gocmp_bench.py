@@ -22,7 +22,7 @@ GOWORK = WORK / 'go'
 GOCACHE = WORK / 'gocache'
 FILTER = sys.argv[1] if len(sys.argv) > 1 else ''
 FILTERS = [f for f in FILTER.split(',') if f]
-OUT = BASE / 'results-gocmp.jsonl'
+OUT = pathlib.Path(os.environ.get('GOCMP_OUT', str(BASE / 'results-gocmp.jsonl')))
 TIMEOUT = 240
 
 
