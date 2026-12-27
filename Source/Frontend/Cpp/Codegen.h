@@ -2,12 +2,16 @@
 
 #include <string>
 
-// 模块代码生成（rp::cli）：声明层产物 → LLVM IR 的生成点。
-// 当前仅为空模块桩（见 Codegen.cpp）：声明层骨架阶段不生成任何变量/函数/结构体语义的 IR
-// （语言特性实现属本骨架边界外，见 #17 与 Cpp 目录 README 的边界说明）；
-// 真实代码生成接入后本文件按声明记录（.bnd 动作）生成 IR，对象内容去重自然按 IR 进行。
+#include "Module.h"
+
+// 模块代码生成（rp::cli）：按 #18 解析结果生成 LLVM IR。
+// 生成范围与解析范围一致（工作边界第 7 条）：已解析的无参定义生成真实函数定义、
+// 已解析的调用生成指向解析目标的 call、导出决定符号可见性；没有函数也没有顶层调用
+// 的文件返回空模块文本（与骨架阶段对象字节一致）。
 namespace rp::cli {
 
-    std::string moduleIr();
+    // 为一个已解析文件生成 IR。isEntry 为入口文件（第一个命令行文件），顶层调用
+    // 只生成一次的初始化在各文件以 global_ctors 挂接，入口的 C main 由此兜底。
+    std::string moduleIr(const rp::modules::System& system, const rp::modules::ResolvedFile& file, bool isEntry);
 
 }  // namespace rp::cli

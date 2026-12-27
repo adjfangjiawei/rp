@@ -15,6 +15,7 @@ namespace rp::cli {
         std::string stem;
         std::filesystem::path object;
         std::vector<std::filesystem::path> deps;
+        std::string ir;  // 本文件按解析结果生成的 IR（#18）；空串仅用于 from-scan 的已缓存对象快路径
     };
 
     int resolveJobs(const Options& options);

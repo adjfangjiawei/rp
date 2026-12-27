@@ -56,6 +56,7 @@ namespace {
                 throw;
             }
         };
+        if (fs::exists(object, error)) return;  // 已缓存对象（含 from-scan 快路径的占位 IR）直接命中，免备忘误抄
         fs::path representative;
         {
             std::lock_guard<std::mutex> guard(memoMutex);
@@ -195,7 +196,7 @@ namespace {
                     if (taskIndex >= tasks.size()) return;
                     const ObjectItem& item = items[tasks[taskIndex]];
                     try {
-                        compileCachedObject(moduleIr(), item.object, level);
+                        compileCachedObject(item.ir, item.object, level);
                     } catch (...) {
                         std::lock_guard<std::mutex> guard(mutex);
                         if (!failure) failure = std::current_exception();
