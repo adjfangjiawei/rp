@@ -57,18 +57,17 @@
 | `Resolve.cpp` | import 三形态步进处理、收集增量游标、绑定落实、可见性链与祖先禁令、unimport |
 | `ModuleGraph.cpp` | 模块图建边与 resolve 末尾检环（全名路径报告） |
 | `CacheKey.cpp` | 本地内容哈希、文件图 SCC 凝聚键、`linkOrder`、直接依赖路径出口、配置摘要/缓存目录定义 |
-| `Interface.cpp/.h` | 接口 v9 文本序列化/三阶段读取（按需分读，含函数/调用记录）、接口账本索引读写与闲置龄剪枝 |
+| `Interface.cpp/.h` | 接口 v10 文本序列化/三阶段读取（按需分读，含函数/调用记录与块 priority）、接口账本索引读写与闲置龄剪枝 |
 | `DirectoryStore.cpp` | 目录指纹与持久发现映射（根名→声明文件）的落盘读写 |
 | `FsUtil.cpp` | stat 纪元校准与跳验备忘、原子写、目录共享锁、接口配对写、`FileLock` 实现 |
 | `Util.cpp` | 点分名拆合、FNV 哈希与配置摘要（M6 键维度）、缓存文件名、数字格式化 |
 | `Module.h` | 伞头（聚合 Diag/Registry/ModuleModel/System，保持既有 includer 不变） |
-| `ModuleIndex.h` | **未实现占位**：跨运行全局模块名索引（#17 §3.5），仅边界说明，勿实例化 |
-| `NameOnlyScan.h` | **未实现占位**：只问名扫描（#17 §3.6），仅边界说明，勿实例化 |
+| `ModuleIndex.h` / `ModuleIndex.cpp` | 跨运行全局模块名索引（#17 §3.5）：全名→声明文件持久索引，账本三元组校验后供发现直达；只存模块名映射，不存成员 |
+| `NameOnlyScan.h` / `NameOnlyScan.cpp` | 只问名扫描（#17 §3.6）：peek 根名探测核心与按名回答接口，不加载动作、不建图、不查成员 |
 
 ## 未来工作落点（按类型分开，勿混入声明层职责）
 
-界内待办（仍属声明层，可在本目录立项）：全局模块名索引（`ModuleIndex.h`）、只问名扫描
-（`NameOnlyScan.h`）、按需装载模式的消费端接线（如代码生成只读 `.bnd`——`readInterface`
+界内待办（仍属声明层，可在本目录立项）：按需装载模式的消费端接线（如代码生成只读 `.bnd`——`readInterface`
 的 `actionsOnly` 已备）、深嵌套/每边常数的进一步表示瘦身（落点：Registry/ModuleModel/System）。
 
 界外待办（当前禁止实现，须先修订边界另行立项）：语句与表达式（规格 01/03/05/06 篇）、

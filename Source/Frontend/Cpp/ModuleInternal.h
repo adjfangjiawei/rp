@@ -2,6 +2,8 @@
 
 #include "Module.h"
 #include "Interface.h"
+#include "ModuleIndex.h"
+#include "NameOnlyScan.h"
 
 #include <algorithm>
 #include <atomic>

@@ -44,28 +44,7 @@ namespace rp::modules {
 
     std::map<std::string, std::vector<std::filesystem::path>> System::scanDirectoryRoots(
         const std::vector<std::filesystem::path>& entries, const std::map<std::string, CacheIndexEntry>& interfaceIndex) {
-        std::map<std::string, std::vector<std::filesystem::path>> roots;
-        for (const std::filesystem::path& entry : entries) {
-            const std::filesystem::path key = canonical(entry);
-            std::set<std::string> names;
-            std::string source;
-            if (readTextFile(entry, source)) {
-                names = peekTopLevelRoots(source);
-            } else {
-                // 源码不可读时用已索引接口的模块段作提示，实际加载由 loadParsed 校验
-                const auto idx = interfaceIndex.find(key.string());
-                if (idx != interfaceIndex.end()) {
-                    InterfaceData data;
-                    if (readInterface(configCacheDir() / interfaceFileName(idx->second.content, key.stem().string()), data, true) && data.stem == key.stem().string()) {
-                        for (const NamedDecl& decl : data.modules) {
-                            if (decl.parent < 0 && !decl.segment.empty()) names.insert(decl.segment);
-                        }
-                    }
-                }
-            }
-            for (const std::string& name : names) roots[name].push_back(key);
-        }
-        return roots;
+        return scanDirectoryRootNames(entries, interfaceIndex);  // 只问名核心在 NameOnlyScan.cpp（#17 §3.6），行为逐项不变
     }
 
     void System::attachModuleFile(const std::string& dotted, const std::filesystem::path& file) {
@@ -98,6 +77,22 @@ namespace rp::modules {
             const int foundAtCandidate = named_.lookup(parts);
             if (foundAtCandidate >= 0) { if (nodeOut) *nodeOut = foundAtCandidate; return true; }
             if (candidate.stem().string() == parts.back()) { leaf = canon; haveLeaf = true; }
+        }
+        // 全局按名索引（#17 §3.5）：此前运行登记过的声明文件经账本三元组校验后直达试加载；
+        // 命中即与旧发现路径同果，未命中/校验不过时旧路径不变。不做跨目录递归发现。
+        {
+            ensureInterfaceIndexLoaded();
+            std::vector<std::filesystem::path> hits;
+            if (globalModuleIndex_.lookup(joinParts(parts, parts.size()), interfaceIndex, hits)) {
+                for (const std::filesystem::path& hit : hits) {
+                    if (hit == fromFile || resolvedFiles.count(hit)) continue;
+                    try {
+                        loadParsed(hit, location, hit.lexically_normal().string());
+                    } catch (const Error&) {
+                    }
+                    if (named_.lookup(parts) >= 0) { if (nodeOut) *nodeOut = named_.lookup(parts); return true; }
+                }
+            }
         }
         std::optional<Error> failure;
         // 同目录发现：先算指纹。持久映射指纹命中时只按映射加载声明了该根名的文件

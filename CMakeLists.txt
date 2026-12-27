@@ -248,7 +248,7 @@ add_executable(rpc Source/Frontend/Cpp/Main.cpp Source/Frontend/Cpp/Pipeline.cpp
     Source/Frontend/Cpp/Util.cpp Source/Frontend/Cpp/FsUtil.cpp Source/Frontend/Cpp/Interface.cpp
     Source/Frontend/Cpp/DirectoryStore.cpp Source/Frontend/Cpp/Registry.cpp Source/Frontend/Cpp/ModuleSystem.cpp
     Source/Frontend/Cpp/Discovery.cpp Source/Frontend/Cpp/Resolve.cpp Source/Frontend/Cpp/ModuleGraph.cpp
-    Source/Frontend/Cpp/CacheKey.cpp)
+    Source/Frontend/Cpp/CacheKey.cpp Source/Frontend/Cpp/NameOnlyScan.cpp Source/Frontend/Cpp/ModuleIndex.cpp)
 target_link_libraries(rpc PRIVATE rpbackend)
 
 # 种子翻译单元共用一份 -O0 预编译头（项目头与常用标准头只解析一次，每个单元约省 0.3~0.6s，

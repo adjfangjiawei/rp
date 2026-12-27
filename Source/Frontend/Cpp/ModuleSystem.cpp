@@ -179,6 +179,7 @@ namespace rp::modules {
             } catch (...) {
             }
         }
+        globalModuleIndex_.recordFile(loaded.parsed, canonicalPath, contentHash, fileSize, mtime);
         loaded.parsed.fileId = (int)filePaths_.size();
         const auto [it, inserted] = resolvedFiles.emplace(canonicalPath, std::move(loaded));
         if (inserted) filePaths_.push_back(canonicalPath);
@@ -285,10 +286,12 @@ namespace rp::modules {
         // writeIndex 内部在咨询锁内读现有索引合并后全量重写；每文件调用一次是
         // O(文件数^2) 字节读写（5000 文件实测逾百秒）。改为 resolve 结束/出错时
         // 只调用一次：合并语义不变，只是落盘粒度从单文件变为整轮运行。
-        if (!interfaceIndexDirty) return;
-        writeIndex(configCacheDir() / "index.tsv", interfaceIndex);
-        interfaceIndexDirty = false;
-        pruneStaleInterfaces(interfaceIndex.size(), interfaceIndexLoaded ? &interfaceIndex : nullptr);  // 落盘后顺带剪掉超期孤儿接口（见 pruneStaleInterfaces）
+        if (interfaceIndexDirty) {
+            writeIndex(configCacheDir() / "index.tsv", interfaceIndex);
+            interfaceIndexDirty = false;
+            pruneStaleInterfaces(interfaceIndex.size(), interfaceIndexLoaded ? &interfaceIndex : nullptr);  // 落盘后顺带剪掉超期孤儿接口（见 pruneStaleInterfaces）
+        }
+        globalModuleIndex_.saveIfDirty();  // 全局按名索引与账本同一落盘点（#17 §3.5）
     }
 
     void System::resolve() {

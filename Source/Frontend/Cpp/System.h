@@ -7,6 +7,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "ModuleIndex.h"
 #include "ModuleModel.h"
 
 // 模块系统驱动 System：按需加载文件（接口命中或解析）、发现候选、处理 import/unimport、
@@ -152,6 +153,7 @@ namespace rp::modules {
         // 目录根名表进程内缓存（键同 directoryFactsCache）：函数导入回退曾每条都全目录重扫
         // peekTopLevelRoots（读全部候选文件），千级函数导入即平方级文件读。
         std::map<std::string, std::map<std::string, std::vector<std::filesystem::path>>> directoryRootsCache;
+        GlobalModuleIndex globalModuleIndex_;  // 跨运行按名索引（#17 §3.5）：登记在 loadParsed、落盘在 persistInterfaceIndex、查询在 ensureNamedParts
         const std::map<std::string, std::vector<std::filesystem::path>>& directoryRoots(const std::filesystem::path& directory);
         // 函数导入定义索引（增量）：段落顶层 (段落全名\x1f名) 与文件顶层 (stem\x1f名) -> (fileId,funcIdx)，
         // 首次命中优先，与旧双重线性扫描逐项一致；filePaths_ 只增，indexedFiles 之后的增量补入。
