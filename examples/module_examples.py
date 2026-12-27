@@ -335,13 +335,14 @@ def suite_keydims(results):
 
     k_def, o_def, ok1 = trial('default', [])
     k_o0, o_o0, ok2 = trial('O0', ['-O0'])
+    k_o1, o_o1, ok_o1 = trial('O1', ['-O1'])
     k_o2, o_o2, ok3 = trial('O2', ['-O2'])
     k_tg, o_tg, ok4 = trial('target', ['--target=aarch64-linux-gnu'])
     k_o2b, o_o2b, ok5 = trial('O2again', ['-O2'])
     checks = [
-        ('各级键互不相同', ok1 and ok2 and ok3 and ok4 and len({tuple(k_def), tuple(k_o0), tuple(k_o2), tuple(k_tg)}) == 4),
+        ('默认即O0且各级键互异', ok1 and ok2 and ok_o1 and ok3 and ok4 and k_def == k_o0 and len({tuple(k_def), tuple(k_o1), tuple(k_o2), tuple(k_tg)}) == 4),
         ('同参数重跑键一致', ok5 and k_o2b == k_o2 and set(o_o2b) == set(o_o2)),
-        ('对象字节不随参数变', ok1 and ok2 and ok3 and ok4 and len({*o_def.values(), *o_o0.values(), *o_o2.values(), *o_tg.values()}) == 1),
+        ('对象字节不随参数变', ok1 and ok2 and ok_o1 and ok3 and ok4 and len({*o_def.values(), *o_o0.values(), *o_o1.values(), *o_o2.values(), *o_tg.values()}) == 1),
     ]
     for name, ok in checks:
         results.append(ok)

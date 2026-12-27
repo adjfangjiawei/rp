@@ -108,10 +108,10 @@ namespace rp::backend {
         if (cache.level != optLevel || cache.triple != triple || !cache.machine) {
             LLVMTargetRef target = nullptr;
             if (LLVMGetTargetFromTriple(triple.c_str(), &target, &message)) throw Failure("LLVM 不支持目标 " + triple + "：" + take(message));
-            // 当前前端 IR 只有无参函数定义与调用（无算术、访存、分支指令）：实测 -O1 的 Less 级
-            // 对 decl30000 比 None 慢约 3 倍（ISel 优化无对象可优化），且 -O0/-O1/-O2 生成对象
-            // 逐字节一致，故各级别统一用 None，省掉纯开销。IR 扩展出可优化指令后须重测并恢复分级。
-            const LLVMCodeGenOptLevel levels[] = {LLVMCodeGenLevelNone, LLVMCodeGenLevelNone, LLVMCodeGenLevelNone, LLVMCodeGenLevelNone};
+            // 级别由命令行 -O 选择（默认 -O0）：当前前端 IR 只有无参函数定义与调用，无算术、访存、
+            // 分支指令可优化，-O1 的 Less 级对 decl30000 实测比 None 慢约 3 倍且对象字节逐字节一致，
+            // 故默认不做重度优化；显式 -O1..-O3 按级映射生效。IR 扩展出可优化指令后须重测默认级别。
+            const LLVMCodeGenOptLevel levels[] = {LLVMCodeGenLevelNone, LLVMCodeGenLevelLess, LLVMCodeGenLevelDefault, LLVMCodeGenLevelAggressive};
             cache.machine = Owner<LLVMOpaqueTargetMachine, LLVMDisposeTargetMachine>(
                 LLVMCreateTargetMachine(target, triple.c_str(), "", "", levels[optLevel], LLVMRelocPIC, LLVMCodeModelDefault));
             if (!cache.machine) throw Failure("LLVM 不能为 " + triple + " 生成代码");

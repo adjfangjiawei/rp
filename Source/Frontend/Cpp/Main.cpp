@@ -27,7 +27,7 @@ namespace {
             << "      " << program << " --scan <主程序.rp> [模块.rp…] > <映射文件>\n"
             << "      " << program << " --from-scan <映射文件> -o <输出> [--jobs N]\n"
             << "输出以 .o 结尾时只把 IR 编成目标文件，以 .so 结尾时链接为动态库，其余链接为可执行程序\n"
-            << "--link-lib <库名> 可重复：额外链接的系统库（默认链 stdc++，--no-link-stdlib 取消默认）；-O0 到 -O3 默认为 -O1；--target <三元组> 指定目标并与级别一起进配置/对象键（默认后端三元组，RP_TARGET 同效，代码生成接入前目标只影响键）\n";
+            << "--link-lib <库名> 可重复：额外链接的系统库（默认链 stdc++，--no-link-stdlib 取消默认）；-O0 到 -O3 默认 -O0（不做重度优化，显式指定才按级生效）；--target <三元组> 指定目标并与级别一起进配置/对象键（默认后端三元组，RP_TARGET 同效，代码生成接入前目标只影响键）\n";
     }
 
     int usage(const char* program) {

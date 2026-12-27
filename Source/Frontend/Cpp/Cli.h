@@ -12,7 +12,7 @@ namespace rp::cli {
         std::string output;
         std::vector<std::string> files;  // 一起编译的模块文件（第一个 .rp 是主程序）
         std::vector<std::string> libraries = {"stdc++"};  // 默认链 stdc++，--link-lib 增加、--no-link-stdlib 取消
-        int level = 1;
+        int level = 0;  // 默认 -O0：不做重度优化（当前 IR 只有调用，Less 级实测纯开销）；显式 -O1..-O3 按级生效
         std::string target;  // --target 目标三元组（空为后端默认/RP_TARGET），与 level 一起进配置与对象键（M6）
         int jobs = 0;       // 模块对象并行度，0 为按机器核数自动（RP_JOBS 可覆盖，上限 64）
         bool scan = false;  // 只输出依赖图与模块映射，不编译不链接

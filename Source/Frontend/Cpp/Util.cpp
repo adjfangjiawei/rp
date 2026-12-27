@@ -48,7 +48,7 @@ namespace rp::modules {
         // M6 键维度（优化级、目标三元组）：配置哈希的输入，决定接口缓存目录、接口头校验与 cacheKey，
         // 从而决定对象命名。空目标只在未注入时出现（Main 注入前已解析为后端默认三元组）。
 
-        int& keyOptLevel() { static int level = 1; return level; }
+        int& keyOptLevel() { static int level = 0; return level; }  // 未注入回退须与 CLI 默认 -O0 同口径
         std::string& keyTarget() { static std::string target; return target; }
 
         std::string configHashHexImpl() {

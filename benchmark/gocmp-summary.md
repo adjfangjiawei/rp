@@ -69,7 +69,7 @@
 
 ## 优化后复测（results-postopt.jsonl，热点分析后三处改动）
 
-1. 后端 codegen 级别统一 None（Compile.cpp）：当前 IR 只有无参函数与调用，无算术/访存/分支可优化；实测 -O1 的 Less 级对 decl30000 比 None 慢约 3 倍（4.7s vs 1.5s），且 -O0/-O1/-O2 对象逐字节一致（fanout30000、crossfanin500x10 md5 复核一致），故统一 None（IR 扩展后需重评）。
+1. 后端 codegen 级别按命令行 -O 分级映射、默认 -O0（Compile.cpp + Cli.h）：当前 IR 只有无参函数与调用，无算术/访存/分支可优化；实测 -O1 的 Less 级对 decl30000 比 None 慢约 3 倍（4.7s vs 1.5s），且 -O0/-O1/-O2 对象逐字节一致（md5 复核）。级别仍由参数可设，默认不做重度优化（IR 扩展后重评默认）。
 2. ParsedFile::addDirectDep 哈希索引阈值 512→64（ModuleModel.h）：maxdag600 perf 自身时间 3.21%→0.16%，墙钟在 IO 噪声内（扫描 10.71s→8.74s）。
 3. computeAllKeys 依赖排序先转路径序 rank 再排普通 int（CacheKey.cpp），免比较器间接寻址，键值不变。
 
