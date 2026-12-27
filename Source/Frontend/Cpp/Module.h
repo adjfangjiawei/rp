@@ -1,5 +1,8 @@
 #pragma once
 
+#include <cstring>
+#include <memory>
+
 #include <filesystem>
 #include <map>
 #include <unordered_map>
@@ -33,7 +36,7 @@ namespace rp::modules {
     };
 
     struct NamedModule {
-        std::map<std::string, NamedChild> children;  // 子名 -> 子记录（三表合一：存在/导出/位置/子节点下标）
+        // 子边统一存于 NamedRegistry.edges 平表（(父,段名) -> NamedChild），本结构只留声明文件列表
         std::vector<std::filesystem::path> files;  // 在哪些文件里声明了本（命名）模块（插入序, addFile 去重追加）
                                                                                             // 旧 std::set 每登记一对(节点,文件)分配一个红黑节点且使 collectNamedFiles
                                                                                             // 每次按迭代器逐节点遍历; 向量追加便宜且收集可按游标增量进行
@@ -45,55 +48,114 @@ namespace rp::modules {
     // 总占用 O(总段长)，不再以全名为键存 O(深度^2) 字节；全名只在确实需要输出/诊断
     // 时由父链现拼（深度 d 拼一次 O(d)，确有输出处才付）。
     struct NamedRegistry {
-        std::vector<NamedModule> nodes;        // 下标即节点身份；0 号为空根（段名空、files 空）
-        std::vector<std::string> segments;     // 每节点段名（根为空串）
-        std::vector<int> parents;              // 每节点父下标（根为 -1）
-        // 子节点登记唯一存于父节点的 children 表(NamedChild.childIndex): 旧实现另有
-        // 平行 childIndex 表(子名->下标)与段名多份副本, 每节点多一棵 map 与一份键拷贝——
-        // 深嵌套/海量命名模块下内存与分配显著。占位条目(childIndex>=0 但 declaration
-        // 尚未落盘)表示"节点已建、导出标志未合并", 合并冲突判断以 declaration 是否
-        // 已落盘为准(见 mergeChildModule), 与旧 try_emplace 的 inserted 语义等价。
+        std::vector<NamedModule> nodes;          // 下标即节点身份；0 号为空根（段名空、files 空）
+        std::vector<std::string_view> segments;  // 每节点段名视图（指向竞技场池，根为空视图）
+        std::vector<int> parents;                // 每节点父下标（根为 -1）
+        // 子边唯一存于 edges 平表：(父下标, 段名视图) -> NamedChild（存在/导出/位置/子节点下标三合一）。
+        // 旧实现每节点一棵 std::map（每边一红黑节点 + 一份键拷贝），深嵌套/宽模块下内存与分配
+        // 成倍于节点本身；平表后每边只剩一哈希项 + NamedChild，段名视图指向竞技场池。
+        struct ChildKey {
+            int parent;
+            std::string_view name;
+            bool operator==(const ChildKey&) const = default;
+        };
+        struct ChildKeyHash {
+            size_t operator()(const ChildKey& k) const {
+                const size_t h = std::hash<std::string_view>{}(k.name);
+                return h ^ (std::hash<int>{}(k.parent) + 0x9e3779b9u + (h << 6) + (h >> 2));
+            }
+        };
+        std::unordered_map<ChildKey, NamedChild, ChildKeyHash> edges;
+        // 段名池：分块竞技场，块堆地址稳定故视图永不失效（旧 deque 每名一节点分配）；
+        // 单名超块时整块按名长开。不再全局去重：占用以全部边段名总长为界（不超过输入量级），
+        // 而去重表的查表/插入成本在每名一入时高于竞技场追加本身。
+        static constexpr size_t kNameChunkSize = 1 << 16;
+        std::vector<std::unique_ptr<char[]>> nameChunks;
+        size_t nameChunkUsed = 0;
+        size_t nameChunkCap = 0;
+        // 本次加载期间新建/补全的边键轨迹（loadParsed 起始清空）：注册回滚按此精确摘边（见 System::loadParsed）
+        std::vector<ChildKey> loadTrail;
+        // 占位条目(childIndex>=0 但 declaration 尚未落盘)表示"节点已建、导出标志未合并",
+        // 合并冲突判断以 declaration 是否已落盘为准(见 mergeChildModule), 与旧 try_emplace 语义等价。
 
         NamedRegistry() { reset(); }
         void reset() {
             nodes.clear(); segments.clear(); parents.clear();
-            nodes.emplace_back(); segments.emplace_back(""); parents.push_back(-1);
+            edges.clear(); nameChunks.clear(); nameChunkUsed = 0; nameChunkCap = 0; loadTrail.clear();
+            nodes.emplace_back(); segments.emplace_back(); parents.push_back(-1);
         }
-        // 取/建（父, 段名）节点；created 非空时回填是否新建
-        int intern(int parent, const std::string& segment, bool* created = nullptr) {
-            const auto found = nodes[(size_t)parent].children.find(segment);
-            if (found != nodes[(size_t)parent].children.end() && found->second.childIndex >= 0) {
+        // 段名入池：竞技场顺序追加，返回稳定视图
+        std::string_view internName(const std::string& segment) {
+            if (nameChunks.empty() || segment.size() > nameChunkCap - nameChunkUsed) {
+                const size_t cap = segment.size() > kNameChunkSize ? segment.size() : kNameChunkSize;
+                nameChunks.push_back(std::make_unique<char[]>(cap));
+                nameChunkCap = cap;
+                nameChunkUsed = 0;
+            }
+            char* dst = nameChunks.back().get() + nameChunkUsed;
+            std::memcpy(dst, segment.data(), segment.size());
+            nameChunkUsed += segment.size();
+            return {dst, segment.size()};
+        }
+        // 取/建（父, 段名）节点；created 非空时回填是否新建，edgeOut 非空时回带边记录
+        // （调用方免对同键二次查找；unordered_map 元素引用跨扩容稳定）。已有占位边则原地补下标保其余字段。
+        int intern(int parent, const std::string& segment, bool* created = nullptr, NamedChild** edgeOut = nullptr) {
+            auto it = edges.find(ChildKey{parent, std::string_view(segment)});
+            if (it != edges.end() && it->second.childIndex >= 0) {
+                if (edgeOut) *edgeOut = &it->second;
                 if (created) *created = false;
-                return found->second.childIndex;
+                return it->second.childIndex;
             }
             const int idx = (int)segments.size();
-            segments.push_back(segment);
+            const std::string_view pooled = internName(segment);
+            segments.push_back(pooled);
             parents.push_back(parent);
             nodes.emplace_back();
-            // 节点向量可能已扩容, 重新取父节点引用; 已有仅标志条目则原地补下标保字段
-            nodes[(size_t)parent].children[segment].childIndex = idx;
+            if (it == edges.end()) it = edges.emplace(ChildKey{parent, pooled}, NamedChild{}).first;
+            loadTrail.push_back(it->first);
+            it->second.childIndex = idx;
+            if (edgeOut) *edgeOut = &it->second;
             if (created) *created = true;
             return idx;
         }
+        // 取/建（父, 段名）边记录（旧 children[name] 语义：缺则建默认记录）
+        NamedChild& childSlot(int parent, const std::string& segment) {
+            const auto key = ChildKey{parent, std::string_view(segment)};
+            auto it = edges.find(key);
+            if (it != edges.end()) return it->second;
+            const std::string_view pooled = internName(segment);
+            const ChildKey pooledKey{parent, pooled};
+            loadTrail.push_back(pooledKey);
+            return edges.emplace(pooledKey, NamedChild{}).first->second;
+        }
+        // 只查边，缺失返回 nullptr（校验/收集/回滚用）
+        const NamedChild* childEdge(int parent, std::string_view segment) const {
+            const auto it = edges.find(ChildKey{parent, segment});
+            return it == edges.end() ? nullptr : &it->second;
+        }
+        bool eraseChild(int parent, std::string_view segment) { return edges.erase(ChildKey{parent, segment}) > 0; }
+        // 一次加载开始：轨迹清空（注册只发生在 loadParsed 同步窗口内，无嵌套）
+        void beginLoad() { loadTrail.clear(); }
+        const std::vector<ChildKey>& loadEdges() const { return loadTrail; }
         // 按段序列从根行走；任一层缺失(或仅有导出标志尚无节点)返回 -1
         int lookup(const std::vector<std::string>& parts) const {
             int cur = 0;
             for (const std::string& part : parts) {
-                const auto it = nodes[(size_t)cur].children.find(part);
-                if (it == nodes[(size_t)cur].children.end() || it->second.childIndex < 0) return -1;
-                cur = it->second.childIndex;
+                const NamedChild* edge = childEdge(cur, part);
+                if (!edge || edge->childIndex < 0) return -1;
+                cur = edge->childIndex;
             }
             return cur;
         }
         // 沿父链现拼全名（单次 O(全长)：诊断/输出/表键处）
         std::string fullName(int index) const {
             // 先收段链再正向拼接：单次 O(总段长)（旧实现逐段前置插入为 O(深度×全长)，深链时为三次方字节搬运）
-            std::vector<const std::string*> chain;
-            for (int cur = index; cur > 0; cur = parents[(size_t)cur]) chain.push_back(&segments[(size_t)cur]);
+            std::vector<std::string_view> chain;
+            for (int cur = index; cur > 0; cur = parents[(size_t)cur]) chain.push_back(segments[(size_t)cur]);
             std::string name;
             for (size_t i = chain.size(); i-- > 0; ) {
                 if (i + 1 < chain.size()) name += '.';
-                name += *chain[i];
+                name += chain[i];
             }
             return name;
         }
@@ -137,6 +199,7 @@ namespace rp::modules {
 
     // 单个文件内的一次子模块声明记录（进接口与内容键，与全局合并结果分离，避免加载顺序污染）
     struct DeclaredChild {
+        std::string name;       // 子段名（旧 map 键；解析收尾后同父的子项按段名排序，与旧 map 迭代序一致）
         bool exported = false;  // 全名 = 父模块全名 + "." + 子名，不再重复存（进接口/内容键时按此拼）
         int line = 1;
         int col = 1;
@@ -150,7 +213,7 @@ namespace rp::modules {
         int parent = -1;  // 父记录在 declared 中的下标，-1 为顶层
         int line = 1;
         int col = 1;
-        std::map<std::string, DeclaredChild> children;
+        std::vector<DeclaredChild> children;  // 按段名排序存放（解析收尾排序；接口读入记录本身有序）
     };
 
     struct ImportRequest {
@@ -252,15 +315,26 @@ namespace rp::modules {
         bool interfaceIndexDirty = false;  // 索引条目延迟到 resolve 结束一次落盘（见 persistInterfaceIndex）
         std::map<std::filesystem::path, DirectoryMap> directoryMaps;
         bool directoryMapsLoaded = false;
-        // 模块图边（节点键："m:<模块全名>" 或 "f:<文件路径>"）：resolve 期处理帧只防重入，
-        // 环检测与报告在 resolve 末尾按此图统一做（checkImportCycles），不再按文件帧判环——
-        // 同一文件不同模块段落经第三方互指不再被误判成环，报告直接用模块全名。
-        struct ImportEdge {
-            std::string from;
-            std::string to;
-            Location at;  // 该导入语句位置（环报告定位用）
+        // 模块图节点与边（checkImportCycles 用）：边一律整型存（节点下标），文本只在节点表存一份——
+        // 每边两份长路径字符串拷贝与排序比较在完全图下是主要开销。resolve 期处理帧只防重入，
+        // 环检测与报告在 resolve 末尾按此图统一做，不再按文件帧判环。
+        struct GraphNode {
+            bool module;          // true: text 为模块全名；false: text 为文件路径字符串
+            std::string text;
         };
+        struct ImportEdge {
+            int from;
+            int to;
+            int atFile;  // 导入语句位置的文件节点下标（仅定位用，报告时现拼 Location）
+            int line;
+            int col;
+        };
+        std::vector<GraphNode> graphNodes;
+        std::unordered_map<std::string, int> graphModuleIds;
+        std::unordered_map<std::filesystem::path, int> graphFileIds;
         std::vector<ImportEdge> importEdges;
+        int graphModuleNode(const std::string& full);
+        int graphFileNode(const std::filesystem::path& path);
 
         std::filesystem::path canonical(const std::filesystem::path& path) const;
         ResolvedFile& loadParsed(const std::filesystem::path& canonicalPath, const Location& location, const std::string& display);

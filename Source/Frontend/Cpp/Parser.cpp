@@ -1,6 +1,7 @@
 #include "Parser.h"
 
 #include <algorithm>
+#include <unordered_map>
 #include <utility>
 
 namespace rp::modules {
@@ -55,6 +56,11 @@ namespace rp::modules {
                 }
                 fail(locOf(peek()), "文件里只能有 import、unimport 和 module 声明");
             }
+            // 子项收尾排序：按段名升序，与旧 std::map 迭代序一致（接口记录与内容哈希字节不变）
+            for (DeclaredModule& decl : out.declared) {
+                std::sort(decl.children.begin(), decl.children.end(),
+                          [](const DeclaredChild& a, const DeclaredChild& b) { return a.name < b.name; });
+            }
         }
 
       private:
@@ -63,6 +69,19 @@ namespace rp::modules {
         ParsedFile& out;
         NamedRegistry& named;
         std::map<std::string, size_t> topDeclared;  // 顶层 module 名 -> out.declared 下标（重复顶层声明复用同一记录）
+        // （父声明下标，子段名）-> 该父 children 向量中的位置：解析期按名定位重开的子块，
+        // 免 children 向量线性找（宽父声明万级子项时退化平方）；收尾排序后即弃。
+        struct ChildPosKey {
+            size_t parent;
+            std::string name;
+            bool operator==(const ChildPosKey& o) const { return parent == o.parent && name == o.name; }
+        };
+        struct ChildPosKeyHash {
+            size_t operator()(const ChildPosKey& k) const {
+                return std::hash<size_t>{}(k.parent * 1315423911u) ^ std::hash<std::string>{}(k.name);
+            }
+        };
+        std::unordered_map<ChildPosKey, size_t, ChildPosKeyHash> childPos;
         // 显式嵌套栈（堆上）：每层只存本段名与全名长度，不存全名字符串，避免递归深度
         // 溢出与 O(深度^2) 的栈内全名副本；全名在登记时由各层段名临时拼出。
         struct Frame {
@@ -187,13 +206,14 @@ namespace rp::modules {
             const std::string& full = currentFull;
             const int parentNode = parent.nodeIndex < 0 ? 0 : parent.nodeIndex;
             bool created = false;
-            const int myNode = named.intern(parentNode, segmentName, &created);
+            NamedChild* childRecPtr = nullptr;
+            const int myNode = named.intern(parentNode, segmentName, &created, &childRecPtr);
             NamedModule& module = named[myNode];
             named.addFile(myNode, out.path);
             module.declLine = nameToken.line;
             module.declCol = nameToken.col;
-            // 父节点登记子导出标志（父下标即节点身份，无需全名查找）
-            NamedChild& childRec = named[parentNode].children[segmentName];
+            // 父节点登记子导出标志（边记录由 intern 回带，免同键二次查找）
+            NamedChild& childRec = *childRecPtr;
             childRec.childIndex = myNode;
             const bool firstDeclaration = childRec.declaration.file.empty();
             if (firstDeclaration) childRec.declaration = locOf(nameToken);
@@ -219,20 +239,43 @@ namespace rp::modules {
                     topDeclared[segmentName] = self;
                 }
             } else {
-                size_t existing = npos;
-                {
-                    const auto child = out.declared[parent.declared].children.find(segmentName);
-                    if (child != out.declared[parent.declared].children.end()) existing = child->second.declaredIndex;
-                }
-                if (existing != npos) {
-                    self = existing;
-                    out.declared[self].line = nameToken.line;
-                    out.declared[self].col = nameToken.col;
+                // 小 fanout（深嵌套链每父至多一子项）线性扫描即可，哈希纯开销；
+                // fanout 达阈值时把已有子项一次灌入 childPos，此后该父走哈希路径（宽父防平方退化）。
+                if (out.declared[parent.declared].children.size() < 16) {
+                    DeclaredModule& parentDecl = out.declared[parent.declared];
+                    size_t pos = parentDecl.children.size();
+                    for (size_t i = 0; i < parentDecl.children.size(); ++i) {
+                        if (parentDecl.children[i].name == segmentName) { pos = i; break; }
+                    }
+                    if (pos < parentDecl.children.size()) {
+                        self = parentDecl.children[pos].declaredIndex;
+                        out.declared[self].line = nameToken.line;
+                        out.declared[self].col = nameToken.col;
+                    } else {
+                        self = out.declared.size();
+                        out.declared.push_back({segmentName, (int)parent.declared, nameToken.line, nameToken.col, {}});
+                        DeclaredModule& pd = out.declared[parent.declared];
+                        pd.children.push_back({segmentName, exported, nameToken.line, nameToken.col, self});
+                        if (pd.children.size() == 16) {
+                            for (size_t i = 0; i < pd.children.size(); ++i) {
+                                childPos.emplace(ChildPosKey{parent.declared, pd.children[i].name}, i);
+                            }
+                        }
+                    }
                 } else {
-                    self = out.declared.size();
-                    out.declared.push_back({segmentName, (int)parent.declared, nameToken.line, nameToken.col, {}});
-                    out.declared[parent.declared].children[segmentName] =
-                        {exported, nameToken.line, nameToken.col, self};
+                    const ChildPosKey key{parent.declared, segmentName};
+                    const auto found = childPos.find(key);
+                    if (found != childPos.end()) {
+                        self = out.declared[parent.declared].children[found->second].declaredIndex;
+                        out.declared[self].line = nameToken.line;
+                        out.declared[self].col = nameToken.col;
+                    } else {
+                        self = out.declared.size();
+                        out.declared.push_back({segmentName, (int)parent.declared, nameToken.line, nameToken.col, {}});
+                        childPos.emplace(key, out.declared[parent.declared].children.size());
+                        out.declared[parent.declared].children.push_back(
+                            {segmentName, exported, nameToken.line, nameToken.col, self});
+                    }
                 }
             }
             return {segmentName, self, myNode, false, currentFull.size()};
