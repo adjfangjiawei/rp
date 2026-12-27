@@ -55,8 +55,10 @@ namespace {
     }
 
     // 模块对象的 IR：本步只实现模块本身（解析/导入/预编译管线），模块代码生成待下一步接入，
-    // 每个模块先编成一个只含注释的合法空模块对象。
-    std::string moduleIr(const std::string& stem) { return "; rp 预编译模块 " + stem + "\n"; }
+    // 每个模块先编成一个只含注释的合法空模块对象。IR 文本不含模块名（注释不影响对象字节），
+    // 故空模块 IR 彼此相同，compileCachedObject 按 IR 文本去重只编一次、其余复制对象字节；
+    // 接入真实代码生成后 IR 按模块内容生成，去重自然按内容进行。
+    std::string moduleIr() { return "; rp 预编译模块\n"; }
 
     int resolveJobs(const Options& options) {
         long long jobs = options.jobs;
@@ -78,21 +80,44 @@ namespace {
 
     // 把一个模块对象编入缓存：每输出咨询锁内编译到同目录临时文件再 rename，
     // 锁内复查命中，并发双写只产出一份完整对象，半成品永不被命中。
-    void compileCachedObject(const std::string& stem, const std::filesystem::path& object, int level) {
+    void compileCachedObject(const std::string& ir, const std::filesystem::path& object, int level) {
         namespace fs = std::filesystem;
         rp::modules::FileLock lock(fs::path(object.string() + ".lock"));
         std::error_code error;
         if (fs::exists(object, error)) return;
+        // 进程内按 (IR 文本, 优化级) 去重：相同 IR 本进程已编好时复制其对象字节，
+        // 代替重复调用 LLVM 编译（空模块场景上万模块 IR 全同，冷编译由逐个编变为编一次+复制；
+        // 目标三元组由进程环境决定，同一进程内恒定）。代表对象只在其 rename 落盘后登记，
+        // 登记后内容不可变（缓存文件一经生成不再修改），故复制安全；备忘锁只短持、不嵌套
+        // 获取文件锁的反序（文件锁已在上，本函数只在此处短取备忘锁后即放）。
+        static std::mutex memoMutex;
+        static std::unordered_map<std::string, fs::path> compiledByIr;
+        const std::string memoKey = ir + "\x1f" + std::to_string(level);
+        fs::path representative;
+        {
+            std::lock_guard<std::mutex> guard(memoMutex);
+            const auto it = compiledByIr.find(memoKey);
+            if (it != compiledByIr.end()) representative = it->second;
+        }
         static std::atomic<unsigned long long> counter{0};
         const fs::path temp(object.string() + ".tmp." + std::to_string(::getpid()) + "." + std::to_string(counter.fetch_add(1)));
         try {
-            rp::backend::compile(moduleIr(stem), temp, level);
+            if (!representative.empty()) {
+                fs::copy_file(representative, temp, error);
+                if (error) throw std::runtime_error("不能复制缓存对象 " + representative.string() + "：" + error.message());
+            } else {
+                rp::backend::compile(ir, temp, level);
+            }
             fs::rename(temp, object, error);
             if (error) throw std::runtime_error("不能写入缓存对象 " + object.string() + "：" + error.message());
         } catch (...) {
             std::error_code ignored;
             fs::remove(temp, ignored);
             throw;
+        }
+        if (representative.empty()) {
+            std::lock_guard<std::mutex> guard(memoMutex);
+            compiledByIr.emplace(memoKey, object);  // 先到者为代表
         }
     }
 
@@ -181,7 +206,7 @@ namespace {
                     if (taskIndex >= tasks.size()) return;
                     const ObjectItem& item = items[tasks[taskIndex]];
                     try {
-                        compileCachedObject(item.stem, item.object, level);
+                        compileCachedObject(moduleIr(), item.object, level);
                     } catch (...) {
                         std::lock_guard<std::mutex> guard(mutex);
                         if (!failure) failure = std::current_exception();
@@ -234,7 +259,7 @@ namespace {
         }
         if (options.output.ends_with(".o")) {
             if (order.size() != 1) throw std::runtime_error("多个模块不能只编译成一个目标文件，请输出 .so 或可执行程序");
-            rp::backend::compile(moduleIr(system.file(order[0]).parsed.stem), options.output, options.level);
+            rp::backend::compile(moduleIr(), options.output, options.level);
             return 0;
         }
         const fs::path cache = rp::modules::cacheDirectory();
@@ -339,7 +364,7 @@ namespace {
         }
         if (options.output.ends_with(".o")) {
             if (items.size() != 1) throw std::runtime_error("多个模块不能只编译成一个目标文件，请输出 .so 或可执行程序");
-            rp::backend::compile(moduleIr(items[0].stem), options.output, options.level);
+            rp::backend::compile(moduleIr(), options.output, options.level);
             return 0;
         }
         buildCachedObjects(items, resolveJobs(options), options.level);
