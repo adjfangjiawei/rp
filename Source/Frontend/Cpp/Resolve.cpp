@@ -213,7 +213,88 @@ namespace rp::modules {
         }
         int targetNode = -1;
         if (!ensureNamedParts(request.parts, file.parsed.path, request.location, &targetNode)) {
-            throw Error(request.location, "找不到模块 " + dotted);
+            // 按模块导入找不到，再按函数导入试（#18 F3）：prefix 为模块路径、末段为函数名
+            std::vector<std::string> prefix(request.parts.begin(), request.parts.end() - 1);
+            const std::string& fname = request.parts.back();
+            const std::string prefixDotted = joinParts(prefix, prefix.size());
+            const std::string containing = request.segment.empty() ? file.parsed.stem : request.segment;
+            if (prefixDotted == containing) {
+                throw Error(request.location, "模块不能导入自己（" + prefixDotted + "）");
+            }
+            if (!request.segment.empty() && prefixDotted.size() < request.segment.size() &&
+                request.segment.compare(0, prefixDotted.size(), prefixDotted) == 0 && request.segment[prefixDotted.size()] == '.') {
+                throw Error(request.location, "子模块不能导入祖先模块（" + prefixDotted + "）");
+            }
+            int prefixNode = -1;
+            const bool namedPrefix = ensureNamedParts(prefix, file.parsed.path, request.location, &prefixNode);
+            if (namedPrefix) {
+                validatePublicChain(prefix, request.location, request.segment);
+                // 同段多文件时把声明了该根模块的候选文件全部加载（ensure 定位成功即停，
+                // 定义函数的那份文件可能尚未加载）；加载失败的候选跳过，最终找不到仍报错
+                const DirectoryFacts& facts = directoryFacts(directory);
+                const auto roots = scanDirectoryRoots(facts.entries, interfaceIndex);
+                const auto rit = roots.find(prefix[0]);
+                if (rit != roots.end()) {
+                    for (const std::filesystem::path& cand : rit->second) {
+                        if (cand == file.parsed.path || resolvedFiles.count(cand)) continue;
+                        try {
+                            loadParsed(canonical(cand), request.location, cand.lexically_normal().string());
+                        } catch (const Error&) {
+                        }
+                    }
+                }
+                pending.deps = collectNamedFiles(prefixNode, file);
+            } else if (prefix.size() == 1) {
+                // 文件模块：已加载同名文件优先，否则同目录 <stem>.rp
+                const auto stemIt = loadedByStem.find(prefix[0]);
+                if (stemIt != loadedByStem.end()) {
+                    pending.deps = {stemIt->second};
+                } else if (directoryFileNames(directory).count(prefix[0] + ".rp")) {
+                    const std::filesystem::path cand = canonical(directory / (prefix[0] + ".rp"));
+                    loadParsed(cand, request.location, cand.lexically_normal().string());
+                    pending.deps = {cand};
+                }
+            }
+            // 找定义：段落函数优先于同名文件顶层函数（文件模块）
+            int foundFile = -1, foundFunc = -1;
+            for (int pass = 0; pass < 2 && foundFile < 0; ++pass) {
+                for (int fid2 = 0; fid2 < (int)filePaths_.size() && foundFile < 0; ++fid2) {
+                    const ParsedFile& pf = resolvedFiles.at(filePaths_[(size_t)fid2]).parsed;
+                    for (int fi2 = 0; fi2 < (int)pf.functions.size(); ++fi2) {
+                        const FunctionDecl& fn = pf.functions[(size_t)fi2];
+                        if (fn.parentFunc >= 0 || fn.name != fname) continue;
+                        const bool hit = pass == 0 ? (namedPrefix && fn.segment == prefixDotted)
+                                                   : (prefix.size() == 1 && fn.segment.empty() && pf.stem == prefix[0]);
+                        if (hit) {
+                            foundFile = fid2;
+                            foundFunc = fi2;
+                        }
+                    }
+                }
+            }
+            if (foundFile < 0) {
+                throw Error(request.location, "找不到模块 " + dotted);
+            }
+            const FunctionDecl& fn = resolvedFiles.at(filePaths_[(size_t)foundFile]).parsed.functions[(size_t)foundFunc];
+            if (!fn.exported) {
+                throw Error(request.location, "模块 '" + prefixDotted + "' 中没有公有的函数 '" + fname + "'，不能导入（声明在 " +
+                                                  describeLocation(fn.location) + "）");
+            }
+            const std::filesystem::path& foundPath = filePaths_[(size_t)foundFile];
+            if (std::find(pending.deps.begin(), pending.deps.end(), foundPath) == pending.deps.end()) {
+                pending.deps.push_back(foundPath);
+            }
+            pending.targetName = prefixDotted;
+            pending.binding = {false, true, foundFile, -1, foundFunc};
+            pending.bindName = request.bindName.empty() ? fname : request.bindName;
+            pending.deps.erase(std::remove(pending.deps.begin(), pending.deps.end(), file.parsed.path), pending.deps.end());
+            if (pending.deps.empty()) {
+                finishImport(file, pending, request.location);
+                return true;
+            }
+            depCanon = pending.deps.front();
+            depLocation = request.location;
+            return false;
         }
         validatePublicChain(request.parts, request.location, request.segment);
         pending.targetName = dotted;
