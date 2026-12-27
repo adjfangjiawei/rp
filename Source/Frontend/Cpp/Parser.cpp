@@ -14,8 +14,15 @@ namespace rp::modules {
 
     class Parser {
       public:
-        Parser(const std::vector<Token>& tokens, ParsedFile& out, NamedRegistry& named)
-            : tokens(tokens), out(out), named(named) {}
+        Parser(const std::vector<Token>& tokens, ParsedFile& out, NamedRegistry& named, const std::string& fileDisplay)
+            : tokens(tokens), out(out), named(named), fileDisplay(&fileDisplay) {
+            // 只对大文件预留：小文件逐个预留的容量会被 ParsedFile 长驻内存放大（chain 十万文件实测虚增百 MB）
+            if (tokens.size() > 4096) {
+                const size_t declReserve = tokens.size() / 4 + 16;
+                out.declared.reserve(declReserve);
+                named.reserveForAdditional(declReserve);
+            }
+        }
 
         void parse() {
             stack.push_back({"", npos, -1, false, 0});
@@ -68,6 +75,7 @@ namespace rp::modules {
         const std::vector<Token>& tokens;
         ParsedFile& out;
         NamedRegistry& named;
+        const std::string* fileDisplay;  // 整文件同一显示名（原每 token 的 file 指针收敛于此）
         std::map<std::string, size_t> topDeclared;  // 顶层 module 名 -> out.declared 下标（重复顶层声明复用同一记录）
         // （父声明下标，子段名）-> 该父 children 向量中的位置：解析期按名定位重开的子块，
         // 免 children 向量线性找（宽父声明万级子项时退化平方）；收尾排序后即弃。
@@ -99,8 +107,8 @@ namespace rp::modules {
         Token take() { return tokens[pos++]; }
         bool isSymbol(const char* s, size_t k = 0) const { return peek(k).kind == Token::Symbol && peek(k).text == s; }
         bool isWord(const char* s, size_t k = 0) const { return peek(k).kind == Token::Word && peek(k).text == s; }
-        // Token 只存行列与 display 指针(视图): 需要落盘的 Location 在此物化拷贝
-        static Location locOf(const Token& token) { return Location{*token.file, token.line, token.col}; }
+        // Token 只存行列(视图): 需要落盘的 Location 在此物化拷贝显示名
+        Location locOf(const Token& token) const { return Location{*fileDisplay, token.line, token.col}; }
         [[noreturn]] void fail(const Location& at, const std::string& message) const { throw Error(at, message); }
         void expectSymbol(const char* s) {
             if (!isSymbol(s)) fail(locOf(peek()), std::string("应为 '") + s + "'");
@@ -285,8 +293,8 @@ namespace rp::modules {
 
     }  // namespace
 
-    void parseModuleFile(const std::vector<Token>& tokens, ParsedFile& out, NamedRegistry& named) {
-        Parser(tokens, out, named).parse();
+    void parseModuleFile(const std::vector<Token>& tokens, ParsedFile& out, NamedRegistry& named, const std::string& display) {
+        Parser(tokens, out, named, display).parse();
     }
 
 }  // namespace rp::modules

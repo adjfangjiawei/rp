@@ -21,7 +21,7 @@ namespace rp::modules {
 
     }  // namespace
 
-    std::vector<Token> tokenize(const std::string& source, const std::string& display) {
+    std::vector<Token> tokenize(const std::string& source) {
         std::vector<Token> tokens;
         const size_t n = source.size();
         tokens.reserve(n / 6 + 16);
@@ -39,7 +39,6 @@ namespace rp::modules {
             if (c == ' ' || c == '\t' || c == '\r') { ++i; ++col; spaced = true; continue; }
             if (c == '\n') { ++i; ++line; col = 1; spaced = true; continue; }
             Token token;
-            token.file = &display;
             token.line = line;
             token.col = col;
             token.spaced = spaced;
@@ -90,11 +89,92 @@ namespace rp::modules {
         }
         Token end;
         end.kind = Token::End;
-        end.file = &display;
         end.line = line;
         end.col = col;
         tokens.push_back(end);
         return tokens;
     }
+
+    std::set<std::string> peekTopLevelRoots(const std::string& source) {
+        // 单遍流式扫描（不物化 token 流）：分词规则与 tokenize 逐项一致（空白/箭头/引号字符串
+        // 跳过含转义与未闭合到换行/词起始与续接/单码点符号），只识别深度 0 的 `module 名 {`
+        // 并流式跟踪花括号深度。旧实现整文件 tokenize 后回扫（深/大文件每 token 一份 Token
+        // + 向量分配），目录冷发现时对每个候选文件全量执行一遍。
+        std::set<std::string> roots;
+        const size_t n = source.size();
+        size_t i = 0;
+        struct ScanTok {
+            int kind;  // 0 Word 1 Symbol 2 String
+            std::string_view text;
+        };
+        const auto nextTok = [&]() -> ScanTok {
+            while (i < n) {
+                const unsigned char c = static_cast<unsigned char>(source[i]);
+                if (c == ' ' || c == '\t' || c == '\r' || c == '\n') { ++i; continue; }
+                const bool arrow = c == 0xE2 && i + 2 < n && static_cast<unsigned char>(source[i + 1]) == 0x86 &&
+                                   (static_cast<unsigned char>(source[i + 2]) == 0x91 || static_cast<unsigned char>(source[i + 2]) == 0x93);
+                if (arrow) {
+                    ScanTok tok{1, std::string_view(source).substr(i, 3)};
+                    i += 3;
+                    return tok;
+                }
+                if (c == '"') {
+                    ++i;  // 开引号
+                    const size_t begin = i;
+                    bool closed = false;
+                    while (i < n) {
+                        const char ch = source[i];
+                        if (ch == '\n') break;
+                        if (ch == '\\' && i + 1 < n && source[i + 1] != '\n') {
+                            i += 1 + (size_t)codepointLength(static_cast<unsigned char>(source[i + 1]));
+                            continue;
+                        }
+                        if (ch == '"') { closed = true; break; }
+                        i += (size_t)codepointLength(static_cast<unsigned char>(ch));
+                    }
+                    ScanTok tok{2, std::string_view(source).substr(begin, i - begin)};
+                    if (closed) ++i;  // 闭引号
+                    return tok;
+                }
+                if (c >= 0x80 || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_') {
+                    const size_t begin = i;
+                    while (i < n && isWordCodepoint(source, i)) {
+                        i += (size_t)codepointLength(static_cast<unsigned char>(source[i]));
+                    }
+                    return {0, std::string_view(source).substr(begin, i - begin)};
+                }
+                const size_t len = (size_t)codepointLength(c);
+                ScanTok tok{1, std::string_view(source).substr(i, len)};
+                i += len;
+                return tok;
+            }
+            return {-1, {}};
+        };
+        // 最近三 token 环形窗口：第 k 个 token 到达时，模式 `(k-2)=module (k-1)=名 k={` 恰好齐备，
+        // 其深度取 (k-2) 入窗时的深度（与旧回扫在 module 处所取深度一致）；窗口外 token 不再需要。
+        ScanTok ring[3];
+        int ringDepth[3] = {0, 0, 0};
+        size_t idx = 0;
+        int depth = 0;
+        while (true) {
+            const ScanTok tok = nextTok();
+            if (tok.kind < 0) break;
+            if (idx >= 2) {
+                const ScanTok& m = ring[(idx - 2) % 3];
+                const ScanTok& nm = ring[(idx - 1) % 3];
+                if (m.kind == 0 && m.text == "module" && ringDepth[(idx - 2) % 3] == 0 &&
+                    nm.kind == 0 && tok.kind == 1 && tok.text == "{") {
+                    roots.insert(std::string(nm.text));
+                }
+            }
+            ring[idx % 3] = tok;
+            ringDepth[idx % 3] = depth;
+            if (tok.kind == 1 && tok.text == "{") ++depth;
+            if (tok.kind == 1 && tok.text == "}" && depth > 0) --depth;
+            ++idx;
+        }
+        return roots;
+    }
+
 
 }  // namespace rp::modules

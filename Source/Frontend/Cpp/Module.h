@@ -75,13 +75,14 @@ namespace rp::modules {
         size_t nameChunkCap = 0;
         // 本次加载期间新建/补全的边键轨迹（loadParsed 起始清空）：注册回滚按此精确摘边（见 System::loadParsed）
         std::vector<ChildKey> loadTrail;
+        size_t generation = 0;  // 登记表变更计数（建节点/加文件/回滚递增）：点分重复导入短路缓存的失效判据
         // 占位条目(childIndex>=0 但 declaration 尚未落盘)表示"节点已建、导出标志未合并",
         // 合并冲突判断以 declaration 是否已落盘为准(见 mergeChildModule), 与旧 try_emplace 语义等价。
 
         NamedRegistry() { reset(); }
         void reset() {
             nodes.clear(); segments.clear(); parents.clear();
-            edges.clear(); nameChunks.clear(); nameChunkUsed = 0; nameChunkCap = 0; loadTrail.clear();
+            edges.clear(); nameChunks.clear(); nameChunkUsed = 0; nameChunkCap = 0; loadTrail.clear(); generation = 0;
             nodes.emplace_back(); segments.emplace_back(); parents.push_back(-1);
         }
         // 段名入池：竞技场顺序追加，返回稳定视图
@@ -100,18 +101,20 @@ namespace rp::modules {
         // 取/建（父, 段名）节点；created 非空时回填是否新建，edgeOut 非空时回带边记录
         // （调用方免对同键二次查找；unordered_map 元素引用跨扩容稳定）。已有占位边则原地补下标保其余字段。
         int intern(int parent, const std::string& segment, bool* created = nullptr, NamedChild** edgeOut = nullptr) {
-            auto it = edges.find(ChildKey{parent, std::string_view(segment)});
-            if (it != edges.end() && it->second.childIndex >= 0) {
+            // 先入池拿稳定视图再单次 try_emplace（旧 find+emplace 对同键哈希两遍）；
+            // 命中完成边时池中多落一份未被引用过的名字节（以总调用名长为界），换一次哈希探查。
+            const std::string_view pooled = internName(segment);
+            auto [it, inserted] = edges.try_emplace(ChildKey{parent, pooled}, NamedChild{});
+            if (!inserted && it->second.childIndex >= 0) {
                 if (edgeOut) *edgeOut = &it->second;
                 if (created) *created = false;
                 return it->second.childIndex;
             }
             const int idx = (int)segments.size();
-            const std::string_view pooled = internName(segment);
             segments.push_back(pooled);
             parents.push_back(parent);
             nodes.emplace_back();
-            if (it == edges.end()) it = edges.emplace(ChildKey{parent, pooled}, NamedChild{}).first;
+            ++generation;
             loadTrail.push_back(it->first);
             it->second.childIndex = idx;
             if (edgeOut) *edgeOut = &it->second;
@@ -120,13 +123,10 @@ namespace rp::modules {
         }
         // 取/建（父, 段名）边记录（旧 children[name] 语义：缺则建默认记录）
         NamedChild& childSlot(int parent, const std::string& segment) {
-            const auto key = ChildKey{parent, std::string_view(segment)};
-            auto it = edges.find(key);
-            if (it != edges.end()) return it->second;
             const std::string_view pooled = internName(segment);
-            const ChildKey pooledKey{parent, pooled};
-            loadTrail.push_back(pooledKey);
-            return edges.emplace(pooledKey, NamedChild{}).first->second;
+            auto [it, inserted] = edges.try_emplace(ChildKey{parent, pooled}, NamedChild{});
+            if (inserted) loadTrail.push_back(it->first);
+            return it->second;
         }
         // 只查边，缺失返回 nullptr（校验/收集/回滚用）
         const NamedChild* childEdge(int parent, std::string_view segment) const {
@@ -167,8 +167,17 @@ namespace rp::modules {
             std::vector<std::filesystem::path>& files = nodes[(size_t)index].files;
             if (!files.empty() && files.back() == file) return;
             files.push_back(file);
+            ++generation;
         }
         size_t size() const { return nodes.size(); }
+        // 解析前按 token 量级预留节点/边容量：免向量倍增拷贝整表与哈希表反复扩桶
+        //（容量对输出不可见；多次调用按增量追加的语义，总预留以实际声明量级为界）
+        void reserveForAdditional(size_t count) {
+            nodes.reserve(nodes.size() + count);
+            segments.reserve(segments.size() + count);
+            parents.reserve(parents.size() + count);
+            edges.reserve(edges.size() + count);
+        }
         bool emptyNode(int index) const { return nodes[(size_t)index].files.empty(); }
         bool count(int index) const { return index >= 0 && (size_t)index < nodes.size(); }
         NamedModule& operator[](int index) { return nodes[(size_t)index]; }
@@ -274,12 +283,22 @@ namespace rp::modules {
         bool operator==(const Binding& o) const { return named == o.named && file == o.file && nodeIndex == o.nodeIndex; }
     };
 
+    struct BindingKeyHash {
+        size_t operator()(const std::pair<std::string, std::string>& key) const {
+            const size_t h1 = std::hash<std::string>{}(key.first);
+            const size_t h2 = std::hash<std::string>{}(key.second);
+            return h1 ^ (h2 + 0x9e3779b9u + (h1 << 6) + (h1 >> 2));
+        }
+    };
+
     struct ResolvedFile {
         ParsedFile parsed;
         std::unordered_map<int, size_t> attachedCounts;  // 命名节点下标 -> 本文件已收集进 directDeps 的该节点文件数(collectNamedFiles 增量游标)
-        std::map<std::pair<std::string, std::string>, Binding> bindings;  // (段落, 名字) -> 绑定：只在所在文件段落有效
-        std::set<std::pair<std::string, std::string>> removed;            // 被 unimport 整体失效的 (段落, 名字)
-        std::set<std::pair<std::string, std::string>> removedPaths;       // 被 unimport 失效的 (段落, 全名)
+        // 绑定按 (段落, 名字) 键控只在本文件有效；完全图下每文件数百条绑定，
+        // std::map 逐条红黑查找（字符串比较）是 finishImport 的可见热点，改哈希容器（无序不影响任何输出：绑定从不被迭代导出）
+        std::unordered_map<std::pair<std::string, std::string>, Binding, BindingKeyHash> bindings;
+        std::unordered_set<std::pair<std::string, std::string>, BindingKeyHash> removed;       // 被 unimport 整体失效的 (段落, 名字)
+        std::unordered_set<std::pair<std::string, std::string>, BindingKeyHash> removedPaths;  // 被 unimport 失效的 (段落, 全名)
     };
 
     class System {
@@ -335,6 +354,16 @@ namespace rp::modules {
         std::vector<ImportEdge> importEdges;
         int graphModuleNode(const std::string& full);
         int graphFileNode(const std::filesystem::path& path);
+        // recordImportEdges 单条缓存：同文件连续导入的来源/落点/段落节点反复命中，免长路径/长全名哈希
+        std::filesystem::path graphMemoFromPath;
+        int graphMemoFromNode = -1;
+        std::filesystem::path graphMemoAtPath;
+        int graphMemoAtNode = -1;
+        std::string graphMemoSegment;
+        int graphMemoSegmentNode = -1;
+        int graphFileNodeMemo(const std::filesystem::path& path);
+        int graphFileNodeMemoAt(const std::filesystem::path& path);
+        int graphModuleNodeMemo(const std::string& full);
 
         std::filesystem::path canonical(const std::filesystem::path& path) const;
         ResolvedFile& loadParsed(const std::filesystem::path& canonicalPath, const Location& location, const std::string& display);
@@ -350,6 +379,10 @@ namespace rp::modules {
             std::vector<std::filesystem::path> deps;
             size_t depIndex = 0;                // 续跑时下一个待 resolve 的依赖下标
         };
+        // 点分命名导入完成缓存（键=文件路径\0段落\0绑定名\0目标全名，值=完成时的 pending 与登记表代际）：
+        // 重复导入在代际未变时直接复用首次绑定完成（见 finishImport 存储、processImportStep 命中），
+        // 代际一变（期间有新文件加载/登记）即整条失效重走全路径，保证收集/绑定结果不变。
+        std::unordered_map<std::string, std::pair<ImportPending, size_t>> dottedImportCache;
         // 返回 true 表示本条 import 已完成；false 表示依赖已 loadParsed、
         // 路径与位置已写入 depCanon/depLocation，待子帧 resolve 完成后续跑。
         bool processImportStep(ResolvedFile& file, const ImportRequest& request, ImportPending& pending,
@@ -362,9 +395,10 @@ namespace rp::modules {
         // 文件图 SCC 凝聚整体算键（cacheKey 首次调用触发）：单例 SCC 沿用旧递归公式，文件环走凝聚键
         void computeAllKeys();
         void processUnimport(ResolvedFile& file, const UnimportRequest& request);
-        bool ensureNamed(const std::string& dotted, const std::filesystem::path& fromFile, const Location& location);
+        // 按已切分的段名向量定位/加载命名模块（免全名字符串拆分往返）；nodeOut 非空时回带节点下标
+        bool ensureNamedParts(const std::vector<std::string>& parts, const std::filesystem::path& fromFile, const Location& location, int* nodeOut = nullptr);
         void validatePublicChain(const std::vector<std::string>& parts, const Location& location, const std::string& segment) const;
-        std::vector<std::filesystem::path> collectNamedFiles(const std::vector<std::string>& parts, ResolvedFile& importer);
+        std::vector<std::filesystem::path> collectNamedFiles(int targetNode, ResolvedFile& importer);
         void attachModuleFile(const std::string& dotted, const std::filesystem::path& file);
         void ensureInterfaceIndexLoaded();
         void persistInterfaceIndex();

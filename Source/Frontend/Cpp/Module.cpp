@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <chrono>
 #include <atomic>
 #include <cerrno>
 #include <cstdint>
@@ -205,7 +206,9 @@ namespace rp::modules {
 
         void appendHex64(std::string& out, uint64_t value) {
             static const char* const hexDigits = "0123456789abcdef";
-            for (int shift = 60; shift >= 0; shift -= 4) out += hexDigits[(value >> shift) & 0xFULL];
+            char buffer[16];
+            for (int i = 0; i < 16; ++i) buffer[i] = hexDigits[(value >> (60 - 4 * i)) & 0xFULL];
+            out.append(buffer, 16);
         }
 
         // 接口序列化：记录按需重建两遍(先算长度/校验与索引偏移, 后写入正文), 输出字节与旧实现逐字一致,
@@ -289,14 +292,33 @@ namespace rp::modules {
             std::vector<uint64_t> checksums;
             recordSizes.reserve(recordCount);
             checksums.reserve(recordCount);
-            size_t recordsBytes = 0;
+            // 记录正文单遍建成（旧实现第二遍逐条 buildRecord 重拼进 text，正文构建成本付两遍）：
+            // 先算尺寸/校验并把正文顺序落入 recordsText，偏移不动点只用尺寸做算术，最后拼装落盘。
+            size_t estimate = 0;
+            for (const DeclaredModule& decl : parsed.declared) {
+                estimate += 28 + decl.segment.size();
+                for (const DeclaredChild& child : decl.children) estimate += child.name.size() + 14;
+            }
+            for (const Action& action : parsed.actions) {
+                estimate += 40;
+                if (action.isImport) {
+                    for (const std::string& part : action.import.parts) estimate += part.size() + 1;
+                    estimate += action.import.path.size() + action.import.bindName.size() + action.import.segment.size();
+                } else {
+                    for (const std::string& part : action.unimport.parts) estimate += part.size() + 1;
+                    estimate += action.unimport.segment.size();
+                }
+            }
+            std::string recordsText;
+            recordsText.reserve(estimate);
             for (size_t i = 0; i < recordCount; ++i) {
                 buildRecord(i, scratch);
                 recordSizes.push_back(scratch.size());
-                recordsBytes += scratch.size() + 1;
                 uint64_t h = fnvMix(14695981039346656037ULL, scratch);
                 h = fnvMix(h, "\n");
                 checksums.push_back(h);
+                recordsText += scratch;
+                recordsText += '\n';
             }
 
             std::string header = "rp-module-interface 7\nconfig ";
@@ -322,21 +344,21 @@ namespace rp::modules {
                 return 7 + digits10(num) + 1 + digits10(offset) + 1 + digits10(recordSizes[i] + 1) + 1 + 16 + 1;
             };
             std::vector<uint64_t> offsets(recordCount, 0);
+            std::vector<uint64_t> nextOffsets(recordCount, 0);
             for (int iteration = 0; iteration < 32; ++iteration) {
                 uint64_t position = header.size() + checksumLine.size() + recordsLine.size();
                 for (size_t i = 0; i < recordCount; ++i) position += indexLineLength(i, offsets[i]);
-                std::vector<uint64_t> next(recordCount, 0);
                 uint64_t current = position;
                 for (size_t i = 0; i < recordCount; ++i) {
-                    next[i] = current;
+                    nextOffsets[i] = current;
                     current += recordSizes[i] + 1;
                 }
-                if (next == offsets) break;
-                offsets = next;
+                if (nextOffsets == offsets) break;
+                offsets.swap(nextOffsets);
             }
 
             std::string text;
-            text.reserve(header.size() + checksumLine.size() + recordsLine.size() + recordsBytes + recordCount * 40);
+            text.reserve(header.size() + checksumLine.size() + recordsLine.size() + recordsText.size() + recordCount * 40);
             text += header;
             for (size_t i = 0; i < recordCount; ++i) {
                 text += i < moduleCount ? "module " : "action ";
@@ -355,17 +377,13 @@ namespace rp::modules {
             appendHex64(text, indexHash);
             text += '\n';
             text += recordsLine;
-            for (size_t i = 0; i < recordCount; ++i) {
-                buildRecord(i, scratch);
-                text += scratch;
-                text += '\n';
-            }
+            text += recordsText;
             return text;
         }
 
         // 接口读取（mmap）：文件映射后按头→索引→记录三阶段在视图上前进，
         // 记录只按索引偏移取其字节范围并逐条校验；未被索引的字节不触碰（由 OS 按页换入）。
-        bool readInterface(const std::filesystem::path& path, InterfaceData& data) {
+        bool readInterface(const std::filesystem::path& path, InterfaceData& data, bool modulesOnly = false) {
             const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
             if (fd < 0) return false;
             struct stat info {};
@@ -516,11 +534,12 @@ namespace rp::modules {
                 line = nextLine();
                 if (line != "records") return false;
                 data.modules.reserve(entries.size());
-                data.actions.reserve(entries.size());
+                if (!modulesOnly) data.actions.reserve(entries.size());
                 for (const IndexEntry& entry : entries) {  // 阶段三：按索引偏移读记录字节并验每条校验
                     if (entry.offset > size || entry.length > size - (size_t)entry.offset) return false;
                     const std::string_view record = whole.substr((size_t)entry.offset, (size_t)entry.length);
                     if (fnvMix(14695981039346656037ULL, record) != entry.checksum) return false;
+                    if (!entry.module && modulesOnly) continue;  // 只需声明时跳过动作记录物化（逐条校验仍做）
                     const auto t = splitTokens(record);
                     if (entry.module) {
                         if (t.count != 6 || t[0] != "module") return false;
@@ -667,6 +686,47 @@ namespace rp::modules {
             }
         }
 
+
+        // 缓存剪枝（按闲置时长）：接口文件名由 (内容哈希,stem) 派生，内容变更后的旧接口成孤儿，
+        // 长期运行下缓存目录只增不减。落盘轮次结束时扫一遍：未被现行索引引用、且在
+        // RP_MODULE_CACHE_PRUNE_DAYS 天（默认 30，<=0 关闭）内未被写过的 .rpmod 删除。
+        // 只在本次运行索引规模达阈值的轮次执行（小运行不为大缓存目录付扫描成本）；
+        // 年龄阈值同时保护并发进程刚写出、尚未进索引的文件。任何失败一律吞掉，绝不影响编译。
+        void pruneStaleInterfaces(size_t indexSize, const std::map<std::string, CacheIndexEntry>* loadedIndex) {
+            try {
+                if (indexSize < 256) return;
+                long days = 30;
+                if (const char* env = std::getenv("RP_MODULE_CACHE_PRUNE_DAYS"); env && *env) {
+                    char* end = nullptr;
+                    days = std::strtol(env, &end, 10);
+                    if (end == env) days = 30;
+                }
+                if (days <= 0) return;
+                if (days > 36500) days = 36500;
+                const std::filesystem::path dir = configCacheDir();
+                std::unordered_set<std::string> referenced;
+                // 索引已完整加载在内存时引用集即内存映射（免落盘后回读解析整份 index.tsv）；
+                // 未加载才回读（writeIndex 已把本轮条目合并落盘，回读结果即当前引用集）
+                const std::map<std::string, CacheIndexEntry> fresh = loadedIndex ? *loadedIndex : readIndex(dir / "index.tsv");
+                for (const auto& entry : fresh) {
+                    referenced.insert(interfaceFileName(entry.second.content, std::filesystem::path(entry.first).stem().string()));
+                }
+                const auto cutoff = std::filesystem::file_time_type::clock::now() - std::chrono::hours(24 * days);
+                std::error_code error;
+                for (const std::filesystem::directory_entry& item : std::filesystem::directory_iterator(dir, error)) {
+                    const std::filesystem::path& path = item.path();
+                    if (path.extension() != ".rpmod") continue;
+                    if (referenced.count(path.filename().string())) continue;
+                    std::error_code timeError;
+                    const auto written = std::filesystem::last_write_time(path, timeError);
+                    if (timeError || written >= cutoff) continue;
+                    std::error_code removeError;
+                    std::filesystem::remove(path, removeError);
+                }
+            } catch (...) {
+            }
+        }
+
         // ---- 目录指纹与持久发现映射 ----
         // 指纹只用 stat（文件名+size+mtime），不读文件内容。指纹不变时直接用持久映射
         // （根名->声明文件）定位候选，不重扫目录、不 peek；指纹变化才重扫，且只 peek 模块声明行。
@@ -707,22 +767,6 @@ namespace rp::modules {
             return fnvHex(hash);
         }
 
-        // 只 peek 顶层 module 声明的名字（嵌套 module 的根名取最外层），不做语法解析
-        std::set<std::string> peekTopLevelRoots(const std::string& source, const std::string& display) {
-            std::set<std::string> roots;
-            const std::vector<Token> tokens = tokenize(source, display);
-            int depth = 0;
-            for (size_t i = 0; i < tokens.size(); ++i) {
-                const Token& token = tokens[i];
-                if (token.kind == Token::Word && token.text == "module" && depth == 0 && i + 2 < tokens.size() &&
-                    tokens[i + 1].kind == Token::Word && tokens[i + 2].kind == Token::Symbol && tokens[i + 2].text == "{") {
-                    roots.insert(std::string(tokens[i + 1].text));
-                }
-                if (token.kind == Token::Symbol && token.text == "{") ++depth;
-                if (token.kind == Token::Symbol && token.text == "}" && depth > 0) --depth;
-            }
-            return roots;
-        }
 
 
         std::map<std::filesystem::path, DirectoryMap> readDirectoryMapsFile() {
@@ -794,13 +838,13 @@ namespace rp::modules {
             std::set<std::string> names;
             std::string source;
             if (readTextFile(entry, source)) {
-                names = peekTopLevelRoots(source, entry.lexically_normal().string());
+                names = peekTopLevelRoots(source);
             } else {
                 // 源码不可读时用已索引接口的模块段作提示，实际加载由 loadParsed 校验
                 const auto idx = interfaceIndex.find(key.string());
                 if (idx != interfaceIndex.end()) {
                     InterfaceData data;
-                    if (readInterface(configCacheDir() / interfaceFileName(idx->second.content, key.stem().string()), data) && data.stem == key.stem().string()) {
+                    if (readInterface(configCacheDir() / interfaceFileName(idx->second.content, key.stem().string()), data, true) && data.stem == key.stem().string()) {
                         for (const NamedDecl& decl : data.modules) {
                             if (decl.parent < 0 && !decl.segment.empty()) names.insert(decl.segment);
                         }
@@ -1023,6 +1067,7 @@ namespace rp::modules {
         const size_t registryBefore = named_.size();
         named_.beginLoad();  // 回滚轨迹自本次加载起算（新建/补全的边记入 loadTrail）
         const auto rollbackRegistration = [&]() {
+            ++named_.generation;  // 登记虽回滚，代际只增不减（短路缓存至多多失效一次，保守）
             for (const auto& key : named_.loadEdges()) {
                 const NamedChild* edge = named_.childEdge(key.parent, key.name);
                 if (!edge) continue;
@@ -1046,7 +1091,7 @@ namespace rp::modules {
         };
         if (hit) {
             loaded.parsed.contentHash = hitHash;
-            loaded.parsed.actions = data.actions;
+            loaded.parsed.actions = std::move(data.actions);  // data.modules 后续仍用，actions 只此一处消费，移动免一份深拷贝
             for (auto& action : loaded.parsed.actions) {
                 Location& loc = action.isImport ? action.import.location : action.unimport.location;
                 loc.file = display;
@@ -1089,9 +1134,9 @@ namespace rp::modules {
             }
         } else {
             loaded.parsed.contentHash = contentHash;
-            const std::vector<Token> tokens = tokenize(source, display);
+            const std::vector<Token> tokens = tokenize(source);
             try {
-                parseModuleFile(tokens, loaded.parsed, named_);
+                parseModuleFile(tokens, loaded.parsed, named_, display);
             } catch (...) {
                 rollbackRegistration();
                 throw;
@@ -1127,11 +1172,11 @@ namespace rp::modules {
         named_.addFile(cur, file);
     }
 
-    bool System::ensureNamed(const std::string& dotted, const std::filesystem::path& fromFile, const Location& location) {
-        const std::vector<std::string> parts = splitDotted(dotted);
-        // 命令行文件已在 addArgumentFile 时全部加载并按名登记, 上面 lookup 未命中即不在其中;
+    bool System::ensureNamedParts(const std::vector<std::string>& parts, const std::filesystem::path& fromFile, const Location& location, int* nodeOut) {
+        // 命令行文件已在 addArgumentFile 时全部加载并按名登记, 首行 lookup 未命中即不在其中;
         // 以下按路径与同目录发现查找, 一律按模块名, 与命令行顺序无关。
-        if (named_.lookup(parts) >= 0) return true;
+        const int found = named_.lookup(parts);
+        if (found >= 0) { if (nodeOut) *nodeOut = found; return true; }
         std::error_code error;
         const std::filesystem::path directory = fromFile.parent_path();
         std::filesystem::path leaf;
@@ -1143,7 +1188,8 @@ namespace rp::modules {
             if (!std::filesystem::is_regular_file(candidate, error)) continue;
             const std::filesystem::path canon = canonical(candidate);
             loadParsed(canon, location, candidate.lexically_normal().string());
-            if (named_.lookup(parts) >= 0) return true;
+            const int foundAtCandidate = named_.lookup(parts);
+            if (foundAtCandidate >= 0) { if (nodeOut) *nodeOut = foundAtCandidate; return true; }
             if (candidate.stem().string() == parts.back()) { leaf = canon; haveLeaf = true; }
         }
         std::optional<Error> failure;
@@ -1189,12 +1235,13 @@ namespace rp::modules {
             const auto rit = mapped->second.roots.find(parts[0]);
             if (rit == mapped->second.roots.end()) {
                 if (haveLeaf) {
-                    attachModuleFile(dotted, leaf);
+                    attachModuleFile(joinParts(parts, parts.size()), leaf);
+                    if (nodeOut) *nodeOut = named_.lookup(parts);
                     return true;
                 }
                 return false;
             }
-            if (tryFiles(rit->second, mapped->second.rootCursors[parts[0]])) return true;
+            if (tryFiles(rit->second, mapped->second.rootCursors[parts[0]])) { if (nodeOut) *nodeOut = named_.lookup(parts); return true; }
             directoryMaps.erase(mapped);  // 映射与实际不符（如 stat 未变的内容替换）：作废后重扫一次
         }
         if (!rebuilt) {
@@ -1206,12 +1253,14 @@ namespace rp::modules {
             persistDirectoryMaps();
             const auto rit = directoryMaps[dirKey].roots.find(parts[0]);
             if (rit != directoryMaps[dirKey].roots.end()) {
-                if (tryFiles(rit->second, directoryMaps[dirKey].rootCursors[parts[0]])) return true;
+                if (tryFiles(rit->second, directoryMaps[dirKey].rootCursors[parts[0]])) { if (nodeOut) *nodeOut = named_.lookup(parts); return true; }
             }
         }
-        if (named_.lookup(parts) >= 0) return true;
+        const int foundAfterDiscovery = named_.lookup(parts);
+        if (foundAfterDiscovery >= 0) { if (nodeOut) *nodeOut = foundAfterDiscovery; return true; }
         if (haveLeaf) {
-            attachModuleFile(dotted, leaf);
+            attachModuleFile(joinParts(parts, parts.size()), leaf);
+            if (nodeOut) *nodeOut = named_.lookup(parts);
             return true;
         }
         if (failure) throw *failure;
@@ -1261,20 +1310,21 @@ namespace rp::modules {
         }
     }
 
-    std::vector<std::filesystem::path> System::collectNamedFiles(const std::vector<std::string>& parts, ResolvedFile& importer) {
+    std::vector<std::filesystem::path> System::collectNamedFiles(int targetNode, ResolvedFile& importer) {
         // 按收集方在每个前缀节点的已收集计数(游标)增量返回新文件: 同根数万文件、每文件一个子模块时,
         // 旧实现每条 import 重新枚举根节点全部文件并逐个哈希探查已加载表 + 向量拷贝, 总量
         // O(导入数 x 根文件数) 平方膨胀(same_root 20000 实测逾 300s); 增量后每对(节点,文件)的
         // 收集方拷贝只发生一次。每块按路径排序后拼接: 与旧"全量排序集逐条去重"首现顺序一致
         // (新文件在当日排序全集中的相对序即块内排序序)，directDeps/cacheKey/linkOrder 输出不变。
         // 跨前缀交叠去重仍由 finishImport 的 directDepsSet 完成。
-        // 节点行走：逐层 intern 表查子下标，不拼前缀全名（深路径省 O(深度^2) 拼接）。
+        // 节点行走：沿 parents 链上溯按根→目标序收集（与旧逐段行走块序一致，调用方保证目标链
+        // 完整存在），全程数组读不做哈希探查（深路径下旧行走每步一 (父,段名) 哈希）。
         std::vector<std::filesystem::path> result;
-        int cur = 0;
-        for (const std::string& part : parts) {
-            const NamedChild* edge = named_.childEdge(cur, part);
-            if (!edge || edge->childIndex < 0) break;
-            cur = edge->childIndex;
+        if (targetNode <= 0) return result;
+        std::vector<int> chain;
+        for (int cur = targetNode; cur > 0; cur = named_.parents[(size_t)cur]) chain.push_back(cur);
+        for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
+            const int cur = *it;
             const NamedModule& node = named_[cur];
             size_t& attached = importer.attachedCounts[cur];
             if (attached < node.files.size()) {
@@ -1304,6 +1354,15 @@ namespace rp::modules {
         file.bindings[key] = pending.binding;
         file.removed.erase(key);
         recordImportEdges(file.parsed.path, pending, location);
+        // 点分命名导入（目标全名含至少两段）完成登记：登记表代际未变时的重复导入可直接复用
+        //（重复的边已在首条登记、依赖已在 directDepsSet 中，过程等价见 processImportStep）。
+        if (pending.targetName.find('.') != std::string::npos) {
+            std::string cacheKey = file.parsed.path.string();
+            cacheKey += '\0'; cacheKey += pending.segment;
+            cacheKey += '\0'; cacheKey += pending.bindName;
+            cacheKey += '\0'; cacheKey += pending.targetName;
+            dottedImportCache[cacheKey] = {pending, named_.generation};
+        }
     }
 
     int System::graphModuleNode(const std::string& full) {
@@ -1324,12 +1383,33 @@ namespace rp::modules {
         return id;
     }
 
+    int System::graphFileNodeMemo(const std::filesystem::path& path) {
+        if (graphMemoFromNode >= 0 && graphMemoFromPath == path) return graphMemoFromNode;
+        graphMemoFromNode = graphFileNode(path);
+        graphMemoFromPath = path;
+        return graphMemoFromNode;
+    }
+
+    int System::graphFileNodeMemoAt(const std::filesystem::path& path) {
+        if (graphMemoAtNode >= 0 && graphMemoAtPath == path) return graphMemoAtNode;
+        graphMemoAtNode = graphFileNode(path);
+        graphMemoAtPath = path;
+        return graphMemoAtNode;
+    }
+
+    int System::graphModuleNodeMemo(const std::string& full) {
+        if (graphMemoSegmentNode >= 0 && graphMemoSegment == full) return graphMemoSegmentNode;
+        graphMemoSegmentNode = graphModuleNode(full);
+        graphMemoSegment = full;
+        return graphMemoSegmentNode;
+    }
+
     void System::recordImportEdges(const std::filesystem::path& importerPath, const ImportPending& pending, const Location& location) {
         // 节点键与绑定键同一粒度：段落内导入的导入者是段落全名，文件顶层导入的导入者是文件节点；
         // 文件被导入即整文件求值（其全部段落动作都会执行），故另有 文件->根模块 的包含边，
         // 子段落的进出则由各段落自身的导入语句边连接。环的判定见 checkImportCycles。
-        const int from = pending.segment.empty() ? graphFileNode(importerPath) : graphModuleNode(pending.segment);
-        const int atFile = graphFileNode(std::filesystem::path(location.file));
+        const int from = pending.segment.empty() ? graphFileNodeMemo(importerPath) : graphModuleNodeMemo(pending.segment);
+        const int atFile = graphFileNodeMemoAt(std::filesystem::path(location.file));
         if (!pending.targetName.empty()) {
             importEdges.push_back({from, graphModuleNode(pending.targetName), atFile, location.line, location.col});
         }
@@ -1483,10 +1563,11 @@ namespace rp::modules {
                 pending.bindName = request.bindName.empty() ? request.parts[0] : request.bindName;
                 return false;
             }
-            if (ensureNamed(request.parts[0], file.parsed.path, request.location)) {
-                pending.binding = {true, {}, named_.lookup(request.parts)};
+            int nodeIdx = -1;
+            if (ensureNamedParts(request.parts, file.parsed.path, request.location, &nodeIdx)) {
+                pending.binding = {true, {}, nodeIdx};
                 pending.targetName = request.parts[0];
-                pending.deps = collectNamedFiles(request.parts, file);
+                pending.deps = collectNamedFiles(nodeIdx, file);
                 pending.deps.erase(std::remove(pending.deps.begin(), pending.deps.end(), file.parsed.path), pending.deps.end());
                 pending.bindName = request.bindName.empty() ? request.parts[0] : request.bindName;
                 if (pending.deps.empty()) {
@@ -1507,12 +1588,36 @@ namespace rp::modules {
             return false;
         }
         const std::string dotted = joinParts(request.parts, request.parts.size());
-        if (!ensureNamed(dotted, file.parsed.path, request.location)) {
+        // 重复导入短路（仅点分命名导入）：本文件内同一 (段落,绑定名,目标) 已完成、且登记表代际
+        // 自首次完成以来未变时，首次的绑定结果与全路径重走逐项一致（依赖均已解析并在
+        // directDepsSet 中、模块图边已在首条登记去重），只须复刻 finishImport 的绑定段
+        //（冲突照常检出、unimport 后的重新导入照常生效）；代际变化即整条失效重走全路径。
+        {
+            const std::string& effBind = request.bindName.empty() ? request.parts[0] : request.bindName;
+            std::string cacheKey = file.parsed.path.string();
+            cacheKey += '\0'; cacheKey += request.segment;
+            cacheKey += '\0'; cacheKey += effBind;
+            cacheKey += '\0'; cacheKey += dotted;
+            const auto cached = dottedImportCache.find(cacheKey);
+            if (cached != dottedImportCache.end() && cached->second.second == named_.generation) {
+                const ImportPending& done = cached->second.first;
+                const std::pair<std::string, std::string> bkey{done.segment, done.bindName};
+                const auto existing = file.bindings.find(bkey);
+                if (existing != file.bindings.end() && !(existing->second == done.binding)) {
+                    throw Error(request.location, "'" + done.bindName + "' 已定义");
+                }
+                file.bindings[bkey] = done.binding;
+                file.removed.erase(bkey);
+                return true;
+            }
+        }
+        int targetNode = -1;
+        if (!ensureNamedParts(request.parts, file.parsed.path, request.location, &targetNode)) {
             throw Error(request.location, "找不到模块 " + dotted);
         }
         validatePublicChain(request.parts, request.location, request.segment);
         pending.targetName = dotted;
-        pending.deps = collectNamedFiles(request.parts, file);
+        pending.deps = collectNamedFiles(targetNode, file);
         if (request.bindName.empty()) {
             pending.bindName = request.parts[0];
             // 无别名点分导入绑定根名到根节点(旧语义 full=parts[0]): 多条 std.x 导入共用
@@ -1520,7 +1625,7 @@ namespace rp::modules {
             pending.binding = {true, {}, named_.lookup({request.parts[0]})};
         } else {
             pending.bindName = request.bindName;
-            pending.binding = {true, {}, named_.lookup(request.parts)};
+            pending.binding = {true, {}, targetNode};
         }
         pending.deps.erase(std::remove(pending.deps.begin(), pending.deps.end(), file.parsed.path), pending.deps.end());
         if (pending.deps.empty()) {
@@ -1661,6 +1766,7 @@ namespace rp::modules {
         if (!interfaceIndexDirty) return;
         writeIndex(configCacheDir() / "index.tsv", interfaceIndex);
         interfaceIndexDirty = false;
+        pruneStaleInterfaces(interfaceIndex.size(), interfaceIndexLoaded ? &interfaceIndex : nullptr);  // 落盘后顺带剪掉超期孤儿接口（见 pruneStaleInterfaces）
     }
 
     void System::resolve() {
