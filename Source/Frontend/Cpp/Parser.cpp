@@ -8,9 +8,11 @@ namespace rp::modules {
 
     namespace {
 
-    // ---------------- 语法分析（只解析 import 与 module 声明） ----------------
-    // 本解析器只实现 import/unimport/module 声明及其导出标记；变量、函数、结构体、
-    // 枚举等声明一律不在此处理（出现即拒绝），其它语法没有解析代码。
+    // ---------------- 语法分析（import/module 声明 + 无参函数扫描） ----------------
+    // 本解析器实现 import/unimport/module 声明及其导出标记，并按 #18 识别无参函数
+    // 定义（顶层/段落顶层/函数体内嵌套）与无参调用成句形态、登记进 ParsedFile；
+    // 函数体内其余内容只按括号配对扫描、不判定。带参形态不登记（未定义行为）。
+    // 变量、结构体、枚举等声明仍不在此处理（顶层出现即拒绝）。
 
     class Parser {
       public:
@@ -47,6 +49,13 @@ namespace rp::modules {
                     parseUnimport();
                     continue;
                 }
+                {
+                    bool defExported = false;
+                    if (functionDefStart(defExported)) {
+                        parseTopFunction();
+                        continue;
+                    }
+                }
                 bool exported = stack.back().sectionPublic;
                 if (isSymbol("↑")) {
                     const Token& next = peek(1);
@@ -62,6 +71,8 @@ namespace rp::modules {
                     stack.push_back(std::move(frame));
                     continue;
                 }
+                if (scanParenCall(-1)) continue;
+                if (scanBareCall(-1, false)) continue;
                 fail(locOf(peek()), "文件里只能有 import、unimport 和 module 声明");
             }
             // 子项收尾排序：按段名升序重挂链，与旧 std::map 迭代序一致（接口记录与内容哈希字节不变）
@@ -126,6 +137,149 @@ namespace rp::modules {
             if (!isSymbol(s)) fail(locOf(peek()), std::string("应为 '") + s + "'");
             ++pos;
         }
+
+        // ------- 无参函数扫描（#18） -------
+        // 保留字不能作函数名/裸调用名（02 篇保留字，另加位置关键字 module/as/unimport）。
+        static bool isReservedName(std::string_view text) {
+            return text == "print" || text == "json" || text == "while" || text == "if" || text == "else" ||
+                   text == "bind" || text == "unbind" || text == "global" || text == "struct" || text == "enum" ||
+                   text == "import" || text == "meta" || text == "extern" || text == "true" || text == "false" ||
+                   text == "null" || text == "none" || text == "module" || text == "as" || text == "unimport";
+        }
+        bool isNameAt(size_t k) const { return peek(k).kind == Token::Word && !isReservedName(peek(k).text); }
+        // 语句边界（函数体扫描）：前 token 为 { ; , } 或与本 token 不在同一行
+        bool atStatementBoundary(size_t at) const {
+            if (at == 0) return true;
+            const Token& prev = tokens[at - 1];
+            if (prev.line < tokens[at].line) return true;
+            return prev.kind == Token::Symbol && (prev.text == "{" || prev.text == ";" || prev.text == "," || prev.text == "}");
+        }
+        int registerFunction(const std::string& name, const std::string& segment, int parent, bool exported, const Location& loc) {
+            for (const FunctionDecl& f : out.functions) {
+                if (f.name == name && f.parentFunc == parent && (parent >= 0 || f.segment == segment)) {
+                    fail(loc, "函数 '" + name + "' 已定义（此前在 " + describeLocation(f.location) + "）");
+                }
+            }
+            out.functions.push_back({name, segment, parent, exported, loc});
+            return (int)out.functions.size() - 1;
+        }
+        // 顶层/段落顶层定义起点：[↑]名字{（↑ 与名字须同行；名字后直接跟 {，带参形态不在此列）
+        bool functionDefStart(bool& exportedOut) const {
+            exportedOut = stack.back().sectionPublic;
+            if (isSymbol("↑") && isNameAt(1) && isSymbol("{", 2) && peek(1).line == peek().line) {
+                exportedOut = true;
+                return true;
+            }
+            return isNameAt(0) && isSymbol("{", 1);
+        }
+        void parseTopFunction() {
+            bool exported = false;
+            functionDefStart(exported);
+            if (isSymbol("↑")) ++pos;
+            const Token nameTok = take();
+            expectSymbol("{");
+            const int idx = registerFunction(std::string(nameTok.text), currentFull, -1, exported, locOf(nameTok));
+            scanFunctionBody(idx);
+        }
+        // 带括号调用：[模块.]名字()（左括号紧挨名字、括号内为空）。带参形态（括号内非空）
+        // 只跳过括号不登记。命中返回 true 并已消费 token。
+        bool scanParenCall(int enclosingFunc) {
+            if (!isNameAt(0)) return false;
+            std::vector<std::string> parts;
+            size_t off = 0;  // peek/isSymbol 取相对 pos 的偏移
+            parts.emplace_back(peek(off).text);
+            while (isSymbol(".", off + 1) && peek(off + 2).kind == Token::Word) {
+                parts.emplace_back(peek(off + 2).text);
+                off += 2;
+            }
+            if (!isSymbol("(", off + 1) || peek(off + 1).spaced) return false;
+            if (isSymbol(")", off + 2)) {
+                CallSite call;
+                call.enclosingFunc = enclosingFunc;
+                call.segment = enclosingFunc >= 0 ? out.functions[(size_t)enclosingFunc].segment : currentFull;
+                call.parts = std::move(parts);
+                call.paren = true;
+                call.location = locOf(peek());
+                out.calls.push_back(std::move(call));
+                pos += off + 3;
+                return true;
+            }
+            pos += off + 1;  // 跳过带参括号（不登记、不判定）
+            int depth = 0;
+            while (peek().kind != Token::End) {
+                const Token t = take();
+                if (t.kind == Token::Symbol && t.text == "(") ++depth;
+                else if (t.kind == Token::Symbol && t.text == ")") {
+                    if (--depth == 0) break;
+                }
+            }
+            return true;
+        }
+        // 省括号裸名调用：名字处于语句边界、其后不是构成其它形态的 token。只登记候选，
+        // 解析到函数才成调用（解析在 System，见 Functions 解析）。needBoundary=false 只用于
+        // 顶层/段落顶层主循环（循环头即语句位置）。
+        bool scanBareCall(int enclosingFunc, bool needBoundary) {
+            if (!isNameAt(0)) return false;
+            if (needBoundary && !atStatementBoundary(pos)) return false;
+            const Token& next = peek(1);
+            if (next.kind == Token::String) return false;
+            if (next.kind == Token::Symbol && !(next.text == "}" || next.text == ";" || next.text == "," ||
+                                                 next.line > peek().line)) {
+                return false;
+            }
+            CallSite call;
+            call.enclosingFunc = enclosingFunc;
+            call.segment = enclosingFunc >= 0 ? out.functions[(size_t)enclosingFunc].segment : currentFull;
+            call.parts.push_back(std::string(peek().text));
+            call.paren = false;
+            call.location = locOf(peek());
+            out.calls.push_back(std::move(call));
+            ++pos;
+            return true;
+        }
+        // 函数体单趟扫描：只定向找嵌套无参定义（显式栈下钻）与无参调用，其余 token 照常
+        // 推进并配平括号；嵌套层舞台上维护（enclosing 栈），深嵌套不吃调用栈。
+        void scanFunctionBody(int firstFunc) {
+            struct BodyFrame {
+                int func;
+                int depth;  // 本函数体内未闭合的 { 深度（自体计 1）
+            };
+            std::vector<BodyFrame> bodyStack;
+            bodyStack.push_back({firstFunc, 1});
+            while (!bodyStack.empty()) {
+                if (peek().kind == Token::End) fail(locOf(peek()), "应为 '}'");
+                const int enclosing = bodyStack.back().func;
+                // 嵌套定义：语句边界处的 [↑]名字{
+                bool isDef = false;
+                bool defExported = false;
+                bool defArrow = false;
+                if (isSymbol("↑") && isNameAt(1) && isSymbol("{", 2) && peek(1).line == peek().line && atStatementBoundary(pos)) {
+                    isDef = true;
+                    defArrow = true;
+                    defExported = true;
+                } else if (isNameAt(0) && isSymbol("{", 1) && atStatementBoundary(pos)) {
+                    isDef = true;
+                }
+                if (isDef) {
+                    if (defArrow) ++pos;
+                    const Token nameTok = take();
+                    expectSymbol("{");
+                    const int idx = registerFunction(std::string(nameTok.text), out.functions[(size_t)enclosing].segment,
+                                                     enclosing, defExported, locOf(nameTok));
+                    bodyStack.push_back({idx, 1});
+                    continue;
+                }
+                if (scanParenCall(enclosing)) continue;
+                if (scanBareCall(enclosing, true)) continue;
+                const Token t = take();
+                if (t.kind == Token::Symbol && t.text == "{") {
+                    ++bodyStack.back().depth;
+                } else if (t.kind == Token::Symbol && t.text == "}") {
+                    if (--bodyStack.back().depth == 0) bodyStack.pop_back();
+                }
+            }
+        }
+
 
         // ------- 各声明 -------
         bool isImportStart() const {

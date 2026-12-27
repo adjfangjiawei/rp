@@ -134,7 +134,7 @@ namespace rp::modules {
             depCanon = canonical(candidate);
             loadParsed(depCanon, request.location, candidate.lexically_normal().string());
             depLocation = request.location;
-            pending.binding = {false, resolvedFiles.at(depCanon).parsed.fileId, -1};
+            pending.binding = {false, false, resolvedFiles.at(depCanon).parsed.fileId, -1};
             pending.deps = {depCanon};
             pending.bindName = request.bindName.empty() ? candidate.stem().string() : request.bindName;
             return false;
@@ -147,7 +147,7 @@ namespace rp::modules {
                 depCanon = stemIt->second;
                 loadParsed(depCanon, request.location, depCanon.lexically_normal().string());
                 depLocation = request.location;
-                pending.binding = {false, resolvedFiles.at(depCanon).parsed.fileId, -1};
+                pending.binding = {false, false, resolvedFiles.at(depCanon).parsed.fileId, -1};
                 pending.deps = {depCanon};
                 pending.bindName = request.bindName.empty() ? request.parts[0] : request.bindName;
                 return false;
@@ -158,14 +158,14 @@ namespace rp::modules {
                 depCanon = canonical(candidate);
                 loadParsed(depCanon, request.location, candidate.lexically_normal().string());
                 depLocation = request.location;
-                pending.binding = {false, resolvedFiles.at(depCanon).parsed.fileId, -1};
+                pending.binding = {false, false, resolvedFiles.at(depCanon).parsed.fileId, -1};
                 pending.deps = {depCanon};
                 pending.bindName = request.bindName.empty() ? request.parts[0] : request.bindName;
                 return false;
             }
             int nodeIdx = -1;
             if (ensureNamedParts(request.parts, file.parsed.path, request.location, &nodeIdx)) {
-                pending.binding = {true, -1, nodeIdx};
+                pending.binding = {true, false, -1, nodeIdx};
                 pending.targetName = request.parts[0];
                 pending.deps = collectNamedFiles(nodeIdx, file);
                 pending.deps.erase(std::remove(pending.deps.begin(), pending.deps.end(), file.parsed.path), pending.deps.end());
@@ -222,10 +222,10 @@ namespace rp::modules {
             pending.bindName = request.parts[0];
             // 无别名点分导入绑定根名到根节点(旧语义 full=parts[0]): 多条 std.x 导入共用
             // 同一 'std' 绑定不冲突, unimport std.x 的行走也从根节点起步。
-            pending.binding = {true, -1, named_.lookup({request.parts[0]})};
+            pending.binding = {true, false, -1, named_.lookup({request.parts[0]})};
         } else {
             pending.bindName = request.bindName;
-            pending.binding = {true, -1, targetNode};
+            pending.binding = {true, false, -1, targetNode};
         }
         pending.deps.erase(std::remove(pending.deps.begin(), pending.deps.end(), file.parsed.path), pending.deps.end());
         if (pending.deps.empty()) {
@@ -268,6 +268,192 @@ namespace rp::modules {
             throw Error(request.location, "'" + parts[0] + "' 中没有 '" + parts[1] + "'，不能 unimport");
         }
         file.removedPaths.insert({request.segment, joinParts(parts, parts.size())});
+    }
+
+
+    // ---------------- 无参函数跨文件校验（#18 F1/F2） ----------------
+    // Parser 只登记了本文件的定义与调用形态；跨文件作用域（同名模块段落合并）、
+    // 调用查找链、省括号已定义前提与限定路径导出链须在全部文件加载后判（本函数）。
+    // 判定结果写回 CallSite.targetFile/targetFunc；函数体内未解析到的裸名不判定。
+    void System::resolveFunctions() {
+        size_t totalFuncs = 0, totalCalls = 0;
+        for (const auto& path : filePaths_) {
+            const ParsedFile& parsed = resolvedFiles.at(path).parsed;
+            totalFuncs += parsed.functions.size();
+            totalCalls += parsed.calls.size();
+        }
+        if (totalFuncs == 0 && totalCalls == 0) return;
+
+        // 同作用域同名重复定义（跨文件，段落顶层按段落全名合并判定；文件顶层按文件隔离；
+        // 函数体内嵌套作用域只在本文件内，已由 Parser 在登记时拒绝）。第二定义处报错并给出两处位置。
+        {
+            std::unordered_map<std::string, std::pair<int, int>> seen;  // scopeKey+名 -> (fileId, funcIdx)
+            for (int fid = 0; fid < (int)filePaths_.size(); ++fid) {
+                const ParsedFile& parsed = resolvedFiles.at(filePaths_[(size_t)fid]).parsed;
+                for (int fi = 0; fi < (int)parsed.functions.size(); ++fi) {
+                    const FunctionDecl& fn = parsed.functions[(size_t)fi];
+                    if (fn.parentFunc >= 0) continue;
+                    std::string key = fn.segment.empty() ? ("T\x1f" + std::to_string(fid)) : ("S\x1f" + fn.segment);
+                    key += '\x1f';
+                    key += fn.name;
+                    const auto [it, inserted] = seen.emplace(key, std::make_pair(fid, fi));
+                    if (!inserted) {
+                        const FunctionDecl& prev = resolvedFiles.at(filePaths_[(size_t)it->second.first]).parsed.functions[(size_t)it->second.second];
+                        throw Error(fn.location, "函数 '" + fn.name + "' 已定义（此前在 " + describeLocation(prev.location) + "）");
+                    }
+                }
+            }
+        }
+
+        // 具名段落作用域索引：段落全名+名 -> (fileId, funcIdx)（重复已在上一步拒绝）
+        std::unordered_map<std::string, std::pair<int, int>> segmentScope;
+        for (int fid = 0; fid < (int)filePaths_.size(); ++fid) {
+            const ParsedFile& parsed = resolvedFiles.at(filePaths_[(size_t)fid]).parsed;
+            for (int fi = 0; fi < (int)parsed.functions.size(); ++fi) {
+                const FunctionDecl& fn = parsed.functions[(size_t)fi];
+                if (fn.parentFunc >= 0 || fn.segment.empty()) continue;
+                segmentScope.emplace(fn.segment + '\x1f' + fn.name, std::make_pair(fid, fi));
+            }
+        }
+
+        const auto findInModule = [&](const std::string& segmentKey, bool fileModule, int fileId, const std::string& name,
+                                      int& outFile, int& outFunc) -> bool {
+            if (!fileModule) {
+                const auto it = segmentScope.find(segmentKey + '\x1f' + name);
+                if (it == segmentScope.end()) return false;
+                outFile = it->second.first;
+                outFunc = it->second.second;
+                return true;
+            }
+            const ParsedFile& parsed = resolvedFiles.at(filePaths_[(size_t)fileId]).parsed;
+            for (int fi = 0; fi < (int)parsed.functions.size(); ++fi) {
+                const FunctionDecl& fn = parsed.functions[(size_t)fi];
+                if (fn.parentFunc < 0 && fn.segment.empty() && fn.name == name) {
+                    outFile = fileId;
+                    outFunc = fi;
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        for (int fid = 0; fid < (int)filePaths_.size(); ++fid) {
+            ResolvedFile& file = resolvedFiles.at(filePaths_[(size_t)fid]);
+            const ParsedFile& callerParsed = file.parsed;
+            for (CallSite& call : file.parsed.calls) {
+                const std::string& fname = call.parts.back();
+                int outFile = -1, outFunc = -1;
+                bool viaLocal = false;
+                if (call.parts.size() > 1) {
+                    // ---- 限定路径调用：模块.函数()（导出链按 09.4/12 篇校验） ----
+                    std::vector<std::string> mid(call.parts.begin() + 1, call.parts.end() - 1);
+                    const Binding* binding = file.bindings.find({call.segment, call.parts[0]});
+                    std::vector<std::string> globalParts;
+                    bool isFileModule = false;
+                    int fileModuleId = -1;
+                    bool insideChain = false;  // 调用段落在目标模块内（同模块或其祖先段落用子模块）：免导出链
+                    if (binding && binding->isFunction) {
+                        throw Error(call.location, "'" + call.parts[0] + "' 是函数，不能接路径调用");
+                    }
+                    if (binding && binding->named) {
+                        globalParts = splitDotted(named_.fullName(binding->nodeIndex));
+                        globalParts.insert(globalParts.end(), mid.begin(), mid.end());
+                        if (named_.lookup(globalParts) < 0) {
+                            throw Error(call.location, "模块 '" + call.parts[0] + "' 中没有公有的 '" + (mid.empty() ? fname : mid.back()) + "'，不能导入");
+                        }
+                        validatePublicChain(globalParts, call.location, call.segment);
+                    } else if (binding) {
+                        if (!mid.empty()) {
+                            throw Error(call.location, "模块 '" + call.parts[0] + "' 中没有公有的 '" + mid.back() + "'，不能导入");
+                        }
+                        isFileModule = true;
+                        fileModuleId = binding->fileId;
+                    } else if (!call.segment.empty()) {
+                        // 无绑定：父模块内用子模块（短路径或全名）免 import；其余须先 import
+                        std::vector<std::string> asGlobal(call.parts.begin(), call.parts.end() - 1);
+                        std::vector<std::string> asLocal = splitDotted(call.segment);
+                        asLocal.insert(asLocal.end(), asGlobal.begin(), asGlobal.end());
+                        if (named_.lookup(asLocal) >= 0) {
+                            globalParts = std::move(asLocal);
+                            insideChain = true;
+                        } else if (named_.lookup(asGlobal) >= 0 &&
+                                   (call.segment == joinParts(asGlobal, asGlobal.size()) ||
+                                    (asGlobal.size() > splitDotted(call.segment).size() &&
+                                     joinParts(asGlobal, splitDotted(call.segment).size()) == call.segment))) {
+                            globalParts = std::move(asGlobal);
+                            insideChain = true;
+                        } else {
+                            throw Error(call.location, "还没有导入 '" + call.parts[0] + "'，不能使用它的成员");
+                        }
+                    } else {
+                        throw Error(call.location, "还没有导入 '" + call.parts[0] + "'，不能使用它的成员");
+                    }
+                    const std::string moduleKey = isFileModule ? std::string{} : joinParts(globalParts, globalParts.size());
+                    if (!findInModule(moduleKey, isFileModule, fileModuleId, fname, outFile, outFunc)) {
+                        throw Error(call.location, "模块 '" + (isFileModule ? call.parts[0] : moduleKey) + "' 中没有函数 '" + fname + "'");
+                    }
+                    const FunctionDecl& target = resolvedFiles.at(filePaths_[(size_t)outFile]).parsed.functions[(size_t)outFunc];
+                    const bool sameOrAncestorModule =
+                        !call.segment.empty() && !isFileModule &&
+                        (moduleKey == call.segment || (moduleKey.size() > call.segment.size() &&
+                                                       moduleKey.compare(0, call.segment.size(), call.segment) == 0 &&
+                                                       moduleKey[call.segment.size()] == '.'));
+                    if (!target.exported && !insideChain && !sameOrAncestorModule) {
+                        throw Error(call.location, "模块 '" + (isFileModule ? call.parts[0] : moduleKey) + "' 中没有公有的函数 '" + fname +
+                                                       "'（声明在 " + describeLocation(target.location) + "），不能调用");
+                    }
+                } else {
+                    // ---- 裸名调用：内层函数作用域 -> 段落作用域 -> 本文件顶层 -> 函数导入绑定 ----
+                    bool found = false;
+                    for (int anc = call.enclosingFunc; anc >= 0 && !found;) {
+                        for (int fi = 0; fi < (int)callerParsed.functions.size(); ++fi) {
+                            const FunctionDecl& fn = callerParsed.functions[(size_t)fi];
+                            if (fn.parentFunc == anc && fn.name == fname) {
+                                outFile = fid; outFunc = fi; found = true; viaLocal = true;
+                                break;
+                            }
+                        }
+                        if (!found) anc = callerParsed.functions[(size_t)anc].parentFunc;
+                    }
+                    if (!found && !call.segment.empty()) {
+                        const auto it = segmentScope.find(call.segment + '\x1f' + fname);
+                        if (it != segmentScope.end()) {
+                            outFile = it->second.first; outFunc = it->second.second; found = true; viaLocal = true;
+                        }
+                    }
+                    if (!found) {
+                        for (int fi = 0; fi < (int)callerParsed.functions.size(); ++fi) {
+                            const FunctionDecl& fn = callerParsed.functions[(size_t)fi];
+                            if (fn.parentFunc < 0 && fn.segment.empty() && fn.name == fname) {
+                                outFile = fid; outFunc = fi; found = true; viaLocal = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!found) {
+                        if (const Binding* b = file.bindings.find({call.segment, fname}); b && b->isFunction) {
+                            outFile = b->fileId; outFunc = b->funcIndex; found = true;
+                        }
+                    }
+                    if (!found) {
+                        if (call.enclosingFunc < 0) {
+                            // 顶层/段落顶层只认得出的形态：无登记函数的裸名仍按骨架口径拒绝
+                            throw Error(call.location, "文件里只能有 import、unimport、module、函数定义和无参函数调用");
+                        }
+                        continue;  // 函数体内未登记裸名不判定（第 3 条）
+                    }
+                    if (!call.paren && viaLocal && outFile == fid) {
+                        const Location& defLoc = callerParsed.functions[(size_t)outFunc].location;
+                        if (defLoc.line > call.location.line ||
+                            (defLoc.line == call.location.line && defLoc.col > call.location.col)) {
+                            throw Error(call.location, "函数 '" + fname + "' 还没有定义，不能省括号调用（须已在此前定义）");
+                        }
+                    }
+                }
+                call.targetFile = outFile;
+                call.targetFunc = outFunc;
+            }
+        }
     }
 
 }  // namespace rp::modules

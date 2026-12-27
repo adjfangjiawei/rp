@@ -1,4 +1,5 @@
-// 接口 v8 文本序列化/读取（三阶段定位校验、按需分读）与接口索引存储（账本读写、闲置龄剪枝）。
+// 接口 v9 文本序列化/读取（三阶段定位校验、按需分读）与接口索引存储（账本读写、闲置龄剪枝）。
+// v9 相对 v8：.rpmod 增函数/调用两类记录（#18），版本行与配置串同步升版（旧缓存靠新配置目录隔离）。
 // 声明与记录结构见 Interface.h；写入走 FsUtil 的原子写/配对写。
 #include "ModuleInternal.h"
 
@@ -11,8 +12,10 @@ namespace rp::modules {
 
         std::pair<std::string, std::string> serializeInterface(const ParsedFile& parsed, const std::string& contentHash, uint64_t size, unsigned long long mtime) {
             const size_t moduleCount = parsed.declared.size();
+            const size_t funcCount = parsed.functions.size();
+            const size_t callCount = parsed.calls.size();
             const size_t actionCount = parsed.actions.size();
-            const size_t recordCount = moduleCount + actionCount;
+            const size_t recordCount = moduleCount + funcCount + callCount + actionCount;
             std::string scratch;
                         const auto buildRecord = [&](size_t i, std::string& out) {
                 out.clear();
@@ -44,8 +47,41 @@ namespace rp::modules {
                             appendUint(out, child.col);
                         }
                     }
+                } else if (i < moduleCount + funcCount) {
+                    const FunctionDecl& fn = parsed.functions[i - moduleCount];
+                    out += "function ";
+                    out += fn.name;
+                    out += ' ';
+                    out += fn.segment.empty() ? "-" : fn.segment;
+                    out += ' ';
+                    if (fn.parentFunc < 0) out += "-1";
+                    else appendUint(out, (uint64_t)fn.parentFunc);
+                    out += ' ';
+                    out += fn.exported ? '1' : '0';
+                    out += ' ';
+                    appendUint(out, fn.location.line);
+                    out += ' ';
+                    appendUint(out, fn.location.col);
+                } else if (i < moduleCount + funcCount + callCount) {
+                    const CallSite& call = parsed.calls[i - moduleCount - funcCount];
+                    out += "call ";
+                    out += call.segment.empty() ? "-" : call.segment;
+                    out += ' ';
+                    if (call.enclosingFunc < 0) out += "-1";
+                    else appendUint(out, (uint64_t)call.enclosingFunc);
+                    out += ' ';
+                    out += call.paren ? '1' : '0';
+                    out += ' ';
+                    appendUint(out, call.location.line);
+                    out += ' ';
+                    appendUint(out, call.location.col);
+                    out += ' ';
+                    for (size_t pi = 0; pi < call.parts.size(); ++pi) {
+                        if (pi) out += '.';
+                        out += call.parts[pi];
+                    }
                 } else {
-                    const Action& action = parsed.actions[i - moduleCount];
+                    const Action& action = parsed.actions[i - moduleCount - funcCount - callCount];
                     const auto appendJoined = [&](const std::vector<std::string>& parts) {
                         for (size_t pi = 0; pi < parts.size(); ++pi) {
                             if (pi) out += '.';
@@ -96,6 +132,11 @@ namespace rp::modules {
                 estimate += 28 + decl.segment.size();
                 for (const DeclaredChild& child : parsed.childrenOf(decl)) estimate += child.name.size() + 14;
             }
+            for (const FunctionDecl& fn : parsed.functions) estimate += 24 + fn.name.size() + fn.segment.size();
+            for (const CallSite& call : parsed.calls) {
+                estimate += 24 + call.segment.size();
+                for (const std::string& part : call.parts) estimate += part.size() + 1;
+            }
             for (const Action& action : parsed.actions) {
                 estimate += 40;
                 if (action.isImport) {
@@ -115,7 +156,7 @@ namespace rp::modules {
                 uint64_t h = fnvMix(14695981039346656037ULL, scratch);
                 h = fnvMix(h, "\n");
                 checksums.push_back(h);
-                std::string& partText = i < moduleCount ? modulesText : actionsText;
+                std::string& partText = i < moduleCount + funcCount + callCount ? modulesText : actionsText;
                 partText += scratch;
                 partText += '\n';
             }
@@ -144,9 +185,15 @@ namespace rp::modules {
                 header += "index ";
                 appendUint(header, partCount);
                 header += '\n';
+                const auto kindPrefix = [&](size_t k) -> const char* {
+                    if (!isModule) return "action ";
+                    if (k < moduleCount) return "module ";
+                    if (k < moduleCount + funcCount) return "function ";
+                    return "call ";
+                };
                 const auto indexLineLength = [&](size_t num, uint64_t offset, size_t recSize) -> size_t {
-                    // "module i off len hex\n" / "action i off len hex\n"：仅算字符数，不拼字符串
-                    return 7 + digits10(num) + 1 + digits10(offset) + 1 + digits10(recSize + 1) + 1 + 16 + 1;
+                    // "<kind> i off len hex\n"：仅算字符数，不拼字符串
+                    return std::string_view(kindPrefix(num)).size() + digits10(num) + 1 + digits10(offset) + 1 + digits10(recSize + 1) + 1 + 16 + 1;
                 };
                 std::vector<uint64_t> offsets(partCount, 0);
                 std::vector<uint64_t> nextOffsets(partCount, 0);
@@ -165,7 +212,7 @@ namespace rp::modules {
                 text.reserve(header.size() + checksumLine.size() + recordsLine.size() + partText.size() + partCount * 40);
                 text += header;
                 for (size_t k = 0; k < partCount; ++k) {
-                    text += isModule ? "module " : "action ";
+                    text += kindPrefix(k);
                     appendUint(text, k);
                     text += ' ';
                     appendUint(text, offsets[k]);
@@ -184,8 +231,8 @@ namespace rp::modules {
                 text += partText;
                 return text;
             };
-            return {assemble("rp-module-interface 8\n", true, 0, moduleCount, modulesText),
-                    assemble("rp-binding-data 8\n", false, moduleCount, actionCount, actionsText)};
+            return {assemble("rp-module-interface 9\n", true, 0, moduleCount + funcCount + callCount, modulesText),
+                    assemble("rp-binding-data 9\n", false, moduleCount + funcCount + callCount, actionCount, actionsText)};
         }
 
         // 接口读取（mmap）：文件映射后按头→索引→记录三阶段在视图上前进，
@@ -291,7 +338,7 @@ namespace rp::modules {
                 return line;
             };
             struct IndexEntry {
-                bool module = false;
+                int kind = 0;  // 0 module / 1 action / 2 function / 3 call
                 std::string_view key;
                 uint64_t offset = 0;
                 uint64_t length = 0;
@@ -300,7 +347,7 @@ namespace rp::modules {
             std::vector<IndexEntry> entries;
             try {
                 std::string_view line = nextLine();  // 阶段一：头（只读视图头部若干行）
-                if (line != "rp-module-interface 8" && line != "rp-binding-data 8") return false;
+                if (line != "rp-module-interface 9" && line != "rp-binding-data 9") return false;
                 line = nextLine();
                 const auto config = splitTokens(line);
                 if (config.count != 2 || config[0] != "config" || config[1] != configHashHexImpl()) return false;
@@ -325,9 +372,9 @@ namespace rp::modules {
                 for (unsigned long long i = 0; i < count; ++i) {  // 阶段二：索引（整体校验在下方）
                     line = nextLine();
                     const auto t = splitTokens(line);
-                    if (t.count != 5 || (t[0] != "module" && t[0] != "action")) return false;
+                    if (t.count != 5 || (t[0] != "module" && t[0] != "action" && t[0] != "function" && t[0] != "call")) return false;
                     IndexEntry entry;
-                    entry.module = t[0] == "module";
+                    entry.kind = t[0] == "module" ? 0 : t[0] == "action" ? 1 : t[0] == "function" ? 2 : 3;
                     entry.key = t[1];
                     entry.offset = parseULL(t[2]);
                     entry.length = parseULL(t[3]);
@@ -349,10 +396,10 @@ namespace rp::modules {
                     if (entry.offset > size || entry.length > size - (size_t)entry.offset) return false;
                     const std::string_view record = whole.substr((size_t)entry.offset, (size_t)entry.length);
                     if (fnvMix(14695981039346656037ULL, record) != entry.checksum) return false;
-                    if (!entry.module && modulesOnly) continue;  // 只需声明时跳过动作记录物化（逐条校验仍做）
-                    if (entry.module && actionsOnly) continue;   // 只需动作时跳过声明记录物化（逐条校验仍做）
+                    if (entry.kind != 0 && modulesOnly) continue;  // 只需声明时跳过其余记录物化（逐条校验仍做）
+                    if (entry.kind != 1 && actionsOnly) continue;  // 只需动作时跳过其余记录物化（逐条校验仍做）
                     const auto t = splitTokens(record);
-                    if (entry.module) {
+                    if (entry.kind == 0) {
                         if (t.count != 6 || t[0] != "module") return false;
                         if (parseULL(std::string_view(entry.key)) != data.modules.size()) return false;
                         NamedDecl decl;
@@ -427,6 +474,26 @@ namespace rp::modules {
                         action.parts = splitDotted(std::string(t[4]));
                         action.segment = t[5] == "-" ? "" : std::string(t[5]);
                         data.actions.push_back(std::move(action));
+                    } else if (entry.kind == 2) {
+                        if (t.count != 7 || t[0] != "function") return false;
+                        if (parseULL(std::string_view(entry.key)) != data.functions.size()) return false;
+                        FunctionDecl fn;
+                        fn.name = std::string(t[1]);
+                        fn.segment = t[2] == "-" ? "" : std::string(t[2]);
+                        fn.parentFunc = parseInt(t[3]);
+                        fn.exported = t[4] == "1";
+                        fn.location = {"", parseInt(t[5]), parseInt(t[6])};
+                        data.functions.push_back(std::move(fn));
+                    } else if (entry.kind == 3) {
+                        if (t.count != 7 || t[0] != "call") return false;
+                        if (parseULL(std::string_view(entry.key)) != data.calls.size()) return false;
+                        CallSite call;
+                        call.segment = t[1] == "-" ? "" : std::string(t[1]);
+                        call.enclosingFunc = parseInt(t[2]);
+                        call.paren = t[3] == "1";
+                        call.location = {"", parseInt(t[4]), parseInt(t[5])};
+                        call.parts = splitDotted(std::string(t[6]));
+                        data.calls.push_back(std::move(call));
                     } else {
                         return false;
                     }

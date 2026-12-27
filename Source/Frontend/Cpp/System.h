@@ -29,6 +29,8 @@ namespace rp::modules {
         void resolve();
         // 链接顺序：依赖在前，主程序在其依赖之后
         std::vector<std::filesystem::path> linkOrder() const;
+        // 入口文件（第一个命令行文件，规范路径；未添加文件时为空）
+        std::filesystem::path entryFile() const { return argumentFiles.empty() ? std::filesystem::path{} : argumentFiles.front(); }
         const ResolvedFile& file(const std::filesystem::path& canonicalPath) const;
         // fileId -> 规范路径（加载序）；directDeps 存号，出口处统一转路径
         const std::vector<std::filesystem::path>& filePaths() const { return filePaths_; }
@@ -115,6 +117,9 @@ namespace rp::modules {
         // 文件图 SCC 凝聚整体算键（cacheKey 首次调用触发）：单例 SCC 沿用旧递归公式，文件环走凝聚键
         void computeAllKeys();
         void processUnimport(ResolvedFile& file, const Action& request);
+        // 无参函数跨文件校验（#18）：同作用域重复定义、调用目标解析（作用域链/导入绑定/限定路径）
+        // 与省括号已定义前提；resolve 末尾统一执行（全部文件已加载、绑定已落实）
+        void resolveFunctions();
         // 按已切分的段名向量定位/加载命名模块（免全名字符串拆分往返）；nodeOut 非空时回带节点下标
         bool ensureNamedParts(const std::vector<std::string>& parts, const std::filesystem::path& fromFile, const Location& location, int* nodeOut = nullptr);
         void validatePublicChain(const std::vector<std::string>& parts, const Location& location, const std::string& segment) const;

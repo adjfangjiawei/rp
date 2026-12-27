@@ -29,6 +29,31 @@ namespace rp::modules {
         Location location;
     };
 
+    // 一条无参函数定义记录（#18）：只存声明层事实与扫描位置。segment 为定义所在模块段落
+    // 全名（空 = 文件顶层段）；parentFunc 为直接外层函数在本文件 functions 中的下标
+    // （-1 = 段落顶层/文件顶层）。带参形态不登记（未定义行为，见 #18 工作边界第 2 条）。
+    struct FunctionDecl {
+        std::string name;
+        std::string segment;
+        int parentFunc = -1;
+        bool exported = false;
+        Location location;
+    };
+
+    // 一条无参调用记录（#18）：parser 在顶层/段落顶层与函数体内扫描到的成句形态。
+    // parts 为点分名字（单段为裸名，多段为限定路径，末段为函数名）；paren 为带括号形态
+    // （省括号的已定义前提只对 bare 形态生效）。targetFile/targetFunc 由 System 解析
+    // （文件号 + 该文件 functions 下标，-1 为未解析到登记函数：函数体内不判定）。
+    struct CallSite {
+        int enclosingFunc = -1;   // 直接所在函数下标（-1 = 顶层/段落顶层）
+        std::string segment;      // 调用所在模块段落全名（空 = 文件顶层段）
+        std::vector<std::string> parts;
+        bool paren = false;
+        Location location;
+        int targetFile = -1;
+        int targetFunc = -1;
+    };
+
     // 解析一个 .rp 文件得到的模块文件（不写 module 时整个文件就是一个模块）
     struct ParsedFile {
         std::filesystem::path path;
@@ -36,6 +61,8 @@ namespace rp::modules {
         std::string source;
         std::string contentHash;                                                    // 源文本内容哈希（接口缓存定位）
         std::vector<Action> actions;                                        // import/unimport 按出现顺序
+        std::vector<FunctionDecl> functions;                                // 无参函数定义（解析顺序）
+        std::vector<CallSite> calls;                                        // 无参调用（扫描顺序）
         std::vector<DeclaredModule> declared;                               // 本文件 module 声明（进入接口/内容键）
         std::vector<DeclaredChild> childArena;                              // 本文件全部声明子项竞技场（下标即链节点身份）
         int fileId = -1;                                                  // System 文件号（filePaths 下标，加载序，emplace 时赋）
@@ -83,9 +110,11 @@ namespace rp::modules {
 
     struct Binding {
         bool named = false;                 // false: 文件模块，true: 命名模块
+        bool isFunction = false;            // true: 单个函数绑定（#18，fileId/funcIndex 定位目标函数）
         int fileId = -1;                    // 文件模块时：System 文件号（filePaths 下标）；path 全程只参与相等冲突判定，存号与存路径等价且免每绑定一份 path 堆分配
         int nodeIndex = -1;                 // 命名模块：登记表节点下标（全名仅诊断时现拼）
-        bool operator==(const Binding& o) const { return named == o.named && fileId == o.fileId && nodeIndex == o.nodeIndex; }
+        int funcIndex = -1;                 // isFunction 时：目标在其文件 functions 中的下标
+        bool operator==(const Binding& o) const { return named == o.named && isFunction == o.isFunction && fileId == o.fileId && nodeIndex == o.nodeIndex && funcIndex == o.funcIndex; }
     };
 
     struct BindingKeyHash {
