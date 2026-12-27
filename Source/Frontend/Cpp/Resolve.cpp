@@ -115,26 +115,14 @@ namespace rp::modules {
             };
             const auto ownFunc = [&](const std::string& key, const std::string& name, bool exportedOnly) {
                 for (const int tfid : scopeFiles(key)) {
-                    const ParsedFile& pf = resolvedFiles.at(filePaths_[(size_t)tfid]).parsed;
-                    for (int fi = 0; fi < (int)pf.functions.size(); ++fi) {
-                        const FunctionDecl& fn = pf.functions[(size_t)fi];
-                        if (fn.parentFunc >= 0 || fn.name != name) continue;
-                        if (key.rfind("@f", 0) == 0 ? !fn.segment.empty() : fn.segment != key) continue;
-                        if (exportedOnly && !fn.exported) continue;
-                        return std::make_pair(tfid, fi);
-                    }
+                    const int fi = funcMemberFind(tfid, key, name, exportedOnly);
+                    if (fi >= 0) return std::make_pair(tfid, fi);
                 }
                 return std::make_pair(-1, -1);
             };
             const auto ownVar = [&](const std::string& key, const std::string& name) {
-                for (const int tfid : scopeFiles(key)) {
-                    const ParsedFile& pf = resolvedFiles.at(filePaths_[(size_t)tfid]).parsed;
-                    for (const VarStmt& stmt : pf.variables) {
-                        if (stmt.enclosingFunc >= 0 || !stmt.exported || stmt.lhsParts.size() != 1 || stmt.name != name) continue;
-                        if (key.rfind("@f", 0) == 0 ? !stmt.segment.empty() : stmt.segment != key) continue;
-                        return true;
-                    }
-                }
+                for (const int tfid : scopeFiles(key))
+                    if (varMemberExists(tfid, key, name)) return true;
                 return false;
             };
             const std::function<bool(const std::string&, const std::string&, bool, std::set<std::string>&, std::pair<int, int>&)>
@@ -391,14 +379,9 @@ namespace rp::modules {
                 for (const std::filesystem::path& depPath : pending.deps) {
                     const auto dit = resolvedFiles.find(depPath);
                     if (dit == resolvedFiles.end()) continue;
-                    const ParsedFile& pf = dit->second.parsed;
-                    for (const VarStmt& stmt : pf.variables) {
-                        if (stmt.enclosingFunc >= 0 || !stmt.exported || stmt.lhsParts.size() != 1 || stmt.name != fname) continue;
-                        const bool inScope = prefixScope[0] == '@' ? (stmt.segment.empty() && pf.fileId == prefixFileId)
-                                                                   : (stmt.segment == prefixDotted);
-                        if (inScope) { hasOwnVarNow = true; break; }
-                    }
-                    if (hasOwnVarNow) break;
+                    const int tfid = dit->second.parsed.fileId;
+                    if (prefixScope[0] == '@' && tfid != prefixFileId) continue;
+                    if (varMemberExists(tfid, prefixScope, fname)) { hasOwnVarNow = true; break; }
                 }
             }
             if (hasOwnVarNow) {

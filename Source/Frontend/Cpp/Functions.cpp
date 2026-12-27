@@ -6,6 +6,7 @@
 #include "ModuleInternal.h"
 
 #include <set>
+#include <unordered_set>
 
 namespace rp::modules {
 
@@ -41,6 +42,55 @@ namespace rp::modules {
             hash = fnvMix(hash, "\n");
         }
         return hash;
+    }
+
+    // 导出成员索引懒建（见 System.h）：首命中优先，与旧线性扫描逐项一致。
+    void System::ensureMemberIndexes(int fid) {
+        if (fid < 0) return;
+        if ((int)memberIndexBuilt_.size() <= fid) {
+            memberIndexBuilt_.resize((size_t)fid + 1, 0);
+            varMemberIndex_.resize((size_t)fid + 1);
+            funcMemberIndexAny_.resize((size_t)fid + 1);
+            funcMemberIndexExported_.resize((size_t)fid + 1);
+        }
+        if (memberIndexBuilt_[(size_t)fid]) return;
+        memberIndexBuilt_[(size_t)fid] = 1;
+        const ParsedFile& pf = resolvedFiles.at(filePaths_[(size_t)fid]).parsed;
+        auto& varIdx = varMemberIndex_[(size_t)fid];
+        varIdx.reserve(pf.variables.size() * 2 + 1);
+        for (int vi = 0; vi < (int)pf.variables.size(); ++vi) {
+            const VarStmt& stmt = pf.variables[(size_t)vi];
+            if (stmt.enclosingFunc >= 0 || !stmt.exported || stmt.lhsParts.size() != 1) continue;
+            varIdx.emplace(stmt.segment + '\x1f' + stmt.name, vi);
+        }
+        auto& funcAny = funcMemberIndexAny_[(size_t)fid];
+        auto& funcExp = funcMemberIndexExported_[(size_t)fid];
+        funcAny.reserve(pf.functions.size() * 2 + 1);
+        funcExp.reserve(pf.functions.size() + 1);
+        for (int fi = 0; fi < (int)pf.functions.size(); ++fi) {
+            const FunctionDecl& fn = pf.functions[(size_t)fi];
+            if (fn.parentFunc >= 0) continue;
+            const std::string key = fn.segment + '\x1f' + fn.name;
+            funcAny.emplace(key, fi);
+            if (fn.exported) funcExp.emplace(key, fi);
+        }
+    }
+
+    bool System::varMemberExists(int fid, const std::string& scopeKey, const std::string& name) {
+        ensureMemberIndexes(fid);
+        static const std::string kEmpty;
+        const std::string key = (scopeKey.rfind("@f", 0) == 0 ? kEmpty : scopeKey) + '\x1f' + name;
+        const auto& idx = varMemberIndex_[(size_t)fid];
+        return idx.find(key) != idx.end();
+    }
+
+    int System::funcMemberFind(int fid, const std::string& scopeKey, const std::string& name, bool exportedOnly) {
+        ensureMemberIndexes(fid);
+        static const std::string kEmpty;
+        const std::string key = (scopeKey.rfind("@f", 0) == 0 ? kEmpty : scopeKey) + '\x1f' + name;
+        const auto& idx = exportedOnly ? funcMemberIndexExported_[(size_t)fid] : funcMemberIndexAny_[(size_t)fid];
+        const auto it = idx.find(key);
+        return it == idx.end() ? -1 : it->second;
     }
 
     void System::indexNewFuncFiles() {
@@ -163,22 +213,6 @@ namespace rp::modules {
                     const size_t sep = key.find('\x1f');
                     ownFuncsByScope[key.substr(0, sep)].emplace_back(key.substr(sep + 1), pr);
                 }
-                const auto ownFuncsOf = [&](const std::string& scope, const std::string& onlyMember) {
-                    std::vector<std::pair<std::string, std::pair<int, int>>> out;
-                    if (scope.rfind("@f", 0) == 0) {
-                        const int tfid = std::stoi(scope.substr(2));
-                        if (tfid < 0 || tfid >= (int)filePaths_.size()) return out;
-                        for (const auto& [nm, fi] : fileIndex(tfid).topByName)
-                            if (onlyMember.empty() || nm == onlyMember) out.emplace_back(nm, std::make_pair(tfid, fi));
-                        return out;
-                    }
-                    const auto it = ownFuncsByScope.find(scope);
-                    if (it != ownFuncsByScope.end()) {
-                        for (const auto& [nm, pr] : it->second)
-                            if (onlyMember.empty() || nm == onlyMember) out.push_back({nm, pr});
-                    }
-                    return out;
-                };
                 const auto destDisplay = [&](const std::string& dest) {
                     if (dest.rfind("@f", 0) == 0) {
                         const int tfid = std::stoi(dest.substr(2));
@@ -188,86 +222,203 @@ namespace rp::modules {
                 };
                 std::unordered_map<std::string, std::vector<const ReexportRec*>> recsByDest;
                 std::vector<const ReexportRec*> allRecs;
+                // 再导出登记的作用域串预计算一次（展开逐边重算命名全名在深链上为平方级重复）。
+                std::unordered_map<const ReexportRec*, std::string> recTargetScopeOf;
+                std::unordered_map<const ReexportRec*, std::string> recDestScopeOf;
                 for (const std::filesystem::path& fp : filePaths_) {
                     for (const ReexportRec& rec : resolvedFiles.at(fp).reexports) {
                         allRecs.push_back(&rec);
-                        recsByDest[reexportDestScope(rec)].push_back(&rec);
+                        const std::string destScope = reexportDestScope(rec);
+                        recDestScopeOf.emplace(&rec, destScope);
+                        recTargetScopeOf.emplace(&rec, reexportTargetScope(rec, named_));
+                        recsByDest[destScope].push_back(&rec);
                     }
                 }
-                const std::function<void(const std::string&, const std::string&, const std::string&, const Location&,
-                                         std::set<std::string>&)> expandFuncs =
-                    [&](const std::string& dest, const std::string& src, const std::string& onlyMember,
-                        const Location& viaLoc, std::set<std::string>& visited) {
-                    if (!visited.insert(dest + '\x1f' + src + '\x1f' + onlyMember).second) return;
-                    for (const auto& [fname2, origin] : ownFuncsOf(src, onlyMember)) {
-                        if (dest.rfind("@f", 0) == 0) {
-                            const int dfid = std::stoi(dest.substr(2));
-                            const auto ownIt = fileIndex(dfid).topByName.find(fname2);
+                // 直接子段落表：父段 -> (子段名, 子段全名)。
+                std::unordered_map<std::string, std::vector<std::pair<std::string, std::string>>> childrenOf;
+                childrenOf.reserve(ownFuncsByScope.size() * 2 + 1);
+                for (const auto& kv : ownFuncsByScope) {
+                    const std::string& scope = kv.first;
+                    const size_t dot = scope.rfind('.');
+                    if (dot == std::string::npos) continue;
+                    childrenOf[scope.substr(0, dot)].emplace_back(scope.substr(dot + 1), scope);
+                }
+                std::unordered_map<std::string, int> srcNodeCache;
+                const auto srcNodeOf = [&](const std::string& scope) {
+                    const auto it = srcNodeCache.find(scope);
+                    if (it != srcNodeCache.end()) return it->second;
+                    const int node = named_.lookup(splitDotted(scope));
+                    srcNodeCache.emplace(scope, node);
+                    return node;
+                };
+                // ---- 作用域面备忘（旧逐 dest 全链展开为 entries × 链深）----
+                // face(S)：S 导出函数面摊平为相对名条目表，只按源作用域计算一次并缓存；
+                // 经 rec 应用到 dest 时逐条插入（冲突判定/同源去重与旧展开逐项一致）。
+                // Own 条目 via 取应用 rec 位置；Via 条目携带引入层 rec 位置——报错定位与旧实现逐项一致。
+                // 环路径（inProgress 命中）的构建结果不入缓存、按 demand 重算；重复条目保留、应用时判定。
+                struct FaceEntry {
+                    std::string rel;              // 相对源作用域的点分名（子段摊平带子段名前缀）
+                    std::pair<int, int> origin;   // (fileId, funcIdx)
+                    Location via;                 // Via 条目引入层 rec 位置（Own 条目不用）
+                    bool own = false;
+                };
+                using Face = std::vector<FaceEntry>;
+                std::unordered_map<std::string, Face> faceCache;
+                faceCache.reserve(allRecs.size() * 2 + 16);
+                std::unordered_set<std::string> faceInProgress;
+                const auto ownEntriesOf = [&](const std::string& scope, Face& out) {
+                    if (scope.rfind("@f", 0) == 0) {
+                        const int tfid = std::stoi(scope.substr(2));
+                        if (tfid >= 0 && tfid < (int)filePaths_.size())
+                            for (const auto& [nm, fi] : fileIndex(tfid).topByName)
+                                out.push_back(FaceEntry{nm, std::make_pair(tfid, fi), Location{}, true});
+                        return;
+                    }
+                    const auto it = ownFuncsByScope.find(scope);
+                    if (it != ownFuncsByScope.end())
+                        for (const auto& [nm, pr] : it->second)
+                            out.push_back(FaceEntry{nm, pr, Location{}, true});
+                };
+                // 把 contrib 条目并入 out：跨 rec 时 Own 转 Via（该 rec 位置），Via 保持原位置。
+                const auto appendContrib = [&](Face& out, Face& contrib, const Location& recLoc) {
+                    for (auto& e : contrib) {
+                        if (e.own) { e.own = false; e.via = recLoc; }
+                        out.push_back(std::move(e));
+                    }
+                };
+                std::function<Face(const std::string&, bool&)> faceFull;
+                std::function<Face(const std::string&, const std::string&, bool&)> faceFiltered;
+                std::function<Face(const std::string&, bool&)> faceFullCached =
+                    [&](const std::string& scope, bool& tainted) -> Face {
+                    const auto it = faceCache.find(scope);
+                    if (it != faceCache.end()) { tainted = false; return it->second; }
+                    bool t = false;
+                    Face f = faceFull(scope, t);
+                    tainted = t;
+                    if (!t) faceCache.emplace(scope, f);
+                    return f;
+                };
+                faceFull = [&](const std::string& scope, bool& tainted) -> Face {
+                    Face out;
+                    const std::string key = scope + '\x1f';
+                    if (!faceInProgress.insert(key).second) { tainted = true; return out; }
+                    ownEntriesOf(scope, out);
+                    // 子模块摊平：已导出直接子段落的面带 <子段名>. 前缀并入
+                    if (!scope.empty() && scope[0] != '@') {
+                        const int srcNode = srcNodeOf(scope);
+                        if (srcNode >= 0) {
+                            const auto cit = childrenOf.find(scope);
+                            if (cit != childrenOf.end()) {
+                                for (const auto& [childName, childScope] : cit->second) {
+                                    const NamedChild* edge = named_.childEdge(srcNode, childName);
+                                    if (!edge || !edge->exported) continue;
+                                    bool sub = false;
+                                    Face child = faceFullCached(childScope, sub);
+                                    if (sub) tainted = true;
+                                    for (auto& e : child) {
+                                        e.rel = childName + '.' + e.rel;
+                                        out.push_back(std::move(e));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    const auto dit = recsByDest.find(scope);
+                    if (dit != recsByDest.end()) {
+                        for (const ReexportRec* r2 : dit->second) {
+                            const std::string& target2 = recTargetScopeOf.at(r2);
+                            if (target2.empty()) continue;
+                            bool sub = false;
+                            Face contrib = r2->member.empty() ? faceFullCached(target2, sub)
+                                                              : faceFiltered(target2, r2->member, sub);
+                            if (sub) tainted = true;
+                            appendContrib(out, contrib, r2->location);
+                        }
+                    }
+                    faceInProgress.erase(key);
+                    return out;
+                };
+                // 单成员过滤面：自身同名条目（Own）+ 各再导出层贡献（子段摊平跳过，与旧展开一致）
+                faceFiltered = [&](const std::string& scope, const std::string& member, bool& tainted) -> Face {
+                    Face out;
+                    const std::string key = scope + '\x1f' + member;
+                    if (!faceInProgress.insert(key).second) { tainted = true; return out; }
+                    {
+                        Face own;
+                        ownEntriesOf(scope, own);
+                        for (auto& e : own)
+                            if (e.rel == member) out.push_back(std::move(e));
+                    }
+                    const auto dit = recsByDest.find(scope);
+                    if (dit != recsByDest.end()) {
+                        for (const ReexportRec* r2 : dit->second) {
+                            const std::string& target2 = recTargetScopeOf.at(r2);
+                            if (target2.empty()) continue;
+                            bool sub = false;
+                            Face contrib = r2->member.empty() ? faceFullCached(target2, sub)
+                                                              : faceFiltered(target2, r2->member, sub);
+                            if (sub) tainted = true;
+                            appendContrib(out, contrib, r2->location);
+                        }
+                    }
+                    faceInProgress.erase(key);
+                    return out;
+                };
+                // 面应用：相对名拆为 (dest 子路径, 叶名) 逐条插入，判定逻辑与旧展开逐项一致（含 @f 文件面）。
+                const auto applyFace = [&](const std::string& dest, const Face& face, const Location& applyVia) {
+                    for (const FaceEntry& e : face) {
+                        std::string ins = dest;
+                        std::string leaf = e.rel;
+                        const size_t dot = e.rel.rfind('.');
+                        if (dot != std::string::npos) {
+                            ins = dest + '.' + e.rel.substr(0, dot);
+                            leaf = e.rel.substr(dot + 1);
+                        }
+                        const Location& via = e.own ? applyVia : e.via;
+                        const auto& origin = e.origin;
+                        if (ins.rfind("@f", 0) == 0) {
+                            const int dfid = std::stoi(ins.substr(2));
+                            const auto ownIt = fileIndex(dfid).topByName.find(leaf);
                             if (ownIt != fileIndex(dfid).topByName.end()) {
                                 if (origin.first == dfid && origin.second == ownIt->second) continue;
                                 const FunctionDecl& prev = resolvedFiles.at(filePaths_[(size_t)dfid]).parsed.functions[(size_t)ownIt->second];
-                                throw Error(viaLoc, "再导出的函数 '" + fname2 + "' 与模块 '" + destDisplay(dest) +
+                                throw Error(via, "再导出的函数 '" + leaf + "' 与模块 '" + destDisplay(ins) +
                                                         "' 中的函数冲突（此前定义在 " + describeLocation(prev.location) + "）");
                             }
                             auto& topMap = reexportedTopFuncs[dfid];
-                            const auto rit = topMap.find(fname2);
+                            const auto rit = topMap.find(leaf);
                             if (rit != topMap.end()) {
                                 if (rit->second.origin == origin) continue;
-                                throw Error(viaLoc, "再导出的函数 '" + fname2 + "' 在模块 '" + destDisplay(dest) +
+                                throw Error(via, "再导出的函数 '" + leaf + "' 在模块 '" + destDisplay(ins) +
                                                         "' 中有冲突的再导出（此前在 " + describeLocation(rit->second.loc) + "）");
                             }
-                            topMap.emplace(fname2, ExpFuncInfo{origin, viaLoc});
+                            topMap.emplace(leaf, ExpFuncInfo{origin, via});
                         } else {
-                            const std::string key = dest + '\x1f' + fname2;
+                            const std::string key = ins + '\x1f' + leaf;
                             const auto sit = segmentScope.find(key);
                             if (sit != segmentScope.end()) {
                                 if (sit->second == origin) continue;
                                 const FunctionDecl& prev = resolvedFiles.at(filePaths_[(size_t)sit->second.first]).parsed.functions[(size_t)sit->second.second];
-                                throw Error(viaLoc, "再导出的函数 '" + fname2 + "' 与模块 '" + destDisplay(dest) +
+                                throw Error(via, "再导出的函数 '" + leaf + "' 与模块 '" + destDisplay(ins) +
                                                         "' 中的函数冲突（此前定义在 " + describeLocation(prev.location) + "）");
                             }
                             const auto rit = reexportedFuncs.find(key);
                             if (rit != reexportedFuncs.end()) {
                                 if (rit->second.origin == origin) continue;
-                                throw Error(viaLoc, "再导出的函数 '" + fname2 + "' 在模块 '" + destDisplay(dest) +
+                                throw Error(via, "再导出的函数 '" + leaf + "' 在模块 '" + destDisplay(ins) +
                                                         "' 中有冲突的再导出（此前在 " + describeLocation(rit->second.loc) + "）");
                             }
-                            reexportedFuncs.emplace(key, ExpFuncInfo{origin, viaLoc});
-                        }
-                    }
-                    // 子模块摊平：源模块已导出的直接子段落一并带到 dest.<子段名>（递归含更深层）
-                    if (onlyMember.empty() && !src.empty() && src[0] != '@') {
-                        const int srcNode = named_.lookup(splitDotted(src));
-                        if (srcNode >= 0) {
-                            for (const auto& [childScope, childFuncs] : ownFuncsByScope) {
-                                (void)childFuncs;
-                                if (childScope.size() <= src.size() + 1 || childScope.compare(0, src.size(), src) != 0 ||
-                                    childScope[src.size()] != '.') continue;
-                                const std::string childName = childScope.substr(src.size() + 1);
-                                if (childName.find('.') != std::string::npos) continue;
-                                const NamedChild* edge = named_.childEdge(srcNode, childName);
-                                if (!edge || !edge->exported) continue;
-                                expandFuncs(dest + "." + childName, childScope, "", viaLoc, visited);
-                            }
-                        }
-                    }
-                    const auto dit = recsByDest.find(src);
-                    if (dit != recsByDest.end()) {
-                        for (const ReexportRec* r2 : dit->second) {
-                            const std::string d2 = reexportDestScope(*r2);
-                            const std::string suffix = (d2.size() >= src.size() && d2.compare(0, src.size(), src) == 0)
-                                                           ? d2.substr(src.size()) : std::string{};
-                            const std::string target2 = reexportTargetScope(*r2, named_);
-                            if (target2.empty()) continue;
-                            expandFuncs(dest + suffix, target2, r2->member, r2->location, visited);
+                            reexportedFuncs.emplace(key, ExpFuncInfo{origin, via});
                         }
                     }
                 };
-                std::set<std::string> expandVisited;
                 for (const ReexportRec* rec : allRecs) {
-                    const std::string target = reexportTargetScope(*rec, named_);
+                    const std::string& target = recTargetScopeOf.at(rec);
                     if (target.empty()) continue;
-                    expandFuncs(reexportDestScope(*rec), target, rec->member, rec->location, expandVisited);
+                    bool tainted = false;
+                    Face face = rec->member.empty() ? faceFullCached(target, tainted)
+                                                    : faceFiltered(target, rec->member, tainted);
+                    applyFace(recDestScopeOf.at(rec), face, rec->location);
                 }
             }
         }

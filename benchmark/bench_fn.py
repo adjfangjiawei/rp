@@ -380,6 +380,89 @@ def scenario_idx(name, files, entry):
     return out
 
 
+
+def memberimport(n):
+    # 单模块 n 个导出真全局，入口逐个成员 import 绑名并改写（分类 + 第二遍回填面积，新口径）
+    defs = ['module M{' + chr(10)]
+    for i in range(n):
+        defs.append(f'↑x{i}:=true' + chr(10))
+    defs.append('}' + chr(10))
+    main = []
+    for i in range(n):
+        main.append(f'import M.x{i} as v{i}' + chr(10))
+        main.append(f'v{i}=false' + chr(10))
+    return {'m.rp': ''.join(defs), 'main.rp': ''.join(main)}, ['main.rp', 'm.rp']
+
+
+def funcmemberimport(n):
+    # n 个函数各在体内导入一个成员变量并先读后写（函数内 importBinds 与 NameState 面积）
+    defs = ['module M{' + chr(10)]
+    for i in range(n):
+        defs.append(f'↑x{i}:=true' + chr(10))
+    defs.append('}' + chr(10))
+    main = ['module main{' + chr(10)]
+    for i in range(n):
+        main.append(f'↑ f{i}{{import M.x{i} as v' + chr(10) + 'b=v' + chr(10) + 'v=false' + chr(10) + '}' + chr(10))
+    main.append('}' + chr(10))
+    return {'m.rp': ''.join(defs), 'main.rp': ''.join(main)}, ['main.rp', 'm.rp']
+
+
+def reexportdiamond(width, members):
+    # 基座成员经 width 个中间模块 ↑ 再导出摊平（变量面/函数面菱形同源展开面积）
+    base = ['module base{' + chr(10)]
+    for i in range(members):
+        base.append(f'↑x{i}:=true' + chr(10))
+    for i in range(members):
+        base.append(f'↑ f{i}{{b=x{i}' + chr(10) + f'x{i}=false' + chr(10) + '}' + chr(10))
+    base.append('}' + chr(10))
+    files = {'impl.rp': ''.join(base)}  # 文件名须异于段落名 base
+    main = []
+    for w in range(width):
+        files[f'w{w}.rp'] = 'module mid' + str(w) + '{↑import base}' + chr(10)  # 文件名须异于段落名（同名时 import 优先绑文件模块）
+        main.append(f'import mid{w}' + chr(10))
+    for w in range(width):
+        for i in range(0, members, 10):
+            main.append(f'mid{w}.x{i}=false' + chr(10))
+            main.append(f'mid{w}.f{i}()' + chr(10))
+    files['main.rp'] = ''.join(main)
+    return files, ['main.rp']
+
+
+def reexportchain(n):
+    # n 级 ↑ 再导出链（展开递归深度与逐级面合并面积）；顶层逐级点分调用
+    files = {'c0.rp': 'module m0{↑x:=true' + chr(10) + '↑ f{b=x' + chr(10) + 'x=false}}' + chr(10)}  # 文件名须异于段落名
+    for i in range(1, n):
+        files[f'c{i}.rp'] = f'module m{i}{{↑import m{i-1}}}' + chr(10)
+    main = ''.join(f'import m{i}' + chr(10) for i in range(n))
+    main += ''.join(f'm{i}.f()' + chr(10) for i in range(n))
+    files['main.rp'] = main
+    return files, ['main.rp']
+
+
+def sharedimport(n):
+    # n 段各一个 ↑global shared import 真全局绑定 + 段内函数点分读写（真全局唯一登记面积）
+    files = {'a.rp': 'module std{↑ module hello{↑dog:=true' + chr(10) + '↑x:=false}}' + chr(10)}
+    parts = []
+    for i in range(n):
+        parts.append(f'module S{i}{{↑global shared import std.hello as dog{i}' + chr(10) +
+                     f'↑ f{i}{{b=dog{i}.dog' + chr(10) + f'dog{i}.dog=false' + chr(10) + '}' + chr(10) + '}' + chr(10))
+    files['m.rp'] = ''.join(parts)
+    return files, ['m.rp']
+
+
+def aliasvirtual(n):
+    # 别名再导出虚作用域：agg 以 ↑import std.hello as h 摊入，主文件逐个 big.h.sub{i}.x{i} 点分读写
+    std = ['module std{↑ module hello{' + chr(10)]
+    for i in range(n):
+        std.append(f'↑ module sub{i}{{↑x{i}:=true}}' + chr(10))
+    std.append('}}' + chr(10))
+    files = {'a.rp': ''.join(std), 'agg.rp': 'module big{↑import std.hello as h}' + chr(10)}
+    main = ['import big' + chr(10)]
+    for i in range(n):
+        main.append(f'big.h.sub{i}.x{i}=false' + chr(10))
+    files['main.rp'] = ''.join(main)
+    return files, ['main.rp']
+
 def main():
     import shutil as _sh; _sh.rmtree(CACHE, ignore_errors=True); CACHE.mkdir(parents=True, exist_ok=True)
     for n in (100, 1000, 10000, 30000):
@@ -474,6 +557,19 @@ def main():
     results.extend(scenario('varbody40000', varbody(40000), ['m.rp']))
     results.extend(scenario('varglobal10000', varglobal(10000), ['m.rp'], modes=('scan', 'so')))
     results.extend(scenario('varall12000', varall(12000), ['m.rp']))
+    # ---- 新口径（v12 后）：成员导入/函数内导入/再导出/shared import/虚作用域 ----
+    files, entry = memberimport(2000)
+    results.extend(scenario('memberimport2000', files, entry))
+    files, entry = funcmemberimport(1000)
+    results.extend(scenario('funcmemberimport1000', files, entry, modes=('scan', 'so')))
+    files, entry = reexportdiamond(100, 50)
+    results.extend(scenario('reexportdiamond100x50', files, entry, modes=('scan', 'so')))
+    files, entry = reexportchain(300)
+    results.extend(scenario('reexportchain300', files, entry, modes=('scan',)))
+    files, entry = sharedimport(500)
+    results.extend(scenario('sharedimport500', files, entry, modes=('scan', 'so')))
+    files, entry = aliasvirtual(500)
+    results.extend(scenario('aliasvirtual500', files, entry, modes=('scan', 'so')))
     out = BASE / f'results-{LABEL}.jsonl'
     with out.open('w') as fh:
         for r in results:

@@ -176,6 +176,17 @@ namespace rp::modules {
         std::unordered_map<std::string, std::pair<int, int>> funcImportTopIndex;
         size_t funcImportIndexedFiles = 0;
         void indexNewFuncFiles();
+        // 导出成员存在性索引（逐文件懒建）：键 (段落全名\x1f名，文件顶层段为空段) -> 首个命中下标。
+        // 变量侧限 exported/顶层(enclosingFunc<0)/单段名；函数侧分任意/仅导出两表。
+        // 成员导入分类探针（finishImport/viaReexports、processImportStep、Variables.classifyImport）
+        // 旧实现逐条线性扫源文件全部变量/函数语句，成员数万级即平方项；源成员字段解析后不变，懒建安全。
+        std::vector<std::unordered_map<std::string, int>> varMemberIndex_;
+        std::vector<std::unordered_map<std::string, int>> funcMemberIndexAny_;
+        std::vector<std::unordered_map<std::string, int>> funcMemberIndexExported_;
+        std::vector<char> memberIndexBuilt_;
+        void ensureMemberIndexes(int fid);
+        bool varMemberExists(int fid, const std::string& scopeKey, const std::string& name);
+        int funcMemberFind(int fid, const std::string& scopeKey, const std::string& name, bool exportedOnly);
     };
 
     // 模块文件的缓存目录：$RP_MODULE_CACHE，否则 $XDG_CACHE_HOME/rp/modules 或 ~/.cache/rp/modules
