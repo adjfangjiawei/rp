@@ -1,6 +1,13 @@
 #include "Parser.h"
 
 #include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <limits>
+#include <optional>
+#include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 
@@ -347,7 +354,7 @@ namespace rp::modules {
         // ------- 变量声明/赋值扫描（#20） -------
         // 形态（第 17 篇）：[↑]名字; / 名字:=值 / 名字=值 / global 名字[;|=值|:=值] /
         // extern 名字[;|=值|:=值]（extern 只在函数体内，顶层由本小节拒绝）/ 点分写入 名字.名=值。
-        // 值只限字面量 true/false/none 与变量名（点分路径）。右值后可选一个 ';'。
+        // 值可写基本字面量、字面量转换（含 true/false/none）与变量名（点分路径）。右值后可选一个 ';'。
         // 归属（块变量/真全局/局部/专有）不在此判，登记后由 Variables.cpp 按处理序回填。
         bool varPatternAt(size_t off) const {
             size_t i = off;
@@ -366,12 +373,607 @@ namespace rp::modules {
             if (arrow && j == i + 1 && (isSymbol("}", j) || peek(j).kind == Token::End || peek(j).line > peek(i).line)) return true;
             return false;
         }
-        void parseVarValue(VarStmt& stmt) {
+        // ------- 基本字面量与字面量转换（第 2 篇子集） -------
+        // 本阶段只处理变量值里的字面量与字面量转换：整数（十/十六/二进制/任意进制，至多
+        // 128 位存储）、浮点、字符串、字节、布尔、none，以及它们的字面量转换。引用赋值
+        // 仍按 #20 绑定回填；表达式运算与引用类型集合判定不在本小节。
+        struct BasicValue {
+            BasicKind kind = BasicKind::None;
+            std::string type = "none";
+            std::string intText;
+            double floatValue = 0.0;
+            bool boolValue = false;
+            std::string text;
+        };
+        struct NumericType {
+            bool isFloat = false;
+            int base = 10;
+            int width = 64;
+            bool arbitrary = false;
+            std::string canonical;
+        };
+
+        static int digitValue(char c) {
+            if (c >= '0' && c <= '9') return c - '0';
+            if (c >= 'a' && c <= 'z') return c - 'a' + 10;
+            if (c >= 'A' && c <= 'Z') return c - 'A' + 10;
+            return -1;
+        }
+        static std::vector<std::string> splitDash(std::string_view s) {
+            std::vector<std::string> parts;
+            size_t begin = 0;
+            while (true) {
+                const size_t dash = s.find('-', begin);
+                if (dash == std::string_view::npos) { parts.emplace_back(s.substr(begin)); break; }
+                parts.emplace_back(s.substr(begin, dash - begin));
+                begin = dash + 1;
+            }
+            return parts;
+        }
+        static bool parseDecimalInt(std::string_view s, int& out) {
+            if (s.empty() || s.size() > 9) return false;
+            long long v = 0;
+            for (char c : s) {
+                if (c < '0' || c > '9') return false;
+                v = v * 10 + (c - '0');
+            }
+            out = (int)v;
+            return true;
+        }
+        static std::string i128ToString(__int128 v) {
+            if (v == 0) return "0";
+            const bool neg = v < 0;
+            unsigned __int128 mag = neg ? (unsigned __int128)(-(v + 1)) + 1 : (unsigned __int128)v;
+            std::string digits;
+            while (mag > 0) {
+                digits.push_back(char('0' + (int)(mag % 10)));
+                mag /= 10;
+            }
+            if (neg) digits.push_back('-');
+            std::reverse(digits.begin(), digits.end());
+            return digits;
+        }
+        static bool parseI128Text(const std::string& s, __int128& out) {
+            if (s.empty()) return false;
+            size_t i = 0;
+            bool neg = false;
+            if (s[i] == '-') { neg = true; ++i; if (i >= s.size()) return false; }
+            const unsigned __int128 limit = neg ? ((unsigned __int128)1 << 127) : (((unsigned __int128)1 << 127) - 1);
+            unsigned __int128 mag = 0;
+            for (; i < s.size(); ++i) {
+                const int d = digitValue(s[i]);
+                if (d < 0 || d > 9) return false;
+                if (mag > (limit - (unsigned __int128)d) / 10) return false;
+                mag = mag * 10 + (unsigned __int128)d;
+            }
+            out = neg ? -(__int128)mag : (__int128)mag;
+            if (neg && mag == ((unsigned __int128)1 << 127)) out = -(__int128)(((unsigned __int128)1 << 127) - 1) - 1;
+            return true;
+        }
+        static bool fitsIntWidth(__int128 v, const NumericType& ti) {
+            if (ti.arbitrary || ti.width >= 128) return true;
+            const unsigned __int128 magLimit = (unsigned __int128)1 << (ti.width - 1);
+            if (v >= 0) return (unsigned __int128)v < magLimit;
+            const unsigned __int128 mag = (unsigned __int128)(-(v + 1)) + 1;
+            return mag <= magLimit;
+        }
+        static std::string formatDouble(double v) {
+            char buf[64];
+            std::snprintf(buf, sizeof(buf), "%.17g", v);
+            std::string out = buf;
+            if (out.find_first_of(".eE") == std::string::npos && out != "inf" && out != "-inf" && out != "nan" && out != "-nan") out += ".0";
+            return out;
+        }
+        static bool decodeFirstCodepoint(std::string_view s, uint32_t& cp, size_t& len) {
+            if (s.empty()) return false;
+            const unsigned char c0 = (unsigned char)s[0];
+            if (c0 < 0x80) { cp = c0; len = 1; return true; }
+            int need = 0;
+            uint32_t value = 0;
+            uint32_t minValue = 0;
+            if ((c0 & 0xE0) == 0xC0) { need = 1; value = c0 & 0x1F; minValue = 0x80; }
+            else if ((c0 & 0xF0) == 0xE0) { need = 2; value = c0 & 0x0F; minValue = 0x800; }
+            else if ((c0 & 0xF8) == 0xF0) { need = 3; value = c0 & 0x07; minValue = 0x10000; }
+            else return false;
+            if (s.size() < (size_t)need + 1) return false;
+            for (int k = 1; k <= need; ++k) {
+                const unsigned char c = (unsigned char)s[(size_t)k];
+                if ((c & 0xC0) != 0x80) return false;
+                value = (value << 6) | (c & 0x3F);
+            }
+            if (value < minValue || value > 0x10FFFF || (value >= 0xD800 && value <= 0xDFFF)) return false;
+            cp = value;
+            len = (size_t)need + 1;
+            return true;
+        }
+        static bool validUtf8(std::string_view s, size_t* countOut = nullptr) {
+            size_t i = 0;
+            size_t count = 0;
+            while (i < s.size()) {
+                uint32_t cp = 0;
+                size_t len = 0;
+                if (!decodeFirstCodepoint(s.substr(i), cp, len)) return false;
+                i += len;
+                ++count;
+            }
+            if (countOut) *countOut = count;
+            return true;
+        }
+        static std::string encodeUtf8(uint32_t cp) {
+            std::string out;
+            if (cp < 0x80) {
+                out.push_back((char)cp);
+            } else if (cp < 0x800) {
+                out.push_back((char)(0xC0 | (cp >> 6)));
+                out.push_back((char)(0x80 | (cp & 0x3F)));
+            } else if (cp < 0x10000) {
+                out.push_back((char)(0xE0 | (cp >> 12)));
+                out.push_back((char)(0x80 | ((cp >> 6) & 0x3F)));
+                out.push_back((char)(0x80 | (cp & 0x3F)));
+            } else {
+                out.push_back((char)(0xF0 | (cp >> 18)));
+                out.push_back((char)(0x80 | ((cp >> 12) & 0x3F)));
+                out.push_back((char)(0x80 | ((cp >> 6) & 0x3F)));
+                out.push_back((char)(0x80 | (cp & 0x3F)));
+            }
+            return out;
+        }
+        static BasicValue makeIntValue(__int128 v, const std::string& type) {
+            BasicValue out;
+            out.kind = BasicKind::Int;
+            out.type = type;
+            out.intText = i128ToString(v);
+            return out;
+        }
+        static BasicValue makeFloatValue(double v, const std::string& type) {
+            BasicValue out;
+            out.kind = BasicKind::Float;
+            out.type = type;
+            out.floatValue = v;
+            return out;
+        }
+        static BasicValue makeStringValue(const std::string& text) {
+            BasicValue out;
+            out.kind = BasicKind::String;
+            out.type = "string";
+            out.text = text;
+            return out;
+        }
+        static BasicValue makeBytesValue(const std::string& text) {
+            BasicValue out;
+            out.kind = BasicKind::Bytes;
+            out.type = "bytes";
+            out.text = text;
+            return out;
+        }
+
+        std::optional<NumericType> parseNumericType(std::string_view name) const {
+            const std::vector<std::string> parts = splitDash(name);
+            if (parts.empty() || parts[0].empty()) return std::nullopt;
+            if (parts.size() == 1 && parts[0] == "double") {
+                return NumericType{true, 10, 64, false, "float-64"};
+            }
+            int base = 10;
+            size_t idx = 0;
+            std::string prefix;
+            if (parts[0] == "hex" || parts[0] == "binary") {
+                base = parts[0] == "hex" ? 16 : 2;
+                prefix = parts[0] + "-";
+                idx = 1;
+            } else if (parts[0] == "base") {
+                if (parts.size() < 4) return std::nullopt;
+                int b = 0;
+                if (!parseDecimalInt(parts[1], b) || b < 2 || b > 36) return std::nullopt;
+                base = b;
+                prefix = "base-" + std::to_string(b) + "-";
+                idx = 2;
+            }
+            if (idx + 2 != parts.size()) return std::nullopt;
+            int width = 0;
+            if (!parseDecimalInt(parts[idx + 1], width) || width <= 0) return std::nullopt;
+            if (parts[idx] == "int") {
+                if (width != 32 && width != 64 && width != 128) return std::nullopt;
+                return NumericType{false, base, width, false, prefix + "int-" + std::to_string(width)};
+            }
+            if (parts[idx] == "bigint") {
+                return NumericType{false, base, width, true, prefix + "bigint-" + std::to_string(width)};
+            }
+            if (parts[idx] == "float") {
+                if (width != 16 && width != 32 && width != 64) return std::nullopt;
+                return NumericType{true, base, width, false, prefix + "float-" + std::to_string(width)};
+            }
+            if (parts[idx] == "bigfloat") {
+                return NumericType{true, base, width, true, prefix + "bigfloat-" + std::to_string(width)};
+            }
+            return std::nullopt;
+        }
+
+        BasicValue parseBaseNumber(std::string_view digits, int base, const std::string& intType,
+                                   const std::string& floatType, const Location& loc, bool neg, bool checkInt64) {
+            if (digits.empty()) fail(loc, "数字写得不对");
+            const size_t dot = digits.find('.');
+            if (dot != std::string_view::npos) {
+                if (digits.find('.', dot + 1) != std::string_view::npos) fail(loc, "数字写得不对");
+                const std::string_view intPart = digits.substr(0, dot);
+                const std::string_view fracPart = digits.substr(dot + 1);
+                if (intPart.empty() || fracPart.empty()) fail(loc, "浮点数的小数点两边都要有数字");
+                double value = 0.0;
+                for (char c : intPart) {
+                    const int d = digitValue(c);
+                    if (d < 0 || d >= base) fail(loc, "数字超出这个进制的范围");
+                    value = value * (double)base + (double)d;
+                }
+                double place = 1.0 / (double)base;
+                for (char c : fracPart) {
+                    const int d = digitValue(c);
+                    if (d < 0 || d >= base) fail(loc, "数字超出这个进制的范围");
+                    value += (double)d * place;
+                    place /= (double)base;
+                }
+                if (!std::isfinite(value)) fail(loc, "浮点数超出范围");
+                return makeFloatValue(neg ? -value : value, floatType);
+            }
+            const unsigned __int128 limit = checkInt64
+                ? (neg ? (unsigned __int128)9223372036854775808ULL : (unsigned __int128)9223372036854775807ULL)
+                : (neg ? ((unsigned __int128)1 << 127) : (((unsigned __int128)1 << 127) - 1));
+            unsigned __int128 mag = 0;
+            for (char c : digits) {
+                const int d = digitValue(c);
+                if (d < 0 || d >= base) fail(loc, "数字超出这个进制的范围");
+                if (mag > (limit - (unsigned __int128)d) / (unsigned __int128)base) {
+                    fail(loc, checkInt64 ? "整数超出 int-64 范围" : "整数超出本阶段 128 位范围");
+                }
+                mag = mag * (unsigned __int128)base + (unsigned __int128)d;
+            }
+            __int128 value = neg ? -(__int128)mag : (__int128)mag;
+            if (neg && mag == ((unsigned __int128)1 << 127)) value = -(__int128)(((unsigned __int128)1 << 127) - 1) - 1;
+            return makeIntValue(value, intType);
+        }
+
+        BasicValue parseBasicNumberText(std::string_view raw, const Location& loc, bool neg) {
+            if (raw.size() >= 2 && raw[0] == '0' && (raw[1] == 'x' || raw[1] == 'X' || raw[1] == 'b' || raw[1] == 'B')) {
+                const bool hex = raw[1] == 'x' || raw[1] == 'X';
+                const std::string prefix = hex ? "hex-" : "binary-";
+                return parseBaseNumber(raw.substr(2), hex ? 16 : 2, prefix + "int-64", prefix + "float-64", loc, neg, true);
+            }
+            const size_t hash = raw.find('#');
+            if (hash != std::string_view::npos) {
+                int base = 0;
+                if (!parseDecimalInt(raw.substr(0, hash), base) || base < 2 || base > 36) fail(loc, "任意进制的底数应为 2 到 36");
+                const std::string prefix = "base-" + std::to_string(base) + "-";
+                return parseBaseNumber(raw.substr(hash + 1), base, prefix + "int-64", prefix + "float-64", loc, neg, true);
+            }
+            if (raw.find('.') != std::string_view::npos) {
+                const size_t dot = raw.find('.');
+                if (dot == 0 || dot + 1 >= raw.size() || raw.find('.', dot + 1) != std::string_view::npos) {
+                    fail(loc, "浮点数的小数点两边都要有数字");
+                }
+                for (size_t i = 0; i < raw.size(); ++i) {
+                    if (i == dot) continue;
+                    if (raw[i] < '0' || raw[i] > '9') fail(loc, "数字写得不对");
+                }
+                const std::string text(raw);
+                char* end = nullptr;
+                const double value = std::strtod(text.c_str(), &end);
+                if (end != text.c_str() + text.size() || !std::isfinite(value)) fail(loc, "浮点数超出范围");
+                return makeFloatValue(neg ? -value : value, "float-64");
+            }
+            if (raw.empty()) fail(loc, "数字写得不对");
+            for (char c : raw) if (c < '0' || c > '9') fail(loc, "数字写得不对");
+            return parseBaseNumber(raw, 10, "int-64", "float-64", loc, neg, true);
+        }
+
+        std::string decodeStringToken(const Token& token) {
+            if (token.unterminated) fail(locOf(token), "字符串没有结束（缺少结束的引号）");
+            const std::string_view raw = token.text;
+            std::string out;
+            out.reserve(raw.size());
+            for (size_t i = 0; i < raw.size(); ++i) {
+                if (raw[i] != '\\') { out.push_back(raw[i]); continue; }
+                if (i + 1 >= raw.size()) fail(locOf(token), "字符串没有结束（缺少结束的引号）");
+                const char e = raw[++i];
+                switch (e) {
+                    case 'n': out.push_back('\n'); break;
+                    case 'r': out.push_back('\r'); break;
+                    case 't': out.push_back('\t'); break;
+                    case '0': out.push_back('\0'); break;
+                    case '"': out.push_back('"'); break;
+                    case '\\': out.push_back('\\'); break;
+                    case 39: out.push_back(39); break;
+                    default: fail(locOf(token), "字符串里不认识的转义");
+                }
+            }
+            return out;
+        }
+
+        BasicValue negateBasicValue(const BasicValue& v, const Location& loc) {
+            if (v.kind == BasicKind::Int) {
+                __int128 x = 0;
+                if (!parseI128Text(v.intText, x)) fail(loc, "整数超出范围");
+                if (x == -(__int128)(((unsigned __int128)1 << 127) - 1) - 1) fail(loc, "整数超出范围");
+                return makeIntValue(-x, v.type);
+            }
+            if (v.kind == BasicKind::Float) return makeFloatValue(-v.floatValue, v.type);
+            fail(loc, "赋的值只能写字面量、变量名或字面量转换");
+        }
+
+        BasicValue parseNumericText(const std::string& text, const Location& loc) {
+            if (text.empty()) fail(loc, "文字不是数字");
+            if (text[0] == '-') return parseBasicNumberText(std::string_view(text).substr(1), loc, true);
+            if (text[0] == '+') return parseBasicNumberText(std::string_view(text).substr(1), loc, false);
+            return parseBasicNumberText(text, loc, false);
+        }
+
+        BasicValue convertToNumeric(const BasicValue& arg, const NumericType& ti, const Location& loc) {
+            BasicValue cur = arg;
+            if (cur.kind == BasicKind::String) cur = parseNumericText(cur.text, loc);
+            if (ti.isFloat) {
+                double v = 0.0;
+                if (cur.kind == BasicKind::Int) {
+                    __int128 x = 0;
+                    if (!parseI128Text(cur.intText, x)) fail(loc, "超出 " + ti.canonical + " 范围");
+                    v = (double)x;
+                } else if (cur.kind == BasicKind::Float) {
+                    v = cur.floatValue;
+                } else if (cur.kind == BasicKind::Bool) {
+                    v = cur.boolValue ? 1.0 : 0.0;
+                } else if (cur.kind == BasicKind::None) {
+                    v = 0.0;
+                } else {
+                    fail(loc, "这个值不能转成 " + ti.canonical);
+                }
+                if (ti.width == 16 && (v > 65504.0 || v < -65504.0)) fail(loc, "超出 " + ti.canonical + " 范围");
+                if (ti.width == 32) v = (double)(float)v;
+                if (!std::isfinite(v)) fail(loc, "超出 " + ti.canonical + " 范围");
+                return makeFloatValue(v, ti.canonical);
+            }
+            __int128 v = 0;
+            if (cur.kind == BasicKind::Int) {
+                if (!parseI128Text(cur.intText, v)) fail(loc, "超出 " + ti.canonical + " 范围");
+            } else if (cur.kind == BasicKind::Float) {
+                const double d = cur.floatValue;
+                const double hi = 170141183460469231731687303715884105728.0;
+                if (!std::isfinite(d) || d >= hi || d < -hi) fail(loc, "超出 " + ti.canonical + " 范围");
+                v = (__int128)d;
+            } else if (cur.kind == BasicKind::Bool) {
+                v = cur.boolValue ? 1 : 0;
+            } else if (cur.kind == BasicKind::None) {
+                v = 0;
+            } else {
+                fail(loc, "这个值不能转成 " + ti.canonical);
+            }
+            if (!fitsIntWidth(v, ti)) fail(loc, "超出 " + ti.canonical + " 范围");
+            return makeIntValue(v, ti.canonical);
+        }
+
+        bool isConversionStart() const {
+            if (peek().kind != Token::Word || !isSymbol("(", 1) || peek(1).spaced) return false;
+            const std::string_view name = peek().text;
+            if (name == "bool" || name == "str" || name == "type" || name == "number" || name == "bytes" || name == "len" ||
+                name == "chr" || name == "ord" || name == "hex" || name == "bin" || name == "frombase" || name == "tobase") {
+                return true;
+            }
+            return parseNumericType(name).has_value();
+        }
+
+        BasicValue parseConversionCall() {
+            const Location at = locOf(peek());
+            const std::string name(take().text);
+            expectSymbol("(");
+            std::vector<BasicValue> args;
+            if (!isSymbol(")")) {
+                while (true) {
+                    std::optional<BasicValue> arg = parseBasicPrimary();
+                    if (!arg) fail(locOf(peek()), "转换的参数只能写字面量");
+                    args.push_back(std::move(*arg));
+                    if (!isSymbol(",")) break;
+                    ++pos;
+                }
+            }
+            expectSymbol(")");
+            const auto needArgs = [&](size_t n) {
+                if (args.size() != n) fail(at, name + " 需要 " + std::to_string(n) + " 个参数");
+            };
+            if (const std::optional<NumericType> ti = parseNumericType(name)) {
+                needArgs(1);
+                return convertToNumeric(args[0], *ti, at);
+            }
+            if (name == "bool") {
+                needArgs(1);
+                const BasicValue& a = args[0];
+                if (a.kind == BasicKind::String) fail(at, "无法将字符串转化为bool");
+                BasicValue out;
+                out.kind = BasicKind::Bool;
+                out.type = "bool";
+                if (a.kind == BasicKind::Bool) out.boolValue = a.boolValue;
+                else if (a.kind == BasicKind::None) out.boolValue = false;
+                else if (a.kind == BasicKind::Int) { __int128 x = 0; out.boolValue = parseI128Text(a.intText, x) && x != 0; }
+                else if (a.kind == BasicKind::Float) out.boolValue = a.floatValue != 0.0;
+                else fail(at, "这个值不能转成 bool");
+                return out;
+            }
+            if (name == "str") {
+                needArgs(1);
+                const BasicValue& a = args[0];
+                if (a.kind == BasicKind::String || a.kind == BasicKind::Int) return makeStringValue(a.kind == BasicKind::String ? a.text : a.intText);
+                if (a.kind == BasicKind::Float) return makeStringValue(formatDouble(a.floatValue));
+                if (a.kind == BasicKind::Bytes) {
+                    if (!validUtf8(a.text)) fail(at, "字节不是合法 UTF-8");
+                    return makeStringValue(a.text);
+                }
+                if (a.kind == BasicKind::Bool) return makeStringValue(a.boolValue ? "true" : "false");
+                return makeStringValue("none");
+            }
+            if (name == "type") {
+                needArgs(1);
+                return makeStringValue(args[0].type);
+            }
+            if (name == "number") {
+                needArgs(1);
+                if (args[0].kind != BasicKind::String) fail(at, "number 的参数应为字符串");
+                try {
+                    return parseNumericText(args[0].text, at);
+                } catch (const Error&) {
+                    BasicValue out;
+                    return out;
+                }
+            }
+            if (name == "bytes") {
+                needArgs(1);
+                const BasicValue& a = args[0];
+                if (a.kind == BasicKind::String || a.kind == BasicKind::Bytes) return makeBytesValue(a.text);
+                if (a.kind == BasicKind::Int) {
+                    __int128 x = 0;
+                    if (!parseI128Text(a.intText, x) || x < 0 || x > 1000000) fail(at, "bytes 的整数参数应为 0 到 1000000");
+                    return makeBytesValue(std::string((size_t)x, '\0'));
+                }
+                fail(at, "这个值不能转成 bytes");
+            }
+            if (name == "len") {
+                needArgs(1);
+                const BasicValue& a = args[0];
+                if (a.kind == BasicKind::Bytes) return makeIntValue((__int128)a.text.size(), "int-64");
+                if (a.kind == BasicKind::String) {
+                    size_t count = 0;
+                    if (!validUtf8(a.text, &count)) fail(at, "字符串不是合法 UTF-8");
+                    return makeIntValue((__int128)count, "int-64");
+                }
+                fail(at, "len 的参数应为字符串或字节");
+            }
+            if (name == "chr") {
+                needArgs(1);
+                if (args[0].kind != BasicKind::Int) fail(at, "chr 的参数应为整数");
+                __int128 x = 0;
+                if (!parseI128Text(args[0].intText, x) || x < 0 || x > 0x10FFFF) fail(at, "chr 的参数超出字符范围");
+                const uint32_t cp = (uint32_t)x;
+                if (cp >= 0xD800 && cp <= 0xDFFF) fail(at, "chr 的参数超出字符范围");
+                return makeStringValue(encodeUtf8(cp));
+            }
+            if (name == "ord") {
+                needArgs(1);
+                if (args[0].kind != BasicKind::String) fail(at, "ord 的参数应为字符串");
+                uint32_t cp = 0;
+                size_t len = 0;
+                if (!decodeFirstCodepoint(args[0].text, cp, len)) fail(at, "ord 的参数应为非空的合法 UTF-8 字符串");
+                return makeIntValue((__int128)cp, "int-64");
+            }
+            if (name == "hex" || name == "bin") {
+                needArgs(1);
+                if (args[0].kind != BasicKind::Int) fail(at, name + " 的参数应为整数");
+                __int128 x = 0;
+                if (!parseI128Text(args[0].intText, x)) fail(at, name + " 的参数超出范围");
+                const bool neg = x < 0;
+                unsigned __int128 mag = neg ? (unsigned __int128)(-(x + 1)) + 1 : (unsigned __int128)x;
+                const unsigned base = name == "hex" ? 16 : 2;
+                std::string digits = "0";
+                if (mag != 0) {
+                    digits.clear();
+                    while (mag > 0) {
+                        const unsigned d = (unsigned)(mag % base);
+                        digits.push_back(d < 10 ? char('0' + d) : char('a' + d - 10));
+                        mag /= base;
+                    }
+                    std::reverse(digits.begin(), digits.end());
+                }
+                return makeStringValue(neg ? "-" + digits : digits);
+            }
+            if (name == "frombase" || name == "tobase") {
+                needArgs(2);
+                if (args[1].kind != BasicKind::Int) fail(at, name + " 的底数应为整数");
+                __int128 bx = 0;
+                if (!parseI128Text(args[1].intText, bx) || bx < 2 || bx > 36) fail(at, name + " 的底数应为 2 到 36");
+                const int base = (int)bx;
+                if (name == "frombase") {
+                    if (args[0].kind != BasicKind::String) fail(at, "frombase 的参数应为字符串");
+                    std::string text = args[0].text;
+                    bool neg = false;
+                    if (!text.empty() && text[0] == '-') { neg = true; text.erase(text.begin()); }
+                    const unsigned __int128 limit = neg ? (unsigned __int128)9223372036854775808ULL : (unsigned __int128)9223372036854775807ULL;
+                    unsigned __int128 mag = 0;
+                    if (text.empty()) fail(at, "frombase 的文字写得不对");
+                    for (char c : text) {
+                        const int d = digitValue(c);
+                        if (d < 0 || d >= base) fail(at, "frombase 的数字超出这个进制的范围");
+                        if (mag > (limit - (unsigned __int128)d) / (unsigned __int128)base) fail(at, "整数超出 int-64 范围");
+                        mag = mag * (unsigned __int128)base + (unsigned __int128)d;
+                    }
+                    __int128 v = neg ? -(__int128)mag : (__int128)mag;
+                    return makeIntValue(v, "int-64");
+                }
+                if (args[0].kind != BasicKind::Int) fail(at, "tobase 的参数应为整数");
+                __int128 x = 0;
+                if (!parseI128Text(args[0].intText, x)) fail(at, "tobase 的参数超出范围");
+                const bool neg = x < 0;
+                unsigned __int128 mag = neg ? (unsigned __int128)(-(x + 1)) + 1 : (unsigned __int128)x;
+                std::string digits = "0";
+                if (mag != 0) {
+                    digits.clear();
+                    while (mag > 0) {
+                        const unsigned d = (unsigned)(mag % (unsigned)base);
+                        digits.push_back(d < 10 ? char('0' + d) : char('a' + d - 10));
+                        mag /= (unsigned)base;
+                    }
+                    std::reverse(digits.begin(), digits.end());
+                }
+                return makeStringValue(neg ? "-" + digits : digits);
+            }
+            fail(at, "赋的值只能写字面量、变量名或字面量转换");
+        }
+        std::optional<BasicValue> parseBasicPrimary() {
+            if (isSymbol("-")) {
+                const Location at = locOf(peek());
+                ++pos;
+                std::optional<BasicValue> inner = parseBasicPrimary();
+                if (!inner) fail(at, "赋的值只能写字面量、变量名或字面量转换");
+                return negateBasicValue(*inner, at);
+            }
             const Token& t = peek();
-            if (t.kind == Token::Word && t.text == "true") { stmt.valueKind = VarValueKind::TrueLit; ++pos; }
-            else if (t.kind == Token::Word && t.text == "false") { stmt.valueKind = VarValueKind::FalseLit; ++pos; }
-            else if (t.kind == Token::Word && t.text == "none") { stmt.valueKind = VarValueKind::NoneLit; ++pos; }
-            else if (t.kind == Token::Word) {
+            if (t.kind == Token::Number) {
+                const Location at = locOf(t);
+                const std::string raw(take().text);
+                return parseBasicNumberText(raw, at, false);
+            }
+            if (t.kind == Token::String) {
+                const Token st = take();
+                return makeStringValue(decodeStringToken(st));
+            }
+            if (t.kind == Token::Word) {
+                if (t.text == "true" || t.text == "false") {
+                    BasicValue out;
+                    out.kind = BasicKind::Bool;
+                    out.type = "bool";
+                    out.boolValue = t.text == "true";
+                    ++pos;
+                    return out;
+                }
+                if (t.text == "none") {
+                    ++pos;
+                    return BasicValue{};
+                }
+                if (isConversionStart()) return parseConversionCall();
+            }
+            return std::nullopt;
+        }
+
+        void assignBasicValue(VarStmt& stmt, const BasicValue& v) {
+            stmt.basicKind = v.kind;
+            stmt.basicType = v.type;
+            stmt.intText = v.intText;
+            stmt.floatValue = v.floatValue;
+            stmt.boolValue = v.boolValue;
+            stmt.textValue = v.text;
+            switch (v.kind) {
+                case BasicKind::None: stmt.valueKind = VarValueKind::NoneLit; break;
+                case BasicKind::Bool: stmt.valueKind = v.boolValue ? VarValueKind::TrueLit : VarValueKind::FalseLit; break;
+                default: stmt.valueKind = VarValueKind::BasicLit; break;
+            }
+        }
+
+        void parseVarValue(VarStmt& stmt) {
+            const Location at = locOf(peek());
+            if (std::optional<BasicValue> lit = parseBasicPrimary()) {
+                assignBasicValue(stmt, *lit);
+            } else if (peek().kind == Token::Word) {
                 stmt.valueKind = VarValueKind::Ref;
                 stmt.valueParts.push_back(std::string(take().text));
                 while (isSymbol(".") && peek(1).kind == Token::Word) {
@@ -379,7 +981,7 @@ namespace rp::modules {
                     stmt.valueParts.push_back(std::string(take().text));
                 }
             } else {
-                fail(locOf(t), "赋的值只能写 true、false、none 或变量名");
+                fail(at, "赋的值只能写字面量、变量名或字面量转换");
             }
             if (isSymbol(";")) ++pos;
         }
@@ -629,17 +1231,15 @@ namespace rp::modules {
                 ++pos;
                 if (!isWord("priority")) fail(locOf(peek()), "module 名后只能写 :priority，后接数字");
                 ++pos;
-                // 数字在词法层是逐字符 Symbol token，连续数字（中间无空格）拼成整数
                 const Token& numTok = peek();
-                if (numTok.kind != Token::Symbol || numTok.text.size() != 1 || numTok.text[0] < '0' || numTok.text[0] > '9')
-                    fail(locOf(numTok), "priority 后应为数字");
+                if (numTok.kind != Token::Number) fail(locOf(numTok), "priority 后应为数字");
                 long long value = 0;
-                while (peek().kind == Token::Symbol && peek().text.size() == 1 && peek().text[0] >= '0' && peek().text[0] <= '9' &&
-                       (value == 0 && &peek() == &numTok || !peek().spaced)) {
-                    value = value * 10 + (peek().text[0] - '0');
+                for (char c : std::string(numTok.text)) {
+                    if (c < '0' || c > '9') fail(locOf(numTok), "priority 后应为数字");
+                    value = value * 10 + (c - '0');
                     if (value > 1000000000LL) fail(locOf(numTok), "priority 太大");
-                    ++pos;
                 }
+                ++pos;
                 priority = (int)value;
             }
             expectSymbol("{");

@@ -290,10 +290,10 @@ so_case('var-member-import-bind',
 scan_case('var-member-import-missing',
           {'m.rp': 'module M{↑a:=true}\n', 'main.rp': 'import M.b\n'},
           ['main.rp', 'm.rp'], 1, '找不到模块')
-scan_case('bad-value-digit', {'m.rp': 'module M{a=1}\n', 'main.rp': 'import M\n'},
-          ['main.rp', 'm.rp'], 1, '赋的值只能写')
-scan_case('bad-value-string', {'m.rp': 'module M{a="x"}\n', 'main.rp': 'import M\n'},
-          ['main.rp', 'm.rp'], 1, '赋的值只能写')
+scan_case('basic-value-digit', {'m.rp': 'module M{a=1}\n', 'main.rp': 'import M\n'},
+          ['main.rp', 'm.rp'], 0)
+scan_case('basic-value-string', {'m.rp': 'module M{a="x"}\n', 'main.rp': 'import M\n'},
+          ['main.rp', 'm.rp'], 0)
 scan_case('dotted-decl-semi', {'m.rp': 'module M{x.y;}\n', 'main.rp': 'import M\n'},
           ['main.rp', 'm.rp'], 1, '变量声明只能写简单变量名')
 scan_case('dotted-coloneq', {'m.rp': 'module M{x.y:=true}\n', 'main.rp': 'import M\n'},
@@ -681,8 +681,8 @@ so_case('body-var-in-bare-block',
 so_case('body-if-word-junk-not-parsed',
         {'m.rp': 'module M{global shared a=false\n↑f{if a=true}}\n', 'main.rp': 'import M\nM.f()\n'},
         ['main.rp', 'm.rp'], with_calls(['f'], [(true_sym('M', 'a'), FALSE)]))
-scan_case('body-string-value-reject', {'m.rp': 'module M{↑f{a="s"}}\n', 'main.rp': 'import M\n'},
-          ['main.rp', 'm.rp'], 1, '赋的值只能写')
+scan_case('body-string-value-accepted', {'m.rp': 'module M{↑f{a="s"}}\n', 'main.rp': 'import M\n'},
+          ['main.rp', 'm.rp'], 0)
 scan_case('form-crlf-lines', {'m.rp': 'module M{global a=false\r\n↑f{b=a\r\na=true}}\r\n', 'main.rp': 'import M\r\nM.f()\r\n'},
           ['main.rp', 'm.rp'], 0)
 scan_case('form-eof-no-newline', {'m.rp': 'module M{a:=true}', 'main.rp': 'import M'},

@@ -4,6 +4,7 @@
 // 依赖模块变量的函数禁单独 import。内容哈希混合（hashVariableRecords）供 CacheKey.cpp。
 #include "ModuleInternal.h"
 
+#include <bit>
 #include <climits>
 #include <queue>
 #include <set>
@@ -38,6 +39,12 @@ namespace rp::modules {
                 if (pi) hash = fnvMix(hash, ".");
                 hash = fnvMix(hash, stmt.valueParts[pi]);
             }
+            number.clear(); appendUint(number, (uint64_t)(uint8_t)stmt.basicKind); hash = fnvMix(hash, ":");
+            hash = fnvMix(hash, stmt.basicType); hash = fnvMix(hash, ":");
+            hash = fnvMix(hash, stmt.intText); hash = fnvMix(hash, ":");
+            number.clear(); appendUint(number, std::bit_cast<unsigned long long>(stmt.floatValue)); hash = fnvMix(hash, number); hash = fnvMix(hash, ":");
+            hash = fnvMix(hash, stmt.boolValue ? "1" : "0"); hash = fnvMix(hash, ":");
+            hash = fnvMix(hash, stmt.textValue); hash = fnvMix(hash, ":");
             hash = fnvMix(hash, " ");
             number.clear(); appendUint(number, (uint64_t)stmt.location.line); hash = fnvMix(hash, number);
             hash = fnvMix(hash, ":");

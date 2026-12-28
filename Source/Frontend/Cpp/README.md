@@ -8,7 +8,7 @@
 
 **声明层一律不实现**：结构体、枚举（含"只登记名字/种类/导出标志"的登记式做法）、
 表达式与初值运算、类型语义、结构内部、枚举成员语义、模块名作值（`x=几何` 后 `import x`）、
-使用点免导入求值、`meta{模块}`。无参函数（#18）与变量声明/赋值（#20：bool/none 两型、
+使用点免导入求值、`meta{模块}`。无参函数（#18）与变量声明/赋值（#20 + 基本类型字面量子集：bool/none/整数/浮点/字符串/字节字面量与字面量转换、
 无表达式运算，含真全局 `global shared`、块变量、导出变量面）已分别入界并完成；
 词法/语法只服务于 `import`/`unimport`/`module` 与上述两项的识别，出现其余内容
 Parser 一律拒绝；函数体内非定义/调用/变量内容只按括号配对扫描、不判定。规格各篇
@@ -41,7 +41,7 @@ Parser 一律拒绝；函数体内非定义/调用/变量内容只按括号配�
 | `Cli.h` | `Options` 命令行选项结构 |
 | `Pipeline.cpp/.h` | `.rp` 总入口（扫描图输出或建对象链接）、`--from-scan` 第二阶段映射消费与校验 |
 | `ObjectBuild.cpp/.h` | 模块对象缓存构建：拓扑层并行、`compileCachedObject` 备忘/硬链接快路径/咨询锁、`resolveJobs` |
-| `Codegen.cpp/.h` | 模块 IR 生成（`moduleIr`）：按 #18/#20 解析结果生成真实 IR（定义/调用/变量单元与槽位/嵌套/导出链接可见性），无函数文件为空模块文本 |
+| `Codegen.cpp/.h` | 模块 IR 生成（`moduleIr`）：按 #18/#20 与基本字面量解析结果生成真实 IR（定义/调用/变量单元 `%rp.Value` 与槽位/嵌套/导出链接可见性），无函数文件为空模块文本 |
 
 模块系统（命名空间 `rp::modules`）：
 
@@ -49,7 +49,7 @@ Parser 一律拒绝；函数体内非定义/调用/变量内容只按括号配�
 |---|---|
 | `Diag.h` | `Location`、`Error`、`describeLocation` |
 | `Lexer.cpp/.h` | 词法切分（视图 Token）与顶层声明名流式 peek |
-| `Parser.cpp/.h` | `import`/`unimport`/`module` 声明语法显式栈解析（递归下降的声明层子集），并扫描无参函数定义/调用（#18）与变量声明/赋值（#20）登记进 `ParsedFile` |
+| `Parser.cpp/.h` | `import`/`unimport`/`module` 声明语法显式栈解析（递归下降的声明层子集），并扫描无参函数定义/调用（#18）与变量声明/赋值（#20，含基本字面量与字面量转换）登记进 `ParsedFile` |
 | `Registry.h` + `Registry.cpp` | `NamedRegistry` 驻留登记表（interning、子边平表、段名竞技场池）；子模块声明合并冲突检查 |
 | `ModuleModel.h` | 已加载文件内存模型：`Action`、`ParsedFile`、绑定表、直接依赖边（文件号）、`ResolvedFile` |
 | `FunctionModel.h` | 无参函数声明层记录：`FunctionDecl`、`CallSite`（定义/调用的解析产物，跨文件目标由校验回填） |
@@ -64,7 +64,7 @@ Parser 一律拒绝；函数体内非定义/调用/变量内容只按括号配�
 | `Functions.cpp` | 无参函数跨文件面：函数导入增量索引（`indexNewFuncFiles`）、统一校验（`resolveFunctions`，含 `priority` 跨文件一致性、重复定义、调用目标解析）、再导出函数面展开（与变量面同构的显式栈迭代求值 + 冲突判定）、函数/调用记录的内容哈希混合（`hashFunctionRecords`） |
 | `ModuleGraph.cpp` | 模块图建边与 resolve 末尾检环（全名路径报告） |
 | `CacheKey.cpp` | 本地内容哈希（函数/调用混合委托 `Functions.cpp`、变量混合委托 `Variables.cpp`）、文件图 SCC 凝聚键、`linkOrder`、直接依赖路径出口、配置摘要/缓存目录定义 |
-| `Interface.cpp/.h` | 接口 v14 二进制分段序列化 + 尾随全文件 FNV-1a 校验和（`.rpmod` 声明 / `.bnd` 动作由魔数行定种类，`modulesOnly`/`actionsOnly` 仅保留签名）；reader 对版本不符/截断/校验失败一律返回 false 走重解析；接口账本索引读写与闲置龄剪枝 |
+| `Interface.cpp/.h` | 接口 v15 二进制分段序列化 + 尾随全文件 FNV-1a 校验和（`.rpmod` 声明 / `.bnd` 动作由魔数行定种类，`modulesOnly`/`actionsOnly` 仅保留签名）；reader 对版本不符/截断/校验失败一律返回 false 走重解析；接口账本索引读写与闲置龄剪枝 |
 | `FsUtil.cpp` | 统一 stat 备忘（`queryStat`/`statFileInfo` 一次 stat 取 size/mtime/是否常规文件）、stat 纪元校准与跳验备忘、原子写、目录共享锁、接口配对写、`FileLock` 实现 |
 | `Util.cpp` | 点分名拆合、FNV 哈希与配置摘要（M6 键维度）、缓存文件名、数字格式化 |
 | `Module.h` | 伞头（聚合 Diag/Registry/ModuleModel/System，保持既有 includer 不变） |
@@ -92,9 +92,10 @@ Parser 一律拒绝；函数体内非定义/调用/变量内容只按括号配�
 无参函数已由 #18 入界并完成（定义登记、无参调用校验、递归、函数名导入、真实 IR 与完整
 编译链接；带参形态与类型系统后置）。表达式运算等其余内容仍不判定、不处理。
 
-变量声明已由 #20 入界并完成（bool/none 两型、无表达式运算，含真全局 `global shared`、块变量
-与导出变量面）：记录在 `VariableModel.h`，扫描在 `Parser.cpp` 变量小节，绑定判定在
-`Variables.cpp`，接口 v14 走配置串隔离，IR 在 `Codegen.cpp`。后续新语义（参数/表达式/结构体等）
+变量声明已由 #20 入界并完成；基本类型字面量子集随后入界（bool/none/整数/浮点/字符串/字节字面量
+与字面量转换，整数至多存 128 位，引用赋值只拷 `%rp.Value` 整格，不做类型集合判定）：
+记录在 `VariableModel.h`，扫描与转换在 `Parser.cpp` 变量小节，绑定判定在
+`Variables.cpp`，接口 v15 走配置串隔离，IR 在 `Codegen.cpp`。后续新语义（参数/表达式/结构体等）
 须另行立项，并按同一分面方式新增头/TU，不得再往既有大文件里堆；新增职责必须同时登记进本文件
 地图与 `CMakeLists.txt` 的 `rpc` target。
 

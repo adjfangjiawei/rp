@@ -6,6 +6,8 @@
 
 #include <algorithm>
 #include <climits>
+#include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <unordered_map>
 #include <unordered_set>
@@ -80,9 +82,48 @@ namespace rp::cli {
             }
         }
 
+
+        std::string formatDoubleIr(double v) {
+            char buf[64];
+            std::snprintf(buf, sizeof(buf), "%.17g", v);
+            std::string out = buf;
+            if (out.find_first_of(".eE") == std::string::npos && out != "inf" && out != "-inf" && out != "nan" && out != "-nan") out += ".0";
+            return out;
+        }
+        bool splitI128Text(const std::string& text, uint64_t& lo, uint64_t& hi) {
+            lo = 0; hi = 0;
+            if (text.empty()) return false;
+            size_t i = 0;
+            bool neg = false;
+            if (text[i] == '-') { neg = true; ++i; if (i >= text.size()) return false; }
+            unsigned __int128 mag = 0;
+            for (; i < text.size(); ++i) {
+                const char c = text[i];
+                if (c < '0' || c > '9') return false;
+                mag = mag * 10 + (unsigned __int128)(c - '0');
+            }
+            if (neg) mag = (~mag) + 1;
+            lo = (uint64_t)mag;
+            hi = (uint64_t)(mag >> 64);
+            return true;
+        }
+        std::string llvmBytesConstant(const std::string& text) {
+            static const char* hexd = "0123456789ABCDEF";
+            std::string body;
+            body.reserve(text.size() * 2);
+            for (const unsigned char c : text) {
+                if (c == '"') body += "\\22";
+                else if (c == '\\') body += "\\5C";
+                else if (c >= 0x20 && c < 0x7f) body.push_back((char)c);
+                else { body.push_back('\\'); body.push_back(hexd[c >> 4]); body.push_back(hexd[c & 15]); }
+            }
+            return "[" + std::to_string(text.size()) + " x i8] c\"" + body + "\"";
+        }
+
         // 发射一条变量语句（局部槽映射 slotOf：名 -> %sN）。counter 为本函数临时名计数。
         void emitVarStmt(std::string& ir, const rp::modules::VarStmt& stmt, int fileId,
-                         const std::unordered_map<std::string, std::string>& slotOf, int& counter) {
+                         const std::unordered_map<std::string, std::string>& slotOf, int& counter,
+                         const std::string& literalSym) {
             using namespace rp::modules;
             const auto fresh = [&]() { return "%t" + std::to_string(counter++); };
             const auto ptrOf = [&](VarBinding kind, const std::string& scope, int cellFile, int cellBlock,
@@ -94,21 +135,47 @@ namespace rp::cli {
                 return "@" + cellSymbol(kind, scope, cellFile, cellBlock, name, fileId, stmt.enclosingFunc);
             };
             const auto emitValue = [&]() -> std::string {
+                const auto tagConstant = [&](long long tag) {
+                    return std::string("{ i64 ") + std::to_string(tag) + ", i64 0, i64 0, double 0.000000e+00, ptr null, i64 0 }";
+                };
                 switch (stmt.valueKind) {
                     case VarValueKind::ImplicitNone:
-                    case VarValueKind::NoneLit: return "0";
-                    case VarValueKind::FalseLit: return "1";
-                    case VarValueKind::TrueLit: return "2";
+                    case VarValueKind::NoneLit: return "zeroinitializer";
+                    case VarValueKind::FalseLit: return tagConstant(1);
+                    case VarValueKind::TrueLit: return tagConstant(2);
                     case VarValueKind::Ref: {
                         const std::string tmp = fresh();
-                        ir += "  " + tmp + " = load i8, ptr " +
+                        ir += "  " + tmp + " = load %rp.Value, ptr " +
                               ptrOf(stmt.valueBinding, stmt.valueScope, stmt.valueCellFile, stmt.valueCellBlock,
                                     stmt.valueCellName.empty() ? stmt.valueParts.back() : stmt.valueCellName) +
                               "\n";
                         return tmp;
                     }
+                    case VarValueKind::BasicLit: {
+                        if (stmt.basicKind == BasicKind::Bool) return tagConstant(stmt.boolValue ? 2 : 1);
+                        if (stmt.basicKind == BasicKind::Int) {
+                            uint64_t lo = 0, hi = 0;
+                            splitI128Text(stmt.intText, lo, hi);
+                            return "{ i64 3, i64 " + std::to_string(lo) + ", i64 " + std::to_string(hi) +
+                                   ", double 0.000000e+00, ptr null, i64 0 }";
+                        }
+                        if (stmt.basicKind == BasicKind::Float) {
+                            return "{ i64 4, i64 0, i64 0, double " + formatDoubleIr(stmt.floatValue) + ", ptr null, i64 0 }";
+                        }
+                        if (stmt.basicKind == BasicKind::String || stmt.basicKind == BasicKind::Bytes) {
+                            const long long tag = stmt.basicKind == BasicKind::String ? 5 : 6;
+                            std::string ptr = "ptr null";
+                            if (!literalSym.empty() && !stmt.textValue.empty()) {
+                                ptr = "ptr getelementptr inbounds ([" + std::to_string(stmt.textValue.size()) +
+                                      " x i8], ptr @" + literalSym + ", i64 0, i64 0)";
+                            }
+                            return "{ i64 " + std::to_string(tag) + ", i64 0, i64 0, double 0.000000e+00, " +
+                                   ptr + ", i64 " + std::to_string(stmt.textValue.size()) + " }";
+                        }
+                        return "zeroinitializer";
+                    }
                 }
-                return "0";
+                return "zeroinitializer";
             };
             if (stmt.form == VarForm::ExternDecl || stmt.form == VarForm::ImportBind) return;  // 纯绑定声明，无运行时动作
             const std::string lhsPtr = ptrOf(stmt.binding, stmt.cellScope, stmt.cellFile, stmt.cellBlock,
@@ -126,7 +193,7 @@ namespace rp::cli {
                 ir += "  " + c + " = icmp eq i8 " + g + ", 0\n";
                 ir += "  br i1 " + c + ", label %gd" + k + ", label %gs" + k + "\n";
                 ir += "gd" + k + ":\n";
-                ir += "  store i8 " + value + ", ptr @" + cell + "\n";
+                ir += "  store %rp.Value " + value + ", ptr @" + cell + "\n";
                 ir += "  store i8 1, ptr @" + guard + "\n";
                 ir += "  br label %gj" + k + "\n";
                 ir += "gs" + k + ":\n";
@@ -135,7 +202,7 @@ namespace rp::cli {
                 return;
             }
             const std::string value = emitValue();
-            ir += "  store i8 " + value + ", ptr " + lhsPtr + "\n";
+            ir += "  store %rp.Value " + value + ", ptr " + lhsPtr + "\n";
         }
 
     }  // namespace
@@ -154,6 +221,24 @@ namespace rp::cli {
         if (pf.functions.empty() && !hasTopCall && !hasTopVar) return "; rp 预编译模块\n";
 
         std::string ir = "; rp module\n";
+        std::unordered_map<int, std::string> literalSyms;
+        for (int vi = 0; vi < (int)pf.variables.size(); ++vi) {
+            const rp::modules::VarStmt& st = pf.variables[(size_t)vi];
+            if (st.valueKind == rp::modules::VarValueKind::BasicLit &&
+                (st.basicKind == rp::modules::BasicKind::String || st.basicKind == rp::modules::BasicKind::Bytes)) {
+                literalSyms.emplace(vi, "rpS$" + std::to_string(vi));
+            }
+        }
+        const auto literalSymOf = [&](int vi) -> std::string {
+            const auto it = literalSyms.find(vi);
+            return it == literalSyms.end() ? std::string{} : it->second;
+        };
+        if (!pf.variables.empty()) ir += "%rp.Value = type { i64, i64, i64, double, ptr, i64 }\n";
+        for (int vi = 0; vi < (int)pf.variables.size(); ++vi) {
+            const auto it = literalSyms.find(vi);
+            if (it == literalSyms.end()) continue;
+            ir += "@" + it->second + " = private unnamed_addr constant " + llvmBytesConstant(pf.variables[(size_t)vi].textValue) + "\n";
+        }
         // 符号缓存与调用分桶：万级函数/调用时逐个函数全量扫 calls 与逐次重拼符号（含父链递归
         // 与路径哈希）是平方项；桶与缓存只改遍历方式，生成字节与旧版逐项一致。
         std::unordered_map<long long, std::string> symCache;
@@ -189,11 +274,12 @@ namespace rp::cli {
         // 变量全局单元声明/定义（#20）：本文件拥有的单元定义，其余 external 引用；按语句首见序确定性输出。
         {
             using namespace rp::modules;
-            std::vector<std::pair<std::string, bool>> cells;  // (符号, 本文件拥有)
+            struct CellEm { std::string sym; bool owned = false; bool guard = false; };
+            std::vector<CellEm> cells;  // (符号, 本文件拥有, 是否 $init 守卫单元)
             std::unordered_set<std::string> seen;
-            const auto addCell = [&](const std::string& sym, int ownerFile) {
+            const auto addCell = [&](const std::string& sym, int ownerFile, bool guard = false) {
                 if (sym.empty() || !seen.insert(sym).second) return;
-                cells.push_back({sym, ownerFile == pf.fileId});
+                cells.push_back({sym, ownerFile == pf.fileId, guard});
             };
             for (const VarStmt& stmt : pf.variables) {
                 if (stmt.binding == VarBinding::BlockGlobal || stmt.binding == VarBinding::TrueGlobal)
@@ -202,7 +288,7 @@ namespace rp::cli {
                 if (stmt.binding == VarBinding::PrivateGlobal) {
                     const std::string cell = privateCellSymbol(pf.fileId, stmt.enclosingFunc, stmt.name);
                     addCell(cell, pf.fileId);
-                    addCell(cell + "$init", pf.fileId);
+                    addCell(cell + "$init", pf.fileId, true);
                 }
                 if (stmt.valueBinding == VarBinding::BlockGlobal || stmt.valueBinding == VarBinding::TrueGlobal)
                     addCell(cellSymbol(stmt.valueBinding, stmt.valueScope, stmt.valueCellFile, stmt.valueCellBlock,
@@ -210,11 +296,15 @@ namespace rp::cli {
                 if (stmt.valueBinding == VarBinding::PrivateGlobal) {
                     const std::string cell = privateCellSymbol(pf.fileId, stmt.enclosingFunc, stmt.valueParts.back());
                     addCell(cell, pf.fileId);
-                    addCell(cell + "$init", pf.fileId);
+                    addCell(cell + "$init", pf.fileId, true);
                 }
             }
-            for (const auto& [sym, owned] : cells) {
-                ir += owned ? "@" + sym + " = global i8 0\n" : "@" + sym + " = external global i8\n";
+            for (const auto& cell : cells) {
+                if (cell.guard) {
+                    ir += cell.owned ? "@" + cell.sym + " = global i8 0\n" : "@" + cell.sym + " = external global i8\n";
+                } else {
+                    ir += cell.owned ? "@" + cell.sym + " = global %rp.Value zeroinitializer\n" : "@" + cell.sym + " = external global %rp.Value\n";
+                }
             }
         }
         // 函数定义：函数体中已解析的调用与变量语句按位置序生成（嵌套定义各成其函数）
@@ -240,8 +330,8 @@ namespace rp::cli {
                         noteLocal(stmt.valueParts.back());
                 }
                 for (const std::string& name : localNames) {
-                    ir += "  " + slotOf[name] + " = alloca i8\n";
-                    ir += "  store i8 0, ptr " + slotOf[name] + "\n";
+                    ir += "  " + slotOf[name] + " = alloca %rp.Value\n";
+                    ir += "  store %rp.Value zeroinitializer, ptr " + slotOf[name] + "\n";
                 }
                 struct BodyEv { int line; int col; bool isCall; int idx; };
                 std::vector<BodyEv> events;
@@ -260,7 +350,7 @@ namespace rp::cli {
                         ir += symOf(call.targetFile, call.targetFunc);
                         ir += "()\n";
                     } else {
-                        emitVarStmt(ir, pf.variables[(size_t)ev.idx], pf.fileId, slotOf, counter);
+                        emitVarStmt(ir, pf.variables[(size_t)ev.idx], pf.fileId, slotOf, counter, literalSymOf(ev.idx));
                     }
                 }
             } else {
@@ -343,7 +433,7 @@ namespace rp::cli {
                         ir += symOf(call.targetFile, call.targetFunc);
                         ir += "()\n";
                     } else {
-                        emitVarStmt(ir, pf.variables[(size_t)ev.idx], pf.fileId, noSlots, counter);
+                        emitVarStmt(ir, pf.variables[(size_t)ev.idx], pf.fileId, noSlots, counter, literalSymOf(ev.idx));
                     }
                 }
             }

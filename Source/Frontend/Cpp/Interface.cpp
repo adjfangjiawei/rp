@@ -1,4 +1,5 @@
-// 接口 v14 二进制序列化/读取（顺序分段解码、全文件尾校验和）与接口索引存储（账本读写、闲置龄剪枝）。
+// 接口 v15 二进制序列化/读取（顺序分段解码、全文件尾校验和）与接口索引存储（账本读写、闲置龄剪枝）。
+// v15 相对 v14：variable 记录尾增基本字面量字段（种类/类型名/整数文字/浮点位/布尔/字节串），值形态 5 为 BasicLit。
 // v14 相对 v13：文本三段格式改二进制（varint/长度前缀字符串，见 serializeInterface 处布局注），
 //   体积约为文本 1/4~1/5、解码免逐行分词与逐条校验和；魔数行与配置串同步升版，旧缓存靠新配置目录隔离。
 // v13 相对 v12：格式不变；经再导出层成员导入定性修复（viaReexports 方向 + Variables 分类穿透）
@@ -11,6 +12,8 @@
 // 声明与记录结构见 Interface.h；写入走 FsUtil 的原子写/配对写。
 #include "ModuleInternal.h"
 
+#include <bit>
+
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -20,7 +23,7 @@ namespace rp::modules {
 
 namespace {
 
-        // ---- v14 二进制编解码原语：LEB128 varint / zigzag / 长度前缀字符串 ----
+        // ---- v15 二进制编解码原语：LEB128 varint / zigzag / 长度前缀字符串 ----
         // 布局见 serializeInterface 头注释。读侧游标全程边界校验，任一越界/溢出即失败
         // （回落重解析），与 v13 文本版“损坏即拒绝”语义一致。
         inline void putUvarint(std::string& out, uint64_t v) {
@@ -97,8 +100,8 @@ namespace {
 
 }  // namespace
 
-        // v14 二进制布局（两文件同头，尾随全文件 FNV-1a 64 校验和）：
-        //   魔数行 "rp-module-interface 14\n" / "rp-binding-data 14\n"
+        // v15 二进制布局（两文件同头，尾随全文件 FNV-1a 64 校验和）：
+        //   魔数行 "rp-module-interface 15\n" / "rp-binding-data 15\n"
         //   公共头：str config / str content / str stem / uvarint size / uvarint mtime
         //   .rpmod 段：uvarint 模块数 [zigzag 父 / str 段名 / line / col / zigzag 优先级 /
         //     uvarint 子数 (str 名 / byte 导出 / line / col)...]、uvarint 函数数
@@ -106,7 +109,7 @@ namespace {
         //     uvarint 调用数 [str 段 / zigzag 所在函数 / byte 带括号 / line / col / uvarint 路径段数+str...]、
         //     uvarint 变量数 [str 段 / zigzag 所在函数 / zigzag 块号 / byte 形态 / byte 值形态 /
         //     byte 标志(1导出2冒号等式4shared8importGlobal16名隐式) / line / col / str 名 /
-        //     uvarint lhs段数+str... / uvarint 值段数+str...]
+        //     uvarint lhs段数+str... / uvarint 值段数+str... / byte 基本种类 / str 类型名 / str 整数文字 / u64 浮点位 / byte 布尔 / str 字节串]
         //   .bnd 段：uvarint 动作数 [byte 是否导入 / line / col / (导入: str 绑定名 / uvarint 路径段数+str... /
         //     str 引号路径 / str 段 / byte 标志(1再导出2global4shared) / zigzag 所在函数；
         //     取消导入: uvarint 路径段数+str... / str 段)]
@@ -126,7 +129,7 @@ namespace {
                 out.reserve(4096 + parsed.declared.size() * 24 + parsed.functions.size() * 24 +
                             parsed.calls.size() * 16 + parsed.variables.size() * 40 + parsed.actions.size() * 24);
             };
-            std::string rpmod = buildHeader("rp-module-interface 14\n");
+            std::string rpmod = buildHeader("rp-module-interface 15\n");
             reserveFor(rpmod);
             putUvarint(rpmod, (uint64_t)parsed.declared.size());
             for (const DeclaredModule& decl : parsed.declared) {
@@ -179,10 +182,16 @@ namespace {
                 for (const std::string& part : var.lhsParts) putStr(rpmod, part);
                 putUvarint(rpmod, (uint64_t)var.valueParts.size());
                 for (const std::string& part : var.valueParts) putStr(rpmod, part);
+                putByte(rpmod, (unsigned char)var.basicKind);
+                putStr(rpmod, var.basicType);
+                putStr(rpmod, var.intText);
+                putU64LE(rpmod, std::bit_cast<unsigned long long>(var.floatValue));
+                putByte(rpmod, var.boolValue ? 1 : 0);
+                putStr(rpmod, var.textValue);
             }
             putU64LE(rpmod, fnvMix(14695981039346656037ULL, std::string_view(rpmod)));
 
-            std::string bnd = buildHeader("rp-binding-data 14\n");
+            std::string bnd = buildHeader("rp-binding-data 15\n");
             reserveFor(bnd);
             putUvarint(bnd, (uint64_t)parsed.actions.size());
             for (const Action& action : parsed.actions) {
@@ -208,7 +217,7 @@ namespace {
             return {std::move(rpmod), std::move(bnd)};
         }
 
-        // v14 参数 modulesOnly/actionsOnly 保留签名兼容：二进制单遍顺序解码，文件种类由魔数行
+        // v15 参数 modulesOnly/actionsOnly 保留签名兼容：二进制单遍顺序解码，文件种类由魔数行
         // 决定（.rpmod 解声明四段、.bnd 解动作段），两参数不再改变解码范围（v13 modulesOnly
         // 本就物化函数/调用/变量三段，仅跳动作；.rpmod 内无动作记录）。
         bool readInterface(const std::filesystem::path& path, InterfaceData& data, bool modulesOnly, bool actionsOnly) {
@@ -256,8 +265,8 @@ namespace {
                 const size_t nl = whole.find('\n');
                 if (nl == std::string_view::npos || whole.size() < nl + 1 + 8) return false;
                 const std::string_view magic = whole.substr(0, nl);
-                const bool isBinding = magic == "rp-binding-data 14";
-                if (!isBinding && magic != "rp-module-interface 14") return false;
+                const bool isBinding = magic == "rp-binding-data 15";
+                if (!isBinding && magic != "rp-module-interface 15") return false;
                 BinCursor cur{whole.data() + nl + 1, whole.data() + whole.size() - 8};
                 if (cur.str() != configHashHexImpl()) return false;
                 data.content = cur.str();
@@ -363,7 +372,7 @@ namespace {
                         const unsigned char form = cur.byte();
                         const unsigned char vkind = cur.byte();
                         const unsigned char flags = cur.byte();
-                        if (form > 7 || vkind > 4 || (flags & ~31u) != 0) cur.ok = false;
+                        if (form > 7 || vkind > 5 || (flags & ~31u) != 0) cur.ok = false;
                         var.form = static_cast<VarForm>(form);
                         var.valueKind = static_cast<VarValueKind>(vkind);
                         var.exported = (flags & 1) != 0;
@@ -375,6 +384,17 @@ namespace {
                         var.name = cur.str();
                         var.lhsParts = readParts();
                         var.valueParts = readParts();
+                        const unsigned char bkind = cur.byte();
+                        if (bkind > 5) cur.ok = false;
+                        var.basicKind = static_cast<BasicKind>(bkind);
+                        var.basicType = cur.str();
+                        var.intText = cur.str();
+                        uint64_t fbits = 0;
+                        if ((size_t)(cur.end - cur.p) < 8) cur.ok = false;
+                        else { fbits = loadU64LE(cur.p); cur.p += 8; }
+                        var.floatValue = std::bit_cast<double>(fbits);
+                        var.boolValue = cur.boolean();
+                        var.textValue = cur.str();
                         if (!cur.ok) return false;
                         data.variables.push_back(std::move(var));
                     }

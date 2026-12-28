@@ -54,21 +54,31 @@ namespace rp::modules {
                 ++col;
             } else if (c == '"') {
                 // 字符串: text 只含引号内原始内容(转义不展开, 由 Parser 在 import 路径处展开);
-                // 反斜杠转义下一字符(免 " 误判闭合); 换行/文件结束未闭合则标 unterminated 交语法层报错。
+                // 反斜杠转义下一字符(免 " 误判闭合); 字符串可跨行, 文件结束未闭合则标 unterminated 交语法层报错。
                 token.kind = Token::String;
                 advanceOne();  // 开引号
                 const size_t contentBegin = i;
                 bool closed = false;
                 while (i < n) {
                     const char ch = source[i];
-                    if (ch == '\n') break;
-                    if (ch == '\\' && i + 1 < n && source[i + 1] != '\n') { advanceOne(); advanceOne(); continue; }
+                    if (ch == '\\' && i + 1 < n) { advanceOne(); advanceOne(); continue; }
                     if (ch == '"') { closed = true; break; }
                     advanceOne();
                 }
                 token.text = std::string_view(source).substr(contentBegin, i - contentBegin);
                 token.unterminated = !closed;
                 if (closed) advanceOne();  // 闭引号
+            } else if (c >= '0' && c <= '9') {
+                // 数字字面量: 连续的字母/数字/#/./_ 一并吃进, 合法性(进制/位数/范围)由 Parser 判。
+                token.kind = Token::Number;
+                const size_t begin = i;
+                while (i < n) {
+                    const unsigned char ch = static_cast<unsigned char>(source[i]);
+                    if ((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '#' || ch == '.' || ch == '_') {
+                        advanceOne();
+                    } else break;
+                }
+                token.text = std::string_view(source).substr(begin, i - begin);
             } else if (c >= 0x80 || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_') {
                 token.kind = Token::Word;
                 const size_t begin = i;
@@ -76,6 +86,22 @@ namespace rp::modules {
                     const size_t len = (size_t)codepointLength(static_cast<unsigned char>(source[i]));
                     i += len;
                     ++col;
+                }
+                // 类型名带连字符时一并切成一个 Word（int-64、hex-int-64、base-36-float-64 等），
+                // 只在首段恰为类型名前缀时续接，普通减法不吞。
+                const auto isTypePrefixWord = [&]() {
+                    const std::string_view w = std::string_view(source).substr(begin, i - begin);
+                    const size_t dash = w.find('-');
+                    const std::string_view first = w.substr(0, dash);
+                    return first == "int" || first == "bigint" || first == "float" || first == "bigfloat" || first == "hex" || first == "binary" || first == "base";
+                };
+                while (i < n && source[i] == '-' && i + 1 < n && isWordCodepoint(source, i + 1) && isTypePrefixWord()) {
+                    advanceOne();  // '-'
+                    while (i < n && isWordCodepoint(source, i)) {
+                        const size_t len = (size_t)codepointLength(static_cast<unsigned char>(source[i]));
+                        i += len;
+                        ++col;
+                    }
                 }
                 token.text = std::string_view(source).substr(begin, i - begin);
             } else {
@@ -124,8 +150,7 @@ namespace rp::modules {
                     bool closed = false;
                     while (i < n) {
                         const char ch = source[i];
-                        if (ch == '\n') break;
-                        if (ch == '\\' && i + 1 < n && source[i + 1] != '\n') {
+                        if (ch == '\\' && i + 1 < n) {
                             i += 1 + (size_t)codepointLength(static_cast<unsigned char>(source[i + 1]));
                             continue;
                         }

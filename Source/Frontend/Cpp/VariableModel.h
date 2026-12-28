@@ -19,8 +19,12 @@ namespace rp::modules {
     // name 为绑定名占位，effectiveName 由 Variables 分类时算出）。
     enum class VarForm : uint8_t { DeclSemi = 0, ColonEq = 1, Assign = 2, GlobalSemi = 3, GlobalAssign = 4, ExternDecl = 5, ExternAssign = 6, ImportBind = 7 };
 
-    // 右值形态：无值（声明语句）/字面量 true/false/none/变量名引用（点分路径）。
-    enum class VarValueKind : uint8_t { ImplicitNone = 0, TrueLit = 1, FalseLit = 2, NoneLit = 3, Ref = 4 };
+    // 右值形态：无值（声明语句）/字面量 true/false/none/变量名引用（点分路径）/基本字面量。
+    enum class VarValueKind : uint8_t { ImplicitNone = 0, TrueLit = 1, FalseLit = 2, NoneLit = 3, Ref = 4, BasicLit = 5 };
+
+    // 基本字面量的种类（第 2 篇子集）：整数/浮点存规范值，字符串/字节存解码后的字节串。
+    // basicType 存静态类型名（int-64、hex-float-64、string 等），供接口与内容哈希使用。
+    enum class BasicKind : uint8_t { None = 0, Bool = 1, Int = 2, Float = 3, String = 4, Bytes = 5 };
 
     // 绑定归属（Variables.cpp 解析后回填）：BlockGlobal 模块代码块全局变量、
     // TrueGlobal 真全局变量、Local 函数局部变量、PrivateGlobal 函数专有变量（global）。
@@ -40,6 +44,12 @@ namespace rp::modules {
         bool nameImplicit = false;           // ImportBind 绑定名未显式写出（as/= 均无），按源路径推导
         VarValueKind valueKind = VarValueKind::ImplicitNone;
         std::vector<std::string> valueParts; // Ref 时的点分路径
+        BasicKind basicKind = BasicKind::None; // BasicLit 时的字面量种类
+        std::string basicType = "none";        // BasicLit 时的静态类型名
+        std::string intText;                   // Int 时的规范十进制整数文字（可负，至多 128 位）
+        double floatValue = 0.0;               // Float 时的数值
+        bool boolValue = false;                // Bool 时的数值
+        std::string textValue;                 // String/Bytes 时解码后的字节串
         Location location;
         // ---- 解析回填（Variables.cpp，只在内存，接口不落盘此组字段）----
         VarBinding binding = VarBinding::Unresolved;        // 左值归属
