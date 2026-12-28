@@ -34,7 +34,10 @@ namespace rp::modules {
             hash = fnvMix(hash, " ");
             number.clear(); appendUint(number, (uint64_t)(call.enclosingFunc + 1)); hash = fnvMix(hash, number);
             hash = fnvMix(hash, call.paren ? ":1:" : ":0:");
-            hash = fnvMix(hash, joinParts(call.parts, call.parts.size()));
+            for (size_t pi = 0; pi < call.parts.size(); ++pi) {  // 逐段混合与 joinParts 整串混合字节流逐字一致，免每调用拼串分配
+                if (pi) hash = fnvMix(hash, ".");
+                hash = fnvMix(hash, call.parts[pi]);
+            }
             hash = fnvMix(hash, " ");
             number.clear(); appendUint(number, (uint64_t)call.location.line); hash = fnvMix(hash, number);
             hash = fnvMix(hash, ":");

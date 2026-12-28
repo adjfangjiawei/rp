@@ -59,6 +59,17 @@ namespace rp::modules {
             return buffer;
         }
 
+        uint64_t fnvMixHex(uint64_t hash, uint64_t value) {
+            // 与 fnvHex 的 "%016llx" 输出逐字节一致（小写、零填充 16 位），直接逐位混合免格式化与分配
+            char buffer[16];
+            for (int i = 15; i >= 0; --i) {
+                const unsigned nibble = (unsigned)(value & 0xfULL);
+                buffer[i] = (char)(nibble < 10 ? '0' + nibble : 'a' + nibble - 10);
+                value >>= 4;
+            }
+            return fnvMix(hash, std::string_view(buffer, sizeof(buffer)));
+        }
+
         size_t digits10(uint64_t value) {
             size_t n = 1;
             while (value >= 10) { value /= 10; ++n; }

@@ -63,6 +63,11 @@ namespace rp::modules {
         // 未命中时每目录只允许作废重扫一次，之后映射即权威全集——否则每个新根名（成员路径
         // import mX.成员 末段本就不是模块节点）都触发一次整目录 peek + 整表落盘，成平方项。
         std::unordered_set<std::string> directoryRebuilt_;
+        // ensureNamedParts 负结果备忘（键=导入方目录串\0点分 parts）：完整探过且未发起加载尝试、
+        // 无加载失败时记账，其后同目录同 parts（典型为成员导入的末段成员名，本就不是模块节点）
+        // 直接返回 false，免每条重复 stat 候选路径 + 全局索引查询 + 目录映射扫描。登记只增、
+        // 目录事实运行内快照不变，备忘恒有效；命中仍先行 lookup(parts)，节点一旦出现即不再用备忘。
+        std::unordered_set<std::string> namedMissMemo_;
         // 模块图节点与边（checkImportCycles 用）：边一律整型存（节点下标），文本只在节点表存一份——
         // 每边两份长路径字符串拷贝与排序比较在完全图下是主要开销。resolve 期处理帧只防重入，
         // 环检测与报告在 resolve 末尾按此图统一做，不再按文件帧判环。
@@ -90,6 +95,10 @@ namespace rp::modules {
         int graphMemoAtNode = -1;
         std::string graphMemoSegment;
         int graphMemoSegmentNode = -1;
+        std::string graphMemoTargetName;
+        int graphMemoTargetNode = -1;
+        std::filesystem::path graphMemoDepPath;
+        int graphMemoDepNode = -1;
         int graphFileNodeMemo(const std::filesystem::path& path);
         int graphFileNodeMemoAt(const std::filesystem::path& path);
         int graphModuleNodeMemo(const std::string& full);
@@ -172,6 +181,10 @@ namespace rp::modules {
         // 目录根名表进程内缓存（键同 directoryFactsCache）：函数导入回退曾每条都全目录重扫
         // peekTopLevelRoots（读全部候选文件），千级函数导入即平方级文件读。
         std::map<std::string, std::map<std::string, std::vector<std::filesystem::path>>> directoryRootsCache;
+        // directoryRoots 单条备忘（同文件连续成员导入反复命中同一目录，免每条拼键串+map 查找）；
+        // 指向 map 节点内对象，节点终生不删（本表只增），指针稳定。
+        std::filesystem::path directoryRootsMemoDir;
+        const std::map<std::string, std::vector<std::filesystem::path>>* directoryRootsMemoPtr = nullptr;
         GlobalModuleIndex globalModuleIndex_;  // 跨运行按名索引（#17 §3.5）：登记在 loadParsed、落盘在 persistInterfaceIndex、查询在 ensureNamedParts
         const std::map<std::string, std::vector<std::filesystem::path>>& directoryRoots(const std::filesystem::path& directory);
         // 函数导入定义索引（增量）：段落顶层 (段落全名\x1f名) 与文件顶层 (stem\x1f名) -> (fileId,funcIdx)，

@@ -33,6 +33,7 @@ namespace rp::modules {
     std::string declaredFullName(const ParsedFile& parsed, size_t di);  // 单条声明沿父链一次拼全名 O(全长)
     uint64_t fnvMix(uint64_t hash, std::string_view text);
     std::string fnvHex(uint64_t hash);
+    uint64_t fnvMixHex(uint64_t hash, uint64_t value);  // 等价 fnvMix(hash, fnvHex(value))，免 snprintf 与堆分配
     int& keyOptLevel();
     std::string& keyTarget();
     std::string configHashHexImpl();

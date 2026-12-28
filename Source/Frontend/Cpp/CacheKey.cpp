@@ -31,7 +31,7 @@ namespace rp::modules {
                 rec = fnvMix(rec, " priority=");
                 number.clear(); appendUint(number, (uint64_t)decl.priority); rec = fnvMix(rec, number);
             }
-            hash = fnvMix(hash, fnvHex(rec));
+            hash = fnvMixHex(hash, rec);  // 与旧 fnvMix(hash, fnvHex(rec)) 字节序列一致（键值不变），免每声明一次格式化+分配
         }
         // 逐片喂哈希（字节序列与旧拼整串一致，键值不变；免每条边一次大字符串分配）
         auto mixParts = [&](uint64_t h, const std::vector<std::string>& parts) {

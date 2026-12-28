@@ -50,16 +50,33 @@ namespace rp::modules {
         const int from = pending.segment.empty() ? graphFileNodeMemo(importerPath) : graphModuleNodeMemo(pending.segment);
         const int atFile = graphFileNodeMemoAt(std::filesystem::path(location.file));
         if (!pending.targetName.empty()) {
-            importEdges.push_back({from, graphModuleNode(pending.targetName), atFile, location.line, location.col});
+            // 目标全名单条备忘：同文件连续导入同一目标免长全名哈希（节点只增不删，备忘恒有效）
+            int targetNode;
+            if (graphMemoTargetNode >= 0 && graphMemoTargetName == pending.targetName) {
+                targetNode = graphMemoTargetNode;
+            } else {
+                targetNode = graphModuleNode(pending.targetName);
+                graphMemoTargetName = pending.targetName;
+                graphMemoTargetNode = targetNode;
+            }
+            importEdges.push_back({from, targetNode, atFile, location.line, location.col});
         }
         for (const std::filesystem::path& dep : pending.deps) {
-            const int depNode = graphFileNode(dep);
+            // 依赖文件单条备忘：同文件连续导入同一依赖免长路径哈希
+            int depNode;
+            if (graphMemoDepNode >= 0 && graphMemoDepPath == dep) {
+                depNode = graphMemoDepNode;
+            } else {
+                depNode = graphFileNode(dep);
+                graphMemoDepPath = dep;
+                graphMemoDepNode = depNode;
+            }
             importEdges.push_back({from, depNode, atFile, location.line, location.col});
             const auto it = resolvedFiles.find(dep);
             if (it == resolvedFiles.end()) continue;
             for (const DeclaredModule& decl : it->second.parsed.declared) {
                 if (decl.parent >= 0) continue;  // 只记根模块（其全名即段名）；子段落节点由段落导入边连接
-                const int rootNode = graphModuleNode(decl.segment);
+                const int rootNode = graphModuleNodeMemo(decl.segment);
                 importEdges.push_back({from, rootNode, atFile, location.line, location.col});
                 importEdges.push_back({depNode, rootNode, depNode, decl.line, decl.col});
             }

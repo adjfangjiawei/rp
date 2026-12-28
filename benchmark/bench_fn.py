@@ -524,6 +524,64 @@ def segmemberimport(files_n, per):
     return files, ['main.rp']
 
 
+def repeatimport(n):
+    # 同一模块重复 import n 次后用一次：点分/单段导入短路与动作逐条处理面积
+    main = 'import M' + chr(10)
+    main = main * n + 'M.f()' + chr(10) + 'M.x=false' + chr(10)
+    return {'a.rp': 'module M{↑x:=true' + chr(10) + '↑ f{}}' + chr(10), 'main.rp': main}, ['main.rp']
+
+
+def toggleimport(n):
+    # import/unimport 同一模块往返 n 次后重新导入并使用：绑定增删与动作处理面积
+    main = ('import M' + chr(10) + 'unimport M' + chr(10)) * n
+    main += 'import M' + chr(10) + 'M.f()' + chr(10) + 'M.x=false' + chr(10)
+    return {'a.rp': 'module M{↑x:=true' + chr(10) + '↑ f{}}' + chr(10), 'main.rp': main}, ['main.rp']
+
+
+def samealiasmember(n):
+    # 同一成员以 n 个不同别名 import 并逐个改写（前 1/4）：每条成员导入都要对源模块做
+    # 非模块探路（ensureNamedParts 负探）+ 分类定性，重复探路未备忘时为常数大项（回归锁 namedMissMemo）
+    main = ''.join(f'import M.x as v{i}' + chr(10) for i in range(n))
+    main += ''.join(f'v{i}=false' + chr(10) for i in range(n // 4))
+    return {'a.rp': 'module M{↑x:=true' + chr(10) + '}' + chr(10), 'main.rp': main}, ['main.rp']
+
+
+def modulealias(n):
+    # 同一模块以 n 个不同别名 import 并用前 1/4 调用：别名绑定与虚拟作用域面积
+    main = ''.join(f'import M as A{i}' + chr(10) for i in range(n))
+    main += ''.join(f'A{i}.f()' + chr(10) for i in range(n // 4))
+    return {'a.rp': 'module M{↑x:=true' + chr(10) + '↑ f{}}' + chr(10), 'main.rp': main}, ['main.rp']
+
+
+def funcactiontoggle(n):
+    # n 个函数各自体内 import/unimport/import 同一模块后调用：函数内动作与快照面积
+    main = ['module main{' + chr(10)]
+    for i in range(n):
+        main.append(f'↑ f{i}{{import M' + chr(10) + 'unimport M' + chr(10) + 'import M' + chr(10) + 'M.f()}' + chr(10))
+    main.append('}' + chr(10))
+    return {'a.rp': 'module M{↑ f{}}' + chr(10), 'main.rp': ''.join(main)}, ['main.rp']
+
+
+def widereexport(width, members):
+    # 基座 members 个变量+函数，width 个中间模块各 ↑再导出基座摊平，入口逐个导入并用成员 x0/f0：
+    # 每中间模块的面构建与成员探针面积（宽再导出，区别于 reexportdiamond 的入口多点使用）
+    base = ['module base{' + chr(10)]
+    for i in range(members):
+        base.append(f'↑x{i}:=true' + chr(10))
+    for i in range(members):
+        base.append(f'↑ f{i}{{b=x{i}' + chr(10) + f'x{i}=false' + chr(10) + '}' + chr(10))
+    base.append('}' + chr(10))
+    files = {'impl.rp': ''.join(base)}  # 文件名须异于段落名 base
+    main = []
+    for w in range(width):
+        files[f'w{w}.rp'] = f'module mid{w}' + '{↑import base}' + chr(10)
+        main.append(f'import mid{w}' + chr(10))
+    for w in range(width):
+        main.append(f'mid{w}.x0=false' + chr(10) + f'mid{w}.f0()' + chr(10))
+    files['main.rp'] = ''.join(main)
+    return files, ['main.rp']
+
+
 def main():
     import shutil as _sh; _sh.rmtree(CACHE, ignore_errors=True); CACHE.mkdir(parents=True, exist_ok=True)
     for n in (100, 1000, 10000, 30000):
@@ -639,6 +697,19 @@ def main():
     results.extend(scenario('memberdiamond24', files, entry, modes=('scan', 'scan-warm')))
     files, entry = segmemberimport(400, 10)
     results.extend(scenario('segmemberimport400x10', files, entry, modes=('scan', 'scan-warm')))
+    # ---- 动作/别名洪流轮（重复导入、往返、同成员多别名、宽再导出）----
+    files, entry = repeatimport(16000)
+    results.extend(scenario('repeatimport16000', files, entry, modes=('scan', 'scan-warm')))
+    files, entry = toggleimport(16000)
+    results.extend(scenario('toggleimport16000', files, entry, modes=('scan', 'scan-warm')))
+    files, entry = samealiasmember(16000)
+    results.extend(scenario('samealiasmember16000', files, entry, modes=('scan', 'scan-warm')))
+    files, entry = modulealias(16000)
+    results.extend(scenario('modulealias16000', files, entry, modes=('scan', 'scan-warm')))
+    files, entry = funcactiontoggle(4000)
+    results.extend(scenario('funcactiontoggle4000', files, entry, modes=('scan', 'scan-warm')))
+    files, entry = widereexport(400, 50)
+    results.extend(scenario('widereexport400x50', files, entry, modes=('scan', 'scan-warm')))
     out = BASE / f'results-{LABEL}.jsonl'
     with out.open('w') as fh:
         for r in results:

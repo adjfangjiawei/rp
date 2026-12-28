@@ -62,10 +62,22 @@ namespace rp::modules {
         // 完整存在），全程数组读不做哈希探查（深路径下旧行走每步一 (父,段名) 哈希）。
         std::vector<std::filesystem::path> result;
         if (targetNode <= 0) return result;
-        std::vector<int> chain;
-        for (int cur = targetNode; cur > 0; cur = named_.parents[(size_t)cur]) chain.push_back(cur);
-        for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
-            const int cur = *it;
+        // 父链先上溯存入栈缓冲（常见深度 ≤64 免每条 import 一次堆分配；超深回退堆向量，序一致）
+        int chainArr[64];
+        std::vector<int> chainHeap;
+        size_t chainLen = 0;
+        for (int cur = targetNode; cur > 0; cur = named_.parents[(size_t)cur]) {
+            if (chainHeap.empty() && chainLen < 64) {
+                chainArr[chainLen++] = cur;
+            } else {
+                if (chainHeap.empty()) chainHeap.assign(chainArr, chainArr + chainLen);
+                chainHeap.push_back(cur);
+                ++chainLen;
+            }
+        }
+        const auto chainAt = [&](size_t i) { return chainHeap.empty() ? chainArr[i] : chainHeap[i]; };
+        for (size_t ci = chainLen; ci-- > 0;) {
+            const int cur = chainAt(ci);
             const NamedModule& node = named_[cur];
             size_t& attached = importer.attachedCounts[cur];
             if (attached < node.files.size()) {

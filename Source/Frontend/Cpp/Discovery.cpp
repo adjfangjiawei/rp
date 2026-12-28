@@ -19,11 +19,19 @@ namespace rp::modules {
     }
 
     const std::map<std::string, std::vector<std::filesystem::path>>& System::directoryRoots(const std::filesystem::path& directory) {
+        if (directoryRootsMemoPtr && directory == directoryRootsMemoDir) return *directoryRootsMemoPtr;
         const std::string key = directory.empty() ? std::string(".") : directory.lexically_normal().string();
         const auto found = directoryRootsCache.find(key);
-        if (found != directoryRootsCache.end()) return found->second;
+        if (found != directoryRootsCache.end()) {
+            directoryRootsMemoDir = directory;
+            directoryRootsMemoPtr = &found->second;
+            return found->second;
+        }
         const DirectoryFacts& facts = directoryFacts(directory);
-        return directoryRootsCache.emplace(key, scanDirectoryRoots(facts.entries, interfaceIndex)).first->second;
+        const auto& inserted = directoryRootsCache.emplace(key, scanDirectoryRoots(facts.entries, interfaceIndex)).first->second;
+        directoryRootsMemoDir = directory;
+        directoryRootsMemoPtr = &inserted;
+        return inserted;
     }
 
     const std::unordered_set<std::string>& System::directoryFileNames(const std::filesystem::path& directory) {
@@ -63,6 +71,15 @@ namespace rp::modules {
         // 以下按路径与同目录发现查找, 一律按模块名, 与命令行顺序无关。
         const int found = named_.lookup(parts);
         if (found >= 0) { if (nodeOut) *nodeOut = found; return true; }
+        // 负结果备忘命中（见 System.h namedMissMemo_）：同目录同 parts 已完整探过且无加载尝试/失败，
+        // 每条成员导入（如 import M.x 的末段 x 本就不是模块节点）不再重复 stat+全局索引+目录扫描。
+        std::string missKey = fromFile.parent_path().string();
+        missKey += '\0';
+        for (size_t i = 0; i < parts.size(); ++i) {
+            if (i) missKey += '.';
+            missKey += parts[i];
+        }
+        if (namedMissMemo_.count(missKey)) return false;
         std::error_code error;
         const std::filesystem::path directory = fromFile.parent_path();
         std::filesystem::path leaf;
@@ -143,6 +160,7 @@ namespace rp::modules {
                     if (nodeOut) *nodeOut = named_.lookup(parts);
                     return true;
                 }
+                namedMissMemo_.insert(missKey);  // 指纹命中的权威映射无此根名：负结果记账
                 return false;
             }
             if (tryFiles(rit->second, mapped->second.rootCursors[parts[0]])) { if (nodeOut) *nodeOut = named_.lookup(parts); return true; }
@@ -154,6 +172,7 @@ namespace rp::modules {
                     if (nodeOut) *nodeOut = named_.lookup(parts);
                     return true;
                 }
+                namedMissMemo_.insert(missKey);  // 候选全已加载确认非模块：负结果记账，后续同探免重扫
                 return false;
             }
             if (directoryRebuilt_.count(dirKey.string())) {
@@ -165,6 +184,7 @@ namespace rp::modules {
                     if (nodeOut) *nodeOut = named_.lookup(parts);
                     return true;
                 }
+                namedMissMemo_.insert(missKey);  // 本次运行已重扫建图为权威全集：负结果记账
                 return false;
             }
             directoryMaps.erase(mapped);  // 映射与实际不符（如 stat 未变的内容替换）：作废后重扫一次
@@ -190,6 +210,7 @@ namespace rp::modules {
             return true;
         }
         if (failure) throw *failure;
+        if (!loadAttempted) namedMissMemo_.insert(missKey);  // 全程未发起加载尝试（候选全已加载/无候选）：负结果记账
         return false;
     }
 
