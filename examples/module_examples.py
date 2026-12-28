@@ -424,6 +424,45 @@ def suite_globindex(results):
         print(f"{'OK ' if ok else 'FAIL'} {'globindex/' + name:34s}")
 
 
+def suite_dirmaps(results):
+    # 目录发现映射延迟落盘：多目录冷跑后 directory.tsv 已在 resolve 收尾落盘（两目录键齐）；
+    # 热跑改一目录增删文件（指纹变）仍可重扫发现新模块。回归锁 directoryMapsDirty_ 收尾统一写。
+    base = BASE / 'dirmaps'
+    cache = base / 'cache'
+    env = dict(os.environ, RP_MODULE_CACHE=str(cache))
+    dirs = []
+    for di in range(2):
+        dd = base / f'd{di}'
+        dd.mkdir(parents=True, exist_ok=True)
+        (dd / 'f0.rp').write_text(f'module F{di}{{↑x:=true}}\n')
+        (dd / 'f9.rp').write_text(f'module Mod{di}{{↑x:=true\n↑ f{{}}}}\n')
+        (dd / 'main.rp').write_text(f'import Mod{di}\nMod{di}.f()\n')
+        dirs.append(dd)
+
+    def scan(entries):
+        p = subprocess.run([RPC, '--scan'] + [str(e) for e in entries],
+                           capture_output=True, text=True, env=env, timeout=60)
+        return p.returncode, p.stdout, p.stderr
+
+    entries = [d / 'main.rp' for d in dirs]
+    rc1, out1, _ = scan(entries)
+    dtsv = list(cache.rglob('directory.tsv'))
+    text = dtsv[0].read_text() if dtsv else ''
+    c1 = rc1 == 0 and bool(dtsv) and all(str(d.resolve()) in text for d in dirs)
+    # 热跑：d1 新增文件声明 NewMod 并改入口引用（指纹变化触发该目录重扫建图）
+    (dirs[1] / 'new.rp').write_text('module NewMod{↑y:=true\n}\n')
+    (dirs[1] / 'main.rp').write_text('import Mod1\nimport NewMod\nMod1.f()\nNewMod.y=false\n')
+    rc2, out2, _ = scan(entries)
+    c2 = rc2 == 0 and 'NewMod' in out2
+    checks = [
+        ('冷跑收尾落盘含两目录键', c1),
+        ('指纹变化热跑发现新模块', c2),
+    ]
+    for name, ok in checks:
+        results.append(ok)
+        print(f"{'OK ' if ok else 'FAIL'} {'dirmaps/' + name:34s}")
+
+
 SUITES = [
     ('模块例子', suite_module),
     ('路径探针', suite_pathprobe),
@@ -432,6 +471,7 @@ SUITES = [
     ('作用域补充', suite_scope),
     ('键维度', suite_keydims),
     ('全局索引', suite_globindex),
+    ('目录映射', suite_dirmaps),
 ]
 
 
