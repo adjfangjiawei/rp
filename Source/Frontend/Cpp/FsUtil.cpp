@@ -31,30 +31,50 @@ namespace rp::modules {
 
     }  // namespace
 
-        unsigned long long statMtimeTicks(const std::filesystem::path& path, uint64_t* sizeOut) {
-            // 会话级跳验（.timestamp 式）：同一路径一次进程运行内只 stat 一次——目录指纹与
-            // loadParsed 账本对同一文件先后 stat、发现重试对未命中文件反复探测的重复系统调用由此免除。
-            // 失败（不存在）不缓存：发现重试语义要求失败文件下次仍重试（与 canonicalCache 策略一致）。
-            // 代价是运行期不感知"同一进程内文件被改"，与 canonicalCache 同一模型（批处理构建以进程为单位）。
-            struct StatMemo {
-                unsigned long long ticks;
-                uint64_t size;
-            };
-            static std::unordered_map<std::filesystem::path, StatMemo> memo;
-            const auto cached = memo.find(path);
-            if (cached != memo.end()) {
-                if (sizeOut) *sizeOut = cached->second.size;
-                return cached->second.ticks;
-            }
+    namespace {
+
+        // 会话级跳验（.timestamp 式）：同一路径一次进程运行内只 stat 一次——目录指纹与
+        // loadParsed 账本对同一文件先后 stat、发现重试对未命中文件反复探测的重复系统调用由此免除。
+        // 失败（不存在）不缓存：发现重试语义要求失败文件下次仍重试（与 canonicalCache 策略一致）。
+        // 代价是运行期不感知"同一进程内文件被改"，与 canonicalCache 同一模型（批处理构建以进程为单位）。
+        struct StatMemo {
+            unsigned long long ticks;
+            uint64_t size;
+            bool regular;
+        };
+        std::unordered_map<std::filesystem::path, StatMemo> g_statMemo;
+
+        // 单次 stat 全量备忘查询：成功返回备忘项，stat 失败返回 nullptr（不缓存失败）
+        const StatMemo* queryStat(const std::filesystem::path& path) {
+            const auto cached = g_statMemo.find(path);
+            if (cached != g_statMemo.end()) return &cached->second;
             struct stat info {};
-            if (::stat(path.c_str(), &info) != 0) {
+            if (::stat(path.c_str(), &info) != 0) return nullptr;
+            const StatMemo entry{ticksFromStat(info), S_ISREG(info.st_mode) ? (uint64_t)info.st_size : 0, S_ISREG(info.st_mode) != 0};
+            return &g_statMemo.emplace(path, entry).first->second;
+        }
+
+    }  // namespace
+
+        unsigned long long statMtimeTicks(const std::filesystem::path& path, uint64_t* sizeOut) {
+            const StatMemo* entry = queryStat(path);
+            if (!entry) {
                 if (sizeOut) *sizeOut = 0;
                 return 0ULL;
             }
-            const StatMemo entry{ticksFromStat(info), S_ISREG(info.st_mode) ? (uint64_t)info.st_size : 0};
-            memo.emplace(path, entry);
-            if (sizeOut) *sizeOut = entry.size;
-            return entry.ticks;
+            if (sizeOut) *sizeOut = entry->size;
+            return entry->ticks;
+        }
+
+        // 同路径一次 stat 取 size/mtime/是否常规文件（调用方共享 queryStat 备忘，免 is_regular_file
+        // 与 statMtimeTicks 对同一条目各 stat 一次——慢盘大目录双倍元数据往返）
+        bool statFileInfo(const std::filesystem::path& path, uint64_t* sizeOut, unsigned long long* ticksOut, bool* regularOut) {
+            const StatMemo* entry = queryStat(path);
+            if (!entry) return false;
+            if (sizeOut) *sizeOut = entry->size;
+            if (ticksOut) *ticksOut = entry->ticks;
+            if (regularOut) *regularOut = entry->regular;
+            return true;
         }
 
         bool readTextFile(const std::filesystem::path& path, std::string& out) {

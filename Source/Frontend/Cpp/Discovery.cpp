@@ -12,8 +12,43 @@ namespace rp::modules {
         const auto found = directoryFactsCache.find(key);
         if (found != directoryFactsCache.end()) return found->second;
         DirectoryFacts facts;
-        facts.entries = directoryRpEntries(directory);
-        facts.fingerprint = directoryFingerprint(facts.entries);
+        {
+            // 条目收集与指纹单遍完成：旧路径 directoryRpEntries 的 is_regular_file 与指纹的
+            // statMtimeTicks 对每条目各 stat 一次（慢盘大目录双倍元数据往返）；现先按扩展名
+            // 过滤、全路径排序，再经 statFileInfo（会话备忘）一次取 size/mtime/是否常规文件，
+            // 条目序与指纹喂入序（文件名\t size\t mtime\n 逐条）与旧口径逐项一致。stat 失败
+            // 或非常规文件（名为 *.rp 的目录等）剔除，与旧 is_regular_file 过滤同果。
+            const std::filesystem::path dir = directory.empty() ? std::filesystem::path(".") : directory;
+            std::vector<std::filesystem::path> candidates;
+            std::error_code error;
+            for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator(dir, error)) {
+                if (entry.path().extension() == ".rp") candidates.push_back(entry.path());
+            }
+            // 条目均为该目录直属文件: 全路径原生串序与(文件名, 全路径)序一致, 且免每比较分配
+            std::sort(candidates.begin(), candidates.end(), [](const std::filesystem::path& a, const std::filesystem::path& b) {
+                return a.native() < b.native();
+            });
+            uint64_t hash = 14695981039346656037ULL;
+            std::string number;
+            for (const std::filesystem::path& entry : candidates) {
+                uint64_t size = 0;
+                unsigned long long mtime = 0;
+                bool regular = false;
+                if (!statFileInfo(entry, &size, &mtime, &regular) || !regular) continue;
+                facts.entries.push_back(entry);
+                const std::string& native = entry.native();
+                const size_t slash = native.rfind('/');
+                const std::string_view name = slash == std::string::npos ? std::string_view(native)
+                                                                         : std::string_view(native).substr(slash + 1);
+                hash = fnvMix(hash, name);
+                hash = fnvMix(hash, "\t");
+                number.clear(); appendUint(number, size); hash = fnvMix(hash, number);
+                hash = fnvMix(hash, "\t");
+                number.clear(); appendUint(number, mtime); hash = fnvMix(hash, number);
+                hash = fnvMix(hash, "\n");
+            }
+            facts.fingerprint = fnvHex(hash);
+        }
         facts.key = canonical(directory);
         return directoryFactsCache.emplace(key, std::move(facts)).first->second;
     }
@@ -80,7 +115,6 @@ namespace rp::modules {
             missKey += parts[i];
         }
         if (namedMissMemo_.count(missKey)) return false;
-        std::error_code error;
         const std::filesystem::path directory = fromFile.parent_path();
         std::filesystem::path leaf;
         bool haveLeaf = false;
@@ -88,7 +122,30 @@ namespace rp::modules {
             std::filesystem::path candidate = directory;
             for (size_t i = 0; i < count; ++i) candidate /= parts[i];
             candidate += ".rp";
-            if (!std::filesystem::is_regular_file(candidate, error)) continue;
+            // 候选 stat 负备忘：同缺失候选/缺失父目录只 stat 一次（成员导入逐条重探时慢盘往返主导）
+            const std::string& candKey = candidate.native();
+            if (candidateMissMemo_.count(candKey)) continue;
+            std::filesystem::path parentPath;
+            std::string parentKey;
+            if (count >= 2) {
+                parentPath = candidate.parent_path();
+                parentKey = parentPath.native();
+                if (candidateParentMissMemo_.count(parentKey)) continue;
+            }
+            uint64_t candSize = 0;
+            unsigned long long candTicks = 0;
+            bool candRegular = false;
+            if (!statFileInfo(candidate, &candSize, &candTicks, &candRegular) || !candRegular) {
+                candidateMissMemo_.insert(candKey);
+                if (count >= 2 && !candidateParentMissMemo_.count(parentKey)) {
+                    uint64_t pSize = 0;
+                    unsigned long long pTicks = 0;
+                    bool pRegular = false;
+                    if (!statFileInfo(parentPath, &pSize, &pTicks, &pRegular))
+                        candidateParentMissMemo_.insert(parentKey);  // 父目录不存在：整前缀候选免 stat
+                }
+                continue;
+            }
             const std::filesystem::path canon = canonical(candidate);
             loadParsed(canon, location, candidate.lexically_normal().string());
             const int foundAtCandidate = named_.lookup(parts);

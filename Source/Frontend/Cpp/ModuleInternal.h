@@ -44,14 +44,13 @@ namespace rp::modules {
     void appendUint(std::string& out, uint64_t value);
     void appendHex64(std::string& out, uint64_t value);
     unsigned long long statMtimeTicks(const std::filesystem::path& path, uint64_t* sizeOut = nullptr);
+    bool statFileInfo(const std::filesystem::path& path, uint64_t* sizeOut, unsigned long long* ticksOut, bool* regularOut);
     bool readTextFile(const std::filesystem::path& path, std::string& out);
     void ensureDirectory(const std::filesystem::path& dir);
     bool writeAtomicUnlocked(const std::filesystem::path& path, const std::string& content);
     bool writeAtomic(const std::filesystem::path& path, const std::string& content);
     bool writeInterfacePair(const std::filesystem::path& rpmodPath, const std::string& rpmodText,
                             const std::filesystem::path& bndPath, const std::string& bndText);
-    std::vector<std::filesystem::path> directoryRpEntries(const std::filesystem::path& directory);
-    std::string directoryFingerprint(const std::vector<std::filesystem::path>& entries);
     std::map<std::filesystem::path, DirectoryMap> readDirectoryMapsFile();
     void writeDirectoryMapsFile(const std::map<std::filesystem::path, DirectoryMap>& maps);
     uint64_t localContentHash(const ParsedFile& parsed);

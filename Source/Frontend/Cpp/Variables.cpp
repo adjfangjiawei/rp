@@ -303,8 +303,13 @@ namespace rp::modules {
                     events.push_back({false, vi, pf.variables[(size_t)vi].location.line, pf.variables[(size_t)vi].location.col});
                 for (const int ni : buckets.childrenByParent[(size_t)fi])
                     events.push_back({true, ni, pf.functions[(size_t)ni].location.line, pf.functions[(size_t)ni].location.col});
-                std::stable_sort(events.begin(), events.end(), [](const Ev& a, const Ev& b) {
-                    return a.line != b.line ? a.line < b.line : a.col < b.col;
+                // 输入序=变量按下标升序、其后函数按下标记升序；显式平局键 (isFunc,idx) 与稳定序逐项
+                // 一致（同位置变量在前），改 sort 免 stable_sort 每函数一次临时缓冲分配
+                std::sort(events.begin(), events.end(), [](const Ev& a, const Ev& b) {
+                    if (a.line != b.line) return a.line < b.line;
+                    if (a.col != b.col) return a.col < b.col;
+                    if (a.isFunc != b.isFunc) return !a.isFunc;
+                    return a.idx < b.idx;
                 });
                 struct NameState { VarBinding kind = VarBinding::Unresolved; int rec = -1; CellRef ref; };
                 std::unordered_map<std::string, NameState> state;  // 本函数内名字 -> 当前归属（rec 记导入记录）
@@ -462,9 +467,13 @@ namespace rp::modules {
                 const FunctionDecl& fn = pf.functions[(size_t)fi];
                 if (fn.parentFunc < 0) events.push_back({true, fi, prioOf(fn.segment), fn.location.line, fn.location.col});
             }
-            std::stable_sort(events.begin(), events.end(), [](const TopEv& a, const TopEv& b) {
+            // 同上：输入序为变量、函数各按下标记升序，平局键 (isFunc,idx) 复刻稳定序，免临时缓冲
+            std::sort(events.begin(), events.end(), [](const TopEv& a, const TopEv& b) {
                 if (a.prio != b.prio) return a.prio < b.prio;
-                return a.line != b.line ? a.line < b.line : a.col < b.col;
+                if (a.line != b.line) return a.line < b.line;
+                if (a.col != b.col) return a.col < b.col;
+                if (a.isFunc != b.isFunc) return !a.isFunc;
+                return a.idx < b.idx;
             });
             std::unordered_map<int, std::unordered_map<std::string, BlockBoundEntry>> blockBound;  // blockId -> 名 -> 归属/导入记录
             // 块顶层名字查找：本块已绑 -> 该归属；真全局已声明（先处理块）-> 真全局；否则在本块建块变量。

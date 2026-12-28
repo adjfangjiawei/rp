@@ -70,6 +70,11 @@ namespace rp::modules {
         // 直接返回 false，免每条重复 stat 候选路径 + 全局索引查询 + 目录映射扫描。登记只增、
         // 目录事实运行内快照不变，备忘恒有效；命中仍先行 lookup(parts)，节点一旦出现即不再用备忘。
         std::unordered_set<std::string> namedMissMemo_;
+        // ensureNamedParts 候选路径 stat 负备忘（键=候选原生串/父目录原生串）：成员导入逐条重复
+        // 探测同一缺失候选（目录/M.rp）与同一缺失父目录（目录/M/）时，慢盘上每条一次往返。
+        // 运行期目录条目快照不变（与 directoryFactsCache 同一模型），负结果不重试。
+        std::unordered_set<std::string> candidateMissMemo_;
+        std::unordered_set<std::string> candidateParentMissMemo_;
         // 模块图节点与边（checkImportCycles 用）：边一律整型存（节点下标），文本只在节点表存一份——
         // 每边两份长路径字符串拷贝与排序比较在完全图下是主要开销。resolve 期处理帧只防重入，
         // 环检测与报告在 resolve 末尾按此图统一做，不再按文件帧判环。
