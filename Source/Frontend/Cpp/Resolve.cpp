@@ -125,23 +125,26 @@ namespace rp::modules {
                     if (varMemberExists(tfid, key, name)) return true;
                 return false;
             };
+            // 沿 key 的再导出登记（dest==key，即 key 的 ↑import）递归到源头找成员：
+            // 旧实现按 target==key 全表扫描匹配（方向反了，恒假）——经再导出的成员导入恒报找不到模块。
             const std::function<bool(const std::string&, const std::string&, bool, std::set<std::string>&, std::pair<int, int>&)>
                 viaReexports = [&](const std::string& key, const std::string& name, bool wantFunc,
                                    std::set<std::string>& visited, std::pair<int, int>& out) -> bool {
                 if (!visited.insert(key).second) return false;
-                for (const std::filesystem::path& fp : filePaths_) {
-                    for (const ReexportRec& rec : resolvedFiles.at(fp).reexports) {
-                        const std::string target = reexportTargetScope(rec, named_);
-                        if (target != key) continue;
-                        if (!rec.member.empty() && rec.member != name) continue;
-                        if (wantFunc) {
-                            out = ownFunc(target, name, false);
-                            if (out.first >= 0) return true;
-                        } else if (ownVar(target, name)) {
-                            return true;
-                        }
-                        if (viaReexports(target, name, wantFunc, visited, out)) return true;
+                const auto dit = reexportsByDest_.find(key);
+                if (dit == reexportsByDest_.end()) return false;
+                for (const auto& [rfid, ridx] : dit->second) {
+                    const ReexportRec& rec = resolvedFiles.at(filePaths_[(size_t)rfid]).reexports[(size_t)ridx];
+                    if (!rec.member.empty() && rec.member != name) continue;
+                    const std::string target = reexportTargetScope(rec, named_);
+                    if (target.empty()) continue;
+                    if (wantFunc) {
+                        out = ownFunc(target, name, true);
+                        if (out.first >= 0) return true;
+                    } else if (ownVar(target, name)) {
+                        return true;
                     }
+                    if (viaReexports(target, name, wantFunc, visited, out)) return true;
                 }
                 return false;
             };
@@ -197,7 +200,9 @@ namespace rp::modules {
             rec.member = pending.reexportMember;
             rec.location = location;
             rec.ownerFile = file.parsed.fileId;
+            const std::string recDest = reexportDestScope(rec);
             file.reexports.push_back(std::move(rec));
+            reexportsByDest_[recDest].emplace_back(file.parsed.fileId, (int)file.reexports.size() - 1);
         }
         // 点分命名导入（目标全名含至少两段）完成登记：登记表代际未变时的重复导入可直接复用
         //（重复的边已在首条登记、依赖已在 directDeps 中，过程等价见 processImportStep）。
@@ -413,13 +418,17 @@ namespace rp::modules {
                 if (it != funcImportTopIndex.end()) { foundFile = it->second.first; foundFunc = it->second.second; }
             }
             if (foundFile < 0) {
-                if (!prefixScope.empty()) {
+                // 虚作用域前缀（如 ↑别名再导出的 big.h）：不在登记树中，根节点先行求值后沿再导出登记定性
+                const int virtualRoot = (prefixScope.empty() && prefix.size() > 1)
+                                            ? named_.lookup({prefix[0]}) : -1;
+                if (virtualRoot >= 0) pending.deps = collectNamedFiles(virtualRoot, file);
+                if (!prefixScope.empty() || virtualRoot >= 0) {
                     // 直接定义找不到：成员可能由源模块 ↑ 再导出摊入——先把整模块求值完，
                     // finishImport 时再定性（变量/函数/仍无则报错）。
                     pending.deferredMember = true;
                     pending.deferredPrefix = prefixDotted;
                     pending.deferredMemberName = fname;
-                    pending.deferredNamed = namedPrefix;
+                    pending.deferredNamed = namedPrefix || virtualRoot >= 0;
                     pending.deferredNode = namedPrefix ? prefixNode : -1;
                     pending.deferredFile = namedPrefix ? -1 : prefixFileId;
                     pending.targetName = prefixDotted;

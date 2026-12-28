@@ -185,6 +185,9 @@ namespace rp::modules {
         std::vector<std::unordered_map<std::string, int>> funcMemberIndexExported_;
         std::vector<char> memberIndexBuilt_;
         void ensureMemberIndexes(int fid);
+        // 再导出登记按 dest 作用域索引（finishImport 落 rec 时增量登记，(fileId,recIdx) 键）：
+        // deferred 成员 import 的 viaReexports 沿登记找成员，旧实现每条全表扫全部文件登记。
+        std::unordered_map<std::string, std::vector<std::pair<int, int>>> reexportsByDest_;
         bool varMemberExists(int fid, const std::string& scopeKey, const std::string& name);
         int funcMemberFind(int fid, const std::string& scopeKey, const std::string& name, bool exportedOnly);
     };

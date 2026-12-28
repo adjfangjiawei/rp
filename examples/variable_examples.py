@@ -870,6 +870,54 @@ scan_case('new-reexport-var-conflict',
           {'a.rp': 'module std{↑ module hello{↑x:=true}}\n',
            'agg.rp': 'module big{↑import std.hello\n↑x=false}\n', 'main.rp': 'import big\n'},
           ['main.rp', 'a.rp', 'agg.rp'], 1, '冲突')
+# 经再导出层成员导入：沿 ↑ 登记递归找源成员（变量绑源单元、函数绑源函数；别名虚作用域同理）
+so_case('new-reexport-member-import-var',
+        {'impl.rp': 'module base{↑x:=true\n}\n',
+         'w0.rp': 'module mid{↑import base}\n',
+         'main.rp': 'import mid.x as v\nv=false\n'},
+        ['main.rp', 'impl.rp', 'w0.rp'],
+        expect_cells([(true_sym('base', 'x'), FALSE)]))
+so_case('new-reexport-member-import-func',
+        {'impl.rp': 'module base{↑x:=true\n↑f{b=x\nx=false}}\n',
+         'w0.rp': 'module mid{↑import base}\n',
+         'main.rp': 'import base\nimport mid.f as g\ng()\n'},
+        ['main.rp', 'impl.rp', 'w0.rp'],
+        expect_cells([(true_sym('base', 'x'), FALSE)]))
+so_case('new-reexport-member-import-alias',
+        {'a.rp': 'module std{↑ module hello{↑x:=true\n}}\n',
+         'agg.rp': 'module big{↑import std.hello as h}\n',
+         'main.rp': 'import big.h.x as v\nv=false\n'},
+        ['main.rp', 'a.rp', 'agg.rp'],
+        expect_cells([(true_sym('std$dhello', 'x'), FALSE)]))
+scan_case('new-reexport-member-import-alias-func',
+          {'a.rp': 'module std{↑ module hello{↑bark{b=true}}}\n',
+           'agg.rp': 'module big{↑import std.hello as h}\n',
+           'main.rp': 'import big.h.bark as g\ng()\n'},
+          ['main.rp', 'a.rp', 'agg.rp'], 0)
+so_case('new-reexport-member-import-chain',
+        {'impl.rp': 'module base{↑x:=true\n}\n',
+         'w1.rp': 'module m1{↑import base}\n',
+         'w2.rp': 'module m2{↑import m1}\n',
+         'main.rp': 'import m2.x as v\nv=false\n'},
+        ['main.rp', 'impl.rp', 'w1.rp', 'w2.rp'],
+        expect_cells([(true_sym('base', 'x'), FALSE)]))
+so_case('new-reexport-member-import-single',
+        {'impl.rp': 'module base{↑x:=true\n↑y:=true\n}\n',
+         'w0.rp': 'module mid{↑import base.x}\n',
+         'main.rp': 'import mid.x as v\nv=false\n'},
+        ['main.rp', 'impl.rp', 'w0.rp'],
+        expect_cells([(true_sym('base', 'x'), FALSE), (true_sym('base', 'y'), TRUE)]))
+so_case('new-reexport-member-import-infunc',
+        {'impl.rp': 'module base{↑x:=true\n}\n',
+         'w0.rp': 'module mid{↑import base}\n',
+         'main.rp': 'module main{↑f{import mid.x as v\nv=false}}\n'},
+        ['main.rp', 'impl.rp', 'w0.rp'],
+        with_calls(['f'], [(true_sym('base', 'x'), FALSE)]))
+scan_case('new-reexport-member-import-missing',
+          {'impl.rp': 'module base{↑x:=true\n}\n',
+           'w0.rp': 'module mid{↑import base}\n',
+           'main.rp': 'import mid.nope as v\n'},
+          ['main.rp', 'impl.rp', 'w0.rp'], 1, '找不到模块')
 
 so_case('new-shared-import-module',
         {'a.rp': 'module std{↑ module hello{↑dog:=true}}\n',

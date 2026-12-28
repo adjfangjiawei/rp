@@ -1,4 +1,6 @@
-// 接口 v12 文本序列化/读取（三阶段定位校验、按需分读）与接口索引存储（账本读写、闲置龄剪枝）。
+// 接口 v13 文本序列化/读取（三阶段定位校验、按需分读）与接口索引存储（账本读写、闲置龄剪枝）。
+// v13 相对 v12：格式不变；经再导出层成员导入定性修复（viaReexports 方向 + Variables 分类穿透）
+//   改变了绑定结果，旧版写入的接口（序列化含解析期改写字段）会冻结旧定性，故升版强制失效。
 // v12 相对 v11：variable 记录增 ImportBind 形态与 shared/importGlobal/nameImplicit 标志位；
 // action import 记录尾增 flags（↑/global/shared）与 enclosingFunc（函数内 import）。
 // v11 相对 v10：.rpmod 增 variable 记录（#20 变量声明/赋值源形态），function 记录末增块实例号。
@@ -292,8 +294,8 @@ namespace rp::modules {
                 text += partText;
                 return text;
             };
-            return {assemble("rp-module-interface 12\n", true, 0, moduleCount + funcCount + callCount + varCount, modulesText),
-                    assemble("rp-binding-data 12\n", false, moduleCount + funcCount + callCount + varCount, actionCount, actionsText)};
+            return {assemble("rp-module-interface 13\n", true, 0, moduleCount + funcCount + callCount + varCount, modulesText),
+                    assemble("rp-binding-data 13\n", false, moduleCount + funcCount + callCount + varCount, actionCount, actionsText)};
         }
 
         // 接口读取（mmap）：文件映射后按头→索引→记录三阶段在视图上前进，
@@ -408,7 +410,7 @@ namespace rp::modules {
             std::vector<IndexEntry> entries;
             try {
                 std::string_view line = nextLine();  // 阶段一：头（只读视图头部若干行）
-                if (line != "rp-module-interface 12" && line != "rp-binding-data 12") return false;
+                if (line != "rp-module-interface 13" && line != "rp-binding-data 13") return false;
                 line = nextLine();
                 const auto config = splitTokens(line);
                 if (config.count != 2 || config[0] != "config" || config[1] != configHashHexImpl()) return false;

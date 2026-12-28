@@ -169,9 +169,32 @@ namespace rp::modules {
                     if (funcMemberFind(tfid, scope, member, true) >= 0) return true;
                 return false;
             };
+            // 再导出穿透探针：沿 reexportsByDest_（dest==当前作用域）跟到源头作用域查导出记号；
+            // 成员经再导出层到达时 parse 级探针看不见源头，分类须与 Resolve 的 deferred 定性同口径。
+            const auto viaReexportExists = [&](const std::string& scope, const std::string& member, bool wantFunc) {
+                std::vector<std::string> work{scope};
+                std::unordered_set<std::string> seen{scope};
+                while (!work.empty()) {
+                    const std::string cur = work.back(); work.pop_back();
+                    const auto dit = reexportsByDest_.find(cur);
+                    if (dit == reexportsByDest_.end()) continue;
+                    for (const auto& [rfid, ridx] : dit->second) {
+                        const ReexportRec& rec = resolvedFiles.at(filePaths_[(size_t)rfid]).reexports[(size_t)ridx];
+                        if (!rec.member.empty() && rec.member != member) continue;
+                        const std::string target = reexportTargetScope(rec, named_);
+                        if (target.empty()) continue;
+                        for (const int tfid : scopeFileIds(target)) {
+                            if (wantFunc ? (funcMemberFind(tfid, target, member, true) >= 0)
+                                         : varMemberExists(tfid, target, member)) return true;
+                        }
+                        if (seen.insert(target).second) work.push_back(target);
+                    }
+                }
+                return false;
+            };
             const auto memberOrFunction = [&](const std::string& scope, const std::string& member) -> ImpClass {
-                if (parseVarExists(scope, member)) return ImpClass{2, scope, {}};
-                if (parseFuncExists(scope, member)) return ImpClass{};
+                if (parseVarExists(scope, member) || viaReexportExists(scope, member, false)) return ImpClass{2, scope, {}};
+                if (parseFuncExists(scope, member) || viaReexportExists(scope, member, true)) return ImpClass{};
                 return ImpClass{2, scope, {}};  // 再导出成员或确无导出：第二遍判定/报错
             };
             if (stmt.lhsParts.empty()) {  // 引号路径整文件模块：身份取 Resolve 已落的绑定
@@ -206,14 +229,16 @@ namespace rp::modules {
                 }
                 std::vector<std::string> prefix(stmt.lhsParts.begin(), stmt.lhsParts.end() - 1);
                 if (named_.lookup(prefix) >= 0) candidates.push_back(joinParts(prefix, prefix.size()));
+                else if (named_.lookup({stmt.lhsParts[0]}) >= 0)
+                    candidates.push_back(joinParts(prefix, prefix.size()));  // ↑别名虚作用域前缀：面在展开表里，第二遍认领
                 if (stmt.lhsParts.size() == 2) {
                     const auto stemIt = loadedByStem.find(stmt.lhsParts[0]);
                     if (stemIt != loadedByStem.end())
                         candidates.push_back("@f" + std::to_string(resolvedFiles.at(stemIt->second).parsed.fileId));
                 }
                 for (const std::string& cand : candidates) {
-                    if (parseVarExists(cand, member)) return ImpClass{2, cand, {}};
-                    if (parseFuncExists(cand, member)) return ImpClass{};
+                    if (parseVarExists(cand, member) || viaReexportExists(cand, member, false)) return ImpClass{2, cand, {}};
+                    if (parseFuncExists(cand, member) || viaReexportExists(cand, member, true)) return ImpClass{};
                 }
                 if (!candidates.empty()) return ImpClass{2, candidates.front(), {}};  // 再导出成员/确无导出：第二遍判定
                 return ImpClass{};
