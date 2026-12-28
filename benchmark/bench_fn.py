@@ -463,6 +463,39 @@ def aliasvirtual(n):
     files['main.rp'] = ''.join(main)
     return files, ['main.rp']
 
+
+def memberchain(n):
+    # n 级成员再导出链（每层 ↑import 上层.x）+ 入口逐级成员 import 并改写：
+    # 目录映射作废重扫 / viaReexports 整链回溯 / faceFiltered 整链递归三处平方项回归锁（2026-12 热点分析）
+    files = {'c0.rp': 'module m0{↑x:=true' + chr(10) + '}' + chr(10)}  # 文件名须异于段落名
+    for i in range(1, n):
+        files[f'c{i}.rp'] = f'module m{i}{{↑import m{i-1}.x}}' + chr(10)
+    main = []
+    for i in range(1, n):
+        main.append(f'import m{i}.x as v{i}' + chr(10))
+        main.append(f'v{i}=false' + chr(10))
+    files['main.rp'] = ''.join(main)
+    return files, ['main.rp']
+
+
+def segmemberimport(files_n, per):
+    # 同一模块摊在 files_n 个文件、每文件 per 个导出变量，入口逐个成员 import 并改写：
+    # 作用域成员探针逐文件轮询面积（作用域级成员索引回归锁，import 数×文件数平方项）
+    files = {}
+    for fi in range(files_n):
+        body = ['module M{' + chr(10)]
+        for j in range(fi * per, (fi + 1) * per):
+            body.append(f'↑x{j}:=true' + chr(10))
+        body.append('}' + chr(10))
+        files[f's{fi}.rp'] = ''.join(body)  # 文件名须异于段落名 M
+    main = []
+    for j in range(files_n * per):
+        main.append(f'import M.x{j} as v{j}' + chr(10))
+        main.append(f'v{j}=false' + chr(10))
+    files['main.rp'] = ''.join(main)
+    return files, ['main.rp']
+
+
 def main():
     import shutil as _sh; _sh.rmtree(CACHE, ignore_errors=True); CACHE.mkdir(parents=True, exist_ok=True)
     for n in (100, 1000, 10000, 30000):
@@ -570,6 +603,10 @@ def main():
     results.extend(scenario('sharedimport500', files, entry, modes=('scan', 'so')))
     files, entry = aliasvirtual(500)
     results.extend(scenario('aliasvirtual500', files, entry, modes=('scan', 'so')))
+    files, entry = memberchain(800)
+    results.extend(scenario('memberchain800', files, entry, modes=('scan', 'scan-warm')))
+    files, entry = segmemberimport(400, 10)
+    results.extend(scenario('segmemberimport400x10', files, entry, modes=('scan', 'scan-warm')))
     out = BASE / f'results-{LABEL}.jsonl'
     with out.open('w') as fh:
         for r in results:

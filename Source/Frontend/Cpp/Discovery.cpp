@@ -156,6 +156,17 @@ namespace rp::modules {
                 }
                 return false;
             }
+            if (directoryRebuilt_.count(dirKey.string())) {
+                // 本次运行已为该目录重扫建图：tryFiles 读的候选即权威全集，parts 未命中只可能
+                // 是末段为成员名（变量/函数导入，整模块已定位后走成员定性）或非模块路径——
+                // 不再作废映射重扫（否则每个新根名都全目录 peek + 整表落盘，文件数×根名数成平方）。
+                if (haveLeaf) {
+                    attachModuleFile(joinParts(parts, parts.size()), leaf);
+                    if (nodeOut) *nodeOut = named_.lookup(parts);
+                    return true;
+                }
+                return false;
+            }
             directoryMaps.erase(mapped);  // 映射与实际不符（如 stat 未变的内容替换）：作废后重扫一次
         }
         if (!rebuilt) {
@@ -164,6 +175,7 @@ namespace rp::modules {
             fresh.fingerprint = fingerprint;
             fresh.roots = scanDirectoryRoots(dirEntries, interfaceIndex);
             directoryMaps[dirKey] = fresh;
+            directoryRebuilt_.insert(dirKey.string());
             persistDirectoryMaps();
             const auto rit = directoryMaps[dirKey].roots.find(parts[0]);
             if (rit != directoryMaps[dirKey].roots.end()) {

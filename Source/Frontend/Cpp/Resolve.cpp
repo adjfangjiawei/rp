@@ -97,39 +97,22 @@ namespace rp::modules {
             indexNewFuncFiles();
             const std::string scopeKey = pending.deferredNamed ? pending.deferredPrefix
                                                                : "@f" + std::to_string(pending.deferredFile);
-            const auto scopeFiles = [&](const std::string& key) {
-                std::vector<int> fids;
-                if (key.rfind("@f", 0) == 0) {
-                    const int tfid = std::stoi(key.substr(2));
-                    if (tfid >= 0 && tfid < (int)filePaths_.size() && resolvedFiles.count(filePaths_[(size_t)tfid]))
-                        fids.push_back(tfid);
-                    return fids;
-                }
-                const int node = named_.lookup(splitDotted(key));
-                if (node < 0) return fids;
-                for (const std::filesystem::path& fp : named_[(size_t)node].files) {
-                    const auto it = resolvedFiles.find(fp);
-                    if (it != resolvedFiles.end()) fids.push_back(it->second.parsed.fileId);
-                }
-                return fids;
-            };
+            // 作用域级成员索引探针（首命中优先与旧逐文件轮询逐项一致，见 System.scopeFuncMember）
             const auto ownFunc = [&](const std::string& key, const std::string& name, bool exportedOnly) {
-                for (const int tfid : scopeFiles(key)) {
-                    const int fi = funcMemberFind(tfid, key, name, exportedOnly);
-                    if (fi >= 0) return std::make_pair(tfid, fi);
-                }
-                return std::make_pair(-1, -1);
+                return scopeFuncMember(key, name, exportedOnly);
             };
             const auto ownVar = [&](const std::string& key, const std::string& name) {
-                for (const int tfid : scopeFiles(key))
-                    if (varMemberExists(tfid, key, name)) return true;
-                return false;
+                return scopeVarMemberExists(key, name);
             };
             // 沿 key 的再导出登记（dest==key，即 key 的 ↑import）递归到源头找成员：
             // 旧实现按 target==key 全表扫描匹配（方向反了，恒假）——经再导出的成员导入恒报找不到模块。
             const std::function<bool(const std::string&, const std::string&, bool, std::set<std::string>&, std::pair<int, int>&)>
                 viaReexports = [&](const std::string& key, const std::string& name, bool wantFunc,
                                    std::set<std::string>& visited, std::pair<int, int>& out) -> bool {
+                // 正结果备忘命中即达源头（登记只增、解析后不变，正结果恒有效）；成功回溯时
+                // 沿递归路径逐级把本键记入备忘，成员再导出链整链只走一次、其后每条 O(1)。
+                std::pair<int, int> memoOut;
+                if (reexportMemberMemoHit(key, name, wantFunc, memoOut)) { out = memoOut; return true; }
                 if (!visited.insert(key).second) return false;
                 const auto dit = reexportsByDest_.find(key);
                 if (dit == reexportsByDest_.end()) return false;
@@ -140,11 +123,18 @@ namespace rp::modules {
                     if (target.empty()) continue;
                     if (wantFunc) {
                         out = ownFunc(target, name, true);
-                        if (out.first >= 0) return true;
+                        if (out.first >= 0) {
+                            reexportMemberMemoPut(key, name, true, out);
+                            return true;
+                        }
                     } else if (ownVar(target, name)) {
+                        reexportMemberMemoPut(key, name, false, {-1, -1});
                         return true;
                     }
-                    if (viaReexports(target, name, wantFunc, visited, out)) return true;
+                    if (viaReexports(target, name, wantFunc, visited, out)) {
+                        reexportMemberMemoPut(key, name, wantFunc, wantFunc ? out : std::pair<int, int>{-1, -1});
+                        return true;
+                    }
                 }
                 return false;
             };

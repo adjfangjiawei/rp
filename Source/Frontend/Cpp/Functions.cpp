@@ -93,6 +93,71 @@ namespace rp::modules {
         return it == idx.end() ? -1 : it->second;
     }
 
+    void System::ensureScopeMemberIndex(const std::string& scopeKey) {
+        ScopeMemberIndex& entry = scopeMemberIndex_[scopeKey];
+        const bool isFileScope = scopeKey.rfind("@f", 0) == 0;
+        int nodeIdx = -1;
+        int tfid = -1;
+        size_t totalFiles = 0;
+        if (isFileScope) {
+            tfid = std::stoi(scopeKey.substr(2));
+            if (tfid >= 0 && tfid < (int)filePaths_.size() && resolvedFiles.count(filePaths_[(size_t)tfid]))
+                totalFiles = 1;
+        } else {
+            nodeIdx = named_.lookup(splitDotted(scopeKey));
+            if (nodeIdx < 0) return;
+            totalFiles = named_[(size_t)nodeIdx].files.size();
+        }
+        if (entry.nodeIdx == nodeIdx && entry.filesCovered == totalFiles) return;
+        size_t start = 0;
+        if (entry.nodeIdx == nodeIdx && entry.filesCovered < totalFiles) {
+            start = entry.filesCovered;  // 文件表只增：只并入新增尾部，先写入者仍首命中
+        } else {
+            entry.vars.clear();
+            entry.funcsAny.clear();
+            entry.funcsExported.clear();
+        }
+        const std::string prefix = (isFileScope ? std::string() : scopeKey) + '\x1f';
+        bool skipped = false;
+        const auto addFile = [&](int fid) {
+            ensureMemberIndexes(fid);
+            for (const auto& [k, vi] : varMemberIndex_[(size_t)fid]) {
+                (void)vi;
+                if (k.rfind(prefix, 0) == 0) entry.vars.emplace(k.substr(prefix.size()), fid);
+            }
+            for (const auto& [k, fi] : funcMemberIndexAny_[(size_t)fid])
+                if (k.rfind(prefix, 0) == 0) entry.funcsAny.emplace(k.substr(prefix.size()), std::make_pair(fid, fi));
+            for (const auto& [k, fi] : funcMemberIndexExported_[(size_t)fid])
+                if (k.rfind(prefix, 0) == 0) entry.funcsExported.emplace(k.substr(prefix.size()), std::make_pair(fid, fi));
+        };
+        if (isFileScope) {
+            if (totalFiles == 1 && start == 0) addFile(tfid);
+        } else {
+            const auto& files = named_[(size_t)nodeIdx].files;
+            for (size_t i = start; i < files.size(); ++i) {
+                const auto it = resolvedFiles.find(files[i]);
+                if (it == resolvedFiles.end()) { skipped = true; continue; }
+                addFile(it->second.parsed.fileId);
+            }
+        }
+        entry.nodeIdx = nodeIdx;
+        entry.filesCovered = skipped ? start : totalFiles;
+    }
+
+    bool System::scopeVarMemberExists(const std::string& scopeKey, const std::string& name) {
+        ensureScopeMemberIndex(scopeKey);
+        const auto& vars = scopeMemberIndex_.at(scopeKey).vars;
+        return vars.find(name) != vars.end();
+    }
+
+    std::pair<int, int> System::scopeFuncMember(const std::string& scopeKey, const std::string& name, bool exportedOnly) {
+        ensureScopeMemberIndex(scopeKey);
+        const auto& idx = scopeMemberIndex_.at(scopeKey);
+        const auto& m = exportedOnly ? idx.funcsExported : idx.funcsAny;
+        const auto it = m.find(name);
+        return it == m.end() ? std::make_pair(-1, -1) : it->second;
+    }
+
     void System::indexNewFuncFiles() {
         while (funcImportIndexedFiles < filePaths_.size()) {
             const int fid = (int)funcImportIndexedFiles++;
@@ -265,6 +330,8 @@ namespace rp::modules {
                 using Face = std::vector<FaceEntry>;
                 std::unordered_map<std::string, Face> faceCache;
                 faceCache.reserve(allRecs.size() * 2 + 16);
+                std::unordered_map<std::string, Face> faceFilteredCache;  // 键=作用域\x1f成员名
+                faceFilteredCache.reserve(allRecs.size() * 2 + 16);
                 std::unordered_set<std::string> faceInProgress;
                 const auto ownEntriesOf = [&](const std::string& scope, Face& out) {
                     if (scope.rfind("@f", 0) == 0) {
@@ -342,6 +409,10 @@ namespace rp::modules {
                 faceFiltered = [&](const std::string& scope, const std::string& member, bool& tainted) -> Face {
                     Face out;
                     const std::string key = scope + '\x1f' + member;
+                    // 单成员过滤面同样只按 (作用域,成员) 算一次并缓存（未污染时）：成员再导出链上
+                    // 每条 import 都整链递归即平方项；环路径结果不入缓存，与 faceFullCached 同规则。
+                    const auto cit = faceFilteredCache.find(key);
+                    if (cit != faceFilteredCache.end()) { tainted = false; return cit->second; }
                     if (!faceInProgress.insert(key).second) { tainted = true; return out; }
                     {
                         Face own;
@@ -362,6 +433,7 @@ namespace rp::modules {
                         }
                     }
                     faceInProgress.erase(key);
+                    if (!tainted) faceFilteredCache.emplace(key, out);
                     return out;
                 };
                 // 面应用：相对名拆为 (dest 子路径, 叶名) 逐条插入，判定逻辑与旧展开逐项一致（含 @f 文件面）。

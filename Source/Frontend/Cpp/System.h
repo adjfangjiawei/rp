@@ -59,6 +59,10 @@ namespace rp::modules {
         bool interfaceIndexDirty = false;  // 索引条目延迟到 resolve 结束一次落盘（见 persistInterfaceIndex）
         std::map<std::filesystem::path, DirectoryMap> directoryMaps;
         bool directoryMapsLoaded = false;
+        // 本次运行已对目录重扫建图并落盘的目录键(canonical 路径串)：ensureNamedParts 的持久映射
+        // 未命中时每目录只允许作废重扫一次，之后映射即权威全集——否则每个新根名（成员路径
+        // import mX.成员 末段本就不是模块节点）都触发一次整目录 peek + 整表落盘，成平方项。
+        std::unordered_set<std::string> directoryRebuilt_;
         // 模块图节点与边（checkImportCycles 用）：边一律整型存（节点下标），文本只在节点表存一份——
         // 每边两份长路径字符串拷贝与排序比较在完全图下是主要开销。resolve 期处理帧只防重入，
         // 环检测与报告在 resolve 末尾按此图统一做，不再按文件帧判环。
@@ -188,8 +192,40 @@ namespace rp::modules {
         // 再导出登记按 dest 作用域索引（finishImport 落 rec 时增量登记，(fileId,recIdx) 键）：
         // deferred 成员 import 的 viaReexports 沿登记找成员，旧实现每条全表扫全部文件登记。
         std::unordered_map<std::string, std::vector<std::pair<int, int>>> reexportsByDest_;
+        // 经 ↑ 再导出链查成员的正结果备忘（finishImport 的 viaReexports 与 Variables 的
+        // viaReexportExists 共用）：键=作用域\0成员名\0种类(v 变量/f 函数)，值=(源文件号, 函数序号)，
+        // 变量以 (-1,-1) 示存在。登记只增不改、源文件解析后不变，正结果恒有效，负结果不记
+        //（链尚未注册完整时可能假阴性）。成员再导出链上每条 import 都沿链回溯到源头即平方项，
+        // 备忘后整链只走一次、其后每条 O(1) 命中（回溯路径上每个作用域都记）。
+        std::unordered_map<std::string, std::pair<int, int>> reexportMemberMemo_;
+        bool reexportMemberMemoHit(const std::string& scope, const std::string& member, bool wantFunc,
+                                   std::pair<int, int>& out) const {
+            const auto it = reexportMemberMemo_.find(scope + '\0' + member + '\0' + (wantFunc ? 'f' : 'v'));
+            if (it == reexportMemberMemo_.end()) return false;
+            out = it->second;
+            return true;
+        }
+        void reexportMemberMemoPut(const std::string& scope, const std::string& member, bool wantFunc,
+                                   const std::pair<int, int>& val) {
+            reexportMemberMemo_.emplace(scope + '\0' + member + '\0' + (wantFunc ? 'f' : 'v'), val);
+        }
         bool varMemberExists(int fid, const std::string& scopeKey, const std::string& name);
         int funcMemberFind(int fid, const std::string& scopeKey, const std::string& name, bool exportedOnly);
+        // 作用域级成员索引：作用域跨多文件（同段多文件）时，逐文件轮询探针在每条成员 import 上
+        // 重复 O(该作用域文件数×路径哈希)。首次探针时按作用域文件表（命名节点 files 顺序）把各文件
+        // 成员索引并入一张作用域表（首命中优先，与逐文件轮询逐项一致）；文件表只增，覆盖数落后时
+        // 只并入新增尾部。键=成员名，值=源文件号（函数另带函数序号）。
+        struct ScopeMemberIndex {
+            int nodeIdx = -1;
+            size_t filesCovered = 0;
+            std::unordered_map<std::string, int> vars;
+            std::unordered_map<std::string, std::pair<int, int>> funcsAny;
+            std::unordered_map<std::string, std::pair<int, int>> funcsExported;
+        };
+        std::unordered_map<std::string, ScopeMemberIndex> scopeMemberIndex_;
+        void ensureScopeMemberIndex(const std::string& scopeKey);
+        bool scopeVarMemberExists(const std::string& scopeKey, const std::string& name);
+        std::pair<int, int> scopeFuncMember(const std::string& scopeKey, const std::string& name, bool exportedOnly);
     };
 
     // 模块文件的缓存目录：$RP_MODULE_CACHE，否则 $XDG_CACHE_HOME/rp/modules 或 ~/.cache/rp/modules

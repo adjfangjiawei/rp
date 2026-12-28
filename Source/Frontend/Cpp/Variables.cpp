@@ -144,38 +144,33 @@ namespace rp::modules {
         // 变量成员存在性先按解析级导出记号试探（区分同名函数导入），再导出成员留第二遍权威判定。
         struct ImpClass { int kind = 0; std::string scope; std::string identity; };  // 0 未知 1 模块 2 变量成员
         const auto classifyImport = [&](ResolvedFile& file, const VarStmt& stmt) -> ImpClass {
-            const auto scopeFileIds = [&](const std::string& scope) {
-                std::vector<int> fids;
-                if (scope.rfind("@f", 0) == 0) {
-                    const int tfid = std::stoi(scope.substr(2));
-                    if (tfid >= 0 && tfid < (int)filePaths_.size()) fids.push_back(tfid);
-                    return fids;
-                }
-                const int node = named_.lookup(splitDotted(scope));
-                if (node < 0) return fids;
-                for (const std::filesystem::path& fp : named_[(size_t)node].files) {
-                    const auto it = resolvedFiles.find(fp);
-                    if (it != resolvedFiles.end()) fids.push_back(it->second.parsed.fileId);
-                }
-                return fids;
-            };
             const auto parseVarExists = [&](const std::string& scope, const std::string& member) {
-                for (const int tfid : scopeFileIds(scope))
-                    if (varMemberExists(tfid, scope, member)) return true;
-                return false;
+                return scopeVarMemberExists(scope, member);
             };
             const auto parseFuncExists = [&](const std::string& scope, const std::string& member) {
-                for (const int tfid : scopeFileIds(scope))
-                    if (funcMemberFind(tfid, scope, member, true) >= 0) return true;
-                return false;
+                return scopeFuncMember(scope, member, true).first >= 0;
             };
             // 再导出穿透探针：沿 reexportsByDest_（dest==当前作用域）跟到源头作用域查导出记号；
             // 成员经再导出层到达时 parse 级探针看不见源头，分类须与 Resolve 的 deferred 定性同口径。
             const auto viaReexportExists = [&](const std::string& scope, const std::string& member, bool wantFunc) {
+                // 正结果备忘与 Resolve.viaReexports 共用（reexportMemberMemo_）：命中即达；
+                // 找到源头时把回溯链（cur 沿 parent 到 scope）每个作用域都记下，整链只走一次。
+                std::pair<int, int> memoOut;
+                if (reexportMemberMemoHit(scope, member, wantFunc, memoOut)) return true;
                 std::vector<std::string> work{scope};
                 std::unordered_set<std::string> seen{scope};
+                std::unordered_map<std::string, std::string> parent;  // target -> 发现它的作用域
+                const auto putChain = [&](const std::string& from, const std::pair<int, int>& val) {
+                    for (std::string p = from;;) {
+                        reexportMemberMemoPut(p, member, wantFunc, val);
+                        const auto pit = parent.find(p);
+                        if (pit == parent.end()) break;
+                        p = pit->second;
+                    }
+                };
                 while (!work.empty()) {
                     const std::string cur = work.back(); work.pop_back();
+                    if (reexportMemberMemoHit(cur, member, wantFunc, memoOut)) { putChain(cur, memoOut); return true; }
                     const auto dit = reexportsByDest_.find(cur);
                     if (dit == reexportsByDest_.end()) continue;
                     for (const auto& [rfid, ridx] : dit->second) {
@@ -183,11 +178,14 @@ namespace rp::modules {
                         if (!rec.member.empty() && rec.member != member) continue;
                         const std::string target = reexportTargetScope(rec, named_);
                         if (target.empty()) continue;
-                        for (const int tfid : scopeFileIds(target)) {
-                            if (wantFunc ? (funcMemberFind(tfid, target, member, true) >= 0)
-                                         : varMemberExists(tfid, target, member)) return true;
+                        if (wantFunc) {
+                            const auto foundPair = scopeFuncMember(target, member, true);
+                            if (foundPair.first >= 0) { putChain(cur, foundPair); return true; }
+                        } else if (scopeVarMemberExists(target, member)) {
+                            putChain(cur, {-1, -1});
+                            return true;
                         }
-                        if (seen.insert(target).second) work.push_back(target);
+                        if (seen.insert(target).second) { work.push_back(target); parent[target] = cur; }
                     }
                 }
                 return false;
@@ -779,6 +777,8 @@ namespace rp::modules {
                 using Face = std::vector<FaceEntry>;
                 std::unordered_map<std::string, Face> faceCache;
                 faceCache.reserve(allRecs.size() * 2 + 16);
+                std::unordered_map<std::string, Face> faceFilteredCache;  // 键=作用域\x1f成员名
+                faceFilteredCache.reserve(allRecs.size() * 2 + 16);
                 std::unordered_set<std::string> faceInProgress;
                 const auto ownEntriesOf = [&](const std::string& scope, Face& out) {
                     const auto it = ownVarsByScope.find(scope);
@@ -848,6 +848,10 @@ namespace rp::modules {
                 faceFiltered = [&](const std::string& scope, const std::string& member, bool& tainted) -> Face {
                     Face out;
                     const std::string key = scope + '\x1f' + member;
+                    // 单成员过滤面同样只按 (作用域,成员) 算一次并缓存（未污染时）：成员再导出链上
+                    // 每条 import 都整链递归即平方项；环路径结果不入缓存，与 faceFullCached 同规则。
+                    const auto cit = faceFilteredCache.find(key);
+                    if (cit != faceFilteredCache.end()) { tainted = false; return cit->second; }
                     if (!faceInProgress.insert(key).second) { tainted = true; return out; }
                     {
                         Face own;
@@ -868,6 +872,7 @@ namespace rp::modules {
                         }
                     }
                     faceInProgress.erase(key);
+                    if (!tainted) faceFilteredCache.emplace(key, out);
                     return out;
                 };
                 // 面应用：相对名拆为 (dest 子路径, 叶名) 逐条插入，判定逻辑与旧展开逐项一致。
