@@ -19,7 +19,9 @@ def gen(name, files):
     d = SCEN / name
     d.mkdir(parents=True, exist_ok=True)
     for fn, txt in files.items():
-        (d / fn).write_text(txt)
+        p = d / fn
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(txt)
     return d
 
 
@@ -582,6 +584,19 @@ def widereexport(width, members):
     return files, ['main.rp']
 
 
+def manydirs(ndirs, per=10):
+    # ndirs 个目录、每目录 per 个文件：每目录入口只 import 本目录末文件声明的模块。
+    # 冷跑逐目录指纹+整目录 peek 建图；目录映射落盘此前每目录一份整表重写
+    # （读+合并+写 directory.tsv），慢盘下为平方级写放大——延迟到 resolve 收尾的回归锁。
+    files = {}
+    for di in range(ndirs):
+        for j in range(per - 1):
+            files[f'd{di}/f{j}.rp'] = f'module F{di}_{j}{{↑x{j}:=true}}' + chr(10)
+        files[f'd{di}/f{per-1}.rp'] = f'module Mod{di}{{↑x:=true' + chr(10) + '↑ f{}}' + chr(10)
+        files[f'd{di}/main.rp'] = f'import Mod{di}' + chr(10) + f'Mod{di}.f()' + chr(10) + f'Mod{di}.x=false' + chr(10)
+    return files, [f'd{di}/main.rp' for di in range(ndirs)]
+
+
 def main():
     import shutil as _sh; _sh.rmtree(CACHE, ignore_errors=True); CACHE.mkdir(parents=True, exist_ok=True)
     for n in (100, 1000, 10000, 30000):
@@ -710,6 +725,8 @@ def main():
     results.extend(scenario('funcactiontoggle4000', files, entry, modes=('scan', 'scan-warm')))
     files, entry = widereexport(400, 50)
     results.extend(scenario('widereexport400x50', files, entry, modes=('scan', 'scan-warm')))
+    files, entry = manydirs(200)
+    results.extend(scenario('manydirs200x10', files, entry, modes=('scan', 'scan-warm')))
     out = BASE / f'results-{LABEL}.jsonl'
     with out.open('w') as fh:
         for r in results:

@@ -59,6 +59,8 @@ namespace rp::modules {
         bool interfaceIndexDirty = false;  // 索引条目延迟到 resolve 结束一次落盘（见 persistInterfaceIndex）
         std::map<std::filesystem::path, DirectoryMap> directoryMaps;
         bool directoryMapsLoaded = false;
+        bool directoryMapsDirty_ = false;  // 目录重扫建图后置脏，resolve 收尾统一落盘一次（见 persistInterfaceIndex）：
+                                           // 每次重扫即整份重读+合并+重写 directory.tsv 在慢盘多目录冷跑下为平方级写放大
         // 本次运行已对目录重扫建图并落盘的目录键(canonical 路径串)：ensureNamedParts 的持久映射
         // 未命中时每目录只允许作废重扫一次，之后映射即权威全集——否则每个新根名（成员路径
         // import mX.成员 末段本就不是模块节点）都触发一次整目录 peek + 整表落盘，成平方项。

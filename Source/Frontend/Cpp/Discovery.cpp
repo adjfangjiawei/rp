@@ -196,7 +196,8 @@ namespace rp::modules {
             fresh.roots = scanDirectoryRoots(dirEntries, interfaceIndex);
             directoryMaps[dirKey] = fresh;
             directoryRebuilt_.insert(dirKey.string());
-            persistDirectoryMaps();
+            directoryMapsDirty_ = true;  // 落盘推迟到 resolve 收尾统一写一次（persistInterfaceIndex）：此前每目录
+                                         // 重扫即整份重读合并重写 directory.tsv，慢盘多目录冷跑下为平方级写放大
             const auto rit = directoryMaps[dirKey].roots.find(parts[0]);
             if (rit != directoryMaps[dirKey].roots.end()) {
                 if (tryFiles(rit->second, directoryMaps[dirKey].rootCursors[parts[0]])) { if (nodeOut) *nodeOut = named_.lookup(parts); return true; }

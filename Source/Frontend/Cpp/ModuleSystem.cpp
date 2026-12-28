@@ -295,6 +295,10 @@ namespace rp::modules {
             pruneStaleInterfaces(interfaceIndex.size(), interfaceIndexLoaded ? &interfaceIndex : nullptr);  // 落盘后顺带剪掉超期孤儿接口（见 pruneStaleInterfaces）
         }
         globalModuleIndex_.saveIfDirty();  // 全局按名索引与账本同一落盘点（#17 §3.5）
+        if (directoryMapsDirty_) {         // 目录发现映射同址落盘：运行期只维护内存表，收尾整份写一次
+            persistDirectoryMaps();
+            directoryMapsDirty_ = false;
+        }
     }
 
     void System::resolve() {
