@@ -478,6 +478,20 @@ def memberchain(n):
     return files, ['main.rp']
 
 
+def funcmemberchain(n):
+    # n 级函数成员再导出链（每层 ↑import 上层.f）+ 入口逐级成员 import 并调用：
+    # 传递层函数成员在变量面校验放行（定性记账备忘命中）+ 相反类别探针剪枝回归锁
+    files = {'c0.rp': 'module m0{↑ f{}}' + chr(10)}  # 文件名须异于段落名
+    for i in range(1, n):
+        files[f'c{i}.rp'] = f'module m{i}{{↑import m{i-1}.f}}' + chr(10)
+    main = []
+    for i in range(1, n):
+        main.append(f'import m{i}.f as g{i}' + chr(10))
+        main.append(f'g{i}()' + chr(10))
+    files['main.rp'] = ''.join(main)
+    return files, ['main.rp']
+
+
 def segmemberimport(files_n, per):
     # 同一模块摊在 files_n 个文件、每文件 per 个导出变量，入口逐个成员 import 并改写：
     # 作用域成员探针逐文件轮询面积（作用域级成员索引回归锁，import 数×文件数平方项）
@@ -605,6 +619,8 @@ def main():
     results.extend(scenario('aliasvirtual500', files, entry, modes=('scan', 'so')))
     files, entry = memberchain(800)
     results.extend(scenario('memberchain800', files, entry, modes=('scan', 'scan-warm')))
+    files, entry = funcmemberchain(800)
+    results.extend(scenario('funcmemberchain800', files, entry, modes=('scan', 'scan-warm')))
     files, entry = segmemberimport(400, 10)
     results.extend(scenario('segmemberimport400x10', files, entry, modes=('scan', 'scan-warm')))
     out = BASE / f'results-{LABEL}.jsonl'

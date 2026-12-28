@@ -97,6 +97,18 @@ def main():
     scan_case('top-def', {'m.rp': 'f{}\n'}, ['m.rp'], 0)
     scan_case('exported-top', {'m.rp': '↑ f{}\n'}, ['m.rp'], 0)
     scan_case('seg-def', {'m.rp': 'module M{↑ f{}}\n'}, ['m.rp'], 0)
+    # 函数成员再导出传递链：↑import 上层.f 逐级透传，入口 import m2.f 并调用
+    scan_case('member-func-reexport-chain', {
+        'c0.rp': 'module m0{↑ f{}}\n',
+        'c1.rp': 'module m1{↑import m0.f}\n',
+        'c2.rp': 'module m2{↑import m1.f}\n',
+        'main.rp': 'import m2.f as g\ng()\n'}, ['main.rp', 'c2.rp', 'c1.rp', 'c0.rp'], 0)
+    # 传递链上缺成员仍报错（放行不得吞掉真缺失）
+    scan_case('member-func-reexport-missing', {
+        'c0.rp': 'module m0{↑ q{}}\n',
+        'c1.rp': 'module m1{↑import m0.f}\n',
+        'c2.rp': 'module m2{↑import m1.f}\n',
+        'main.rp': 'import m2.f as g\ng()\n'}, ['main.rp', 'c2.rp', 'c1.rp', 'c0.rp'], 1)
     scan_case('nested', {'m.rp': 'f{inner{} inner()}\n'}, ['m.rp'], 0)
     scan_case('nested-two-level', {'m.rp': 'f{a{b{} b()} a()}\n'}, ['m.rp'], 0)
     scan_case('paren-forward-top', {'m.rp': 'f()\nf{}\n'}, ['m.rp'], 0)

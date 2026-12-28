@@ -113,6 +113,9 @@ namespace rp::modules {
                 // 沿递归路径逐级把本键记入备忘，成员再导出链整链只走一次、其后每条 O(1)。
                 std::pair<int, int> memoOut;
                 if (reexportMemberMemoHit(key, name, wantFunc, memoOut)) { out = memoOut; return true; }
+                // 已定性为相反类别：该成员经此作用域链必无此类别成员，整链回溯在此剪枝
+                const auto dcit = deferredMemberClass_.find(key + '\0' + name);
+                if (dcit != deferredMemberClass_.end() && dcit->second != (wantFunc ? 'f' : 'v')) return false;
                 if (!visited.insert(key).second) return false;
                 const auto dit = reexportsByDest_.find(key);
                 if (dit == reexportsByDest_.end()) return false;
@@ -161,6 +164,8 @@ namespace rp::modules {
                 }
                 pending.binding = {false, true, found.first, -1, found.second};
             }
+            // 定性记账供后续探针剪枝/采信（见 System.h deferredMemberClass_）
+            deferredMemberClass_[scopeKey + '\0' + mname] = pending.noBind ? 'v' : 'f';
             pending.deferredMember = false;
         }
         if (pending.enclosingFunc >= 0) {

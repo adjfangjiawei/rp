@@ -157,6 +157,12 @@ namespace rp::modules {
                 // 找到源头时把回溯链（cur 沿 parent 到 scope）每个作用域都记下，整链只走一次。
                 std::pair<int, int> memoOut;
                 if (reexportMemberMemoHit(scope, member, wantFunc, memoOut)) return true;
+                // 已定性为相反类别的作用域整链剪枝（finishImport 记账，见 System.h）
+                const auto oppClass = [&](const std::string& sc) {
+                    const auto dcit = deferredMemberClass_.find(sc + '\0' + member);
+                    return dcit != deferredMemberClass_.end() && dcit->second != (wantFunc ? 'f' : 'v');
+                };
+                if (oppClass(scope)) return false;
                 std::vector<std::string> work{scope};
                 std::unordered_set<std::string> seen{scope};
                 std::unordered_map<std::string, std::string> parent;  // target -> 发现它的作用域
@@ -171,6 +177,7 @@ namespace rp::modules {
                 while (!work.empty()) {
                     const std::string cur = work.back(); work.pop_back();
                     if (reexportMemberMemoHit(cur, member, wantFunc, memoOut)) { putChain(cur, memoOut); return true; }
+                    if (oppClass(cur)) continue;  // 相反类别已定性：此支链无所求
                     const auto dit = reexportsByDest_.find(cur);
                     if (dit == reexportsByDest_.end()) continue;
                     for (const auto& [rfid, ridx] : dit->second) {
@@ -235,6 +242,10 @@ namespace rp::modules {
                         candidates.push_back("@f" + std::to_string(resolvedFiles.at(stemIt->second).parsed.fileId));
                 }
                 for (const std::string& cand : candidates) {
+                    // Resolve 已定性者直接采信（finishImport 记账）：跳过该候选的两类整链探针
+                    const auto dcit = deferredMemberClass_.find(cand + '\0' + member);
+                    if (dcit != deferredMemberClass_.end())
+                        return dcit->second == 'v' ? ImpClass{2, cand, {}} : ImpClass{};
                     if (parseVarExists(cand, member) || viaReexportExists(cand, member, false)) return ImpClass{2, cand, {}};
                     if (parseFuncExists(cand, member) || viaReexportExists(cand, member, true)) return ImpClass{};
                 }
@@ -917,26 +928,15 @@ namespace rp::modules {
                     const bool found = !face.empty();  // 单成员面非空 ⇔ 旧 expandVars found（见上方注）
                     applyFace(recDestScopeOf.at(rec), face, rec->location);
                     if (!rec->member.empty() && !found) {
-                        // 单成员再导出既无导出变量也无同作用域导出函数 -> 报错（传递层函数成员由 Functions 面同规则）
-                        bool funcFound = false;
-                        const auto fnScopeFiles = [&]() {
-                            std::vector<int> fids;
-                            if (target.rfind("@f", 0) == 0) {
-                                const int tfid = std::stoi(target.substr(2));
-                                if (tfid >= 0 && tfid < (int)filePaths_.size()) fids.push_back(tfid);
-                                return fids;
-                            }
-                            const int node = named_.lookup(splitDotted(target));
-                            if (node >= 0) {
-                                for (const std::filesystem::path& fp : named_[(size_t)node].files) {
-                                    const auto it = resolvedFiles.find(fp);
-                                    if (it != resolvedFiles.end()) fids.push_back(it->second.parsed.fileId);
-                                }
-                            }
-                            return fids;
-                        }();
-                        for (const int tfid : fnScopeFiles) {
-                            if (funcMemberFind(tfid, target, rec->member, true) >= 0) { funcFound = true; break; }
+                        // 单成员再导出既无导出变量也无同作用域导出函数 -> 报错；传递层函数成员
+                        // （目标经其自身 ↑import 再导出该函数、自身文件无声明）由 Resolve 定性时
+                        // 已沿链查实并记入备忘（reexportMemberMemo_ 函数类），命中同样放行——
+                        // 此前面仅查自身文件，函数成员再导出链第二跳即被误杀（变量链无此问题，
+                        // 因变量面 faceFiltered 本身沿链递归）。
+                        bool funcFound = scopeFuncMember(target, rec->member, true).first >= 0;
+                        if (!funcFound) {
+                            std::pair<int, int> memoOut;
+                            funcFound = reexportMemberMemoHit(target, rec->member, true, memoOut);
                         }
                         if (!funcFound) {
                             throw Error(rec->location, "模块 '" + scopeDisplay(target) + "' 中没有公有的 '" + rec->member + "'，不能导入");

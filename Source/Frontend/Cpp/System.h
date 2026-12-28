@@ -209,6 +209,11 @@ namespace rp::modules {
                                    const std::pair<int, int>& val) {
             reexportMemberMemo_.emplace(scope + '\0' + member + '\0' + (wantFunc ? 'f' : 'v'), val);
         }
+        // deferred 成员导入定性记账（键=作用域\0成员名，值='v' 变量成员 / 'f' 函数成员）：
+        // finishImport 在目标整棵可达链求值完毕后定性，此后分类不变。另一类别的探针
+        //（函数名查变量链）恒阴性、无正结果可备忘，逐条整链回溯即平方项——记账后
+        // 相反类别探针在该作用域直接剪枝，同类别探针（Variables 分类）可直接采信。
+        std::unordered_map<std::string, char> deferredMemberClass_;
         bool varMemberExists(int fid, const std::string& scopeKey, const std::string& name);
         int funcMemberFind(int fid, const std::string& scopeKey, const std::string& name, bool exportedOnly);
         // 作用域级成员索引：作用域跨多文件（同段多文件）时，逐文件轮询探针在每条成员 import 上
