@@ -271,6 +271,21 @@ def main():
     check('fromscan-warm-deleted-src', p0.returncode == 0 and p.returncode == 0 and (d / 'out.so').exists(),
           f'rc0={p0.returncode} rc={p.returncode}')
 
+    # 二进制接口损坏（翻字节）回落重解析：warm 输出与冷跑逐字节一致（v14 尾校验和拒绝损坏文件）
+    d = make('iface-corrupt-fallback', {
+        'main.rp': 'import M\n↑ top{M.f()}\n',
+        'a.rp': 'module M{↑x:=true\n↑ f{b=x\nx=false}}\n'})
+    p0 = run(d, ['--scan', str(d / 'main.rp')])
+    rpmods = list((d / 'cache').rglob('*.rpmod'))
+    ok = p0.returncode == 0 and bool(rpmods)
+    if rpmods:
+        data = bytearray(rpmods[0].read_bytes())
+        data[len(data) // 2] ^= 0xFF
+        rpmods[0].write_bytes(bytes(data))
+    p1 = run(d, ['--scan', str(d / 'main.rp')])
+    check('iface-corrupt-fallback', ok and p1.returncode == 0 and p1.stdout == p0.stdout,
+          f'rc0={p0.returncode} rc={p1.returncode} same={p1.stdout == p0.stdout}')
+
     print(f'TOTAL {sum(results)}/{len(results)} ALL_OK={all(results)}')
     sys.exit(0 if all(results) else 1)
 
