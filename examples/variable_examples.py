@@ -825,6 +825,18 @@ so_case('new-member-import-seq-rebind',
         {'a.rp': 'module A{↑x:=true}\n', 'b.rp': 'module B{↑y:=false}\n',
          'main.rp': 'import A.x as v\nv=false\nimport B.y as v\nv=true\n'},
         ['main.rp', 'a.rp', 'b.rp'], expect_cells([(true_sym('A', 'x'), FALSE), (true_sym('B', 'y'), TRUE)]))
+so_case('new-same-member-multi-alias',
+        {'a.rp': 'module M{↑x:=true}\n',
+         'main.rp': 'import M.x as v0\nimport M.x as v1\nimport M.x as v2\nv0=false\nv1=true\n'},
+        ['main.rp', 'a.rp'], expect_cells([(true_sym('M', 'x'), TRUE)]))
+so_case('new-toggle-import-many',
+        {'a.rp': 'module M{↑x:=true\n↑f{b=x\nx=false}}\n',
+         'main.rp': 'import M\nunimport M\nimport M\nunimport M\nimport M\nM.f()\nM.x=true\n'},
+        ['main.rp', 'a.rp'], expect_cells([(true_sym('M', 'x'), TRUE)]))
+so_case('new-module-multi-alias',
+        {'a.rp': 'module M{↑x:=false\n↑f{b=x\nx=true}}\n',
+         'main.rp': 'import M as A\nimport M as B\nA.f()\nB.x=false\n'},
+        ['main.rp', 'a.rp'], expect_cells([(true_sym('M', 'x'), FALSE)]))
 so_case('new-member-import-func-after',
         {'hello.rp': 'module hello{↑dog:=true}\n',
          'seg.rp': 'module segmod{import hello.dog as puppy\n↑f{b=puppy\npuppy=false}}\n',
