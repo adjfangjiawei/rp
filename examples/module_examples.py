@@ -100,6 +100,20 @@ def suite_module(results):
     deep=''.join(f'module m{i}{{ ' for i in range(50))
     case('deep01-深段落内导入往返', {'主.rp':deep+'import 几何\nunimport 几何'+' }'*50+'\n',**G}, ['主.rp','几何.rp'], 0)
     case('deep02-深段落跨层unimport', {'主.rp':'module 外{import 几何\n'+''.join(f'module m{i}{{ ' for i in range(50))+'unimport 几何'+' }'*50+'}\n',**G}, ['主.rp','几何.rp'], 1, '没有导入的模块名')
+    # 深再导出链：成员解析（Resolve）与面求值（Variables/Functions）须迭代实现，
+    # 递归版在深度 >12000 时默认栈即段错误（成员导入链幅度最大）。
+    def deepchain(shape, n):
+        var = shape.startswith('var')
+        head = '↑x = false' if var else '↑f {}'
+        if shape.endswith('member'):
+            m = 'x' if var else 'f'
+            body = ''.join(f'↑ module L{i} {{ ↑import R.L{i-1}.{m} }}\n' for i in range(1, n + 1))
+        else:
+            body = ''.join(f'↑ module L{i} {{ ↑import R.L{i-1} }}\n' for i in range(1, n + 1))
+        tail = f'import R.L{n}.x as v\n' if var else f'import R.L{n}.f\n'
+        return 'module R {\n↑ module L0 { ' + head + ' }\n' + body + '}\n' + tail
+    case('deep03-深变量整模块再导出链16000', {'主.rp': deepchain('varwhole', 16000)}, ['主.rp'], 0, runs=1)
+    case('deep04-深函数成员再导出链16000', {'主.rp': deepchain('funcmember', 16000)}, ['主.rp'], 0, runs=1)
 
     # 追加覆盖：段落/禁令/依赖/导出组合
     case('seg11-三级嵌套段落往返', {'主.rp':'module a{module b{module c{import 几何\nunimport 几何}}}\n',**G}, ['主.rp','几何.rp'], 0)

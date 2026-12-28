@@ -116,6 +116,21 @@ def nestseg(depth):
     return {'m.rp': txt + chr(10)}
 
 
+def deepreexport(shape, n):
+    # 单文件 R.L0..Ln 逐级再导出链（whole=整模块 ↑import，member=逐级成员 ↑import M.x），
+    # 末端成员导入；深度过万时成员解析/面求值的递归实现会栈溢出，迭代实现须线性栈外推。
+    var = shape.startswith('var')
+    head = '↑x = false' if var else '↑f {}'
+    if shape.endswith('member'):
+        m = 'x' if var else 'f'
+        body = ''.join(f'↑ module L{i} {{ ↑import R.L{i-1}.{m} }}' + chr(10) for i in range(1, n + 1))
+    else:
+        body = ''.join(f'↑ module L{i} {{ ↑import R.L{i-1} }}' + chr(10) for i in range(1, n + 1))
+    tail = f'import R.L{n}.x as v' + chr(10) if var else f'import R.L{n}.f' + chr(10)
+    txt = 'module R {' + chr(10) + f'↑ module L0 {{ {head} }}' + chr(10) + body + '}' + chr(10) + tail
+    return {'main.rp': txt}, ['main.rp']
+
+
 def crossfanin(mods, per):
     files = {}
     for mi in range(mods):
@@ -731,6 +746,14 @@ def main():
     results.extend(scenario('widereexport400x50', files, entry, modes=('scan', 'scan-warm')))
     files, entry = manydirs(200)
     results.extend(scenario('manydirs200x10', files, entry, modes=('scan', 'scan-warm')))
+    files, entry = deepreexport('varwhole', 16000)
+    results.extend(scenario('deepchainvarwhole16000', files, entry, modes=('scan', 'scan-warm')))
+    files, entry = deepreexport('varmember', 8000)
+    results.extend(scenario('deepchainvarmember8000', files, entry, modes=('scan', 'scan-warm')))
+    files, entry = deepreexport('funcwhole', 16000)
+    results.extend(scenario('deepchainfuncwhole16000', files, entry, modes=('scan', 'scan-warm')))
+    files, entry = deepreexport('funcmember', 8000)
+    results.extend(scenario('deepchainfuncmember8000', files, entry, modes=('scan', 'scan-warm')))
     out = BASE / f'results-{LABEL}.jsonl'
     with out.open('w') as fh:
         for r in results:

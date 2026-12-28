@@ -367,88 +367,165 @@ namespace rp::modules {
                         out.push_back(std::move(e));
                     }
                 };
-                std::function<Face(const std::string&, bool&)> faceFull;
-                std::function<Face(const std::string&, const std::string&, bool&)> faceFiltered;
-                std::function<Face(const std::string&, bool&)> faceFullCached =
-                    [&](const std::string& scope, bool& tainted) -> Face {
-                    const auto it = faceCache.find(scope);
-                    if (it != faceCache.end()) { tainted = false; return it->second; }
-                    bool t = false;
-                    Face f = faceFull(scope, t);
-                    tainted = t;
-                    if (!t) faceCache.emplace(scope, f);
-                    return f;
-                };
-                faceFull = [&](const std::string& scope, bool& tainted) -> Face {
+                // 面求值迭代化（显式栈）：与旧递归版 faceFull/faceFiltered 逐项等价——条目顺序
+                // （Own→子段摊平→各 rec 贡献）、环命中污染传播、未污染结果才入缓存、建面期同源
+                // 去重（appendContrib）。递归版深度即再导出链深，万级深度默认栈即溢出段错误。
+                struct FaceFrame {
+                    std::string scope;
+                    std::string member;   // 全面时为空
+                    bool full = false;
                     Face out;
-                    const std::string key = scope + '\x1f';
-                    if (!faceInProgress.insert(key).second) { tainted = true; return out; }
-                    ownEntriesOf(scope, out);
-                    // 子模块摊平：已导出直接子段落的面带 <子段名>. 前缀并入
-                    if (!scope.empty() && scope[0] != '@') {
-                        const int srcNode = srcNodeOf(scope);
-                        if (srcNode >= 0) {
-                            const auto cit = childrenOf.find(scope);
-                            if (cit != childrenOf.end()) {
-                                for (const auto& [childName, childScope] : cit->second) {
-                                    const NamedChild* edge = named_.childEdge(srcNode, childName);
-                                    if (!edge || !edge->exported) continue;
-                                    bool sub = false;
-                                    Face child = faceFullCached(childScope, sub);
-                                    if (sub) tainted = true;
-                                    for (auto& e : child) {
-                                        e.rel = childName + '.' + e.rel;
-                                        out.push_back(std::move(e));
-                                    }
+                    bool tainted = false;
+                    std::vector<std::pair<std::string, std::string>> kids;  // 已导出直接子段（子名,子全名），仅全面构建
+                    size_t kidIdx = 0;
+                    bool recsLoaded = false;
+                    const std::vector<const ReexportRec*>* recs = nullptr;
+                    size_t recIdx = 0;
+                    int pendKind = 0;     // 待并入子结果的类别：0 无 1 子段摊平 2 rec 贡献
+                    std::string pendChild;
+                    Location pendLoc;
+                };
+                const auto evalFace = [&](bool full, const std::string& scope, const std::string& member,
+                                          bool& taintedOut) -> Face {
+                    if (full) {
+                        const auto it = faceCache.find(scope);
+                        if (it != faceCache.end()) { taintedOut = false; return it->second; }
+                    } else {
+                        const auto it = faceFilteredCache.find(scope + '\x1f' + member);
+                        if (it != faceFilteredCache.end()) { taintedOut = false; return it->second; }
+                    }
+                    const std::string rootKey = full ? scope + '\x1f' : scope + '\x1f' + member;
+                    if (faceInProgress.count(rootKey)) { taintedOut = true; return Face{}; }
+                    std::vector<FaceFrame> stack;
+                    const auto pushFrame = [&](bool fFull, const std::string& fScope, const std::string& fMember) {
+                        FaceFrame fr;
+                        fr.scope = fScope;
+                        fr.member = fFull ? std::string{} : fMember;
+                        fr.full = fFull;
+                        faceInProgress.insert(fFull ? fScope + '\x1f' : fScope + '\x1f' + fMember);
+                        if (fFull) {
+                            ownEntriesOf(fScope, fr.out);
+                            // 子模块摊平：已导出直接子段落的面带 <子段名>. 前缀并入（名单预筛，顺序不变）
+                            if (!fScope.empty() && fScope[0] != '@') {
+                                const int srcNode = srcNodeOf(fScope);
+                                if (srcNode >= 0) {
+                                    const auto cit = childrenOf.find(fScope);
+                                    if (cit != childrenOf.end())
+                                        for (const auto& [childName, childScope] : cit->second) {
+                                            const NamedChild* edge = named_.childEdge(srcNode, childName);
+                                            if (edge && edge->exported)
+                                                fr.kids.emplace_back(childName, childScope);
+                                        }
                                 }
                             }
+                        } else {
+                            Face own;
+                            ownEntriesOf(fScope, own);
+                            for (auto& e : own)
+                                if (e.rel == fMember) fr.out.push_back(std::move(e));
                         }
-                    }
-                    const auto dit = recsByDest.find(scope);
-                    if (dit != recsByDest.end()) {
-                        for (const ReexportRec* r2 : dit->second) {
-                            const std::string& target2 = recTargetScopeOf.at(r2);
-                            if (target2.empty()) continue;
-                            bool sub = false;
-                            Face contrib = r2->member.empty() ? faceFullCached(target2, sub)
-                                                              : faceFiltered(target2, r2->member, sub);
-                            if (sub) tainted = true;
-                            appendContrib(out, contrib, r2->location);
+                        stack.push_back(std::move(fr));
+                    };
+                    // 子请求即时解析：入缓存→拷贝结果（未污染）；环命中→空+污染；否则返回 false 须入栈。
+                    Face subResult;
+                    bool subTainted = false;
+                    const auto trySub = [&](bool sFull, const std::string& sScope, const std::string& sMember) -> bool {
+                        subResult.clear();
+                        subTainted = false;
+                        if (sFull) {
+                            const auto it = faceCache.find(sScope);
+                            if (it != faceCache.end()) { subResult = it->second; return true; }
+                            if (faceInProgress.count(sScope + '\x1f')) { subTainted = true; return true; }
+                        } else {
+                            const std::string k = sScope + '\x1f' + sMember;
+                            const auto it = faceFilteredCache.find(k);
+                            if (it != faceFilteredCache.end()) { subResult = it->second; return true; }
+                            if (faceInProgress.count(k)) { subTainted = true; return true; }
                         }
+                        return false;
+                    };
+                    pushFrame(full, scope, member);
+                    while (!stack.empty()) {
+                        FaceFrame& fr = stack.back();
+                        bool pushed = false;
+                        if (fr.full) {
+                            while (fr.kidIdx < fr.kids.size()) {
+                                const std::string childName = fr.kids[fr.kidIdx].first;
+                                const std::string childScope = fr.kids[fr.kidIdx].second;
+                                ++fr.kidIdx;
+                                if (trySub(true, childScope, {})) {
+                                    if (subTainted) fr.tainted = true;
+                                    for (auto& e : subResult) {
+                                        e.rel = childName + '.' + e.rel;
+                                        fr.out.push_back(std::move(e));
+                                    }
+                                    continue;
+                                }
+                                fr.pendKind = 1;
+                                fr.pendChild = childName;
+                                pushFrame(true, childScope, {});
+                                pushed = true;
+                                break;
+                            }
+                            if (pushed) continue;
+                        }
+                        if (!fr.recsLoaded) {
+                            fr.recsLoaded = true;
+                            const auto dit = recsByDest.find(fr.scope);
+                            if (dit != recsByDest.end()) fr.recs = &dit->second;
+                        }
+                        if (fr.recs != nullptr) {
+                            while (fr.recIdx < fr.recs->size()) {
+                                const ReexportRec* r2 = (*fr.recs)[fr.recIdx++];
+                                const std::string& target2 = recTargetScopeOf.at(r2);
+                                if (target2.empty()) continue;
+                                const bool sFull = r2->member.empty();
+                                if (trySub(sFull, target2, r2->member)) {
+                                    if (subTainted) fr.tainted = true;
+                                    appendContrib(fr.out, subResult, r2->location);
+                                    continue;
+                                }
+                                fr.pendKind = 2;
+                                fr.pendLoc = r2->location;
+                                pushFrame(sFull, target2, r2->member);
+                                pushed = true;
+                                break;
+                            }
+                            if (pushed) continue;
+                        }
+                        // 帧完成：出在途集、未污染入缓存；结果并入父帧待并入点（或作根结果返回）
+                        const bool fFull = fr.full;
+                        const std::string fKey = fFull ? fr.scope + '\x1f' : fr.scope + '\x1f' + fr.member;
+                        const std::string fScope = fr.scope;
+                        const bool fTainted = fr.tainted;
+                        Face result = std::move(fr.out);
+                        stack.pop_back();
+                        faceInProgress.erase(fKey);
+                        if (!fTainted) {
+                            if (fFull) faceCache.emplace(fScope, result);
+                            else faceFilteredCache.emplace(fKey, result);
+                        }
+                        if (stack.empty()) { taintedOut = fTainted; return result; }
+                        FaceFrame& parent = stack.back();
+                        if (fTainted) parent.tainted = true;
+                        if (parent.pendKind == 1) {
+                            for (auto& e : result) {
+                                e.rel = parent.pendChild + '.' + e.rel;
+                                parent.out.push_back(std::move(e));
+                            }
+                        } else {
+                            appendContrib(parent.out, result, parent.pendLoc);
+                        }
+                        parent.pendKind = 0;
                     }
-                    faceInProgress.erase(key);
-                    return out;
+                    taintedOut = false;
+                    return Face{};  // 不可达：根帧完成即返回
                 };
-                // 单成员过滤面：自身同名条目（Own）+ 各再导出层贡献（子段摊平跳过，与旧展开一致）
-                faceFiltered = [&](const std::string& scope, const std::string& member, bool& tainted) -> Face {
-                    Face out;
-                    const std::string key = scope + '\x1f' + member;
-                    // 单成员过滤面同样只按 (作用域,成员) 算一次并缓存（未污染时）：成员再导出链上
-                    // 每条 import 都整链递归即平方项；环路径结果不入缓存，与 faceFullCached 同规则。
-                    const auto cit = faceFilteredCache.find(key);
-                    if (cit != faceFilteredCache.end()) { tainted = false; return cit->second; }
-                    if (!faceInProgress.insert(key).second) { tainted = true; return out; }
-                    {
-                        Face own;
-                        ownEntriesOf(scope, own);
-                        for (auto& e : own)
-                            if (e.rel == member) out.push_back(std::move(e));
-                    }
-                    const auto dit = recsByDest.find(scope);
-                    if (dit != recsByDest.end()) {
-                        for (const ReexportRec* r2 : dit->second) {
-                            const std::string& target2 = recTargetScopeOf.at(r2);
-                            if (target2.empty()) continue;
-                            bool sub = false;
-                            Face contrib = r2->member.empty() ? faceFullCached(target2, sub)
-                                                              : faceFiltered(target2, r2->member, sub);
-                            if (sub) tainted = true;
-                            appendContrib(out, contrib, r2->location);
-                        }
-                    }
-                    faceInProgress.erase(key);
-                    if (!tainted) faceFilteredCache.emplace(key, out);
-                    return out;
+                const auto faceFullCached = [&](const std::string& scope, bool& tainted) -> Face {
+                    return evalFace(true, scope, {}, tainted);
+                };
+                const auto faceFiltered = [&](const std::string& scope, const std::string& member, bool& tainted) -> Face {
+                    return evalFace(false, scope, member, tainted);
                 };
                 // 面应用：相对名拆为 (dest 子路径, 叶名) 逐条插入，判定逻辑与旧展开逐项一致（含 @f 文件面）。
                 const auto applyFace = [&](const std::string& dest, const Face& face, const Location& applyVia) {

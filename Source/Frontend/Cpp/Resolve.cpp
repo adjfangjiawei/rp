@@ -116,42 +116,51 @@ namespace rp::modules {
             const auto ownVar = [&](const std::string& key, const std::string& name) {
                 return scopeVarMemberExists(key, name);
             };
-            // 沿 key 的再导出登记（dest==key，即 key 的 ↑import）递归到源头找成员：
+            // 沿 key 的再导出登记（dest==key，即 key 的 ↑import）找源头成员：
             // 旧实现按 target==key 全表扫描匹配（方向反了，恒假）——经再导出的成员导入恒报找不到模块。
-            const std::function<bool(const std::string&, const std::string&, bool, std::set<std::string>&, std::pair<int, int>&)>
-                viaReexports = [&](const std::string& key, const std::string& name, bool wantFunc,
-                                   std::set<std::string>& visited, std::pair<int, int>& out) -> bool {
-                // 正结果备忘命中即达源头（登记只增、解析后不变，正结果恒有效）；成功回溯时
-                // 沿递归路径逐级把本键记入备忘，成员再导出链整链只走一次、其后每条 O(1)。
+            // 显式栈迭代（深链上递归深度即链深，默认栈下万级深度溢出）；语义与旧递归版逐项一致：
+            // 正结果备忘命中即达、相反类别整链剪枝、visited 全局去重、逐 rec「先查自身再下钻」、
+            // 成功回溯沿栈逐级记账（成员再导出链整链只走一次、其后每条 O(1)）。
+            const auto viaReexports = [&](const std::string& key, const std::string& name, bool wantFunc,
+                                          std::set<std::string>& visited, std::pair<int, int>& out) -> bool {
                 std::pair<int, int> memoOut;
                 if (reexportMemberMemoHit(key, name, wantFunc, memoOut)) { out = memoOut; return true; }
-                // 已定性为相反类别：该成员经此作用域链必无此类别成员，整链回溯在此剪枝
-                const auto dcit = deferredMemberClass_.find(key + '\0' + name);
-                if (dcit != deferredMemberClass_.end() && dcit->second != (wantFunc ? 'f' : 'v')) return false;
+                const auto oppClass = [&](const std::string& k) {
+                    const auto dcit = deferredMemberClass_.find(k + '\0' + name);
+                    return dcit != deferredMemberClass_.end() && dcit->second != (wantFunc ? 'f' : 'v');
+                };
+                if (oppClass(key)) return false;
                 if (!visited.insert(key).second) return false;
-                const auto dit = reexportsByDest_.find(key);
-                if (dit == reexportsByDest_.end()) return false;
-                for (const auto& [rfid, ridx] : dit->second) {
+                struct Frame { std::string key; size_t idx = 0; };
+                std::vector<Frame> stack{{key, 0}};
+                bool ok = false;
+                while (!ok && !stack.empty()) {
+                    Frame& fr = stack.back();
+                    const auto dit = reexportsByDest_.find(fr.key);
+                    if (dit == reexportsByDest_.end() || fr.idx >= dit->second.size()) {
+                        stack.pop_back();
+                        continue;
+                    }
+                    const auto [rfid, ridx] = dit->second[fr.idx++];
                     const ReexportRec& rec = resolvedFiles.at(filePaths_[(size_t)rfid]).reexports[(size_t)ridx];
                     if (!rec.member.empty() && rec.member != name) continue;
                     const std::string target = reexportTargetScope(rec, named_);
                     if (target.empty()) continue;
                     if (wantFunc) {
-                        out = ownFunc(target, name, true);
-                        if (out.first >= 0) {
-                            reexportMemberMemoPut(key, name, true, out);
-                            return true;
-                        }
+                        const auto foundPair = ownFunc(target, name, true);
+                        if (foundPair.first >= 0) { out = foundPair; ok = true; break; }
                     } else if (ownVar(target, name)) {
-                        reexportMemberMemoPut(key, name, false, {-1, -1});
-                        return true;
+                        ok = true; break;
                     }
-                    if (viaReexports(target, name, wantFunc, visited, out)) {
-                        reexportMemberMemoPut(key, name, wantFunc, wantFunc ? out : std::pair<int, int>{-1, -1});
-                        return true;
-                    }
+                    if (reexportMemberMemoHit(target, name, wantFunc, memoOut)) { out = memoOut; ok = true; break; }
+                    if (oppClass(target)) continue;
+                    if (!visited.insert(target).second) continue;
+                    stack.push_back({target, 0});
                 }
-                return false;
+                if (!ok) return false;
+                const std::pair<int, int> val = wantFunc ? out : std::pair<int, int>{-1, -1};
+                for (const Frame& f : stack) reexportMemberMemoPut(f.key, name, wantFunc, val);
+                return true;
             };
             const std::string& mname = pending.deferredMemberName;
             std::set<std::string> visited;
