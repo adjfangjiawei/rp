@@ -466,7 +466,11 @@ namespace rp::modules {
                     data.calls.reserve(callCount);
                     data.variables.reserve(varCount);
                 }
-                for (const IndexEntry& entry : entries) {  // 阶段三：按索引偏移读记录字节并验每条校验
+                // 索引键为本文件内记录全局序号（writer assemble 的 k），非类内序号——旧 reader 按
+                // 类内计数校验，模块后跟函数/调用/变量记录的文件永远读失败、账本永不命中（warm
+                // 白付读接口+重解析+重序列化）。校验改为条目在索引中的位置序号。
+                for (size_t entryPos = 0; entryPos < entries.size(); ++entryPos) {
+                    const IndexEntry& entry = entries[entryPos];  // 阶段三：按索引偏移读记录字节并验每条校验
                     if (entry.offset > size || entry.length > size - (size_t)entry.offset) return false;
                     const std::string_view record = whole.substr((size_t)entry.offset, (size_t)entry.length);
                     if (fnvMix(14695981039346656037ULL, record) != entry.checksum) return false;
@@ -475,7 +479,7 @@ namespace rp::modules {
                     const auto t = splitTokens(record);
                     if (entry.kind == 0) {
                         if (t.count != 7 || t[0] != "module") return false;
-                        if (parseULL(std::string_view(entry.key)) != data.modules.size()) return false;
+                        if (parseULL(std::string_view(entry.key)) != entryPos) return false;
                         NamedDecl decl;
                         decl.parent = parseInt(t[1]);
                         if (decl.parent < -1 || decl.parent >= (int)data.modules.size()) return false;
@@ -565,7 +569,7 @@ namespace rp::modules {
                         data.actions.push_back(std::move(action));
                     } else if (entry.kind == 2) {
                         if (t.count != 8 || t[0] != "function") return false;
-                        if (parseULL(std::string_view(entry.key)) != data.functions.size()) return false;
+                        if (parseULL(std::string_view(entry.key)) != entryPos) return false;
                         FunctionDecl fn;
                         fn.name = std::string(t[1]);
                         fn.segment = t[2] == "-" ? "" : std::string(t[2]);
@@ -576,7 +580,7 @@ namespace rp::modules {
                         data.functions.push_back(std::move(fn));
                     } else if (entry.kind == 3) {
                         if (t.count != 7 || t[0] != "call") return false;
-                        if (parseULL(std::string_view(entry.key)) != data.calls.size()) return false;
+                        if (parseULL(std::string_view(entry.key)) != entryPos) return false;
                         CallSite call;
                         call.segment = t[1] == "-" ? "" : std::string(t[1]);
                         call.enclosingFunc = parseInt(t[2]);
@@ -586,7 +590,7 @@ namespace rp::modules {
                         data.calls.push_back(std::move(call));
                     } else if (entry.kind == 4) {
                         if (t.count != 5 || t[0] != "variable") return false;
-                        if (parseULL(std::string_view(entry.key)) != data.variables.size()) return false;
+                        if (parseULL(std::string_view(entry.key)) != entryPos) return false;
                         VarStmt var;
                         var.segment = t[1] == "-" ? "" : std::string(t[1]);
                         var.enclosingFunc = parseInt(t[2]);
