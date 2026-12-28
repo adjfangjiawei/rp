@@ -252,6 +252,21 @@ scan_case('dup-true-mixed', {'m.rp': 'module M{global shared x=true}\nmodule M{x
           ['main.rp', 'm.rp'], 1, '重复声明')
 scan_case('two-exported-blocks', {'t.rp': 'module t{↑a}\nmodule t{↑a}\n', 'main.rp': 'import t\n'},
           ['main.rp', 't.rp'], 1, '有两个')
+# 深菱形成员链：路径数随深度指数增长，面条目建面期同源去重后线性（性能回归锁在 bench memberdiamond）
+_dia = {'c0.rp': 'module m0{↑x:=true\n}\n'}
+for _i in range(1, 13):
+    for _s in ('a', 'b'):
+        _dia[f'c{_i}{_s}.rp'] = (f'module m{_i}{_s}{{↑import m0.x}}\n' if _i == 1
+                                 else f'module m{_i}{_s}{{↑import m{_i-1}a.x\n↑import m{_i-1}b.x}}\n')
+_dia['main.rp'] = 'import m12a.x as v\nv=false\n'
+scan_case('member-diamond-chain', _dia,
+          ['main.rp'] + [f'c{_i}{_s}.rp' for _i in range(1, 13) for _s in ('a', 'b')] + ['c0.rp'], 0)
+# 异源同名成员汇入同一模块仍冲突报错（建面去重只删同源重复，不吞异源冲突）
+scan_case('member-diamond-conflict', {
+    'a.rp': 'module A{↑x:=true\n}\n',
+    'b.rp': 'module B{↑x:=false\n}\n',
+    'm.rp': 'module M{↑import A.x\n↑import B.x}\n',
+    'main.rp': 'import M\n'}, ['main.rp', 'm.rp', 'a.rp', 'b.rp'], 1, '冲突')
 scan_case('extern-missing-outer', {'m.rp': 'module M{↑f{extern a\na=true}}\n', 'main.rp': 'import M\n'},
           ['main.rp', 'm.rp'], 1, '找不到外层变量')
 scan_case('extern-at-top', {'m.rp': 'module M{extern a}\n', 'main.rp': 'import M\n'},

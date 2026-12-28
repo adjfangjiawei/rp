@@ -492,6 +492,20 @@ def funcmemberchain(n):
     return files, ['main.rp']
 
 
+def memberdiamond(depth):
+    # 深菱形成员链：每层 a/b 模块各 ↑import 上层 a.x 与 b.x（路径数 2^depth）；
+    # 面条目同源重复若不建面期去重，面大小随路径数翻倍（24 层曾 OOM）
+    files = {'c0.rp': 'module m0{↑x:=true' + chr(10) + '}' + chr(10)}
+    for i in range(1, depth + 1):
+        for sfx in ('a', 'b'):
+            if i == 1:
+                files[f'c{i}{sfx}.rp'] = f'module m{i}{sfx}{{↑import m0.x}}' + chr(10)
+            else:
+                files[f'c{i}{sfx}.rp'] = f'module m{i}{sfx}{{↑import m{i-1}a.x' + chr(10) + f'↑import m{i-1}b.x}}' + chr(10)
+    files['main.rp'] = f'import m{depth}a.x as v' + chr(10) + 'v=false' + chr(10)
+    return files, ['main.rp']
+
+
 def segmemberimport(files_n, per):
     # 同一模块摊在 files_n 个文件、每文件 per 个导出变量，入口逐个成员 import 并改写：
     # 作用域成员探针逐文件轮询面积（作用域级成员索引回归锁，import 数×文件数平方项）
@@ -621,6 +635,8 @@ def main():
     results.extend(scenario('memberchain800', files, entry, modes=('scan', 'scan-warm')))
     files, entry = funcmemberchain(800)
     results.extend(scenario('funcmemberchain800', files, entry, modes=('scan', 'scan-warm')))
+    files, entry = memberdiamond(24)
+    results.extend(scenario('memberdiamond24', files, entry, modes=('scan', 'scan-warm')))
     files, entry = segmemberimport(400, 10)
     results.extend(scenario('segmemberimport400x10', files, entry, modes=('scan', 'scan-warm')))
     out = BASE / f'results-{LABEL}.jsonl'

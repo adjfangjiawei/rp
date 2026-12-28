@@ -320,7 +320,8 @@ namespace rp::modules {
                 // face(S)：S 导出函数面摊平为相对名条目表，只按源作用域计算一次并缓存；
                 // 经 rec 应用到 dest 时逐条插入（冲突判定/同源去重与旧展开逐项一致）。
                 // Own 条目 via 取应用 rec 位置；Via 条目携带引入层 rec 位置——报错定位与旧实现逐项一致。
-                // 环路径（inProgress 命中）的构建结果不入缓存、按 demand 重算；重复条目保留、应用时判定。
+                // 环路径（inProgress 命中）的构建结果不入缓存、按 demand 重算；同源重复条目
+                // 建面期去重（appendContrib），异源同名保留、应用时判定。
                 struct FaceEntry {
                     std::string rel;              // 相对源作用域的点分名（子段摊平带子段名前缀）
                     std::pair<int, int> origin;   // (fileId, funcIdx)
@@ -347,8 +348,18 @@ namespace rp::modules {
                             out.push_back(FaceEntry{nm, pr, Location{}, true});
                 };
                 // 把 contrib 条目并入 out：跨 rec 时 Own 转 Via（该 rec 位置），Via 保持原位置。
+                // 建面期去重：同一 (相对名, 源函数) 重复条目保留只放大菱形路径数（面大小随路径数
+                // 翻倍，深菱形即指数爆炸/OOM）；applyFace 对同源重复条目本就跳过，保留首见
+                // （via 随首条）与旧逐条应用逐项等价。判等字段与 applyFace 同源判定一致。
                 const auto appendContrib = [&](Face& out, Face& contrib, const Location& recLoc) {
+                    std::unordered_set<std::string> seen;
+                    seen.reserve(out.size() + contrib.size());
+                    const auto entryKey = [](const FaceEntry& e) {
+                        return e.rel + '\x1f' + std::to_string(e.origin.first) + '\x1f' + std::to_string(e.origin.second);
+                    };
+                    for (const FaceEntry& e : out) seen.insert(entryKey(e));
                     for (auto& e : contrib) {
+                        if (!seen.insert(entryKey(e)).second) continue;
                         if (e.own) { e.own = false; e.via = recLoc; }
                         out.push_back(std::move(e));
                     }

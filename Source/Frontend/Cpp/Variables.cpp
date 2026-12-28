@@ -778,7 +778,8 @@ namespace rp::modules {
                 // face(S)：S 导出变量面摊平为相对名条目表，只按源作用域计算一次并缓存；
                 // 单成员过滤面条目非空 ⇔ 旧 expandVars 的 found（归纳于 rec 结构）。
                 // Own 条目 via 取应用 rec 位置；Via 条目携带引入层 rec 位置（报错定位与旧展开一致）。
-                // 环路径构建结果不入缓存、按 demand 重算；重复条目保留、应用时按旧规则去重/报错。
+                // 环路径构建结果不入缓存、按 demand 重算；同源重复条目建面期去重（appendContrib），
+                // 异源同名保留、应用时按旧规则报错。
                 struct FaceEntry {
                     std::string rel;        // 相对源作用域的点分名（子段摊平带子段名前缀）
                     CellRef ref;            // 源单元
@@ -797,8 +798,19 @@ namespace rp::modules {
                         for (const auto& [nm, ref] : it->second)
                             out.push_back(FaceEntry{nm, ref, Location{}, true});
                 };
+                // 建面期去重：同一 (相对名, 源格) 重复条目保留只放大菱形路径数（面大小随路径数
+                // 翻倍，深菱形即指数爆炸/OOM）；applyFace 对同源重复条目本就跳过，保留首见
+                // （via 随首条）与旧逐条应用逐项等价。判等字段与 applyFace 同源判定一致。
                 const auto appendContrib = [&](Face& out, Face& contrib, const Location& recLoc) {
+                    std::unordered_set<std::string> seen;
+                    seen.reserve(out.size() + contrib.size());
+                    const auto entryKey = [](const FaceEntry& e) {
+                        return e.rel + '\x1f' + std::to_string((int)e.ref.kind) + '\x1f' +
+                               std::to_string(e.ref.fileId) + '\x1f' + std::to_string(e.ref.block) + '\x1f' + e.ref.cellName;
+                    };
+                    for (const FaceEntry& e : out) seen.insert(entryKey(e));
                     for (auto& e : contrib) {
+                        if (!seen.insert(entryKey(e)).second) continue;
                         if (e.own) { e.own = false; e.via = recLoc; }
                         out.push_back(std::move(e));
                     }
