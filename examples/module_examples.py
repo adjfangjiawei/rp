@@ -449,6 +449,10 @@ def suite_dirmaps(results):
     dtsv = list(cache.rglob('directory.tsv'))
     text = dtsv[0].read_text() if dtsv else ''
     c1 = rc1 == 0 and bool(dtsv) and all(str(d.resolve()) in text for d in dirs)
+    # 名为 *.rp 的目录不是常规文件：条目收集与指纹都须剔除，热跑输出与冷跑一致
+    (dirs[0] / 'ghost.rp').mkdir(parents=True, exist_ok=True)
+    rc1b, out1b, _ = scan(entries)
+    c1b = rc1b == 0 and out1b == out1
     # 热跑：d1 新增文件声明 NewMod 并改入口引用（指纹变化触发该目录重扫建图）
     (dirs[1] / 'new.rp').write_text('module NewMod{↑y:=true\n}\n')
     (dirs[1] / 'main.rp').write_text('import Mod1\nimport NewMod\nMod1.f()\nNewMod.y=false\n')
@@ -456,6 +460,7 @@ def suite_dirmaps(results):
     c2 = rc2 == 0 and 'NewMod' in out2
     checks = [
         ('冷跑收尾落盘含两目录键', c1),
+        ('名为.rp的目录不扰发现', c1b),
         ('指纹变化热跑发现新模块', c2),
     ]
     for name, ok in checks:
