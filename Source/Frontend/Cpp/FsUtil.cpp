@@ -192,7 +192,7 @@ namespace rp::modules {
 
         // 接口配对落盘（v8 .rpmod+.bnd）：目录共享锁临界区内两文件直写。
         // 写者由同一目录锁串行化（进程内互斥 + 进程间 flock，纪律一致）；直写省逐文件开锁、
-        // 临时文件与 rename 的元数据往返。撕裂文件只会被读侧逐条校验拒绝并触发重解析重写
+        // 临时文件与 rename 的元数据往返。撕裂文件只会被读侧校验和拒绝并触发重解析重写
         // （索引在 resolve 结束才落盘，不会先指向坏文件）。
 
         bool writeInterfacePair(const std::filesystem::path& rpmodPath, const std::string& rpmodText,

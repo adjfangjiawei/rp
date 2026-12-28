@@ -9,9 +9,9 @@
 
 #include "ModuleModel.h"
 
-// 接口文件（.rpmod 声明＋函数/调用/变量记录 / .bnd 动作，v13）的文本序列化与接口索引存储：
-// 三段格式（头段→索引段→记录段，索引整体校验），写入产出成对文本，读取按需分读
-// （modulesOnly 只读声明供目录探测，actionsOnly 只读动作供后续代码生成消费）。
+// 接口文件（.rpmod 声明＋函数/调用/变量记录 / .bnd 动作，v14）的二进制序列化与接口索引存储：
+// 顺序分段布局 + 尾随全文件校验和（细节见 Interface.cpp serializeInterface 处注），写入产出成对
+// 二进制，读取单遍顺序解码（文件种类由魔数行决定，两模式参数仅保留签名兼容）。
 // 接口索引（index.tsv）：内容哈希账本的读写与闲置龄剪枝。声明见本头，实现在 Interface.cpp。
 namespace rp::modules {
 
