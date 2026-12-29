@@ -169,6 +169,7 @@ declare i32 @rand()
 declare ptr @malloc(i64)
 declare void @free(ptr)
 declare ptr @memcpy(ptr, ptr, i64)
+declare ptr @memmove(ptr, ptr, i64)
 declare ptr @memset(ptr, i32, i64)
 declare i32 @memcmp(ptr, ptr, i64)
 declare i64 @strlen(ptr)
@@ -292,15 +293,10 @@ entry:
   %pa = extractvalue %rp.Value %a, 4
   %la = extractvalue %rp.Value %a, 5
   %neg = icmp slt i64 %cnt, 0
-  %toobig = icmp ugt i64 %cnt, 10000000
-  br i1 %neg, label %zero, label %chkbig
-chkbig:
-  br i1 %toobig, label %bad, label %go
+  br i1 %neg, label %zero, label %go
 zero:
   %vz = insertvalue %rp.Value zeroinitializer, i64 %ta, 0
   ret %rp.Value %vz
-bad:
-  unreachable
 go:
   %tot = mul i64 %la, %cnt
   %is5 = icmp eq i64 %ta, 5
@@ -2330,7 +2326,29 @@ dcasis:
 chkown:
   %f2d = extractvalue %rp.Value %v, 2
   %own5 = icmp eq i64 %f2d, 1
-  br i1 %own5, label %inc5, label %dcasret
+  br i1 %own5, label %inc5, label %chkown2
+chkown2:
+  %own2 = icmp eq i64 %f2d, 2
+  br i1 %own2, label %cp5s, label %dcasret
+cp5s:
+  %p5s = extractvalue %rp.Value %v, 4
+  %l5s = extractvalue %rp.Value %v, 5
+  %sz5s = add i64 %l5s, 8
+  %base5s = call ptr @malloc(i64 %sz5s)
+  store i64 1, ptr %base5s
+  %buf5s = getelementptr inbounds i8, ptr %base5s, i64 8
+  %nv5s = insertvalue %rp.Value zeroinitializer, i64 5, 0
+  %nv5s1 = insertvalue %rp.Value %nv5s, i64 1, 2
+  %nv5s2 = insertvalue %rp.Value %nv5s1, ptr %buf5s, 4
+  %nv5s3 = insertvalue %rp.Value %nv5s2, i64 %l5s, 5
+  %is0s = icmp eq i64 %l5s, 0
+  br i1 %is0s, label %dcasret2, label %cp5sgo
+cp5sgo:
+  %c5s = call ptr @memcpy(ptr %buf5s, ptr %p5s, i64 %l5s)
+  br label %dcasret2
+dcasret2:
+  %res5s = phi %rp.Value [ %nv5s3, %cp5s ], [ %nv5s3, %cp5sgo ]
+  ret %rp.Value %res5s
 inc5:
   %p5 = extractvalue %rp.Value %v, 4
   %hp5 = getelementptr inbounds i8, ptr %p5, i64 -8
@@ -2715,7 +2733,10 @@ apply:
             std::unordered_set<std::string> freshStr;   // 新产自有字符串临时值：落格为移动（不增引用计数）
             std::unordered_map<std::string, std::string> floatDblOf;
             std::unordered_set<std::string> ownSyms;
-            std::unordered_set<std::string> declaredSyms;  // pending 里已输出的名字（单元/字面量/函数声明共用命名空间无冲突规则：字面量 rpS$、单元 rpG$/rpB$/rpP$、函数同形）
+            std::unordered_set<std::string> declaredSyms;
+            std::unordered_set<std::string> ownCellSyms;  // 本模块拥有的全局格符号（ companion 存储据此定 external/定义）
+            std::vector<std::string> compBufPtr, compCapPtr;  // 槽号 -> 自有字符存储指针格/容量格 SSA 名（空=无）
+            std::string curBlock = "entry";  // 当前基本块名（phi 前驱用）  // pending 里已输出的名字（单元/字面量/函数声明共用命名空间无冲突规则：字面量 rpS$、单元 rpG$/rpB$/rpP$、函数同形）
             std::unordered_map<int, int> slotMaxByEnc;     // encFunc+1 -> 最大槽号+1（本文件）
             // 模板份专有格（02 篇）：异类型实参各一份，专有变量每份独立。
             // 份键 = 各输入参数在全部调用点的静态类型名组合（笛卡尔积枚举，末尾恒有全空缺省份）；
@@ -2769,7 +2790,7 @@ apply:
             std::string fresh() { return "%t" + std::to_string(counter++); }
             std::string freshLabel() { return "L" + std::to_string(labelCtr++); }
             void line(const std::string& s) { ir += "  " + s + "\n"; }
-            void block(const std::string& name) { ir += name + ":\n"; }
+            void block(const std::string& name) { curBlock = name; ir += name + ":\n"; }
             void br(const std::string& target) { line("br label %" + target); }
             void brIf(const std::string& cond, const std::string& t, const std::string& f) {
                 line("br i1 " + cond + ", label %" + t + ", label %" + f);
@@ -2825,6 +2846,7 @@ apply:
             // ---- 单元登记 ----
             void ensureCell(const std::string& sym, bool owned, bool guard = false) {
                 if (sym.empty() || !declaredSyms.insert(sym).second) return;
+                if (owned && !guard) ownCellSyms.insert(sym);
                 if (guard)
                     pending += "@" + sym + (owned ? " = global i8 0\n" : " = external global i8\n");
                 else
@@ -3051,7 +3073,102 @@ apply:
                 block(Ldone);
             }
             void emitStrDecrefSlot(const std::string& ptr) { emitStrDecrefVal(loadFrom(ptr)); }
-            void storeTo(const std::string& ptr, const std::string& val, bool needCopy = true, int valExpr = -1, bool noStrRef = false) {
+            // 普通变量格的自有字符存储：局部槽在帧内（alloca），全局格在进程级存储（malloc 保留）。
+            // 存于此的字符串值以字段 2==2 标记；容量只增，空间不足时倍增扩容，全局扩容释放旧块，
+            // 局部旧块随帧回收。定位不到存储的格（临时格/select 格/输出形参格）走既有路径原样。
+            struct Comp { std::string buf, cap; bool local = false; };
+            void ensureCompanionFor(const std::string& sym) {
+                const bool owned = ownCellSyms.count(sym) != 0;
+                if (declaredSyms.insert(sym + "$sb").second)
+                    pending += "@" + sym + "$sb = " + (owned ? "global ptr null\n" : "external global ptr\n");
+                if (declaredSyms.insert(sym + "$sc").second)
+                    pending += "@" + sym + "$sc = " + (owned ? "global i64 0\n" : "external global i64\n");
+            }
+            bool compOf(const std::string& ptr, Comp& c) {
+                if (!ptr.empty() && ptr[0] == '@') {
+                    const std::string sym = ptr.substr(1);
+                    ensureCompanionFor(sym);
+                    c = Comp{"@" + sym + "$sb", "@" + sym + "$sc", false};
+                    return true;
+                }
+                if (ptr.size() >= 3 && ptr[0] == '%' && ptr[1] == 's') {
+                    bool digits = true;
+                    for (size_t i = 2; i < ptr.size(); ++i) if (ptr[i] < '0' || ptr[i] > '9') digits = false;
+                    if (digits) {
+                        const int idx = std::stoi(ptr.substr(2));
+                        if (idx >= 0 && idx < (int)compBufPtr.size() && !compBufPtr[(size_t)idx].empty()) {
+                            c = Comp{compBufPtr[(size_t)idx], compCapPtr[(size_t)idx], true};
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            }
+            // 按需扩容并返回自有字符存储（当前块停在汇合块，可直接续写）
+            std::string emitAcquireBuf(const Comp& c, const std::string& need) {
+                const std::string cap = fresh(), tight = fresh();
+                const std::string Lgrow = freshLabel(), Luse = freshLabel(), Ljoin = freshLabel();
+                line(cap + " = load i64, ptr " + c.cap);
+                line(tight + " = icmp ugt i64 " + need + ", " + cap);
+                brIf(tight, Lgrow, Luse);
+                block(Lgrow);
+                const std::string cap2 = fresh(), gt = fresh(), nc0 = fresh(), small = fresh(), ncap = fresh();
+                line(cap2 + " = mul i64 " + cap + ", 2");
+                line(gt + " = icmp ugt i64 " + need + ", " + cap2);
+                line(nc0 + " = select i1 " + gt + ", i64 " + need + ", i64 " + cap2);
+                line(small + " = icmp ult i64 " + nc0 + ", 16");
+                line(ncap + " = select i1 " + small + ", i64 16, i64 " + nc0);
+                const std::string nb = fresh();
+                if (c.local) {
+                    line(nb + " = alloca i8, i64 " + ncap);
+                } else {
+                    line(nb + " = call ptr @malloc(i64 " + ncap + ")");
+                    const std::string old = fresh();
+                    line(old + " = load ptr, ptr " + c.buf);
+                    line("call void @free(ptr " + old + ")");
+                }
+                line("store i64 " + ncap + ", ptr " + c.cap);
+                line("store ptr " + nb + ", ptr " + c.buf);
+                br(Ljoin);
+                block(Luse);
+                const std::string ob = fresh();
+                line(ob + " = load ptr, ptr " + c.buf);
+                br(Ljoin);
+                block(Ljoin);
+                const std::string res = fresh();
+                line(res + " = phi ptr [ " + nb + ", %" + Lgrow + " ], [ " + ob + ", %" + Luse + " ]");
+                return res;
+            }
+            std::string emitStrBufValue(const std::string& buf, const std::string& len) {
+                const std::string t0 = fresh(), t1 = fresh(), t2 = fresh(), t3 = fresh();
+                line(t0 + " = insertvalue %rp.Value zeroinitializer, i64 5, 0");
+                line(t1 + " = insertvalue %rp.Value " + t0 + ", i64 2, 2");
+                line(t2 + " = insertvalue %rp.Value " + t1 + ", ptr " + buf + ", 4");
+                line(t3 + " = insertvalue %rp.Value " + t2 + ", i64 " + len + ", 5");
+                return t3;
+            }
+            // 字段 2==2 的值离开普通变量格（进堆上结构）前转成堆副本；其余值经 deepcopy
+            // 原样返回（字段 2==1 时 deepcopy 已增引用），结果登记为新产值，调用方不再增减。
+            std::string emitStrEscapeCopy(const std::string& v) {
+                const std::string tg = fresh(), f2 = fresh(), c5 = fresh(), c2 = fresh(), cor = fresh();
+                const std::string Ldo = freshLabel(), Ldone = freshLabel();
+                const std::string prev = curBlock;
+                line(tg + " = extractvalue %rp.Value " + v + ", 0");
+                line(f2 + " = extractvalue %rp.Value " + v + ", 2");
+                line(c5 + " = icmp eq i64 " + tg + ", 5");
+                line(c2 + " = icmp eq i64 " + f2 + ", 2");
+                line(cor + " = and i1 " + c5 + ", " + c2);
+                brIf(cor, Ldo, Ldone);
+                block(Ldo);
+                const std::string r = callRt("deepcopy", "%rp.Value " + v);
+                br(Ldone);
+                block(Ldone);
+                const std::string res = fresh();
+                line(res + " = phi %rp.Value [ " + r + ", %" + Ldo + " ], [ " + v + ", %" + prev + " ]");
+                freshStr.insert(res);
+                return res;
+            }
+            void storeTo(const std::string& ptr, const std::string& val, bool needCopy = true, int valExpr = -1, bool noStrRef = false, bool compOk = true) {
                 // 数值打包值窄存储：int 只写 tag/lo/hi、float 只写 tag/double（其余字段不经 tag 分派不读），
                 // 避免整结构体存储被后端拆成"逐轮 memset 常量尾部"。数值无深拷贝对象，直通等价。
                 if (const auto iit = intPairOf.find(val); iit != intPairOf.end()) {
@@ -3117,7 +3234,48 @@ apply:
                         v = callRt("deepcopy", "%rp.Value " + val);
                         copied = true;
                     }
-                    if (strRef) {
+                    // 带自有存储的字符串值（字段 2==2）落有存储的普通格：字符写入目标自己的
+                    // 存储区（扩容感知），结果仍标记字段 2==2；其余值走既有增减引用路径。
+                    // 增引用（仅普通路径）先于减旧值，别名自赋值安全。
+                    Comp comp;
+                    const bool compTried = compOk && !noStrRef && !copied && mayStr(valExpr) && compOf(ptr, comp);
+                    if (compTried) {
+                        const std::string tg = fresh(), f2 = fresh(), srcp = fresh(), len = fresh();
+                        const std::string c5 = fresh(), c2 = fresh(), cor = fresh();
+                        const std::string Lcp = freshLabel(), Lplain = freshLabel(), Ldone = freshLabel();
+                        line(tg + " = extractvalue %rp.Value " + v + ", 0");
+                        line(f2 + " = extractvalue %rp.Value " + v + ", 2");
+                        line(srcp + " = extractvalue %rp.Value " + v + ", 4");
+                        line(len + " = extractvalue %rp.Value " + v + ", 5");
+                        line(c5 + " = icmp eq i64 " + tg + ", 5");
+                        line(c2 + " = icmp eq i64 " + f2 + ", 2");
+                        line(cor + " = and i1 " + c5 + ", " + c2);
+                        brIf(cor, Lcp, Lplain);
+                        block(Lplain);
+                        if (strRef) {
+                            if (!copied && !freshTmp && !neverOwn) emitStrIncref(val);
+                            if (!neverOwn) emitStrDecrefSlot(ptr);
+                        }
+                        const std::string predPlain = curBlock;
+                        br(Ldone);
+                        block(Lcp);
+                        if (!neverOwn) emitStrDecrefSlot(ptr);
+                        const std::string buf = emitAcquireBuf(comp, len);
+                        const std::string nz = fresh(), Lmv = freshLabel(), LmvEnd = freshLabel();
+                        line(nz + " = icmp ne i64 " + len + ", 0");
+                        brIf(nz, Lmv, LmvEnd);
+                        block(Lmv);
+                        line("call ptr @memmove(ptr " + buf + ", ptr " + srcp + ", i64 " + len + ")");
+                        br(LmvEnd);
+                        block(LmvEnd);
+                        const std::string nv = emitStrBufValue(buf, len);
+                        const std::string predCp = curBlock;
+                        br(Ldone);
+                        block(Ldone);
+                        const std::string res = fresh();
+                        line(res + " = phi %rp.Value [ " + nv + ", %" + predCp + " ], [ " + v + ", %" + predPlain + " ]");
+                        v = res;
+                    } else if (strRef) {
                         if (!copied && !freshTmp && !neverOwn) emitStrIncref(val);
                         if (!neverOwn) emitStrDecrefSlot(ptr);
                     }
@@ -3128,7 +3286,7 @@ apply:
             // rt.deepcopy 是递归运行时函数，后端不内联，逐调用无条件调用会留在循环里；
             // 这里按实际标签只在 6/7 时调用，调用点不再预拷贝（副本只做一份）。
             void storeInputParam(const std::string& ptr, const std::string& val) {
-                if (!pf || !pf->hasExprLayer() || val == "zeroinitializer") { storeTo(ptr, val, false); return; }
+                if (!pf || !pf->hasExprLayer() || val == "zeroinitializer") { storeTo(ptr, val, false, -1, false, false); return; }
                 const std::string tg = fresh(), c6 = fresh(), c7 = fresh(), cor = fresh();
                 const std::string Lcopy = freshLabel(), Lstore = freshLabel(), Ljoin = freshLabel();
                 line(tg + " = extractvalue %rp.Value " + val + ", 0");
@@ -3141,7 +3299,7 @@ apply:
                 line("store %rp.Value " + v + ", ptr " + ptr);
                 br(Ljoin);
                 block(Lstore);
-                storeTo(ptr, val, false);
+                storeTo(ptr, val, false, -1, false, false);
                 br(Ljoin);
                 block(Ljoin);
             }
@@ -3361,7 +3519,7 @@ apply:
                 const std::string sym = litSymFor(fileId, 't', litGlobalCtr++, text, false);
                 return litConst(BasicKind::String, "", 0.0, false, text, sym);
             }
-            // 静态 string 重复内联：与 rt.repeat 本体一致（cnt<0 得空串、cnt>10000000 unreachable），
+            // 静态 string 重复内联：与 rt.repeat 本体一致（cnt<0 得空串）。
             // 省 rt.binop 标签分派与一层调用；addOne 为箭头 ↑ 语义（原串保留再追加 cnt 份）。
             std::string fastStringRepeat(const std::string& av, const std::string& cntVal, bool addOne) {
                 const std::string pa = fresh(), la = fresh(), cnt0 = fresh();
@@ -3373,21 +3531,16 @@ apply:
                     cnt = fresh();
                     line(cnt + " = add i64 " + cnt0 + ", 1");
                 }
-                const std::string Lzero = freshLabel(), Lchk = freshLabel(), Lbad = freshLabel(), Lgo = freshLabel();
+                const std::string Lzero = freshLabel(), Lgo = freshLabel();
                 const std::string Lloop = freshLabel(), Lbody = freshLabel(), Lcopy = freshLabel(), Lnext = freshLabel();
                 const std::string Ldone = freshLabel(), Ljoin = freshLabel();
-                const std::string neg = fresh(), toobig = fresh();
+                const std::string neg = fresh();
                 line(neg + " = icmp slt i64 " + cnt + ", 0");
-                brIf(neg, Lzero, Lchk);
+                brIf(neg, Lzero, Lgo);
                 block(Lzero);
                 const std::string vz = fresh();
                 line(vz + " = insertvalue %rp.Value zeroinitializer, i64 5, 0");
                 br(Ljoin);
-                block(Lchk);
-                line(toobig + " = icmp ugt i64 " + cnt + ", 10000000");
-                brIf(toobig, Lbad, Lgo);
-                block(Lbad);
-                line("unreachable");
                 block(Lgo);
                 const std::string tot = fresh(), buf = fresh();
                 const std::string sz = fresh(), base = fresh(), bufp = fresh();
@@ -3586,6 +3739,189 @@ apply:
                 const std::string ilo = fresh();
                 line(ilo + " = extractvalue %rp.Value " + idxVal + ", 1");
                 return ilo;
+            }
+            // 表达式子树是否读到 ptr 所在变量（直写时源先于目标扩容/递减求值，读到目标则放弃直写走通用路径）
+            bool exprReadsPtr(int idx, const std::string& ptr) {
+                std::vector<int> stack{idx};
+                int guard = 0;
+                while (!stack.empty()) {
+                    const int i = stack.back(); stack.pop_back();
+                    if (i < 0 || i >= (int)pf->exprs.size() || ++guard > 512) return true;
+                    const Expr& e = pf->exprs[(size_t)i];
+                    if ((e.kind == ExprKind::Name || e.kind == ExprKind::DotIndex) && addrOfName(e) == ptr) return true;
+                    if (e.a >= 0) stack.push_back(e.a);
+                    if (e.b >= 0) stack.push_back(e.b);
+                    for (const int a : e.args) stack.push_back(a);
+                }
+                return false;
+            }
+            // 拼接直写目标自有存储：源字符各拷一份写入（与通用拼接同一次写），值标记字段 2==2。
+            bool destConcatProd(int ea, int eb, const std::string& dst, const Comp& comp, std::string& out) {
+                const std::string av = emitValue(ea);
+                const std::string bv = emitValue(eb);
+                const std::string pa = fresh(), la = fresh(), pb = fresh(), lb = fresh(), tot = fresh();
+                line(pa + " = extractvalue %rp.Value " + av + ", 4");
+                line(la + " = extractvalue %rp.Value " + av + ", 5");
+                line(pb + " = extractvalue %rp.Value " + bv + ", 4");
+                line(lb + " = extractvalue %rp.Value " + bv + ", 5");
+                line(tot + " = add i64 " + la + ", " + lb);
+                emitStrDecrefSlot(dst);
+                const std::string buf = emitAcquireBuf(comp, tot);
+                const std::string za = fresh(), zb = fresh();
+                const std::string Lca = freshLabel(), Lsa = freshLabel(), Lcb = freshLabel(), Ljoin = freshLabel();
+                line(za + " = icmp eq i64 " + la + ", 0");
+                brIf(za, Lsa, Lca);
+                block(Lca);
+                line("call ptr @memcpy(ptr " + buf + ", ptr " + pa + ", i64 " + la + ")");
+                br(Lsa);
+                block(Lsa);
+                const std::string dstp = fresh();
+                line(dstp + " = getelementptr inbounds i8, ptr " + buf + ", i64 " + la);
+                line(zb + " = icmp eq i64 " + lb + ", 0");
+                brIf(zb, Ljoin, Lcb);
+                block(Lcb);
+                line("call ptr @memcpy(ptr " + dstp + ", ptr " + pb + ", i64 " + lb + ")");
+                br(Ljoin);
+                block(Ljoin);
+                if (freshStr.count(av)) emitStrDecrefVal(av);
+                if (freshStr.count(bv)) emitStrDecrefVal(bv);
+                out = emitStrBufValue(buf, tot);
+                line("store %rp.Value " + out + ", ptr " + dst);
+                return true;
+            }
+            // 重复直写目标自有存储：口径与 fastStringRepeat 一致（↑ 语义为原串再追加 cnt 份）。
+            bool destRepeatProd(int ea, int eb, const std::string& dst, const Comp& comp, std::string& out) {
+                const std::string av = emitValue(ea);
+                const std::string bv = emitValue(eb);
+                const std::string pa = fresh(), la = fresh(), cnt0 = fresh(), cnt = fresh();
+                line(pa + " = extractvalue %rp.Value " + av + ", 4");
+                line(la + " = extractvalue %rp.Value " + av + ", 5");
+                line(cnt0 + " = extractvalue %rp.Value " + bv + ", 1");
+                line(cnt + " = add i64 " + cnt0 + ", 1");
+                const std::string Lzero = freshLabel(), Lgo = freshLabel();
+                const std::string Lloop = freshLabel(), Lbody = freshLabel(), Lcopy = freshLabel(), Lnext = freshLabel();
+                const std::string Ldone = freshLabel(), Ljoin = freshLabel();
+                const std::string neg = fresh();
+                line(neg + " = icmp slt i64 " + cnt + ", 0");
+                brIf(neg, Lzero, Lgo);
+                block(Lzero);
+                emitStrDecrefSlot(dst);
+                if (freshStr.count(av)) emitStrDecrefVal(av);
+                const std::string vz0 = fresh(), vz = fresh();
+                line(vz0 + " = insertvalue %rp.Value zeroinitializer, i64 5, 0");
+                line(vz + " = insertvalue %rp.Value " + vz0 + ", i64 0, 5");
+                line("store %rp.Value " + vz + ", ptr " + dst);
+                const std::string predZero = curBlock;
+                br(Ljoin);
+                block(Lgo);
+                const std::string tot = fresh();
+                line(tot + " = mul i64 " + la + ", " + cnt);
+                emitStrDecrefSlot(dst);
+                const std::string buf = emitAcquireBuf(comp, tot);
+                const std::string goJoin = curBlock;
+                br(Lloop);
+                block(Lloop);
+                const std::string i = fresh(), i2 = fresh(), done = fresh();
+                line(i + " = phi i64 [ 0, %" + goJoin + " ], [ " + i2 + ", %" + Lnext + " ]");
+                line(done + " = icmp eq i64 " + i + ", " + cnt);
+                brIf(done, Ldone, Lbody);
+                block(Lbody);
+                const std::string off = fresh(), dstp = fresh(), la0 = fresh();
+                line(off + " = mul i64 " + i + ", " + la);
+                line(dstp + " = getelementptr inbounds i8, ptr " + buf + ", i64 " + off);
+                line(la0 + " = icmp eq i64 " + la + ", 0");
+                brIf(la0, Lnext, Lcopy);
+                block(Lcopy);
+                line("call ptr @memcpy(ptr " + dstp + ", ptr " + pa + ", i64 " + la + ")");
+                br(Lnext);
+                block(Lnext);
+                line(i2 + " = add i64 " + i + ", 1");
+                br(Lloop);
+                block(Ldone);
+                if (freshStr.count(av)) emitStrDecrefVal(av);
+                const std::string vv = emitStrBufValue(buf, tot);
+                line("store %rp.Value " + vv + ", ptr " + dst);
+                const std::string predDone = curBlock;
+                br(Ljoin);
+                block(Ljoin);
+                out = fresh();
+                line(out + " = phi %rp.Value [ " + vz + ", %" + predZero + " ], [ " + vv + ", %" + predDone + " ]");
+                return true;
+            }
+            // 自重复直写目标自有存储：空串成一个空格（02 篇），其余两份写入。
+            bool destSelfRepeatProd(int ea, const std::string& dst, const Comp& comp, std::string& out) {
+                const std::string av = emitValue(ea);
+                const std::string pa = fresh(), len = fresh(), is0 = fresh();
+                const std::string Lspace = freshLabel(), Lgo = freshLabel(), Ldone = freshLabel();
+                line(pa + " = extractvalue %rp.Value " + av + ", 4");
+                line(len + " = extractvalue %rp.Value " + av + ", 5");
+                line(is0 + " = icmp eq i64 " + len + ", 0");
+                brIf(is0, Lspace, Lgo);
+                block(Lspace);
+                const std::string sp = fresh(), s0 = fresh(), s1 = fresh(), s2 = fresh();
+                line(sp + " = getelementptr inbounds [1 x i8], ptr @.rp.s.space, i64 0, i64 0");
+                line(s0 + " = insertvalue %rp.Value zeroinitializer, i64 5, 0");
+                line(s1 + " = insertvalue %rp.Value " + s0 + ", ptr " + sp + ", 4");
+                line(s2 + " = insertvalue %rp.Value " + s1 + ", i64 1, 5");
+                emitStrDecrefSlot(dst);
+                if (freshStr.count(av)) emitStrDecrefVal(av);
+                line("store %rp.Value " + s2 + ", ptr " + dst);
+                const std::string predSpace = curBlock;
+                br(Ldone);
+                block(Lgo);
+                const std::string tot = fresh(), dstp = fresh();
+                line(tot + " = mul i64 " + len + ", 2");
+                emitStrDecrefSlot(dst);
+                const std::string buf = emitAcquireBuf(comp, tot);
+                line("call ptr @memcpy(ptr " + buf + ", ptr " + pa + ", i64 " + len + ")");
+                line(dstp + " = getelementptr inbounds i8, ptr " + buf + ", i64 " + len);
+                line("call ptr @memcpy(ptr " + dstp + ", ptr " + pa + ", i64 " + len + ")");
+                if (freshStr.count(av)) emitStrDecrefVal(av);
+                const std::string vv = emitStrBufValue(buf, tot);
+                line("store %rp.Value " + vv + ", ptr " + dst);
+                const std::string predGo = curBlock;
+                br(Ldone);
+                block(Ldone);
+                out = fresh();
+                line(out + " = phi %rp.Value [ " + s2 + ", %" + predSpace + " ], [ " + vv + ", %" + predGo + " ]");
+                return true;
+            }
+            // 结果落有自有存储的普通变量且为拼接/重复/自重复时直写其存储；左右量字面量可折叠或
+            // 表达式读到目标变量本身时返回 false 走通用路径（语义不变）。
+            bool tryDestStringProd(int rhs, const std::string& dst, std::string& out) {
+                if (rhs < 0 || rhs >= (int)pf->exprs.size()) return false;
+                Comp comp;
+                if (!compOf(dst, comp)) return false;
+                const Expr& e = pf->exprs[(size_t)rhs];
+                if (e.kind == ExprKind::Binary && (BinOp)e.op == BinOp::Add && isStringTypeSet(e.a) && isStringTypeSet(e.b)) {
+                    if (exprReadsPtr(e.a, dst) || exprReadsPtr(e.b, dst)) return false;
+                    std::string la, lb;
+                    if (literalStringOf(e.a, la) && literalStringOf(e.b, lb)) return false;
+                    return destConcatProd(e.a, e.b, dst, comp, out);
+                }
+                if (e.kind == ExprKind::ArrowSeg && e.arrowRun == "\xE2\x86\x91") {
+                    if (e.a < 0) return false;
+                    const Expr& le = pf->exprs[(size_t)e.a];
+                    if (le.kind == ExprKind::Name || le.kind == ExprKind::DotIndex || le.kind == ExprKind::Index) return false;
+                    if (exprReadsPtr(e.a, dst)) return false;
+                    if (e.b >= 0 && exprReadsPtr(e.b, dst)) return false;
+                    if (isStringTypeSet(e.a) && e.b >= 0 && isStringTypeSet(e.b)) {
+                        std::string la, lb;
+                        if (literalStringOf(e.a, la) && literalStringOf(e.b, lb)) return false;
+                        return destConcatProd(e.a, e.b, dst, comp, out);
+                    }
+                    if (isStringTypeSet(e.a) && e.b >= 0 && isInt64TypeSet(e.b)) {
+                        std::string lb; long long n = 0;
+                        if (literalStringOf(e.a, lb) && literalInt64Of(e.b, n)) return false;
+                        return destRepeatProd(e.a, e.b, dst, comp, out);
+                    }
+                    if (isStringTypeSet(e.a) && e.b < 0) {
+                        std::string lb;
+                        if (literalStringOf(e.a, lb)) return false;
+                        return destSelfRepeatProd(e.a, dst, comp, out);
+                    }
+                }
+                return false;
             }
             void storeToExpr(int idx, const std::string& val, int valExpr = -1) {
                 if (idx < 0 || idx >= (int)pf->exprs.size()) return;
@@ -3858,6 +4194,11 @@ apply:
                         return v;
                     }
                     case ExprKind::Assign: {
+                        if (e.a >= 0 && e.b >= 0 && pf->exprs[(size_t)e.a].kind == ExprKind::Name) {
+                            const std::string dst = addrOfName(pf->exprs[(size_t)e.a]);
+                            std::string out;
+                            if (!dst.empty() && tryDestStringProd(e.b, dst, out)) return out;
+                        }
                         const std::string v = e.b >= 0 ? emitValue(e.b) : std::string(noneVal());
                         if (e.a >= 0) storeToExpr(e.a, v, e.b);
                         return v;
@@ -3870,8 +4211,9 @@ apply:
                             const std::string v = emitValue(e.args[(size_t)i]);
                             const std::string ep = fresh();
                             line(ep + " = getelementptr inbounds %rp.Value, ptr " + arr + ", i64 " + std::to_string(i));
-                            if (mayStr(e.args[(size_t)i]) && !freshStr.count(v)) emitStrIncref(v);
-                            line("store %rp.Value " + v + ", ptr " + ep);
+                            std::string sv = v;
+                            if (mayStr(e.args[(size_t)i])) sv = emitStrEscapeCopy(v);
+                            line("store %rp.Value " + sv + ", ptr " + ep);
                         }
                         return callRt("pack", "ptr " + arr + ", i64 " + std::to_string(n));
                     }
@@ -4399,8 +4741,8 @@ apply:
                     const std::string v = loadFrom(paramPtr[(size_t)outs[k]]);
                     const std::string ep = fresh();
                     line(ep + " = getelementptr inbounds %rp.Value, ptr " + arr + ", i64 " + std::to_string(k));
-                    emitStrIncref(v);
-                    line("store %rp.Value " + v + ", ptr " + ep);
+                    const std::string sv = emitStrEscapeCopy(v);
+                    line("store %rp.Value " + sv + ", ptr " + ep);
                 }
                 return callRt("pack", "ptr " + arr + ", i64 " + std::to_string(outs.size()));
             }
@@ -4435,6 +4777,13 @@ apply:
                         default: return noneVal();
                     }
                 };
+                const auto storeInit = [&](const std::string& ptr) {
+                    if (st.valueKind == VarValueKind::Expr && st.exprIndex >= 0) {
+                        std::string out;
+                        if (tryDestStringProd(st.exprIndex, ptr, out)) return;
+                    }
+                    storeTo(ptr, stmtValue(), typeNeedsCopy(st.exprIndex), st.exprIndex);
+                };
                 if (st.form == VarForm::ImportBind) {
                     // 导入绑定：成员导入指向源格（带 =值 时在绑定点向源格存初值）；
                     // shared 模块导入的真全局格声明即建格（模块值不存格，后续点分读写定源）。
@@ -4442,18 +4791,17 @@ apply:
                     if (st.binding == VarBinding::TrueGlobal) {
                         const std::string nm = !st.cellName.empty() ? st.cellName : st.name;
                         const std::string ptr = cellOf(st.binding, st.cellScope, st.cellFile, st.cellBlock, nm, st.enclosingFunc);
-                        if (hasValue) storeTo(ptr, stmtValue(), typeNeedsCopy(st.exprIndex), st.exprIndex);
+                        if (hasValue) storeInit(ptr);
                     } else if (hasValue && st.binding == VarBinding::BlockGlobal) {
                         const std::string nm = !st.cellName.empty() ? st.cellName : st.name;
-                        storeTo(cellOf(st.binding, st.cellScope, st.cellFile, st.cellBlock, nm, st.enclosingFunc), stmtValue(), typeNeedsCopy(st.exprIndex), st.exprIndex);
+                        storeInit(cellOf(st.binding, st.cellScope, st.cellFile, st.cellBlock, nm, st.enclosingFunc));
                     } else if (hasValue && isLocalish(st.binding)) {
-                        storeTo(slotAt(st.slot), stmtValue(), typeNeedsCopy(st.exprIndex), st.exprIndex);
+                        storeInit(slotAt(st.slot));
                     }
                     return;
                 }
                 if (st.form == VarForm::ExternDecl) return;
-                std::string value = stmtValue();
-                if (isLocalish(st.binding)) { storeTo(slotAt(st.slot), value, typeNeedsCopy(st.exprIndex), st.exprIndex); return; }
+                if (isLocalish(st.binding)) { storeInit(slotAt(st.slot)); return; }
                 if (st.binding == VarBinding::PrivateGlobal) {
                     const std::string cellSym = privateCellSymbol(fileId, st.enclosingFunc, st.name);
                     const auto pit2 = privPtrByBase.find(cellSym);
@@ -4467,14 +4815,14 @@ apply:
                             line(c + " = icmp eq i8 " + g + ", 0");
                             brIf(c, Ldo, Lskip);
                             block(Ldo);
-                            storeTo(ptr, value, typeNeedsCopy(st.exprIndex), st.exprIndex);
+                            storeInit(ptr);
                             line("store i8 1, ptr " + iptr);
                             br(Ljoin);
                             block(Lskip);
                             br(Ljoin);
                             block(Ljoin);
                         } else {
-                            storeTo(ptr, value, typeNeedsCopy(st.exprIndex), st.exprIndex);
+                            storeInit(ptr);
                         }
                         return;
                     }
@@ -4487,7 +4835,7 @@ apply:
                         line(c + " = icmp eq i8 " + g + ", 0");
                         brIf(c, Ldo, Lskip);
                         block(Ldo);
-                        storeTo("@" + cellSym, value, typeNeedsCopy(st.exprIndex), st.exprIndex);
+                        storeInit("@" + cellSym);
                         line("store i8 1, ptr @" + cellSym + "$init");
                         br(Ljoin);
                         block(Lskip);
@@ -4495,13 +4843,13 @@ apply:
                         block(Ljoin);
                     } else {
                         ensureCell(cellSym, true);
-                        storeTo("@" + cellSym, value, typeNeedsCopy(st.exprIndex), st.exprIndex);
+                        storeInit("@" + cellSym);
                     }
                     return;
                 }
                 if (st.binding == VarBinding::BlockGlobal || st.binding == VarBinding::TrueGlobal) {
                     const std::string nm = !st.cellName.empty() ? st.cellName : st.name;
-                    storeTo(cellOf(st.binding, st.cellScope, st.cellFile, st.cellBlock, nm, st.enclosingFunc), value, typeNeedsCopy(st.exprIndex), st.exprIndex);
+                    storeInit(cellOf(st.binding, st.cellScope, st.cellFile, st.cellBlock, nm, st.enclosingFunc));
                 }
             }
             void copyInShadows(const Stmt& s) {
@@ -4783,6 +5131,9 @@ apply:
             if (it != em.slotMaxByEnc.end()) maxSlot = it->second;
             if (fn) maxSlot = std::max(maxSlot, (int)fn->params.size());
             em.slotPtr.assign((size_t)maxSlot, "");
+            em.compBufPtr.assign((size_t)maxSlot, "");
+            em.compCapPtr.assign((size_t)maxSlot, "");
+            em.curBlock = "entry";
             em.line("%scr = alloca %rp.Value");
             em.storeTo("%scr", "zeroinitializer", true, -1, true);
             for (int i = 0; i < maxSlot; ++i) {
@@ -4794,6 +5145,14 @@ apply:
                 em.slotPtr[(size_t)i] = s;
                 em.line(s + " = alloca %rp.Value");
                 em.storeTo(s, "zeroinitializer", true, -1, true);
+                const std::string sb = "%sb" + std::to_string(i);
+                const std::string sc = "%sc" + std::to_string(i);
+                em.line(sb + " = alloca ptr");
+                em.line("store ptr null, ptr " + sb);
+                em.line(sc + " = alloca i64");
+                em.line("store i64 0, ptr " + sc);
+                em.compBufPtr[(size_t)i] = sb;
+                em.compCapPtr[(size_t)i] = sc;
             }
             if (fn) {
                 for (int i = 0; i < (int)fn->params.size(); ++i)

@@ -1018,6 +1018,23 @@ exe_out_case('str-readonly-concat-print',
 exe_out_case('str-concat-result-other-var',
              {'m.rp': 's="x"\nt=s+"y"\nprint t\nprint s\n'},
              ['m.rp'], 'xy\nx\n')
+# 普通变量字符串自有存储：增长跨越初始容量后别名快照仍是上一轮的值、元组持有转堆副本、
+# 函数内局部同走自有存储、delete 后变量置 none 再赋值重新写满
+exe_out_case('str-grow-alias-snapshot',
+             {'m.rp': 's="?"\nu="?"\nbad=0\nn=2000\nk=1\nwhile n>0{\nn↓\nk↑\ns="ab"↑k\nu=s\nif len(u)!=2*(k+1){bad↑}\n}\nprint bad\nprint len(s)\nprint len(u)\n'},
+             ['m.rp'], '0\n4004\n4004\n')
+exe_out_case('str-tuple-escape-overwrite',
+             {'m.rp': 's="abcdefghij"↑30\nt=@s,9@\ns="q"↑5\nprint len(t[0])\nprint t[0][0]\nprint t[1]\nprint len(s)\n'},
+             ['m.rp'], '310\na\n9\n6\n')
+exe_out_case('str-local-grow-loop',
+             {'m.rp': 'f{\ns="x"\nc=0\nn=1000\nk=1\nwhile n>0{\nn↓\nk↑\ns="ab"↑k\nc↑len(s)\n}\nprint c\nprint s[999]\n}\nf()\n'},
+             ['m.rp'], '1005000\nb\n')
+exe_out_case('str-delete-then-reassign',
+             {'m.rp': 's="ab"↑3\nprint s\ndelete s\nprint s\ns="z"↑2\nprint s\n'},
+             ['m.rp'], 'abababab\nnone\nzzz\n')
+exe_out_case('str-huge-repeat-global',
+             {'m.rp': 'a=20000000\ns="a"↑a\nprint len(s)\n'},
+             ['m.rp'], '20000001\n')
 # 静态 bytes 下标写（含循环内动态下标）：原地写与越界增长语义不变
 exe_out_case('bytes-index-write-loop',
              {'m.rp': 'b=bytes("abc")\nb[0]↑\nprint b[0]\nprint b[1]\nn=3\nwhile n>0{\nn↓\nb[n%3]↑\nprint b[0]+b[1]+b[2]\n}\n'},

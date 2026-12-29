@@ -43,8 +43,8 @@ CASES = {
     ),
     # （原 str_build 形态 s=s+"x" 违反第 8 篇变长写回通则，编译期报错，删除；合法字符串构建已由
     # str_repeat_temp 与 sc-concat 覆盖。）
-    # 运行期重复临时值覆写：s 是普通（栈）变量，s="ab"↑k（k 为格子、运行期计数）每轮在栈存储
-    # 新建 8 字节缓冲（共 4 份），覆写回收上一轮栈空间；左操作数取字面量（变量作左操作数是
+    # 运行期重复临时值覆写：s 是普通（栈）变量，s="ab"↑k（k 为格子、运行期计数）每轮写入
+    # s 自己的字符存储（共 4 份，容量足够时原地写）；左操作数取字面量（变量作左操作数是
     # 写回该变量、属变长操作，见第 8 篇，故不用 t↑k）；c↑ord(s[n%8]) 使内容可观察。
     # C++ 侧逐项镜像：栈数组缓冲每轮 memcpy 4 次写入后读 sbuf[n%8]（栈对栈、覆写重写同一栈缓冲）。
     "str_repeat_temp": (
@@ -133,7 +133,7 @@ CASES = {
         ' while(std::get<long long>(GN2)>0){ GN2=std::get<long long>(GN2)-1; GS3=std::get<long long>(GS3)+1; }\n'
         ' std::printf("%lld\\n",std::get<long long>(GS3)); return 0;}\n',
     ),
-    # 变量字符串拼接（固定长度）：u 是普通（栈）变量，u=s+t 每轮在栈存储新建 20 字节缓冲后
+    # 变量字符串拼接（固定长度）：u 是普通（栈）变量，u=s+t 每轮写入 u 自己的字符存储后
     # c↑ord(u[n%20]) 使内容可观察；C++ 侧逐项镜像：栈数组每轮两次 memcpy 写入后读 ubuf[n%20]（栈对栈）。
     "str_concat_var": (
         's="abcdefghij"\nt="klmnopqrst"\nu=""\nc=0\nn=2000000\nwhile n>0{\nu=s+t\nc↑ord(u[n%20])\nn↓\n}\nprint c\n',
@@ -172,7 +172,7 @@ CASES = {
         '#include <cstdio>\nunsigned char GB[3]={97,98,99}; long long GN, GC;\nint main(){\n GN=1000000; GC=0;\n while(GN>0){ GN-=1; GB[GN%3]++; GC+=GB[GN%3]; }\n std::printf("%lld\\n",GC); return 0;}\n',
         None,
     ),
-    # 变量串与字面量拼接：每轮新分配 20 字节并读回字节累加（口径同 str_concat_var）
+    # 变量串与字面量拼接：每轮写入 u 自己的字符存储并读回字节累加（口径同 str_concat_var）
     "str_concat_lit_loop": (
         's="abcdefghij"\nn=1000000\nc=0\nwhile n>0{\nn↓\nu=s+"klmnopqrst"\nc↑ord(u[n%20])\n}\nprint c\n',
         '#include <cstdio>\n#include <cstring>\nstruct StrT{const char*p; unsigned long long n;};\nStrT GS; char GU[20]; long long GN, GC;\nint main(){\n GS={"abcdefghij",10}; GN=1000000; GC=0;\n while(GN>0){ GN-=1; std::memcpy(GU,GS.p,GS.n); std::memcpy(GU+GS.n,"klmnopqrst",10); GC+=(unsigned char)GU[GN%20]; }\n std::printf("%lld\\n",GC); return 0;}\n',
