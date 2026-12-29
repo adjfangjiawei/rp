@@ -3809,6 +3809,21 @@ apply:
                 lenOfCache[idx] = r;
                 return r;
             }
+            // 写入是否全为常量字节存储（字面量叶子<=32B 的整宽写，重复/拼接/自重复递归组合）：
+            // 叶子值已在量长阶段缓存为 SSA，二次直写不重复求值（调用与变量读只在量长阶段发生一次）。
+            bool writeInlineOnly(int idx) const {
+                if (idx < 0 || idx >= (int)pf->exprs.size()) return false;
+                std::string lit;
+                if (literalStringOf(idx, lit)) return lit.size() <= 32;
+                const Expr& e = pf->exprs[(size_t)idx];
+                if (isStrAdd(idx)) return writeInlineOnly(e.a) && writeInlineOnly(e.b);
+                if (isStrArrow(idx) && e.b >= 0 && isStringTypeSet(e.a) && isStringTypeSet(e.b))
+                    return writeInlineOnly(e.a) && writeInlineOnly(e.b);
+                if (isStrArrow(idx) && e.b >= 0 && isStringTypeSet(e.a) && isInt64TypeSet(e.b))
+                    return writeInlineOnly(e.a);
+                if (isStrArrow(idx) && e.b < 0 && isStringTypeSet(e.a)) return writeInlineOnly(e.a);
+                return false;
+            }
             void writeStrInto(int idx, const std::string& buf, const std::string& off) {
                 const Expr& e = pf->exprs[(size_t)idx];
                 if (isStrAdd(idx) || (isStrArrow(idx) && e.b >= 0 && isStringTypeSet(e.a) && isStringTypeSet(e.b))) {
@@ -3862,15 +3877,55 @@ apply:
                     br(Ljoin);
                     block(Lgo);
                     writeStrInto(e.a, buf, off);
-                    const std::string offLa = fresh(), dstp = fresh();
+                    const std::string offLa = fresh();
                     line(offLa + " = add i64 " + off + ", " + la);
-                    line(dstp + " = getelementptr inbounds i8, ptr " + buf + ", i64 " + offLa);
-                    const std::string srcOff = fresh();
-                    line(srcOff + " = getelementptr inbounds i8, ptr " + buf + ", i64 " + off);
-                    line("call ptr @memmove(ptr " + dstp + ", ptr " + srcOff + ", i64 " + la + ")");
+                    if (writeInlineOnly(e.a)) {
+                        // 操作数写入全为常量字节存储：第二份同样直写（叶子 SSA 已缓存，不重复求值），
+                        // 免运行时长 memmove 调用；字节序列与补拷第一份逐字一致。
+                        writeStrInto(e.a, buf, offLa);
+                    } else {
+                        const std::string dstp = fresh();
+                        line(dstp + " = getelementptr inbounds i8, ptr " + buf + ", i64 " + offLa);
+                        const std::string srcOff = fresh();
+                        line(srcOff + " = getelementptr inbounds i8, ptr " + buf + ", i64 " + off);
+                        line("call ptr @memmove(ptr " + dstp + ", ptr " + srcOff + ", i64 " + la + ")");
+                    }
                     br(Ljoin);
                     block(Ljoin);
                     return;
+                }
+                {   // 字面量源段：编译期已知字节直接整宽存入目标存储（<=32B），
+                    // 免 memcpy 调用与长度守卫；与逐字节拷贝等价（常量字节照抄）。
+                    std::string lit;
+                    if (literalStringOf(idx, lit) && lit.size() <= 32) {
+                        const std::string base = fresh();
+                        line(base + " = getelementptr inbounds i8, ptr " + buf + ", i64 " + off);
+                        size_t pos = 0;
+                        while (pos < lit.size()) {
+                            const size_t rem = lit.size() - pos;
+                            const size_t chunk = rem >= 16 ? 16 : rem >= 8 ? 8 : rem >= 4 ? 4 : rem >= 2 ? 2 : 1;
+                            std::string dp = base;
+                            if (pos) {
+                                dp = fresh();
+                                line(dp + " = getelementptr inbounds i8, ptr " + base + ", i64 " + std::to_string(pos));
+                            }
+                            if (chunk == 1) {
+                                line("store i8 " + std::to_string((unsigned char)lit[pos]) + ", ptr " + dp);
+                            } else {
+                                unsigned __int128 v = 0;
+                                for (size_t i = 0; i < chunk; ++i)
+                                    v |= (unsigned __int128)(unsigned char)lit[pos + i] << (8 * i);
+                                std::string vs;
+                                unsigned __int128 t = v;
+                                if (t == 0) vs = "0";
+                                while (t) { vs.push_back(char('0' + (int)(t % 10))); t /= 10; }
+                                std::reverse(vs.begin(), vs.end());
+                                line("store i" + std::to_string(chunk * 8) + " " + vs + ", ptr " + dp + ", align 1");
+                            }
+                            pos += chunk;
+                        }
+                        return;
+                    }
                 }
                 const std::string v = leafValOf[idx];
                 const std::string pa = fresh(), len = fresh();
@@ -3925,7 +3980,18 @@ apply:
                 for (const auto& kv : leafValOf)
                     if (freshStr.count(kv.second)) emitStrDecrefVal(kv.second);
                 out = emitStrBufValue(buf, tot);
-                line("store %rp.Value " + out + ", ptr " + dst);
+                {   // tag5 值窄存储：只写 tag/字段2/ptr/len（字段1/3 不经 tag 分派不读），
+                    // 免每轮整格存储拆出的恒零字段写；语义与整格存零一致（同 int/float 窄存储口径）。
+                    const std::string g0 = fresh(), g2 = fresh(), g4 = fresh(), g5 = fresh();
+                    line(g0 + " = getelementptr inbounds %rp.Value, ptr " + dst + ", i64 0, i32 0");
+                    line(g2 + " = getelementptr inbounds %rp.Value, ptr " + dst + ", i64 0, i32 2");
+                    line(g4 + " = getelementptr inbounds %rp.Value, ptr " + dst + ", i64 0, i32 4");
+                    line(g5 + " = getelementptr inbounds %rp.Value, ptr " + dst + ", i64 0, i32 5");
+                    line("store i64 5, ptr " + g0);
+                    line("store i64 2, ptr " + g2);
+                    line("store ptr " + buf + ", ptr " + g4);
+                    line("store i64 " + tot + ", ptr " + g5);
+                }
                 return true;
             }
             void storeToExpr(int idx, const std::string& val, int valExpr = -1) {

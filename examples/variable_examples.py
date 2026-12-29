@@ -1035,6 +1035,34 @@ exe_out_case('str-delete-then-reassign',
 exe_out_case('str-huge-repeat-global',
              {'m.rp': 'a=20000000\ns="a"↑a\nprint len(s)\n'},
              ['m.rp'], '20000001\n')
+# 嵌套拼接/重复/自重复落普通变量：操作数直接写入目标存储，不生成中间堆缓冲（语义逐字对照）
+exe_out_case('str-nested-concat-repeat',
+             {'m.rp': 's=("ab"+"cd")↑3\nprint s\nprint len(s)\n'},
+             ['m.rp'], 'abcdabcdabcdabcd\n16\n')
+exe_out_case('str-nested-repeat-concat',
+             {'m.rp': 'k=3\ns=("ab"↑k)+"c"\nprint s\nprint len(s)\n'},
+             ['m.rp'], 'ababababc\n9\n')
+exe_out_case('str-nested-selfrepeat',
+             {'m.rp': 's=("ab"+"cd")↑\nprint s\n'},
+             ['m.rp'], 'abcdabcd\n')
+exe_out_case('str-nested-fn-selfrepeat',
+             {'m.rp': 'f n ↓{\ns=("ab"↑n)↑\nprint len(s)\nprint s[2*n]\nprint s[2*n+1]\n}\nf(1000)\n'},
+             ['m.rp'], '4004\na\nb\n')
+exe_out_case('str-nested-fn-concat-repeat',
+             {'m.rp': 'f n ↓{\ns=("ab"+"cd")↑2\nprint s\n}\nf(0)\n'},
+             ['m.rp'], 'abcdabcdabcd\n')
+exe_out_case('str-nested-neg-and-empty-self',
+             {'m.rp': 'k=0-2\nt=("x"↑k)+"y"\nprint t\nprint len(t)\ns=""↑\nprint len(s)\nprint ord(s)\n'},
+             ['m.rp'], 'y\n1\n1\n32\n')
+exe_out_case('str-nested-loop-grow',
+             {'m.rp': 'c=0\nn=100000\nk=2\nwhile n>0{\nn↓\nk↑\ns=("ab"↑k)+"c"\nc↑ord(s[5])\n}\nprint c\n'},
+             ['m.rp'], '9800000\n')
+exe_out_case('str-nested-snapshot-after-overwrite',
+             {'m.rp': 's=("ab"+"cd")↑3\nt=s\ns="z"\nprint t\nprint s\nprint len(t)\n'},
+             ['m.rp'], 'abcdabcdabcdabcd\nz\n16\n')
+exe_out_case('str-nested-mixed-snapshot',
+             {'m.rp': 'k=2\ns=("ab"↑k)+"c"\nt=s+s\nprint t\nprint len(t)\n'},
+             ['m.rp'], 'abababcabababc\n14\n')
 # 静态 bytes 下标写（含循环内动态下标）：原地写与越界增长语义不变
 exe_out_case('bytes-index-write-loop',
              {'m.rp': 'b=bytes("abc")\nb[0]↑\nprint b[0]\nprint b[1]\nn=3\nwhile n>0{\nn↓\nb[n%3]↑\nprint b[0]+b[1]+b[2]\n}\n'},

@@ -18,7 +18,7 @@ C++ 静态型（编译运行的 prog.cpp）、C++ variant 型（动态型对照�
 
 1. fn 系列、`simple_count`、`nested_loop`、`dyn_overwrite`：两侧在 -O2 下均被编译器大幅折叠（RP 1ms 级数 ≈ 启动开销），比值仅作参考，真实长循环以 int_loop、float_loop、str_repeat_temp、str_concat_var、bool_loop 为准。
 2. `bool_loop` 残余差距（约 1.1x）为格子布局宽（tag+128 位载荷整格读写）对纯标量全局的逐项开销，非标签判定开销。
-3. `str_repeat_temp`、`str_concat_var`、`str_concat_lit_loop` 已按语言特性（普通变量字符串存自己存储）实现：稳态循环不再每轮 `malloc`+`free`（IR 已核：循环内只剩写入与长度守卫，分配只在容量不足的扩容块）；嵌套拼接/重复/自重复落普通变量时操作数亦直接写入目标存储、不生成中间堆缓冲（`("a"↑n)↑` 巨量落局部变量时函数内无 `malloc`、栈溢出而非转堆，已由分配追踪核）。残余比值（约 2 倍量级）为运行期长度的 `memcpy` 调用、`ord` 的 UTF-8 解码与容量/递减守卫分支，对 C++ 镜像的编译期已知长度内联存储。
+3. `str_repeat_temp`、`str_concat_var`、`str_concat_lit_loop` 已按语言特性（普通变量字符串存自己存储）实现：稳态循环不再每轮 `malloc`+`free`（IR 已核：循环内只剩写入与长度守卫，分配只在容量不足的扩容块）；嵌套拼接/重复/自重复落普通变量时操作数亦直接写入目标存储、不生成中间堆缓冲（`("a"↑n)↑` 巨量落局部变量时函数内无 `malloc`、栈溢出而非转堆，已由分配追踪核）。字面量源段（<=32B）已改为编译期常量字节整宽直写（`str_concat_lit_loop` 循环内 `llvm.memcpy` 调用 2→1，IR 已核；自重复第二份在操作数全为常量直写时同样直写、免 `memmove` 调用），buf 值落格已窄存储（只写 tag/字段2/ptr/len，整格存储 29→27 条 IR）；残余比值（约 2 倍量级）为运行期长度的 `memcpy` 调用、`ord` 的 UTF-8 解码与容量/递减守卫分支，对 C++ 镜像的编译期已知长度内联存储。
 
 ## int_loop
 
@@ -791,6 +791,103 @@ StrT GS; char GU[20]; long long GN, GC;
 int main(){
  GS={"abcdefghij",10}; GN=1000000; GC=0;
  while(GN>0){ GN-=1; std::memcpy(GU,GS.p,GS.n); std::memcpy(GU+GS.n,"klmnopqrst",10); GC+=(unsigned char)GU[GN%20]; }
+ std::printf("%lld\n",GC); return 0;}
+```
+
+### C++ variant 型
+（无）
+
+## str_nested_repeat_loop
+
+### RP
+```rp
+k=3
+s="?"
+c=0
+n=1000000
+while n>0{
+s=("ab"↑k)+"c"
+c↑ord(s[n%9])
+n↓
+}
+print c
+```
+
+### C++ 静态型
+```cpp
+#include <cstring>
+#include <cstdio>
+struct StrT{const char*p; unsigned long long n;};
+StrT GS; long long GK, GN, GC;
+int main(){
+ char sbuf[16];
+ GS={"?",1}; GK=3; GN=1000000; GC=0;
+ while(GN>0){ long long cnt=GK+1; for(long long i2=0;i2<cnt;i2++) std::memcpy(sbuf+2*i2,"ab",2); sbuf[2*cnt]='c'; GS={sbuf,(unsigned long long)(2*cnt+1)}; GC+=(unsigned char)sbuf[GN%9]; GN-=1; }
+ std::printf("%lld\n",GC); return 0;}
+```
+
+### C++ variant 型
+（无）
+
+## str_selfrepeat_loop
+
+### RP
+```rp
+k=3
+s="?"
+c=0
+n=1000000
+while n>0{
+s=(("ab"↑k)↑)
+c↑ord(s[n%16])
+n↓
+}
+print c
+```
+
+### C++ 静态型
+```cpp
+#include <cstring>
+#include <cstdio>
+struct StrT{const char*p; unsigned long long n;};
+StrT GS; long long GK, GN, GC;
+int main(){
+ char sbuf[16];
+ GS={"?",1}; GK=3; GN=1000000; GC=0;
+ while(GN>0){ long long cnt=GK+1; for(long long i2=0;i2<cnt;i2++) std::memcpy(sbuf+2*i2,"ab",2); std::memmove(sbuf+2*cnt,sbuf,2*cnt); GS={sbuf,(unsigned long long)(4*cnt)}; GC+=(unsigned char)sbuf[GN%16]; GN-=1; }
+ std::printf("%lld\n",GC); return 0;}
+```
+
+### C++ variant 型
+（无）
+
+## str_concat_chain_loop
+
+### RP
+```rp
+s="abcdefghij"
+t="klmnopqrst"
+u=""
+c=0
+n=1000000
+while n>0{
+u=(s+t)+s
+c↑ord(u[n%30])
+n↓
+}
+print c
+```
+
+### C++ 静态型
+```cpp
+#include <cstring>
+#include <cstdio>
+struct StrT{const char*p; unsigned long long n;};
+StrT GS, GT, GU; long long GN, GC;
+int main(){
+ char ubuf[30];
+ GS={"abcdefghij",10}; GT={"klmnopqrst",10}; GU={"",0}; GN=1000000; GC=0;
+ while(GN>0){ std::memcpy(ubuf,GS.p,GS.n); std::memcpy(ubuf+GS.n,GT.p,GT.n); std::memcpy(ubuf+GS.n+GT.n,GS.p,GS.n); GU={ubuf,GS.n+GT.n+GS.n}; GC+=(unsigned char)ubuf[GN%30]; GN-=1; }
  std::printf("%lld\n",GC); return 0;}
 ```
 

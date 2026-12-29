@@ -178,6 +178,33 @@ CASES = {
         '#include <cstdio>\n#include <cstring>\nstruct StrT{const char*p; unsigned long long n;};\nStrT GS; char GU[20]; long long GN, GC;\nint main(){\n GS={"abcdefghij",10}; GN=1000000; GC=0;\n while(GN>0){ GN-=1; std::memcpy(GU,GS.p,GS.n); std::memcpy(GU+GS.n,"klmnopqrst",10); GC+=(unsigned char)GU[GN%20]; }\n std::printf("%lld\\n",GC); return 0;}\n',
         None,
     ),
+    # 嵌套重复再拼接落普通变量：s=("ab"\u2191k)+"c"（k 为格子，内层 4 份共 8 字节，外层加 1 字节）每轮写入
+    # s 自己的字符存储，操作数不生成中间堆缓冲而直接写目标存储（融合直写）；C++ 栈数组镜像逐项对应。
+    "str_nested_repeat_loop": (
+        'k=3\ns="?"\nc=0\nn=1000000\nwhile n>0{\ns=("ab"\u2191k)+"c"\nc\u2191ord(s[n%9])\nn\u2193\n}\nprint c\n',
+        '#include <cstring>\n#include <cstdio>\nstruct StrT{const char*p; unsigned long long n;};\nStrT GS; long long GK, GN, GC;\n'
+        'int main(){\n char sbuf[16];\n GS={"?",1}; GK=3; GN=1000000; GC=0;\n'
+        ' while(GN>0){ long long cnt=GK+1; for(long long i2=0;i2<cnt;i2++) std::memcpy(sbuf+2*i2,"ab",2); sbuf[2*cnt]=\'c\'; GS={sbuf,(unsigned long long)(2*cnt+1)}; GC+=(unsigned char)sbuf[GN%9]; GN-=1; }\n std::printf("%lld\\n",GC); return 0;}\n',
+        None,
+    ),
+    # 嵌套自重复落普通变量：s=(("ab"\u2191k)\u2191)（内层 8 字节，自重复成 16 字节；外层括号不可省，循环体内行尾 ↑ 与次行连读）每轮写入 s 自己的字符存储，
+    # 内层临时值不落堆、第二份由 memmove 原地补写；C++ 栈数组镜像：先填前 8 字节再整段补后 8 字节。
+    "str_selfrepeat_loop": (
+        'k=3\ns="?"\nc=0\nn=1000000\nwhile n>0{\ns=(("ab"\u2191k)\u2191)\nc\u2191ord(s[n%16])\nn\u2193\n}\nprint c\n',
+        '#include <cstring>\n#include <cstdio>\nstruct StrT{const char*p; unsigned long long n;};\nStrT GS; long long GK, GN, GC;\n'
+        'int main(){\n char sbuf[16];\n GS={"?",1}; GK=3; GN=1000000; GC=0;\n'
+        ' while(GN>0){ long long cnt=GK+1; for(long long i2=0;i2<cnt;i2++) std::memcpy(sbuf+2*i2,"ab",2); std::memmove(sbuf+2*cnt,sbuf,2*cnt); GS={sbuf,(unsigned long long)(4*cnt)}; GC+=(unsigned char)sbuf[GN%16]; GN-=1; }\n std::printf("%lld\\n",GC); return 0;}\n',
+        None,
+    ),
+    # 嵌套拼接链落普通变量：u=(s+t)+s（s、t 各 10 字节，结果 30 字节）每轮写入 u 自己的字符存储；
+    # C++ 栈数组镜像三次 memcpy 后读回校验。
+    "str_concat_chain_loop": (
+        's="abcdefghij"\nt="klmnopqrst"\nu=""\nc=0\nn=1000000\nwhile n>0{\nu=(s+t)+s\nc\u2191ord(u[n%30])\nn\u2193\n}\nprint c\n',
+        '#include <cstring>\n#include <cstdio>\nstruct StrT{const char*p; unsigned long long n;};\nStrT GS, GT, GU; long long GN, GC;\n'
+        'int main(){\n char ubuf[30];\n GS={"abcdefghij",10}; GT={"klmnopqrst",10}; GU={"",0}; GN=1000000; GC=0;\n'
+        ' while(GN>0){ std::memcpy(ubuf,GS.p,GS.n); std::memcpy(ubuf+GS.n,GT.p,GT.n); std::memcpy(ubuf+GS.n+GT.n,GS.p,GS.n); GU={ubuf,GS.n+GT.n+GS.n}; GC+=(unsigned char)ubuf[GN%30]; GN-=1; }\n std::printf("%lld\\n",GC); return 0;}\n',
+        None,
+    ),
     # bool 逻辑循环：b 每轮取反，if b||false 计数（静态 bool 直取标签）。
     "bool_ops_loop": (
         'b=true\nn=2000000\nc=0\nwhile n>0{\nif b||false{\nc↑}\nb=!b\nn↓\n}\nprint c\n',
