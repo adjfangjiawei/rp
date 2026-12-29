@@ -306,6 +306,7 @@ namespace rp::modules {
             int* nextSlot = nullptr;
             int mode = 0;                     // 0 普通（函数体顶层）/ 1 循环体 / 2 语句内（init 与分支体）
             bool topLevel = false;
+            std::function<bool(const std::string&)> varExistsHere;  // 仅顶层：本块/真全局已存在变量格时为真（不创建）
             // 外层名字解析：找到可见外层格返回 true 并填 ref/rec/moduleOut
             std::function<bool(const std::string& name, const Location& loc, CellRef& refOut, int& recOut, bool& moduleOut)> outer;
         };
@@ -346,6 +347,14 @@ namespace rp::modules {
                     return;
                 }
             }
+            // 顶层读未见名：本块/真全局无变量格、但同作用域有同名函数 → 只作函数绑定（检查期报「函数不能作值」），不建块变量
+            if (ctx.topLevel && ctx.varExistsHere && !ctx.varExistsHere(name)) {
+                const std::string scope = scopeKeyOf(ctx.fid, ctx.seg);
+                if (scopeFuncMember(scope, name, false).first >= 0) {
+                    e.bindFuncOnly = true;
+                    return;
+                }
+            }
             CellRef ref;
             int rec = -1;
             bool mod = false;
@@ -363,7 +372,7 @@ namespace rp::modules {
             }
             if (ctx.topLevel) return;   // 顶层 outer 必成（topLookup 建块变量）
             // 函数内读未见名：只有同名函数时标 funcOnly（检查期报「函数不能作值」），否则隐式局部
-            if (ctx.snap && scopeFuncMember(ctx.snap->scope, name, true).first >= 0) {
+            if (ctx.snap && scopeFuncMember(ctx.snap->scope, name, false).first >= 0) {
                 e.bindFuncOnly = true;
                 return;
             }
@@ -625,6 +634,8 @@ namespace rp::modules {
                                     st[rname] = {vis.ref.kind, vis.rec, vis.ref};
                                     setOuterCells(stmt.valueBinding, stmt.valueScope, stmt.valueCellFile, stmt.valueCellBlock,
                                                   stmt.valueCellName, stmt.valueImportRec, vis.ref, vis.rec);
+                                } else if (scopeFuncMember(snap.scope, rname, false).first >= 0) {
+                                    throw Error(stmt.location, "函数 '" + rname + "' 不能作值");
                                 } else {
                                     const int sl = nextSlot++;
                                     st[rname] = {VarBinding::Local, -1, {}, -1, sl, false};
@@ -1027,6 +1038,10 @@ namespace rp::modules {
                 c.mode = mode;
                 c.topLevel = true;
                 c.outer = makeTopOuter(seg, blockId);
+                c.varExistsHere = [&, seg, blockId](const std::string& n) {
+                    const std::string sc = scopeKeyOf(fid, seg);
+                    return blockBound[blockId].count(n) > 0 || trueCells.count(trueKey(sc, n)) > 0;
+                };
                 return c;
             };
             const auto setOuterCellsTop = [](VarBinding& bindOut, std::string& scopeOut, int& fileOut, int& blockOut,
@@ -1056,6 +1071,12 @@ namespace rp::modules {
                                     stmt.valueSlot = eit->second.slot;
                                 }
                             } else {
+                                const Binding* mb = file.bindings.find({seg, rname});
+                                if (!(mb != nullptr && !mb->isFunction) &&
+                                    blockBound[stmt.blockId].count(rname) == 0 &&
+                                    trueCells.count(trueKey(scope, rname)) == 0 &&
+                                    scopeFuncMember(scope, rname, false).first >= 0)
+                                    throw Error(stmt.location, "函数 '" + rname + "' 不能作值");
                                 const auto [ref, vrec] = topLookup(stmt.blockId, scope, rname, false, stmt.location);
                                 setOuterCellsTop(stmt.valueBinding, stmt.valueScope, stmt.valueCellFile, stmt.valueCellBlock,
                                                  stmt.valueCellName, stmt.valueImportRec, ref, vrec);
@@ -1299,7 +1320,14 @@ namespace rp::modules {
                 // 右值先读（单名）：与左值同规则在本块查找/建块变量
                 if (stmt.valueKind == VarValueKind::Ref) {
                     if (stmt.valueParts.size() == 1) {
-                        const auto [ref, vrec] = topLookup(stmt.blockId, scope, stmt.valueParts[0], false, stmt.location);
+                        const std::string& rname = stmt.valueParts[0];
+                        const Binding* mb = file.bindings.find({stmt.segment, rname});
+                        if (!(mb != nullptr && !mb->isFunction) &&
+                            blockBound[stmt.blockId].count(rname) == 0 &&
+                            trueCells.count(trueKey(scope, rname)) == 0 &&
+                            scopeFuncMember(scope, rname, false).first >= 0)
+                            throw Error(stmt.location, "函数 '" + rname + "' 不能作值");
+                        const auto [ref, vrec] = topLookup(stmt.blockId, scope, rname, false, stmt.location);
                         stmt.valueBinding = ref.kind;
                         stmt.valueScope = ref.scope;
                         stmt.valueCellFile = ref.fileId;

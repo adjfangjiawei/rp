@@ -1575,6 +1575,17 @@ namespace rp::modules {
         void parseVarValue(VarStmt& stmt) {
             const Location at = locOf(peek());
             const int eqLine = pos > 0 ? tokens[pos - 1].line : at.line;
+            // 右值单写 global（同行、后不接变量名）：关键字作引用名（a=global 读变量 global）
+            if (peek().kind == Token::Word && peek().text == "global" && peek().line == eqLine && !isNameAt(1)) {
+                stmt.valueKind = VarValueKind::Ref;
+                stmt.valueParts.push_back(std::string(take().text));
+                while (isSymbol(".") && peek(1).kind == Token::Word) {
+                    ++pos;
+                    stmt.valueParts.push_back(std::string(take().text));
+                }
+                if (isSymbol(";")) ++pos;
+                return;
+            }
             const bool clearPos = isSymbol(";") || isSymbol("}") || peek().kind == Token::End ||
                                   peek().line > eqLine ||
                                   (peek().kind == Token::Word && isStmtStarterWord(peek().text));
@@ -1780,6 +1791,13 @@ namespace rp::modules {
             }
             if (importStartAt(0)) { parseImport(stmtFunc_); return; }
             if (isWord("unique") && isSymbol("*", 1)) { parseUniqueStmt(); return; }
+            if (isSymbol("{")) {
+                // 裸块语句：块内语句按当前上下文展开（归属同外层）
+                ++pos;
+                parseStmtList(StmtCtx{cx.allowDef, cx.initMode, false});
+                expectSymbol("}");
+                return;
+            }
             if (varPatternAt(0)) { parseVarStmt(stmtFunc_, false); return; }
             parseBareExprStmt(cx.initMode);
         }
@@ -1808,11 +1826,19 @@ namespace rp::modules {
                 expectSymbol(";");
             }
             const int cond = parseExpression(ExprOpts{true, true});
-            expectSymbol("{");
+            // 条件后的杂散记号不解析：跳到块首 '{' 或块尾 '}' 为止
+            while (!isSymbol("{") && !isSymbol("}") && peek().kind != Token::End) ++pos;
             const int thenB = (int)out.stmts.size();
-            parseStmtList(StmtCtx{});
+            if (isSymbol("{")) {
+                ++pos;
+                parseStmtList(StmtCtx{});
+                expectSymbol("}");
+            } else if (isSymbol("}")) {
+                // 无块体：空体，} 留给外层块作块尾，不消费
+            } else {
+                expectSymbol("{");  // EOF：保持原错误
+            }
             const int thenE = (int)out.stmts.size();
-            expectSymbol("}");
             Stmt& st = out.stmts[(size_t)si];
             st.initBegin = initB; st.initEnd = initE; st.cond = cond; st.thenBegin = thenB; st.thenEnd = thenE;
         }

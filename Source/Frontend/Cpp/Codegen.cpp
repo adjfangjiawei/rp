@@ -542,7 +542,8 @@ tup1:
   %buf1 = call ptr @malloc(i64 %sz1)
   %c1 = call ptr @memcpy(ptr %buf1, ptr %pa, i64 %sz0)
   %ep = getelementptr inbounds %rp.Value, ptr %buf1, i64 %la
-  store %rp.Value %b, ptr %ep
+  %cb1 = call %rp.Value @rp.rt.deepcopy(%rp.Value %b)
+  store %rp.Value %cb1, ptr %ep
   %v1 = insertvalue %rp.Value zeroinitializer, i64 7, 0
   %v1b = insertvalue %rp.Value %v1, ptr %buf1, 4
   %v1c = insertvalue %rp.Value %v1b, i64 %n1, 5
@@ -553,18 +554,31 @@ tup2:
   %lb = extractvalue %rp.Value %b, 5
   %nt = add i64 %la, %lb
   %szt = mul i64 %nt, 48
-  %sz0t = mul i64 %la, 48
-  %szbt = mul i64 %lb, 48
   %buft = call ptr @malloc(i64 %szt)
-  %ct1 = call ptr @memcpy(ptr %buft, ptr %pa2, i64 %sz0t)
-  %dstt = getelementptr inbounds %rp.Value, ptr %buft, i64 %la
-  %ct2 = call ptr @memcpy(ptr %dstt, ptr %pb, i64 %szbt)
+  br label %aploop
+aploop:
+  %api = phi i64 [ 0, %tup2 ], [ %api2, %apbd ]
+  %apdone = icmp eq i64 %api, %nt
+  br i1 %apdone, label %apfin, label %apbd
+apbd:
+  %apsrc = icmp ult i64 %api, %la
+  %apbi = sub i64 %api, %la
+  %apsel = select i1 %apsrc, i64 %api, i64 %apbi
+  %aparr = select i1 %apsrc, ptr %pa2, ptr %pb
+  %apep = getelementptr inbounds %rp.Value, ptr %aparr, i64 %apsel
+  %apev = load %rp.Value, ptr %apep
+  %apcv = call %rp.Value @rp.rt.deepcopy(%rp.Value %apev)
+  %apdp = getelementptr inbounds %rp.Value, ptr %buft, i64 %api
+  store %rp.Value %apcv, ptr %apdp
+  %api2 = add i64 %api, 1
+  br label %aploop
+apfin:
   %vt = insertvalue %rp.Value zeroinitializer, i64 7, 0
   %vtb = insertvalue %rp.Value %vt, ptr %buft, 4
   %vtc = insertvalue %rp.Value %vtb, i64 %nt, 5
   br label %join
 join:
-  %res = phi %rp.Value [ %r1, %docat ], [ %r2, %doadd ], [ %v1c, %tup1 ], [ %vtc, %tup2 ]
+  %res = phi %rp.Value [ %r1, %docat ], [ %r2, %doadd ], [ %v1c, %tup1 ], [ %vtc, %apfin ]
   ret %rp.Value %res
 }
 
@@ -704,6 +718,7 @@ strret:
   %slen = phi i64 [ %len, %strcmp0 ], [ 0, %stremp ]
   br label %fret
 blkbytes:
+  %bxp0 = getelementptr inbounds i8, ptr %p, i64 0
   %pre = getelementptr inbounds [7 x i8], ptr @.rp.s.bytesl, i64 0, i64 0
   %cpre = call ptr @memcpy(ptr %buf, ptr %pre, i64 7)
   br label %bloop
@@ -726,7 +741,7 @@ bnosep:
   br label %bdig
 bdig:
   %bused0 = phi i64 [ %bused1, %bsepblk ], [ %bused, %bnosep ]
-  %bp = getelementptr inbounds i8, ptr %p, i64 %bi
+  %bp = getelementptr inbounds i8, ptr %bxp0, i64 %bi
   %bv = load i8, ptr %bp
   %be = zext i8 %bv to i64
   %btmp = alloca [8 x i8]
@@ -813,14 +828,15 @@ chk6:
   br i1 %is6, label %chkutf, label %fmt
 chkutf:
   %p6 = extractvalue %rp.Value %v, 4
+  %of6 = extractvalue %rp.Value %v, 1
   %l6 = extractvalue %rp.Value %v, 5
-  %oku = call i1 @rp.rt.validutf8(ptr %p6, i64 %l6)
-  br i1 %oku, label %ret6, label %bad6
-ret6:
-  %nv6 = insertvalue %rp.Value %v, i64 5, 0
-  ret %rp.Value %nv6
-bad6:
-  ret %rp.Value zeroinitializer
+  %tot6 = add i64 %l6, 0
+  %buf6 = call ptr @malloc(i64 %tot6)
+  %cp6 = call ptr @memcpy(ptr %buf6, ptr %p6, i64 %tot6)
+  %nv6 = insertvalue %rp.Value zeroinitializer, i64 5, 0
+  %nv62 = insertvalue %rp.Value %nv6, ptr %buf6, 4
+  %nv63 = insertvalue %rp.Value %nv62, i64 %tot6, 5
+  ret %rp.Value %nv63
 fmt:
   %sz = call i64 @rp.rt.estimate(%rp.Value %v)
   %tot = add i64 %sz, 64
@@ -1079,75 +1095,6 @@ fin:
   ret %rp.Value %nv3
 }
 
-define private i1 @rp.rt.validutf8(ptr %p, i64 %len) {
-entry:
-  br label %loop
-loop:
-  %i = phi i64 [ 0, %entry ], [ %i2, %step ]
-  %need = phi i64 [ 0, %entry ], [ %need2, %step ]
-  %lo = phi i64 [ 128, %entry ], [ %lo2, %step ]
-  %hi = phi i64 [ 191, %entry ], [ %hi2, %step ]
-  %done = icmp sge i64 %i, %len
-  br i1 %done, label %fin, label %body
-fin:
-  %needf = phi i64 [ %need, %loop ]
-  %isok = icmp eq i64 %needf, 0
-  ret i1 %isok
-body:
-  %ep = getelementptr inbounds i8, ptr %p, i64 %i
-  %b = load i8, ptr %ep
-  %u = zext i8 %b to i64
-  %isascii = icmp ult i64 %u, 128
-  %iscont = icmp ne i64 %need, 0
-  %inlo = icmp uge i64 %u, %lo
-  %inhi = icmp ule i64 %u, %hi
-  %inrange = and i1 %inlo, %inhi
-  %g1 = icmp uge i64 %u, 194
-  %l1 = icmp ule i64 %u, 223
-  %r1 = and i1 %g1, %l1
-  %e0 = icmp eq i64 %u, 224
-  %g2 = icmp uge i64 %u, 225
-  %l2 = icmp ule i64 %u, 236
-  %r2a = and i1 %g2, %l2
-  %edx = icmp eq i64 %u, 237
-  %g3 = icmp uge i64 %u, 238
-  %l3 = icmp ule i64 %u, 239
-  %r2b = and i1 %g3, %l3
-  %r2 = or i1 %e0, %r2a
-  %r2c = or i1 %r2, %r2b
-  %f0 = icmp eq i64 %u, 240
-  %g4 = icmp uge i64 %u, 241
-  %l4 = icmp ule i64 %u, 243
-  %r3a = and i1 %g4, %l4
-  %r3 = or i1 %f0, %r3a
-  %f4 = icmp eq i64 %u, 244
-  %lead2 = or i1 %r1, %r2c
-  %lead3 = or i1 %lead2, %r3
-  %leadvalid = or i1 %lead3, %f4
-  %leadall = or i1 %leadvalid, %isascii
-  %notrange = xor i1 %inrange, true
-  %notlead = xor i1 %leadall, true
-  %badflag = select i1 %iscont, i1 %notrange, i1 %notlead
-  br i1 %badflag, label %badblk, label %step
-badblk:
-  ret i1 false
-step:
-  %needm1 = sub i64 %need, 1
-  %nlead = select i1 %r1, i64 1, i64 2
-  %nlead2 = select i1 %r2c, i64 2, i64 %nlead
-  %nlead3 = select i1 %r3, i64 3, i64 %nlead2
-  %nlead4 = select i1 %f4, i64 3, i64 %nlead3
-  %needlead = select i1 %isascii, i64 0, i64 %nlead4
-  %need2 = select i1 %iscont, i64 %needm1, i64 %needlead
-  %lolead = select i1 %e0, i64 160, i64 128
-  %lolead2 = select i1 %f0, i64 144, i64 %lolead
-  %lo2 = select i1 %iscont, i64 128, i64 %lolead2
-  %hilead = select i1 %edx, i64 159, i64 191
-  %hilead2 = select i1 %f4, i64 143, i64 %hilead
-  %hi2 = select i1 %iscont, i64 191, i64 %hilead2
-  %i2 = add i64 %i, 1
-  br label %loop
-}
 
 define private %rp.Value @rp.rt.binop(i64 %op, %rp.Value %a, %rp.Value %b, i64 %r2) {
 entry:
@@ -1477,12 +1424,15 @@ other:
   %v0 = insertvalue %rp.Value zeroinitializer, i64 3, 0
   br label %join
 sidx:
-  %ineg = icmp slt i64 %ilo, 0
-  %ipos = add i64 %la, %ilo
-  %idx = select i1 %ineg, i64 %ipos, i64 %ilo
-  %in1 = icmp sge i64 %idx, 0
-  %in2 = icmp ult i64 %idx, %la
+  %offa = extractvalue %rp.Value %a, 1
+  %is6a = icmp eq i64 %ta, 6
+  %off = select i1 %is6a, i64 %offa, i64 0
+  %lomin = sub i64 0, %off
+  %lomax = sub i64 %la, %off
+  %in1 = icmp sge i64 %ilo, %lomin
+  %in2 = icmp slt i64 %ilo, %lomax
   %ok = and i1 %in1, %in2
+  %idx = add i64 %ilo, %off
   br i1 %ok, label %schar, label %schempty
 schempty:
   %sp = getelementptr inbounds [1 x i8], ptr @.rp.s.space, i64 0, i64 0
@@ -1502,21 +1452,18 @@ cchar:
   br label %join
 bchar:
   %bz = zext i8 %byte to i64
-  %vb = insertvalue %rp.Value zeroinitializer, i64 6, 0
+  %vb = insertvalue %rp.Value zeroinitializer, i64 3, 0
   %vb2 = insertvalue %rp.Value %vb, i64 %bz, 1
   br label %join
 tidx:
-  %tneg = icmp slt i64 %ilo, 0
-  %tpos = add i64 %la, %ilo
-  %tidx2 = select i1 %tneg, i64 %tpos, i64 %ilo
-  %tin1 = icmp sge i64 %tidx2, 0
-  %tin2 = icmp ult i64 %tidx2, %la
+  %tin1 = icmp sge i64 %ilo, 0
+  %tin2 = icmp ult i64 %ilo, %la
   %tok = and i1 %tin1, %tin2
   br i1 %tok, label %tload, label %tempty
 tempty:
   br label %join
 tload:
-  %tep = getelementptr inbounds %rp.Value, ptr %pa, i64 %tidx2
+  %tep = getelementptr inbounds %rp.Value, ptr %pa, i64 %ilo
   %tev = load %rp.Value, ptr %tep
   br label %join
 join:
@@ -2077,6 +2024,52 @@ pnone:
   ret %rp.Value zeroinitializer
 }
 
+define private %rp.Value @rp.rt.deepcopy(%rp.Value %v) {
+entry:
+  %tag = extractvalue %rp.Value %v, 0
+  %is6 = icmp eq i64 %tag, 6
+  br i1 %is6, label %cp6, label %chk7
+cp6:
+  %p = extractvalue %rp.Value %v, 4
+  %off = extractvalue %rp.Value %v, 1
+  %len = extractvalue %rp.Value %v, 5
+  %buf = call ptr @malloc(i64 %len)
+  %c = call ptr @memcpy(ptr %buf, ptr %p, i64 %len)
+  %nv = insertvalue %rp.Value zeroinitializer, i64 6, 0
+  %nv1 = insertvalue %rp.Value %nv, i64 %off, 1
+  %nv2 = insertvalue %rp.Value %nv1, ptr %buf, 4
+  %nv3 = insertvalue %rp.Value %nv2, i64 %len, 5
+  ret %rp.Value %nv3
+chk7:
+  %is7 = icmp eq i64 %tag, 7
+  br i1 %is7, label %cp7, label %dcasis
+dcasis:
+  ret %rp.Value %v
+cp7:
+  %pt = extractvalue %rp.Value %v, 4
+  %ln = extractvalue %rp.Value %v, 5
+  %sz = mul i64 %ln, 48
+  %buf7 = call ptr @malloc(i64 %sz)
+  br label %lp7
+lp7:
+  %i = phi i64 [ 0, %cp7 ], [ %i2, %bd7 ]
+  %done = icmp eq i64 %i, %ln
+  br i1 %done, label %fin7, label %bd7
+bd7:
+  %ep = getelementptr inbounds %rp.Value, ptr %pt, i64 %i
+  %ev = load %rp.Value, ptr %ep
+  %cv = call %rp.Value @rp.rt.deepcopy(%rp.Value %ev)
+  %dp = getelementptr inbounds %rp.Value, ptr %buf7, i64 %i
+  store %rp.Value %cv, ptr %dp
+  %i2 = add i64 %i, 1
+  br label %lp7
+fin7:
+  %v7 = insertvalue %rp.Value zeroinitializer, i64 7, 0
+  %v72 = insertvalue %rp.Value %v7, ptr %buf7, 4
+  %v73 = insertvalue %rp.Value %v72, i64 %ln, 5
+  ret %rp.Value %v73
+}
+
 define private %rp.Value @rp.rt.bytesconv(%rp.Value %v) {
 entry:
   %tag = extractvalue %rp.Value %v, 0
@@ -2084,11 +2077,13 @@ entry:
   br i1 %is6, label %asis, label %chk5
 asis:
   %bcp = extractvalue %rp.Value %v, 4
+  %bco = extractvalue %rp.Value %v, 1
   %bcl = extractvalue %rp.Value %v, 5
   %bcbuf = call ptr @malloc(i64 %bcl)
   %bcc = call ptr @memcpy(ptr %bcbuf, ptr %bcp, i64 %bcl)
   %bcv = insertvalue %rp.Value zeroinitializer, i64 6, 0
-  %bcv2 = insertvalue %rp.Value %bcv, ptr %bcbuf, 4
+  %bcv1 = insertvalue %rp.Value %bcv, i64 %bco, 1
+  %bcv2 = insertvalue %rp.Value %bcv1, ptr %bcbuf, 4
   %bcv3 = insertvalue %rp.Value %bcv2, i64 %bcl, 5
   ret %rp.Value %bcv3
 chk5:
@@ -2510,6 +2505,12 @@ apply:
                 return t;
             }
             void storeTo(const std::string& ptr, const std::string& val) {
+                // 值语义：落格即副本（字节串/元组深拷贝，其余直通）；旧路径无运行时不挂钩
+                if (pf->hasExprLayer()) {
+                    const std::string v = callRt("deepcopy", "%rp.Value " + val);
+                    line("store %rp.Value " + v + ", ptr " + ptr);
+                    return;
+                }
                 line("store %rp.Value " + val + ", ptr " + ptr);
             }
             std::string callRt(const std::string& name, const std::string& args) {
@@ -2579,17 +2580,11 @@ apply:
                 if (ptr.empty()) return noneVal();
                 return loadFrom(ptr);
             }
-            // 下标调整（负数从末尾）：返回调整后的下标 SSA
-            std::string adjIndex(const std::string& idxVal, const std::string& len64) {
+            // 锚定下标：直接取整数值（合法范围 [-左补齐数, 长度)，由检查期与运行时判）
+            std::string idxRaw(const std::string& idxVal) {
                 const std::string ilo = fresh();
                 line(ilo + " = extractvalue %rp.Value " + idxVal + ", 1");
-                const std::string neg = fresh();
-                line(neg + " = icmp slt i64 " + ilo + ", 0");
-                const std::string pos = fresh();
-                line(pos + " = add i64 " + len64 + ", " + ilo);
-                const std::string idx = fresh();
-                line(idx + " = select i1 " + neg + ", i64 " + pos + ", i64 " + ilo);
-                return idx;
+                return ilo;
             }
             void storeToExpr(int idx, const std::string& val) {
                 if (idx < 0 || idx >= (int)pf->exprs.size()) return;
@@ -2608,32 +2603,119 @@ apply:
                     line(pa + " = extractvalue %rp.Value " + baseV + ", 4");
                     const std::string la = fresh();
                     line(la + " = extractvalue %rp.Value " + baseV + ", 5");
-                    const std::string adj = adjIndex(idxV, la);
-                    const std::string Ldone = freshLabel(), Ltub = freshLabel(), Lchk = freshLabel(), Lbyt = freshLabel();
+                    const std::string iraw = idxRaw(idxV);
+                    const std::string Ldone = freshLabel(), Ltub = freshLabel(), Lchk = freshLabel();
+                    const std::string Lbyt = freshLabel(), Lin = freshLabel(), Lext = freshLabel();
+                    const std::string Lchk5 = freshLabel(), Lstr = freshLabel();
                     const std::string eq7 = fresh();
                     line(eq7 + " = icmp eq i64 " + ta + ", 7");
                     brIf(eq7, Ltub, Lchk);
                     block(Ltub);
                     const std::string ep = fresh();
-                    line(ep + " = getelementptr inbounds %rp.Value, ptr " + pa + ", i64 " + adj);
-                    line("store %rp.Value " + val + ", ptr " + ep);
+                    line(ep + " = getelementptr inbounds %rp.Value, ptr " + pa + ", i64 " + iraw);
+                    const std::string dv = callRt("deepcopy", "%rp.Value " + val);
+                    line("store %rp.Value " + dv + ", ptr " + ep);
                     br(Ldone);
                     block(Lchk);
                     const std::string eq6 = fresh();
                     line(eq6 + " = icmp eq i64 " + ta + ", 6");
+                    brIf(eq6, Lbyt, Lchk5);
+                    block(Lchk5);
                     const std::string eq5 = fresh();
                     line(eq5 + " = icmp eq i64 " + ta + ", 5");
-                    const std::string isb = fresh();
-                    line(isb + " = or i1 " + eq6 + ", " + eq5);
-                    brIf(isb, Lbyt, Ldone);
+                    brIf(eq5, Lstr, Ldone);
+                    block(Lstr);
+                    {
+                        const std::string cLo5 = fresh();
+                        line(cLo5 + " = icmp sge i64 " + iraw + ", 0");
+                        const std::string cHi5 = fresh();
+                        line(cHi5 + " = icmp slt i64 " + iraw + ", " + la);
+                        const std::string cIn5 = fresh();
+                        line(cIn5 + " = and i1 " + cLo5 + ", " + cHi5);
+                        const std::string Lin5 = freshLabel();
+                        brIf(cIn5, Lin5, Ldone);
+                        block(Lin5);
+                        const std::string eb5 = fresh();
+                        line(eb5 + " = getelementptr inbounds i8, ptr " + pa + ", i64 " + iraw);
+                        const std::string lo5 = fresh();
+                        line(lo5 + " = extractvalue %rp.Value " + val + ", 1");
+                        const std::string b85 = fresh();
+                        line(b85 + " = trunc i64 " + lo5 + " to i8");
+                        line("store i8 " + b85 + ", ptr " + eb5);
+                    }
+                    br(Ldone);
                     block(Lbyt);
+                    const std::string off = fresh();
+                    line(off + " = extractvalue %rp.Value " + baseV + ", 1");
+                    const std::string negOff = fresh();
+                    line(negOff + " = sub i64 0, " + off);
+                    const std::string llen = fresh();
+                    line(llen + " = sub i64 " + la + ", " + off);
+                    const std::string cLo = fresh();
+                    line(cLo + " = icmp sge i64 " + iraw + ", " + negOff);
+                    const std::string cHi = fresh();
+                    line(cHi + " = icmp slt i64 " + iraw + ", " + llen);
+                    const std::string cIn = fresh();
+                    line(cIn + " = and i1 " + cLo + ", " + cHi);
+                    brIf(cIn, Lin, Lext);
+                    block(Lin);
+                    const std::string eff = fresh();
+                    line(eff + " = add i64 " + iraw + ", " + off);
                     const std::string eb = fresh();
-                    line(eb + " = getelementptr inbounds i8, ptr " + pa + ", i64 " + adj);
+                    line(eb + " = getelementptr inbounds i8, ptr " + pa + ", i64 " + eff);
                     const std::string lo = fresh();
                     line(lo + " = extractvalue %rp.Value " + val + ", 1");
                     const std::string b8 = fresh();
                     line(b8 + " = trunc i64 " + lo + " to i8");
                     line("store i8 " + b8 + ", ptr " + eb);
+                    br(Ldone);
+                    block(Lext);
+                    // 范围外写：前后补 0 扩展，已有元素下标不变（第 7 篇 7.6、第 2 篇字节）
+                    const std::string negIdx = fresh();
+                    line(negIdx + " = sub i64 0, " + iraw);
+                    const std::string useNeg = fresh();
+                    line(useNeg + " = icmp slt i64 " + iraw + ", 0");
+                    const std::string candOff = fresh();
+                    line(candOff + " = select i1 " + useNeg + ", i64 " + negIdx + ", i64 " + off);
+                    const std::string cOff = fresh();
+                    line(cOff + " = icmp ugt i64 " + candOff + ", " + off);
+                    const std::string newOff = fresh();
+                    line(newOff + " = select i1 " + cOff + ", i64 " + candOff + ", i64 " + off);
+                    const std::string idx1 = fresh();
+                    line(idx1 + " = add i64 " + iraw + ", 1");
+                    const std::string cLen = fresh();
+                    line(cLen + " = icmp sgt i64 " + idx1 + ", " + llen);
+                    const std::string newLen = fresh();
+                    line(newLen + " = select i1 " + cLen + ", i64 " + idx1 + ", i64 " + llen);
+                    const std::string tot = fresh();
+                    line(tot + " = add i64 " + newOff + ", " + newLen);
+                    const std::string nb = fresh();
+                    line(nb + " = call ptr @malloc(i64 " + tot + ")");
+                    const std::string zm = fresh();
+                    line(zm + " = call ptr @memset(ptr " + nb + ", i32 0, i64 " + tot + ")");
+                    const std::string shift = fresh();
+                    line(shift + " = sub i64 " + newOff + ", " + off);
+                    const std::string dst = fresh();
+                    line(dst + " = getelementptr inbounds i8, ptr " + nb + ", i64 " + shift);
+                    const std::string oldTot = fresh();
+                    line(oldTot + " = add i64 " + la + ", 0");
+                    const std::string cp = fresh();
+                    line(cp + " = call ptr @memcpy(ptr " + dst + ", ptr " + pa + ", i64 " + oldTot + ")");
+                    const std::string eff2 = fresh();
+                    line(eff2 + " = add i64 " + iraw + ", " + newOff);
+                    const std::string eb2 = fresh();
+                    line(eb2 + " = getelementptr inbounds i8, ptr " + nb + ", i64 " + eff2);
+                    const std::string lo2 = fresh();
+                    line(lo2 + " = extractvalue %rp.Value " + val + ", 1");
+                    const std::string b82 = fresh();
+                    line(b82 + " = trunc i64 " + lo2 + " to i8");
+                    line("store i8 " + b82 + ", ptr " + eb2);
+                    const std::string nv0 = fresh(), nv1 = fresh(), nv2 = fresh(), nv3 = fresh();
+                    line(nv0 + " = insertvalue %rp.Value zeroinitializer, i64 6, 0");
+                    line(nv1 + " = insertvalue %rp.Value " + nv0 + ", i64 " + newOff + ", 1");
+                    line(nv2 + " = insertvalue %rp.Value " + nv1 + ", ptr " + nb + ", 4");
+                    line(nv3 + " = insertvalue %rp.Value " + nv2 + ", i64 " + tot + ", 5");
+                    storeToExpr(e.a, nv3);
                     br(Ldone);
                     block(Ldone);
                 }
@@ -2837,7 +2919,7 @@ apply:
                     line(eq7 + " = icmp eq i64 " + ta + ", 7");
                     brIf(eq7, Ltub, Loth);
                     block(Ltub);
-                    const std::string adj = adjIndex(idxV, la);
+                    const std::string adj = idxRaw(idxV);
                     const std::string ep = fresh();
                     line(ep + " = getelementptr inbounds %rp.Value, ptr " + pa + ", i64 " + adj);
                     br(Ljoin);
@@ -2985,6 +3067,9 @@ apply:
                             paramArg[(size_t)i] = noneVal();
                     }
                 }
+                for (int i = 0; i < np; ++i)
+                    if (!fn.params[(size_t)i].output)
+                        paramArg[(size_t)i] = callRt("deepcopy", "%rp.Value " + paramArg[(size_t)i]);
                 std::string sig;
                 for (int i = 0; i < np; ++i) {
                     if (i) sig += ", ";
@@ -3015,7 +3100,15 @@ apply:
             }
             void emitVarStmtByIndex(int vi) {
                 const VarStmt& st = pf->variables[(size_t)vi];
-                if (st.form == VarForm::ImportBind || st.form == VarForm::ExternDecl) return;
+                if (st.form == VarForm::ImportBind) {
+                    // shared 模块导入的真全局格：声明即建格（模块值不存格，后续点分读写定源）
+                    if (st.binding == VarBinding::TrueGlobal) {
+                        const std::string nm = !st.cellName.empty() ? st.cellName : st.name;
+                        (void)cellOf(st.binding, st.cellScope, st.cellFile, st.cellBlock, nm, st.enclosingFunc);
+                    }
+                    return;
+                }
+                if (st.form == VarForm::ExternDecl) return;
                 std::string value;
                 if (st.clearValue) value = noneVal();
                 else switch (st.valueKind) {
@@ -3460,8 +3553,9 @@ apply:
             }
             for (int vi = 0; vi < (int)pf.variables.size(); ++vi) {
                 const VarStmt& stmt = pf.variables[(size_t)vi];
-                if (stmt.enclosingFunc >= 0 || stmt.form == VarForm::ImportBind ||
-                    stmt.binding == VarBinding::Unresolved || coveredVars.count(vi)) continue;
+                if (stmt.enclosingFunc >= 0 || stmt.binding == VarBinding::Unresolved ||
+                    coveredVars.count(vi)) continue;
+                if (stmt.form == VarForm::ImportBind && stmt.binding != VarBinding::TrueGlobal) continue;
                 events.push_back({keyOf(stmt.blockId), stmt.location.line, stmt.location.col, 2, vi, seq++});
             }
             for (int si = 0; si < (int)pf.stmts.size(); ++si) {

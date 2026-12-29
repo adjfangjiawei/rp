@@ -223,7 +223,22 @@ namespace rp::modules {
             if (resolvedFiles.at(path).parsed.hasExprLayer()) anyExpr = true;
         if (!anyExpr) return;
 
-        using TypeEnv = std::unordered_map<std::string, TypeSet>;
+        // 编译期可决定的已知序列（字节内容/长度范围）：下标越界读与 str() 非 UTF-8 的编译期判定用。
+        // lo=最小逻辑下标（≤0，向左补齐后为负），hi=最大逻辑下标；hasBytes 时 bytes 与 [lo,hi] 对齐。
+        struct KnownSeq {
+            long long lo = 0;
+            long long hi = -1;
+            bool hasBytes = false;
+            std::vector<unsigned char> bytes;
+            bool operator==(const KnownSeq& o) const {
+                return lo == o.lo && hi == o.hi && hasBytes == o.hasBytes && bytes == o.bytes;
+            }
+        };
+        struct TypeEnv {
+            std::unordered_map<std::string, TypeSet> types;
+            std::unordered_map<std::string, KnownSeq> seqs;
+            TypeSet& operator[](const std::string& k) { return types[k]; }
+        };
         std::vector<std::vector<std::vector<TypeSet>>> parTypes(filePaths_.size());
         for (int fid = 0; fid < (int)filePaths_.size(); ++fid) {
             const ParsedFile& pf = resolvedFiles.at(filePaths_[(size_t)fid]).parsed;
@@ -269,13 +284,19 @@ namespace rp::modules {
         };
         const auto envGet = [](const TypeEnv& env, const std::string& key) -> TypeSet {
             if (key.empty()) return {};
-            const auto it = env.find(key);
-            return it == env.end() ? TypeSet{} : it->second;
+            const auto it = env.types.find(key);
+            return it == env.types.end() ? TypeSet{} : it->second;
         };
         const auto mergeEnvInto = [](TypeEnv& dst, const TypeEnv& src) {
-            for (const auto& [k, v] : src) {
-                TypeSet& d = dst[k];
+            for (const auto& [k, v] : src.types) {
+                TypeSet& d = dst.types[k];
                 setUnionInto(d, v);
+            }
+            // 已知序列仅当各汇合路一致时保留
+            for (auto it = dst.seqs.begin(); it != dst.seqs.end();) {
+                const auto sit = src.seqs.find(it->first);
+                if (sit == src.seqs.end() || !(sit->second == it->second)) it = dst.seqs.erase(it);
+                else ++it;
             }
         };
         const auto literalTypeOf = [](const Expr& e) -> TypeSet {
@@ -309,6 +330,75 @@ namespace rp::modules {
             const long long sv = neg ? -(long long)v : (long long)v;
             return sv >= lo && sv <= hi;
         };
+        const auto parseLitInt = [](const Expr& e, long long& out) -> bool {
+            if (e.kind != ExprKind::Literal || e.basicKind != BasicKind::Int) return false;
+            const std::string& t = e.intText;
+            if (t.empty()) return false;
+            size_t i = 0;
+            bool neg = false;
+            if (t[0] == '-') { neg = true; i = 1; if (t.size() == 1) return false; }
+            unsigned long long v = 0;
+            for (; i < t.size(); ++i) {
+                if (t[i] < '0' || t[i] > '9') return false;
+                v = v * 10 + (unsigned long long)(t[i] - '0');
+                if (v > 4000000000000000000ULL) return false;
+            }
+            out = neg ? -(long long)v : (long long)v;
+            return true;
+        };
+        // 表达式的已知序列（字面量/名字拷贝/bytes·str 转换/元组长度）；其余不可决定
+        const std::function<std::optional<KnownSeq>(ParsedFile&, int, const TypeEnv&, int)> knownSeqOfExpr =
+            [&](ParsedFile& pf, int idx, const TypeEnv& env, int fid) -> std::optional<KnownSeq> {
+                if (idx < 0 || idx >= (int)pf.exprs.size()) return std::nullopt;
+                const Expr& e = pf.exprs[(size_t)idx];
+                const auto fromBytes = [](const std::string& t) -> std::optional<KnownSeq> {
+                    if (t.size() > (size_t)(1 << 20)) return std::nullopt;
+                    KnownSeq ks;
+                    ks.lo = 0;
+                    ks.hi = (long long)t.size() - 1;
+                    ks.hasBytes = true;
+                    ks.bytes.assign(t.begin(), t.end());
+                    return ks;
+                };
+                switch (e.kind) {
+                    case ExprKind::Literal:
+                        if (e.basicKind == BasicKind::String || e.basicKind == BasicKind::Bytes) return fromBytes(e.textValue);
+                        return std::nullopt;
+                    case ExprKind::Name:
+                    case ExprKind::DotIndex: {
+                        const std::string key = keyOfExpr(e, fid);
+                        if (key.empty()) return std::nullopt;
+                        const auto it = env.seqs.find(key);
+                        return it == env.seqs.end() ? std::nullopt : std::optional<KnownSeq>(it->second);
+                    }
+                    case ExprKind::Tuple: {
+                        KnownSeq ks;
+                        ks.lo = 0;
+                        ks.hi = (long long)e.args.size() - 1;
+                        return ks;
+                    }
+                    case ExprKind::Call: {
+                        if (e.parts.size() != 1 || e.args.empty()) return std::nullopt;
+                        const std::string& fn = e.parts[0];
+                        if (fn == "str") return knownSeqOfExpr(pf, e.args[0], env, fid);
+                        if (fn != "bytes") return std::nullopt;
+                        const Expr& ae = pf.exprs[(size_t)e.args[0]];
+                        if (ae.kind == ExprKind::Literal && ae.basicKind == BasicKind::String) return fromBytes(ae.textValue);
+                        long long n = 0;
+                        if (parseLitInt(ae, n) && n >= 0 && n <= (1 << 20)) {
+                            KnownSeq ks;
+                            ks.lo = 0;
+                            ks.hi = n - 1;
+                            ks.hasBytes = true;
+                            ks.bytes.assign((size_t)n, 0);
+                            return ks;
+                        }
+                        return knownSeqOfExpr(pf, e.args[0], env, fid);
+                    }
+                    default:
+                        return std::nullopt;
+                }
+            };
 
         // ---- 调用目标按签名精化（在 resolveFunctions 按名解析之后）：参数个数/具名/方向 ----
         const auto matchSignature = [](const FunctionDecl& fn, const std::vector<std::string>& argNames,
@@ -477,8 +567,6 @@ namespace rp::modules {
             const std::string ln = nameOf(L), rn = nameOf(R);
             if (!ln.empty() && laSize > 1) throw Error(loc, ln + " 可能是 " + ta);
             if (!rn.empty() && rbSize > 1) throw Error(loc, rn + " 可能是 " + tb);
-            if (!ln.empty()) throw Error(loc, ln + " 可能是 " + ta);
-            if (!rn.empty()) throw Error(loc, rn + " 可能是 " + tb);
             throw Error(loc, "类型不同");
         };
         const std::function<TypeSet(BinOpX, const TypeSet&, const TypeSet&, const Expr*, const Expr*, const Location&)> checkPairs =
@@ -528,13 +616,23 @@ namespace rp::modules {
             switch (e.kind) {
                 case ExprKind::Name: {
                     const std::string key = keyOfExpr(e, fid);
-                    if (!key.empty()) env[key] = valueSet;
+                    if (!key.empty()) {
+                        env[key] = valueSet;
+                        const std::optional<KnownSeq> ks = valueExprIdx >= 0
+                            ? knownSeqOfExpr(pf, valueExprIdx, env, fid) : std::nullopt;
+                        if (ks) env.seqs[key] = *ks; else env.seqs.erase(key);
+                    }
                     break;
                 }
                 case ExprKind::DotIndex:
                     if (e.bindKind != VarBinding::Unresolved) {
                         const std::string key = keyOfExpr(e, fid);
-                        if (!key.empty()) env[key] = valueSet;
+                        if (!key.empty()) {
+                            env[key] = valueSet;
+                            const std::optional<KnownSeq> ks = valueExprIdx >= 0
+                                ? knownSeqOfExpr(pf, valueExprIdx, env, fid) : std::nullopt;
+                            if (ks) env.seqs[key] = *ks; else env.seqs.erase(key);
+                        }
                     } else {
                         (void)checkExpr(pf, idx, env, fid, true);
                     }
@@ -558,6 +656,44 @@ namespace rp::modules {
                             throw Error(e.location, "类型不同");
                         }
                     }
+                    // 已知序列的基是名字时按补 0 语义更新范围/内容（字面量下标与值才可决定）
+                    if (e.a >= 0 && e.a < (int)pf.exprs.size()) {
+                        const Expr& be = pf.exprs[(size_t)e.a];
+                        if (be.kind == ExprKind::Name || be.kind == ExprKind::DotIndex) {
+                            const std::string key = keyOfExpr(be, fid);
+                            const auto sit = key.empty() ? env.seqs.end() : env.seqs.find(key);
+                            if (sit != env.seqs.end()) {
+                                long long lit = 0;
+                                const bool idxLit = e.b >= 0 && e.b < (int)pf.exprs.size() &&
+                                                    parseLitInt(pf.exprs[(size_t)e.b], lit);
+                                if (!idxLit) {
+                                    env.seqs.erase(sit);
+                                } else {
+                                    KnownSeq& sq = sit->second;
+                                    const long long oldLo = sq.lo;
+                                    sq.lo = std::min(sq.lo, lit);
+                                    sq.hi = std::max(sq.hi, lit);
+                                    if (sq.hi - sq.lo > (1 << 20)) {
+                                        env.seqs.erase(sit);
+                                    } else if (sq.hasBytes) {
+                                        std::vector<unsigned char> nb((size_t)(sq.hi - sq.lo + 1), 0);
+                                        for (size_t i2 = 0; i2 < sq.bytes.size(); ++i2)
+                                            nb[(size_t)(oldLo - sq.lo) + i2] = sq.bytes[i2];
+                                        long long bv = -1;
+                                        const bool valLit = valueExprIdx >= 0 && valueExprIdx < (int)pf.exprs.size() &&
+                                                            parseLitInt(pf.exprs[(size_t)valueExprIdx], bv) && bv >= 0 && bv <= 255;
+                                        if (valLit) {
+                                            nb[(size_t)(lit - sq.lo)] = (unsigned char)bv;
+                                            sq.bytes = std::move(nb);
+                                        } else {
+                                            sq.hasBytes = false;
+                                            sq.bytes.clear();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     break;
                 }
                 case ExprKind::Tuple:
@@ -574,8 +710,13 @@ namespace rp::modules {
             Expr& t = pf.exprs[(size_t)tIdx];
             if (t.kind == ExprKind::Tuple) {
                 const std::vector<TypeSet> elems = valueElemSets(pf, vExprIdx);
-                for (size_t i = 0; i < t.args.size(); ++i)
-                    checkTarget(pf, t.args[i], env, fid, i < elems.size() ? elems[i] : TypeSet{}, vExprIdx);
+                for (size_t i = 0; i < t.args.size(); ++i) {
+                    const int evIdx = (vExprIdx >= 0 && vExprIdx < (int)pf.exprs.size() &&
+                                       pf.exprs[(size_t)vExprIdx].kind == ExprKind::Tuple &&
+                                       i < pf.exprs[(size_t)vExprIdx].args.size())
+                        ? pf.exprs[(size_t)vExprIdx].args[i] : -1;
+                    checkTarget(pf, t.args[i], env, fid, i < elems.size() ? elems[i] : TypeSet{}, evIdx);
+                }
             } else {
                 checkTarget(pf, tIdx, env, fid, vset, vExprIdx);
             }
@@ -618,6 +759,14 @@ namespace rp::modules {
                     const TypeSet is = checkExpr(pf, e.b, env, fid, true);
                     for (const std::string& m : is)
                         if (!isIntType(m)) throw Error(e.location, "类型不同");
+                    {
+                        long long lit = 0;
+                        if (e.b >= 0 && e.b < (int)pf.exprs.size() && parseLitInt(pf.exprs[(size_t)e.b], lit)) {
+                            const std::optional<KnownSeq> ks = e.a >= 0 ? knownSeqOfExpr(pf, e.a, env, fid) : std::nullopt;
+                            if (ks && (lit < ks->lo || lit > ks->hi))
+                                throw Error(pf.exprs[(size_t)e.b].location, "下标超出范围");
+                        }
+                    }
                     const Expr& base = e.a >= 0 && e.a < (int)pf.exprs.size() ? pf.exprs[(size_t)e.a] : e;
                     for (const std::string& m : bs) {
                         const TKind k = parseTypeName(m).kind;
@@ -885,7 +1034,13 @@ namespace rp::modules {
                                 const Expr& ae = pf.exprs[(size_t)e.args[0]];
                                 if (ae.kind == ExprKind::Literal && ae.basicKind == BasicKind::Bytes && !validUtf8(ae.textValue))
                                     throw Error(e.location, "不是 UTF-8");
-                                (void)as;
+                                {
+                                    const std::optional<KnownSeq> ks = knownSeqOfExpr(pf, e.args[0], env, fid);
+                                    if (ks && ks->hasBytes && !as.empty() &&
+                                        std::find(as.begin(), as.end(), "bytes") != as.end() &&
+                                        !validUtf8(std::string(ks->bytes.begin(), ks->bytes.end())))
+                                        throw Error(e.location, "不是 UTF-8");
+                                }
                                 return setOf1("string");
                             }
                             if (last == "type") {
@@ -1012,6 +1167,7 @@ namespace rp::modules {
                                          vs.binding == VarBinding::InitLocal)) {
                                         ae.movedFrom = true;
                                         env[keyOfExpr(ae, fid)] = setOf1("none");
+                                        env.seqs.erase(keyOfExpr(ae, fid));
                                         break;
                                     }
                                 }
@@ -1061,7 +1217,29 @@ namespace rp::modules {
             if (vs.clearValue) vset = setOf1("none");
             if (vs.form == VarForm::ImportBind || vs.form == VarForm::ExternDecl) return;
             const std::string key = keyOfVarLhs(vs, fid);
-            if (!key.empty()) env[key] = vset;
+            if (!key.empty()) {
+                env[key] = vset;
+                std::optional<KnownSeq> ks;
+                if (vs.clearValue) {
+                    ks = std::nullopt;
+                } else if (vs.valueKind == VarValueKind::BasicLit &&
+                           (vs.basicKind == BasicKind::String || vs.basicKind == BasicKind::Bytes) &&
+                           vs.textValue.size() <= (size_t)(1 << 20)) {
+                    KnownSeq sq;
+                    sq.lo = 0;
+                    sq.hi = (long long)vs.textValue.size() - 1;
+                    sq.hasBytes = true;
+                    sq.bytes.assign(vs.textValue.begin(), vs.textValue.end());
+                    ks = sq;
+                } else if (vs.valueKind == VarValueKind::Ref) {
+                    const std::string vk = keyOfVarValue(vs, fid);
+                    const auto it = vk.empty() ? env.seqs.end() : env.seqs.find(vk);
+                    if (it != env.seqs.end()) ks = it->second;
+                } else if (vs.valueKind == VarValueKind::Expr && vs.exprIndex >= 0) {
+                    ks = knownSeqOfExpr(pf, vs.exprIndex, env, fid);
+                }
+                if (ks) env.seqs[key] = *ks; else env.seqs.erase(key);
+            }
         };
 
         // ---- 类型守卫：type(a)=="T" / type(a)!="T"（第 2 篇）----
@@ -1209,8 +1387,8 @@ namespace rp::modules {
                             ends.push_back(std::move(elseBase));
                             break;
                         }
-                        TypeEnv merged;
-                        for (const TypeEnv& e2 : ends) mergeEnvInto(merged, e2);
+                        TypeEnv merged = ends.empty() ? TypeEnv{} : ends[0];
+                        for (size_t ei2 = 1; ei2 < ends.size(); ++ei2) mergeEnvInto(merged, ends[ei2]);
                         env = std::move(merged);
                         break;
                     }
@@ -1266,8 +1444,8 @@ namespace rp::modules {
                             if (cs2.begin >= 0) checkStmtList(pf, cs2.begin, cs2.end, caseEnv, ctx);
                             ends.push_back(std::move(caseEnv));
                         }
-                        TypeEnv merged;
-                        for (const TypeEnv& e2 : ends) mergeEnvInto(merged, e2);
+                        TypeEnv merged = ends.empty() ? TypeEnv{} : ends[0];
+                        for (size_t ei2 = 1; ei2 < ends.size(); ++ei2) mergeEnvInto(merged, ends[ei2]);
                         env = std::move(merged);
                         break;
                     }
