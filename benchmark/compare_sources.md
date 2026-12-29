@@ -18,7 +18,7 @@ C++ 静态型（编译运行的 prog.cpp）、C++ variant 型（动态型对照�
 
 1. fn 系列、`simple_count`、`nested_loop`、`dyn_overwrite`：两侧在 -O2 下均被编译器大幅折叠（RP 1ms 级数 ≈ 启动开销），比值仅作参考，真实长循环以 int_loop、float_loop、str_repeat_temp、str_concat_var、bool_loop 为准。
 2. `bool_loop` 残余差距（约 1.1x）为格子布局宽（tag+128 位载荷整格读写）对纯标量全局的逐项开销，非标签判定开销。
-3. `str_repeat_temp`、`str_concat_var` 镜像已按语言特性（普通变量字符串栈存储）写；当前编译器仍为其走堆分配（`rt.repeat`/拼接 malloc 且不回收），修编译器前此二例比值反映实现差距，不反映语言成本。
+3. `str_repeat_temp`、`str_concat_var`、`str_concat_lit_loop` 镜像已按语言特性（普通变量字符串栈存储）写；当前编译器仍为其走堆分配（拼接/重复 `malloc` 新缓冲），但缓冲已带头部引用计数、覆写时递减回收（不再无界泄漏）。栈存储本体的实现仍是已知差距，此几例比值反映实现差距，不反映语言成本。
 
 ## int_loop
 
@@ -739,6 +739,64 @@ int main(){
 ### C++ variant 型
 （无）
 
+## bytes_write_loop
+
+### RP
+```rp
+b=bytes("abc")
+n=1000000
+c=0
+while n>0{
+n↓
+b[n%3]↑
+c↑(b[n%3])
+}
+print c
+```
+
+### C++ 静态型
+```cpp
+#include <cstdio>
+unsigned char GB[3]={97,98,99}; long long GN, GC;
+int main(){
+ GN=1000000; GC=0;
+ while(GN>0){ GN-=1; GB[GN%3]++; GC+=GB[GN%3]; }
+ std::printf("%lld\n",GC); return 0;}
+```
+
+### C++ variant 型
+（无）
+
+## str_concat_lit_loop
+
+### RP
+```rp
+s="abcdefghij"
+n=1000000
+c=0
+while n>0{
+n↓
+u=s+"klmnopqrst"
+c↑ord(u[n%20])
+}
+print c
+```
+
+### C++ 静态型
+```cpp
+#include <cstdio>
+#include <cstring>
+struct StrT{const char*p; unsigned long long n;};
+StrT GS; char GU[20]; long long GN, GC;
+int main(){
+ GS={"abcdefghij",10}; GN=1000000; GC=0;
+ while(GN>0){ GN-=1; std::memcpy(GU,GS.p,GS.n); std::memcpy(GU+GS.n,"klmnopqrst",10); GC+=(unsigned char)GU[GN%20]; }
+ std::printf("%lld\n",GC); return 0;}
+```
+
+### C++ variant 型
+（无）
+
 ## bool_ops_loop
 
 ### RP
@@ -767,3 +825,4 @@ int main(){
 
 ### C++ variant 型
 （无）
+

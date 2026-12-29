@@ -997,4 +997,22 @@ exe_out_case('fn-arg-bytes-copy-semantics',
              {'m.rp': 'b=bytes("abc")\nf v ↓{v[0]=9\nprint v[0]}\nf(b)\nprint b[0]\n'},
              ['m.rp'], '9\n97\n')
 
+# 自有字符串所有权：覆写源格、元组持有与 delete 后别名值完好（引用计数增减不误释放）
+exe_out_case('str-owner-alias-overwrite',
+             {'m.rp': 's="ab"↑3\nu=s\ns="cd"↑2\nprint u\nprint s\nn=7\nt=@s,n@\ns="zz"↑2\nprint t[0]\nprint t[1]\ndelete s\nprint u\n'},
+             ['m.rp'], 'abababab\ncdcdcd\ncdcdcd\n7\nabababab\n')
+exe_out_case('str-owner-loop-checksum',
+             {'m.rp': 'c=0\nn=20000\nk=4\nwhile n>0{\nn↓\ns="ab"↑k\nu=s\nc↑ord(s[n%8])\nc↑ord(u[n%8])\n}\nprint c\n'},
+             ['m.rp'], '3900000\n')
+exe_out_case('str-delete-alias-literal',
+             {'m.rp': 's="ab"↑2\nu=s\ndelete s\nprint u\nw="lit"\nv=w\ndelete w\nprint v\nprint "ok"\n'},
+             ['m.rp'], 'ababab\nlit\nok\n')
+exe_out_case('fn-arg-string-value',
+             {'m.rp': 's="ab"↑2\nf v ↓{print v}\nf(s)\ns="zz"↑2\nprint s\n'},
+             ['m.rp'], 'ababab\nzzzzzz\n')
+# 静态 bytes 下标写（含循环内动态下标）：原地写与越界增长语义不变
+exe_out_case('bytes-index-write-loop',
+             {'m.rp': 'b=bytes("abc")\nb[0]↑\nprint b[0]\nprint b[1]\nn=3\nwhile n>0{\nn↓\nb[n%3]↑\nprint b[0]+b[1]+b[2]\n}\n'},
+             ['m.rp'], '98\n98\n296\n297\n298\n')
+
 print(f'TOTAL {sum(results)}/{len(results)} ALL_OK={all(results)}')

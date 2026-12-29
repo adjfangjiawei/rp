@@ -166,6 +166,18 @@ CASES = {
         '#include <cstdio>\ndouble GX; long long GN;\nint main(){\n GX=2.0; GN=1000000;\n while(GN>0){ GX*=2.0; GX/=2.0; GX+=0.5; GN-=1; }\n std::printf("%.1f\\n",GX); return 0;}\n',
         None,
     ),
+    # 静态 bytes 下标写循环：b[n%3]↑ 原地自增 + 读回累加（写后内容决定输出，核心工作不可消除）
+    "bytes_write_loop": (
+        'b=bytes("abc")\nn=1000000\nc=0\nwhile n>0{\nn↓\nb[n%3]↑\nc↑(b[n%3])\n}\nprint c\n',
+        '#include <cstdio>\nunsigned char GB[3]={97,98,99}; long long GN, GC;\nint main(){\n GN=1000000; GC=0;\n while(GN>0){ GN-=1; GB[GN%3]++; GC+=GB[GN%3]; }\n std::printf("%lld\\n",GC); return 0;}\n',
+        None,
+    ),
+    # 变量串与字面量拼接：每轮新分配 20 字节并读回字节累加（口径同 str_concat_var）
+    "str_concat_lit_loop": (
+        's="abcdefghij"\nn=1000000\nc=0\nwhile n>0{\nn↓\nu=s+"klmnopqrst"\nc↑ord(u[n%20])\n}\nprint c\n',
+        '#include <cstdio>\n#include <cstring>\nstruct StrT{const char*p; unsigned long long n;};\nStrT GS; char GU[20]; long long GN, GC;\nint main(){\n GS={"abcdefghij",10}; GN=1000000; GC=0;\n while(GN>0){ GN-=1; std::memcpy(GU,GS.p,GS.n); std::memcpy(GU+GS.n,"klmnopqrst",10); GC+=(unsigned char)GU[GN%20]; }\n std::printf("%lld\\n",GC); return 0;}\n',
+        None,
+    ),
     # bool 逻辑循环：b 每轮取反，if b||false 计数（静态 bool 直取标签）。
     "bool_ops_loop": (
         'b=true\nn=2000000\nc=0\nwhile n>0{\nif b||false{\nc↑}\nb=!b\nn↓\n}\nprint c\n',
