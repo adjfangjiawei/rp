@@ -268,7 +268,7 @@ scan_case('member-diamond-conflict', {
     'm.rp': 'module M{↑import A.x\n↑import B.x}\n',
     'main.rp': 'import M\n'}, ['main.rp', 'm.rp', 'a.rp', 'b.rp'], 1, '冲突')
 scan_case('extern-missing-outer', {'m.rp': 'module M{↑f{extern a\na=true}}\n', 'main.rp': 'import M\n'},
-          ['main.rp', 'm.rp'], 1, '找不到外层变量')
+          ['main.rp', 'm.rp'], 1, 'extern 的对象不存在')
 scan_case('extern-at-top', {'m.rp': 'module M{extern a}\n', 'main.rp': 'import M\n'},
           ['main.rp', 'm.rp'], 1, 'extern 只能在函数体内')
 scan_case('dotted-unexported', {'m.rp': 'module M{a:=true}\n', 'main.rp': 'import M\nx=M.a\n'},

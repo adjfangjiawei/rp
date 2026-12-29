@@ -227,6 +227,9 @@ namespace rp::modules {
         // 函数体内 import 的绑定：(直接所在函数, 绑定名) -> 目标（模块值或单个函数）；只在本函数有效，
         // 函数内顺序换绑直接覆盖（Variables 的 ImportBind 语句为变量成员另行绑定单元）。
         std::map<std::pair<int, std::string>, Binding> funcBindings;
+        // 变量成员导入登记：(导入所在段落, 目标点分路径) -> 源作用域键。成员导入不建模块绑定，
+        // import p.a 后限定名 p.a 读变量时 dottedScope 据此直达（旧口径恒报“还没有导入”）。
+        std::map<std::pair<std::string, std::string>, std::string> memberVarScopes;
     };
 
 }  // namespace rp::modules

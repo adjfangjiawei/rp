@@ -634,10 +634,47 @@ namespace rp::modules {
                     bool isFileModule = false;
                     int fileModuleId = -1;
                     bool insideChain = false;  // 调用段落在目标模块内（同模块或其祖先段落用子模块）：免导出链
-                    if (binding && binding->isFunction) {
-                        throw Error(call.location, "'" + call.parts[0] + "' 是函数，不能接路径调用");
+                    // 成员导入过的函数（import p.面积 后写 p.面积()）：模块名本身无绑定、只有成员绑定
+                    // （键为 {段落, 成员名}），先查它并核对目标函数确属本调用路径的模块，命中即定论
+                    // （成员存在且公有在导入完成时已验）；核对不上按未导入继续走下面导出链。
+                    bool viaMember = false;
+                    if (!binding) {
+                        const Binding* mb = file.bindings.find({call.segment, fname});
+                        Binding mfuncBind;
+                        bool hasMFuncBind = false;
+                        if (!mb && call.enclosingFunc >= 0) {
+                            for (int anc = call.enclosingFunc; anc >= 0 && anc < (int)callerParsed.functions.size();) {
+                                const auto fit = file.funcBindings.find({anc, fname});
+                                if (fit != file.funcBindings.end()) { mfuncBind = fit->second; hasMFuncBind = true; break; }
+                                anc = callerParsed.functions[(size_t)anc].parentFunc;
+                            }
+                            if (hasMFuncBind) mb = &mfuncBind;
+                        }
+                        if (mb && mb->isFunction && mb->fileId >= 0 && mb->funcIndex >= 0) {
+                            const FunctionDecl& tf = resolvedFiles.at(filePaths_[(size_t)mb->fileId]).parsed.functions[(size_t)mb->funcIndex];
+                            const std::vector<std::string> modParts(call.parts.begin(), call.parts.end() - 1);
+                            const std::string modJoined = joinParts(modParts, modParts.size());
+                            const bool belongs = tf.segment == modJoined ||
+                                (tf.segment.empty() && call.parts.size() == 2 &&
+                                 resolvedFiles.at(filePaths_[(size_t)mb->fileId]).parsed.stem == call.parts[0]);
+                            if (belongs) {
+                                outFile = mb->fileId;
+                                outFunc = mb->funcIndex;
+                                viaMember = true;
+                            }
+                        }
                     }
-                    if (binding && binding->named) {
+                    if (!viaMember && !binding) {
+                        // 成员已导入为变量（import p.a 后把 p.a 当函数调用）：直说类型不对，不误报未导入
+                        const std::string joinedAll = joinParts(call.parts, call.parts.size());
+                        if (file.memberVarScopes.count({call.segment, joinedAll}))
+                            throw Error(call.location, "'" + fname + "' 是变量，不是函数，不能这样调用（读取值直接写 " + joinedAll + "）");
+                    }
+                    if (viaMember) {
+                        // 成员导入已定论，免导出链
+                    } else if (binding && binding->isFunction) {
+                        throw Error(call.location, "'" + call.parts[0] + "' 是函数，不能接路径调用");
+                    } else if (binding && binding->named) {
                         globalParts = splitDotted(named_.fullName(binding->nodeIndex));
                         globalParts.insert(globalParts.end(), mid.begin(), mid.end());
                         if (named_.lookup(globalParts) < 0) {
@@ -673,24 +710,26 @@ namespace rp::modules {
                             globalParts = std::move(asGlobal);
                             insideChain = true;
                         } else {
-                            throw Error(call.location, "还没有导入 '" + call.parts[0] + "'，不能使用它的成员");
+                            throw Error(call.location, "还没有导入 '" + call.parts[0] + "'，不能使用它的成员（先 import " + call.parts[0] + " 导入整个模块，或 import " + joinParts(call.parts, call.parts.size()) + " 导入该成员）");
                         }
                     } else {
-                        throw Error(call.location, "还没有导入 '" + call.parts[0] + "'，不能使用它的成员");
+                        throw Error(call.location, "还没有导入 '" + call.parts[0] + "'，不能使用它的成员（先 import " + call.parts[0] + " 导入整个模块，或 import " + joinParts(call.parts, call.parts.size()) + " 导入该成员）");
                     }
-                    const std::string moduleKey = isFileModule ? std::string{} : joinParts(globalParts, globalParts.size());
-                    if (!findInModule(moduleKey, isFileModule, fileModuleId, fname, outFile, outFunc)) {
-                        throw Error(call.location, "模块 '" + (isFileModule ? call.parts[0] : moduleKey) + "' 中没有函数 '" + fname + "'");
-                    }
-                    const FunctionDecl& target = resolvedFiles.at(filePaths_[(size_t)outFile]).parsed.functions[(size_t)outFunc];
-                    const bool sameOrAncestorModule =
-                        !call.segment.empty() && !isFileModule &&
-                        (moduleKey == call.segment || (moduleKey.size() > call.segment.size() &&
-                                                       moduleKey.compare(0, call.segment.size(), call.segment) == 0 &&
-                                                       moduleKey[call.segment.size()] == '.'));
-                    if (!target.exported && !insideChain && !sameOrAncestorModule) {
-                        throw Error(call.location, "模块 '" + (isFileModule ? call.parts[0] : moduleKey) + "' 中没有公有的函数 '" + fname +
-                                                       "'（声明在 " + describeLocation(target.location) + "），不能调用");
+                    if (!viaMember) {
+                        const std::string moduleKey = isFileModule ? std::string{} : joinParts(globalParts, globalParts.size());
+                        if (!findInModule(moduleKey, isFileModule, fileModuleId, fname, outFile, outFunc)) {
+                            throw Error(call.location, "模块 '" + (isFileModule ? call.parts[0] : moduleKey) + "' 中没有函数 '" + fname + "'");
+                        }
+                        const FunctionDecl& target = resolvedFiles.at(filePaths_[(size_t)outFile]).parsed.functions[(size_t)outFunc];
+                        const bool sameOrAncestorModule =
+                            !call.segment.empty() && !isFileModule &&
+                            (moduleKey == call.segment || (moduleKey.size() > call.segment.size() &&
+                                                           moduleKey.compare(0, call.segment.size(), call.segment) == 0 &&
+                                                           moduleKey[call.segment.size()] == '.'));
+                        if (!target.exported && !insideChain && !sameOrAncestorModule) {
+                            throw Error(call.location, "模块 '" + (isFileModule ? call.parts[0] : moduleKey) + "' 中没有公有的函数 '" + fname +
+                                                           "'（声明在 " + describeLocation(target.location) + "），不能调用");
+                        }
                     }
                 } else {
                     // ---- 裸名调用：内层函数作用域 -> 段落作用域 -> 本文件顶层 -> 函数导入绑定 ----
@@ -739,8 +778,11 @@ namespace rp::modules {
                     if (!found) {
                         if (call.enclosingFunc < 0) {
                             // 顶层/段落顶层只认得出的形态：无登记函数的裸名仍按骨架口径拒绝
-                            throw Error(call.location, "文件里只能有 import、unimport、module、函数定义和无参函数调用");
+                            throw Error(call.location, "裸名 '" + fname + "' 未定义为函数、也未导入（文件里只能有 import、unimport、module、函数定义和无参函数调用）");
                         }
+                        // 带括号的调用不可能是变量读：函数不存在必须编译期报错（裸名无括号仍按变量读回退，不判定）
+                        if (call.paren)
+                            throw Error(call.location, "函数 '" + fname + "' 不存在（未定义或未导入），不能调用");
                         continue;  // 函数体内未登记裸名不判定（第 3 条）
                     }
                     if (!call.paren && viaLocal && outFile == fid) {
@@ -753,6 +795,18 @@ namespace rp::modules {
                 }
                 call.targetFile = outFile;
                 call.targetFunc = outFunc;
+                if (!call.paren && outFile >= 0 && outFunc >= 0) {
+                    // 无括号裸调用到带必填参数的函数：指明要写括号传参（旧口径无此校验、错误落到代码生成）
+                    const FunctionDecl& tf2 = resolvedFiles.at(filePaths_[(size_t)outFile]).parsed.functions[(size_t)outFunc];
+                    int required = 0;
+                    for (const FuncParam& pm : tf2.params)
+                        if (!pm.output && !pm.hasDefault) ++required;
+                    if (required > call.argCount) {
+                        const std::string joined = joinParts(call.parts, call.parts.size());
+                        throw Error(call.location, "函数 '" + joined + "' 需要 " + std::to_string(required) +
+                                                       " 个参数，裸名调用不能省略括号，请写 " + joined + "(...) 并传入实参");
+                    }
+                }
             }
         }
     }

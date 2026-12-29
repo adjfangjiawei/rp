@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <map>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -2640,6 +2641,41 @@ apply:
             std::string retLabel;   // 当前函数统一出口标号（单独 ↑ 返回语句跳转至此）
             std::unordered_map<std::string, std::string> privPtrByBase;    // 专有格基符号 -> 当前份槽指针 SSA
             std::unordered_map<std::string, std::string> privInitByBase;   // 专有格基符号 -> 当前份初始化标志指针 SSA
+            // 本文件辅助索引（按 pf 指针缓存，默认值发射会临时切换 pf）：专有格名按 encFunc 分桶 +
+            // introLocals 首命中表。原 setupPrivSlots/emitWhile 每（函数/循环）全表扫 pf->variables/exprs，
+            // 单文件 O(F·(V+E))；索引建一次后每查 O(1)/O(log n)，内容与原扫描逐项等价（桶序=表序、去重口径不变）。
+            struct AuxIndex {
+                std::unordered_map<int, std::vector<std::string>> privNamesByEnc;
+                std::map<std::pair<int, std::string>, int> introLocalByKey;  // (enc,name) -> 首个匹配变量下标
+            };
+            std::unordered_map<const ParsedFile*, AuxIndex> auxByPf;
+            const AuxIndex& auxIndex() {
+                const auto found = auxByPf.find(pf);
+                if (found != auxByPf.end()) return found->second;
+                AuxIndex idx;
+                if (pf) {
+                    std::unordered_map<int, std::unordered_set<std::string>> seenByEnc;
+                    const auto addName = [&](int enc, const std::string& nm) {
+                        if (nm.empty()) return;
+                        if (seenByEnc[enc].insert(nm).second) idx.privNamesByEnc[enc].push_back(nm);
+                    };
+                    for (int vi = 0; vi < (int)pf->variables.size(); ++vi) {
+                        const VarStmt& vs = pf->variables[(size_t)vi];
+                        if (vs.binding == VarBinding::PrivateGlobal) {
+                            addName(vs.enclosingFunc, vs.name);
+                            addName(vs.enclosingFunc, vs.cellName);
+                        }
+                        if (vs.slot >= 0 && isLocalish(vs.binding))
+                            idx.introLocalByKey.emplace(std::make_pair(vs.enclosingFunc, vs.name), vi);
+                    }
+                    for (const Expr& e : pf->exprs)
+                        if (e.bindKind == VarBinding::PrivateGlobal) {
+                            addName(e.encFunc, e.bindCellName);
+                            if (!e.parts.empty()) addName(e.encFunc, e.parts.back());
+                        }
+                }
+                return auxByPf.emplace(pf, std::move(idx)).first->second;
+            }
 
             const std::string& symOf(int fid, int fi) {
                 const long long key = ((long long)fid << 32) | (unsigned int)(fi + 1);
@@ -2774,20 +2810,9 @@ apply:
                 privPtrByBase.clear();
                 privInitByBase.clear();
                 if (!fn || encFunc < 0 || !pf || !pf->hasExprLayer()) return;
-                std::vector<std::string> names;
-                const auto addName = [&](const std::string& nm) {
-                    if (!nm.empty() && std::find(names.begin(), names.end(), nm) == names.end()) names.push_back(nm);
-                };
-                for (const VarStmt& vs : pf->variables)
-                    if (vs.enclosingFunc == encFunc && vs.binding == VarBinding::PrivateGlobal) {
-                        addName(vs.name);
-                        addName(vs.cellName);
-                    }
-                for (const Expr& e : pf->exprs)
-                    if (e.encFunc == encFunc && e.bindKind == VarBinding::PrivateGlobal) {
-                        addName(e.bindCellName);
-                        if (!e.parts.empty()) addName(e.parts.back());
-                    }
+                const AuxIndex& aux = auxIndex();
+                const auto nit = aux.privNamesByEnc.find(encFunc);
+                std::vector<std::string> names = nit == aux.privNamesByEnc.end() ? std::vector<std::string>{} : nit->second;
                 if (names.empty()) return;
                 const std::vector<std::vector<std::string>>& keys = keysFor(fileId, encFunc);
                 const int nk = (int)keys.size();
@@ -3698,12 +3723,12 @@ apply:
             void emitWhile(const Stmt& s) {
                 copyInShadows(s);
                 emitStmtRange(s.initBegin, s.initEnd);
-                for (const std::string& nm : s.introLocals) {
-                    for (const VarStmt& vs : pf->variables) {
-                        if (vs.enclosingFunc == s.enclosingFunc && vs.name == nm && vs.slot >= 0 && isLocalish(vs.binding)) {
-                            storeTo(slotAt(vs.slot), noneVal());
-                            break;
-                        }
+                {
+                    const AuxIndex& aux = auxIndex();
+                    for (const std::string& nm : s.introLocals) {
+                        const auto iit = aux.introLocalByKey.find(std::make_pair(s.enclosingFunc, nm));
+                        if (iit != aux.introLocalByKey.end())
+                            storeTo(slotAt(pf->variables[(size_t)iit->second].slot), noneVal());
                     }
                 }
                 const bool isRange = s.rangeEnds.size() >= 2 && !s.rangeDirs.empty();
@@ -3837,10 +3862,14 @@ apply:
 
         inline void Emitter::emitStmtRange(int b, int e) {
             if (b < 0) return;
-            for (int i = b; i < e && i < (int)pf->stmts.size(); ++i) {
-                if (i < (int)stmtDone.size() && stmtDone[(size_t)i]) continue;
-                if (i < (int)stmtDone.size()) stmtDone[(size_t)i] = 1;
-                emitStmt(pf->stmts[(size_t)i]);
+            // 直接子节点迭代：嵌套语句由父语句发射负责，扁平逐个访问随深度指数重复（stmtDone 守卫仍保留）
+            for (int i = b; i < e && i < (int)pf->stmts.size();) {
+                const int nx = rp::modules::stmtSpanEnd(pf->stmts, i);
+                if (!(i < (int)stmtDone.size() && stmtDone[(size_t)i])) {
+                    if (i < (int)stmtDone.size()) stmtDone[(size_t)i] = 1;
+                    emitStmt(pf->stmts[(size_t)i]);
+                }
+                i = nx > i ? nx : i + 1;
             }
         }
 

@@ -143,12 +143,14 @@ def main():
         'm.rp': 'module M{g{} f{M.g()}}\n'}, ['m.rp'], 0)
     scan_case('body-unresolved-nojudge', {
         'm.rp': 'f{unknown\nprint x}\n'}, ['m.rp'], 0)
-    scan_case('body-stmt-ignored', {
-        'm.rp': 'f{zzz(9) print 1}\n'}, ['m.rp'], 0)
+    scan_case('body-paren-unresolved-error', {
+        'm.rp': 'f{zzz(9) print 1}\n'}, ['m.rp'], 1, '不存在（未定义或未导入）')
+    scan_case('body-unknown-paren-func-error', {
+        'm.rp': 'module p{\n ↑ global a=10\n ↑ 面积{\n global extern a\n print a\n 未知函数()\n }\n}\nimport p\np.面积()\nprint p.a\np.a="你好"\np.面积()\n'}, ['m.rp'], 1, "函数 '未知函数' 不存在")
     scan_case('body-var-basic-value', {
         'm.rp': 'f{a=1}\n'}, ['m.rp'], 0)
-    scan_case('body-cross-segment-unregistered-nojudge', {
-        'm.rp': 'module A{f{}}\nmodule B{g{f()}}\n'}, ['m.rp'], 0)
+    scan_case('body-cross-segment-unregistered-error', {
+        'm.rp': 'module A{f{}}\nmodule B{g{f()}}\n'}, ['m.rp'], 1, '不存在（未定义或未导入）')
 
     # ---- 扫描反例 ----
     scan_case('dup-same-file', {'m.rp': 'f{}\nf{}\n'}, ['m.rp'], 1, '已定义')

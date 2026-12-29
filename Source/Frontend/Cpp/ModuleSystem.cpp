@@ -5,6 +5,10 @@
 #include "Lexer.h"
 #include "Parser.h"
 
+#include <chrono>
+#include <cstdlib>
+#include <iostream>
+
 namespace rp::modules {
 
     std::filesystem::path System::canonical(const std::filesystem::path& path) const {
@@ -302,14 +306,30 @@ namespace rp::modules {
     }
 
     void System::resolve() {
+        // RP_TIMING=1: 分阶段计时打到 stderr（热点分析用，正常运行零开销路径只多一次 getenv 缓存读）
+        static const bool timing = std::getenv("RP_TIMING") != nullptr;
+        using clk = std::chrono::steady_clock;
+        const auto msOf = [](clk::time_point a, clk::time_point b) {
+            return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(b - a).count();
+        };
+        const auto t0 = clk::now();
         try {
             for (const std::filesystem::path& argument : argumentFiles) {
                 resolveFile(argument, {argumentFiles.front().string(), 1, 1});
             }
+            const auto t1 = clk::now();
             checkImportCycles();  // 模块图环检测：处理帧只防重入，文件帧回边是否成环在此按模块全名判定并报告
+            const auto t2 = clk::now();
             resolveFunctions();   // 无参函数校验（#18）：全部文件加载与绑定落实后统一判定
+            const auto t3 = clk::now();
             resolveVariables();   // 变量绑定判定（#20）：处理序与出口/单独 import 三查在 Variables.cpp
+            const auto t4 = clk::now();
             checkExpressions();   // 表达式层静态检查：类型集推断与调用签名精化（ExprCheck.cpp）
+            const auto t5 = clk::now();
+            if (timing)
+                std::cerr << "计时 resolve: load=" << msOf(t0, t1) << "ms cycles=" << msOf(t1, t2)
+                          << "ms functions=" << msOf(t2, t3) << "ms variables=" << msOf(t3, t4)
+                          << "ms exprcheck=" << msOf(t4, t5) << "ms\n";
         } catch (...) {
             persistInterfaceIndex();
             throw;

@@ -148,6 +148,27 @@ namespace rp::modules {
         std::vector<InitShadowInfo> initShadows;  // if/while 初始化影子变量（拷贝入清单）
     };
 
+    // 语句子树跨度右端（不含）：语句表按深度优先扁平排列，直接子节点迭代靠它跳过 stmt i 的全部子树区间；
+    // else-if 链的子树越过 elseEnd 伸向链内各环节的区间，须跟到链尾取最大值
+    inline int stmtSpanEnd(const std::vector<Stmt>& stmts, int i) {
+        int end = i + 1;
+        int cur = i;
+        for (;;) {
+            const Stmt& s = stmts[(size_t)cur];
+            if (s.initEnd > end) end = s.initEnd;
+            if (s.thenEnd > end) end = s.thenEnd;
+            if (s.elseEnd > end) end = s.elseEnd;
+            for (const auto& c : s.cases)
+                if (c.end > end) end = c.end;
+            if (s.kind == StmtKind::IfStmt && s.elseBegin >= 0 && s.elseEnd == s.elseBegin + 1 &&
+                s.elseBegin < (int)stmts.size() && stmts[(size_t)s.elseBegin].kind == StmtKind::IfStmt)
+                cur = s.elseBegin;
+            else
+                break;
+        }
+        return end;
+    }
+
     // 函数参数（第 4 篇）：名字 参数…{ }，↓ 输入、↑ 输出，参数名后可写 =初始值。
     struct FuncParam {
         std::string name;

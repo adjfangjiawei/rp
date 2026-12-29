@@ -167,6 +167,9 @@ namespace rp::modules {
             std::pair<int, int> found{-1, -1};
             if (ownVar(scopeKey, mname) || viaReexports(scopeKey, mname, false, visited, found)) {
                 pending.noBind = true;  // 变量成员：单元绑定由 Variables 的 ImportBind 语句落
+                // 段落级变量成员导入登记：限定名读变量（print p.a）时 dottedScope 直达源作用域
+                if (pending.enclosingFunc < 0)
+                    file.memberVarScopes[{pending.segment, pending.deferredPrefix + "." + mname}] = scopeKey;
             } else {
                 found = ownFunc(scopeKey, mname, true);
                 if (found.first < 0) found = ownFunc(scopeKey, mname, false);
@@ -407,6 +410,9 @@ namespace rp::modules {
             }
             if (hasOwnVarNow) {
                 pending.noBind = true;
+                // 变量成员导入登记（段落级）：限定名读变量（print p.a）时 dottedScope 直达源作用域
+                if (pending.enclosingFunc < 0)
+                    file.memberVarScopes[{pending.segment, prefixDotted + "." + fname}] = prefixScope;
                 pending.targetName = prefixDotted;
                 pending.bindName = request.bindName.empty() ? fname : request.bindName;
                 pending.reexportMember = fname;

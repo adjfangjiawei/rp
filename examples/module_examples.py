@@ -44,6 +44,28 @@ def make_case(suite, results, default_runs):
         print(f"{'OK ' if ok else 'FAIL'} {suite}/{name:34s} rc={rc} {first_err[:120]}")
         return ok
 
+    def run_case(name, files, expect_out, entry='main.rp'):
+        # 编译成可执行程序并真跑，断言 stdout（运行期顺序/输出类例子用）
+        d = base / name
+        d.mkdir(parents=True, exist_ok=True)
+        for fn, txt in files.items():
+            p = d / fn
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(txt)
+        env = dict(os.environ, RP_MODULE_CACHE=str(d / 'cache_run'))
+        p = subprocess.run([RPC, str(d / entry), '-o', str(d / 'prog'), '--no-link-stdlib'],
+                           capture_output=True, text=True, env=env, timeout=120)
+        err = (p.stderr.strip().splitlines() or [''])[0]
+        out = ''
+        if p.returncode == 0:
+            r = subprocess.run([str(d / 'prog')], capture_output=True, text=True, timeout=30)
+            out = r.stdout
+        ok = p.returncode == 0 and out == expect_out
+        results.append(ok)
+        print(f"{'OK ' if ok else 'FAIL'} {suite}/{name:34s} out={out!r:.80s} {err[:80]}")
+        return ok
+
+    case.run = run_case
     return case
 
 
@@ -76,6 +98,101 @@ def suite_module(results):
     case('prio12-跨文件同段不同值', {'主.rp':'import M\n','a.rp':'module M:priority 1{}\n','b.rp':'module M:priority 2{}\n'}, ['主.rp','a.rp','b.rp'], 0)
     case('prio13-同段一带一不带', {'主.rp':'module 一:priority 3{}\nmodule 一{}\n'}, ['主.rp'], 0)
     case('prio14-负号拒绝', {'主.rp':'module 一:priority -1{}\n'}, ['主.rp'], 1, 'priority 后应为数字')
+    # 设计者例子（2026-12-29 批）
+    case.run('user01-模块块顶层书写顺序', {'main.rp':'''module p{ 
+    ↑ 面积 {
+        a = 100
+        print 123
+        print a
+    }
+
+    ↑ a=10
+}
+import p
+
+p.面积()
+print p.a
+'''}, '123\n100\n10\n')
+    case.run('user02-函数内普通读回退外层', {'main.rp':'''module p{ 
+    ↑ a=10
+    ↑ 面积 {
+        print 123
+        print a↑
+    }
+}
+import p
+
+p.面积()
+print p.a
+'''}, '123\n10\n10\n')
+    case.run('user05-冒号强制声明遮蔽extern', {'main.rp':'''module p{ 
+    ↑ global a=10
+    ↑ 面积 {
+        global extern a
+        a:=100
+        print a
+        if random(2)=1{
+            a = "你好"
+        }else{
+            a=true
+        }
+    }
+}
+import p
+
+p.面积()
+print p.a
+p.面积()
+print p.a
+p.面积()
+print p.a
+p.面积()
+print p.a
+'''}, '100\n10\n100\n10\n100\n10\n100\n10\n')
+    case.run('user06-from成员导入', {'main.rp':'''module p{ 
+    ↑ module q{
+        ↑ global a=10
+        ↑ 面积 {
+            global extern a
+            a:=100  a = "你好"
+            print a
+            if random(2)=1{
+                a = "你好"
+            }else{
+                a=true
+            }
+        }
+    }
+}
+import p.q as q
+
+import 面积 from q
+面积()
+'''}, '你好\n')
+    case('user03-顶层语句整段报错', {'main.rp':'''module p{ 
+    global  ↑ global a=10
+    ↑ 面积 {
+        print 123
+        print a↑
+    }
+}
+import p
+
+p.面积()
+print p.a
+'''}, ['main.rp'], 1, "无法解析的语句：'global ↑ global a=10'")
+    case('user07-from直导依赖守卫', {'main.rp':'''module p{ 
+    ↑ module q{
+        ↑ global a=10
+        ↑ 面积 {
+            global extern a
+            print a
+        }
+    }
+}
+import 面积 from p.q
+面积()
+'''}, ['main.rp'], 1, '不能单独 import')
     # 禁令
     case('ban01-导入自己具名', {'a.rp':'module std{import std}\n'}, ['a.rp'], 1, '不能导入自己')
     case('ban02-导入自己子模块', {'a.rp':'module std{↑ module hello{import std.hello}}\n'}, ['a.rp'], 1, '不能导入自己')

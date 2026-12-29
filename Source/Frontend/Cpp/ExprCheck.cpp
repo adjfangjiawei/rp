@@ -6,8 +6,11 @@
 #include "ModuleInternal.h"
 
 #include <algorithm>
+#include <chrono>
+#include <cstdlib>
 #include <functional>
 #include <iostream>
+#include <optional>
 #include <map>
 #include <unordered_set>
 
@@ -225,6 +228,14 @@ namespace rp::modules {
         for (const auto& path : filePaths_)
             if (resolvedFiles.at(path).parsed.hasExprLayer()) anyExpr = true;
         if (!anyExpr) return;
+        // RP_TIMING=1: 本检查分段计时（pre/roots/rounds/warn），热点分析用
+        static const bool timing = std::getenv("RP_TIMING") != nullptr;
+        using clk = std::chrono::steady_clock;
+        const auto msOf = [](clk::time_point a, clk::time_point b) {
+            return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(b - a).count();
+        };
+        const auto tP0 = clk::now();
+        auto tP1 = tP0, tP2 = tP0, tP3 = tP0;
 
         // 编译期可决定的已知序列（字节内容/长度范围）：下标越界读与 str() 非 UTF-8 的编译期判定用。
         // lo=最小逻辑下标（≤0，向左补齐后为负），hi=最大逻辑下标；hasBytes 时 bytes 与 [lo,hi] 对齐。
@@ -241,7 +252,24 @@ namespace rp::modules {
             std::unordered_map<std::string, TypeSet> types;
             std::unordered_map<std::string, KnownSeq> seqs;
             std::unordered_map<std::string, std::string> typeOf;   // 变量 -> 它存的是 type(谁) 的谁的键（守卫隔层追踪）
-            TypeSet& operator[](const std::string& k) { return types[k]; }
+            // 覆盖层：写入只进上三表，读取经回退链（base）看全局格。原实现每函数整表拷贝全局格再合并，
+            // 成本 O(F·全局键数）×轮数；覆盖层使拷贝/合并均为 O(本函数触键数）（global_cross 场景）。
+            const TypeEnv* base = nullptr;
+            std::unordered_set<std::string> deadSeqs;    // 本层已删 base 的键：回退查询须挡住、合并回全局格时须扣除
+            std::unordered_set<std::string> deadTypeOf;
+            TypeSet& operator[](const std::string& k) {
+                auto it = types.find(k);
+                if (it != types.end()) return it->second;
+                if (base) {  // 首触从回退链种入（读改写语义与整表拷贝等价；整表赋值随后覆盖不影响结果）
+                    const TypeEnv* e = base;
+                    while (e) {
+                        const auto bit = e->types.find(k);
+                        if (bit != e->types.end()) return types.emplace(k, bit->second).first->second;
+                        e = e->base;
+                    }
+                }
+                return types[k];
+            }
         };
         std::vector<std::vector<std::vector<TypeSet>>> parTypes(filePaths_.size());
         for (int fid = 0; fid < (int)filePaths_.size(); ++fid) {
@@ -291,33 +319,95 @@ namespace rp::modules {
         };
         const auto envGet = [](const TypeEnv& env, const std::string& key) -> TypeSet {
             if (key.empty()) return {};
-            const auto it = env.types.find(key);
-            return it == env.types.end() ? TypeSet{} : it->second;
+            const TypeEnv* e = &env;
+            while (e) {
+                const auto it = e->types.find(key);
+                if (it != e->types.end()) return it->second;
+                e = e->base;
+            }
+            return {};
         };
         const auto envMemberTotal = [](const TypeEnv& env) {
             size_t n = 0;
             for (const auto& kv : env.types) n += kv.second.size();
             return n;
         };
-        const auto mergeEnvInto = [](TypeEnv& dst, const TypeEnv& src) {
+        // skipLocals=true 时只合并 G/P 全局键入 dst（迭代驱动收尾用）：L 参数/局部键每轮在函数 walk 内重算，
+        // 不入全局格——否则全局格涨到 O(全程序变量数)，每函数“拷贝+合并”使总成本 O(轮数·F·V)（缩放二次项）。
+        // 回退链有效值：本层 own 优先，dead 标记挡住下层，其余顺链而下
+        const auto chainTypeOf = [](const TypeEnv& env, const std::string& key) -> std::optional<std::string> {
+            const TypeEnv* e = &env;
+            while (e) {
+                const auto it = e->typeOf.find(key);
+                if (it != e->typeOf.end()) return it->second;
+                if (e->deadTypeOf.count(key)) return std::nullopt;
+                e = e->base;
+            }
+            return std::nullopt;
+        };
+        const auto chainSeq = [](const TypeEnv& env, const std::string& key) -> std::optional<KnownSeq> {
+            if (key.empty()) return std::nullopt;
+            const TypeEnv* e = &env;
+            while (e) {
+                const auto it = e->seqs.find(key);
+                if (it != e->seqs.end()) return std::optional<KnownSeq>(it->second);
+                if (e->deadSeqs.count(key)) return std::nullopt;
+                e = e->base;
+            }
+            return std::nullopt;
+        };
+        const auto seqErase = [](TypeEnv& env, const std::string& key) {
+            env.seqs.erase(key);
+            if (env.base) env.deadSeqs.insert(key);
+        };
+        const auto typeOfErase = [](TypeEnv& env, const std::string& key) {
+            env.typeOf.erase(key);
+            if (env.base) env.deadTypeOf.insert(key);
+        };
+        // 清除“出处为 val 的全部记录”：本层删，回退层以 dead 标记挡住（原整表拷贝下回退层与本层同表）
+        const auto typeOfEraseValue = [](TypeEnv& env, const std::string& val) {
+            for (auto it = env.typeOf.begin(); it != env.typeOf.end();)
+                it = it->second == val ? env.typeOf.erase(it) : std::next(it);
+            const TypeEnv* e = env.base;
+            while (e) {
+                for (const auto& [k, v] : e->typeOf)
+                    if (v == val) env.deadTypeOf.insert(k);
+                e = e->base;
+            }
+        };
+        const auto mergeEnvInto = [&](TypeEnv& dst, const TypeEnv& src, bool skipLocals = false) {
             for (const auto& [k, v] : src.types) {
-                TypeSet& d = dst.types[k];
-                setUnionInto(d, v);
+                if (skipLocals && !k.empty() && k[0] == 'L') continue;
+                setUnionInto(dst[k], v);  // dst[k] 首见时从 dst 回退层种入，与整表拷贝等价
             }
-            // typeOf 出处仅当各汇合路一致时保留
+            // typeOf 出处仅当各汇合路一致时保留：dst 本层键按 src 有效值对齐（缺失即失效并向回退层标记）
             for (auto it = dst.typeOf.begin(); it != dst.typeOf.end();) {
-                const auto sit = src.typeOf.find(it->first);
-                if (sit == src.typeOf.end() || sit->second != it->second) it = dst.typeOf.erase(it);
-                else ++it;
+                const std::string k = it->first;
+                const std::optional<std::string> eff = chainTypeOf(src, k);
+                if (eff && *eff == it->second) { ++it; continue; }
+                if (eff) { it->second = *eff; ++it; continue; }
+                it = dst.typeOf.erase(it);
+                if (dst.base) dst.deadTypeOf.insert(k);
             }
-            for (const auto& [k, v] : src.typeOf)
-                if (!dst.typeOf.count(k)) dst.typeOf[k] = v;
-            // 已知序列仅当各汇合路一致时保留
+            for (const auto& [k, v] : src.typeOf) {
+                if (skipLocals && !k.empty() && k[0] == 'L') continue;
+                if (!dst.typeOf.count(k)) {
+                    dst.typeOf[k] = v;
+                    dst.deadTypeOf.erase(k);
+                }
+            }
+            for (const std::string& k : src.deadTypeOf)
+                if (!dst.typeOf.count(k)) dst.deadTypeOf.insert(k);
+            // 已知序列仅当各汇合路一致时保留（仍不从 src 插入，与原口径一致）
             for (auto it = dst.seqs.begin(); it != dst.seqs.end();) {
-                const auto sit = src.seqs.find(it->first);
-                if (sit == src.seqs.end() || !(sit->second == it->second)) it = dst.seqs.erase(it);
-                else ++it;
+                const std::string k = it->first;
+                const std::optional<KnownSeq> eff = chainSeq(src, k);
+                if (eff && *eff == it->second) { ++it; continue; }
+                it = dst.seqs.erase(it);
+                if (dst.base) dst.deadSeqs.insert(k);
             }
+            for (const std::string& k : src.deadSeqs)
+                if (!dst.seqs.count(k)) dst.deadSeqs.insert(k);
         };
         const auto literalTypeOf = [](const Expr& e) -> TypeSet {
             if (!e.basicType.empty()) return setOf1(normalizeType(e.basicType));
@@ -431,8 +521,7 @@ namespace rp::modules {
                     case ExprKind::DotIndex: {
                         const std::string key = keyOfExpr(e, fid);
                         if (key.empty()) return std::nullopt;
-                        const auto it = env.seqs.find(key);
-                        return it == env.seqs.end() ? std::nullopt : std::optional<KnownSeq>(it->second);
+                        return chainSeq(env, key);
                     }
                     case ExprKind::Tuple: {
                         KnownSeq ks;
@@ -492,6 +581,28 @@ namespace rp::modules {
                 if (!taken[(size_t)pi] && !fn.params[(size_t)pi].output && !fn.params[(size_t)pi].hasDefault) return false;
             return true;
         };
+        // 按名函数索引：gatherCands 原对每个调用表达式线性扫全文件函数表，单文件 O(调用数·函数数）。
+        // 索引只建一次，候选集与原扫描完全一致（末尾 sort+unique 不依赖原序）。
+        std::vector<std::unordered_map<std::string, std::vector<int>>> funcsByName(filePaths_.size());
+        for (int fid2 = 0; fid2 < (int)filePaths_.size(); ++fid2) {
+            const ParsedFile& pf2 = pfOf(fid2);
+            auto& idx = funcsByName[(size_t)fid2];
+            for (int i2 = 0; i2 < (int)pf2.functions.size(); ++i2) idx[pf2.functions[(size_t)i2].name].push_back(i2);
+        }
+        // unique 变量桶（按文件 + enclosingFunc）：调用实参移动判定原每（轮，调用点，实参）扫全文件变量表
+        // 找首个 unique 匹配，单文件 O(轮数·调用·变量）。桶内保持变量表序、谓词不变，首命中与原扫描一致。
+        std::vector<std::unordered_map<int, std::vector<int>>> uniqVarsByEnc(filePaths_.size());
+        for (int fid2 = 0; fid2 < (int)filePaths_.size(); ++fid2) {
+            const ParsedFile& pf2 = pfOf(fid2);
+            auto& byEnc = uniqVarsByEnc[(size_t)fid2];
+            for (int vi = 0; vi < (int)pf2.variables.size(); ++vi)
+                if (pf2.variables[(size_t)vi].unique) byEnc[pf2.variables[(size_t)vi].enclosingFunc].push_back(vi);
+        }
+        static const std::vector<int> emptyUniqBucket;
+        const auto uniqVarsOf = [&](int fid, int enc) -> const std::vector<int>& {
+            const auto it = uniqVarsByEnc[(size_t)fid].find(enc);
+            return it == uniqVarsByEnc[(size_t)fid].end() ? emptyUniqBucket : it->second;
+        };
         const std::function<std::vector<std::pair<int, int>>(int, const std::string&, int, const std::string&, const CallSite&)> gatherCands =
             [&](int fid, const std::string& seg, int encFunc, const std::string& name, const CallSite& cs) {
                 std::vector<std::pair<int, int>> cands;
@@ -502,25 +613,34 @@ namespace rp::modules {
                     addC(cs.targetFile, cs.targetFunc);
                     const FunctionDecl& tf = funcOf(cs.targetFile, cs.targetFunc);
                     const ParsedFile& tpf = pfOf(cs.targetFile);
-                    for (int i2 = 0; i2 < (int)tpf.functions.size(); ++i2) {
-                        const FunctionDecl& o = tpf.functions[(size_t)i2];
-                        if (o.name == tf.name && o.segment == tf.segment && o.parentFunc == tf.parentFunc &&
-                            o.exported == tf.exported)
-                            addC(cs.targetFile, i2);
+                    if (cs.targetFile >= 0 && cs.targetFile < (int)funcsByName.size()) {
+                        const auto& bucket = funcsByName[(size_t)cs.targetFile];
+                        const auto bit = bucket.find(tf.name);
+                        if (bit != bucket.end())
+                            for (const int i2 : bit->second) {
+                                const FunctionDecl& o = tpf.functions[(size_t)i2];
+                                if (o.segment == tf.segment && o.parentFunc == tf.parentFunc &&
+                                    o.exported == tf.exported)
+                                    addC(cs.targetFile, i2);
+                            }
                     }
                 } else {
                     ParsedFile& pf = pfOf(fid);
-                    for (int i2 = 0; i2 < (int)pf.functions.size(); ++i2) {
-                        const FunctionDecl& o = pf.functions[(size_t)i2];
-                        if (o.name == name && o.parentFunc < 0 && (o.segment == seg || o.segment.empty()))
-                            addC(fid, i2);
-                    }
-                    for (int anc = encFunc; anc >= 0 && anc < (int)pf.functions.size();) {
-                        for (int i2 = 0; i2 < (int)pf.functions.size(); ++i2) {
+                    const auto& bucket = funcsByName[(size_t)fid];
+                    const auto bit = bucket.find(name);
+                    if (bit != bucket.end()) {
+                        for (const int i2 : bit->second) {
                             const FunctionDecl& o = pf.functions[(size_t)i2];
-                            if (o.name == name && o.parentFunc == anc) addC(fid, i2);
+                            if (o.parentFunc < 0 && (o.segment == seg || o.segment.empty()))
+                                addC(fid, i2);
                         }
-                        anc = pf.functions[(size_t)anc].parentFunc;
+                        for (int anc = encFunc; anc >= 0 && anc < (int)pf.functions.size();) {
+                            for (const int i2 : bit->second) {
+                                const FunctionDecl& o = pf.functions[(size_t)i2];
+                                if (o.parentFunc == anc) addC(fid, i2);
+                            }
+                            anc = pf.functions[(size_t)anc].parentFunc;
+                        }
                     }
                     ResolvedFile& file = resolvedFiles.at(filePaths_[(size_t)fid]);
                     if (const Binding* b = file.bindings.find({seg, name}); b && b->isFunction)
@@ -822,12 +942,12 @@ namespace rp::modules {
                     if (!key.empty() && e.bindKind == VarBinding::TrueGlobal) {
                         // 真全局类型 = 全程序一切写入的并集（声明回放不得覆盖已累积的并集）
                         setUnionInto(env[key], valueSet);
-                        env.seqs.erase(key);
+                        seqErase(env, key);
                     } else if (!key.empty()) {
                         env[key] = valueSet;
                         const std::optional<KnownSeq> ks = valueExprIdx >= 0
                             ? knownSeqOfExpr(pf, valueExprIdx, env, fid) : std::nullopt;
-                        if (ks) env.seqs[key] = *ks; else env.seqs.erase(key);
+                        if (ks) env.seqs[key] = *ks; else seqErase(env, key);
                     }
                     break;
                 }
@@ -836,12 +956,12 @@ namespace rp::modules {
                         const std::string key = keyOfExpr(e, fid);
                         if (!key.empty() && e.bindKind == VarBinding::TrueGlobal) {
                             setUnionInto(env[key], valueSet);
-                            env.seqs.erase(key);
+                            seqErase(env, key);
                         } else if (!key.empty()) {
                             env[key] = valueSet;
                             const std::optional<KnownSeq> ks = valueExprIdx >= 0
                                 ? knownSeqOfExpr(pf, valueExprIdx, env, fid) : std::nullopt;
-                            if (ks) env.seqs[key] = *ks; else env.seqs.erase(key);
+                            if (ks) env.seqs[key] = *ks; else seqErase(env, key);
                         }
                     } else {
                         (void)checkExpr(pf, idx, env, fid, true);
@@ -879,34 +999,38 @@ namespace rp::modules {
                         const Expr& be = pf.exprs[(size_t)e.a];
                         if (be.kind == ExprKind::Name || be.kind == ExprKind::DotIndex) {
                             const std::string key = keyOfExpr(be, fid);
-                            const auto sit = key.empty() ? env.seqs.end() : env.seqs.find(key);
-                            if (sit != env.seqs.end()) {
+                            // 覆盖层下序列可能只在回退层：取副本改完写回本层（不得就地改全局格）
+                            std::optional<KnownSeq> sqCopy = key.empty() ? std::nullopt : chainSeq(env, key);
+                            if (sqCopy) {
+                                KnownSeq& sq = *sqCopy;
                                 long long lit = 0;
                                 const bool idxLit = e.b >= 0 && e.b < (int)pf.exprs.size() &&
                                                     parseLitInt(pf.exprs[(size_t)e.b], lit);
                                 if (!idxLit) {
-                                    env.seqs.erase(sit);
+                                    seqErase(env, key);
                                 } else {
-                                    KnownSeq& sq = sit->second;
                                     const long long oldLo = sq.lo;
                                     sq.lo = std::min(sq.lo, lit);
                                     sq.hi = std::max(sq.hi, lit);
                                     if (sq.hi - sq.lo > (1 << 20)) {
-                                        env.seqs.erase(sit);
-                                    } else if (sq.hasBytes) {
-                                        std::vector<unsigned char> nb((size_t)(sq.hi - sq.lo + 1), 0);
-                                        for (size_t i2 = 0; i2 < sq.bytes.size(); ++i2)
-                                            nb[(size_t)(oldLo - sq.lo) + i2] = sq.bytes[i2];
-                                        long long bv = -1;
-                                        const bool valLit = valueExprIdx >= 0 && valueExprIdx < (int)pf.exprs.size() &&
-                                                            parseLitInt(pf.exprs[(size_t)valueExprIdx], bv) && bv >= 0 && bv <= 255;
-                                        if (valLit) {
-                                            nb[(size_t)(lit - sq.lo)] = (unsigned char)bv;
-                                            sq.bytes = std::move(nb);
-                                        } else {
-                                            sq.hasBytes = false;
-                                            sq.bytes.clear();
+                                        seqErase(env, key);
+                                    } else {
+                                        if (sq.hasBytes) {
+                                            std::vector<unsigned char> nb((size_t)(sq.hi - sq.lo + 1), 0);
+                                            for (size_t i2 = 0; i2 < sq.bytes.size(); ++i2)
+                                                nb[(size_t)(oldLo - sq.lo) + i2] = sq.bytes[i2];
+                                            long long bv = -1;
+                                            const bool valLit = valueExprIdx >= 0 && valueExprIdx < (int)pf.exprs.size() &&
+                                                                parseLitInt(pf.exprs[(size_t)valueExprIdx], bv) && bv >= 0 && bv <= 255;
+                                            if (valLit) {
+                                                nb[(size_t)(lit - sq.lo)] = (unsigned char)bv;
+                                                sq.bytes = std::move(nb);
+                                            } else {
+                                                sq.hasBytes = false;
+                                                sq.bytes.clear();
+                                            }
                                         }
+                                        env.seqs[key] = sq;
                                     }
                                 }
                             }
@@ -1208,13 +1332,12 @@ namespace rp::modules {
                                     ve.args.size() == 1)
                                     srcKey = keyOfExpr(pf.exprs[(size_t)ve.args[0]], fid);
                                 else if (ve.kind == ExprKind::Name) {
-                                    const auto it = env.typeOf.find(keyOfExpr(ve, fid));
-                                    if (it != env.typeOf.end()) srcKey = it->second;
+                                    const auto tv = chainTypeOf(env, keyOfExpr(ve, fid));
+                                    if (tv) srcKey = *tv;
                                 }
                             }
-                            for (auto it = env.typeOf.begin(); it != env.typeOf.end();)
-                                it = it->second == key ? env.typeOf.erase(it) : std::next(it);
-                            env.typeOf.erase(key);
+                            typeOfEraseValue(env, key);
+                            typeOfErase(env, key);
                             if (!srcKey.empty() && srcKey != key) env.typeOf[key] = srcKey;
                         }
                     }
@@ -1419,7 +1542,8 @@ namespace rp::modules {
                                  ae.bindKind == VarBinding::InitLocal || ae.bindKind == VarBinding::Param ||
                                  ae.bindKind == VarBinding::BlockGlobal || ae.bindKind == VarBinding::TrueGlobal ||
                                  ae.bindKind == VarBinding::PrivateGlobal)) {
-                                for (const VarStmt& vs : pf.variables) {
+                                for (const int vi : uniqVarsOf(fid, e.encFunc)) {
+                                    const VarStmt& vs = pf.variables[(size_t)vi];
                                     const bool localMatch = vs.slot == ae.bindParam &&
                                         (vs.binding == VarBinding::Local || vs.binding == VarBinding::LoopLocal ||
                                          vs.binding == VarBinding::InitLocal);
@@ -1427,10 +1551,10 @@ namespace rp::modules {
                                         (vs.name == ae.parts[0] || vs.cellName == ae.bindCellName) &&
                                         (ae.bindKind == VarBinding::PrivateGlobal ||
                                          (vs.cellBlock == ae.bindBlock && vs.cellScope == ae.bindScope));
-                                    if (vs.unique && vs.enclosingFunc == e.encFunc && (localMatch || globalMatch)) {
+                                    if (localMatch || globalMatch) {
                                         ae.movedFrom = true;
                                         env[keyOfExpr(ae, fid)] = setOf1("none");
-                                        env.seqs.erase(keyOfExpr(ae, fid));
+                                        seqErase(env, keyOfExpr(ae, fid));
                                         break;
                                     }
                                 }
@@ -1482,15 +1606,14 @@ namespace rp::modules {
             const std::string key = keyOfVarLhs(vs, fid);
             if (!key.empty() && vs.binding == VarBinding::TrueGlobal) {
                 setUnionInto(env[key], vset);
-                env.seqs.erase(key);
+                seqErase(env, key);
             }
             if (!key.empty() && vs.binding != VarBinding::TrueGlobal) {
                 env[key] = vset;
                 // typeOf 出处维护：被赋值的变量若是某 type() 存放的来源，旧出处失效；
                 // 本次值是 type(谁)（或另一个 type() 存放变量的拷贝）时才记新出处
-                for (auto it = env.typeOf.begin(); it != env.typeOf.end();)
-                    it = it->second == key ? env.typeOf.erase(it) : std::next(it);
-                env.typeOf.erase(key);
+                typeOfEraseValue(env, key);
+                typeOfErase(env, key);
                 if (vs.valueKind == VarValueKind::Expr && vs.exprIndex >= 0) {
                     const Expr& ve = pf.exprs[(size_t)vs.exprIndex];
                     if (ve.kind == ExprKind::Call && ve.parts.size() == 1 && ve.parts[0] == "type" &&
@@ -1498,12 +1621,12 @@ namespace rp::modules {
                         const std::string sk = keyOfExpr(pf.exprs[(size_t)ve.args[0]], fid);
                         if (!sk.empty() && sk != key) env.typeOf[key] = sk;
                     } else if (ve.kind == ExprKind::Name) {
-                        const auto it = env.typeOf.find(keyOfExpr(ve, fid));
-                        if (it != env.typeOf.end()) env.typeOf[key] = it->second;
+                        const auto tv = chainTypeOf(env, keyOfExpr(ve, fid));
+                        if (tv) env.typeOf[key] = *tv;
                     }
                 } else if (vs.valueKind == VarValueKind::Ref) {
-                    const auto it = env.typeOf.find(keyOfVarValue(vs, fid));
-                    if (it != env.typeOf.end()) env.typeOf[key] = it->second;
+                    const auto tv = chainTypeOf(env, keyOfVarValue(vs, fid));
+                    if (tv) env.typeOf[key] = *tv;
                 }
                 std::optional<KnownSeq> ks;
                 if (vs.clearValue) {
@@ -1519,12 +1642,12 @@ namespace rp::modules {
                     ks = sq;
                 } else if (vs.valueKind == VarValueKind::Ref) {
                     const std::string vk = keyOfVarValue(vs, fid);
-                    const auto it = vk.empty() ? env.seqs.end() : env.seqs.find(vk);
-                    if (it != env.seqs.end()) ks = it->second;
+                    const auto skv = vk.empty() ? std::nullopt : chainSeq(env, vk);
+                    if (skv) ks = skv;
                 } else if (vs.valueKind == VarValueKind::Expr && vs.exprIndex >= 0) {
                     ks = knownSeqOfExpr(pf, vs.exprIndex, env, fid);
                 }
-                if (ks) env.seqs[key] = *ks; else env.seqs.erase(key);
+                if (ks) env.seqs[key] = *ks; else seqErase(env, key);
             }
         };
 
@@ -1550,8 +1673,8 @@ namespace rp::modules {
                     return keyOfExpr(pf.exprs[(size_t)c.args[0]], fid);
                 if (c.kind == ExprKind::Name) {
                     const std::string k = keyOfExpr(c, fid);
-                    const auto it = k.empty() ? env.typeOf.end() : env.typeOf.find(k);
-                    if (it != env.typeOf.end()) return it->second;
+                    const auto tv = k.empty() ? std::nullopt : chainTypeOf(env, k);
+                    if (tv) return *tv;
                 }
                 return {};
             };
@@ -1598,7 +1721,7 @@ namespace rp::modules {
             return -1;
         };
 
-        struct WCtx { int fid; int funcIdx; };
+        struct WCtx { int fid; int funcIdx; int recheck = 0; };  // recheck：已处于外层循环回边第二遍重查的层数
         std::function<void(ParsedFile&, int, int, TypeEnv&, const WCtx&)> checkStmtList;
         const std::function<void(ParsedFile&, int, TypeEnv&, const WCtx&)> checkStmtOne =
             [&](ParsedFile& pf, int sidx, TypeEnv& env, const WCtx& ctx) {
@@ -1715,9 +1838,19 @@ namespace rp::modules {
                                             ? pf.exprs[(size_t)s.cond].location : s.location);
                         }
                         TypeEnv cur = s2;
-                        for (int iter = 0; iter < 2; ++iter) {
+                        // 回边重查至多两遍；外层第二遍下钻时内层循环只走一遍，避免嵌套深度下 2^深 放大
+                        const int loopPasses = ctx.recheck == 0 ? 2 : 1;
+                        for (int iter = 0; iter < loopPasses; ++iter) {
                             TypeEnv bodyEnv = cur;
-                            if (s.thenBegin >= 0) checkStmtList(pf, s.thenBegin, s.thenEnd, bodyEnv, ctx);
+                            if (s.thenBegin >= 0) {
+                                if (iter == 0) {
+                                    checkStmtList(pf, s.thenBegin, s.thenEnd, bodyEnv, ctx);
+                                } else {
+                                    WCtx ctx2 = ctx;
+                                    ++ctx2.recheck;
+                                    checkStmtList(pf, s.thenBegin, s.thenEnd, bodyEnv, ctx2);
+                                }
+                            }
                             mergeEnvInto(cur, bodyEnv);
                             if (s.rangeVar.empty() && iter == 0)
                                 requireBool(pf, s.cond, checkExpr(pf, s.cond, cur, ctx.fid, true),
@@ -1758,61 +1891,92 @@ namespace rp::modules {
                 }
             };
         checkStmtList = [&](ParsedFile& pf, int b, int e2, TypeEnv& env, const WCtx& ctx) {
-            for (int i = b; i < e2; ++i) checkStmtOne(pf, i, env, ctx);
+            // 直接子节点迭代：嵌套语句由父语句处理负责走其子树，扁平逐个访问随深度指数重复
+            for (int i = b; i < e2;) {
+                checkStmtOne(pf, i, env, ctx);
+                const int nx = stmtSpanEnd(pf.stmts, i);
+                i = nx > i ? nx : i + 1;
+            }
         };
 
         // 顶层/函数体根枚举：未被任何区间覆盖的语句 + 未被语句拥有的变量记录，按位置交错
-        const auto collectRoots = [](ParsedFile& pf, int funcIdx, int bodyB, int bodyE,
-                                     std::vector<int>& stmtRoots, std::vector<int>& varIdxs) {
-            std::vector<char> covered(pf.stmts.size(), 0);
-            const auto markRange = [&](int b, int e2) {
+        tP1 = clk::now();
+        // 根事件表单遍分桶预计算：原 collectRoots 每（轮，函数）全文件扫两遍语句一遍变量并标记 covered 再排序，
+        // 单文件成本 O(轮数·F·文件语句数）。stmts/variables 在本检查期不增删，故一次算完：
+        // coveredBy[i]=覆盖语句 i 的最近父语句所属类（归一后 enclosingFunc，-2=无父覆盖）；
+        // 每类内被同类父覆盖的 VarDecl/Unique 的 varIndex 为 owned（其变量不单独成根），
+        // 未被同类父覆盖且非 VarDecl/Unique 的语句为根（函数类另过 body 范围过滤，与驱动口径一致）。
+        struct Ev { int line; int col; int rank; int idx; };
+        std::vector<std::vector<std::vector<Ev>>> rootEvents(filePaths_.size());
+        for (int fid2 = 0; fid2 < (int)filePaths_.size(); ++fid2) {
+            ParsedFile& pf2 = pfOf(fid2);
+            const int nf2 = (int)pf2.functions.size();
+            rootEvents[(size_t)fid2].resize((size_t)nf2 + 1);  // 下标 0=顶层，fi+1=函数 fi
+            const int ns2 = (int)pf2.stmts.size();
+            const auto clsOf = [](int enc) { return enc < 0 ? -1 : enc; };
+            std::vector<int> coveredBy((size_t)ns2, -2);
+            const auto markRange2 = [&](int enc, int b, int e2) {
                 if (b < 0) return;
-                for (int i = b; i < e2 && i < (int)pf.stmts.size(); ++i) covered[(size_t)i] = 1;
+                for (int i = b; i < e2 && i < ns2; ++i) coveredBy[(size_t)i] = enc;
             };
-            std::unordered_set<int> owned;
-            for (int i = 0; i < (int)pf.stmts.size(); ++i) {
-                const Stmt& s = pf.stmts[(size_t)i];
-                if (funcIdx >= 0 ? (s.enclosingFunc != funcIdx) : (s.enclosingFunc >= 0)) continue;
-                markRange(s.initBegin, s.initEnd);
-                markRange(s.thenBegin, s.thenEnd);
-                markRange(s.elseBegin, s.elseEnd);
-                for (const auto& c : s.cases) markRange(c.begin, c.end);
+            for (int i = 0; i < ns2; ++i) {
+                const Stmt& s2 = pf2.stmts[(size_t)i];
+                const int enc = clsOf(s2.enclosingFunc);
+                markRange2(enc, s2.initBegin, s2.initEnd);
+                markRange2(enc, s2.thenBegin, s2.thenEnd);
+                markRange2(enc, s2.elseBegin, s2.elseEnd);
+                for (const auto& c : s2.cases) markRange2(enc, c.begin, c.end);
             }
-            for (int i = 0; i < (int)pf.stmts.size(); ++i) {
-                const Stmt& s = pf.stmts[(size_t)i];
-                if (funcIdx >= 0 ? (s.enclosingFunc != funcIdx) : (s.enclosingFunc >= 0)) continue;
-                if (funcIdx >= 0 && (i < bodyB || i >= bodyE)) continue;
-                if (covered[(size_t)i]) {
-                    if ((s.kind == StmtKind::VarDeclStmt || s.kind == StmtKind::UniqueStmt) && s.varIndex >= 0)
-                        owned.insert(s.varIndex);
-                } else if (s.kind != StmtKind::VarDeclStmt && s.kind != StmtKind::UniqueStmt) {
-                    stmtRoots.push_back(i);
+            std::vector<std::vector<int>> stmtsByClass((size_t)nf2 + 1), varsByClass((size_t)nf2 + 1);
+            for (int i = 0; i < ns2; ++i) {
+                const int enc = clsOf(pf2.stmts[(size_t)i].enclosingFunc);
+                if (enc + 1 <= nf2) stmtsByClass[(size_t)enc + 1].push_back(i);
+            }
+            for (int vi = 0; vi < (int)pf2.variables.size(); ++vi) {
+                const int enc = clsOf(pf2.variables[(size_t)vi].enclosingFunc);
+                if (enc + 1 <= nf2) varsByClass[(size_t)enc + 1].push_back(vi);
+            }
+            for (int cls = 0; cls <= nf2; ++cls) {
+                const int funcIdx = cls - 1;
+                int bodyB = -1, bodyE = -1;
+                if (funcIdx >= 0) {
+                    const FunctionDecl& fn2 = pf2.functions[(size_t)funcIdx];
+                    if (fn2.bodyBegin >= 0) { bodyB = fn2.bodyBegin; bodyE = fn2.bodyEnd; }
                 }
+                std::unordered_set<int> owned;
+                std::vector<Ev> evs;
+                for (const int i : stmtsByClass[(size_t)cls]) {
+                    const Stmt& s2 = pf2.stmts[(size_t)i];
+                    if (funcIdx >= 0 && (i < bodyB || i >= bodyE)) continue;
+                    if (coveredBy[(size_t)i] == funcIdx) {
+                        if ((s2.kind == StmtKind::VarDeclStmt || s2.kind == StmtKind::UniqueStmt) && s2.varIndex >= 0)
+                            owned.insert(s2.varIndex);
+                    } else if (s2.kind != StmtKind::VarDeclStmt && s2.kind != StmtKind::UniqueStmt) {
+                        evs.push_back({s2.location.line, s2.location.col, 1, i});
+                    }
+                }
+                for (const int vi : varsByClass[(size_t)cls])
+                    if (!owned.count(vi)) {
+                        const VarStmt& vs = pf2.variables[(size_t)vi];
+                        evs.push_back({vs.location.line, vs.location.col, 0, vi});
+                    }
+                std::sort(evs.begin(), evs.end(), [](const Ev& a, const Ev& b) {
+                    if (a.line != b.line) return a.line < b.line;
+                    if (a.col != b.col) return a.col < b.col;
+                    return a.rank != b.rank ? a.rank < b.rank : a.idx < b.idx;
+                });
+                rootEvents[(size_t)fid2][(size_t)cls] = std::move(evs);
             }
-            for (int vi = 0; vi < (int)pf.variables.size(); ++vi) {
-                const VarStmt& vs = pf.variables[(size_t)vi];
-                if (funcIdx >= 0 ? vs.enclosingFunc == funcIdx : vs.enclosingFunc < 0)
-                    if (!owned.count(vi)) varIdxs.push_back(vi);
-            }
-        };
+        }
         const auto walkMixed = [&](ParsedFile& pf, int funcIdx, int bodyB, int bodyE, TypeEnv& env, const WCtx& ctx) {
-            std::vector<int> roots, vars;
-            collectRoots(pf, funcIdx, bodyB, bodyE, roots, vars);
-            struct Ev { int line; int col; int rank; int idx; };
-            std::vector<Ev> evs;
-            for (const int vi : vars) evs.push_back({pf.variables[(size_t)vi].location.line, pf.variables[(size_t)vi].location.col, 0, vi});
-            for (const int si : roots) evs.push_back({pf.stmts[(size_t)si].location.line, pf.stmts[(size_t)si].location.col, 1, si});
-            std::sort(evs.begin(), evs.end(), [](const Ev& a, const Ev& b) {
-                if (a.line != b.line) return a.line < b.line;
-                if (a.col != b.col) return a.col < b.col;
-                return a.rank != b.rank ? a.rank < b.rank : a.idx < b.idx;
-            });
-            for (const Ev& ev : evs) {
+            (void)bodyB; (void)bodyE;  // 根表已按驱动口径预计算
+            for (const Ev& ev : rootEvents[(size_t)ctx.fid][(size_t)funcIdx + 1]) {
                 if (ev.rank == 0) checkVarStmt(pf, pf.variables[(size_t)ev.idx], env, ctx.fid);
                 else checkStmtOne(pf, ev.idx, env, ctx);
             }
         };
 
+        tP2 = clk::now();
         // ---- 驱动：整体迭代到参数类型集不动点（错误在任一迭代触发）----
         // 全局格类型集也参与收敛：函数体后写的格可能在下一轮才被别处读到并报错（02 篇真全局并集）。
         for (int iter = 0; iter < 10; ++iter) {
@@ -1822,13 +1986,13 @@ namespace rp::modules {
                 ParsedFile& pf = pfOf(fid);
                 const int fileId = pf.fileId;
                 {   // 文件顶层
-                    TypeEnv env = gEnv;
+                    TypeEnv env; env.base = &gEnv;  // 覆盖层：读回退全局格、写只进本层，收尾合并增量
                     walkMixed(pf, -1, -1, -1, env, WCtx{fid, -1});
-                    mergeEnvInto(gEnv, env);
+                    mergeEnvInto(gEnv, env, true);
                 }
                 for (int fi = 0; fi < (int)pf.functions.size(); ++fi) {
                     const FunctionDecl& fn = pf.functions[(size_t)fi];
-                    TypeEnv env = gEnv;
+                    TypeEnv env; env.base = &gEnv;  // 覆盖层：读回退全局格、写只进本层，收尾合并增量
                     for (int pi = 0; pi < (int)fn.params.size(); ++pi) {
                         const std::string key = "L" + std::to_string(fid) + ":" + std::to_string(fi) + ":" + std::to_string(pi);
                         env[key] = parTypes[(size_t)fid][(size_t)fi][(size_t)pi];
@@ -1852,13 +2016,14 @@ namespace rp::modules {
                         const std::string key = "L" + std::to_string(fid) + ":" + std::to_string(fi) + ":" + std::to_string(pi);
                         if (setUnionInto(parTypes[(size_t)fid][(size_t)fi][(size_t)pi], envGet(env, key))) changed = true;
                     }
-                    mergeEnvInto(gEnv, env);
+                    mergeEnvInto(gEnv, env, true);
                 }
             }
             if (envMemberTotal(gEnv) > membersBefore) changed = true;
             if (!changed) break;
         }
 
+        tP3 = clk::now();
         // ---- unsafe 警告扫描（第 8 / 34 篇）：不动点后只跑一次，警告上 stderr 不中断编译 ----
         for (int fid = 0; fid < (int)filePaths_.size(); ++fid) {
             ParsedFile& pf = pfOf(fid);
@@ -1883,16 +2048,22 @@ namespace rp::modules {
                     if (it != paramIdx.end()) fnDeletedParamIdx[(size_t)fi].insert(it->second);
                 }
             }
+            // unsafe 名单与逐类变量索引预计算一次（原 unsafeNamesOf 与泄漏扫描每函数全变量表扫一遍，O(F·V)）
+            std::vector<std::unordered_set<std::string>> unsafeByEnc((size_t)nf + 1);
+            std::vector<std::vector<int>> varIdxsByEnc((size_t)nf + 1);
+            for (int vi = 0; vi < (int)pf.variables.size(); ++vi) {
+                const VarStmt& v = pf.variables[(size_t)vi];
+                if (v.enclosingFunc < -1 || v.enclosingFunc >= nf) continue;
+                varIdxsByEnc[(size_t)v.enclosingFunc + 1].push_back(vi);
+                if (v.unsafe) unsafeByEnc[(size_t)v.enclosingFunc + 1].insert(v.name);
+            }
             // 顺序扫描：释放后使用 / 重复释放 / 跨函数释放后在本层续用
-            auto unsafeNamesOf = [&](int enc) {
-                std::unordered_set<std::string> out;
-                for (const VarStmt& v : pf.variables)
-                    if (v.unsafe && v.enclosingFunc == enc) out.insert(v.name);
-                return out;
+            const auto& unsafeNamesOf = [&](int enc) -> const std::unordered_set<std::string>& {
+                return unsafeByEnc[(size_t)enc + 1];
             };
             auto scanStmts = [&](int enc, const std::vector<int>& stmtIdxs) {
                 std::unordered_set<std::string> dead, warned, everDeleted;
-                const std::unordered_set<std::string> unsafeNames = unsafeNamesOf(enc);
+                const std::unordered_set<std::string>& unsafeNames = unsafeNamesOf(enc);
                 std::function<void(int)> walkExpr = [&](int ei) {
                     if (ei < 0 || ei >= (int)pf.exprs.size()) return;
                     const Expr& e = pf.exprs[(size_t)ei];
@@ -1977,8 +2148,9 @@ namespace rp::modules {
                 flushVars(nullptr);
                 // 泄漏：从未被 delete 的 unsafe 变量（直删与被调函数释放都算已释放；
                 // delete 后再赋值不清除账目，按名字近似）
-                for (const VarStmt& v : pf.variables) {
-                    if (v.unsafe && v.enclosingFunc == enc && !everDeleted.count(v.name))
+                for (const int vi : varIdxsByEnc[(size_t)enc + 1]) {
+                    const VarStmt& v = pf.variables[(size_t)vi];
+                    if (v.unsafe && !everDeleted.count(v.name))
                         warnAt(v.location, "unsafe 变量「" + v.name + "」没有被 delete，作用域结束时泄漏（建议加 delete " + v.name + "，或去掉 unsafe）");
                 }
             };
@@ -1996,6 +2168,10 @@ namespace rp::modules {
                 scanStmts(fi, idxs);
             }
         }
+        if (timing)
+            std::cerr << "计时 exprcheck: pre=" << msOf(tP0, tP1) << "ms roots=" << msOf(tP1, tP2)
+                      << "ms rounds=" << msOf(tP2, tP3) << "ms warn="
+                      << msOf(tP3, clk::now()) << "ms\n";
     }
 
 }  // namespace rp::modules

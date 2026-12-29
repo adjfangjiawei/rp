@@ -123,24 +123,21 @@ namespace rp::modules {
         };
 
         // 定义点可见的外层归属：真全局声明、本块块变量创建与本块 import 绑入均在定义序号之前者，
-        // 更晚成立者胜（块变量先建、真全局后声明时，定义在声明后的函数绑真全局，先于声明的绑块变量）
+        // 更晚成立者胜（块变量先建、真全局后声明时，定义在声明后的函数绑真全局，先于声明的绑块变量）。
+        // 函数内普通读与 extern 共用此判定：外层同名格按声明序回退（global 修饰只决定建真全局单元，不再决定可见性）
         const auto visibleBinding = [&](const FuncSnap& snap, const std::string& name) -> VisRef {
             VisRef best;
             long long bestSeq = -1;
-            // 访问权限：真全局/块变量须有用 global 关键字声明过的记录（globalSeq）才对函数可见，
-            // 没加 global 的真全局变量与模块代码块全局变量函数内绑不到（段落顶层与模块外访问不受限）
             const auto tit = trueCells.find(trueKey(snap.scope, name));
-            if (tit != trueCells.end() && tit->second.declSeq < snap.seq &&
-                tit->second.globalSeq >= 0 && tit->second.globalSeq < snap.seq) {
+            if (tit != trueCells.end() && tit->second.declSeq < snap.seq) {
                 best.ref = cellRefOf(VarBinding::TrueGlobal, snap.scope, snap.fid, -1, name);
-                bestSeq = tit->second.globalSeq;
+                bestSeq = tit->second.declSeq;
             }
             const auto bit = blockCells.find(blockKey(snap.fid, snap.blockId, name));
-            if (bit != blockCells.end() && bit->second.createSeq < snap.seq &&
-                bit->second.globalSeq >= 0 && bit->second.globalSeq < snap.seq && bit->second.globalSeq > bestSeq) {
+            if (bit != blockCells.end() && bit->second.createSeq < snap.seq && bit->second.createSeq > bestSeq) {
                 best.ref = {VarBinding::BlockGlobal, snap.fid, snap.blockId, snap.scope, name};
                 best.rec = -1;
-                bestSeq = bit->second.globalSeq;
+                bestSeq = bit->second.createSeq;
             }
             const auto iit = impByBlock.find(blockKey(snap.fid, snap.blockId, ""));
             if (iit != impByBlock.end()) {
@@ -749,7 +746,12 @@ namespace rp::modules {
                 std::function<void(int, NameStateMap&, int)> walkOne;
                 const std::function<void(int, int, NameStateMap&, int)> walkList =
                     [&](int b, int e2, NameStateMap& st, int mode) {
-                        for (int i = b; i < e2; ++i) walkOne(i, st, mode);
+                        // 直接子节点迭代：区间内的嵌套语句由其父语句行走负责，扁平逐个访问会随深度指数重复
+                        for (int i = b; i < e2;) {
+                            walkOne(i, st, mode);
+                            const int nx = stmtSpanEnd(pf.stmts, i);
+                            i = nx > i ? nx : i + 1;
+                        }
                     };
                 walkOne = [&](int sidx, NameStateMap& st, int mode) {
                     if (sidx < 0 || sidx >= (int)pf.stmts.size()) return;
@@ -1224,7 +1226,12 @@ namespace rp::modules {
             std::function<void(int, NameStateMap&, int)> walkTopOne;
             const std::function<void(int, int, NameStateMap&, int)> walkTopList =
                 [&](int b, int e2, NameStateMap& env, int mode) {
-                    for (int i = b; i < e2; ++i) walkTopOne(i, env, mode);
+                    // 直接子节点迭代：区间内的嵌套语句由其父语句行走负责，扁平逐个访问会随深度指数重复
+                    for (int i = b; i < e2;) {
+                        walkTopOne(i, env, mode);
+                        const int nx = stmtSpanEnd(pf.stmts, i);
+                        i = nx > i ? nx : i + 1;
+                    }
                 };
             walkTopOne = [&](int sidx, NameStateMap& env, int mode) {
                 if (sidx < 0 || sidx >= (int)pf.stmts.size()) return;
@@ -1542,6 +1549,22 @@ namespace rp::modules {
                     return failWith("模块 '" + parts[0] + "' 中没有公有的 '" + mid.back() + "'");
                 return "@f" + std::to_string(binding->fileId);
             }
+            // 变量成员导入登记直达（import p.a 后 print p.a）：成员导入不建模块绑定，查登记表定源作用域
+            {
+                const auto mit = file.memberVarScopes.find({stmtSegment, joinParts(parts, parts.size())});
+                if (mit != file.memberVarScopes.end()) return mit->second;
+            }
+            // 函数成员导入过的点分路径作值读（import p.面积 后 print p.面积）：成员确已导入、只是函数不能作值
+            if (const Binding* mb = file.bindings.find({stmtSegment, parts.back()});
+                mb && mb->isFunction && mb->fileId >= 0 && mb->funcIndex >= 0) {
+                const FunctionDecl& tf = resolvedFiles.at(filePaths_[(size_t)mb->fileId]).parsed.functions[(size_t)mb->funcIndex];
+                const std::string modJoined = joinParts(std::vector<std::string>(parts.begin(), parts.end() - 1), parts.size() - 1);
+                const bool belongs = tf.segment == modJoined ||
+                    (tf.segment.empty() && parts.size() == 2 &&
+                     resolvedFiles.at(filePaths_[(size_t)mb->fileId]).parsed.stem == parts[0]);
+                if (belongs)
+                    return failWith("'" + parts.back() + "' 是函数，不能作值（调用请写 " + joinParts(parts, parts.size()) + "()）");
+            }
             if (!stmtSegment.empty()) {
                 // 目标模块即本段落或其后代段落（段内子模块）时免 import（与函数限定调用同口径）
                 const std::vector<std::string> segParts = splitDotted(stmtSegment);
@@ -1555,9 +1578,9 @@ namespace rp::modules {
                 if (named_.lookup(asLocal) >= 0) return joinParts(asLocal, asLocal.size());
                 const std::string joined = joinParts(asLocal, asLocal.size());
                 if (reexportedVarIdx.count(trueKey(joined, parts.back()))) return joined;
-                return failWith("还没有导入 '" + parts[0] + "'，不能使用它的变量");
+                return failWith("还没有导入 '" + parts[0] + "'，不能使用它的变量（先 import " + parts[0] + " 导入整个模块，或 import " + joinParts(parts, parts.size()) + " 导入该变量）");
             }
-            return failWith("还没有导入 '" + parts[0] + "'，不能使用它的变量");
+            return failWith("还没有导入 '" + parts[0] + "'，不能使用它的变量（先 import " + parts[0] + " 导入整个模块，或 import " + joinParts(parts, parts.size()) + " 导入该变量）");
         };
         // ---- ↑ 再导出变量面展开：目标模块导出变量扁平进登记段落（alias 走 <段落>.<别名> 前缀作用域）----
         {

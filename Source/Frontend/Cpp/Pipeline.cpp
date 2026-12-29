@@ -4,7 +4,9 @@
 #include "Pipeline.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -93,17 +95,30 @@ namespace rp::cli {
         const fs::path cache = rp::modules::cacheDirectory();
         std::error_code error;
         fs::create_directories(cache, error);
+        static const bool timing = std::getenv("RP_TIMING") != nullptr;
+        using clk = std::chrono::steady_clock;
+        const auto msOf = [](clk::time_point a, clk::time_point b) {
+            return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(b - a).count();
+        };
+        long long codegenMs = 0;
         std::vector<ObjectItem> items;
         for (const fs::path& path : order) {
+            const auto c0 = clk::now();
+            std::string ir = moduleIr(system, system.file(path), path == system.entryFile(),
+                                      !options.output.ends_with(".o") && !options.output.ends_with(".so"));
+            codegenMs += msOf(c0, clk::now());
             items.push_back({path, system.file(path).parsed.stem, cache / (system.cacheKey(path) + ".o"),
-                             system.directDepPaths(path),
-                             moduleIr(system, system.file(path), path == system.entryFile(),
-                                        !options.output.ends_with(".o") && !options.output.ends_with(".so"))});
+                             system.directDepPaths(path), std::move(ir)});
         }
+        const auto b0 = clk::now();
         buildCachedObjects(items, resolveJobs(options), options.level);
+        const auto b1 = clk::now();
         std::vector<fs::path> objects;
         for (const ObjectItem& item : items) objects.push_back(item.object);
         rp::backend::link(objects, options.output, options.libraries, options.output.ends_with(".so"));
+        if (timing)
+            std::cerr << "计时 pipeline: codegen=" << codegenMs << "ms backend=" << msOf(b0, b1)
+                      << "ms link=" << msOf(b1, clk::now()) << "ms\n";
         return 0;
     }
 

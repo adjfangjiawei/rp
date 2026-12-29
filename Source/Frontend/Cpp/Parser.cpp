@@ -26,6 +26,7 @@ namespace rp::modules {
       public:
         Parser(const std::vector<Token>& tokens, ParsedFile& out, NamedRegistry& named, const std::string& fileDisplay)
             : tokens(tokens), out(out), named(named), fileDisplay(&fileDisplay) {
+            exprDepth_.assign(out.exprs.size(), 1);  // 平行表对齐（解析期新文件通常为空）
             // 只对大文件预留：小文件逐个预留的容量会被 ParsedFile 长驻内存放大（chain 十万文件实测虚增百 MB）
             if (tokens.size() > 4096) {
                 const size_t declReserve = tokens.size() / 4 + 16;
@@ -39,6 +40,28 @@ namespace rp::modules {
                 out.calls.reserve(declReserve / 4);
                 out.actions.reserve(declReserve / 8);
             }
+        }
+
+        // 当前语句整段文本（同行；块未闭合时可跨行），供无法解析时的整段报错引用
+        std::string stmtSegmentText() const {
+            std::string text;
+            int depth = 0;
+            const int startLine = peek().line;
+            for (size_t i = pos; i < tokens.size(); ++i) {
+                const Token& t = tokens[i];
+                if (t.kind == Token::End) break;
+                if (depth == 0 && t.line != startLine) break;
+                const std::string_view tx = t.text;
+                if (tx == "{") ++depth;
+                else if (tx == "}") {
+                    if (depth == 0) break;
+                    --depth;
+                }
+                if (!text.empty() && t.spaced) text += ' ';
+                text.append(tx);
+                if (text.size() > 80) { text += "…"; break; }
+            }
+            return text;
         }
 
         void parse() {
@@ -81,6 +104,12 @@ namespace rp::modules {
                     }
                     if (next.spaced) { exported = true; ++pos; }
                 }
+                if (isWord("module") && peek(1).kind != Token::Word) {
+                    fail(locOf(peek()), "module 需要名字，如 module p{ … }");
+                }
+                if (isWord("module") && peek(1).kind == Token::Word && !isSymbol("{", 2) && !isSymbol(":", 2)) {
+                    fail(locOf(peek()), "module 名字后应为 '{'");
+                }
                 if (isModuleDeclStart()) {
                     Frame frame = startModule(exported);
                     stack.push_back(std::move(frame));
@@ -100,7 +129,12 @@ namespace rp::modules {
                 if (isWord("unique") && (isSymbol("*", 1) || isWord("unsafe", 1))) { parseUniqueStmt(); continue; }
                 if (isWord("unsafe") && (isSymbol("*", 1) || isWord("unique", 1))) { parseUnsafeStmt(); continue; }
                 if (isWord("delete") && peek(1).kind == Token::Word && peek(1).line == peek().line) { parseOneStmt(StmtCtx{}); continue; }
-                fail(locOf(peek()), "文件里只能有 import、unimport、module、函数定义、无参函数调用和变量声明/赋值");
+                {
+                    std::string hint;
+                    if (isWord("global") && isSymbol("↑", 1))
+                        hint = "；global 后不能接 ↑：导出真全局请写 ↑ global <名>=<值>，引入外层变量请写 global extern <名>";
+                    fail(locOf(peek()), "无法解析的语句：'" + stmtSegmentText() + "'（文件里只能有 import、unimport、module、函数定义、无参函数调用和变量声明/赋值）" + hint);
+                }
             }
             recordCallsReachable();
             // 子项收尾排序：按段名升序重挂链，与旧 std::map 迭代序一致（接口记录与内容哈希字节不变）
@@ -252,22 +286,25 @@ namespace rp::modules {
             if (isWord("delete")) return false;   // delete 名 是释放语句，不是裸调用
             if (!isNameAt(0)) return false;
             if (needBoundary && !atStatementBoundary(pos)) return false;
-            const Token& next = peek(1);
+            // 点分路径裸调用（p.面积）：逐段吃 .名，末段后须是语句边界；带括号的走 scanParenCall
+            size_t look = 0;
+            while (isNameAt(look) && isSymbol(".", look + 1) && isNameAt(look + 2)) look += 2;
+            const Token& next = peek(look + 1);
             if (next.kind == Token::String) return false;
             if (next.kind == Token::Symbol && !(next.text == "}" || next.text == ";" || next.text == "," ||
-                                                 next.line > peek().line)) {
+                                                 next.line > peek(look).line)) {
                 return false;
             }
             CallSite call;
             call.enclosingFunc = enclosingFunc;
             call.blockId = enclosingFunc >= 0 ? out.functions[(size_t)enclosingFunc].blockId : stack.back().blockId;
             call.segment = enclosingFunc >= 0 ? out.functions[(size_t)enclosingFunc].segment : currentFull;
-            call.parts.push_back(std::string(peek().text));
+            for (size_t k = 0; k <= look; k += 2) call.parts.push_back(std::string(peek(k).text));
             call.paren = false;
             call.location = locOf(peek());
             call.argCount = 0;
             out.calls.push_back(std::move(call));
-            ++pos;
+            pos += look + 1;
             return true;
         }
         // 顶层/段落顶层/函数体内定义起点：[↑]名字 [参数表] {（参数 = 名 ↓/↑[=默认式]，逗号分隔）
@@ -998,6 +1035,9 @@ namespace rp::modules {
 
         // ------- 表达式层（第 1、2、6 篇） -------
         int stmtFunc_ = -1;  // 当前语句解析所在函数（-1 = 段落顶层/文件顶层），表达式上下文用
+        int exprNest_ = 0;   // parseExpression 下降递归层数（括号/调用/索引/一元嵌套）
+        std::vector<int> exprDepth_;  // 与 out.exprs 平行：每表达式子树深度（mkExpr 时按子节点算）
+        std::vector<std::pair<std::string, std::vector<std::string>>> importAliases_;  // 解析期 import 别名表（from 语法展开用）
         std::string ctxSeg() const {
             return stmtFunc_ >= 0 ? out.functions[(size_t)stmtFunc_].segment : currentFull;
         }
@@ -1008,6 +1048,18 @@ namespace rp::modules {
             e.seg = ctxSeg();
             e.blockId = ctxBlock();
             e.encFunc = stmtFunc_;
+            // 子树深度：子节点先建后挂（a/b/args 下标必小于本节点）。下游检查/代码生成按 AST 递归走，
+            // 无括号长链（1+1+…）解析不吃层数、深度可达数千——建树时超限即干净报错，免栈溢出崩溃。
+            // 括号类下降深度另由 parseExpression 的 exprNest_ 守卫（下降先于建树触底）。
+            int depth = 1;
+            const auto childDepth = [&](int c) {
+                if (c >= 0 && c < (int)exprDepth_.size()) depth = std::max(depth, exprDepth_[(size_t)c] + 1);
+            };
+            childDepth(e.a);
+            childDepth(e.b);
+            for (const int c : e.args) childDepth(c);
+            if (depth > 1000) fail(e.location, "表达式嵌套过深（超过 1000 层）");
+            exprDepth_.push_back(depth);
             out.exprs.push_back(std::move(e));
             return (int)out.exprs.size() - 1;
         }
@@ -1144,7 +1196,17 @@ namespace rp::modules {
             bool rangeArrows = false;  // while 条件里单个 →/← 是范围方向符，箭头链不得吃
             bool noArrowTail = false;  // 参数默认式在方向箭头前：结尾的 ↓/↑ 是方向符，不得作移位链吃掉
         };
-        int parseExpression(const ExprOpts& opts) { return parseOrLevel(opts); }
+        int parseExpression(const ExprOpts& opts) {
+            // 下降递归守卫：括号/实参/下标/一元层层递归调用本函数，深度 ~900 即栈溢出（实测）；
+            // 超 512 干净报错（正常代码嵌套远小于此；子树总深度在 mkExpr 另限 1000 覆盖长链）。
+            struct NestGuard {
+                Parser& p;
+                ~NestGuard() { --p.exprNest_; }
+            };
+            if (++exprNest_ > 512) fail(locOf(peek()), "表达式嵌套过深（超过 512 层）");
+            NestGuard guard{*this};
+            return parseOrLevel(opts);
+        }
         int parseOrLevel(const ExprOpts& opts) {
             int left = parseAndLevel(opts);
             while (isSymbol("|") && isSymbol("|", 1)) {
@@ -2411,12 +2473,37 @@ namespace rp::modules {
                 ++pos;
                 request.parts.push_back(std::string(take().text));
             }
+            bool fromForm = false;
+            if (isWord("from") && pos > 0 && tokens[pos - 1].line == peek().line) {
+                // from 语法：import <成员路径> from <模块路径>（模块路径单段时先按此前 import 别名展开）
+                fromForm = true;
+                ++pos;  // from
+                if (peek().kind != Token::Word) fail(locOf(peek()), "from 后应为模块名");
+                std::vector<std::string> fromParts;
+                fromParts.push_back(std::string(take().text));
+                while (isSymbol(".") && peek(1).kind == Token::Word) {
+                    ++pos;
+                    fromParts.push_back(std::string(take().text));
+                }
+                for (int hop = 0; hop < 8 && fromParts.size() == 1; ++hop) {
+                    bool expanded = false;
+                    for (const auto& al : importAliases_) {
+                        if (al.first == fromParts[0]) { fromParts = al.second; expanded = true; break; }
+                    }
+                    if (!expanded) break;
+                }
+                std::vector<std::string> full = fromParts;
+                full.insert(full.end(), request.parts.begin(), request.parts.end());
+                request.parts = std::move(full);
+            }
             if (isWord("as")) {
                 if (!request.bindName.empty()) fail(locOf(peek()), "导入已起了名字，不能再写 as 别名");
                 ++pos;
                 if (peek().kind != Token::Word) fail(locOf(peek()), "as 后应为别名");
                 { const Location bindAt = locOf(peek()); request.bindName = std::string(take().text); checkNotDoc02Reserved(request.bindName, bindAt, "变量名"); }
             }
+            if (!fromForm && !request.bindName.empty())
+                importAliases_.push_back({request.bindName, request.parts});  // 供后续 from 语法按别名展开
             emitImportVarStmt();
             out.actions.push_back(std::move(request));
         }
