@@ -176,9 +176,10 @@ def gen_big_string(n):
 
 
 def gen_str_up_many(n):
+    # 字符串 ↑ 批量发射（临时值形；变量原地变长已由第 8 篇通则禁止，见 ExprCheck）
     lines = []
     for i in range(n):
-        lines.append(f'f{i}{{ s="ab" s↑3 s↑2 print s↑1 }}')
+        lines.append(f'f{i}{{ s="ab" print "ab"↑3 print s+"cd" }}')
     return {"main.rp": "\n".join(lines) + "\n"}
 
 
@@ -279,7 +280,7 @@ CASES = {
     "typeof_churn": (lambda s: gen_typeof_churn(s), [500, 1000, 2000, 4000]),  # 8000 为 LLVM 对万语句级单函数的内存上限（--scan 已验前端线性，clang 单独复现 OOM）
     "flat_early_read": (lambda s: gen_flat_early_read(s), [250, 500, 1000, 2000, 4000]),
     "deep_dotted_many": (lambda s: gen_deep_dotted_many(s), [250, 500, 1000, 2000, 4000]),
-    "str_up_many": (lambda s: gen_str_up_many(s), [250, 500, 1000, 2000, 4000]),  # 字符串 ↑整数 追加语义路径（dorepadd）批量发射
+    "str_up_many": (lambda s: gen_str_up_many(s), [250, 500, 1000, 2000, 4000]),  # 字符串 ↑ 临时值批量发射（dorepadd 路径）
 }
 
 
