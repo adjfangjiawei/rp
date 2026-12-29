@@ -113,6 +113,7 @@ namespace rp::modules {
             loaded.parsed.calls = std::move(data.calls);
             for (auto& call : loaded.parsed.calls) call.location.file = display;
             loaded.parsed.variables = std::move(data.variables);  // v11 变量记录随接口命中恢复
+            loaded.parsed.blockPrios = std::move(data.blockPrios);  // v16 块 priority 表随接口命中恢复
             for (auto& var : loaded.parsed.variables) var.location.file = display;
             loaded.parsed.actions = std::move(data.actions);  // data.modules 后续仍用，actions 只此一处消费，移动免一份深拷贝
             for (auto& action : loaded.parsed.actions) {
@@ -133,7 +134,6 @@ namespace rp::modules {
                 record.parent = decl.parent;
                 record.line = decl.line;
                 record.col = decl.col;
-                record.priority = decl.priority;  // v10 接口恢复块优先级
                 // 子项顺序入竞技场挂链（NamedDecl 子项已按段名有序，与解析收尾序一致）
                 for (const DeclaredChild& child : decl.children) {
                     const int ci = (int)loaded.parsed.childArena.size();
@@ -309,6 +309,7 @@ namespace rp::modules {
             checkImportCycles();  // 模块图环检测：处理帧只防重入，文件帧回边是否成环在此按模块全名判定并报告
             resolveFunctions();   // 无参函数校验（#18）：全部文件加载与绑定落实后统一判定
             resolveVariables();   // 变量绑定判定（#20）：处理序与出口/单独 import 三查在 Variables.cpp
+            checkExpressions();   // 表达式层静态检查：类型集推断与调用签名精化（ExprCheck.cpp）
         } catch (...) {
             persistInterfaceIndex();
             throw;

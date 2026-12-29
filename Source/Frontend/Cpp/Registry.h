@@ -228,7 +228,8 @@ namespace rp::modules {
         int childHead = -1;
         int childTail = -1;
         int childCount = 0;
-        int priority = -1;  // 显式块优先级（-1 = 未指定）：module 名:priority 数字，数字小者处理顺序在前（#17/#18 补记，09.6/16 篇）
+        // priority 是每块实例的属性（第 4 篇 §4.6：同段不同块可带不同 priority），
+        // 不存这里——存 ParsedFile::blockPrios（块实例号 -> 浮点值）。
     };
 
     // 声明子项链视图：沿 nextSibling 迭代（收尾排序后段名升序，与旧向量序一致）

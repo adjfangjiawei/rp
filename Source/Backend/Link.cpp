@@ -96,7 +96,7 @@ namespace rp::backend {
             for (const fs::path& object : objects) options.push_back(object.string());
             for (const std::string& library : libraries) options.push_back("-l" + library);
             if (!stubObject.empty()) options.push_back(stubObject.string());
-            options.insert(options.end(), {"-o", output.string()});
+            options.insert(options.end(), {"-lc", "-lm", "-o", output.string()});
             runCommands(linkerCommands(options), "没有找到链接器 ld，可以用环境变量 RP_LD 指定", directory.path / "log");
         }
 
@@ -118,7 +118,7 @@ namespace rp::backend {
             for (const fs::path& object : objects) options.push_back(object.string());
             options.push_back("-ldl");
             for (const std::string& library : libraries) options.push_back("-l" + library);
-            options.insert(options.end(), {"-lc", "-l:crtn.o", "-o", output.string()});
+            options.insert(options.end(), {"-lc", "-lm", "-l:crtn.o", "-o", output.string()});
             runCommands(linkerCommands(options), "没有找到链接器 ld，可以用环境变量 RP_LD 指定", directory.path / "log");
         }
 

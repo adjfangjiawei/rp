@@ -63,12 +63,9 @@ namespace rp::modules {
                     parseUnimport();
                     continue;
                 }
-                {
-                    bool defExported = false;
-                    if (functionDefStart(defExported)) {
-                        parseTopFunction();
-                        continue;
-                    }
+                if (functionDefStartV2()) {
+                    parseFunctionDef();
+                    continue;
                 }
                 if (varPatternAt(0)) {
                     parseVarStmt(-1, stack.back().sectionPublic);
@@ -89,10 +86,20 @@ namespace rp::modules {
                     stack.push_back(std::move(frame));
                     continue;
                 }
+                if (isWord("print") || isWord("if") || isWord("while") || isWord("switch")) {
+                    parseOneStmt(StmtCtx{});
+                    continue;
+                }
+                if (isNameAt(0) && (isSymbol("[", 1) || isArrowRunAt(1))) {
+                    parseBareExprStmt(false);
+                    continue;
+                }
+                if (parenCallAhead()) { parseBareExprStmt(false); continue; }
                 if (scanParenCall(-1)) continue;
                 if (scanBareCall(-1, false)) continue;
                 fail(locOf(peek()), "文件里只能有 import、unimport、module、函数定义、无参函数调用和变量声明/赋值");
             }
+            recordCallsReachable();
             // 子项收尾排序：按段名升序重挂链，与旧 std::map 迭代序一致（接口记录与内容哈希字节不变）
             {
                 std::vector<int> chain;
@@ -180,58 +187,43 @@ namespace rp::modules {
         }
         std::unordered_map<std::string, int> funcIndex;  // >=64 定义后启用（小文件线性扫免哈希开销）
         bool funcIndexReady = false;
-        int registerFunction(const std::string& name, const std::string& segment, int parent, bool exported, const Location& loc, int blockId) {
+        int registerFunction(const std::string& name, const std::string& segment, int parent, bool exported, const Location& loc, int blockId,
+                             const std::vector<FuncParam>& params = {}) {
+            std::string dirK;
+            for (const FuncParam& pm : params) dirK.push_back(pm.output ? 'o' : 'i');
             if (!funcIndexReady && out.functions.size() >= 64) {
                 funcIndex.reserve(out.functions.size() * 2);
                 for (int i = 0; i < (int)out.functions.size(); ++i) {
                     const FunctionDecl& f = out.functions[(size_t)i];
-                    funcIndex.emplace(funcKey(f.name, f.segment, f.parentFunc), i);
+                    funcIndex.emplace(funcKey(f.name, f.segment, f.parentFunc) + "|" + f.dirKey() + "#" + std::to_string(f.params.size()), i);
                 }
                 funcIndexReady = true;
             }
             if (funcIndexReady) {
-                std::string key = funcKey(name, segment, parent);
+                std::string key = funcKey(name, segment, parent) + "|" + dirK + "#" + std::to_string(params.size());
                 const auto it = funcIndex.find(key);
                 if (it != funcIndex.end()) {
                     fail(loc, "函数 '" + name + "' 已定义（此前在 " + describeLocation(out.functions[(size_t)it->second].location) + "）");
                 }
                 const int idx = (int)out.functions.size();
-                out.functions.push_back({name, segment, parent, exported, loc, blockId});
+                out.functions.push_back(FunctionDecl{name, segment, parent, exported, loc, blockId, params, -1, -1});
                 funcIndex.emplace(std::move(key), idx);
                 return idx;
             }
             for (const FunctionDecl& f : out.functions) {
-                if (f.name == name && f.parentFunc == parent && (parent >= 0 || f.segment == segment)) {
+                if (f.name == name && f.parentFunc == parent && (parent >= 0 || f.segment == segment) &&
+                    f.dirKey() == dirK && f.params.size() == params.size()) {
                     fail(loc, "函数 '" + name + "' 已定义（此前在 " + describeLocation(f.location) + "）");
                 }
             }
-            out.functions.push_back({name, segment, parent, exported, loc, blockId});
+            out.functions.push_back(FunctionDecl{name, segment, parent, exported, loc, blockId, params, -1, -1});
             return (int)out.functions.size() - 1;
         }
-        // 顶层/段落顶层定义起点：[↑]名字{（↑ 与名字须同行；名字后直接跟 {，带参形态不在此列）
-        bool functionDefStart(bool& exportedOut) const {
-            exportedOut = stack.back().sectionPublic;
-            if (isSymbol("↑") && isNameAt(1) && isSymbol("{", 2) && peek(1).line == peek().line) {
-                exportedOut = true;
-                return true;
-            }
-            return isNameAt(0) && isSymbol("{", 1);
-        }
-        void parseTopFunction() {
-            bool exported = false;
-            functionDefStart(exported);
-            if (isSymbol("↑")) ++pos;
-            const Token nameTok = take();
-            expectSymbol("{");
-            const int idx = registerFunction(std::string(nameTok.text), currentFull, -1, exported, locOf(nameTok), stack.back().blockId);
-            scanFunctionBody(idx);
-        }
-        // 带括号调用：[模块.]名字()（左括号紧挨名字、括号内为空）。带参形态（括号内非空）
-        // 只跳过括号不登记。命中返回 true 并已消费 token。
+        // 带括号无参调用（顶层口径）：[模块.]名字()（左括号紧挨名字、括号内为空）
         bool scanParenCall(int enclosingFunc) {
             if (!isNameAt(0)) return false;
             std::vector<std::string> parts;
-            size_t off = 0;  // peek/isSymbol 取相对 pos 的偏移
+            size_t off = 0;
             parts.emplace_back(peek(off).text);
             while (isSymbol(".", off + 1) && peek(off + 2).kind == Token::Word) {
                 parts.emplace_back(peek(off + 2).text);
@@ -241,6 +233,7 @@ namespace rp::modules {
             if (isSymbol(")", off + 2)) {
                 CallSite call;
                 call.enclosingFunc = enclosingFunc;
+                call.blockId = enclosingFunc >= 0 ? out.functions[(size_t)enclosingFunc].blockId : stack.back().blockId;
                 call.segment = enclosingFunc >= 0 ? out.functions[(size_t)enclosingFunc].segment : currentFull;
                 call.parts = std::move(parts);
                 call.paren = true;
@@ -249,20 +242,9 @@ namespace rp::modules {
                 pos += off + 3;
                 return true;
             }
-            pos += off + 1;  // 跳过带参括号（不登记、不判定）
-            int depth = 0;
-            while (peek().kind != Token::End) {
-                const Token t = take();
-                if (t.kind == Token::Symbol && t.text == "(") ++depth;
-                else if (t.kind == Token::Symbol && t.text == ")") {
-                    if (--depth == 0) break;
-                }
-            }
-            return true;
+            return false;  // 带参形态由语句层处理，顶层裸出现带参括号不认
         }
-        // 省括号裸名调用：名字处于语句边界、其后不是构成其它形态的 token。只登记候选，
-        // 解析到函数才成调用（解析在 System，见 Functions 解析）。needBoundary=false 只用于
-        // 顶层/段落顶层主循环（循环头即语句位置）。
+        // 省括号裸名调用（顶层口径）：名字处于语句边界、其后不是构成其它形态的 token
         bool scanBareCall(int enclosingFunc, bool needBoundary) {
             if (!isNameAt(0)) return false;
             if (needBoundary && !atStatementBoundary(pos)) return false;
@@ -274,82 +256,93 @@ namespace rp::modules {
             }
             CallSite call;
             call.enclosingFunc = enclosingFunc;
+            call.blockId = enclosingFunc >= 0 ? out.functions[(size_t)enclosingFunc].blockId : stack.back().blockId;
             call.segment = enclosingFunc >= 0 ? out.functions[(size_t)enclosingFunc].segment : currentFull;
             call.parts.push_back(std::string(peek().text));
             call.paren = false;
             call.location = locOf(peek());
+            call.argCount = 0;
             out.calls.push_back(std::move(call));
             ++pos;
             return true;
         }
-        // 函数体单趟扫描：只定向找嵌套无参定义（显式栈下钻）与无参调用，其余 token 照常
-        // 推进并配平括号；嵌套层舞台上维护（enclosing 栈），深嵌套不吃调用栈。
-        void scanFunctionBody(int firstFunc) {
-            struct BodyFrame {
-                int func;
-                int depth;  // 本函数体内未闭合的 { 深度（自体计 1）
-            };
-            std::vector<BodyFrame> bodyStack;
-            bodyStack.push_back({firstFunc, 1});
-            bool stmtBoundary = true;  // 扫描状态：刚消费完一条完整语句形态（{ ; , } 或调用）后为真
-            while (!bodyStack.empty()) {
-                if (peek().kind == Token::End) fail(locOf(peek()), "应为 '}'");
-                const int enclosing = bodyStack.back().func;
-                const bool boundary = stmtBoundary || atStatementBoundary(pos);
-                // 嵌套定义：语句边界处的 [↑]名字{
-                bool isDef = false;
-                bool defExported = false;
-                bool defArrow = false;
-                if (isSymbol("↑") && isNameAt(1) && isSymbol("{", 2) && peek(1).line == peek().line && boundary) {
-                    isDef = true;
-                    defArrow = true;
-                    defExported = true;
-                } else if (isNameAt(0) && isSymbol("{", 1) && boundary) {
-                    isDef = true;
+        // 顶层/段落顶层/函数体内定义起点：[↑]名字 [参数表] {（参数 = 名 ↓/↑[=默认式]，逗号分隔）
+        bool functionDefStartV2() const {
+            size_t i = pos;
+            if (symAt(i, "↑")) {
+                if (tokAt(i + 1).line != tokAt(i).line) return false;
+                ++i;
+            }
+            if (!nameAtAbs(i)) return false;
+            if (symAt(i + 1, "{")) return true;
+            size_t j = i + 1;
+            bool anyParam = false;
+            while (true) {
+                if (tokAt(j).kind != Token::Word) return false;
+                if (!(symAt(j + 1, "↑") || symAt(j + 1, "↓"))) return false;
+                j += 2;
+                anyParam = true;
+                if (symAt(j, "=")) {
+                    ++j;
+                    int depth = 0;
+                    while (tokAt(j).kind != Token::End) {
+                        if (symAt(j, "(") || symAt(j, "[")) ++depth;
+                        else if (symAt(j, ")") || symAt(j, "]")) --depth;
+                        else if (depth == 0 && (symAt(j, ",") || symAt(j, "{"))) break;
+                        ++j;
+                    }
                 }
-                if (isDef) {
-                    if (defArrow) ++pos;
-                    const Token nameTok = take();
-                    expectSymbol("{");
-                    const int idx = registerFunction(std::string(nameTok.text), out.functions[(size_t)enclosing].segment,
-                                                     enclosing, defExported, locOf(nameTok), out.functions[(size_t)enclosing].blockId);
-                    bodyStack.push_back({idx, 1});
-                    stmtBoundary = true;
-                    continue;
-                }
-                if (boundary && importStartAt(0)) {
-                    parseImport(enclosing);
-                    stmtBoundary = true;
-                    continue;
-                }
-                if (boundary && varPatternAt(0)) {
-                    parseVarStmt(enclosing, false);
-                    stmtBoundary = true;
-                    continue;
-                }
-                if (scanParenCall(enclosing)) {
-                    stmtBoundary = true;
-                    continue;
-                }
-                if (scanBareCall(enclosing, !boundary)) {
-                    stmtBoundary = true;
-                    continue;
-                }
-                const Token t = take();
-                if (t.kind == Token::Symbol && t.text == "{") {
-                    ++bodyStack.back().depth;
-                    stmtBoundary = true;
-                } else if (t.kind == Token::Symbol && t.text == "}") {
-                    stmtBoundary = true;
-                    if (--bodyStack.back().depth == 0) bodyStack.pop_back();
-                } else if (t.kind == Token::Symbol && (t.text == ";" || t.text == ",")) {
-                    stmtBoundary = true;
-                } else {
-                    stmtBoundary = false;
+                if (symAt(j, ",")) { ++j; continue; }
+                if (tokAt(j).kind == Token::Word && (symAt(j + 1, "↑") || symAt(j + 1, "↓"))) continue;   // 空格分隔的下一参数
+                break;
+            }
+            return anyParam && symAt(j, "{");
+        }
+        struct StmtCtx { bool allowDef = false; bool initMode = false; bool stopAtCase = false; };
+        void parseFunctionDef() {
+            bool exported = stmtFunc_ < 0 && stack.back().sectionPublic;
+            if (isSymbol("↑")) { exported = true; ++pos; }
+            const Token nameTok = take();
+            const std::string fname(nameTok.text);
+            checkNotDoc02Reserved(fname, locOf(nameTok), "函数名");
+            std::vector<FuncParam> params;
+            if (!isSymbol("{")) {
+                while (true) {
+                    if (peek().kind != Token::Word) fail(locOf(peek()), "参数应为名字");
+                    const Token pTok = take();
+                    FuncParam pm;
+                    pm.name = std::string(pTok.text);
+                    pm.location = locOf(pTok);
+                    checkNotDoc02Reserved(pm.name, pm.location, "变量名");
+                    if (isSymbol("↓") && !peek().spaced) fail(locOf(peek()), "参数后缺少箭头（↓ 输入 / ↑ 输出）");
+                    if (isSymbol("↑") && !peek().spaced) fail(locOf(peek()), "参数后缺少箭头（↓ 输入 / ↑ 输出）");
+                    if (isSymbol("↓")) { pm.output = false; ++pos; }
+                    else if (isSymbol("↑")) { pm.output = true; ++pos; }
+                    else fail(locOf(peek()), "参数后应为 ↓（输入）或 ↑（输出）");
+                    if (isSymbol("=")) {
+                        ++pos;
+                        pm.defaultExpr = parseExpression(ExprOpts{});
+                        pm.hasDefault = true;
+                    }
+                    params.push_back(std::move(pm));
+                    if (isSymbol(",")) { ++pos; continue; }
+                    if (!isSymbol("{") && peek().kind == Token::Word && (isSymbol("↓", 1) || isSymbol("↑", 1))) continue;   // 空格分隔的下一参数
+                    break;
                 }
             }
+            expectSymbol("{");
+            const int parent = stmtFunc_;
+            const std::string seg = parent >= 0 ? out.functions[(size_t)parent].segment : currentFull;
+            const int blk = parent >= 0 ? out.functions[(size_t)parent].blockId : stack.back().blockId;
+            const int idx = registerFunction(fname, seg, parent, exported, locOf(nameTok), blk, params);
+            const int savedFunc = stmtFunc_;
+            stmtFunc_ = idx;
+            out.functions[(size_t)idx].bodyBegin = (int)out.stmts.size();
+            parseStmtList(StmtCtx{true, false, false});
+            out.functions[(size_t)idx].bodyEnd = (int)out.stmts.size();
+            stmtFunc_ = savedFunc;
+            expectSymbol("}");
         }
-
 
         // ------- 变量声明/赋值扫描（#20） -------
         // 形态（第 17 篇）：[↑]名字; / 名字:=值 / 名字=值 / global 名字[;|=值|:=值] /
@@ -955,6 +948,557 @@ namespace rp::modules {
             return std::nullopt;
         }
 
+
+        // ------- 表达式层（第 1、2、6 篇） -------
+        int stmtFunc_ = -1;  // 当前语句解析所在函数（-1 = 段落顶层/文件顶层），表达式上下文用
+        std::string ctxSeg() const {
+            return stmtFunc_ >= 0 ? out.functions[(size_t)stmtFunc_].segment : currentFull;
+        }
+        int ctxBlock() const {
+            return stmtFunc_ >= 0 ? out.functions[(size_t)stmtFunc_].blockId : stack.back().blockId;
+        }
+        int mkExpr(Expr&& e) {
+            e.seg = ctxSeg();
+            e.blockId = ctxBlock();
+            e.encFunc = stmtFunc_;
+            out.exprs.push_back(std::move(e));
+            return (int)out.exprs.size() - 1;
+        }
+        int mkLiteral(const BasicValue& v, const Location& at) {
+            Expr e;
+            e.kind = ExprKind::Literal;
+            e.location = at;
+            e.basicKind = v.kind;
+            e.basicType = v.type;
+            e.intText = v.intText;
+            e.floatValue = v.floatValue;
+            e.boolValue = v.boolValue;
+            e.textValue = v.text;
+            return mkExpr(std::move(e));
+        }
+        // 箭头运行 token 的箭头串（全由 ↑/↓ 码点组成的 Symbol 文本）；非运行返回空串
+        static std::string arrowRunText(std::string_view t) {
+            if (t.empty()) return {};
+            std::string out;
+            for (size_t i = 0; i < t.size();) {
+                const auto c = static_cast<unsigned char>(t[i]);
+                if (c == 0xE2 && i + 2 < t.size() && static_cast<unsigned char>(t[i + 1]) == 0x86) {
+                    const unsigned char d = static_cast<unsigned char>(t[i + 2]);
+                    if (d == 0x90 || d == 0x91 || d == 0x92 || d == 0x93) { out.append(t.substr(i, 3)); i += 3; continue; }
+                }
+                return {};
+            }
+            return out;
+        }
+        static int countArrowChar(const std::string& run, char ty) {
+            // ty: 'u' 只数 ↑，'d' 只数 ↓
+            int n = 0;
+            for (size_t i = 0; i + 2 < run.size(); i += 3) {
+                const unsigned char d = static_cast<unsigned char>(run[i + 2]);
+                if ((ty == 'u' && d == 0x91) || (ty == 'd' && d == 0x93)) ++n;
+            }
+            return n;
+        }
+        bool isArrowRunAt(size_t k) const { return peek(k).kind == Token::Symbol && !arrowRunText(peek(k).text).empty(); }
+        // 绝对下标访问（扫描函数用；peek/isSymbol 是相对 pos 的偏移，勿混用）
+        const Token& tokAt(size_t i) const { return tokens[std::min(i, tokens.size() - 1)]; }
+        bool symAt(size_t i, const char* t) const { const Token& tk = tokAt(i); return tk.kind == Token::Symbol && tk.text == t; }
+        bool nameAtAbs(size_t i) const { const Token& tk = tokAt(i); return tk.kind == Token::Word && !isReservedName(tk.text); }
+        bool arrowRunAtAbs(size_t i) const { const Token& tk = tokAt(i); return tk.kind == Token::Symbol && !arrowRunText(tk.text).empty(); }
+        // 语句起始词（表达式右值/操作数不能以它开头）：print/if/while/switch/json/global/…
+        bool isStmtStarterWord(std::string_view w) const {
+            return w == "print" || w == "if" || w == "while" || w == "switch" || w == "else" || w == "json" ||
+                   w == "global" || w == "struct" || w == "enum" || w == "module" || w == "import" ||
+                   w == "unimport" || w == "extern" || w == "case";
+        }
+        bool canStartExprAt(size_t k) const {
+            const Token& t = peek(k);
+            if (t.kind == Token::Number || t.kind == Token::String) return true;
+            if (t.kind == Token::Word) return !isStmtStarterWord(t.text);
+            if (t.kind == Token::Symbol) {
+                return t.text == "(" || t.text == "@" || t.text == "-" || t.text == "!";
+            }
+            return false;
+        }
+        // 从 pos 起扫描一个「单位」（主表达式 + []/./移位后缀，但不含 ↑↓ 箭头链）的结束下标；
+        // 扫不完整返回 npos。用于箭头链的「操作数是否被后续箭头截断」判定。
+        size_t scanUnitEnd(size_t p) const {
+            const Token& t = tokAt(p);
+            size_t q = npos;
+            if (t.kind == Token::Number || t.kind == Token::String) {
+                q = p + 1;
+            } else if (t.kind == Token::Word) {
+                q = p + 1;
+                while (symAt(q, ".") && tokAt(q + 1).kind == Token::Word) q += 2;
+                if (symAt(q, "(") && !tokAt(q).spaced) {
+                    int depth = 0;
+                    size_t r = q;
+                    while (tokAt(r).kind != Token::End) {
+                        if (symAt(r, "(")) ++depth;
+                        else if (symAt(r, ")") && --depth == 0) { ++r; break; }
+                        ++r;
+                    }
+                    if (depth != 0) return npos;
+                    q = r;
+                }
+            } else if (t.kind == Token::Symbol && t.text == "(") {
+                int depth = 0;
+                size_t r = p;
+                while (tokAt(r).kind != Token::End) {
+                    if (symAt(r, "(")) ++depth;
+                    else if (symAt(r, ")") && --depth == 0) { ++r; break; }
+                    ++r;
+                }
+                if (depth != 0) return npos;
+                q = r;
+            } else if (t.kind == Token::Symbol && t.text == "@") {
+                q = p + 1;
+                while (tokAt(q).kind != Token::End && !symAt(q, "@")) ++q;
+                if (!symAt(q, "@")) return npos;
+                ++q;
+            } else if (t.kind == Token::Symbol && t.text == "-") {
+                return scanUnitEnd(p + 1);
+            } else {
+                return npos;
+            }
+            while (true) {
+                if (symAt(q, "[")) {
+                    int depth = 0;
+                    size_t r = q;
+                    while (tokAt(r).kind != Token::End) {
+                        if (symAt(r, "[")) ++depth;
+                        else if (symAt(r, "]") && --depth == 0) { ++r; break; }
+                        ++r;
+                    }
+                    if (depth != 0) return npos;
+                    q = r;
+                    continue;
+                }
+                if (symAt(q, ".") && tokAt(q + 1).kind == Token::Word) { q += 2; continue; }
+                if (tokAt(q).kind == Token::Symbol) {
+                    const std::string_view tx = tokAt(q).text;
+                    if (tx == "←←" || tx == "→→" || tx == "←←←" || tx == "→→→") {
+                        ++q;
+                        if (tokAt(q).kind == Token::Number && !tokAt(q).spaced) ++q;
+                        continue;
+                    }
+                }
+                break;
+            }
+            return q;
+        }
+        bool unitFollowedByArrow(size_t p) const {
+            const size_t q = scanUnitEnd(p);
+            return q != npos && arrowRunAtAbs(q);
+        }
+        struct ExprOpts {
+            bool condArrows = false;   // if 条件中单个 →/← 是比较（> 与 <）
+            bool eqIsCompare = true;   // 单个 = 是相等比较（条件）；句子层为 false（赋值在外层判）
+            bool rangeArrows = false;  // while 条件里单个 →/← 是范围方向符，箭头链不得吃
+        };
+        int parseExpression(const ExprOpts& opts) { return parseOrLevel(opts); }
+        int parseOrLevel(const ExprOpts& opts) {
+            int left = parseAndLevel(opts);
+            while (isSymbol("|") && isSymbol("|", 1)) {
+                const Location at = locOf(peek());
+                pos += 2;
+                const int right = parseAndLevel(opts);
+                Expr e; e.kind = ExprKind::Binary; e.op = (uint8_t)BinOp::Or; e.location = at; e.a = left; e.b = right;
+                left = mkExpr(std::move(e));
+            }
+            return left;
+        }
+        int parseAndLevel(const ExprOpts& opts) {
+            int left = parseEqLevel(opts);
+            while (isSymbol("&") && isSymbol("&", 1)) {
+                const Location at = locOf(peek());
+                pos += 2;
+                const int right = parseEqLevel(opts);
+                Expr e; e.kind = ExprKind::Binary; e.op = (uint8_t)BinOp::And; e.location = at; e.a = left; e.b = right;
+                left = mkExpr(std::move(e));
+            }
+            return left;
+        }
+        // == / != 一层（低于关系层）；单 = 在 eqIsCompare 时同 ==（条件中）
+        int parseEqLevel(const ExprOpts& opts) {
+            int left = parseRelLevel(opts);
+            while (true) {
+                uint8_t cmp = 0;
+                bool take = false;
+                if (isSymbol("=") && isSymbol("=", 1)) { cmp = (uint8_t)CmpOp::Eq; take = true; }
+                else if (isSymbol("!") && isSymbol("=", 1)) { cmp = (uint8_t)CmpOp::Ne; take = true; }
+                else if (opts.eqIsCompare && isSymbol("=")) { cmp = (uint8_t)CmpOp::Eq; take = true; }
+                if (!take) break;
+                const Location at = locOf(peek());
+                pos += (cmp == (uint8_t)CmpOp::Eq && isSymbol("=", 1) && peek().text == "=") ? 2 : (isSymbol("!", 0) ? 2 : 1);
+                // 上面取法对单 = 不进 == 分支；若误入 == 而实为单 =，两分支条件已互斥，这里按实际记号复核：
+                const int right = parseRelLevel(opts);
+                Expr e; e.kind = ExprKind::Compare; e.location = at; e.args = {left, right};
+                e.ops = {cmp};
+                left = mkExpr(std::move(e));
+            }
+            return left;
+        }
+        // < <= > >= 与（条件中）→← 连续比较链：每一对都要同类型
+        int parseRelLevel(const ExprOpts& opts) {
+            int first = parseAddLevel(opts);
+            std::vector<int> operands{first};
+            std::vector<uint8_t> cmps;
+            while (true) {
+                uint8_t cmp = 0;
+                size_t takeN = 0;
+                if (isSymbol("<") && isSymbol("=", 1)) { cmp = (uint8_t)CmpOp::Le; takeN = 2; }
+                else if (isSymbol(">") && isSymbol("=", 1)) { cmp = (uint8_t)CmpOp::Ge; takeN = 2; }
+                else if (isSymbol("<")) { cmp = (uint8_t)CmpOp::Lt; takeN = 1; }
+                else if (isSymbol(">")) { cmp = (uint8_t)CmpOp::Gt; takeN = 1; }
+                else if (opts.condArrows && isSymbol("→")) { cmp = (uint8_t)CmpOp::Gt; takeN = 1; }
+                else if (opts.condArrows && isSymbol("←")) { cmp = (uint8_t)CmpOp::Lt; takeN = 1; }
+                if (takeN == 0) break;
+                const Location at = locOf(peek());
+                (void)at;
+                pos += takeN;
+                cmps.push_back(cmp);
+                operands.push_back(parseAddLevel(opts));
+            }
+            if (cmps.empty()) return first;
+            Expr e; e.kind = ExprKind::Compare; e.location = out.exprs[(size_t)first].location;
+            e.args = std::move(operands);
+            e.ops = std::move(cmps);
+            return mkExpr(std::move(e));
+        }
+        int parseAddLevel(const ExprOpts& opts) {
+            int left = parseMulLevel(opts);
+            while (isSymbol("+") || isSymbol("-")) {
+                const Location at = locOf(peek());
+                const bool sub = isSymbol("-");
+                ++pos;
+                const int right = parseMulLevel(opts);
+                Expr e; e.kind = ExprKind::Binary; e.op = (uint8_t)(sub ? BinOp::Sub : BinOp::Add); e.location = at; e.a = left; e.b = right;
+                left = mkExpr(std::move(e));
+            }
+            return left;
+        }
+        // * / // % 与 /↑（整除）、*↑（乘方，见 parsePowLevel）
+        int parseMulLevel(const ExprOpts& opts) {
+            int left = parseUnaryLevel(opts);
+            while (true) {
+                BinOp op;
+                size_t takeN = 1;
+                if (isSymbol("*")) {
+                    op = BinOp::Mul;
+                } else if (isSymbol("/") && isArrowRunAt(1) && peek(1).text == "↑") {
+                    op = BinOp::DivInt; takeN = 2;
+                } else if (isSymbol("/") && isSymbol("/", 1) && !peek().spaced && !peek(1).spaced) {
+                    op = BinOp::DivInt; takeN = 2;  // 7//2：// 两边紧挨操作数才是整除
+                } else if (isSymbol("/")) {
+                    op = BinOp::DivReal;
+                } else if (isSymbol("%")) {
+                    op = BinOp::Mod;
+                } else {
+                    break;
+                }
+                const Location at = locOf(peek());
+                pos += takeN;
+                const int right = parseUnaryLevel(opts);
+                Expr e; e.kind = ExprKind::Binary; e.op = (uint8_t)op; e.location = at; e.a = left; e.b = right;
+                left = mkExpr(std::move(e));
+            }
+            return left;
+        }
+        int parseUnaryLevel(const ExprOpts& opts) {
+            if (isSymbol("-")) {
+                const Location at = locOf(peek());
+                ++pos;
+                const int inner = parseUnaryLevel(opts);
+                Expr e; e.kind = ExprKind::Unary; e.op = (uint8_t)UnOp::Neg; e.location = at; e.a = inner;
+                return mkExpr(std::move(e));
+            }
+            if (isSymbol("!")) {
+                const Location at = locOf(peek());
+                ++pos;
+                const int inner = parseUnaryLevel(opts);
+                Expr e; e.kind = ExprKind::Unary; e.op = (uint8_t)UnOp::Not; e.location = at; e.a = inner;
+                return mkExpr(std::move(e));
+            }
+            if (isArrowRunAt(0)) fail(locOf(peek()), "箭头不能写在表达式前面");
+            return parsePowLevel(opts);
+        }
+        // **（与 *↑）右结合，且先于取负：-2**2 = -(2**2)
+        int parsePowLevel(const ExprOpts& opts) {
+            int left = parsePostfixPrimary(opts);
+            size_t takeN = 0;
+            if (isSymbol("*") && isSymbol("*", 1)) takeN = 2;
+            else if (isSymbol("*") && isArrowRunAt(1) && peek(1).text == "↑") takeN = 2;
+            if (takeN == 0) return left;
+            const Location at = locOf(peek());
+            pos += takeN;
+            const int right = parseUnaryLevel(opts);
+            Expr e; e.kind = ExprKind::Binary; e.op = (uint8_t)BinOp::Pow; e.location = at; e.a = left; e.b = right;
+            return mkExpr(std::move(e));
+        }
+        int parsePostfixPrimary(const ExprOpts& opts) {
+            int node = parsePrimaryCore(opts);
+            return parsePostfixTail(node, true, opts.rangeArrows);
+        }
+        // 实参括号：peek 在 '('（已确认紧挨）；具名实参 名=表达式
+        std::pair<std::vector<int>, std::vector<std::string>> parseCallArgs() {
+            expectSymbol("(");
+            std::vector<int> args;
+            std::vector<std::string> names;
+            if (!isSymbol(")")) {
+                while (true) {
+                    if (peek().kind == Token::Word && isSymbol("=", 1) && !isSymbol("=", 2)) {
+                        names.push_back(std::string(take().text));
+                        ++pos;  // =
+                    } else {
+                        names.push_back("");
+                    }
+                    args.push_back(parseExpression(ExprOpts{}));
+                    if (!isSymbol(",")) break;
+                    ++pos;
+                }
+            }
+            expectSymbol(")");
+            return {std::move(args), std::move(names)};
+        }
+        int parsePrimaryCore(const ExprOpts& opts) {
+            (void)opts;
+            const Token& t = peek();
+            const Location at = locOf(t);
+            if (t.kind == Token::Number) {
+                BasicValue v = parseBasicNumberText(t.text, at, false);
+                ++pos;
+                return mkLiteral(v, at);
+            }
+            if (t.kind == Token::String) {
+                const Token st = take();
+                return mkLiteral(makeStringValue(decodeStringToken(st)), at);
+            }
+            if (t.kind == Token::Symbol && t.text == "(") {
+                ++pos;
+                const int inner = parseExpression(ExprOpts{});
+                expectSymbol(")");
+                return inner;
+            }
+            if (t.kind == Token::Symbol && t.text == "@") {
+                ++pos;
+                Expr e; e.kind = ExprKind::Tuple; e.location = at;
+                if (!isSymbol("@")) {
+                    while (true) {
+                        e.args.push_back(parseExpression(ExprOpts{}));
+                        if (!isSymbol(",")) break;
+                        ++pos;
+                    }
+                }
+                expectSymbol("@");
+                return mkExpr(std::move(e));
+            }
+            if (t.kind == Token::Word) {
+                if (t.text == "true" || t.text == "false") {
+                    BasicValue v; v.kind = BasicKind::Bool; v.type = "bool"; v.boolValue = t.text == "true";
+                    ++pos;
+                    return mkLiteral(v, at);
+                }
+                if (t.text == "none") {
+                    ++pos;
+                    return mkLiteral(BasicValue{}, at);
+                }
+                if (t.text == "variable" && isSymbol("(", 1) && !peek(1).spaced) {
+                    pos += 2;
+                    const int inner = parseFormalNameExpr();
+                    expectSymbol(")");
+                    return inner;
+                }
+                // 点分路径（名字步）与调用：步可以是名字或字符串字面量（A.str("x") 的转换形态）
+                std::vector<std::string> parts;
+                bool stringArgEnd = false;
+                parts.push_back(std::string(take().text));
+                while (true) {
+                    if (isSymbol(".") && peek(1).kind == Token::Word) {
+                        if (peek(1).spaced && false) break;
+                        ++pos;
+                        parts.push_back(std::string(take().text));
+                        stringArgEnd = false;
+                        continue;
+                    }
+                    if (isSymbol(".") && peek(1).kind == Token::String) {
+                        ++pos;
+                        parts.push_back(decodeStringToken(take()));
+                        stringArgEnd = true;
+                        continue;
+                    }
+                    break;
+                }
+                if (isSymbol("(") && !peek().spaced) {
+                    auto [cargs, cnames] = parseCallArgs();
+                    Expr e; e.kind = ExprKind::Call; e.location = at; e.parts = parts;
+                    e.args = std::move(cargs); e.argNames = std::move(cnames);
+                    e.pathStringArg = stringArgEnd;
+                    int node = mkExpr(std::move(e));
+                    // 链式方法步：type(x).len() —— 词后紧跟 .名字( 即以前结果为首参的调用
+                    while (isSymbol(".") && peek(1).kind == Token::Word && isSymbol("(", 2) && !peek(2).spaced) {
+                        ++pos;
+                        const std::string mname(take().text);
+                        auto [margs, mnames] = parseCallArgs();
+                        Expr ce; ce.kind = ExprKind::Call; ce.location = at; ce.parts = {mname};
+                        ce.args.push_back(node);
+                        ce.argNames.push_back("");
+                        for (size_t i = 0; i < margs.size(); ++i) { ce.args.push_back(margs[i]); ce.argNames.push_back(mnames[i]); }
+                        node = mkExpr(std::move(ce));
+                    }
+                    return node;
+                }
+                if (stringArgEnd) fail(at, "点号后不能直接写字符串");
+                Expr e; e.kind = ExprKind::Name; e.location = at; e.parts = std::move(parts);
+                return mkExpr(std::move(e));
+            }
+            fail(at, "此处应为表达式");
+        }
+        // 形式名字表达式（variable(…) 内、赋值左值）：名字 + 紧挨的 ↑ 段链，展开为单个_variable 名；
+        // 其后可带 [] 下标与 .名步（a↑b["x"]）。返回 Name（fromVariable）或上层 Index 节点。
+        int parseFormalNameExpr() {
+            if (!isNameAt(0)) fail(locOf(peek()), "应为变量名");
+            const std::string base(take().text);
+            struct Seg { std::string run; int num = -1; std::string ident; };
+            std::vector<Seg> segs;
+            while (isArrowRunAt(0) && !peek().spaced) {
+                Seg sg;
+                sg.run = std::string(take().text);
+                if (countArrowChar(sg.run, 'd') > 0) fail(locOf(peek()), "左边的箭头只能有 ↑");
+                if (peek().kind == Token::Number && !peek().spaced) {
+                    const std::string numText(peek().text);
+                    if (numText.find_first_not_of("0123456789") == std::string::npos) {
+                        long long d = 0;
+                        for (char c : numText) { d = d * 10 + (c - '0'); if (d > 1000000) fail(locOf(peek()), "形式名字太长"); }
+                        sg.num = (int)d;
+                        ++pos;
+                    }
+                } else if (peek().kind == Token::Word && !peek().spaced) {
+                    sg.ident = std::string(take().text);
+                }
+                segs.push_back(std::move(sg));
+            }
+            std::string expanded = base;
+            for (const Seg& sg : segs) {
+                const int k = countArrowChar(sg.run, 'u');
+                if (!sg.ident.empty()) {
+                    expanded += sg.run + sg.ident;
+                } else {
+                    const int d = sg.num < 0 ? 1 : sg.num;
+                    const int reps = (k == 1 ? d : d - 1);
+                    std::string unit;
+                    for (int i = 1; i < k; ++i) unit += "↑";
+                    unit += base;
+                    for (int i = 0; i < reps; ++i) expanded += unit;
+                }
+            }
+            Expr e; e.kind = ExprKind::Name; e.location = locOf(peek());
+            e.parts = {expanded};
+            e.fromVariable = !segs.empty();
+            int node = mkExpr(std::move(e));
+            // 下标/点步（variable(a↑b["x"])）
+            while (true) {
+                if (isSymbol("[")) {
+                    const Location sat = locOf(peek());
+                    ++pos;
+                    const int sub = parseExpression(ExprOpts{});
+                    expectSymbol("]");
+                    Expr ie; ie.kind = ExprKind::Index; ie.location = sat; ie.a = node; ie.b = sub;
+                    node = mkExpr(std::move(ie));
+                    continue;
+                }
+                if (isSymbol(".") && peek(1).kind == Token::Word) {
+                    const Location sat = locOf(peek());
+                    ++pos;
+                    const std::string nm(take().text);
+                    Expr ie; ie.kind = ExprKind::DotIndex; ie.location = sat; ie.a = node; ie.parts = {nm};
+                    node = mkExpr(std::move(ie));
+                    continue;
+                }
+                break;
+            }
+            return node;
+        }
+        // 后缀链：[]、.名、移位（←←/→→/←←←/→→→）、↑↓ 箭头链（arrows=true 时）
+        int parsePostfixTail(int node, bool arrows, bool rangeArrows = false) {
+            while (true) {
+                if (isSymbol("[")) {
+                    const Location at = locOf(peek());
+                    ++pos;
+                    const int sub = parseExpression(ExprOpts{});
+                    expectSymbol("]");
+                    Expr e; e.kind = ExprKind::Index; e.location = at; e.a = node; e.b = sub;
+                    node = mkExpr(std::move(e));
+                    continue;
+                }
+                if (isSymbol(".") && peek(1).kind == Token::Word) {
+                    const Location at = locOf(peek());
+                    ++pos;
+                    const std::string nm(take().text);
+                    Expr e; e.kind = ExprKind::DotIndex; e.location = at; e.a = node; e.parts = {nm};
+                    node = mkExpr(std::move(e));
+                    continue;
+                }
+                if (peek().kind == Token::Symbol) {
+                    const std::string_view tx = peek().text;
+                    const Location at = locOf(peek());
+                    if (tx == "←←" || tx == "→→" || tx == "←←←" || tx == "→→→") {
+                        const bool appendLike = tx == "←←←";
+                        const bool removeLike = tx == "→→→";
+                        ++pos;
+                        Expr e; e.kind = ExprKind::Binary; e.location = at; e.a = node;
+                        if (appendLike || removeLike) {
+                            e.op = (uint8_t)(appendLike ? BinOp::Append : BinOp::RemoveFirst);
+                            if (canStartExprAt(0) && !peek().spaced) e.b = parsePrimaryCore(ExprOpts{});
+                        } else {
+                            e.op = (uint8_t)(tx == "←←" ? BinOp::ShiftL : BinOp::ShiftR);
+                            if (peek().kind == Token::Number && !peek().spaced) {
+                                BasicValue v = parseBasicNumberText(peek().text, locOf(peek()), false);
+                                ++pos;
+                                e.b = mkLiteral(v, at);
+                            }
+                        }
+                        node = mkExpr(std::move(e));
+                        continue;
+                    }
+                }
+                if (arrows && isArrowRunAt(0) && !(rangeArrows && (peek().text == "→" || peek().text == "←"))) {
+                    // 箭头链分段：段 = 左主式 + 箭头串 + 右操作数（紧挨、且该单位后没有续箭头时才 take）
+                    std::vector<int> segs;
+                    int lhs = node;
+                    while (true) {
+                        const Location at = locOf(peek());
+                        const std::string run = std::string(take().text);
+                        int operand = -1;
+                        if (!peek().spaced && canStartExprAt(0) && !unitFollowedByArrow(pos)) {
+                            operand = parsePrimaryCore(ExprOpts{});
+                        }
+                        Expr e; e.kind = ExprKind::ArrowSeg; e.location = at; e.a = lhs; e.b = operand; e.arrowRun = run;
+                        const int segIdx = mkExpr(std::move(e));
+                        segs.push_back(segIdx);
+                        if (operand >= 0) break;
+                        if (!canStartExprAt(0)) break;
+                        // 下一段的左是下一个单位（主键 + []/点/移位后缀，不含箭头）
+                        int nextLhs = parsePrimaryCore(ExprOpts{});
+                        nextLhs = parsePostfixTail(nextLhs, false, rangeArrows);
+                        lhs = nextLhs;
+                        if (!isArrowRunAt(0)) break;
+                        if (rangeArrows && (peek().text == "→" || peek().text == "←")) break;
+                    }
+                    if (segs.size() == 1) {
+                        node = segs[0];
+                    } else {
+                        Expr e; e.kind = ExprKind::ArrowChain; e.location = out.exprs[(size_t)segs[0]].location;
+                        e.args = std::move(segs);
+                        node = mkExpr(std::move(e));
+                    }
+                    continue;
+                }
+                break;
+            }
+            return node;
+        }
+
         void assignBasicValue(VarStmt& stmt, const BasicValue& v) {
             stmt.basicKind = v.kind;
             stmt.basicType = v.type;
@@ -969,8 +1513,76 @@ namespace rp::modules {
             }
         }
 
+        // 值是字面量/字面量转换/引用且紧跟语句尾时走旧字面量通道（错误文案与旧行为一致）；
+        // 其余是一般表达式层（Expr 形态）。
+        bool stmtEndAt(size_t k) const {
+            if (k >= tokens.size()) return true;
+            const Token& t = tokens[k];
+            if (t.kind == Token::End) return true;
+            if (t.kind == Token::Symbol && (t.text == ";" || t.text == "}" || t.text == ",")) return true;
+            return k > 0 && t.line > tokens[k - 1].line;
+        }
+        bool isConversionStartAt(size_t p) const {
+            if (tokAt(p).kind != Token::Word || !symAt(p + 1, "(") || tokAt(p + 1).spaced) return false;
+            const std::string_view name = tokAt(p).text;
+            if (name == "bool" || name == "str" || name == "type" || name == "number" || name == "bytes" || name == "len" ||
+                name == "chr" || name == "ord" || name == "hex" || name == "bin" || name == "frombase" || name == "tobase") {
+                return true;
+            }
+            return parseNumericType(name).has_value();
+        }
+        size_t basicLiteralSpanEnd(size_t p) const {
+            const Token& t = tokAt(p);
+            if (t.kind == Token::Number || t.kind == Token::String) return p + 1;
+            if (t.kind == Token::Symbol && t.text == "-") return basicLiteralSpanEnd(p + 1);
+            if (t.kind == Token::Symbol && t.text == "(") {
+                const size_t inner = basicLiteralSpanEnd(p + 1);
+                if (inner == npos) return npos;
+                return symAt(inner, ")") ? inner + 1 : npos;
+            }
+            if (t.kind == Token::Word) {
+                if (t.text == "true" || t.text == "false" || t.text == "none") return p + 1;
+                if (isConversionStartAt(p)) {
+                    if (basicLiteralSpanEnd(p + 2) == npos) return npos;
+                    int depth = 0;
+                    for (size_t r = p + 1; tokAt(r).kind != Token::End; ++r) {
+                        if (symAt(r, "(")) ++depth;
+                        else if (symAt(r, ")") && --depth == 0) return r + 1;
+                    }
+                    return npos;
+                }
+            }
+            return npos;
+        }
+        bool valueLooksBasic() const {
+            const size_t end = basicLiteralSpanEnd(pos);
+            if (end != npos) return stmtEndAt(end);
+            if (nameAtAbs(pos)) {
+                size_t j = pos + 1;
+                while (symAt(j, ".") && tokAt(j + 1).kind == Token::Word) j += 2;
+                return stmtEndAt(j);
+            }
+            return false;
+        }
         void parseVarValue(VarStmt& stmt) {
             const Location at = locOf(peek());
+            const int eqLine = pos > 0 ? tokens[pos - 1].line : at.line;
+            const bool clearPos = isSymbol(";") || isSymbol("}") || peek().kind == Token::End ||
+                                  peek().line > eqLine ||
+                                  (peek().kind == Token::Word && isStmtStarterWord(peek().text));
+            if (clearPos) {  // a=; 清空
+                stmt.valueKind = VarValueKind::Expr;
+                stmt.clearValue = true;
+                stmt.exprIndex = -1;
+                if (isSymbol(";")) ++pos;
+                return;
+            }
+            if (!valueLooksBasic()) {
+                stmt.valueKind = VarValueKind::Expr;
+                stmt.exprIndex = parseExpression(ExprOpts{});
+                if (isSymbol(";")) ++pos;
+                return;
+            }
             if (std::optional<BasicValue> lit = parseBasicPrimary()) {
                 assignBasicValue(stmt, *lit);
             } else if (peek().kind == Token::Word) {
@@ -1005,6 +1617,7 @@ namespace rp::modules {
                 }
                 if (!isNameAt(0)) fail(locOf(peek()), "global 后应为变量名");
                 stmt.name = std::string(take().text);
+                checkNotDoc02Reserved(stmt.name, stmt.location, "变量名");
                 stmt.lhsParts.push_back(stmt.name);
                 if (isSymbol(":")) {
                     ++pos;
@@ -1026,6 +1639,7 @@ namespace rp::modules {
                 if (!isNameAt(0)) fail(locOf(peek()), "extern 后应为变量名");
                 if (atTop) fail(at, "extern 只能在函数体内声明");
                 stmt.name = std::string(take().text);
+                checkNotDoc02Reserved(stmt.name, stmt.location, "变量名");
                 stmt.lhsParts.push_back(stmt.name);
                 if (isSymbol(".")) fail(stmt.location, "extern 只能写简单变量名");
                 if (isSymbol(":")) {
@@ -1049,6 +1663,7 @@ namespace rp::modules {
                     stmt.lhsParts.push_back(std::string(take().text));
                 }
                 stmt.name = stmt.lhsParts.back();
+                if (stmt.lhsParts.size() == 1) checkNotDoc02Reserved(stmt.name, stmt.location, "变量名");
                 if (isSymbol(":")) {
                     ++pos;
                     expectSymbol("=");
@@ -1071,6 +1686,463 @@ namespace rp::modules {
                 }
             }
             out.variables.push_back(std::move(stmt));
+            if (inStmtCtx_) appendVarDeclStmt((int)out.variables.size() - 1);
+        }
+
+        void checkNotDoc02Reserved(const std::string& name, const Location& at, const char* what) const {
+            if (isDoc02ReservedName(name)) fail(at, name + " 不能用作" + what);
+        }
+        bool inStmtCtx_ = false;  // 正在语句列表内解析（函数体/if/while/init/switch 体）
+        void appendVarDeclStmt(int varIndex) {
+            Stmt st;
+            st.kind = StmtKind::VarDeclStmt;
+            st.location = out.variables[(size_t)varIndex].location;
+            st.segment = ctxSeg();
+            st.blockId = ctxBlock();
+            st.enclosingFunc = stmtFunc_;
+            st.varIndex = varIndex;
+            out.stmts.push_back(std::move(st));
+        }
+
+        bool parenCallAhead() const {
+            if (!isNameAt(0)) return false;
+            size_t off = 0;
+            off += 1;
+            while (isSymbol(".", off) && peek(off + 1).kind == Token::Word) off += 2;
+            return isSymbol("(", off) && !peek(off).spaced;
+        }
+        int pushStmtPlaceholder(StmtKind kind, const Location& at) {
+            Stmt st;
+            st.kind = kind;
+            st.location = at;
+            st.segment = ctxSeg();
+            st.blockId = ctxBlock();
+            st.enclosingFunc = stmtFunc_;
+            out.stmts.push_back(std::move(st));
+            return (int)out.stmts.size() - 1;
+        }
+        int mkStmt(StmtKind kind, const Location& at, int expr) {
+            const int idx = pushStmtPlaceholder(kind, at);
+            out.stmts[(size_t)idx].expr = expr;
+            return idx;
+        }
+        // 条件头扫描：返回首个深度 0 的 ';'（初始化分隔）或 '{' 的下标与「; 是否存在」
+        std::pair<size_t, bool> scanHeaderSep() const {
+            int depth = 0;
+            for (size_t i = pos; tokAt(i).kind != Token::End; ++i) {
+                const Token& t = tokAt(i);
+                if (t.kind != Token::Symbol) continue;
+                if (t.text == "(" || t.text == "[") ++depth;
+                else if (t.text == "{") { if (depth == 0) return {i, false}; ++depth; }
+                else if (t.text == ")" || t.text == "]" || t.text == "}") { if (depth == 0) return {i, false}; --depth; }
+                else if (t.text == ";" && depth == 0) return {i, true};
+            }
+            return {npos, false};
+        }
+        bool switchFall_ = false;  // switch 体内的单独 ↓（继续下一个 case）标记
+        void parseStmtList(const StmtCtx& cx) {
+            const bool saved = inStmtCtx_;
+            inStmtCtx_ = true;
+            while (true) {
+                while (isSymbol(";") || isSymbol(",")) ++pos;
+                if (peek().kind == Token::End) fail(locOf(peek()), "应为 '}'");
+                if (isSymbol("}")) break;
+                if (cx.stopAtCase && isWord("case")) break;
+                parseOneStmt(cx);
+            }
+            inStmtCtx_ = saved;
+        }
+        void parseOneStmt(const StmtCtx& cx) {
+            if (isSymbol(";") || isSymbol(",")) { ++pos; return; }
+            if (isSymbol("↓")) { ++pos; switchFall_ = true; return; }
+            const Location at = locOf(peek());
+            if (isWord("print")) {
+                ++pos;
+                const int e = parseExpression(ExprOpts{});
+                mkStmt(StmtKind::PrintStmt, at, e);
+                return;
+            }
+            if (isWord("if")) { parseIfStmt(); return; }
+            if (isWord("while")) { parseWhileStmt(); return; }
+            if (isWord("switch")) { parseSwitchStmt(); return; }
+            if (functionDefStartV2()) {
+                if (!cx.allowDef) fail(at, "if/while 块里不能定义函数");
+                parseFunctionDef();
+                return;
+            }
+            if (importStartAt(0)) { parseImport(stmtFunc_); return; }
+            if (isWord("unique") && isSymbol("*", 1)) { parseUniqueStmt(); return; }
+            if (varPatternAt(0)) { parseVarStmt(stmtFunc_, false); return; }
+            parseBareExprStmt(cx.initMode);
+        }
+        void parseInitStmtList() {
+            while (true) {
+                while (isSymbol(",")) ++pos;
+                if (isSymbol(";") || isSymbol("{") || peek().kind == Token::End) return;
+                parseOneStmt(StmtCtx{false, true, false});
+            }
+        }
+        void parseIfStmt() {
+            const Location at = locOf(peek());
+            ++pos;  // if
+            const int si = pushStmtPlaceholder(StmtKind::IfStmt, at);
+            parseIfHead(si);
+            parseElseRest(si);
+        }
+        void parseIfHead(int si) {
+            const auto [sepPos, hasSemi] = scanHeaderSep();
+            (void)sepPos;
+            int initB = -1, initE = -1;
+            if (hasSemi) {
+                initB = (int)out.stmts.size();
+                parseInitStmtList();
+                initE = (int)out.stmts.size();
+                expectSymbol(";");
+            }
+            const int cond = parseExpression(ExprOpts{true, true});
+            expectSymbol("{");
+            const int thenB = (int)out.stmts.size();
+            parseStmtList(StmtCtx{});
+            const int thenE = (int)out.stmts.size();
+            expectSymbol("}");
+            Stmt& st = out.stmts[(size_t)si];
+            st.initBegin = initB; st.initEnd = initE; st.cond = cond; st.thenBegin = thenB; st.thenEnd = thenE;
+        }
+        void parseElseRest(int si) {
+            if (!isWord("else")) return;
+            const Location at = locOf(peek());
+            ++pos;
+            if (isWord("if")) {
+                ++pos;
+                const int ni = pushStmtPlaceholder(StmtKind::IfStmt, at);
+                out.stmts[(size_t)si].elseBegin = ni;
+                out.stmts[(size_t)si].elseEnd = ni + 1;
+                parseIfHead(ni);
+                parseElseRest(ni);
+                return;
+            }
+            if (isSymbol("{")) {
+                ++pos;
+                const int B = (int)out.stmts.size();
+                parseStmtList(StmtCtx{});
+                const int E = (int)out.stmts.size();
+                expectSymbol("}");
+                out.stmts[(size_t)si].elseBegin = B;
+                out.stmts[(size_t)si].elseEnd = E;
+                return;
+            }
+            const int ni = pushStmtPlaceholder(StmtKind::IfStmt, at);
+            out.stmts[(size_t)si].elseBegin = ni;
+            out.stmts[(size_t)si].elseEnd = ni + 1;
+            parseIfHead(ni);
+            parseElseRest(ni);
+        }
+        void parseWhileStmt() {
+            const Location at = locOf(peek());
+            ++pos;  // while
+            const int si = pushStmtPlaceholder(StmtKind::WhileStmt, at);
+            const auto [sepPos, hasSemi] = scanHeaderSep();
+            (void)sepPos;
+            int initB = -1, initE = -1;
+            if (hasSemi) {
+                initB = (int)out.stmts.size();
+                parseInitStmtList();
+                initE = (int)out.stmts.size();
+                expectSymbol(";");
+            }
+            std::string rangeVar;
+            int rangeVarExpr = -1;
+            if (peek().kind == Token::Word && isSymbol(":", 1) && !isSymbol("=", 2)) {
+                rangeVar = std::string(take().text);
+                checkNotDoc02Reserved(rangeVar, at, "变量名");
+                ++pos;  // :
+                Expr ne; ne.kind = ExprKind::Name; ne.location = at; ne.parts = {rangeVar};
+                rangeVarExpr = mkExpr(std::move(ne));
+            }
+            ExprOpts whOpts; whOpts.condArrows = false; whOpts.rangeArrows = true;
+            const int first = parseExpression(whOpts);
+            int cond = first;
+            std::vector<int> ends;
+            std::vector<char> dirs;
+            if (isSymbol("→") || isSymbol("←")) {
+                cond = -1;
+                ends.push_back(first);
+                while (isSymbol("→") || isSymbol("←")) {
+                    dirs.push_back(isSymbol("→") ? 'R' : 'L');
+                    ++pos;
+                    ends.push_back(parseExpression(whOpts));
+                }
+            } else if (!rangeVar.empty()) {
+                fail(at, "范围循环应写成 名字:端点→端点");
+            }
+            expectSymbol("{");
+            const int thenB = (int)out.stmts.size();
+            parseStmtList(StmtCtx{});
+            const int thenE = (int)out.stmts.size();
+            expectSymbol("}");
+            Stmt& st = out.stmts[(size_t)si];
+            st.initBegin = initB; st.initEnd = initE; st.cond = cond;
+            st.rangeVar = rangeVar; st.rangeVarExpr = rangeVarExpr;
+            st.rangeEnds = std::move(ends); st.rangeDirs = std::move(dirs);
+            st.thenBegin = thenB; st.thenEnd = thenE;
+        }
+        void parseSwitchStmt() {
+            const Location at = locOf(peek());
+            ++pos;  // switch
+            const int si = pushStmtPlaceholder(StmtKind::SwitchStmt, at);
+            const int operand = parseExpression(ExprOpts{});
+            expectSymbol("{");
+            std::vector<SwitchCase> cases;
+            while (true) {
+                while (isSymbol(";") || isSymbol(",")) ++pos;
+                if (peek().kind == Token::End) fail(locOf(peek()), "应为 '}'");
+                if (isSymbol("}")) break;
+                if (!isWord("case")) fail(locOf(peek()), "switch 块里应为 case");
+                ++pos;
+                SwitchCase sc;
+                sc.exprs.push_back(parseAndLevel(ExprOpts{}));
+                while (isSymbol("|")) {
+                    pos += isSymbol("|", 1) ? 2 : 1;
+                    sc.exprs.push_back(parseAndLevel(ExprOpts{}));
+                }
+                expectSymbol(":");
+                switchFall_ = false;
+                sc.begin = (int)out.stmts.size();
+                parseStmtList(StmtCtx{false, false, true});
+                sc.end = (int)out.stmts.size();
+                sc.fallthrough = switchFall_;
+                switchFall_ = false;
+                cases.push_back(std::move(sc));
+            }
+            expectSymbol("}");
+            out.stmts[(size_t)si].expr = operand;
+            out.stmts[(size_t)si].cases = std::move(cases);
+        }
+        void parseUniqueStmt() {
+            const Location at = locOf(peek());
+            pos += 2;  // unique *
+            if (!isNameAt(0)) fail(locOf(peek()), "unique 后应为变量名");
+            VarStmt stmt;
+            stmt.enclosingFunc = stmtFunc_;
+            stmt.segment = ctxSeg();
+            stmt.blockId = ctxBlock();
+            stmt.location = at;
+            stmt.name = std::string(take().text);
+            checkNotDoc02Reserved(stmt.name, at, "变量名");
+            stmt.lhsParts = {stmt.name};
+            stmt.unique = true;
+            if (isSymbol("=")) {
+                ++pos;
+                stmt.form = VarForm::Assign;
+                parseVarValue(stmt);
+            } else {
+                stmt.form = VarForm::DeclSemi;
+                if (isSymbol(";")) ++pos;
+            }
+            out.variables.push_back(std::move(stmt));
+            Stmt st;
+            st.kind = StmtKind::UniqueStmt;
+            st.location = at;
+            st.segment = ctxSeg();
+            st.blockId = ctxBlock();
+            st.enclosingFunc = stmtFunc_;
+            st.varIndex = (int)out.variables.size() - 1;
+            out.stmts.push_back(std::move(st));
+        }
+        bool isLvalueExprIdx(int ei) const {
+            const ExprKind k = out.exprs[(size_t)ei].kind;
+            return k == ExprKind::Name || k == ExprKind::Index || k == ExprKind::DotIndex;
+        }
+        // 赋值右值：; / } / 换行 / 语句起始词处结束（清空）；否则一般表达式
+        int parseAssignRhs() {
+            if (isSymbol(";") || isSymbol("}") || peek().kind == Token::End) return -1;
+            if (pos > 0 && peek().line > tokens[pos - 1].line) return -1;
+            if (peek().kind == Token::Word && isStmtStarterWord(peek().text)) return -1;
+            return parseExpression(ExprOpts{});
+        }
+        // 形式左值试解析：紧挨 ↑ 链展开名 + 下标步后是单 = 时返回目标表达式下标（'=' 不消费），
+        // 否则还原位置返回 -1
+        int tryFormalAssignTarget() {
+            if (!isNameAt(0)) return -1;
+            const size_t save = pos;
+            int node = -1;
+            try {
+                node = parseFormalNameExpr();
+            } catch (...) {
+                pos = save;
+                return -1;
+            }
+            if (!(isSymbol("=") && !isSymbol("=", 1))) {
+                pos = save;
+                return -1;
+            }
+            return node;
+        }
+        void parseBareExprStmt(bool initMode) {
+            const Location at = locOf(peek());
+            {
+                const int target = tryFormalAssignTarget();
+                if (target >= 0) {
+                    ++pos;  // =
+                    const int rhs = parseAssignRhs();
+                    Expr e; e.kind = ExprKind::Assign; e.location = at; e.a = target; e.b = rhs;
+                    mkStmt(StmtKind::ExprStmt, at, mkExpr(std::move(e)));
+                    return;
+                }
+            }
+            const int e = parseExpression(ExprOpts{false, false});
+            if (initMode && isSymbol("←")) {
+                if (!isLvalueExprIdx(e)) fail(at, "赋值目标必须是变量或下标");
+                ++pos;
+                const int rhs = parseExpression(ExprOpts{});
+                Expr ae; ae.kind = ExprKind::Assign; ae.location = at; ae.a = e; ae.b = rhs;
+                mkStmt(StmtKind::ExprStmt, at, mkExpr(std::move(ae)));
+                return;
+            }
+            if (initMode && isSymbol("→")) {  // a→ 空操作
+                ++pos;
+                mkStmt(StmtKind::ExprStmt, at, e);
+                return;
+            }
+            if (isWord("bind")) {
+                ++pos;
+                Stmt bs;
+                bs.kind = StmtKind::BindStmt;
+                bs.location = at;
+                bs.segment = ctxSeg();
+                bs.blockId = ctxBlock();
+                bs.enclosingFunc = stmtFunc_;
+                bs.expr = e;
+                if (isWord("variable") && isSymbol("(", 1) && !peek(1).spaced) {
+                    const int tgt = parsePrimaryCore(ExprOpts{});
+                    const Expr& te = out.exprs[(size_t)tgt];
+                    if (te.kind != ExprKind::Name || te.parts.size() != 1) fail(at, "bind 的右边应为变量名");
+                    bs.bindName = te.parts[0];
+                } else if (peek().kind == Token::Word) {
+                    bs.bindName = std::string(take().text);
+                    while (isSymbol(".") && peek(1).kind == Token::Word) {
+                        ++pos;
+                        bs.bindName += ".";
+                        bs.bindName += std::string(take().text);
+                    }
+                } else {
+                    fail(locOf(peek()), "bind 的右边应为变量名");
+                }
+                out.stmts.push_back(std::move(bs));
+                return;
+            }
+            if (isSymbol("=") && !isSymbol("=", 1)) {
+                if (!isLvalueExprIdx(e)) fail(at, "赋值目标必须是变量或下标");
+                ++pos;
+                const int rhs = parseAssignRhs();
+                Expr ae; ae.kind = ExprKind::Assign; ae.location = at; ae.a = e; ae.b = rhs;
+                mkStmt(StmtKind::ExprStmt, at, mkExpr(std::move(ae)));
+                return;
+            }
+            if (isSymbol("→") && isSymbol("@", 1) && !peek().spaced) {
+                ++pos;  // →
+                expectSymbol("@");
+                Stmt ds;
+                ds.kind = StmtKind::DestructureStmt;
+                ds.location = at;
+                ds.segment = ctxSeg();
+                ds.blockId = ctxBlock();
+                ds.enclosingFunc = stmtFunc_;
+                ds.expr = e;
+                if (!isSymbol("@")) {
+                    while (true) {
+                        if (!isNameAt(0)) fail(locOf(peek()), "解构目标应为变量名");
+                        Expr ne; ne.kind = ExprKind::Name; ne.location = locOf(peek());
+                        ne.parts = {std::string(take().text)};
+                        ds.destructureNames.push_back(mkExpr(std::move(ne)));
+                        if (!isSymbol(",")) break;
+                        ++pos;
+                    }
+                }
+                expectSymbol("@");
+                out.stmts.push_back(std::move(ds));
+                return;
+            }
+            mkStmt(StmtKind::ExprStmt, at, e);
+        }
+        bool isUserCallExpr(const Expr& e) const {
+            if (e.kind != ExprKind::Call || e.pathStringArg) return false;
+            if (e.parts.size() == 1) {
+                if (isExprBuiltinName(e.parts[0])) return false;
+                std::string canon;
+                if (isConversionCallName(e.parts[0], canon)) return false;
+                return true;
+            }
+            if (!e.parts.empty() && isExprBuiltinName(e.parts.back())) return false;
+            std::string canon;
+            if (!e.parts.empty() && isConversionCallName(e.parts.back(), canon)) return false;
+            return true;
+        }
+        // 收尾：从语句与变量记录可达的表达式中，把用户函数调用登记为 CallSite（内建/转换跳过，检查层处理）；
+        // 裸名 ExprStmt 额外登记省括号无参调用候选
+        void recordCallsReachable() {
+            std::vector<char> seen(out.exprs.size(), 0);
+            std::vector<int> work;
+            const auto visit = [&](int ei) {
+                if (ei >= 0 && ei < (int)seen.size() && !seen[(size_t)ei]) {
+                    seen[(size_t)ei] = 1;
+                    work.push_back(ei);
+                }
+            };
+            for (const Stmt& st : out.stmts) {
+                visit(st.expr);
+                visit(st.cond);
+                visit(st.rangeVarExpr);
+                for (int e : st.rangeEnds) visit(e);
+                for (const SwitchCase& c : st.cases) for (int e : c.exprs) visit(e);
+                if (st.varIndex >= 0 && (st.kind == StmtKind::VarDeclStmt || st.kind == StmtKind::UniqueStmt)) {
+                    const VarStmt& vs = out.variables[(size_t)st.varIndex];
+                    if (vs.valueKind == VarValueKind::Expr) visit(vs.exprIndex);
+                }
+                if (st.kind == StmtKind::ExprStmt && st.expr >= 0) {
+                    const Expr& root = out.exprs[(size_t)st.expr];
+                    if (root.kind == ExprKind::Name && root.parts.size() == 1 && !root.fromVariable && root.callSite < 0) {
+                        CallSite call;
+                        call.enclosingFunc = st.enclosingFunc;
+                        call.blockId = st.blockId;
+                        call.segment = st.segment;
+                        call.parts = root.parts;
+                        call.paren = false;
+                        call.location = root.location;
+                        call.argCount = 0;
+                        call.exprIndex = st.expr;
+                        out.exprs[(size_t)st.expr].callSite = (int)out.calls.size();
+                        out.calls.push_back(std::move(call));
+                    }
+                }
+            }
+            for (const VarStmt& vs : out.variables) {
+                if (vs.valueKind == VarValueKind::Expr) visit(vs.exprIndex);
+            }
+            for (const FunctionDecl& fn : out.functions) {
+                for (const FuncParam& pm : fn.params) visit(pm.defaultExpr);
+            }
+            while (!work.empty()) {
+                const int ei = work.back();
+                work.pop_back();
+                Expr& e = out.exprs[(size_t)ei];
+                for (int a : e.args) visit(a);
+                visit(e.a);
+                visit(e.b);
+                if (e.kind == ExprKind::Call && e.callSite < 0 && isUserCallExpr(e)) {
+                    CallSite call;
+                    call.enclosingFunc = e.encFunc;
+                    call.blockId = e.blockId;
+                    call.segment = e.seg;
+                    call.parts = e.parts;
+                    call.paren = true;
+                    call.location = e.location;
+                    call.argCount = (int)e.args.size();
+                    call.exprIndex = ei;
+                    e.callSite = (int)out.calls.size();
+                    out.calls.push_back(std::move(call));
+                }
+            }
         }
 
         // ------- 各声明 -------
@@ -1165,9 +2237,12 @@ namespace rp::modules {
                     stmt.name = simple;
                 }
                 out.variables.push_back(std::move(stmt));
+                if (inStmtCtx_) appendVarDeclStmt((int)out.variables.size() - 1);
             };
             if (peek().kind == Token::Word && isSymbol("=", 1)) {
+                const Location bindAt = locOf(peek());
                 request.bindName = std::string(take().text);
+                checkNotDoc02Reserved(request.bindName, bindAt, "变量名");
                 ++pos;  // =
             }
             ++pos;  // import
@@ -1180,7 +2255,7 @@ namespace rp::modules {
                     if (!request.bindName.empty()) fail(locOf(peek()), "导入已起了名字，不能再写 as 别名");
                     ++pos;
                     if (peek().kind != Token::Word) fail(locOf(peek()), "as 后应为别名");
-                    request.bindName = std::string(take().text);
+                    { const Location bindAt = locOf(peek()); request.bindName = std::string(take().text); checkNotDoc02Reserved(request.bindName, bindAt, "变量名"); }
                 }
                 emitImportVarStmt();
                 out.actions.push_back(std::move(request));
@@ -1196,7 +2271,7 @@ namespace rp::modules {
                 if (!request.bindName.empty()) fail(locOf(peek()), "导入已起了名字，不能再写 as 别名");
                 ++pos;
                 if (peek().kind != Token::Word) fail(locOf(peek()), "as 后应为别名");
-                request.bindName = std::string(take().text);
+                { const Location bindAt = locOf(peek()); request.bindName = std::string(take().text); checkNotDoc02Reserved(request.bindName, bindAt, "变量名"); }
             }
             emitImportVarStmt();
             out.actions.push_back(std::move(request));
@@ -1226,21 +2301,54 @@ namespace rp::modules {
             ++pos;  // module
             const Token nameToken = take();
             const std::string segmentName(nameToken.text);  // 段名物化一次: 登记/比较用 owning string
-            int priority = -1;  // 可选 :priority 数字（块处理顺序，数字小者先；块内语义不在此判）
+            checkNotDoc02Reserved(segmentName, locOf(nameToken), "模块名");
+            // 可选 :priority 值（第 4 篇 §4.6：每块属性，值统一视作浮点数比大小；
+            // 值须常数式——字面量或带字面量参数的转换调用，普通变量报错）
+            double priority = 0.0;
+            bool hasPriority = false;
             if (isSymbol(":")) {
                 ++pos;
                 if (!isWord("priority")) fail(locOf(peek()), "module 名后只能写 :priority，后接数字");
                 ++pos;
-                const Token& numTok = peek();
-                if (numTok.kind != Token::Number) fail(locOf(numTok), "priority 后应为数字");
-                long long value = 0;
-                for (char c : std::string(numTok.text)) {
-                    if (c < '0' || c > '9') fail(locOf(numTok), "priority 后应为数字");
-                    value = value * 10 + (c - '0');
-                    if (value > 1000000000LL) fail(locOf(numTok), "priority 太大");
+                const Token& tok = peek();
+                const Location at = locOf(tok);
+                if (tok.kind == Token::Number) {
+                    const std::string text(tok.text);
+                    ++pos;
+                    const bool digitsOnly = text.find_first_not_of("0123456789") == std::string::npos;
+                    BasicValue bv = digitsOnly ? BasicValue{} : parseBasicNumberText(text, at, false);
+                    if (digitsOnly) {
+                        long long value = 0;
+                        for (char c : text) {
+                            value = value * 10 + (c - '0');
+                            if (value > 1000000000LL) fail(at, "priority 太大");
+                        }
+                        priority = (double)value;
+                    } else if (bv.kind == BasicKind::Int) {
+                        __int128 x = 0;
+                        if (!parseI128Text(bv.intText, x)) fail(at, "priority 太大");
+                        priority = (double)x;
+                    } else {
+                        priority = bv.floatValue;
+                    }
+                    hasPriority = true;
+                } else if (isConversionStart()) {
+                    std::optional<BasicValue> bv = parseBasicPrimary();  // 带字面量参数的转换即字面量，范围内才折叠成功
+                    if (!bv || (bv->kind != BasicKind::Int && bv->kind != BasicKind::Float))
+                        fail(at, "priority 只能是 const 或字面量");
+                    if (bv->kind == BasicKind::Int) {
+                        __int128 x = 0;
+                        if (!parseI128Text(bv->intText, x)) fail(at, "priority 太大");
+                        priority = (double)x;
+                    } else {
+                        priority = bv->floatValue;
+                    }
+                    hasPriority = true;
+                } else if (tok.kind == Token::Word) {
+                    fail(at, "priority 只能是 const 或字面量");
+                } else {
+                    fail(at, "priority 后应为数字");
                 }
-                ++pos;
-                priority = (int)value;
             }
             expectSymbol("{");
             Frame& parent = stack.back();
@@ -1330,16 +2438,9 @@ namespace rp::modules {
                     }
                 }
             }
-            if (priority >= 0) {
-                DeclaredModule& selfDecl = out.declared[self];
-                if (selfDecl.priority < 0) {
-                    selfDecl.priority = priority;
-                } else if (selfDecl.priority != priority) {
-                    fail(locOf(nameToken), "模块 '" + full + "' priority 冲突：此前为 " + std::to_string(selfDecl.priority) +
-                                              "，此处为 " + std::to_string(priority) + "，不能合并");
-                }
-            }
-            return {segmentName, self, myNode, false, currentFull.size(), nextBlockId++};
+            const int frameBlockId = nextBlockId++;
+            if (hasPriority) out.blockPrios[frameBlockId] = priority;  // priority 每块一份，同段不同块互不冲突（第 4 篇 §4.6）
+            return {segmentName, self, myNode, false, currentFull.size(), frameBlockId};
         }
 
     };

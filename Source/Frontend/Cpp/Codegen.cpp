@@ -120,334 +120,2943 @@ namespace rp::cli {
             return "[" + std::to_string(text.size()) + " x i8] c\"" + body + "\"";
         }
 
-        // 发射一条变量语句（局部槽映射 slotOf：名 -> %sN）。counter 为本函数临时名计数。
-        void emitVarStmt(std::string& ir, const rp::modules::VarStmt& stmt, int fileId,
-                         const std::unordered_map<std::string, std::string>& slotOf, int& counter,
-                         const std::string& literalSym) {
-            using namespace rp::modules;
-            const auto fresh = [&]() { return "%t" + std::to_string(counter++); };
-            const auto ptrOf = [&](VarBinding kind, const std::string& scope, int cellFile, int cellBlock,
-                                   const std::string& name) -> std::string {
-                if (kind == VarBinding::Local) {
-                    const auto it = slotOf.find(name);
-                    return it == slotOf.end() ? std::string("%s0") : it->second;
+        // ---------- 运行时辅助（表达式层文件随模块发射的私有函数）----------
+        // 值表示沿用 %rp.Value{i64 tag, i64 lo, i64 hi, double, ptr, i64 len}：
+        // 0 none / 1 false / 2 true / 3 int(i128 的 lo/hi) / 4 float / 5 string(ptr+字节长) /
+        // 6 bytes(ptr+字节长) / 7 tuple(ptr 指向 Value 数组, len=个数)。
+        const char* kRuntimeDecls = R"RPIR(
+declare i32 @putchar(i32)
+declare i64 @write(i32, ptr, i64)
+declare i32 @puts(ptr)
+declare i32 @snprintf(ptr, i64, ptr, ...)
+declare double @strtod(ptr, ptr)
+declare i64 @strtoll(ptr, ptr, i32)
+declare i32 @rand()
+declare ptr @malloc(i64)
+declare ptr @memcpy(ptr, ptr, i64)
+declare ptr @memset(ptr, i32, i64)
+declare i32 @memcmp(ptr, ptr, i64)
+declare i64 @strlen(ptr)
+declare double @pow(double, double)
+declare double @log(double)
+declare double @llvm.trunc.f64(double)
+declare { i128, i1 } @llvm.umul.with.overflow.i128(i128, i128)
+declare void @rp.rt.bytes_set(ptr, %rp.Value, %rp.Value)
+
+@.rp.s.none = private constant [5 x i8] c"none\00"
+@.rp.s.false = private constant [6 x i8] c"false\00"
+@.rp.s.true = private constant [5 x i8] c"true\00"
+@.rp.s.bytesl = private constant [7 x i8] c"bytes(["
+@.rp.s.bytesr = private constant [2 x i8] c"])"
+@.rp.s.tn.int = private constant [6 x i8] c"int-64"
+@.rp.s.tn.float = private constant [8 x i8] c"float-64"
+@.rp.s.tn.string = private constant [6 x i8] c"string"
+@.rp.s.tn.bytes = private constant [5 x i8] c"bytes"
+@.rp.s.tn.bool = private constant [4 x i8] c"bool"
+@.rp.s.tn.tuple = private constant [5 x i8] c"tuple"
+@.rp.s.fmt.g = private constant [5 x i8] c"%.*g\00"
+@.rp.s.fmt.g2 = private constant [3 x i8] c"%g\00"
+@.rp.s.fmt.d = private constant [3 x i8] c"%d\00"
+@.rp.s.space = private constant [1 x i8] c" "
+@.rp.s.nl = private constant [1 x i8] c"\0A"
+
+define private %rp.Value @rp.rt.mknone(%rp.Value %x) {
+entry:
+  %tag = extractvalue %rp.Value %x, 0
+  switch i64 %tag, label %mkint [
+    i64 0, label %mknoneb
+    i64 4, label %mkfloat
+    i64 5, label %mkstr
+    i64 6, label %mkbytes
+    i64 7, label %mktuple
+    i64 1, label %mkfalse
+    i64 2, label %mkfalse
+  ]
+mknoneb:
+  ret %rp.Value zeroinitializer
+mkint:
+  %v1 = insertvalue %rp.Value zeroinitializer, i64 3, 0
+  ret %rp.Value %v1
+mkfloat:
+  %v2 = insertvalue %rp.Value zeroinitializer, i64 4, 0
+  ret %rp.Value %v2
+mkstr:
+  %v3 = insertvalue %rp.Value zeroinitializer, i64 5, 0
+  ret %rp.Value %v3
+mkbytes:
+  %v4 = insertvalue %rp.Value zeroinitializer, i64 6, 0
+  ret %rp.Value %v4
+mktuple:
+  %v5 = insertvalue %rp.Value zeroinitializer, i64 7, 0
+  ret %rp.Value %v5
+mkfalse:
+  %v6 = insertvalue %rp.Value zeroinitializer, i64 1, 0
+  ret %rp.Value %v6
+}
+
+define private %rp.Value @rp.rt.concat(%rp.Value %a, %rp.Value %b) {
+entry:
+  %ta = extractvalue %rp.Value %a, 0
+  %pa = extractvalue %rp.Value %a, 4
+  %la = extractvalue %rp.Value %a, 5
+  %pb = extractvalue %rp.Value %b, 4
+  %lb = extractvalue %rp.Value %b, 5
+  %tot = add i64 %la, %lb
+  %buf = call ptr @malloc(i64 %tot)
+  %la0 = icmp eq i64 %la, 0
+  br i1 %la0, label %skipa, label %copya
+copya:
+  %c1 = call ptr @memcpy(ptr %buf, ptr %pa, i64 %la)
+  br label %skipa
+skipa:
+  %d = getelementptr inbounds i8, ptr %buf, i64 %la
+  %lb0 = icmp eq i64 %lb, 0
+  br i1 %lb0, label %skipb, label %copyb
+copyb:
+  %c2 = call ptr @memcpy(ptr %d, ptr %pb, i64 %lb)
+  br label %skipb
+skipb:
+  %v = insertvalue %rp.Value zeroinitializer, i64 %ta, 0
+  %v2 = insertvalue %rp.Value %v, ptr %buf, 4
+  %v3 = insertvalue %rp.Value %v2, i64 %tot, 5
+  ret %rp.Value %v3
+}
+
+define private %rp.Value @rp.rt.repeat(%rp.Value %a, i64 %cnt) {
+entry:
+  %ta = extractvalue %rp.Value %a, 0
+  %pa = extractvalue %rp.Value %a, 4
+  %la = extractvalue %rp.Value %a, 5
+  %neg = icmp slt i64 %cnt, 0
+  %toobig = icmp ugt i64 %cnt, 10000000
+  br i1 %neg, label %zero, label %chkbig
+chkbig:
+  br i1 %toobig, label %bad, label %go
+zero:
+  %vz = insertvalue %rp.Value zeroinitializer, i64 %ta, 0
+  ret %rp.Value %vz
+bad:
+  unreachable
+go:
+  %tot = mul i64 %la, %cnt
+  %buf = call ptr @malloc(i64 %tot)
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %go ], [ %i2, %body ]
+  %done = icmp eq i64 %i, %cnt
+  br i1 %done, label %doneblk, label %body
+body:
+  %off = mul i64 %i, %la
+  %dst = getelementptr inbounds i8, ptr %buf, i64 %off
+  %c = call ptr @memcpy(ptr %dst, ptr %pa, i64 %la)
+  %i2 = add i64 %i, 1
+  br label %loop
+doneblk:
+  %v = insertvalue %rp.Value zeroinitializer, i64 %ta, 0
+  %v2 = insertvalue %rp.Value %v, ptr %buf, 4
+  %v3 = insertvalue %rp.Value %v2, i64 %tot, 5
+  ret %rp.Value %v3
+}
+
+define private ptr @rp.rt.cstr(%rp.Value %a) {
+entry:
+  %p = extractvalue %rp.Value %a, 4
+  %l = extractvalue %rp.Value %a, 5
+  %sz = add i64 %l, 1
+  %buf = call ptr @malloc(i64 %sz)
+  %l0 = icmp eq i64 %l, 0
+  br i1 %l0, label %term, label %copy
+copy:
+  %c = call ptr @memcpy(ptr %buf, ptr %p, i64 %l)
+  br label %term
+term:
+  %e = getelementptr inbounds i8, ptr %buf, i64 %l
+  store i8 0, ptr %e
+  ret ptr %buf
+}
+
+define private i64 @rp.rt.estimate(%rp.Value %v) {
+entry:
+  %tag = extractvalue %rp.Value %v, 0
+  %len = extractvalue %rp.Value %v, 5
+  switch i64 %tag, label %dflt [
+    i64 5, label %strc
+    i64 6, label %bytesc
+    i64 7, label %tuplec
+    i64 3, label %intc
+    i64 4, label %floatc
+  ]
+strc:
+  %s1 = add i64 %len, 1
+  ret i64 %s1
+bytesc:
+  %m = mul i64 %len, 4
+  %s2 = add i64 %m, 16
+  ret i64 %s2
+intc:
+  ret i64 48
+floatc:
+  ret i64 64
+dflt:
+  ret i64 16
+tuplec:
+  %arr = extractvalue %rp.Value %v, 4
+  br label %tloop
+tloop:
+  %i = phi i64 [ 0, %tuplec ], [ %i2, %tbody ]
+  %acc = phi i64 [ 1, %tuplec ], [ %acc2, %tbody ]
+  %done = icmp eq i64 %i, %len
+  br i1 %done, label %tdone, label %tbody
+tbody:
+  %ep = getelementptr inbounds %rp.Value, ptr %arr, i64 %i
+  %ev = load %rp.Value, ptr %ep
+  %es = call i64 @rp.rt.estimate(%rp.Value %ev)
+  %acc1 = add i64 %acc, %es
+  %acc2 = add i64 %acc1, 1
+  %i2 = add i64 %i, 1
+  br label %tloop
+tdone:
+  %accf = phi i64 [ %acc, %tloop ]
+  ret i64 %accf
+}
+
+define private %rp.Value @rp.rt.typename(%rp.Value %v) {
+entry:
+  %tag = extractvalue %rp.Value %v, 0
+  switch i64 %tag, label %tn [
+    i64 0, label %t0
+    i64 3, label %t3
+    i64 4, label %t4
+    i64 5, label %t5
+    i64 6, label %t6
+    i64 7, label %t7
+    i64 1, label %tbool
+    i64 2, label %tbool
+  ]
+tn:
+  %p0 = getelementptr inbounds [4 x i8], ptr @.rp.s.tn.bool, i64 0, i64 0
+  %v0 = insertvalue %rp.Value zeroinitializer, i64 5, 0
+  %v0b = insertvalue %rp.Value %v0, ptr %p0, 4
+  %v0c = insertvalue %rp.Value %v0b, i64 4, 5
+  ret %rp.Value %v0c
+t3:
+  %p3 = getelementptr inbounds [6 x i8], ptr @.rp.s.tn.int, i64 0, i64 0
+  %v3 = insertvalue %rp.Value zeroinitializer, i64 5, 0
+  %v3b = insertvalue %rp.Value %v3, ptr %p3, 4
+  %v3c = insertvalue %rp.Value %v3b, i64 6, 5
+  ret %rp.Value %v3c
+t4:
+  %p4 = getelementptr inbounds [8 x i8], ptr @.rp.s.tn.float, i64 0, i64 0
+  %v4 = insertvalue %rp.Value zeroinitializer, i64 5, 0
+  %v4b = insertvalue %rp.Value %v4, ptr %p4, 4
+  %v4c = insertvalue %rp.Value %v4b, i64 8, 5
+  ret %rp.Value %v4c
+t5:
+  %p5 = getelementptr inbounds [6 x i8], ptr @.rp.s.tn.string, i64 0, i64 0
+  %v5 = insertvalue %rp.Value zeroinitializer, i64 5, 0
+  %v5b = insertvalue %rp.Value %v5, ptr %p5, 4
+  %v5c = insertvalue %rp.Value %v5b, i64 6, 5
+  ret %rp.Value %v5c
+t6:
+  %p6 = getelementptr inbounds [5 x i8], ptr @.rp.s.tn.bytes, i64 0, i64 0
+  %v6 = insertvalue %rp.Value zeroinitializer, i64 5, 0
+  %v6b = insertvalue %rp.Value %v6, ptr %p6, 4
+  %v6c = insertvalue %rp.Value %v6b, i64 5, 5
+  ret %rp.Value %v6c
+t7:
+  %p7 = getelementptr inbounds [5 x i8], ptr @.rp.s.tn.tuple, i64 0, i64 0
+  %v7 = insertvalue %rp.Value zeroinitializer, i64 5, 0
+  %v7b = insertvalue %rp.Value %v7, ptr %p7, 4
+  %v7c = insertvalue %rp.Value %v7b, i64 5, 5
+  ret %rp.Value %v7c
+tbool:
+  br label %tn
+t0:
+  %pnone = getelementptr inbounds [5 x i8], ptr @.rp.s.none, i64 0, i64 0
+  %vn0 = insertvalue %rp.Value zeroinitializer, i64 5, 0
+  %vn1 = insertvalue %rp.Value %vn0, ptr %pnone, 4
+  %vn2 = insertvalue %rp.Value %vn1, i64 4, 5
+  ret %rp.Value %vn2
+}
+
+define private %rp.Value @rp.rt.tetr(%rp.Value %a, %rp.Value %b) {
+entry:
+  %alo = extractvalue %rp.Value %a, 1
+  %ahi = extractvalue %rp.Value %a, 2
+  %ahiz = zext i64 %ahi to i128
+  %av = shl i128 %ahiz, 64
+  %aloz = zext i64 %alo to i128
+  %av1 = or i128 %av, %aloz
+  %blo = extractvalue %rp.Value %b, 1
+  %bhi = extractvalue %rp.Value %b, 2
+  %bhiz = zext i64 %bhi to i128
+  %bv = shl i128 %bhiz, 64
+  %bloz = zext i64 %blo to i128
+  %bv1 = or i128 %bv, %bloz
+  %neg = icmp slt i128 %bv1, 0
+  br i1 %neg, label %one, label %init
+one:
+  %vo = insertvalue %rp.Value zeroinitializer, i64 3, 0
+  %vo2 = insertvalue %rp.Value %vo, i64 1, 1
+  ret %rp.Value %vo2
+init:
+  %lt10 = icmp slt i128 %bv1, 10
+  %lim = select i1 %lt10, i128 %bv1, i128 10
+  br label %loop
+loop:
+  %i = phi i128 [ 0, %init ], [ %i2, %body ]
+  %acc = phi i128 [ 1, %init ], [ %acc2, %body ]
+  %done = icmp sge i128 %i, %lim
+  br i1 %done, label %fin, label %body
+body:
+  %acc2 = call i128 @rp.rt.powi(i128 %av1, i128 %acc)
+  %i2 = add i128 %i, 1
+  br label %loop
+fin:
+  %accf = phi i128 [ %acc, %loop ]
+  %vf = insertvalue %rp.Value zeroinitializer, i64 3, 0
+  %il = trunc i128 %accf to i64
+  %vf2 = insertvalue %rp.Value %vf, i64 %il, 1
+  %ih = lshr i128 %accf, 64
+  %ih64 = trunc i128 %ih to i64
+  %vf3 = insertvalue %rp.Value %vf2, i64 %ih64, 2
+  ret %rp.Value %vf3
+}
+
+define private %rp.Value @rp.rt.logt(%rp.Value %a, %rp.Value %b) {
+entry:
+  %ata = extractvalue %rp.Value %a, 0
+  %bta = extractvalue %rp.Value %b, 0
+  %alo = extractvalue %rp.Value %a, 1
+  %ahi = extractvalue %rp.Value %a, 2
+  %ahiz = zext i64 %ahi to i128
+  %av = shl i128 %ahiz, 64
+  %aloz = zext i64 %alo to i128
+  %av1 = or i128 %av, %aloz
+  %blo = extractvalue %rp.Value %b, 1
+  %bhi = extractvalue %rp.Value %b, 2
+  %bhiz = zext i64 %bhi to i128
+  %bv = shl i128 %bhiz, 64
+  %bloz = zext i64 %blo to i128
+  %bv1 = or i128 %bv, %bloz
+  %auf = extractvalue %rp.Value %a, 3
+  %buf2 = extractvalue %rp.Value %b, 3
+  %ta4 = icmp eq i64 %ata, 4
+  %tb4 = icmp eq i64 %bta, 4
+  %ad0 = call double @rp.rt.i128tof(i128 %av1)
+  %ad = select i1 %ta4, double %auf, double %ad0
+  %bd0 = call double @rp.rt.i128tof(i128 %bv1)
+  %bd = select i1 %tb4, double %buf2, double %bd0
+  %lb = call double @log(double %bd)
+  %la = call double @log(double %ad)
+  %r = fdiv double %lb, %la
+  %v = insertvalue %rp.Value zeroinitializer, i64 4, 0
+  %v2 = insertvalue %rp.Value %v, double %r, 3
+  ret %rp.Value %v2
+}
+
+define private %rp.Value @rp.rt.invtetr(%rp.Value %a, %rp.Value %b) {
+entry:
+  %ata = extractvalue %rp.Value %a, 0
+  %bta = extractvalue %rp.Value %b, 0
+  %alo = extractvalue %rp.Value %a, 1
+  %ahi = extractvalue %rp.Value %a, 2
+  %ahiz = zext i64 %ahi to i128
+  %av = shl i128 %ahiz, 64
+  %aloz = zext i64 %alo to i128
+  %av1 = or i128 %av, %aloz
+  %blo = extractvalue %rp.Value %b, 1
+  %bhi = extractvalue %rp.Value %b, 2
+  %bhiz = zext i64 %bhi to i128
+  %bv = shl i128 %bhiz, 64
+  %bloz = zext i64 %blo to i128
+  %bv1 = or i128 %bv, %bloz
+  %auf = extractvalue %rp.Value %a, 3
+  %buf2 = extractvalue %rp.Value %b, 3
+  %ta4 = icmp eq i64 %ata, 4
+  %tb4 = icmp eq i64 %bta, 4
+  %ad0 = call double @rp.rt.i128tof(i128 %av1)
+  %ad = select i1 %ta4, double %auf, double %ad0
+  %bd0 = call double @rp.rt.i128tof(i128 %bv1)
+  %bd = select i1 %tb4, double %buf2, double %bd0
+  %la = call double @log(double %ad)
+  %neg = icmp slt i128 %bv1, 0
+  br i1 %neg, label %fin0, label %init
+fin0:
+  %v0 = insertvalue %rp.Value zeroinitializer, i64 4, 0
+  %v02 = insertvalue %rp.Value %v0, double %bd, 3
+  ret %rp.Value %v02
+init:
+  %lt10 = icmp slt i128 %bv1, 10
+  %lim = select i1 %lt10, i128 %bv1, i128 10
+  br label %loop
+loop:
+  %i = phi i128 [ 0, %init ], [ %i2, %body ]
+  %r = phi double [ %bd, %init ], [ %r2, %body ]
+  %done = icmp sge i128 %i, %lim
+  br i1 %done, label %fin, label %body
+body:
+  %lr = call double @log(double %r)
+  %r2 = fdiv double %lr, %la
+  %i2 = add i128 %i, 1
+  br label %loop
+fin:
+  %rf = phi double [ %r, %loop ]
+  %v = insertvalue %rp.Value zeroinitializer, i64 4, 0
+  %v2 = insertvalue %rp.Value %v, double %rf, 3
+  ret %rp.Value %v2
+}
+
+define private %rp.Value @rp.rt.append(%rp.Value %a, %rp.Value %b) {
+entry:
+  %ta = extractvalue %rp.Value %a, 0
+  %tb = extractvalue %rp.Value %b, 0
+  %is7 = icmp eq i64 %ta, 7
+  br i1 %is7, label %tuplec, label %chkstr
+chkstr:
+  %is5 = icmp eq i64 %ta, 5
+  %is6 = icmp eq i64 %ta, 6
+  %isstr = or i1 %is5, %is6
+  br i1 %isstr, label %docat, label %doadd
+docat:
+  %r1 = call %rp.Value @rp.rt.concat(%rp.Value %a, %rp.Value %b)
+  br label %join
+doadd:
+  %r2 = call %rp.Value @rp.rt.binop(i64 0, %rp.Value %a, %rp.Value %b, i64 0)
+  br label %join
+tuplec:
+  %la = extractvalue %rp.Value %a, 5
+  %tb7 = icmp eq i64 %tb, 7
+  br i1 %tb7, label %tup2, label %tup1
+tup1:
+  %pa = extractvalue %rp.Value %a, 4
+  %n1 = add i64 %la, 1
+  %sz1 = mul i64 %n1, 48
+  %sz0 = mul i64 %la, 48
+  %buf1 = call ptr @malloc(i64 %sz1)
+  %c1 = call ptr @memcpy(ptr %buf1, ptr %pa, i64 %sz0)
+  %ep = getelementptr inbounds %rp.Value, ptr %buf1, i64 %la
+  store %rp.Value %b, ptr %ep
+  %v1 = insertvalue %rp.Value zeroinitializer, i64 7, 0
+  %v1b = insertvalue %rp.Value %v1, ptr %buf1, 4
+  %v1c = insertvalue %rp.Value %v1b, i64 %n1, 5
+  br label %join
+tup2:
+  %pa2 = extractvalue %rp.Value %a, 4
+  %pb = extractvalue %rp.Value %b, 4
+  %lb = extractvalue %rp.Value %b, 5
+  %nt = add i64 %la, %lb
+  %szt = mul i64 %nt, 48
+  %sz0t = mul i64 %la, 48
+  %szbt = mul i64 %lb, 48
+  %buft = call ptr @malloc(i64 %szt)
+  %ct1 = call ptr @memcpy(ptr %buft, ptr %pa2, i64 %sz0t)
+  %dstt = getelementptr inbounds %rp.Value, ptr %buft, i64 %la
+  %ct2 = call ptr @memcpy(ptr %dstt, ptr %pb, i64 %szbt)
+  %vt = insertvalue %rp.Value zeroinitializer, i64 7, 0
+  %vtb = insertvalue %rp.Value %vt, ptr %buft, 4
+  %vtc = insertvalue %rp.Value %vtb, i64 %nt, 5
+  br label %join
+join:
+  %res = phi %rp.Value [ %r1, %docat ], [ %r2, %doadd ], [ %v1c, %tup1 ], [ %vtc, %tup2 ]
+  ret %rp.Value %res
+}
+
+define private i64 @rp.rt.format(%rp.Value %v, ptr %buf, i64 %cap) {
+entry:
+  %tag = extractvalue %rp.Value %v, 0
+  %lo = extractvalue %rp.Value %v, 1
+  %hi = extractvalue %rp.Value %v, 2
+  %u = extractvalue %rp.Value %v, 3
+  %p = extractvalue %rp.Value %v, 4
+  %len = extractvalue %rp.Value %v, 5
+  switch i64 %tag, label %blkint [
+    i64 0, label %blknone
+    i64 1, label %blkfalse
+    i64 2, label %blktrue
+    i64 3, label %blkint
+    i64 4, label %blkfloat
+    i64 5, label %blkstr
+    i64 6, label %blkbytes
+    i64 7, label %blktuple
+  ]
+blknone:
+  %pn0 = getelementptr inbounds [5 x i8], ptr @.rp.s.none, i64 0, i64 0
+  %cnone = call ptr @memcpy(ptr %buf, ptr %pn0, i64 4)
+  br label %fret
+blkfalse:
+  %pf0 = getelementptr inbounds [6 x i8], ptr @.rp.s.false, i64 0, i64 0
+  %cfalse = call ptr @memcpy(ptr %buf, ptr %pf0, i64 5)
+  br label %fret
+blktrue:
+  %pt0 = getelementptr inbounds [5 x i8], ptr @.rp.s.true, i64 0, i64 0
+  %ctrue = call ptr @memcpy(ptr %buf, ptr %pt0, i64 4)
+  br label %fret
+blkint:
+  %tmp = alloca [48 x i8]
+  %end = getelementptr inbounds i8, ptr %tmp, i64 48
+  %hiz = zext i64 %hi to i128
+  %i128v = shl i128 %hiz, 64
+  %loz = zext i64 %lo to i128
+  %i128b = or i128 %i128v, %loz
+  %inegflag = icmp slt i128 %i128b, 0
+  %magneg = sub i128 0, %i128b
+  %mag = select i1 %inegflag, i128 %magneg, i128 %i128b
+  br label %iloop
+iloop:
+  %pos = phi ptr [ %end, %blkint ], [ %pos2, %ibody ]
+  %cur = phi i128 [ %mag, %blkint ], [ %qq, %ibody ]
+  %first = phi i1 [ true, %blkint ], [ false, %ibody ]
+  %notzero = icmp ne i128 %cur, 0
+  %go = or i1 %first, %notzero
+  br i1 %go, label %ibody, label %idone
+ibody:
+  %dm = call { i128, i128 } @rp.rt.divmod128(i128 %cur, i128 10)
+  %r = extractvalue { i128, i128 } %dm, 1
+  %ri = trunc i128 %r to i8
+  %dig = add i8 %ri, 48
+  %pos2 = getelementptr inbounds i8, ptr %pos, i64 -1
+  store i8 %dig, ptr %pos2
+  %qq = extractvalue { i128, i128 } %dm, 0
+  br label %iloop
+idone:
+  %posf = phi ptr [ %pos, %iloop ]
+  %ende = ptrtoint ptr %end to i64
+  %posv = ptrtoint ptr %posf to i64
+  %dlen = sub i64 %ende, %posv
+  br i1 %inegflag, label %inegblk, label %iposblk
+iposblk:
+  %cipos = call ptr @memcpy(ptr %buf, ptr %posf, i64 %dlen)
+  br label %iret
+inegblk:
+  store i8 45, ptr %buf
+  %dstn = getelementptr inbounds i8, ptr %buf, i64 1
+  %cineg = call ptr @memcpy(ptr %dstn, ptr %posf, i64 %dlen)
+  %dlen2 = add i64 %dlen, 1
+  br label %iret
+iret:
+  %ilen = phi i64 [ %dlen, %iposblk ], [ %dlen2, %inegblk ]
+  br label %fret
+blkfloat:
+  %fm = getelementptr inbounds [3 x i8], ptr @.rp.s.fmt.g2, i64 0, i64 0
+  %nf32 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr %buf, i64 %cap, ptr %fm, double %u)
+  %nfl = sext i32 %nf32 to i64
+  br label %fret
+blkstr:
+  %sz = icmp eq i64 %len, 0
+  br i1 %sz, label %stremp, label %strcmp0
+strcmp0:
+  %cstr0 = call ptr @memcpy(ptr %buf, ptr %p, i64 %len)
+  br label %strret
+stremp:
+  br label %strret
+strret:
+  %slen = phi i64 [ %len, %strcmp0 ], [ 0, %stremp ]
+  br label %fret
+blkbytes:
+  %pre = getelementptr inbounds [7 x i8], ptr @.rp.s.bytesl, i64 0, i64 0
+  %cpre = call ptr @memcpy(ptr %buf, ptr %pre, i64 7)
+  br label %bloop
+bloop:
+  %bi = phi i64 [ 0, %blkbytes ], [ %bi2, %bdig ]
+  %bused = phi i64 [ 7, %blkbytes ], [ %bused2, %bdig ]
+  %bdone = icmp eq i64 %bi, %len
+  br i1 %bdone, label %bdoneblk, label %bchk
+bchk:
+  %bis0 = icmp eq i64 %bi, 0
+  br i1 %bis0, label %bnosep, label %bsepblk
+bsepblk:
+  %bs1 = getelementptr inbounds i8, ptr %buf, i64 %bused
+  store i8 44, ptr %bs1
+  %bs2 = getelementptr inbounds i8, ptr %bs1, i64 1
+  store i8 32, ptr %bs2
+  %bused1 = add i64 %bused, 2
+  br label %bdig
+bnosep:
+  br label %bdig
+bdig:
+  %bused0 = phi i64 [ %bused1, %bsepblk ], [ %bused, %bnosep ]
+  %bp = getelementptr inbounds i8, ptr %p, i64 %bi
+  %bv = load i8, ptr %bp
+  %be = zext i8 %bv to i64
+  %btmp = alloca [8 x i8]
+  %btmpp = getelementptr inbounds [8 x i8], ptr %btmp, i64 0, i64 0
+  %bfmt = getelementptr inbounds [3 x i8], ptr @.rp.s.fmt.d, i64 0, i64 0
+  %bnb = call i32 (ptr, i64, ptr, ...) @snprintf(ptr %btmpp, i64 8, ptr %bfmt, i64 %be)
+  %bnbl = sext i32 %bnb to i64
+  %bdst = getelementptr inbounds i8, ptr %buf, i64 %bused0
+  %cb = call ptr @memcpy(ptr %bdst, ptr %btmpp, i64 %bnbl)
+  %bused2 = add i64 %bused0, %bnbl
+  %bi2 = add i64 %bi, 1
+  br label %bloop
+bdoneblk:
+  %busedf = phi i64 [ %bused, %bloop ]
+  %suf = getelementptr inbounds [2 x i8], ptr @.rp.s.bytesr, i64 0, i64 0
+  %sufdst = getelementptr inbounds i8, ptr %buf, i64 %busedf
+  %csuf = call ptr @memcpy(ptr %sufdst, ptr %suf, i64 2)
+  %btot = add i64 %busedf, 2
+  br label %fret
+blktuple:
+  br label %tloop
+tloop:
+  %ti = phi i64 [ 0, %blktuple ], [ %ti2, %tdigblk ]
+  %tused = phi i64 [ 0, %blktuple ], [ %tused2, %tdigblk ]
+  %tdone = icmp eq i64 %ti, %len
+  br i1 %tdone, label %tdoneblk, label %tchk
+tchk:
+  %tis0 = icmp eq i64 %ti, 0
+  br i1 %tis0, label %tnosep, label %tsepblk
+tsepblk:
+  %ts1 = getelementptr inbounds i8, ptr %buf, i64 %tused
+  store i8 44, ptr %ts1
+  %ts2 = getelementptr inbounds i8, ptr %ts1, i64 1
+  store i8 32, ptr %ts2
+  %tused1 = add i64 %tused, 2
+  br label %tdigblk
+tnosep:
+  br label %tdigblk
+tdigblk:
+  %tused0 = phi i64 [ %tused1, %tsepblk ], [ %tused, %tnosep ]
+  %tdst = getelementptr inbounds i8, ptr %buf, i64 %tused0
+  %trem = sub i64 %cap, %tused0
+  %tep = getelementptr inbounds %rp.Value, ptr %p, i64 %ti
+  %tev = load %rp.Value, ptr %tep
+  %tew = call i64 @rp.rt.format(%rp.Value %tev, ptr %tdst, i64 %trem)
+  %tused2 = add i64 %tused0, %tew
+  %ti2 = add i64 %ti, 1
+  br label %tloop
+tdoneblk:
+  %tusedf = phi i64 [ %tused, %tloop ]
+  br label %fret
+fret:
+  %flen = phi i64 [ 4, %blknone ], [ 5, %blkfalse ], [ 4, %blktrue ], [ %ilen, %iret ], [ %nfl, %blkfloat ], [ %slen, %strret ], [ %btot, %bdoneblk ], [ %tusedf, %tdoneblk ]
+  ret i64 %flen
+}
+
+define private void @rp.rt.writeval(%rp.Value %v) {
+entry:
+  %sz = call i64 @rp.rt.estimate(%rp.Value %v)
+  %tot = add i64 %sz, 64
+  %buf = call ptr @malloc(i64 %tot)
+  %n = call i64 @rp.rt.format(%rp.Value %v, ptr %buf, i64 %tot)
+  %w = call i64 @write(i32 1, ptr %buf, i64 %n)
+  ret void
+}
+
+define private void @rp.rt.print(%rp.Value %v) {
+entry:
+  call void @rp.rt.writeval(%rp.Value %v)
+  %nlp = getelementptr inbounds [1 x i8], ptr @.rp.s.nl, i64 0, i64 0
+  %w = call i64 @write(i32 1, ptr %nlp, i64 1)
+  ret void
+}
+
+define private %rp.Value @rp.rt.str(%rp.Value %v) {
+entry:
+  %tag = extractvalue %rp.Value %v, 0
+  %is5 = icmp eq i64 %tag, 5
+  br i1 %is5, label %asis, label %fmt
+asis:
+  ret %rp.Value %v
+fmt:
+  %sz = call i64 @rp.rt.estimate(%rp.Value %v)
+  %tot = add i64 %sz, 64
+  %buf = call ptr @malloc(i64 %tot)
+  %n = call i64 @rp.rt.format(%rp.Value %v, ptr %buf, i64 %tot)
+  %nv = insertvalue %rp.Value zeroinitializer, i64 5, 0
+  %nv2 = insertvalue %rp.Value %nv, ptr %buf, 4
+  %nv3 = insertvalue %rp.Value %nv2, i64 %n, 5
+  ret %rp.Value %nv3
+}
+
+define private i1 @rp.rt.cmp(i64 %op, %rp.Value %a, %rp.Value %b) {
+entry:
+  %ta = extractvalue %rp.Value %a, 0
+  %tb = extractvalue %rp.Value %b, 0
+  %alo = extractvalue %rp.Value %a, 1
+  %ahi = extractvalue %rp.Value %a, 2
+  %blo = extractvalue %rp.Value %b, 1
+  %bhi = extractvalue %rp.Value %b, 2
+  %auf = extractvalue %rp.Value %a, 3
+  %buf2 = extractvalue %rp.Value %b, 3
+  %pa = extractvalue %rp.Value %a, 4
+  %pb = extractvalue %rp.Value %b, 4
+  %la = extractvalue %rp.Value %a, 5
+  %lb = extractvalue %rp.Value %b, 5
+  %ahiz = zext i64 %ahi to i128
+  %av0 = shl i128 %ahiz, 64
+  %aloz = zext i64 %alo to i128
+  %av1 = or i128 %av0, %aloz
+  %bhiz = zext i64 %bhi to i128
+  %bv0 = shl i128 %bhiz, 64
+  %bloz = zext i64 %blo to i128
+  %bv1 = or i128 %bv0, %bloz
+  %tab = icmp eq i64 %ta, 1
+  %tab2 = icmp eq i64 %ta, 2
+  %tahb = or i1 %tab, %tab2
+  %taz = zext i64 %ta to i128
+  %av = select i1 %tahb, i128 %taz, i128 %av1
+  %tbb = icmp eq i64 %tb, 1
+  %tbb2 = icmp eq i64 %tb, 2
+  %tbhb = or i1 %tbb, %tbb2
+  %tbz = zext i64 %tb to i128
+  %bv = select i1 %tbhb, i128 %tbz, i128 %bv1
+  %ta5 = icmp eq i64 %ta, 5
+  %ta6 = icmp eq i64 %ta, 6
+  %tas = or i1 %ta5, %ta6
+  br i1 %tas, label %strpath, label %numpath
+strpath:
+  %lalt = icmp ult i64 %la, %lb
+  %minlen = select i1 %lalt, i64 %la, i64 %lb
+  %mem = call i32 @memcmp(ptr %pa, ptr %pb, i64 %minlen)
+  %mneg = icmp slt i32 %mem, 0
+  %meq = icmp eq i32 %mem, 0
+  %mpos = icmp sgt i32 %mem, 0
+  %lenlt = icmp ult i64 %la, %lb
+  %leneq = icmp eq i64 %la, %lb
+  %leng = icmp ugt i64 %la, %lb
+  %slt1 = and i1 %meq, %lenlt
+  %slt2 = or i1 %mneg, %slt1
+  %seq1 = and i1 %meq, %leneq
+  %sgt1 = and i1 %meq, %leng
+  %sgt2 = or i1 %mpos, %sgt1
+  %sord1 = select i1 %slt2, i64 -1, i64 1
+  %sord2 = select i1 %seq1, i64 0, i64 %sord1
+  %ords = select i1 %sgt2, i64 1, i64 %sord2
+  %ords2 = select i1 %seq1, i64 0, i64 %ords
+  br label %join2
+numpath:
+  %ta4 = icmp eq i64 %ta, 4
+  %tb4 = icmp eq i64 %tb, 4
+  %anyf = or i1 %ta4, %tb4
+  br i1 %anyf, label %fcmpblk, label %icmpblk
+fcmpblk:
+  %ad0 = call double @rp.rt.i128tof(i128 %av)
+  %ad = select i1 %ta4, double %auf, double %ad0
+  %bd0 = call double @rp.rt.i128tof(i128 %bv)
+  %bd = select i1 %tb4, double %buf2, double %bd0
+  %flt = fcmp olt double %ad, %bd
+  %feq = fcmp oeq double %ad, %bd
+  %ford1 = select i1 %flt, i64 -1, i64 1
+  %ordf = select i1 %feq, i64 0, i64 %ford1
+  br label %join2
+icmpblk:
+  %ilt = icmp slt i128 %av, %bv
+  %ieq = icmp eq i128 %av, %bv
+  %iord1 = select i1 %ilt, i64 -1, i64 1
+  %ordi = select i1 %ieq, i64 0, i64 %iord1
+  br label %join2
+join2:
+  %ord = phi i64 [ %ords2, %strpath ], [ %ordf, %fcmpblk ], [ %ordi, %icmpblk ]
+  %o0 = icmp eq i64 %ord, 0
+  %oneg = icmp slt i64 %ord, 0
+  %opos = icmp sgt i64 %ord, 0
+  %ole = or i1 %oneg, %o0
+  %oge = or i1 %opos, %o0
+  %one1 = sub i1 true, %o0
+  %c0 = icmp eq i64 %op, 0
+  %c1 = icmp eq i64 %op, 1
+  %c2 = icmp eq i64 %op, 2
+  %c3 = icmp eq i64 %op, 3
+  %c4 = icmp eq i64 %op, 4
+  %s1 = select i1 %c4, i1 %ole, i1 %oge
+  %s2 = select i1 %c3, i1 %opos, i1 %s1
+  %s3 = select i1 %c2, i1 %oneg, i1 %s2
+  %s4 = select i1 %c1, i1 %one1, i1 %s3
+  %final = select i1 %c0, i1 %o0, i1 %s4
+  ret i1 %final
+}
+
+define private i128 @rp.rt.powi(i128 %b, i128 %e) {
+entry:
+  %neg = icmp slt i128 %e, 0
+  br i1 %neg, label %one, label %init
+one:
+  ret i128 1
+init:
+  br label %loop
+loop:
+  %base = phi i128 [ %b, %init ], [ %b2, %sq ]
+  %exp = phi i128 [ %e, %init ], [ %e2, %sq ]
+  %acc = phi i128 [ 1, %init ], [ %acc2, %sq ]
+  %done = icmp eq i128 %exp, 0
+  br i1 %done, label %fin, label %chk
+chk:
+  %lsb = trunc i128 %exp to i1
+  br i1 %lsb, label %mulacc, label %skipmul
+mulacc:
+  %acc1 = mul i128 %acc, %base
+  br label %sq
+skipmul:
+  br label %sq
+sq:
+  %acc2 = phi i128 [ %acc1, %mulacc ], [ %acc, %skipmul ]
+  %b2 = mul i128 %base, %base
+  %e2 = lshr i128 %exp, 1
+  br label %loop
+fin:
+  %accf = phi i128 [ %acc, %loop ]
+  ret i128 %accf
+}
+
+define private %rp.Value @rp.rt.binop(i64 %op, %rp.Value %a, %rp.Value %b, i64 %r2) {
+entry:
+  %ta = extractvalue %rp.Value %a, 0
+  %tb = extractvalue %rp.Value %b, 0
+  %alo = extractvalue %rp.Value %a, 1
+  %ahi = extractvalue %rp.Value %a, 2
+  %blo = extractvalue %rp.Value %b, 1
+  %bhi = extractvalue %rp.Value %b, 2
+  %auf = extractvalue %rp.Value %a, 3
+  %buf2 = extractvalue %rp.Value %b, 3
+  %pa = extractvalue %rp.Value %a, 4
+  %la = extractvalue %rp.Value %a, 5
+  %ahiz = zext i64 %ahi to i128
+  %av0 = shl i128 %ahiz, 64
+  %aloz = zext i64 %alo to i128
+  %av = or i128 %av0, %aloz
+  %bhiz = zext i64 %bhi to i128
+  %bv0 = shl i128 %bhiz, 64
+  %bloz = zext i64 %blo to i128
+  %bv = or i128 %bv0, %bloz
+  %o8 = icmp eq i64 %op, 8
+  br i1 %o8, label %rmfirst, label %chk9
+chk9:
+  %o9 = icmp eq i64 %op, 9
+  br i1 %o9, label %shiftl, label %chk10
+chk10:
+  %o10 = icmp eq i64 %op, 10
+  br i1 %o10, label %shiftr, label %dispatch
+shiftl:
+  %cntl = zext i64 %blo to i128
+  %rl = shl i128 %av, %cntl
+  %rv8 = insertvalue %rp.Value zeroinitializer, i64 3, 0
+  %rlol = trunc i128 %rl to i64
+  %rv8b = insertvalue %rp.Value %rv8, i64 %rlol, 1
+  %rhil = lshr i128 %rl, 64
+  %rhil64 = trunc i128 %rhil to i64
+  %rv8c = insertvalue %rp.Value %rv8b, i64 %rhil64, 2
+  br label %join
+shiftr:
+  %cntr = zext i64 %blo to i128
+  %rr = lshr i128 %av, %cntr
+  %rv9 = insertvalue %rp.Value zeroinitializer, i64 3, 0
+  %rlor = trunc i128 %rr to i64
+  %rv9b = insertvalue %rp.Value %rv9, i64 %rlor, 1
+  %rhir = lshr i128 %rr, 64
+  %rhir64 = trunc i128 %rhir to i64
+  %rv9c = insertvalue %rp.Value %rv9b, i64 %rhir64, 2
+  br label %join
+rmfirst:
+  %isneg1 = icmp eq i64 %blo, -1
+  %lam1 = sub i64 %la, 1
+  %idx = select i1 %isneg1, i64 %lam1, i64 %blo
+  %idxneg = icmp slt i64 %idx, 0
+  %idxbig = icmp sge i64 %idx, %la
+  %badidx = or i1 %idxneg, %idxbig
+  br i1 %badidx, label %rmcopy, label %rmdo
+rmcopy:
+  %bbuf1 = call ptr @malloc(i64 %la)
+  %rc1 = call ptr @memcpy(ptr %bbuf1, ptr %pa, i64 %la)
+  %rv6 = insertvalue %rp.Value zeroinitializer, i64 %ta, 0
+  %rv6b = insertvalue %rp.Value %rv6, ptr %bbuf1, 4
+  %rv6c = insertvalue %rp.Value %rv6b, i64 %la, 5
+  br label %join
+rmdo:
+  %nl = sub i64 %la, 1
+  %bbuf2 = call ptr @malloc(i64 %nl)
+  %rc2 = call ptr @memcpy(ptr %bbuf2, ptr %pa, i64 %idx)
+  %idx1 = add i64 %idx, 1
+  %src = getelementptr inbounds i8, ptr %pa, i64 %idx1
+  %dst = getelementptr inbounds i8, ptr %bbuf2, i64 %idx
+  %rem = sub i64 %la, %idx1
+  %rc3 = call ptr @memcpy(ptr %dst, ptr %src, i64 %rem)
+  %rv7 = insertvalue %rp.Value zeroinitializer, i64 %ta, 0
+  %rv7b = insertvalue %rp.Value %rv7, ptr %bbuf2, 4
+  %rv7c = insertvalue %rp.Value %rv7b, i64 %nl, 5
+  br label %join
+dispatch:
+  %ta5 = icmp eq i64 %ta, 5
+  %ta6 = icmp eq i64 %ta, 6
+  %tas = or i1 %ta5, %ta6
+  br i1 %tas, label %strblk, label %numblk
+strblk:
+  %tb3s = icmp eq i64 %tb, 3
+  %o0 = icmp eq i64 %op, 0
+  br i1 %o0, label %stradd, label %strchk0
+stradd:
+  br i1 %tb3s, label %dorep, label %doconcat
+strchk0:
+  %o7 = icmp eq i64 %op, 7
+  br i1 %o7, label %doconcat, label %strchk2
+strchk2:
+  %o6 = icmp eq i64 %op, 6
+  %o2 = icmp eq i64 %op, 2
+  %isrep = or i1 %o6, %o2
+  br i1 %isrep, label %dorep, label %doconcat
+doconcat:
+  %rv1 = call %rp.Value @rp.rt.concat(%rp.Value %a, %rp.Value %b)
+  br label %join
+dorep:
+  %tb4 = icmp eq i64 %tb, 4
+  %bfi = fptosi double %buf2 to i64
+  %cnt = select i1 %tb4, i64 %bfi, i64 %blo
+  %rv2 = call %rp.Value @rp.rt.repeat(%rp.Value %a, i64 %cnt)
+  br label %join
+numblk:
+  %ta3 = icmp eq i64 %ta, 3
+  %tb3 = icmp eq i64 %tb, 3
+  %bothint = and i1 %ta3, %tb3
+  %ta4 = icmp eq i64 %ta, 4
+  %tb4b = icmp eq i64 %tb, 4
+  %anyf = or i1 %ta4, %tb4b
+  %o4 = icmp eq i64 %op, 4
+  %usefloat = or i1 %anyf, %o4
+  br i1 %usefloat, label %fltpath, label %numchk2
+numchk2:
+  %ta0 = icmp eq i64 %ta, 0
+  %useint = or i1 %bothint, %ta0
+  br i1 %useint, label %intpath, label %boolpath
+boolpath:
+  %at = icmp eq i64 %ta, 2
+  %bt = icmp eq i64 %tb, 2
+  %bc0 = icmp eq i64 %op, 0
+  %bc2 = icmp eq i64 %op, 2
+  %bor = or i1 %at, %bt
+  %band = and i1 %at, %bt
+  %bres1 = select i1 %bc0, i1 %bor, i1 false
+  %bres2 = select i1 %bc2, i1 %band, i1 %bres1
+  %bres = select i1 %bc0, i1 %bor, i1 %bres2
+  %btag = select i1 %bres2, i64 2, i64 1
+  %rv5 = insertvalue %rp.Value zeroinitializer, i64 %btag, 0
+  br label %join
+intpath:
+  %iadd = add i128 %av, %bv
+  %isub = sub i128 %av, %bv
+  %imul = mul i128 %av, %bv
+  %bz = icmp eq i128 %bv, 0
+  %dm = call { i128, i128 } @rp.rt.sdivmod128(i128 %av, i128 %bv)
+  %idiv0 = extractvalue { i128, i128 } %dm, 0
+  %idiv = select i1 %bz, i128 0, i128 %idiv0
+  %irem0 = extractvalue { i128, i128 } %dm, 1
+  %irem = select i1 %bz, i128 0, i128 %irem0
+  %ipow = call i128 @rp.rt.powi(i128 %av, i128 %bv)
+  %ic0 = icmp eq i64 %op, 0
+  %ic1 = icmp eq i64 %op, 1
+  %ic2 = icmp eq i64 %op, 2
+  %ic3 = icmp eq i64 %op, 3
+  %ic5 = icmp eq i64 %op, 5
+  %ir1 = select i1 %ic0, i128 %iadd, i128 %isub
+  %ir2 = select i1 %ic1, i128 %isub, i128 %ir1
+  %ir3 = select i1 %ic2, i128 %imul, i128 %ir2
+  %ir4 = select i1 %ic3, i128 %idiv, i128 %ir3
+  %ir5 = select i1 %ic5, i128 %irem, i128 %ir4
+  %ires = select i1 %ic5, i128 %irem, i128 %ir5
+  %ires2 = select i1 %ic0, i128 %iadd, i128 %ires
+  %ires3 = select i1 %ic1, i128 %isub, i128 %ires2
+  %ires4 = select i1 %ic2, i128 %imul, i128 %ires3
+  %ires5 = select i1 %ic3, i128 %idiv, i128 %ires4
+  %ires6 = select i1 %ic5, i128 %irem, i128 %ires5
+  br label %imake
+fltpath:
+  %ad0 = call double @rp.rt.i128tof(i128 %av)
+  %ad = select i1 %ta4, double %auf, double %ad0
+  %bd0 = call double @rp.rt.i128tof(i128 %bv)
+  %bd = select i1 %tb4b, double %buf2, double %bd0
+  %fadd2 = fadd double %ad, %bd
+  %fsub2 = fsub double %ad, %bd
+  %fmul2 = fmul double %ad, %bd
+  %fdiv2 = fdiv double %ad, %bd
+  %ftr = call double @llvm.trunc.f64(double %fdiv2)
+  %frem2 = frem double %ad, %bd
+  %fpow = call double @pow(double %ad, double %bd)
+  %fc0 = icmp eq i64 %op, 0
+  %fc1 = icmp eq i64 %op, 1
+  %fc2 = icmp eq i64 %op, 2
+  %fc3 = icmp eq i64 %op, 3
+  %fc4 = icmp eq i64 %op, 4
+  %fc5 = icmp eq i64 %op, 5
+  %fc6 = icmp eq i64 %op, 6
+  %fr1 = select i1 %fc0, double %fadd2, double %fsub2
+  %fr2 = select i1 %fc1, double %fsub2, double %fr1
+  %fr3 = select i1 %fc2, double %fmul2, double %fr2
+  %fr4 = select i1 %fc3, double %ftr, double %fr3
+  %fr5 = select i1 %fc4, double %fdiv2, double %fr4
+  %fr6 = select i1 %fc5, double %frem2, double %fr5
+  %fres = select i1 %fc6, double %fpow, double %fr6
+  %fv = insertvalue %rp.Value zeroinitializer, i64 4, 0
+  %fv2 = insertvalue %rp.Value %fv, double %fres, 3
+  br label %join
+imake:
+  %ic6 = icmp eq i64 %op, 6
+  %ifinal = select i1 %ic6, i128 %ipow, i128 %ires6
+  %iv = insertvalue %rp.Value zeroinitializer, i64 3, 0
+  %ilo2 = trunc i128 %ifinal to i64
+  %iv2 = insertvalue %rp.Value %iv, i64 %ilo2, 1
+  %ihi2 = lshr i128 %ifinal, 64
+  %ihi264 = trunc i128 %ihi2 to i64
+  %rv3 = insertvalue %rp.Value %iv2, i64 %ihi264, 2
+  br label %join
+join:
+  %res = phi %rp.Value [ %rv1, %doconcat ], [ %rv2, %dorep ], [ %rv3, %imake ], [ %fv2, %fltpath ], [ %rv5, %boolpath ], [ %rv6, %rmcopy ], [ %rv7, %rmdo ], [ %rv8, %shiftl ], [ %rv9, %shiftr ]
+  ret %rp.Value %res
+}
+
+define private %rp.Value @rp.rt.neg(%rp.Value %x) {
+entry:
+  %tag = extractvalue %rp.Value %x, 0
+  %isf = icmp eq i64 %tag, 4
+  br i1 %isf, label %fneg, label %ineg
+fneg:
+  %u = extractvalue %rp.Value %x, 3
+  %r = fneg double %u
+  %v = insertvalue %rp.Value zeroinitializer, i64 4, 0
+  %v2 = insertvalue %rp.Value %v, double %r, 3
+  br label %join
+ineg:
+  %lo = extractvalue %rp.Value %x, 1
+  %hi = extractvalue %rp.Value %x, 2
+  %hiz = zext i64 %hi to i128
+  %v0 = shl i128 %hiz, 64
+  %loz = zext i64 %lo to i128
+  %iv = or i128 %v0, %loz
+  %nr = sub i128 0, %iv
+  %v3 = insertvalue %rp.Value zeroinitializer, i64 3, 0
+  %lo2 = trunc i128 %nr to i64
+  %v4 = insertvalue %rp.Value %v3, i64 %lo2, 1
+  %hi2 = lshr i128 %nr, 64
+  %hi264 = trunc i128 %hi2 to i64
+  %v5 = insertvalue %rp.Value %v4, i64 %hi264, 2
+  br label %join
+join:
+  %res = phi %rp.Value [ %v2, %fneg ], [ %v5, %ineg ]
+  ret %rp.Value %res
+}
+
+define private %rp.Value @rp.rt.len(%rp.Value %x) {
+entry:
+  %len = extractvalue %rp.Value %x, 5
+  %v = insertvalue %rp.Value zeroinitializer, i64 3, 0
+  %v2 = insertvalue %rp.Value %v, i64 %len, 1
+  ret %rp.Value %v2
+}
+
+define private %rp.Value @rp.rt.index(%rp.Value %a, %rp.Value %b) {
+entry:
+  %ta = extractvalue %rp.Value %a, 0
+  %pa = extractvalue %rp.Value %a, 4
+  %la = extractvalue %rp.Value %a, 5
+  %ilo = extractvalue %rp.Value %b, 1
+  %is5 = icmp eq i64 %ta, 5
+  %is6 = icmp eq i64 %ta, 6
+  %is7 = icmp eq i64 %ta, 7
+  %isstr = or i1 %is5, %is6
+  br i1 %isstr, label %sidx, label %chk7
+chk7:
+  br i1 %is7, label %tidx, label %other
+other:
+  %v0 = insertvalue %rp.Value zeroinitializer, i64 3, 0
+  br label %join
+sidx:
+  %ineg = icmp slt i64 %ilo, 0
+  %ipos = add i64 %la, %ilo
+  %idx = select i1 %ineg, i64 %ipos, i64 %ilo
+  %in1 = icmp sge i64 %idx, 0
+  %in2 = icmp ult i64 %idx, %la
+  %ok = and i1 %in1, %in2
+  br i1 %ok, label %schar, label %schempty
+schempty:
+  %sp = getelementptr inbounds [1 x i8], ptr @.rp.s.space, i64 0, i64 0
+  %ve = insertvalue %rp.Value zeroinitializer, i64 %ta, 0
+  %ve2 = insertvalue %rp.Value %ve, ptr %sp, 4
+  br label %join
+schar:
+  %ep = getelementptr inbounds i8, ptr %pa, i64 %idx
+  %byte = load i8, ptr %ep
+  br i1 %is6, label %bchar, label %cchar
+cchar:
+  %buf = call ptr @malloc(i64 1)
+  store i8 %byte, ptr %buf
+  %vc = insertvalue %rp.Value zeroinitializer, i64 5, 0
+  %vc2 = insertvalue %rp.Value %vc, ptr %buf, 4
+  %vc3 = insertvalue %rp.Value %vc2, i64 1, 5
+  br label %join
+bchar:
+  %bz = zext i8 %byte to i64
+  %vb = insertvalue %rp.Value zeroinitializer, i64 6, 0
+  %vb2 = insertvalue %rp.Value %vb, i64 %bz, 1
+  br label %join
+tidx:
+  %tneg = icmp slt i64 %ilo, 0
+  %tpos = add i64 %la, %ilo
+  %tidx2 = select i1 %tneg, i64 %tpos, i64 %ilo
+  %tin1 = icmp sge i64 %tidx2, 0
+  %tin2 = icmp ult i64 %tidx2, %la
+  %tok = and i1 %tin1, %tin2
+  br i1 %tok, label %tload, label %tempty
+tempty:
+  br label %join
+tload:
+  %tep = getelementptr inbounds %rp.Value, ptr %pa, i64 %tidx2
+  %tev = load %rp.Value, ptr %tep
+  br label %join
+join:
+  %res = phi %rp.Value [ %ve2, %schempty ], [ %vc3, %cchar ], [ %vb2, %bchar ], [ zeroinitializer, %tempty ], [ %tev, %tload ], [ %v0, %other ]
+  ret %rp.Value %res
+}
+
+define private %rp.Value @rp.rt.pack(ptr %arr, i64 %n) {
+entry:
+  %sz = mul i64 %n, 48
+  %buf = call ptr @malloc(i64 %sz)
+  %c = call ptr @memcpy(ptr %buf, ptr %arr, i64 %sz)
+  %v = insertvalue %rp.Value zeroinitializer, i64 7, 0
+  %v2 = insertvalue %rp.Value %v, ptr %buf, 4
+  %v3 = insertvalue %rp.Value %v2, i64 %n, 5
+  ret %rp.Value %v3
+}
+
+define private void @rp.rt.store_elem(ptr %dest, %rp.Value %v, i64 %i) {
+entry:
+  %p = getelementptr inbounds %rp.Value, ptr %dest, i64 %i
+  store %rp.Value %v, ptr %p
+  ret void
+}
+
+define private %rp.Value @rp.rt.conv_int(%rp.Value %v, i64 %mode) {
+entry:
+  %tag = extractvalue %rp.Value %v, 0
+  %lo = extractvalue %rp.Value %v, 1
+  %hi = extractvalue %rp.Value %v, 2
+  %u = extractvalue %rp.Value %v, 3
+  %is3 = icmp eq i64 %tag, 3
+  br i1 %is3, label %asis, label %chk4
+asis:
+  ret %rp.Value %v
+chk4:
+  %is4 = icmp eq i64 %tag, 4
+  br i1 %is4, label %fromfloat, label %chkstr
+fromfloat:
+  %iv = call i128 @rp.rt.ftoi128(double %u)
+  %fv = insertvalue %rp.Value zeroinitializer, i64 3, 0
+  %il = trunc i128 %iv to i64
+  %fv2 = insertvalue %rp.Value %fv, i64 %il, 1
+  %ih = lshr i128 %iv, 64
+  %ih64 = trunc i128 %ih to i64
+  %fv3 = insertvalue %rp.Value %fv2, i64 %ih64, 2
+  ret %rp.Value %fv3
+chkstr:
+  %is5 = icmp eq i64 %tag, 5
+  %is6 = icmp eq i64 %tag, 6
+  %isstr = or i1 %is5, %is6
+  br i1 %isstr, label %parse, label %other
+other:
+  %ist2 = icmp eq i64 %tag, 2
+  %olo = select i1 %ist2, i64 1, i64 0
+  %ov = insertvalue %rp.Value zeroinitializer, i64 3, 0
+  %ov2 = insertvalue %rp.Value %ov, i64 %olo, 1
+  ret %rp.Value %ov2
+parse:
+  %cs = call ptr @rp.rt.cstr(%rp.Value %v)
+  %endp = alloca ptr
+  %r = call i64 @strtoll(ptr %cs, ptr %endp, i32 10)
+  %epv = load ptr, ptr %endp
+  %moved = icmp ne ptr %epv, %cs
+  br i1 %moved, label %pin, label %pfloat
+pin:
+  %pv = insertvalue %rp.Value zeroinitializer, i64 3, 0
+  %pv2 = insertvalue %rp.Value %pv, i64 %r, 1
+  %sgn = icmp slt i64 %r, 0
+  %ph = select i1 %sgn, i64 -1, i64 0
+  %pv3 = insertvalue %rp.Value %pv2, i64 %ph, 2
+  ret %rp.Value %pv3
+pfloat:
+  %d = call double @strtod(ptr %cs, ptr %endp)
+  %ep2 = load ptr, ptr %endp
+  %moved2 = icmp ne ptr %ep2, %cs
+  br i1 %moved2, label %pff, label %pzero
+pff:
+  %iv2 = call i128 @rp.rt.ftoi128(double %d)
+  %fv9 = insertvalue %rp.Value zeroinitializer, i64 3, 0
+  %il9 = trunc i128 %iv2 to i64
+  %fv92 = insertvalue %rp.Value %fv9, i64 %il9, 1
+  %ih9 = lshr i128 %iv2, 64
+  %ih964 = trunc i128 %ih9 to i64
+  %fv93 = insertvalue %rp.Value %fv92, i64 %ih964, 2
+  ret %rp.Value %fv93
+pzero:
+  %zv = insertvalue %rp.Value zeroinitializer, i64 3, 0
+  ret %rp.Value %zv
+}
+
+define private %rp.Value @rp.rt.conv_float(%rp.Value %v) {
+entry:
+  %tag = extractvalue %rp.Value %v, 0
+  %lo = extractvalue %rp.Value %v, 1
+  %hi = extractvalue %rp.Value %v, 2
+  %u = extractvalue %rp.Value %v, 3
+  %is4 = icmp eq i64 %tag, 4
+  br i1 %is4, label %asis, label %chk3
+asis:
+  ret %rp.Value %v
+chk3:
+  %is3 = icmp eq i64 %tag, 3
+  br i1 %is3, label %fromint, label %chkstr
+fromint:
+  %hiz = zext i64 %hi to i128
+  %v0 = shl i128 %hiz, 64
+  %loz = zext i64 %lo to i128
+  %iv = or i128 %v0, %loz
+  %d = call double @rp.rt.i128tof(i128 %iv)
+  %fv = insertvalue %rp.Value zeroinitializer, i64 4, 0
+  %fv2 = insertvalue %rp.Value %fv, double %d, 3
+  ret %rp.Value %fv2
+chkstr:
+  %is5 = icmp eq i64 %tag, 5
+  %is6 = icmp eq i64 %tag, 6
+  %isstr = or i1 %is5, %is6
+  br i1 %isstr, label %parse, label %other
+other:
+  %ist2b = icmp eq i64 %tag, 2
+  %od = select i1 %ist2b, double 1.0, double 0.0
+  %ov = insertvalue %rp.Value zeroinitializer, i64 4, 0
+  %ov2 = insertvalue %rp.Value %ov, double %od, 3
+  ret %rp.Value %ov2
+parse:
+  %cs = call ptr @rp.rt.cstr(%rp.Value %v)
+  %endp = alloca ptr
+  %dp = call double @strtod(ptr %cs, ptr %endp)
+  %fv9 = insertvalue %rp.Value zeroinitializer, i64 4, 0
+  %fv92 = insertvalue %rp.Value %fv9, double %dp, 3
+  ret %rp.Value %fv92
+}
+
+define private %rp.Value @rp.rt.tobase(%rp.Value %v, i64 %base) {
+entry:
+  %ivv = call %rp.Value @rp.rt.conv_int(%rp.Value %v, i64 0)
+  %lo = extractvalue %rp.Value %ivv, 1
+  %hi = extractvalue %rp.Value %ivv, 2
+  %hiz = zext i64 %hi to i128
+  %v0 = shl i128 %hiz, 64
+  %loz = zext i64 %lo to i128
+  %iv = or i128 %v0, %loz
+  %bad1 = icmp ult i64 %base, 2
+  %bad2 = icmp ugt i64 %base, 36
+  %bad = or i1 %bad1, %bad2
+  br i1 %bad, label %empty, label %go
+empty:
+  %sp = getelementptr inbounds [1 x i8], ptr @.rp.s.space, i64 0, i64 0
+  %ve = insertvalue %rp.Value zeroinitializer, i64 5, 0
+  %ve2 = insertvalue %rp.Value %ve, ptr %sp, 4
+  ret %rp.Value %ve2
+go:
+  %tmp = alloca [48 x i8]
+  %end = getelementptr inbounds i8, ptr %tmp, i64 48
+  %neg = icmp slt i128 %iv, 0
+  %magneg2 = sub i128 0, %iv
+  %mag = select i1 %neg, i128 %magneg2, i128 %iv
+  %base128 = zext i64 %base to i128
+  br label %loop
+loop:
+  %pos = phi ptr [ %end, %go ], [ %pos2, %body ]
+  %cur = phi i128 [ %mag, %go ], [ %qq, %body ]
+  %first = phi i1 [ true, %go ], [ false, %body ]
+  %notzero = icmp ne i128 %cur, 0
+  %go2 = or i1 %first, %notzero
+  br i1 %go2, label %body, label %done
+body:
+  %dm = call { i128, i128 } @rp.rt.divmod128(i128 %cur, i128 %base128)
+  %r = extractvalue { i128, i128 } %dm, 1
+  %ri = trunc i128 %r to i8
+  %ch1 = add i8 %ri, 48
+  %ch2 = add i8 %ri, 87
+  %isdig = icmp ult i128 %r, 10
+  %ch = select i1 %isdig, i8 %ch1, i8 %ch2
+  %pos2 = getelementptr inbounds i8, ptr %pos, i64 -1
+  store i8 %ch, ptr %pos2
+  %qq = extractvalue { i128, i128 } %dm, 0
+  br label %loop
+done:
+  %posf = phi ptr [ %pos, %loop ]
+  %ende = ptrtoint ptr %end to i64
+  %posv = ptrtoint ptr %posf to i64
+  %dlen = sub i64 %ende, %posv
+  br i1 %neg, label %withsign, label %nosign
+nosign:
+  %buf = call ptr @malloc(i64 %dlen)
+  %c1 = call ptr @memcpy(ptr %buf, ptr %posf, i64 %dlen)
+  %v1 = insertvalue %rp.Value zeroinitializer, i64 5, 0
+  %v1b = insertvalue %rp.Value %v1, ptr %buf, 4
+  %v1c = insertvalue %rp.Value %v1b, i64 %dlen, 5
+  ret %rp.Value %v1c
+withsign:
+  %tot = add i64 %dlen, 1
+  %buf2 = call ptr @malloc(i64 %tot)
+  store i8 45, ptr %buf2
+  %dst = getelementptr inbounds i8, ptr %buf2, i64 1
+  %c2 = call ptr @memcpy(ptr %dst, ptr %posf, i64 %dlen)
+  %v2 = insertvalue %rp.Value zeroinitializer, i64 5, 0
+  %v2b = insertvalue %rp.Value %v2, ptr %buf2, 4
+  %v2c = insertvalue %rp.Value %v2b, i64 %tot, 5
+  ret %rp.Value %v2c
+}
+
+define private %rp.Value @rp.rt.frombase(%rp.Value %v, i64 %base) {
+entry:
+  %tag = extractvalue %rp.Value %v, 0
+  %is5 = icmp eq i64 %tag, 5
+  %is6 = icmp eq i64 %tag, 6
+  %isstr = or i1 %is5, %is6
+  br i1 %isstr, label %go, label %zero
+zero:
+  %vz = insertvalue %rp.Value zeroinitializer, i64 3, 0
+  ret %rp.Value %vz
+go:
+  %p = extractvalue %rp.Value %v, 4
+  %len = extractvalue %rp.Value %v, 5
+  br label %loopentry
+loopentry:
+  %i0 = phi i64 [ 0, %go ], [ %i1, %body ]
+  %acc0 = phi i128 [ 0, %go ], [ %acc2, %body ]
+  %neg0 = phi i1 [ false, %go ], [ %neg1, %body ]
+  %done = icmp sge i64 %i0, %len
+  br i1 %done, label %fin, label %body
+body:
+  %ep = getelementptr inbounds i8, ptr %p, i64 %i0
+  %ch = load i8, ptr %ep
+  %isminus = icmp eq i8 %ch, 45
+  %neg1 = select i1 %isminus, i1 true, i1 %neg0
+  %isdig1 = icmp uge i8 %ch, 48
+  %isdig2 = icmp ule i8 %ch, 57
+  %isdig = and i1 %isdig1, %isdig2
+  %tmp1 = sub i8 %ch, 48
+  %dz1 = zext i8 %tmp1 to i128
+  %islow1 = icmp uge i8 %ch, 97
+  %islow2 = icmp ule i8 %ch, 122
+  %islow = and i1 %islow1, %islow2
+  %tmp2 = sub i8 %ch, 87
+  %dz2 = zext i8 %tmp2 to i128
+  %isup1 = icmp uge i8 %ch, 65
+  %isup2 = icmp ule i8 %ch, 90
+  %isup = and i1 %isup1, %isup2
+  %tmp3 = sub i8 %ch, 55
+  %dz3 = zext i8 %tmp3 to i128
+  %d1 = select i1 %isdig, i128 %dz1, i128 %dz2
+  %d = select i1 %isup, i128 %dz3, i128 %d1
+  %isval = or i1 %isdig, %islow
+  %isval2 = or i1 %isval, %isup
+  %base128 = zext i64 %base to i128
+  %mulv = mul i128 %acc0, %base128
+  %acc1 = select i1 %isval2, i128 %mulv, i128 %acc0
+  %acc2 = select i1 %isval2, i128 %acc1, i128 %acc1
+  %acc3 = select i1 %isval2, i128 0, i128 %acc2
+  %acc4 = add i128 %acc1, %d
+  %accf = select i1 %isval2, i128 %acc4, i128 %acc1
+  %i1 = add i64 %i0, 1
+  br label %loopentry
+fin:
+  %accf2 = phi i128 [ %acc0, %loopentry ]
+  %negf = phi i1 [ %neg0, %loopentry ]
+  %resn = sub i128 0, %accf2
+  %res = select i1 %negf, i128 %resn, i128 %accf2
+  %vf = insertvalue %rp.Value zeroinitializer, i64 3, 0
+  %il = trunc i128 %res to i64
+  %vf2 = insertvalue %rp.Value %vf, i64 %il, 1
+  %ih = lshr i128 %res, 64
+  %ih64 = trunc i128 %ih to i64
+  %vf3 = insertvalue %rp.Value %vf2, i64 %ih64, 2
+  ret %rp.Value %vf3
+}
+
+define private %rp.Value @rp.rt.chr(%rp.Value %v) {
+entry:
+  %ivv = call %rp.Value @rp.rt.conv_int(%rp.Value %v, i64 0)
+  %cp = extractvalue %rp.Value %ivv, 1
+  %neg = icmp slt i64 %cp, 0
+  br i1 %neg, label %empty, label %chk2
+empty:
+  %sp = getelementptr inbounds [1 x i8], ptr @.rp.s.space, i64 0, i64 0
+  %ve = insertvalue %rp.Value zeroinitializer, i64 5, 0
+  %ve2 = insertvalue %rp.Value %ve, ptr %sp, 4
+  ret %rp.Value %ve2
+chk2:
+  %lt128 = icmp ult i64 %cp, 128
+  br i1 %lt128, label %one, label %chk3
+chk3:
+  %lt2048 = icmp ult i64 %cp, 2048
+  br i1 %lt2048, label %two, label %chk4
+chk4:
+  %lt65536 = icmp ult i64 %cp, 65536
+  br i1 %lt65536, label %three, label %four
+one:
+  %buf1 = call ptr @malloc(i64 1)
+  %b1 = trunc i64 %cp to i8
+  store i8 %b1, ptr %buf1
+  %v1 = insertvalue %rp.Value zeroinitializer, i64 5, 0
+  %v1b = insertvalue %rp.Value %v1, ptr %buf1, 4
+  %v1c = insertvalue %rp.Value %v1b, i64 1, 5
+  ret %rp.Value %v1c
+two:
+  %buf2 = call ptr @malloc(i64 2)
+  %x1 = lshr i64 %cp, 6
+  %t1 = trunc i64 %x1 to i8
+  %t1b = or i8 %t1, 192
+  store i8 %t1b, ptr %buf2
+  %p2 = getelementptr inbounds i8, ptr %buf2, i64 1
+  %x2 = and i64 %cp, 63
+  %t2 = trunc i64 %x2 to i8
+  %t2b = or i8 %t2, 128
+  store i8 %t2b, ptr %p2
+  %v2 = insertvalue %rp.Value zeroinitializer, i64 5, 0
+  %v2b = insertvalue %rp.Value %v2, ptr %buf2, 4
+  %v2c = insertvalue %rp.Value %v2b, i64 2, 5
+  ret %rp.Value %v2c
+three:
+  %buf3 = call ptr @malloc(i64 3)
+  %y1 = lshr i64 %cp, 12
+  %u1 = trunc i64 %y1 to i8
+  %u1b = or i8 %u1, 224
+  store i8 %u1b, ptr %buf3
+  %p32 = getelementptr inbounds i8, ptr %buf3, i64 1
+  %y2 = lshr i64 %cp, 6
+  %y2m = and i64 %y2, 63
+  %u2 = trunc i64 %y2m to i8
+  %u2b = or i8 %u2, 128
+  store i8 %u2b, ptr %p32
+  %p33 = getelementptr inbounds i8, ptr %p32, i64 1
+  %y3 = and i64 %cp, 63
+  %u3 = trunc i64 %y3 to i8
+  %u3b = or i8 %u3, 128
+  store i8 %u3b, ptr %p33
+  %v3 = insertvalue %rp.Value zeroinitializer, i64 5, 0
+  %v3b = insertvalue %rp.Value %v3, ptr %buf3, 4
+  %v3c = insertvalue %rp.Value %v3b, i64 3, 5
+  ret %rp.Value %v3c
+four:
+  %buf4 = call ptr @malloc(i64 4)
+  %z1 = lshr i64 %cp, 18
+  %w1 = trunc i64 %z1 to i8
+  %w1b = or i8 %w1, 240
+  store i8 %w1b, ptr %buf4
+  %p42 = getelementptr inbounds i8, ptr %buf4, i64 1
+  %z2 = lshr i64 %cp, 12
+  %z2m = and i64 %z2, 63
+  %w2 = trunc i64 %z2m to i8
+  %w2b = or i8 %w2, 128
+  store i8 %w2b, ptr %p42
+  %p43 = getelementptr inbounds i8, ptr %p42, i64 1
+  %z3 = lshr i64 %cp, 6
+  %z3m = and i64 %z3, 63
+  %w3 = trunc i64 %z3m to i8
+  %w3b = or i8 %w3, 128
+  store i8 %w3b, ptr %p43
+  %p44 = getelementptr inbounds i8, ptr %p43, i64 1
+  %z4 = and i64 %cp, 63
+  %w4 = trunc i64 %z4 to i8
+  %w4b = or i8 %w4, 128
+  store i8 %w4b, ptr %p44
+  %v4 = insertvalue %rp.Value zeroinitializer, i64 5, 0
+  %v4b = insertvalue %rp.Value %v4, ptr %buf4, 4
+  %v4c = insertvalue %rp.Value %v4b, i64 4, 5
+  ret %rp.Value %v4c
+}
+
+define private %rp.Value @rp.rt.ord(%rp.Value %v) {
+entry:
+  %tag = extractvalue %rp.Value %v, 0
+  %is3 = icmp eq i64 %tag, 3
+  br i1 %is3, label %asis, label %chkstr
+asis:
+  ret %rp.Value %v
+chkstr:
+  %p = extractvalue %rp.Value %v, 4
+  %len = extractvalue %rp.Value %v, 5
+  %isempty = icmp eq i64 %len, 0
+  br i1 %isempty, label %zero, label %go
+zero:
+  %vz = insertvalue %rp.Value zeroinitializer, i64 3, 0
+  ret %rp.Value %vz
+go:
+  %b0 = load i8, ptr %p
+  %b0z = zext i8 %b0 to i64
+  %lt128 = icmp ult i64 %b0z, 128
+  br i1 %lt128, label %one, label %chk2
+chk2:
+  %lt224 = icmp ult i64 %b0z, 224
+  br i1 %lt224, label %two, label %chk3
+chk3:
+  %lt240 = icmp ult i64 %b0z, 240
+  br i1 %lt240, label %three, label %four
+one:
+  %vone = insertvalue %rp.Value zeroinitializer, i64 3, 0
+  %vone2 = insertvalue %rp.Value %vone, i64 %b0z, 1
+  ret %rp.Value %vone2
+two:
+  %p1 = getelementptr inbounds i8, ptr %p, i64 1
+  %b1 = load i8, ptr %p1
+  %b1z = zext i8 %b1 to i64
+  %b1m = and i64 %b1z, 63
+  %c1 = and i64 %b0z, 31
+  %cp2 = shl i64 %c1, 5
+  %cp = or i64 %cp2, %b1m
+  %vt = insertvalue %rp.Value zeroinitializer, i64 3, 0
+  %vt2 = insertvalue %rp.Value %vt, i64 %cp, 1
+  ret %rp.Value %vt2
+three:
+  %q1 = getelementptr inbounds i8, ptr %p, i64 1
+  %d1 = load i8, ptr %q1
+  %d1z = zext i8 %d1 to i64
+  %d1m = and i64 %d1z, 63
+  %q2 = getelementptr inbounds i8, ptr %q1, i64 1
+  %d2 = load i8, ptr %q2
+  %d2z = zext i8 %d2 to i64
+  %d2m = and i64 %d2z, 63
+  %c3 = and i64 %b0z, 15
+  %s3 = shl i64 %c3, 12
+  %s3b = shl i64 %d1m, 6
+  %s3c = or i64 %s3, %s3b
+  %cp3 = or i64 %s3c, %d2m
+  %vth = insertvalue %rp.Value zeroinitializer, i64 3, 0
+  %vth2 = insertvalue %rp.Value %vth, i64 %cp3, 1
+  ret %rp.Value %vth2
+four:
+  %e1p = getelementptr inbounds i8, ptr %p, i64 1
+  %e1 = load i8, ptr %e1p
+  %e1z = zext i8 %e1 to i64
+  %e1m = and i64 %e1z, 63
+  %e2p = getelementptr inbounds i8, ptr %e1p, i64 1
+  %e2 = load i8, ptr %e2p
+  %e2z = zext i8 %e2 to i64
+  %e2m = and i64 %e2z, 63
+  %e3p = getelementptr inbounds i8, ptr %e2p, i64 1
+  %e3 = load i8, ptr %e3p
+  %e3z = zext i8 %e3 to i64
+  %e3m = and i64 %e3z, 63
+  %c4 = and i64 %b0z, 7
+  %s4 = shl i64 %c4, 18
+  %s4b = shl i64 %e1m, 12
+  %s4c = or i64 %s4, %s4b
+  %s4d = shl i64 %e2m, 6
+  %s4e = or i64 %s4c, %s4d
+  %cp4 = or i64 %s4e, %e3m
+  %vf4 = insertvalue %rp.Value zeroinitializer, i64 3, 0
+  %vf42 = insertvalue %rp.Value %vf4, i64 %cp4, 1
+  ret %rp.Value %vf42
+}
+
+define private %rp.Value @rp.rt.number(%rp.Value %v) {
+entry:
+  %tag = extractvalue %rp.Value %v, 0
+  %is3 = icmp eq i64 %tag, 3
+  br i1 %is3, label %asis, label %chk4
+asis:
+  ret %rp.Value %v
+chk4:
+  %is4 = icmp eq i64 %tag, 4
+  br i1 %is4, label %asis, label %chkstr
+chkstr:
+  %is5 = icmp eq i64 %tag, 5
+  %is6 = icmp eq i64 %tag, 6
+  %isstr = or i1 %is5, %is6
+  br i1 %isstr, label %parse, label %other
+other:
+  br label %asis
+parse:
+  %cs = call ptr @rp.rt.cstr(%rp.Value %v)
+  %endp = alloca ptr
+  %r = call i64 @strtoll(ptr %cs, ptr %endp, i32 10)
+  %epv = load ptr, ptr %endp
+  %ec = load i8, ptr %epv
+  %atend = icmp eq i8 %ec, 0
+  %moved = icmp ne ptr %epv, %cs
+  %full = and i1 %atend, %moved
+  br i1 %full, label %pin, label %pfloat
+pin:
+  %pv = insertvalue %rp.Value zeroinitializer, i64 3, 0
+  %pv2 = insertvalue %rp.Value %pv, i64 %r, 1
+  %sgn = icmp slt i64 %r, 0
+  %ph = select i1 %sgn, i64 -1, i64 0
+  %pv3 = insertvalue %rp.Value %pv2, i64 %ph, 2
+  ret %rp.Value %pv3
+pfloat:
+  %d = call double @strtod(ptr %cs, ptr %endp)
+  %ep2 = load ptr, ptr %endp
+  %ec2 = load i8, ptr %ep2
+  %atend2 = icmp eq i8 %ec2, 0
+  %moved2 = icmp ne ptr %ep2, %cs
+  %full2 = and i1 %atend2, %moved2
+  br i1 %full2, label %pff, label %pnone
+pff:
+  %fv9 = insertvalue %rp.Value zeroinitializer, i64 4, 0
+  %fv92 = insertvalue %rp.Value %fv9, double %d, 3
+  ret %rp.Value %fv92
+pnone:
+  ret %rp.Value zeroinitializer
+}
+
+define private %rp.Value @rp.rt.bytesconv(%rp.Value %v) {
+entry:
+  %tag = extractvalue %rp.Value %v, 0
+  %is6 = icmp eq i64 %tag, 6
+  br i1 %is6, label %asis, label %chk5
+asis:
+  ret %rp.Value %v
+chk5:
+  %is5 = icmp eq i64 %tag, 5
+  br i1 %is5, label %fromstr, label %chk7
+fromstr:
+  %p = extractvalue %rp.Value %v, 4
+  %len = extractvalue %rp.Value %v, 5
+  %vv = insertvalue %rp.Value zeroinitializer, i64 6, 0
+  %vv2 = insertvalue %rp.Value %vv, ptr %p, 4
+  %vv3 = insertvalue %rp.Value %vv2, i64 %len, 5
+  ret %rp.Value %vv3
+chk7:
+  %is7 = icmp eq i64 %tag, 7
+  br i1 %is7, label %fromtuple, label %other
+fromtuple:
+  %pt = extractvalue %rp.Value %v, 4
+  %lent = extractvalue %rp.Value %v, 5
+  %buf = call ptr @malloc(i64 %lent)
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %fromtuple ], [ %i2, %body ]
+  %done = icmp eq i64 %i, %lent
+  br i1 %done, label %fin, label %body
+body:
+  %ep = getelementptr inbounds %rp.Value, ptr %pt, i64 %i
+  %ev = load %rp.Value, ptr %ep
+  %elo = extractvalue %rp.Value %ev, 1
+  %eb = trunc i64 %elo to i8
+  %dp = getelementptr inbounds i8, ptr %buf, i64 %i
+  store i8 %eb, ptr %dp
+  %i2 = add i64 %i, 1
+  br label %loop
+fin:
+  %vv9 = insertvalue %rp.Value zeroinitializer, i64 6, 0
+  %vv92 = insertvalue %rp.Value %vv9, ptr %buf, 4
+  %vv93 = insertvalue %rp.Value %vv92, i64 %lent, 5
+  ret %rp.Value %vv93
+other:
+  %is3 = icmp eq i64 %tag, 3
+  br i1 %is3, label %onebyte, label %empty
+onebyte:
+  %lo = extractvalue %rp.Value %v, 1
+  %b1 = trunc i64 %lo to i8
+  %buf1 = call ptr @malloc(i64 1)
+  store i8 %b1, ptr %buf1
+  %vo = insertvalue %rp.Value zeroinitializer, i64 6, 0
+  %vo2 = insertvalue %rp.Value %vo, ptr %buf1, 4
+  %vo3 = insertvalue %rp.Value %vo2, i64 1, 5
+  ret %rp.Value %vo3
+empty:
+  %sp = getelementptr inbounds [1 x i8], ptr @.rp.s.space, i64 0, i64 0
+  %ve = insertvalue %rp.Value zeroinitializer, i64 6, 0
+  %ve2 = insertvalue %rp.Value %ve, ptr %sp, 4
+  ret %rp.Value %ve2
+}
+
+define private %rp.Value @rp.rt.tobool(%rp.Value %v) {
+entry:
+  %tag = extractvalue %rp.Value %v, 0
+  %lo = extractvalue %rp.Value %v, 1
+  %hi = extractvalue %rp.Value %v, 2
+  %u = extractvalue %rp.Value %v, 3
+  %len = extractvalue %rp.Value %v, 5
+  switch i64 %tag, label %other [
+    i64 2, label %istrue
+    i64 1, label %isfalse
+    i64 3, label %intc
+    i64 4, label %floatc
+    i64 5, label %lenc
+    i64 6, label %lenc
+    i64 7, label %lenc
+    i64 0, label %isfalse
+  ]
+istrue:
+  %vt = insertvalue %rp.Value zeroinitializer, i64 2, 0
+  ret %rp.Value %vt
+isfalse:
+  %vf = insertvalue %rp.Value zeroinitializer, i64 1, 0
+  ret %rp.Value %vf
+intc:
+  %nz = or i64 %lo, %hi
+  %nzt = icmp ne i64 %nz, 0
+  br i1 %nzt, label %istrue, label %isfalse
+floatc:
+  %fne = fcmp une double %u, 0.0
+  br i1 %fne, label %istrue, label %isfalse
+lenc:
+  %lnz = icmp ne i64 %len, 0
+  br i1 %lnz, label %istrue, label %isfalse
+other:
+  br label %isfalse
+}
+
+define private %rp.Value @rp.rt.rand(i64 %mode) {
+entry:
+  %ism = icmp eq i64 %mode, 1
+  br i1 %ism, label %intm, label %floatm
+floatm:
+  %r = call i32 @rand()
+  %rf = uitofp i32 %r to double
+  %d = fdiv double %rf, 2147483648.0
+  %v = insertvalue %rp.Value zeroinitializer, i64 4, 0
+  %v2 = insertvalue %rp.Value %v, double %d, 3
+  ret %rp.Value %v2
+intm:
+  %r2 = call i32 @rand()
+  %rz = zext i32 %r2 to i64
+  %v9 = insertvalue %rp.Value zeroinitializer, i64 3, 0
+  %v92 = insertvalue %rp.Value %v9, i64 %rz, 1
+  ret %rp.Value %v92
+}
+
+define private %rp.Value @rp.rt.inc1(%rp.Value %v, i64 %mode) {
+entry:
+  %tag = extractvalue %rp.Value %v, 0
+  %is5 = icmp eq i64 %tag, 5
+  %is6 = icmp eq i64 %tag, 6
+  %isstr = or i1 %is5, %is6
+  br i1 %isstr, label %chkempty, label %numc
+chkempty:
+  %len = extractvalue %rp.Value %v, 5
+  %is0 = icmp eq i64 %len, 0
+  br i1 %is0, label %space, label %rep
+space:
+  %sp = getelementptr inbounds [1 x i8], ptr @.rp.s.space, i64 0, i64 0
+  %vs = insertvalue %rp.Value zeroinitializer, i64 %tag, 0
+  %vs2 = insertvalue %rp.Value %vs, ptr %sp, 4
+  %vs3 = insertvalue %rp.Value %vs2, i64 1, 5
+  ret %rp.Value %vs3
+rep:
+  %rv = call %rp.Value @rp.rt.repeat(%rp.Value %v, i64 2)
+  ret %rp.Value %rv
+numc:
+  %one = insertvalue %rp.Value zeroinitializer, i64 3, 0
+  %one2 = insertvalue %rp.Value %one, i64 1, 1
+  %r = call %rp.Value @rp.rt.binop(i64 0, %rp.Value %v, %rp.Value %one2, i64 0)
+  ret %rp.Value %r
+}
+
+declare i128 @llvm.ctlz.i128(i128, i1)
+
+define private { i128, i128 } @rp.rt.divmod128(i128 %n, i128 %d) {
+entry:
+  %dz = icmp eq i128 %d, 0
+  br i1 %dz, label %zblk, label %init
+zblk:
+  %q0 = insertvalue { i128, i128 } zeroinitializer, i128 0, 0
+  %q0b = insertvalue { i128, i128 } %q0, i128 %n, 1
+  ret { i128, i128 } %q0b
+init:
+  br label %loop
+loop:
+  %i = phi i64 [ 127, %init ], [ %i2, %body ]
+  %q = phi i128 [ 0, %init ], [ %q2, %body ]
+  %r = phi i128 [ 0, %init ], [ %r2, %body ]
+  %done = icmp slt i64 %i, 0
+  br i1 %done, label %fin, label %body
+body:
+  %ia = zext i64 %i to i128
+  %shr = lshr i128 %n, %ia
+  %bit = trunc i128 %shr to i1
+  %bitz = zext i1 %bit to i128
+  %r1 = shl i128 %r, 1
+  %r1b = or i128 %r1, %bitz
+  %ge = icmp uge i128 %r1b, %d
+  %subr = sub i128 %r1b, %d
+  %r2 = select i1 %ge, i128 %subr, i128 %r1b
+  %qb = shl i128 1, %ia
+  %qadd = select i1 %ge, i128 %qb, i128 0
+  %q2 = or i128 %q, %qadd
+  %i2 = sub i64 %i, 1
+  br label %loop
+fin:
+  %qf = phi i128 [ %q, %loop ]
+  %rf = phi i128 [ %r, %loop ]
+  %v = insertvalue { i128, i128 } zeroinitializer, i128 %qf, 0
+  %v2 = insertvalue { i128, i128 } %v, i128 %rf, 1
+  ret { i128, i128 } %v2
+}
+
+define private { i128, i128 } @rp.rt.sdivmod128(i128 %n, i128 %d) {
+entry:
+  %dz = icmp eq i128 %d, 0
+  br i1 %dz, label %zblk, label %go
+zblk:
+  ret { i128, i128 } zeroinitializer
+go:
+  %nn = icmp slt i128 %n, 0
+  %nd = icmp slt i128 %d, 0
+  %ann = sub i128 0, %n
+  %an = select i1 %nn, i128 %ann, i128 %n
+  %adn = sub i128 0, %d
+  %ad = select i1 %nd, i128 %adn, i128 %d
+  %dm = call { i128, i128 } @rp.rt.divmod128(i128 %an, i128 %ad)
+  %q = extractvalue { i128, i128 } %dm, 0
+  %r = extractvalue { i128, i128 } %dm, 1
+  %qn = xor i1 %nn, %nd
+  %qn2 = sub i128 0, %q
+  %qf = select i1 %qn, i128 %qn2, i128 %q
+  %rn2 = sub i128 0, %r
+  %rf = select i1 %nn, i128 %rn2, i128 %r
+  %v = insertvalue { i128, i128 } zeroinitializer, i128 %qf, 0
+  %v2 = insertvalue { i128, i128 } %v, i128 %rf, 1
+  ret { i128, i128 } %v2
+}
+
+define private double @rp.rt.i128tof(i128 %v) {
+entry:
+  %neg = icmp slt i128 %v, 0
+  %magneg3 = sub i128 0, %v
+  %mag = select i1 %neg, i128 %magneg3, i128 %v
+  %iszero = icmp eq i128 %mag, 0
+  br i1 %iszero, label %zero, label %go
+zero:
+  ret double 0.000000e+00
+go:
+  %lz = call i128 @llvm.ctlz.i128(i128 %mag, i1 false)
+  %h = sub i128 127, %lz
+  %gt52 = icmp ugt i128 %h, 52
+  br i1 %gt52, label %big, label %small
+small:
+  %lo = trunc i128 %mag to i64
+  %d0 = uitofp i64 %lo to double
+  br i1 %neg, label %negs, label %poss
+poss:
+  br label %join
+negs:
+  %dn = fneg double %d0
+  br label %join
+join:
+  %res = phi double [ %d0, %poss ], [ %dn, %negs ]
+  ret double %res
+big:
+  %shift = sub i128 %h, 52
+  %mant = lshr i128 %mag, %shift
+  %one = shl i128 1, %shift
+  %mask = sub i128 %one, 1
+  %rem = and i128 %mag, %mask
+  %half = lshr i128 %one, 1
+  %gt = icmp ugt i128 %rem, %half
+  %eqh = icmp eq i128 %rem, %half
+  %odd = trunc i128 %mant to i1
+  %roundup1 = and i1 %eqh, %odd
+  %roundup = or i1 %gt, %roundup1
+  %inc = zext i1 %roundup to i128
+  %mant2 = add i128 %mant, %inc
+  %big53 = icmp eq i128 %mant2, 9007199254740992
+  %mshr = lshr i128 %mant2, 1
+  %mant3 = select i1 %big53, i128 %mshr, i128 %mant2
+  %eadj = select i1 %big53, i128 1, i128 0
+  %m64 = trunc i128 %mant3 to i64
+  %md = uitofp i64 %m64 to double
+  %sexp = add i128 %shift, %eadj
+  %se64 = trunc i128 %sexp to i64
+  %eb = add i64 %se64, 1023
+  %bits = shl i64 %eb, 52
+  %pow2 = bitcast i64 %bits to double
+  %d1 = fmul double %md, %pow2
+  br i1 %neg, label %negb, label %posb
+posb:
+  br label %joinb
+negb:
+  %d2 = fneg double %d1
+  br label %joinb
+joinb:
+  %resb = phi double [ %d1, %posb ], [ %d2, %negb ]
+  ret double %resb
+}
+
+define private i128 @rp.rt.ftoi128(double %d) {
+entry:
+  %bits = bitcast double %d to i64
+  %neg = icmp slt i64 %bits, 0
+  %e0 = lshr i64 %bits, 52
+  %e = and i64 %e0, 2047
+  %small = icmp ule i64 %e, 1022
+  br i1 %small, label %zero, label %go
+zero:
+  ret i128 0
+go:
+  %frac = and i64 %bits, 4503599627370495
+  %mant = or i64 %frac, 4503599627370496
+  %mant128 = zext i64 %mant to i128
+  %exps = sub i64 %e, 1075
+  %lt0 = icmp slt i64 %exps, 0
+  br i1 %lt0, label %shiftr, label %shiftl
+shiftl:
+  %toolarge = icmp ugt i64 %exps, 127
+  %amt64 = select i1 %toolarge, i64 127, i64 %exps
+  %amt = zext i64 %amt64 to i128
+  %r1 = shl i128 %mant128, %amt
+  br label %apply
+shiftr:
+  %n = sub i64 0, %exps
+  %amt2 = zext i64 %n to i128
+  %r2 = lshr i128 %mant128, %amt2
+  br label %apply
+apply:
+  %r = phi i128 [ %r1, %shiftl ], [ %r2, %shiftr ]
+  %rn = sub i128 0, %r
+  %res = select i1 %neg, i128 %rn, i128 %r
+  ret i128 %res
+}
+)RPIR";
+
+        // ---------- 表达式层发射器（第 2/4/6 篇） ----------
+        // 值一律以 %rp.Value（tag,lo,hi,double,ptr,len）在寄存器/栈格中传递；
+        // 函数签名：↓ 参数 %rp.Value、↑ 参数 ptr（调用方变量格地址，写回直达）。
+        using namespace rp::modules;
+
+        inline bool isLocalish(VarBinding k) {
+            return k == VarBinding::Local || k == VarBinding::LoopLocal || k == VarBinding::InitLocal || k == VarBinding::Param;
+        }
+
+        struct Emitter {
+            const System* sys = nullptr;
+            const ParsedFile* pf = nullptr;   // 当前表达式归属文件（默认值切换用）
+            int fileId = -1;
+            std::string ir;                   // 函数定义正文
+            std::string pending;              // 字面量全局/单元/跨文件声明（模块级，发射中增补）
+            int counter = 0;
+            int labelCtr = 0;
+            std::vector<std::string> slotPtr; // 槽号 -> 指针 SSA 名（%sN / 输出参数的入参 ptr）
+            std::unordered_map<long long, std::string> symCache;
+            std::unordered_set<std::string> ownSyms;
+            std::unordered_set<std::string> declaredSyms;  // pending 里已输出的名字（单元/字面量/函数声明共用命名空间无冲突规则：字面量 rpS$、单元 rpG$/rpB$/rpP$、函数同形）
+            std::unordered_map<int, int> slotMaxByEnc;     // encFunc+1 -> 最大槽号+1（本文件）
+
+            const std::string& symOf(int fid, int fi) {
+                const long long key = ((long long)fid << 32) | (unsigned int)(fi + 1);
+                const auto it = symCache.find(key);
+                if (it != symCache.end()) return it->second;
+                return symCache.emplace(key, functionSymbol(*sys, fid, fi)).first->second;
+            }
+            std::string fresh() { return "%t" + std::to_string(counter++); }
+            std::string freshLabel() { return "L" + std::to_string(labelCtr++); }
+            void line(const std::string& s) { ir += "  " + s + "\n"; }
+            void block(const std::string& name) { ir += name + ":\n"; }
+            void br(const std::string& target) { line("br label %" + target); }
+            void brIf(const std::string& cond, const std::string& t, const std::string& f) {
+                line("br i1 " + cond + ", label %" + t + ", label %" + f);
+            }
+            std::string slotAt(int slot) const {
+                if (slot >= 0 && slot < (int)slotPtr.size() && !slotPtr[(size_t)slot].empty())
+                    return slotPtr[(size_t)slot];
+                return "%scr";
+            }
+            // ---- 字面量常量文本 ----
+            static std::string tagConst(long long tag) {
+                return "{ i64 " + std::to_string(tag) + ", i64 0, i64 0, double 0.000000e+00, ptr null, i64 0 }";
+            }
+            static std::string intConstText(const std::string& text) {
+                uint64_t lo = 0, hi = 0;
+                splitI128Text(text.empty() ? "0" : text, lo, hi);
+                return "{ i64 3, i64 " + std::to_string(lo) + ", i64 " + std::to_string(hi) +
+                       ", double 0.000000e+00, ptr null, i64 0 }";
+            }
+            static const char* noneVal() { return "zeroinitializer"; }
+            // 字符串/字节字面量全局（登记一次）；file 为归属文件号，tagLetter 'e' 表达式 / 'v' 变量
+            std::string litSymFor(int file, char tagLetter, int idx, const std::string& text, bool isBytes) {
+                const std::string sym = "rpS$f" + std::to_string(file) + "$" + std::string(1, tagLetter) + std::to_string(idx);
+                if (declaredSyms.insert(sym).second) {
+                    pending += "@" + sym + (isBytes ? " = private global " : " = private unnamed_addr constant ") +
+                               llvmBytesConstant(text) + "\n";
                 }
-                return "@" + cellSymbol(kind, scope, cellFile, cellBlock, name, fileId, stmt.enclosingFunc);
-            };
-            const auto emitValue = [&]() -> std::string {
-                const auto tagConstant = [&](long long tag) {
-                    return std::string("{ i64 ") + std::to_string(tag) + ", i64 0, i64 0, double 0.000000e+00, ptr null, i64 0 }";
-                };
-                switch (stmt.valueKind) {
-                    case VarValueKind::ImplicitNone:
-                    case VarValueKind::NoneLit: return "zeroinitializer";
-                    case VarValueKind::FalseLit: return tagConstant(1);
-                    case VarValueKind::TrueLit: return tagConstant(2);
+                return sym;
+            }
+            std::string litConst(BasicKind bk, const std::string& intText, double fv, bool bv,
+                                 const std::string& text, const std::string& sym) {
+                switch (bk) {
+                    case BasicKind::Bool: return tagConst(bv ? 2 : 1);
+                    case BasicKind::Int: return intConstText(intText);
+                    case BasicKind::Float:
+                        return "{ i64 4, i64 0, i64 0, double " + formatDoubleIr(fv) + ", ptr null, i64 0 }";
+                    case BasicKind::String:
+                    case BasicKind::Bytes: {
+                        const long long tag = bk == BasicKind::String ? 5 : 6;
+                        std::string ptr = "ptr null";
+                        if (!sym.empty())
+                            ptr = "ptr getelementptr inbounds ([" + std::to_string(text.size()) +
+                                  " x i8], ptr @" + sym + ", i64 0, i64 0)";
+                        return "{ i64 " + std::to_string(tag) + ", i64 0, i64 0, double 0.000000e+00, " +
+                               ptr + ", i64 " + std::to_string(text.size()) + " }";
+                    }
+                    default: return "zeroinitializer";
+                }
+            }
+            // ---- 单元登记 ----
+            void ensureCell(const std::string& sym, bool owned, bool guard = false) {
+                if (sym.empty() || !declaredSyms.insert(sym).second) return;
+                if (guard)
+                    pending += "@" + sym + (owned ? " = global i8 0\n" : " = external global i8\n");
+                else
+                    pending += "@" + sym + (owned ? " = global %rp.Value zeroinitializer\n" : " = external global %rp.Value\n");
+            }
+            std::string cellOf(VarBinding kind, const std::string& scope, int cfile, int cblock,
+                               const std::string& name, int encFunc) {
+                const std::string sym = "@" + cellSymbol(kind, scope, cfile, cblock, name, fileId, encFunc);
+                const bool owned = cfile < 0 || cfile == fileId;
+                ensureCell(sym.substr(1), owned);
+                return sym;
+            }
+            void ensureFnDeclare(const std::string& sym, const FunctionDecl& fn) {
+                if (ownSyms.count(sym) || !declaredSyms.insert(sym).second) return;
+                std::string types;
+                for (size_t i = 0; i < fn.params.size(); ++i) {
+                    if (i) types += ", ";
+                    types += fn.params[i].output ? "ptr" : "%rp.Value";
+                }
+                pending += std::string(fn.exported ? "declare void @" : "declare hidden void @") + sym + "(" + types + ")\n";
+            }
+            // ---- 基本构造 ----
+            std::string loadFrom(const std::string& ptr) {
+                const std::string t = fresh();
+                line(t + " = load %rp.Value, ptr " + ptr);
+                return t;
+            }
+            void storeTo(const std::string& ptr, const std::string& val) {
+                line("store %rp.Value " + val + ", ptr " + ptr);
+            }
+            std::string callRt(const std::string& name, const std::string& args) {
+                const std::string t = fresh();
+                line(t + " = call %rp.Value @rp.rt." + name + "(" + args + ")");
+                return t;
+            }
+            std::string truthy(const std::string& v) {
+                const std::string t = callRt("tobool", "%rp.Value " + v);
+                const std::string tg = fresh();
+                line(tg + " = extractvalue %rp.Value " + t + ", 0");
+                const std::string c = fresh();
+                line(c + " = icmp eq i64 " + tg + ", 2");
+                return c;
+            }
+            std::string boolFromCond(const std::string& c) {
+                const std::string t = fresh();
+                line(t + " = select i1 " + c + ", i64 2, i64 1");
+                const std::string v = fresh();
+                line(v + " = insertvalue %rp.Value zeroinitializer, i64 " + t + ", 0");
+                return v;
+            }
+            std::string binopCall(int code, const std::string& a, const std::string& b) {
+                return callRt("binop", "i64 " + std::to_string(code) + ", %rp.Value " + a + ", %rp.Value " + b + ", i64 0");
+            }
+            // 名字/点路径的存储地址（已绑定时）；未绑定返回空
+            std::string addrOfName(const Expr& e) {
+                if (e.bindModule || e.bindFuncOnly) return {};
+                if (isLocalish(e.bindKind)) return slotAt(e.bindParam);
+                if (e.bindKind == VarBinding::BlockGlobal || e.bindKind == VarBinding::TrueGlobal ||
+                    e.bindKind == VarBinding::PrivateGlobal) {
+                    const std::string& nm = !e.bindCellName.empty() ? e.bindCellName
+                        : (e.parts.empty() ? std::string() : e.parts.back());
+                    const int cf = e.bindKind == VarBinding::PrivateGlobal
+                        ? (e.bindFile >= 0 ? e.bindFile : fileId) : e.bindFile;
+                    return cellOf(e.bindKind, e.bindScope, cf, e.bindBlock, nm, e.encFunc);
+                }
+                return {};
+            }
+            std::string loadName(const Expr& e) {
+                const std::string ptr = addrOfName(e);
+                if (ptr.empty()) return noneVal();
+                return loadFrom(ptr);
+            }
+            // 下标调整（负数从末尾）：返回调整后的下标 SSA
+            std::string adjIndex(const std::string& idxVal, const std::string& len64) {
+                const std::string ilo = fresh();
+                line(ilo + " = extractvalue %rp.Value " + idxVal + ", 1");
+                const std::string neg = fresh();
+                line(neg + " = icmp slt i64 " + ilo + ", 0");
+                const std::string pos = fresh();
+                line(pos + " = add i64 " + len64 + ", " + ilo);
+                const std::string idx = fresh();
+                line(idx + " = select i1 " + neg + ", i64 " + pos + ", i64 " + ilo);
+                return idx;
+            }
+            void storeToExpr(int idx, const std::string& val) {
+                if (idx < 0 || idx >= (int)pf->exprs.size()) return;
+                const Expr& e = pf->exprs[(size_t)idx];
+                if (e.kind == ExprKind::Name || e.kind == ExprKind::DotIndex) {
+                    const std::string ptr = addrOfName(e);
+                    if (!ptr.empty()) storeTo(ptr, val);
+                    return;
+                }
+                if (e.kind == ExprKind::Index && e.a >= 0 && e.b >= 0) {
+                    const std::string baseV = emitValue(e.a);
+                    const std::string idxV = emitValue(e.b);
+                    const std::string ta = fresh();
+                    line(ta + " = extractvalue %rp.Value " + baseV + ", 0");
+                    const std::string pa = fresh();
+                    line(pa + " = extractvalue %rp.Value " + baseV + ", 4");
+                    const std::string la = fresh();
+                    line(la + " = extractvalue %rp.Value " + baseV + ", 5");
+                    const std::string adj = adjIndex(idxV, la);
+                    const std::string Ldone = freshLabel(), Ltub = freshLabel(), Lchk = freshLabel(), Lbyt = freshLabel();
+                    const std::string eq7 = fresh();
+                    line(eq7 + " = icmp eq i64 " + ta + ", 7");
+                    brIf(eq7, Ltub, Lchk);
+                    block(Ltub);
+                    const std::string ep = fresh();
+                    line(ep + " = getelementptr inbounds %rp.Value, ptr " + pa + ", i64 " + adj);
+                    line("store %rp.Value " + val + ", ptr " + ep);
+                    br(Ldone);
+                    block(Lchk);
+                    const std::string eq6 = fresh();
+                    line(eq6 + " = icmp eq i64 " + ta + ", 6");
+                    const std::string eq5 = fresh();
+                    line(eq5 + " = icmp eq i64 " + ta + ", 5");
+                    const std::string isb = fresh();
+                    line(isb + " = or i1 " + eq6 + ", " + eq5);
+                    brIf(isb, Lbyt, Ldone);
+                    block(Lbyt);
+                    const std::string eb = fresh();
+                    line(eb + " = getelementptr inbounds i8, ptr " + pa + ", i64 " + adj);
+                    const std::string lo = fresh();
+                    line(lo + " = extractvalue %rp.Value " + val + ", 1");
+                    const std::string b8 = fresh();
+                    line(b8 + " = trunc i64 " + lo + " to i8");
+                    line("store i8 " + b8 + ", ptr " + eb);
+                    br(Ldone);
+                    block(Ldone);
+                }
+            }
+            std::string emitValue(int idx) {
+                if (idx < 0 || idx >= (int)pf->exprs.size()) return noneVal();
+                const Expr& e = pf->exprs[(size_t)idx];
+                switch (e.kind) {
+                    case ExprKind::Literal: {
+                        std::string sym;
+                        if (e.basicKind == BasicKind::String || e.basicKind == BasicKind::Bytes)
+                            sym = litSymFor(fileId, 'e', idx, e.textValue, e.basicKind == BasicKind::Bytes);
+                        return litConst(e.basicKind, e.intText, e.floatValue, e.boolValue, e.textValue, sym);
+                    }
+                    case ExprKind::Name:
+                        return e.bindModule ? std::string(noneVal()) : loadName(e);
+                    case ExprKind::DotIndex: {
+                        const std::string ptr = addrOfName(e);
+                        if (!ptr.empty()) return loadFrom(ptr);
+                        const std::string baseV = e.a >= 0 ? emitValue(e.a) : std::string(noneVal());
+                        const std::string& mem = e.parts.empty() ? std::string() : e.parts[0];
+                        const bool digits = !mem.empty() && mem.find_first_not_of("0123456789") == std::string::npos;
+                        if (digits) return callRt("index", "%rp.Value " + baseV + ", %rp.Value " + intConstText(mem));
+                        return noneVal();
+                    }
+                    case ExprKind::Index: {
+                        const std::string bv = e.a >= 0 ? emitValue(e.a) : std::string(noneVal());
+                        const std::string iv = e.b >= 0 ? emitValue(e.b) : std::string(noneVal());
+                        return callRt("index", "%rp.Value " + bv + ", %rp.Value " + iv);
+                    }
+                    case ExprKind::Unary: {
+                        const std::string av = e.a >= 0 ? emitValue(e.a) : std::string(noneVal());
+                        if (e.op == (uint8_t)UnOp::Not) {
+                            const std::string c = truthy(av);
+                            const std::string nc = fresh();
+                            line(nc + " = xor i1 " + c + ", true");
+                            return boolFromCond(nc);
+                        }
+                        return callRt("neg", "%rp.Value " + av);
+                    }
+                    case ExprKind::Binary: return emitBinary(e);
+                    case ExprKind::Compare: return emitCompare(e);
+                    case ExprKind::ArrowSeg: return emitArrowSeg(idx);
+                    case ExprKind::ArrowChain: {
+                        std::string v = noneVal();
+                        for (const int si : e.args) v = emitArrowSeg(si);
+                        return v;
+                    }
+                    case ExprKind::Assign: {
+                        const std::string v = e.b >= 0 ? emitValue(e.b) : std::string(noneVal());
+                        if (e.a >= 0) storeToExpr(e.a, v);
+                        return v;
+                    }
+                    case ExprKind::Tuple: {
+                        const int n = (int)e.args.size();
+                        const std::string arr = fresh();
+                        line(arr + " = alloca [" + std::to_string(n > 0 ? n : 1) + " x %rp.Value]");
+                        for (int i = 0; i < n; ++i) {
+                            const std::string v = emitValue(e.args[(size_t)i]);
+                            const std::string ep = fresh();
+                            line(ep + " = getelementptr inbounds %rp.Value, ptr " + arr + ", i64 " + std::to_string(i));
+                            line("store %rp.Value " + v + ", ptr " + ep);
+                        }
+                        return callRt("pack", "ptr " + arr + ", i64 " + std::to_string(n));
+                    }
+                    case ExprKind::Call: return emitCall(e, idx, nullptr);
+                }
+                return noneVal();
+            }
+            std::string emitBinary(const Expr& e) {
+                const BinOp op = (BinOp)e.op;
+                const std::string av = e.a >= 0 ? emitValue(e.a) : std::string(noneVal());
+                if (op == BinOp::And || op == BinOp::Or) {
+                    const std::string c = truthy(av);
+                    const std::string Lrhs = freshLabel(), Lshort = freshLabel(), Ljoin = freshLabel();
+                    if (op == BinOp::And) brIf(c, Lrhs, Lshort); else brIf(c, Lshort, Lrhs);
+                    block(Lshort);
+                    br(Ljoin);
+                    block(Lrhs);
+                    const std::string bv = e.b >= 0 ? emitValue(e.b) : std::string(noneVal());
+                    const std::string tb = callRt("tobool", "%rp.Value " + bv);
+                    const std::string tg = fresh();
+                    line(tg + " = extractvalue %rp.Value " + tb + ", 0");
+                    br(Ljoin);
+                    block(Ljoin);
+                    const std::string tag = fresh();
+                    const std::string shortTag = op == BinOp::And ? "1" : "2";
+                    line(tag + " = phi i64 [ " + shortTag + ", %" + Lshort + " ], [ " + tg + ", %" + Lrhs + " ]");
+                    const std::string v = fresh();
+                    line(v + " = insertvalue %rp.Value zeroinitializer, i64 " + tag + ", 0");
+                    return v;
+                }
+                std::string bv;
+                bool hasB = e.b >= 0;
+                if (hasB) bv = emitValue(e.b);
+                else if (op == BinOp::ShiftL || op == BinOp::ShiftR) { bv = intConstText("1"); hasB = true; }
+                else if (op == BinOp::RemoveFirst) { bv = intConstText("-1"); hasB = true; }
+                if (!hasB) return av;
+                switch (op) {
+                    case BinOp::Add: return binopCall(0, av, bv);
+                    case BinOp::Sub: return binopCall(1, av, bv);
+                    case BinOp::Mul: return binopCall(2, av, bv);
+                    case BinOp::DivInt: return binopCall(3, av, bv);
+                    case BinOp::DivReal: return binopCall(4, av, bv);
+                    case BinOp::Mod: return binopCall(5, av, bv);
+                    case BinOp::Pow: return binopCall(6, av, bv);
+                    case BinOp::Append: return callRt("append", "%rp.Value " + av + ", %rp.Value " + bv);
+                    case BinOp::RemoveFirst: return binopCall(8, av, bv);
+                    case BinOp::ShiftL: return binopCall(9, av, bv);
+                    case BinOp::ShiftR: return binopCall(10, av, bv);
+                    default: return binopCall(0, av, bv);
+                }
+            }
+            std::string emitCompare(const Expr& e) {
+                if (e.args.empty()) return tagConst(2);
+                std::vector<std::string> vals;
+                for (const int ai : e.args) vals.push_back(emitValue(ai));
+                std::string acc;
+                const size_t pairs = vals.size() - 1;
+                for (size_t i = 0; i < pairs; ++i) {
+                    const int code = i < e.ops.size() ? (int)e.ops[i] : 0;
+                    const std::string t = fresh();
+                    line(t + " = call i1 @rp.rt.cmp(i64 " + std::to_string(code) + ", %rp.Value " + vals[i] +
+                         ", %rp.Value " + vals[i + 1] + ")");
+                    if (acc.empty()) acc = t;
+                    else {
+                        const std::string na = fresh();
+                        line(na + " = and i1 " + acc + ", " + t);
+                        acc = na;
+                    }
+                }
+                if (acc.empty()) return tagConst(2);
+                return boolFromCond(acc);
+            }
+            std::string emitArrowSeg(int idx) {
+                const Expr& e = pf->exprs[(size_t)idx];
+                std::string cur = e.a >= 0 ? emitValue(e.a) : std::string(noneVal());
+                struct Grp { bool up; int k; };
+                std::vector<Grp> groups;
+                for (size_t i = 0; i + 3 <= e.arrowRun.size(); i += 3) {
+                    const unsigned char b2 = (unsigned char)e.arrowRun[i + 1];
+                    const unsigned char b3 = (unsigned char)e.arrowRun[i + 2];
+                    const bool up = (b2 == 0x86 && b3 == 0x91);
+                    if (!groups.empty() && groups.back().up == up) groups.back().k++;
+                    else groups.push_back({up, 1});
+                }
+                const bool hasRight = e.b >= 0;
+                const std::string right = hasRight ? emitValue(e.b) : std::string();
+                for (const Grp& g : groups) {
+                    if (!hasRight) {
+                        if (g.k == 1) {
+                            if (g.up) cur = callRt("inc1", "%rp.Value " + cur + ", i64 0");
+                            else cur = binopCall(1, cur, intConstText("1"));
+                        }
+                        continue;
+                    }
+                    if (g.up) {
+                        if (g.k == 1) cur = binopCall(0, cur, right);
+                        else if (g.k == 2) cur = binopCall(2, cur, right);
+                        else if (g.k == 3) cur = binopCall(6, cur, right);
+                        else cur = callRt("tetr", "%rp.Value " + cur + ", %rp.Value " + right);
+                    } else {
+                        if (g.k == 1) cur = binopCall(1, cur, right);
+                        else if (g.k == 2) cur = binopCall(4, cur, right);
+                        else if (g.k == 3) cur = callRt("logt", "%rp.Value " + cur + ", %rp.Value " + right);
+                        else cur = callRt("invtetr", "%rp.Value " + cur + ", %rp.Value " + right);
+                    }
+                }
+                if (e.a >= 0 && e.a < (int)pf->exprs.size()) {
+                    const Expr& le = pf->exprs[(size_t)e.a];
+                    if (le.kind == ExprKind::Name || le.kind == ExprKind::DotIndex || le.kind == ExprKind::Index)
+                        storeToExpr(e.a, cur);
+                }
+                return cur;
+            }
+            std::string addrOfArg(int idx) {
+                const Expr& e = pf->exprs[(size_t)idx];
+                if (e.kind == ExprKind::Name || e.kind == ExprKind::DotIndex) {
+                    const std::string p = addrOfName(e);
+                    if (!p.empty()) return p;
+                }
+                if (e.kind == ExprKind::Index && e.a >= 0 && e.b >= 0) {
+                    const std::string baseV = emitValue(e.a);
+                    const std::string idxV = emitValue(e.b);
+                    const std::string ta = fresh();
+                    line(ta + " = extractvalue %rp.Value " + baseV + ", 0");
+                    const std::string pa = fresh();
+                    line(pa + " = extractvalue %rp.Value " + baseV + ", 4");
+                    const std::string la = fresh();
+                    line(la + " = extractvalue %rp.Value " + baseV + ", 5");
+                    const std::string Ltub = freshLabel(), Loth = freshLabel(), Ljoin = freshLabel();
+                    const std::string eq7 = fresh();
+                    line(eq7 + " = icmp eq i64 " + ta + ", 7");
+                    brIf(eq7, Ltub, Loth);
+                    block(Ltub);
+                    const std::string adj = adjIndex(idxV, la);
+                    const std::string ep = fresh();
+                    line(ep + " = getelementptr inbounds %rp.Value, ptr " + pa + ", i64 " + adj);
+                    br(Ljoin);
+                    block(Loth);
+                    const std::string tmp = fresh();
+                    line(tmp + " = alloca %rp.Value");
+                    const std::string iv2 = callRt("index", "%rp.Value " + baseV + ", %rp.Value " + idxV);
+                    storeTo(tmp, iv2);
+                    br(Ljoin);
+                    block(Ljoin);
+                    const std::string res = fresh();
+                    line(res + " = phi ptr [ " + ep + ", %" + Ltub + " ], [ " + tmp + ", %" + Loth + " ]");
+                    return res;
+                }
+                const std::string v = emitValue(idx);
+                const std::string tmp = fresh();
+                line(tmp + " = alloca %rp.Value");
+                storeTo(tmp, v);
+                return tmp;
+            }
+            std::string emitForeignDefault(int targetFile, int exprIdx) {
+                const ParsedFile* savePf = pf;
+                const int saveFid = fileId;
+                pf = &sys->file(sys->filePaths()[(size_t)targetFile]).parsed;
+                fileId = targetFile;
+                std::string v = emitValue(exprIdx);
+                pf = savePf;
+                fileId = saveFid;
+                return v;
+            }
+            std::string emitCall(const Expr& e, int eidx, std::vector<std::string>* outPtrs) {
+                if (e.foldedBasic) {
+                    std::string sym;
+                    if (e.basicKind == BasicKind::String || e.basicKind == BasicKind::Bytes)
+                        sym = litSymFor(fileId, 'e', eidx, e.textValue, e.basicKind == BasicKind::Bytes);
+                    for (const int ai : e.args) (void)emitValue(ai);
+                    return litConst(e.basicKind, e.intText, e.floatValue, e.boolValue, e.textValue, sym);
+                }
+                const std::string last = e.parts.empty() ? std::string() : e.parts.back();
+                const bool single = e.parts.size() == 1;
+                std::string canon;
+                if (single && isConversionCallName(last, canon)) {
+                    std::string v;
+                    for (size_t i = 0; i < e.args.size(); ++i) {
+                        std::string x = emitValue(e.args[i]);
+                        if (i == 0) v = x;
+                    }
+                    if (v.empty()) v = noneVal();
+                    if (canon.rfind("hex-", 0) == 0) return callRt("frombase", "%rp.Value " + v + ", i64 16");
+                    if (canon.rfind("binary-", 0) == 0) return callRt("frombase", "%rp.Value " + v + ", i64 2");
+                    if (canon.rfind("base-", 0) == 0) {
+                        const size_t d = canon.find('-', 5);
+                        long long base = 10;
+                        if (d != std::string::npos && d > 5) base = std::atoll(canon.substr(5, d - 5).c_str());
+                        return callRt("frombase", "%rp.Value " + v + ", i64 " + std::to_string(base));
+                    }
+                    if (canon.find("float") != std::string::npos) return callRt("conv_float", "%rp.Value " + v);
+                    return callRt("conv_int", "%rp.Value " + v + ", i64 0");
+                }
+                if (single && isExprBuiltinName(last)) {
+                    std::vector<std::string> av;
+                    for (const int ai : e.args) av.push_back(emitValue(ai));
+                    const auto A = [&](size_t i) -> std::string {
+                        return i < av.size() ? av[i] : std::string(noneVal());
+                    };
+                    if (last == "str") return callRt("str", "%rp.Value " + A(0));
+                    if (last == "type") return callRt("typename", "%rp.Value " + A(0));
+                    if (last == "len") return callRt("len", "%rp.Value " + A(0));
+                    if (last == "number") return callRt("number", "%rp.Value " + A(0));
+                    if (last == "bytes") return callRt("bytesconv", "%rp.Value " + A(0));
+                    if (last == "bool") return callRt("tobool", "%rp.Value " + A(0));
+                    if (last == "chr") return callRt("chr", "%rp.Value " + A(0));
+                    if (last == "ord") return callRt("ord", "%rp.Value " + A(0));
+                    if (last == "hex") return callRt("tobase", "%rp.Value " + A(0) + ", i64 16");
+                    if (last == "bin") return callRt("tobase", "%rp.Value " + A(0) + ", i64 2");
+                    if (last == "frombase") {
+                        std::string b64 = "10";
+                        if (av.size() > 1) {
+                            b64 = fresh();
+                            line(b64 + " = extractvalue %rp.Value " + av[1] + ", 1");
+                        }
+                        return callRt("frombase", "%rp.Value " + A(0) + ", i64 " + b64);
+                    }
+                    if (last == "random") {
+                        if (av.empty()) return callRt("rand", "i64 0");
+                        const std::string r = callRt("rand", "i64 1");
+                        return binopCall(5, r, A(0));
+                    }
+                    return noneVal();
+                }
+                const CallSite* cs = (e.callSite >= 0 && e.callSite < (int)pf->calls.size())
+                    ? &pf->calls[(size_t)e.callSite] : nullptr;
+                if (!cs || cs->targetFunc < 0 || cs->targetFile < 0) {
+                    for (const int ai : e.args) (void)emitValue(ai);
+                    return noneVal();
+                }
+                const FunctionDecl& fn = functionAt(*sys, cs->targetFile, cs->targetFunc);
+                const std::string sym = symOf(cs->targetFile, cs->targetFunc);
+                ensureFnDeclare(sym, fn);
+                const int np = (int)fn.params.size();
+                std::vector<std::string> paramArg((size_t)np), paramPtr((size_t)np);
+                std::vector<char> argUsed(e.args.size(), 0);
+                for (size_t j = 0; j < e.args.size(); ++j) {
+                    const int pi = j < e.callArgParams.size() ? e.callArgParams[j] : -1;
+                    if (pi >= 0 && pi < np) {
+                        argUsed[j] = 1;
+                        if (fn.params[(size_t)pi].output) paramPtr[(size_t)pi] = addrOfArg(e.args[j]);
+                        else paramArg[(size_t)pi] = emitValue(e.args[j]);
+                    }
+                }
+                for (size_t j = 0; j < e.args.size(); ++j)
+                    if (!argUsed[j]) (void)emitValue(e.args[j]);
+                for (int i = 0; i < np; ++i) {
+                    const FuncParam& pm = fn.params[(size_t)i];
+                    if (pm.output) {
+                        if (paramPtr[(size_t)i].empty()) {
+                            const std::string tmp = fresh();
+                            line(tmp + " = alloca %rp.Value");
+                            if (pm.hasDefault && pm.defaultExpr >= 0)
+                                storeTo(tmp, emitForeignDefault(cs->targetFile, pm.defaultExpr));
+                            else
+                                storeTo(tmp, noneVal());
+                            paramPtr[(size_t)i] = tmp;
+                        }
+                    } else if (paramArg[(size_t)i].empty()) {
+                        if (pm.hasDefault && pm.defaultExpr >= 0)
+                            paramArg[(size_t)i] = emitForeignDefault(cs->targetFile, pm.defaultExpr);
+                        else
+                            paramArg[(size_t)i] = noneVal();
+                    }
+                }
+                std::string sig;
+                for (int i = 0; i < np; ++i) {
+                    if (i) sig += ", ";
+                    sig += fn.params[(size_t)i].output ? "ptr " + paramPtr[(size_t)i] : "%rp.Value " + paramArg[(size_t)i];
+                }
+                line("call void @" + sym + "(" + sig + ")");
+                for (size_t j = 0; j < e.args.size(); ++j) {
+                    const Expr& ae = pf->exprs[(size_t)e.args[j]];
+                    if (ae.movedFrom) {
+                        const std::string p = addrOfName(ae);
+                        if (!p.empty()) storeTo(p, noneVal());
+                    }
+                }
+                std::vector<int> outs;
+                for (int i = 0; i < np; ++i) if (fn.params[(size_t)i].output) outs.push_back(i);
+                if (outPtrs) *outPtrs = paramPtr;
+                if (outs.empty()) return noneVal();
+                if (outs.size() == 1) return loadFrom(paramPtr[(size_t)outs[0]]);
+                const std::string arr = fresh();
+                line(arr + " = alloca [" + std::to_string(outs.size()) + " x %rp.Value]");
+                for (size_t k = 0; k < outs.size(); ++k) {
+                    const std::string v = loadFrom(paramPtr[(size_t)outs[k]]);
+                    const std::string ep = fresh();
+                    line(ep + " = getelementptr inbounds %rp.Value, ptr " + arr + ", i64 " + std::to_string(k));
+                    line("store %rp.Value " + v + ", ptr " + ep);
+                }
+                return callRt("pack", "ptr " + arr + ", i64 " + std::to_string(outs.size()));
+            }
+            void emitVarStmtByIndex(int vi) {
+                const VarStmt& st = pf->variables[(size_t)vi];
+                if (st.form == VarForm::ImportBind || st.form == VarForm::ExternDecl) return;
+                std::string value;
+                if (st.clearValue) value = noneVal();
+                else switch (st.valueKind) {
+                    case VarValueKind::Expr:
+                        value = st.exprIndex >= 0 ? emitValue(st.exprIndex) : std::string(noneVal());
+                        break;
                     case VarValueKind::Ref: {
-                        const std::string tmp = fresh();
-                        ir += "  " + tmp + " = load %rp.Value, ptr " +
-                              ptrOf(stmt.valueBinding, stmt.valueScope, stmt.valueCellFile, stmt.valueCellBlock,
-                                    stmt.valueCellName.empty() ? stmt.valueParts.back() : stmt.valueCellName) +
-                              "\n";
-                        return tmp;
+                        if (isLocalish(st.valueBinding)) {
+                            value = loadFrom(slotAt(st.valueSlot));
+                        } else if (st.valueBinding == VarBinding::BlockGlobal ||
+                                   st.valueBinding == VarBinding::TrueGlobal ||
+                                   st.valueBinding == VarBinding::PrivateGlobal) {
+                            const std::string nm = !st.valueCellName.empty() ? st.valueCellName
+                                : (st.valueParts.empty() ? std::string() : st.valueParts.back());
+                            const int cf = st.valueBinding == VarBinding::PrivateGlobal ? fileId : st.valueCellFile;
+                            value = loadFrom(cellOf(st.valueBinding, st.valueScope, cf, st.valueCellBlock, nm, st.enclosingFunc));
+                        } else value = noneVal();
+                        break;
                     }
                     case VarValueKind::BasicLit: {
-                        if (stmt.basicKind == BasicKind::Bool) return tagConstant(stmt.boolValue ? 2 : 1);
-                        if (stmt.basicKind == BasicKind::Int) {
-                            uint64_t lo = 0, hi = 0;
-                            splitI128Text(stmt.intText, lo, hi);
-                            return "{ i64 3, i64 " + std::to_string(lo) + ", i64 " + std::to_string(hi) +
-                                   ", double 0.000000e+00, ptr null, i64 0 }";
+                        std::string sym;
+                        if (st.basicKind == BasicKind::String || st.basicKind == BasicKind::Bytes)
+                            sym = litSymFor(fileId, 'v', vi, st.textValue, st.basicKind == BasicKind::Bytes);
+                        value = litConst(st.basicKind, st.intText, st.floatValue, st.boolValue, st.textValue, sym);
+                        break;
+                    }
+                    case VarValueKind::TrueLit: value = tagConst(2); break;
+                    case VarValueKind::FalseLit: value = tagConst(1); break;
+                    default: value = noneVal(); break;
+                }
+                if (isLocalish(st.binding)) { storeTo(slotAt(st.slot), value); return; }
+                if (st.binding == VarBinding::PrivateGlobal) {
+                    const std::string cellSym = privateCellSymbol(fileId, st.enclosingFunc, st.name);
+                    if (st.form == VarForm::GlobalSemi || st.form == VarForm::GlobalAssign) {
+                        ensureCell(cellSym, true);
+                        ensureCell(cellSym + "$init", true, true);
+                        const std::string g = fresh(), c = fresh();
+                        const std::string Ldo = freshLabel() + "d", Lskip = freshLabel() + "s", Ljoin = freshLabel() + "j";
+                        line(g + " = load i8, ptr @" + cellSym + "$init");
+                        line(c + " = icmp eq i8 " + g + ", 0");
+                        brIf(c, Ldo, Lskip);
+                        block(Ldo);
+                        storeTo("@" + cellSym, value);
+                        line("store i8 1, ptr @" + cellSym + "$init");
+                        br(Ljoin);
+                        block(Lskip);
+                        br(Ljoin);
+                        block(Ljoin);
+                    } else {
+                        ensureCell(cellSym, true);
+                        storeTo("@" + cellSym, value);
+                    }
+                    return;
+                }
+                if (st.binding == VarBinding::BlockGlobal || st.binding == VarBinding::TrueGlobal) {
+                    const std::string nm = !st.cellName.empty() ? st.cellName : st.name;
+                    storeTo(cellOf(st.binding, st.cellScope, st.cellFile, st.cellBlock, nm, st.enclosingFunc), value);
+                }
+            }
+            void copyInShadows(const Stmt& s) {
+                for (const InitShadowInfo& info : s.initShadows) {
+                    if (info.shadowRec < 0 || info.shadowRec >= (int)pf->variables.size()) continue;
+                    const std::string dst = slotAt(pf->variables[(size_t)info.shadowRec].slot);
+                    std::string v = noneVal();
+                    if (isLocalish(info.outerKind)) v = loadFrom(slotAt(info.outerRec));
+                    else if (info.outerKind == VarBinding::BlockGlobal || info.outerKind == VarBinding::TrueGlobal)
+                        v = loadFrom(cellOf(info.outerKind, info.outerScope, info.outerFile, info.outerBlock,
+                                            info.outerCellName, s.enclosingFunc));
+                    storeTo(dst, v);
+                }
+            }
+            std::vector<char> stmtDone;
+            void emitStmtRange(int b, int e);
+            void emitStmt(const Stmt& s) {
+                switch (s.kind) {
+                    case StmtKind::VarDeclStmt:
+                    case StmtKind::UniqueStmt:
+                        if (s.varIndex >= 0) emitVarStmtByIndex(s.varIndex);
+                        return;
+                    case StmtKind::ExprStmt:
+                    case StmtKind::BindStmt:
+                        if (s.expr >= 0) (void)emitValue(s.expr);
+                        return;
+                    case StmtKind::PrintStmt: {
+                        const std::string v = s.expr >= 0 ? emitValue(s.expr) : std::string(noneVal());
+                        line("call void @rp.rt.print(%rp.Value " + v + ")");
+                        return;
+                    }
+                    case StmtKind::DestructureStmt: emitDestructure(s); return;
+                    case StmtKind::IfStmt: emitIf(s); return;
+                    case StmtKind::WhileStmt: emitWhile(s); return;
+                    case StmtKind::SwitchStmt: emitSwitch(s); return;
+                }
+            }
+            void emitDestructure(const Stmt& s) {
+                if (s.expr < 0 || s.expr >= (int)pf->exprs.size()) return;
+                const Expr& root = pf->exprs[(size_t)s.expr];
+                if (root.kind == ExprKind::Call) {
+                    std::vector<std::string> ptrs;
+                    (void)emitCall(root, s.expr, &ptrs);
+                    const CallSite* cs = (root.callSite >= 0 && root.callSite < (int)pf->calls.size())
+                        ? &pf->calls[(size_t)root.callSite] : nullptr;
+                    if (cs && cs->targetFunc >= 0 && cs->targetFile >= 0) {
+                        const FunctionDecl& fn = functionAt(*sys, cs->targetFile, cs->targetFunc);
+                        size_t oi = 0;
+                        for (size_t i = 0; i < fn.params.size(); ++i) {
+                            if (!fn.params[i].output) continue;
+                            if (oi < s.destructureNames.size() && i < ptrs.size() && !ptrs[i].empty())
+                                storeToExpr(s.destructureNames[oi], loadFrom(ptrs[i]));
+                            ++oi;
                         }
-                        if (stmt.basicKind == BasicKind::Float) {
-                            return "{ i64 4, i64 0, i64 0, double " + formatDoubleIr(stmt.floatValue) + ", ptr null, i64 0 }";
+                    }
+                    return;
+                }
+                const std::string v = emitValue(s.expr);
+                for (size_t i = 0; i < s.destructureNames.size(); ++i) {
+                    const std::string ev = callRt("index", "%rp.Value " + v + ", %rp.Value " +
+                        intConstText(std::to_string(i)));
+                    storeToExpr(s.destructureNames[i], ev);
+                }
+            }
+            void emitIf(const Stmt& s) {
+                copyInShadows(s);
+                emitStmtRange(s.initBegin, s.initEnd);
+                const std::string cv = s.cond >= 0 ? emitValue(s.cond) : std::string(tagConst(2));
+                const std::string c = truthy(cv);
+                const std::string Lt = freshLabel(), Le = freshLabel(), Lend = freshLabel();
+                const bool hasElse = s.elseBegin >= 0 && s.elseEnd > s.elseBegin;
+                brIf(c, Lt, hasElse ? Le : Lend);
+                block(Lt);
+                emitStmtRange(s.thenBegin, s.thenEnd);
+                br(Lend);
+                if (hasElse) {
+                    block(Le);
+                    emitStmtRange(s.elseBegin, s.elseEnd);
+                    br(Lend);
+                }
+                block(Lend);
+            }
+            void emitWhile(const Stmt& s) {
+                copyInShadows(s);
+                emitStmtRange(s.initBegin, s.initEnd);
+                for (const std::string& nm : s.introLocals) {
+                    for (const VarStmt& vs : pf->variables) {
+                        if (vs.enclosingFunc == s.enclosingFunc && vs.name == nm && vs.slot >= 0 && isLocalish(vs.binding)) {
+                            storeTo(slotAt(vs.slot), noneVal());
+                            break;
                         }
-                        if (stmt.basicKind == BasicKind::String || stmt.basicKind == BasicKind::Bytes) {
-                            const long long tag = stmt.basicKind == BasicKind::String ? 5 : 6;
-                            std::string ptr = "ptr null";
-                            if (!literalSym.empty() && !stmt.textValue.empty()) {
-                                ptr = "ptr getelementptr inbounds ([" + std::to_string(stmt.textValue.size()) +
-                                      " x i8], ptr @" + literalSym + ", i64 0, i64 0)";
-                            }
-                            return "{ i64 " + std::to_string(tag) + ", i64 0, i64 0, double 0.000000e+00, " +
-                                   ptr + ", i64 " + std::to_string(stmt.textValue.size()) + " }";
-                        }
-                        return "zeroinitializer";
                     }
                 }
-                return "zeroinitializer";
-            };
-            if (stmt.form == VarForm::ExternDecl || stmt.form == VarForm::ImportBind) return;  // 纯绑定声明，无运行时动作
-            const std::string lhsPtr = ptrOf(stmt.binding, stmt.cellScope, stmt.cellFile, stmt.cellBlock,
-                                             stmt.cellName.empty() ? stmt.name : stmt.cellName);
-            if (stmt.binding == VarBinding::PrivateGlobal &&
-                (stmt.form == VarForm::GlobalSemi || stmt.form == VarForm::GlobalAssign)) {
-                // 专有变量：只在第一次执行到声明时赋值（守卫单元），之后保留
-                const std::string value = emitValue();
-                const std::string cell = privateCellSymbol(fileId, stmt.enclosingFunc, stmt.name);
-                const std::string guard = cell + "$init";
-                const std::string g = fresh();
-                const std::string c = fresh();
-                const std::string k = std::to_string(counter++);
-                ir += "  " + g + " = load i8, ptr @" + guard + "\n";
-                ir += "  " + c + " = icmp eq i8 " + g + ", 0\n";
-                ir += "  br i1 " + c + ", label %gd" + k + ", label %gs" + k + "\n";
-                ir += "gd" + k + ":\n";
-                ir += "  store %rp.Value " + value + ", ptr @" + cell + "\n";
-                ir += "  store i8 1, ptr @" + guard + "\n";
-                ir += "  br label %gj" + k + "\n";
-                ir += "gs" + k + ":\n";
-                ir += "  br label %gj" + k + "\n";
-                ir += "gj" + k + ":\n";
-                return;
+                const bool isRange = s.rangeEnds.size() >= 2 && !s.rangeDirs.empty();
+                if (!isRange) {
+                    if (s.cond < 0) return;
+                    const std::string Lhead = freshLabel(), Lbody = freshLabel(), Lexit = freshLabel();
+                    br(Lhead);
+                    block(Lhead);
+                    const std::string cv = emitValue(s.cond);
+                    const std::string c = truthy(cv);
+                    brIf(c, Lbody, Lexit);
+                    block(Lbody);
+                    emitStmtRange(s.thenBegin, s.thenEnd);
+                    br(Lhead);
+                    block(Lexit);
+                    return;
+                }
+                std::vector<std::string> ends;
+                for (const int ei : s.rangeEnds) ends.push_back(ei >= 0 ? emitValue(ei) : std::string(noneVal()));
+                std::string varPtr;
+                if (s.rangeVarExpr >= 0 && s.rangeVarExpr < (int)pf->exprs.size()) {
+                    const Expr& re = pf->exprs[(size_t)s.rangeVarExpr];
+                    if (isLocalish(re.bindKind)) varPtr = slotAt(re.bindParam);
+                }
+                if (varPtr.empty()) {
+                    varPtr = fresh();
+                    line(varPtr + " = alloca %rp.Value");
+                    storeTo(varPtr, noneVal());
+                }
+                const std::string rcur = fresh(), rstart = fresh(), rend = fresh();
+                line(rcur + " = alloca %rp.Value");
+                line(rstart + " = alloca %rp.Value");
+                line(rend + " = alloca %rp.Value");
+                const std::string Lexit = freshLabel();
+                const int nseg = (int)std::min(s.rangeDirs.size(), ends.size() > 0 ? ends.size() - 1 : 0);
+                for (int si = 0; si < nseg; ++si) {
+                    const bool toRight = s.rangeDirs[(size_t)si] == 'R';
+                    const std::string& segStart = toRight ? ends[(size_t)si] : ends[(size_t)si + 1];
+                    const std::string& segEnd = toRight ? ends[(size_t)si + 1] : ends[(size_t)si];
+                    const std::string Linit = freshLabel(), Lhead = freshLabel(), Lbody = freshLabel();
+                    const std::string Lnext = freshLabel(), Linc = freshLabel(), Ldec = freshLabel();
+                    br(Linit);
+                    block(Linit);
+                    storeTo(rcur, segStart);
+                    storeTo(rstart, segStart);
+                    storeTo(rend, segEnd);
+                    br(Lhead);
+                    block(Lhead);
+                    const std::string cur = loadFrom(rcur);
+                    const std::string st0 = loadFrom(rstart);
+                    const std::string en0 = loadFrom(rend);
+                    const std::string up = fresh();
+                    line(up + " = call i1 @rp.rt.cmp(i64 2, %rp.Value " + st0 + ", %rp.Value " + en0 + ")");
+                    const std::string dn = fresh();
+                    line(dn + " = call i1 @rp.rt.cmp(i64 3, %rp.Value " + st0 + ", %rp.Value " + en0 + ")");
+                    const std::string cl = fresh();
+                    line(cl + " = call i1 @rp.rt.cmp(i64 2, %rp.Value " + cur + ", %rp.Value " + en0 + ")");
+                    const std::string cg = fresh();
+                    line(cg + " = call i1 @rp.rt.cmp(i64 3, %rp.Value " + cur + ", %rp.Value " + en0 + ")");
+                    const std::string t1 = fresh();
+                    line(t1 + " = and i1 " + up + ", " + cl);
+                    const std::string t2 = fresh();
+                    line(t2 + " = and i1 " + dn + ", " + cg);
+                    const std::string cont = fresh();
+                    line(cont + " = or i1 " + t1 + ", " + t2);
+                    brIf(cont, Lbody, Lnext);
+                    block(Lbody);
+                    storeTo(varPtr, cur);
+                    emitStmtRange(s.thenBegin, s.thenEnd);
+                    brIf(up, Linc, Ldec);
+                    block(Linc);
+                    storeTo(rcur, binopCall(0, cur, intConstText("1")));
+                    br(Lhead);
+                    block(Ldec);
+                    storeTo(rcur, binopCall(1, cur, intConstText("1")));
+                    br(Lhead);
+                    block(Lnext);
+                }
+                br(Lexit);
+                block(Lexit);
             }
-            const std::string value = emitValue();
-            ir += "  store %rp.Value " + value + ", ptr " + lhsPtr + "\n";
+            void emitSwitch(const Stmt& s) {
+                const int nc = (int)s.cases.size();
+                if (nc == 0) return;
+                const std::string ov = s.expr >= 0 ? emitValue(s.expr) : std::string(noneVal());
+                std::vector<std::string> bodyL((size_t)nc), testL((size_t)nc + 1);
+                for (auto& x : bodyL) x = freshLabel();
+                for (auto& x : testL) x = freshLabel();
+                const std::string Lend = freshLabel();
+                br(testL[0]);
+                for (int ci = 0; ci < nc; ++ci) {
+                    const SwitchCase& sc = s.cases[(size_t)ci];
+                    block(testL[(size_t)ci]);
+                    bool truthyMode = false;
+                    if (sc.exprs.size() == 1 && sc.exprs[0] >= 0 && sc.exprs[0] < (int)pf->exprs.size()) {
+                        const Expr& ce = pf->exprs[(size_t)sc.exprs[0]];
+                        truthyMode = !ce.typeSet.empty() &&
+                            std::all_of(ce.typeSet.begin(), ce.typeSet.end(),
+                                        [](const std::string& t) { return t == "bool"; });
+                    }
+                    std::string match;
+                    if (truthyMode) {
+                        match = truthy(emitValue(sc.exprs[0]));
+                    } else {
+                        for (const int ei : sc.exprs) {
+                            const std::string cv = emitValue(ei);
+                            const std::string t = fresh();
+                            line(t + " = call i1 @rp.rt.cmp(i64 0, %rp.Value " + ov + ", %rp.Value " + cv + ")");
+                            if (match.empty()) match = t;
+                            else {
+                                const std::string na = fresh();
+                                line(na + " = or i1 " + match + ", " + t);
+                                match = na;
+                            }
+                        }
+                    }
+                    if (match.empty()) br(testL[(size_t)ci + 1]);
+                    else brIf(match, bodyL[(size_t)ci], testL[(size_t)ci + 1]);
+                }
+                block(testL[(size_t)nc]);
+                br(Lend);
+                for (int ci = 0; ci < nc; ++ci) {
+                    block(bodyL[(size_t)ci]);
+                    emitStmtRange(s.cases[(size_t)ci].begin, s.cases[(size_t)ci].end);
+                    if (s.cases[(size_t)ci].fallthrough && ci + 1 < nc) br(bodyL[(size_t)ci + 1]);
+                    else br(Lend);
+                }
+                block(Lend);
+            }
+        };
+
+        inline void Emitter::emitStmtRange(int b, int e) {
+            if (b < 0) return;
+            for (int i = b; i < e && i < (int)pf->stmts.size(); ++i) {
+                if (i < (int)stmtDone.size() && stmtDone[(size_t)i]) continue;
+                if (i < (int)stmtDone.size()) stmtDone[(size_t)i] = 1;
+                emitStmt(pf->stmts[(size_t)i]);
+            }
+        }
+
+        // 函数入口布格：输出参数格直接用入参 ptr，输入参数与局部一律新建格并清零
+        void beginFunc(Emitter& em, int encFunc, const FunctionDecl* fn) {
+            if (em.pf) em.stmtDone.assign(em.pf->stmts.size(), 0);
+            em.counter = 0;
+            em.labelCtr = 0;
+            int maxSlot = 0;
+            const auto it = em.slotMaxByEnc.find(encFunc + 1);
+            if (it != em.slotMaxByEnc.end()) maxSlot = it->second;
+            if (fn) maxSlot = std::max(maxSlot, (int)fn->params.size());
+            em.slotPtr.assign((size_t)maxSlot, "");
+            em.line("%scr = alloca %rp.Value");
+            em.storeTo("%scr", "zeroinitializer");
+            for (int i = 0; i < maxSlot; ++i) {
+                if (fn && i < (int)fn->params.size() && fn->params[(size_t)i].output) {
+                    em.slotPtr[(size_t)i] = "%a" + std::to_string(i);
+                    continue;
+                }
+                const std::string s = "%s" + std::to_string(i);
+                em.slotPtr[(size_t)i] = s;
+                em.line(s + " = alloca %rp.Value");
+                em.storeTo(s, "zeroinitializer");
+            }
+            if (fn) {
+                for (int i = 0; i < (int)fn->params.size(); ++i)
+                    if (!fn->params[(size_t)i].output)
+                        em.storeTo(em.slotPtr[(size_t)i], "%a" + std::to_string(i));
+            }
         }
 
     }  // namespace
 
     std::string moduleIr(const rp::modules::System& system, const rp::modules::ResolvedFile& file, bool isEntry, bool forExecutable) {
-        const rp::modules::ParsedFile& pf = file.parsed;
-        bool hasTopCall = false;
-        bool hasTopVar = false;
-        for (const rp::modules::CallSite& call : pf.calls) {
+        using namespace rp::modules;
+        // RP_DUMP_IR=<路径>: 调试用, 把最终 IR 写到该路径(正常运行零开销的 getenv)}
+        static const bool dumpIrOn = std::getenv("RP_DUMP_IR") != nullptr;
+        const auto dumpVerify = [](const std::string& irText) {
+            if (!dumpIrOn) return;
+            const char* dp = std::getenv("RP_DUMP_IR");
+            if (!dp) return;
+            std::ofstream out(dp);
+            out << irText;
+        };
+        const ParsedFile& pf = file.parsed;
+        std::vector<char> coveredStmt(pf.stmts.size(), 0);
+        const auto coverRange = [&](int b, int e) {
+            if (b < 0) return;
+            for (int i = b; i < e && i < (int)coveredStmt.size(); ++i) coveredStmt[(size_t)i] = 1;
+        };
+        std::unordered_set<int> coveredVars, coveredCalls;
+        for (const Stmt& s : pf.stmts) {
+            coverRange(s.initBegin, s.initEnd);
+            coverRange(s.thenBegin, s.thenEnd);
+            coverRange(s.elseBegin, s.elseEnd);
+            for (const SwitchCase& c : s.cases) coverRange(c.begin, c.end);
+            if ((s.kind == StmtKind::VarDeclStmt || s.kind == StmtKind::UniqueStmt) && s.varIndex >= 0)
+                coveredVars.insert(s.varIndex);
+        }
+        for (const Expr& e : pf.exprs)
+            if (e.callSite >= 0) coveredCalls.insert(e.callSite);
+        bool hasTopCall = false, hasTopVar = false, hasTopStmt = false;
+        for (const CallSite& call : pf.calls)
             if (call.enclosingFunc < 0 && call.targetFunc >= 0) hasTopCall = true;
-        }
-        for (const rp::modules::VarStmt& var : pf.variables) {
-            if (var.enclosingFunc < 0 && var.form != rp::modules::VarForm::ImportBind &&
-                var.binding != rp::modules::VarBinding::Unresolved) { hasTopVar = true; break; }
-        }
-        if (pf.functions.empty() && !hasTopCall && !hasTopVar) return "; rp 预编译模块\n";
+        for (const VarStmt& var : pf.variables)
+            if (var.enclosingFunc < 0 && var.form != VarForm::ImportBind && var.binding != VarBinding::Unresolved) { hasTopVar = true; break; }
+        for (size_t i = 0; i < pf.stmts.size(); ++i)
+            if (pf.stmts[i].enclosingFunc < 0 && !coveredStmt[i]) { hasTopStmt = true; break; }
+        if (pf.functions.empty() && !hasTopCall && !hasTopVar && !hasTopStmt) return "; rp 预编译模块\n";
 
-        std::string ir = "; rp module\n";
-        std::unordered_map<int, std::string> literalSyms;
-        for (int vi = 0; vi < (int)pf.variables.size(); ++vi) {
-            const rp::modules::VarStmt& st = pf.variables[(size_t)vi];
-            if (st.valueKind == rp::modules::VarValueKind::BasicLit &&
-                (st.basicKind == rp::modules::BasicKind::String || st.basicKind == rp::modules::BasicKind::Bytes)) {
-                literalSyms.emplace(vi, "rpS$" + std::to_string(vi));
-            }
-        }
-        const auto literalSymOf = [&](int vi) -> std::string {
-            const auto it = literalSyms.find(vi);
-            return it == literalSyms.end() ? std::string{} : it->second;
+        Emitter em;
+        em.sys = &system;
+        em.pf = &pf;
+        em.fileId = pf.fileId;
+        for (int fi = 0; fi < (int)pf.functions.size(); ++fi)
+            em.ownSyms.insert(functionSymbol(system, pf.fileId, fi));
+        const auto noteSlot = [&](int enc, int slot) {
+            if (slot < 0) return;
+            int& m = em.slotMaxByEnc[enc + 1];
+            if (slot + 1 > m) m = slot + 1;
         };
-        if (!pf.variables.empty()) ir += "%rp.Value = type { i64, i64, i64, double, ptr, i64 }\n";
-        for (int vi = 0; vi < (int)pf.variables.size(); ++vi) {
-            const auto it = literalSyms.find(vi);
-            if (it == literalSyms.end()) continue;
-            ir += "@" + it->second + " = private unnamed_addr constant " + llvmBytesConstant(pf.variables[(size_t)vi].textValue) + "\n";
-        }
-        // 符号缓存与调用分桶：万级函数/调用时逐个函数全量扫 calls 与逐次重拼符号（含父链递归
-        // 与路径哈希）是平方项；桶与缓存只改遍历方式，生成字节与旧版逐项一致。
-        std::unordered_map<long long, std::string> symCache;
-        const auto symOf = [&](int fid, int fi) -> const std::string& {
-            const long long key = ((long long)fid << 32) | (unsigned int)(fi + 1);
-            const auto it = symCache.find(key);
-            if (it != symCache.end()) return it->second;
-            return symCache.emplace(key, functionSymbol(system, fid, fi)).first->second;
-        };
-        std::vector<std::vector<int>> callsByFunc(pf.functions.size());
+        for (const VarStmt& vs : pf.variables) noteSlot(vs.enclosingFunc, vs.slot);
+        for (const Expr& e : pf.exprs)
+            if (isLocalish(e.bindKind)) noteSlot(e.encFunc, e.bindParam);
+        for (int fi = 0; fi < (int)pf.functions.size(); ++fi)
+            noteSlot(fi, (int)pf.functions[(size_t)fi].params.size() - 1);
+
+        std::vector<std::vector<int>> callsByFunc(pf.functions.size()), varsByFunc(pf.functions.size());
         for (int ci = 0; ci < (int)pf.calls.size(); ++ci) {
             const int enc = pf.calls[(size_t)ci].enclosingFunc;
             if (enc >= 0 && enc < (int)pf.functions.size()) callsByFunc[(size_t)enc].push_back(ci);
         }
-        std::vector<std::vector<int>> varsByFunc(pf.functions.size());
         for (int vi = 0; vi < (int)pf.variables.size(); ++vi) {
             const int enc = pf.variables[(size_t)vi].enclosingFunc;
             if (enc >= 0 && enc < (int)pf.functions.size()) varsByFunc[(size_t)enc].push_back(vi);
         }
-        // 跨文件被调函数的声明（导出的默认可见；未导出但同段跨文件调用的用 hidden，
-        // 可静态链接不可见于动态符号表）。本文件定义的符号无需声明。
-        {
-            std::unordered_set<std::string> declared;
-            for (const rp::modules::CallSite& call : pf.calls) {
-                if (call.targetFunc < 0 || call.targetFile == pf.fileId) continue;
-                const std::string& sym = symOf(call.targetFile, call.targetFunc);
-                if (!declared.insert(sym).second) continue;
-                ir += functionAt(system, call.targetFile, call.targetFunc).exported ? "declare void @" : "declare hidden void @";
-                ir += sym;
-                ir += "()\n";
+        const auto emitLegacyCall = [&](const CallSite& call) {
+            if (call.exprIndex >= 0) { (void)em.emitValue(call.exprIndex); return; }
+            if (call.targetFunc < 0 || call.targetFile < 0) return;
+            const std::string sym = em.symOf(call.targetFile, call.targetFunc);
+            em.ensureFnDeclare(sym, functionAt(system, call.targetFile, call.targetFunc));
+            em.line("call void @" + sym + "()");
+        };
+        const auto emitLegacyBody = [&](int fi) {
+            struct Ev { int line; int col; bool isCall; int idx; };
+            std::vector<Ev> events;
+            for (const int ci : callsByFunc[(size_t)fi]) {
+                if (coveredCalls.count(ci)) continue;
+                events.push_back({pf.calls[(size_t)ci].location.line, pf.calls[(size_t)ci].location.col, true, ci});
             }
-        }
-        // 变量全局单元声明/定义（#20）：本文件拥有的单元定义，其余 external 引用；按语句首见序确定性输出。
-        {
-            using namespace rp::modules;
-            struct CellEm { std::string sym; bool owned = false; bool guard = false; };
-            std::vector<CellEm> cells;  // (符号, 本文件拥有, 是否 $init 守卫单元)
-            std::unordered_set<std::string> seen;
-            const auto addCell = [&](const std::string& sym, int ownerFile, bool guard = false) {
-                if (sym.empty() || !seen.insert(sym).second) return;
-                cells.push_back({sym, ownerFile == pf.fileId, guard});
-            };
-            for (const VarStmt& stmt : pf.variables) {
-                if (stmt.binding == VarBinding::BlockGlobal || stmt.binding == VarBinding::TrueGlobal)
-                    addCell(cellSymbol(stmt.binding, stmt.cellScope, stmt.cellFile, stmt.cellBlock,
-                                       stmt.cellName.empty() ? stmt.name : stmt.cellName, pf.fileId, stmt.enclosingFunc), stmt.cellFile);
-                if (stmt.binding == VarBinding::PrivateGlobal) {
-                    const std::string cell = privateCellSymbol(pf.fileId, stmt.enclosingFunc, stmt.name);
-                    addCell(cell, pf.fileId);
-                    addCell(cell + "$init", pf.fileId, true);
-                }
-                if (stmt.valueBinding == VarBinding::BlockGlobal || stmt.valueBinding == VarBinding::TrueGlobal)
-                    addCell(cellSymbol(stmt.valueBinding, stmt.valueScope, stmt.valueCellFile, stmt.valueCellBlock,
-                                       stmt.valueCellName.empty() ? stmt.valueParts.back() : stmt.valueCellName, pf.fileId, stmt.enclosingFunc), stmt.valueCellFile);
-                if (stmt.valueBinding == VarBinding::PrivateGlobal) {
-                    const std::string cell = privateCellSymbol(pf.fileId, stmt.enclosingFunc, stmt.valueParts.back());
-                    addCell(cell, pf.fileId);
-                    addCell(cell + "$init", pf.fileId, true);
-                }
+            for (const int vi : varsByFunc[(size_t)fi]) {
+                if (coveredVars.count(vi)) continue;
+                events.push_back({pf.variables[(size_t)vi].location.line, pf.variables[(size_t)vi].location.col, false, vi});
             }
-            for (const auto& cell : cells) {
-                if (cell.guard) {
-                    ir += cell.owned ? "@" + cell.sym + " = global i8 0\n" : "@" + cell.sym + " = external global i8\n";
-                } else {
-                    ir += cell.owned ? "@" + cell.sym + " = global %rp.Value zeroinitializer\n" : "@" + cell.sym + " = external global %rp.Value\n";
-                }
+            std::stable_sort(events.begin(), events.end(), [](const Ev& a, const Ev& b) {
+                return a.line != b.line ? a.line < b.line : a.col < b.col;
+            });
+            for (const Ev& ev : events) {
+                if (ev.isCall) emitLegacyCall(pf.calls[(size_t)ev.idx]);
+                else em.emitVarStmtByIndex(ev.idx);
             }
-        }
-        // 函数定义：函数体中已解析的调用与变量语句按位置序生成（嵌套定义各成其函数）
+        };
+
         for (int fi = 0; fi < (int)pf.functions.size(); ++fi) {
-            const rp::modules::FunctionDecl& fn = pf.functions[(size_t)fi];
+            const FunctionDecl& fn = pf.functions[(size_t)fi];
             const char* linkage = fn.parentFunc >= 0 ? "define internal void @" : (fn.exported ? "define void @" : "define hidden void @");
-            ir += linkage;
-            ir += symOf(pf.fileId, fi);
-            ir += "() {\nentry:\n";
-            int counter = 0;
-            std::unordered_map<std::string, std::string> slotOf;
-            if (!varsByFunc[(size_t)fi].empty()) {
-                std::vector<std::string> localNames;
-                const auto noteLocal = [&](const std::string& name) {
-                    if (slotOf.count(name)) return;
-                    slotOf.emplace(name, "%s" + std::to_string(localNames.size()));
-                    localNames.push_back(name);
-                };
-                for (const int vi : varsByFunc[(size_t)fi]) {
-                    const rp::modules::VarStmt& stmt = pf.variables[(size_t)vi];
-                    if (stmt.binding == rp::modules::VarBinding::Local) noteLocal(stmt.name);
-                    if (stmt.valueBinding == rp::modules::VarBinding::Local && stmt.valueKind == rp::modules::VarValueKind::Ref)
-                        noteLocal(stmt.valueParts.back());
-                }
-                for (const std::string& name : localNames) {
-                    ir += "  " + slotOf[name] + " = alloca %rp.Value\n";
-                    ir += "  store %rp.Value zeroinitializer, ptr " + slotOf[name] + "\n";
-                }
-                struct BodyEv { int line; int col; bool isCall; int idx; };
-                std::vector<BodyEv> events;
-                for (const int ci : callsByFunc[(size_t)fi])
-                    events.push_back({pf.calls[(size_t)ci].location.line, pf.calls[(size_t)ci].location.col, true, ci});
-                for (const int vi : varsByFunc[(size_t)fi])
-                    events.push_back({pf.variables[(size_t)vi].location.line, pf.variables[(size_t)vi].location.col, false, vi});
-                std::stable_sort(events.begin(), events.end(), [](const BodyEv& a, const BodyEv& b) {
-                    return a.line != b.line ? a.line < b.line : a.col < b.col;
-                });
-                for (const BodyEv& ev : events) {
-                    if (ev.isCall) {
-                        const rp::modules::CallSite& call = pf.calls[(size_t)ev.idx];
-                        if (call.targetFunc < 0) continue;
-                        ir += "  call void @";
-                        ir += symOf(call.targetFile, call.targetFunc);
-                        ir += "()\n";
-                    } else {
-                        emitVarStmt(ir, pf.variables[(size_t)ev.idx], pf.fileId, slotOf, counter, literalSymOf(ev.idx));
-                    }
-                }
-            } else {
-                for (const int ci : callsByFunc[(size_t)fi]) {
-                    const rp::modules::CallSite& call = pf.calls[(size_t)ci];
-                    if (call.targetFunc < 0) continue;
-                    ir += "  call void @";
-                    ir += symOf(call.targetFile, call.targetFunc);
-                    ir += "()\n";
-                }
+            std::string sig;
+            for (size_t pi = 0; pi < fn.params.size(); ++pi) {
+                if (pi) sig += ", ";
+                sig += fn.params[pi].output ? "ptr %a" + std::to_string(pi) : "%rp.Value %a" + std::to_string(pi);
             }
-            ir += "  ret void\n}\n";
+            em.ir += linkage;
+            em.ir += em.symOf(pf.fileId, fi);
+            em.ir += "(" + sig + ") {\nentry:\n";
+            beginFunc(em, fi, &fn);
+            if (fn.bodyBegin >= 0) em.emitStmtRange(fn.bodyBegin, fn.bodyEnd);
+            else emitLegacyBody(fi);
+            em.ir += "  ret void\n}\n";
         }
-        // 顶层调用与顶层变量语句：每文件一次的初始化，经 global_ctors 在启动/装载时运行
-        //（与 12 篇“被导入时执行顶层语句”同口径）。块 priority（09.6 篇）决定本文件内的
-        // 执行顺序：数字小者先、无 priority 排显式之后、同级保书写序；无变量文件与旧版逐项一致。
-        if (hasTopCall || hasTopVar) {
+
+        if (hasTopCall || hasTopVar || hasTopStmt) {
             const std::string initSym = "rpInit$" + escapeSymbol(pf.stem) + "$h" + pathTag(pf.path);
-            std::unordered_map<std::string, int> segPriority;
-            bool anyPriority = false;
-            // 只对带 priority 的声明拼全名（沿父链 O(全长)）：全量备忘拼所有声明全名在深链
-            // 单文件下为 O(总名长)=O(深度^2) 字节；无 priority 时映射为空、keyOf 恒 INT_MAX，
-            // 与旧全量构建后空映射同果。
-            for (size_t di = 0; di < pf.declared.size(); ++di) {
-                const rp::modules::DeclaredModule& decl = pf.declared[di];
-                if (decl.priority >= 0) {
-                    anyPriority = true;
-                    segPriority.emplace(declaredFullName(pf, di), decl.priority);
-                }
-            }
-            const auto keyOf = [&](const std::string& segment) {
-                const auto it = segPriority.find(segment);
-                return it == segPriority.end() ? INT_MAX : it->second;
+            const auto keyOf = [&](int blockId) {
+                const auto it = pf.blockPrios.find(blockId);
+                return it == pf.blockPrios.end() ? 1e100 : it->second;
             };
-            ir += "define internal void @";
-            ir += initSym;
-            ir += "() {\nentry:\n";
-            if (!hasTopVar) {
-                std::vector<const rp::modules::CallSite*> topCalls;
-                for (const rp::modules::CallSite& call : pf.calls) {
-                    if (call.enclosingFunc >= 0 || call.targetFunc < 0) continue;
-                    topCalls.push_back(&call);
-                }
-                if (anyPriority) {
-                    std::stable_sort(topCalls.begin(), topCalls.end(),
-                                     [&](const rp::modules::CallSite* a, const rp::modules::CallSite* b) { return keyOf(a->segment) < keyOf(b->segment); });
-                }
-                for (const rp::modules::CallSite* call : topCalls) {
-                    ir += "  call void @";
-                    ir += symOf(call->targetFile, call->targetFunc);
-                    ir += "()\n";
-                }
-            } else {
-                struct TopEv { int prio; int line; int col; bool isCall; int idx; int seq; };
-                std::vector<TopEv> events;
-                int seq = 0;
-                for (int ci = 0; ci < (int)pf.calls.size(); ++ci) {
-                    const rp::modules::CallSite& call = pf.calls[(size_t)ci];
-                    if (call.enclosingFunc >= 0 || call.targetFunc < 0) continue;
-                    events.push_back({keyOf(call.segment), call.location.line, call.location.col, true, ci, seq++});
-                }
-                for (int vi = 0; vi < (int)pf.variables.size(); ++vi) {
-                    const rp::modules::VarStmt& stmt = pf.variables[(size_t)vi];
-                    if (stmt.enclosingFunc >= 0 || stmt.form == rp::modules::VarForm::ImportBind ||
-                        stmt.binding == rp::modules::VarBinding::Unresolved) continue;
-                    events.push_back({keyOf(stmt.segment), stmt.location.line, stmt.location.col, false, vi, seq++});
-                }
-                std::stable_sort(events.begin(), events.end(), [](const TopEv& a, const TopEv& b) {
-                    if (a.prio != b.prio) return a.prio < b.prio;
-                    if (a.line != b.line) return a.line < b.line;
-                    if (a.col != b.col) return a.col < b.col;
-                    return a.seq < b.seq;
-                });
-                const std::unordered_map<std::string, std::string> noSlots;
-                int counter = 0;
-                for (const TopEv& ev : events) {
-                    if (ev.isCall) {
-                        const rp::modules::CallSite& call = pf.calls[(size_t)ev.idx];
-                        ir += "  call void @";
-                        ir += symOf(call.targetFile, call.targetFunc);
-                        ir += "()\n";
-                    } else {
-                        emitVarStmt(ir, pf.variables[(size_t)ev.idx], pf.fileId, noSlots, counter, literalSymOf(ev.idx));
-                    }
-                }
+            struct TopEv { double prio; int line; int col; int kind; int idx; int seq; };
+            std::vector<TopEv> events;
+            int seq = 0;
+            for (int ci = 0; ci < (int)pf.calls.size(); ++ci) {
+                const CallSite& call = pf.calls[(size_t)ci];
+                if (call.enclosingFunc >= 0 || coveredCalls.count(ci)) continue;
+                if (call.targetFunc < 0 && call.exprIndex < 0) continue;
+                events.push_back({keyOf(call.blockId), call.location.line, call.location.col, 1, ci, seq++});
             }
-            ir += "  ret void\n}\n";
-            ir += "@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @";
-            ir += initSym;
-            ir += ", ptr null }]\n";
+            for (int vi = 0; vi < (int)pf.variables.size(); ++vi) {
+                const VarStmt& stmt = pf.variables[(size_t)vi];
+                if (stmt.enclosingFunc >= 0 || stmt.form == VarForm::ImportBind ||
+                    stmt.binding == VarBinding::Unresolved || coveredVars.count(vi)) continue;
+                events.push_back({keyOf(stmt.blockId), stmt.location.line, stmt.location.col, 2, vi, seq++});
+            }
+            for (int si = 0; si < (int)pf.stmts.size(); ++si) {
+                const Stmt& s = pf.stmts[(size_t)si];
+                if (s.enclosingFunc >= 0 || coveredStmt[(size_t)si]) continue;
+                events.push_back({keyOf(s.blockId), s.location.line, s.location.col, 0, si, seq++});
+            }
+            std::stable_sort(events.begin(), events.end(), [](const TopEv& a, const TopEv& b) {
+                if (a.prio != b.prio) return a.prio < b.prio;
+                if (a.line != b.line) return a.line < b.line;
+                if (a.col != b.col) return a.col < b.col;
+                return a.seq < b.seq;
+            });
+            em.ir += "define internal void @";
+            em.ir += initSym;
+            em.ir += "() {\nentry:\n";
+            beginFunc(em, -1, nullptr);
+            for (const TopEv& ev : events) {
+                if (ev.kind == 0) em.emitStmt(pf.stmts[(size_t)ev.idx]);
+                else if (ev.kind == 1) emitLegacyCall(pf.calls[(size_t)ev.idx]);
+                else em.emitVarStmtByIndex(ev.idx);
+            }
+            em.ir += "  ret void\n}\n";
+            em.ir += "@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @";
+            em.ir += initSym;
+            em.ir += ", ptr null }]\n";
         }
-        // C 入口（内部符号，不需用户定义任何特殊函数）：入口文件的顶层调用已由
-        // global_ctors 在启动时执行；编可执行程序时补一个只返回 0 的入口使链接成立，
-        // 函数名叫什么都与入口无关（叫 main 的函数也只是普通函数，被顶层调用到才执行）。
+
+        std::string ir = "; rp module\n";
+        ir += "%rp.Value = type { i64, i64, i64, double, ptr, i64 }\n";
+        ir += em.pending;
+        if (pf.hasExprLayer()) ir += kRuntimeDecls;
+        ir += em.ir;
         if (isEntry && (forExecutable || hasTopCall)) {
             ir += "define i32 @main() {\nentry:\n  ret i32 0\n}\n";
         }
+        dumpVerify(ir);
         return ir;
     }
 

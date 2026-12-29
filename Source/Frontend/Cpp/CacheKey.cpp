@@ -27,11 +27,15 @@ namespace rp::modules {
                 rec = fnvMix(rec, ":");
                 number.clear(); appendUint(number, (uint64_t)child.col); rec = fnvMix(rec, number);
             }
-            if (decl.priority >= 0) {  // v10：显式优先级进内容键（无 priority 文件键值与 v9 期逐字一致）
-                rec = fnvMix(rec, " priority=");
-                number.clear(); appendUint(number, (uint64_t)decl.priority); rec = fnvMix(rec, number);
-            }
             hash = fnvMixHex(hash, rec);  // 与旧 fnvMix(hash, fnvHex(rec)) 字节序列一致（键值不变），免每声明一次格式化+分配
+        }
+        // v16：块 priority 按块实例进内容键（无 priority 文件不混合，键值与其旧版逐字一致）
+        for (const auto& [bid, pv] : parsed.blockPrios) {
+            hash = fnvMix(hash, " blockprio=");
+            number.clear(); appendUint(number, (uint64_t)bid); hash = fnvMix(hash, number);
+            hash = fnvMix(hash, ":");
+            number.clear(); appendUint(number, std::bit_cast<unsigned long long>(pv)); hash = fnvMix(hash, number);
+            hash = fnvMix(hash, "\n");
         }
         // 逐片喂哈希（字节序列与旧拼整串一致，键值不变；免每条边一次大字符串分配）
         auto mixParts = [&](uint64_t h, const std::vector<std::string>& parts) {
@@ -86,18 +90,18 @@ namespace rp::modules {
         // 未指定者最后）后再做逆后序遍历；无任何 priority 时相对序与旧版逐项一致。
         std::vector<std::filesystem::path> roots = argumentFiles;
         {
-            std::vector<int> keys;
+            std::vector<double> keys;
             keys.reserve(roots.size());
             bool anyPriority = false;
             for (const std::filesystem::path& root : roots) {
-                int best = INT_MAX;
+                double best = std::numeric_limits<double>::infinity();
                 const auto it = resolvedFiles.find(root);
                 if (it != resolvedFiles.end()) {
-                    for (const DeclaredModule& decl : it->second.parsed.declared) {
-                        if (decl.priority >= 0 && decl.priority < best) best = decl.priority;
+                    for (const auto& [bid, pv] : it->second.parsed.blockPrios) {
+                        if (pv < best) best = pv;
                     }
                 }
-                if (best != INT_MAX) anyPriority = true;
+                if (best != std::numeric_limits<double>::infinity()) anyPriority = true;
                 keys.push_back(best);
             }
             if (anyPriority) {

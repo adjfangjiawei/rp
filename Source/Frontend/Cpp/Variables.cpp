@@ -56,8 +56,13 @@ namespace rp::modules {
 
     void System::resolveVariables() {
         size_t totalVars = 0;
-        for (const auto& path : filePaths_) totalVars += resolvedFiles.at(path).parsed.variables.size();
-        if (totalVars == 0) return;
+        bool anyExprLayer = false;
+        for (const auto& path : filePaths_) {
+            const ParsedFile& pf0 = resolvedFiles.at(path).parsed;
+            totalVars += pf0.variables.size();
+            if (pf0.hasExprLayer()) anyExprLayer = true;
+        }
+        if (totalVars == 0 && !anyExprLayer) return;
 
         struct TrueCell { int fileId; bool exported = false; long long declSeq = 0; std::string importFrom; };
         struct BlockCell { std::string scope; bool exported = false; Location exportLoc; bool hasExportLoc = false; long long createSeq = 0; };
@@ -278,6 +283,256 @@ namespace rp::modules {
             }
         };
 
+
+        // ---- 表达式层绑定（第 1、2、4、6 篇）：名字归属回填到 Expr.bind* 组 ----
+        // 函数内语句走 resolveFuncBody 的状态行走；段落顶层语句走主遍的行走，
+        // 两者共用此处的 bindExpr/bindTarget，差异由 BindCtx 的 state/outer 表达。
+        struct NameState {
+            VarBinding kind = VarBinding::Unresolved;
+            int rec = -1;                 // 导入绑定记录下标（Block/True 且经 import 时）
+            CellRef ref;
+            int varStmt = -1;             // 声明它的 VarStmt 下标（本地类）
+            int slot = -1;                // Param=参数下标；Local 系=槽号
+            bool module = false;          // 整模块导入占位（点分读走 dottedScope）
+        };
+        using NameStateMap = std::unordered_map<std::string, NameState>;
+        struct BindCtx {
+            int fid = -1;
+            int funcIdx = -1;
+            int blockId = 0;
+            std::string seg;
+            const FuncSnap* snap = nullptr;   // 函数内：定义点快照（outer 按此查）
+            NameStateMap* state = nullptr;    // 当前作用域状态（调用方持有副本行走）
+            int* nextSlot = nullptr;
+            int mode = 0;                     // 0 普通（函数体顶层）/ 1 循环体 / 2 语句内（init 与分支体）
+            bool topLevel = false;
+            // 外层名字解析：找到可见外层格返回 true 并填 ref/rec/moduleOut
+            std::function<bool(const std::string& name, const Location& loc, CellRef& refOut, int& recOut, bool& moduleOut)> outer;
+        };
+        struct DeferredDotted { int exprIdx; int fid; int encFunc; std::vector<std::string> parts; };
+        std::vector<DeferredDotted> deferredDotted;   // 点分路径表达式第二遍落格（出口表齐全后）
+        const auto fillFromState = [](Expr& e, const NameState& ns, const std::string& name, const BindCtx& ctx) {
+            e.bindKind = ns.kind;
+            e.bindRec = ns.rec;
+            e.bindModule = ns.module;
+            switch (ns.kind) {
+                case VarBinding::Param:
+                case VarBinding::Local:
+                case VarBinding::LoopLocal:
+                case VarBinding::InitLocal:
+                    e.bindParam = ns.slot;
+                    e.bindScope = ctx.topLevel ? "T" : "F";
+                    break;
+                case VarBinding::PrivateGlobal:
+                    e.bindFile = ctx.fid;
+                    e.bindCellName = name;
+                    break;
+                case VarBinding::BlockGlobal:
+                case VarBinding::TrueGlobal:
+                    e.bindScope = ns.ref.scope;
+                    e.bindFile = ns.ref.fileId;
+                    e.bindBlock = ns.ref.block;
+                    e.bindCellName = ns.ref.cellName;
+                    break;
+                default:
+                    break;
+            }
+        };
+        const auto resolveReadSingle = [&](const std::string& name, Expr& e, BindCtx& ctx) {
+            if (ctx.state) {
+                const auto it = ctx.state->find(name);
+                if (it != ctx.state->end() && it->second.kind != VarBinding::Unresolved) {
+                    fillFromState(e, it->second, name, ctx);
+                    return;
+                }
+            }
+            CellRef ref;
+            int rec = -1;
+            bool mod = false;
+            if (ctx.outer && ctx.outer(name, e.location, ref, rec, mod)) {
+                e.bindKind = ref.kind;
+                e.bindScope = ref.scope;
+                e.bindFile = ref.fileId;
+                e.bindBlock = ref.block;
+                e.bindCellName = ref.cellName;
+                e.bindRec = rec;
+                e.bindModule = mod;
+                if (!ctx.topLevel && ctx.state && ctx.snap)
+                    (*ctx.state)[name] = {ref.kind, rec, ref, -1, -1, false};   // 先读后写：外层名记入状态
+                return;
+            }
+            if (ctx.topLevel) return;   // 顶层 outer 必成（topLookup 建块变量）
+            // 函数内读未见名：只有同名函数时标 funcOnly（检查期报「函数不能作值」），否则隐式局部
+            if (ctx.snap && scopeFuncMember(ctx.snap->scope, name, true).first >= 0) {
+                e.bindFuncOnly = true;
+                return;
+            }
+            const int slot = ctx.nextSlot ? (*ctx.nextSlot)++ : -1;
+            if (ctx.state) (*ctx.state)[name] = {VarBinding::Local, -1, {}, -1, slot, false};
+            e.bindKind = VarBinding::Local;
+            e.bindParam = slot;
+            e.bindScope = "F";
+        };
+        const auto resolveWriteSingle = [&](const std::string& name, Expr& e, BindCtx& ctx) {
+            if (ctx.state) {
+                const auto it = ctx.state->find(name);
+                if (it != ctx.state->end() && it->second.kind != VarBinding::Unresolved) {
+                    fillFromState(e, it->second, name, ctx);
+                    return;
+                }
+            }
+            if (ctx.topLevel) {
+                CellRef ref;
+                int rec = -1;
+                bool mod = false;
+                if (ctx.outer && ctx.outer(name, e.location, ref, rec, mod)) {
+                    e.bindKind = ref.kind;
+                    e.bindScope = ref.scope;
+                    e.bindFile = ref.fileId;
+                    e.bindBlock = ref.block;
+                    e.bindCellName = ref.cellName;
+                    e.bindRec = rec;
+                    e.bindModule = mod;
+                }
+                return;
+            }
+            // 函数内先写未读 = 按 mode 新建局部（外层可见也不绑，第 17 篇判据同 Assign 形态）
+            const VarBinding kind = ctx.mode == 1 ? VarBinding::LoopLocal
+                                    : ctx.mode == 2 ? VarBinding::InitLocal : VarBinding::Local;
+            const int slot = ctx.nextSlot ? (*ctx.nextSlot)++ : -1;
+            if (ctx.state) (*ctx.state)[name] = {kind, -1, {}, -1, slot, false};
+            e.bindKind = kind;
+            e.bindParam = slot;
+            e.bindScope = "F";
+        };
+        const auto flattenDotted = [](const ParsedFile& pf, int idx, std::vector<std::string>& out) -> bool {
+            std::vector<std::string> dots;
+            int cur = idx;
+            while (cur >= 0 && cur < (int)pf.exprs.size() && pf.exprs[(size_t)cur].kind == ExprKind::DotIndex) {
+                const Expr& de = pf.exprs[(size_t)cur];
+                dots.push_back(de.parts.empty() ? std::string() : de.parts[0]);
+                cur = de.a;
+            }
+            if (cur < 0 || cur >= (int)pf.exprs.size() || pf.exprs[(size_t)cur].kind != ExprKind::Name) return false;
+            out = pf.exprs[(size_t)cur].parts;
+            out.insert(out.end(), dots.rbegin(), dots.rend());
+            return true;
+        };
+        std::function<void(ParsedFile&, int, BindCtx&)> bindExpr;
+        std::function<void(ParsedFile&, int, BindCtx&)> bindTarget;
+        bindExpr = [&](ParsedFile& pf, int idx, BindCtx& ctx) {
+            if (idx < 0 || idx >= (int)pf.exprs.size()) return;
+            Expr& e = pf.exprs[(size_t)idx];
+            switch (e.kind) {
+                case ExprKind::Literal:
+                    break;
+                case ExprKind::Name:
+                    if (e.parts.size() != 1)
+                        deferredDotted.push_back({idx, ctx.fid, ctx.funcIdx, e.parts});
+                    else
+                        resolveReadSingle(e.parts[0], e, ctx);
+                    break;
+                case ExprKind::DotIndex: {
+                    bindExpr(pf, e.a, ctx);
+                    int root = e.a;
+                    while (root >= 0 && root < (int)pf.exprs.size() && pf.exprs[(size_t)root].kind == ExprKind::DotIndex)
+                        root = pf.exprs[(size_t)root].a;
+                    if (root >= 0 && root < (int)pf.exprs.size() && pf.exprs[(size_t)root].bindModule) {
+                        std::vector<std::string> parts;
+                        if (flattenDotted(pf, idx, parts))
+                            deferredDotted.push_back({idx, ctx.fid, ctx.funcIdx, std::move(parts)});
+                    }
+                    break;
+                }
+                case ExprKind::Index:
+                    bindExpr(pf, e.a, ctx);
+                    bindExpr(pf, e.b, ctx);
+                    break;
+                case ExprKind::Unary:
+                    bindExpr(pf, e.a, ctx);
+                    break;
+                case ExprKind::Binary:
+                    bindExpr(pf, e.a, ctx);
+                    if (e.b >= 0) bindExpr(pf, e.b, ctx);
+                    break;
+                case ExprKind::Compare:
+                case ExprKind::ArrowChain:
+                case ExprKind::Tuple:
+                    for (const int ai : e.args) bindExpr(pf, ai, ctx);
+                    break;
+                case ExprKind::ArrowSeg:
+                    bindExpr(pf, e.a, ctx);
+                    if (e.b >= 0) bindExpr(pf, e.b, ctx);
+                    break;
+                case ExprKind::Call:
+                    for (const int ai : e.args) bindExpr(pf, ai, ctx);
+                    break;
+                case ExprKind::Assign:
+                    bindTarget(pf, e.a, ctx);
+                    if (e.b >= 0) bindExpr(pf, e.b, ctx);
+                    break;
+            }
+        };
+        bindTarget = [&](ParsedFile& pf, int idx, BindCtx& ctx) {
+            if (idx < 0 || idx >= (int)pf.exprs.size()) return;
+            Expr& e = pf.exprs[(size_t)idx];
+            switch (e.kind) {
+                case ExprKind::Name:
+                    if (e.parts.size() != 1)
+                        deferredDotted.push_back({idx, ctx.fid, ctx.funcIdx, e.parts});
+                    else
+                        resolveWriteSingle(e.parts[0], e, ctx);
+                    break;
+                case ExprKind::DotIndex: {
+                    std::vector<std::string> parts;
+                    if (flattenDotted(pf, idx, parts))
+                        deferredDotted.push_back({idx, ctx.fid, ctx.funcIdx, std::move(parts)});
+                    else
+                        bindExpr(pf, idx, ctx);
+                    break;
+                }
+                case ExprKind::Index:
+                    bindExpr(pf, e.a, ctx);
+                    bindExpr(pf, e.b, ctx);
+                    break;
+                case ExprKind::Tuple:
+                    for (const int ai : e.args) bindTarget(pf, ai, ctx);
+                    break;
+                default:
+                    bindExpr(pf, idx, ctx);
+                    break;
+            }
+        };
+        // if/while 初始化影子清单：init 里新建的 InitLocal 若外层同名已绑，记拷贝入来源（第 6 篇）
+        const auto recordInitShadows = [](ParsedFile& pf, Stmt& owner, int b, int e2,
+                                          const NameStateMap& outerState, const std::string& prefix) {
+            if (b < 0) return;
+            for (int i = b; i < e2 && i < (int)pf.stmts.size(); ++i) {
+                const Stmt& s = pf.stmts[(size_t)i];
+                if ((s.kind != StmtKind::VarDeclStmt && s.kind != StmtKind::UniqueStmt) || s.varIndex < 0) continue;
+                const VarStmt& vs = pf.variables[(size_t)s.varIndex];
+                if (vs.binding != VarBinding::InitLocal) continue;
+                const auto oit = outerState.find(vs.name);
+                if (oit == outerState.end() || oit->second.kind == VarBinding::Unresolved) continue;
+                InitShadowInfo info;
+                info.name = vs.name;
+                info.outerKind = oit->second.kind;
+                if (oit->second.kind == VarBinding::BlockGlobal || oit->second.kind == VarBinding::TrueGlobal) {
+                    info.outerScope = oit->second.ref.scope;
+                    info.outerFile = oit->second.ref.fileId;
+                    info.outerBlock = oit->second.ref.block;
+                    info.outerCellName = oit->second.ref.cellName;
+                    info.outerRec = oit->second.rec;
+                } else {
+                    info.outerCellName = vs.name;
+                    info.outerRec = oit->second.slot;   // 本地类外层：outerRec 记来源槽号
+                }
+                info.shadowCellName = prefix + "$" + vs.name;
+                info.shadowRec = s.varIndex;
+                owner.initShadows.push_back(std::move(info));
+            }
+        };
+
         // 函数体递归解析（须在含快照的上下文中调用；定义点快照已由块顶层处理时存入 snaps）
         std::unordered_map<long long, FuncSnap> snaps;
         // 按文件预分桶（变量语句按所在函数、嵌套函数按外层）：逐函数全量扫变量表在万级函数程序上是平方项
@@ -303,23 +558,20 @@ namespace rp::modules {
         const std::function<void(int, int, const FuncSnap&)> resolveFuncBody =
             [&](int fid, int fi, const FuncSnap& snap) {
                 ParsedFile& pf = resolvedFiles.at(filePaths_[(size_t)fid]).parsed;
-                struct Ev { bool isFunc; int idx; int line; int col; };
-                std::vector<Ev> events;
-                const FuncBuckets& buckets = bucketsOf(fid);
-                for (const int vi : buckets.varsByFunc[(size_t)fi])
-                    events.push_back({false, vi, pf.variables[(size_t)vi].location.line, pf.variables[(size_t)vi].location.col});
-                for (const int ni : buckets.childrenByParent[(size_t)fi])
-                    events.push_back({true, ni, pf.functions[(size_t)ni].location.line, pf.functions[(size_t)ni].location.col});
-                // 输入序=变量按下标升序、其后函数按下标记升序；显式平局键 (isFunc,idx) 与稳定序逐项
-                // 一致（同位置变量在前），改 sort 免 stable_sort 每函数一次临时缓冲分配
-                std::sort(events.begin(), events.end(), [](const Ev& a, const Ev& b) {
-                    if (a.line != b.line) return a.line < b.line;
-                    if (a.col != b.col) return a.col < b.col;
-                    if (a.isFunc != b.isFunc) return !a.isFunc;
-                    return a.idx < b.idx;
-                });
-                struct NameState { VarBinding kind = VarBinding::Unresolved; int rec = -1; CellRef ref; };
-                std::unordered_map<std::string, NameState> state;  // 本函数内名字 -> 当前归属（rec 记导入记录）
+                const FunctionDecl& fn = pf.functions[(size_t)fi];
+                NameStateMap state;
+                int nextSlot = (int)fn.params.size();
+                for (int pi = 0; pi < (int)fn.params.size(); ++pi)
+                    state[fn.params[(size_t)pi].name] = {VarBinding::Param, -1, {}, -1, pi, false};
+                const std::function<bool(const std::string&, const Location&, CellRef&, int&, bool&)> outer =
+                    [&](const std::string& name, const Location&, CellRef& refOut, int& recOut, bool& modOut) {
+                        const VisRef vis = visibleBinding(snap, name);
+                        if (vis.ref.kind == VarBinding::Unresolved) return false;
+                        refOut = vis.ref;
+                        recOut = vis.rec;
+                        modOut = false;
+                        return true;
+                    };
                 const auto setOuterCells = [&](VarBinding& bindOut, std::string& scopeOut, int& fileOut, int& blockOut,
                                                std::string& cellNameOut, int& recOut, const CellRef& ref, int rec) {
                     bindOut = ref.kind;
@@ -329,160 +581,372 @@ namespace rp::modules {
                     cellNameOut = ref.cellName;
                     recOut = rec;
                 };
+                const auto makeCtx = [&](NameStateMap& st, int mode, const std::string& seg) {
+                    BindCtx c;
+                    c.fid = fid;
+                    c.funcIdx = fi;
+                    c.snap = &snap;
+                    c.state = &st;
+                    c.nextSlot = &nextSlot;
+                    c.mode = mode;
+                    c.seg = seg;
+                    c.outer = outer;
+                    return c;
+                };
+                const auto localKindOf = [](int mode) {
+                    return mode == 1 ? VarBinding::LoopLocal : mode == 2 ? VarBinding::InitLocal : VarBinding::Local;
+                };
+                // 单条函数内变量记录绑定（右值先读、左值后绑；mode：0 普通 / 1 循环体 / 2 语句内）
+                const std::function<void(VarStmt&, int, NameStateMap&, int)> bindOneVar =
+                    [&](VarStmt& stmt, int stmtIdx, NameStateMap& st, int mode) {
+                        // 右值先读：先读到值后，后面的写是赋值（第 17 篇判据）
+                        if (stmt.valueKind == VarValueKind::Ref) {
+                            if (stmt.valueParts.size() == 1) {
+                                const std::string& rname = stmt.valueParts[0];
+                                const auto sit = st.find(rname);
+                                if (sit != st.end()) {
+                                    if (sit->second.kind == VarBinding::BlockGlobal || sit->second.kind == VarBinding::TrueGlobal)
+                                        setOuterCells(stmt.valueBinding, stmt.valueScope, stmt.valueCellFile, stmt.valueCellBlock,
+                                                      stmt.valueCellName, stmt.valueImportRec, sit->second.ref, sit->second.rec);
+                                    else {
+                                        stmt.valueBinding = sit->second.kind;
+                                        stmt.valueSlot = sit->second.slot;
+                                    }
+                                } else if (const VisRef vis = visibleBinding(snap, rname); vis.ref.kind != VarBinding::Unresolved) {
+                                    st[rname] = {vis.ref.kind, vis.rec, vis.ref};
+                                    setOuterCells(stmt.valueBinding, stmt.valueScope, stmt.valueCellFile, stmt.valueCellBlock,
+                                                  stmt.valueCellName, stmt.valueImportRec, vis.ref, vis.rec);
+                                } else {
+                                    const int sl = nextSlot++;
+                                    st[rname] = {VarBinding::Local, -1, {}, -1, sl, false};
+                                    stmt.valueBinding = VarBinding::Local;
+                                    stmt.valueSlot = sl;
+                                }
+                            } else {
+                                deferred.emplace_back(&stmt, fid);
+                            }
+                        } else if (stmt.valueKind == VarValueKind::Expr && stmt.exprIndex >= 0) {
+                            BindCtx c = makeCtx(st, mode, stmt.segment);
+                            bindExpr(pf, stmt.exprIndex, c);
+                        }
+                        if (stmt.form == VarForm::ImportBind) {
+                            // 函数内 import：从该句起在本函数顺序绑定（先整模块加载已由 Resolve 完成）
+                            ResolvedFile& ownFile = resolvedFiles.at(filePaths_[(size_t)fid]);
+                            const ImpClass cls = classifyImport(ownFile, stmt);
+                            const std::string effName = stmt.nameImplicit
+                                ? (cls.kind == 2 ? stmt.lhsParts.back()
+                                                 : (stmt.lhsParts.empty() ? stmt.name : stmt.lhsParts[0]))
+                                : stmt.name;
+                            stmt.name = effName;
+                            if (cls.kind == 2) {
+                                ImportBindRec rec;
+                                rec.kind = VarBinding::BlockGlobal;
+                                rec.scope = cls.scope;
+                                rec.member = stmt.lhsParts.back();
+                                rec.bindName = effName;
+                                rec.seq = 0;
+                                rec.fid = fid;
+                                rec.blockId = stmt.blockId;
+                                rec.loc = stmt.location;
+                                rec.ref = {VarBinding::BlockGlobal, -1, -1, cls.scope, rec.member};
+                                const int ridx = (int)importBinds.size();
+                                importBinds.push_back(rec);
+                                stmt.binding = VarBinding::BlockGlobal;
+                                stmt.cellScope = cls.scope;
+                                stmt.cellFile = -1;
+                                stmt.cellBlock = -1;
+                                stmt.cellName = rec.member;
+                                stmt.importRec = ridx;
+                                st[effName] = {VarBinding::BlockGlobal, ridx, rec.ref};
+                            } else if (cls.kind == 1) {
+                                // 模块值占位：点分读写走 funcBindings 定源作用域，本格只承裸名赋值占位
+                                stmt.binding = VarBinding::Local;
+                                stmt.cellName = effName;
+                                stmt.slot = nextSlot++;
+                                st[effName] = {VarBinding::Local, -1, {}, stmtIdx, stmt.slot, true};
+                            } else {
+                                stmt.binding = VarBinding::Unresolved;  // 单个函数导入：裸名变量不绑
+                            }
+                            return;
+                        }
+                        if (stmt.lhsParts.size() > 1) {
+                            if (stmt.valueKind != VarValueKind::Ref || stmt.valueParts.size() <= 1)
+                                deferred.emplace_back(&stmt, fid);
+                            return;
+                        }
+                        const std::string& name = stmt.name;
+                        const auto sit = st.find(name);
+                        switch (stmt.form) {
+                            case VarForm::DeclSemi:
+                            case VarForm::ColonEq:  // 函数内 := 按局部声明初始化（:= 的 shared 只在段落顶层成真全局）
+                                if (sit != st.end() && sit->second.kind == VarBinding::PrivateGlobal) {
+                                    stmt.binding = VarBinding::PrivateGlobal;
+                                } else {
+                                    stmt.binding = localKindOf(mode);
+                                    stmt.slot = nextSlot++;
+                                    st[name] = {stmt.binding, -1, {}, stmtIdx, stmt.slot, false};
+                                }
+                                break;
+                            case VarForm::Assign:
+                                if (sit != st.end()) {
+                                    if (sit->second.kind == VarBinding::BlockGlobal || sit->second.kind == VarBinding::TrueGlobal)
+                                        setOuterCells(stmt.binding, stmt.cellScope, stmt.cellFile, stmt.cellBlock,
+                                                      stmt.cellName, stmt.importRec, sit->second.ref, sit->second.rec);
+                                    else {
+                                        stmt.binding = sit->second.kind;
+                                        stmt.slot = sit->second.slot;
+                                    }
+                                } else {  // 先写未读 = 初始化，用本次调用局部变量（外层可见也不绑）
+                                    stmt.binding = localKindOf(mode);
+                                    stmt.slot = nextSlot++;
+                                    st[name] = {stmt.binding, -1, {}, stmtIdx, stmt.slot, false};
+                                }
+                                break;
+                            case VarForm::GlobalSemi:
+                            case VarForm::GlobalAssign:  // 函数内 global 仍为专有变量（shared 已由 Parser 拒绝）
+                                stmt.binding = VarBinding::PrivateGlobal;
+                                st[name] = {VarBinding::PrivateGlobal, -1, {}};
+                                break;
+                            case VarForm::ExternDecl:
+                            case VarForm::ExternAssign: {
+                                const VisRef vis = visibleBinding(snap, name);
+                                if (vis.ref.kind == VarBinding::Unresolved)
+                                    throw Error(stmt.location, "extern '" + name + "' 找不到外层变量");
+                                st[name] = {vis.ref.kind, vis.rec, vis.ref};
+                                setOuterCells(stmt.binding, stmt.cellScope, stmt.cellFile, stmt.cellBlock,
+                                              stmt.cellName, stmt.importRec, vis.ref, vis.rec);
+                                break;
+                            }
+                            case VarForm::ImportBind:
+                                break;  // 已在上方处理
+                        }
+                    };
+                // 语句行走（函数体语句树；分支/循环体用状态副本，声明种类随 mode）
+                std::function<void(int, NameStateMap&, int)> walkOne;
+                const std::function<void(int, int, NameStateMap&, int)> walkList =
+                    [&](int b, int e2, NameStateMap& st, int mode) {
+                        for (int i = b; i < e2; ++i) walkOne(i, st, mode);
+                    };
+                walkOne = [&](int sidx, NameStateMap& st, int mode) {
+                    if (sidx < 0 || sidx >= (int)pf.stmts.size()) return;
+                    Stmt& s = pf.stmts[(size_t)sidx];
+                    const auto bindE2 = [&](int ei, NameStateMap& m, int md) {
+                        if (ei < 0) return;
+                        BindCtx c = makeCtx(m, md, s.segment);
+                        bindExpr(pf, ei, c);
+                    };
+                    switch (s.kind) {
+                        case StmtKind::ExprStmt:
+                        case StmtKind::PrintStmt:
+                        case StmtKind::BindStmt:
+                            bindE2(s.expr, st, mode);
+                            break;
+                        case StmtKind::DestructureStmt: {
+                            bindE2(s.expr, st, mode);
+                            for (const int ni : s.destructureNames) {
+                                BindCtx c = makeCtx(st, mode, s.segment);
+                                bindTarget(pf, ni, c);
+                            }
+                            break;
+                        }
+                        case StmtKind::VarDeclStmt:
+                        case StmtKind::UniqueStmt:
+                            if (s.varIndex >= 0) bindOneVar(pf.variables[(size_t)s.varIndex], s.varIndex, st, mode);
+                            break;
+                        case StmtKind::IfStmt: {
+                            // else-if 链：前链 init 累积进后续 else 条件的状态（第 6 篇）
+                            NameStateMap chain = st;
+                            int cur = sidx;
+                            const int branchMode = mode == 1 ? 1 : 2;
+                            for (;;) {
+                                Stmt& cs = pf.stmts[(size_t)cur];
+                                NameStateMap s2 = chain;
+                                if (cs.initBegin >= 0) walkList(cs.initBegin, cs.initEnd, s2, 2);
+                                recordInitShadows(pf, cs, cs.initBegin, cs.initEnd, chain,
+                                                  "sh$f" + std::to_string(fid) + "v" + std::to_string(fi) + "s" + std::to_string(cur));
+                                bindE2(cs.cond, s2, 2);
+                                { NameStateMap sb = s2; walkList(cs.thenBegin, cs.thenEnd, sb, branchMode); }
+                                bool chained = false;
+                                if (cs.elseBegin >= 0 && cs.elseEnd == cs.elseBegin + 1 &&
+                                    cs.elseBegin < (int)pf.stmts.size() &&
+                                    pf.stmts[(size_t)cs.elseBegin].kind == StmtKind::IfStmt) {
+                                    chain = std::move(s2);
+                                    cur = cs.elseBegin;
+                                    chained = true;
+                                }
+                                if (chained) continue;
+                                if (cs.elseBegin >= 0) { NameStateMap sb = s2; walkList(cs.elseBegin, cs.elseEnd, sb, branchMode); }
+                                break;
+                            }
+                            break;
+                        }
+                        case StmtKind::WhileStmt: {
+                            NameStateMap s2 = st;
+                            if (s.initBegin >= 0) walkList(s.initBegin, s.initEnd, s2, 2);
+                            recordInitShadows(pf, s, s.initBegin, s.initEnd, st,
+                                              "sh$f" + std::to_string(fid) + "v" + std::to_string(fi) + "s" + std::to_string(sidx));
+                            if (!s.rangeVar.empty()) {
+                                for (const int ei : s.rangeEnds) bindE2(ei, s2, 2);
+                                const int slot = nextSlot++;
+                                s2[s.rangeVar] = {VarBinding::LoopLocal, -1, {}, -1, slot, false};
+                                if (s.rangeVarExpr >= 0) {
+                                    Expr& re = pf.exprs[(size_t)s.rangeVarExpr];
+                                    re.bindKind = VarBinding::LoopLocal;
+                                    re.bindParam = slot;
+                                    re.bindScope = "F";
+                                }
+                            } else {
+                                bindE2(s.cond, s2, 2);
+                            }
+                            { NameStateMap sb = s2; walkList(s.thenBegin, s.thenEnd, sb, 1); }
+                            for (int i = s.thenBegin; i < s.thenEnd && i >= 0 && i < (int)pf.stmts.size(); ++i) {
+                                const Stmt& bs = pf.stmts[(size_t)i];
+                                if ((bs.kind == StmtKind::VarDeclStmt || bs.kind == StmtKind::UniqueStmt) && bs.varIndex >= 0) {
+                                    const VarStmt& vs = pf.variables[(size_t)bs.varIndex];
+                                    if (vs.binding == VarBinding::LoopLocal && vs.enclosingFunc == fi)
+                                        s.introLocals.push_back(vs.name);
+                                }
+                            }
+                            break;
+                        }
+                        case StmtKind::SwitchStmt: {
+                            bindE2(s.expr, st, mode);
+                            const int branchMode = mode == 1 ? 1 : 2;
+                            for (auto& cs2 : s.cases) {
+                                for (const int ei : cs2.exprs) bindE2(ei, st, mode);
+                                NameStateMap sb = st;
+                                walkList(cs2.begin, cs2.end, sb, branchMode);
+                            }
+                            break;
+                        }
+                    }
+                };
+                struct Ev { int rank; int idx; int line; int col; };   // 0 独立变量记录 / 1 语句根 / 2 嵌套函数
+                std::vector<Ev> events;
+                const FuncBuckets& buckets = bucketsOf(fid);
+                std::unordered_set<int> ownedVars;
+                if (fn.bodyBegin >= 0) {
+                    const int bb = fn.bodyBegin;
+                    const int be = fn.bodyEnd;
+                    std::vector<char> covered((size_t)std::max(0, be - bb), 0);
+                    const auto markRange = [&](int b2, int e2) {
+                        if (b2 < 0) return;
+                        for (int i = std::max(b2, bb); i < std::min(e2, be); ++i) covered[(size_t)(i - bb)] = 1;
+                    };
+                    for (int i = bb; i < be && i < (int)pf.stmts.size(); ++i) {
+                        const Stmt& s2 = pf.stmts[(size_t)i];
+                        markRange(s2.initBegin, s2.initEnd);
+                        markRange(s2.thenBegin, s2.thenEnd);
+                        markRange(s2.elseBegin, s2.elseEnd);
+                        for (const auto& cs3 : s2.cases) markRange(cs3.begin, cs3.end);
+                        if ((s2.kind == StmtKind::VarDeclStmt || s2.kind == StmtKind::UniqueStmt) && s2.varIndex >= 0)
+                            ownedVars.insert(s2.varIndex);
+                    }
+                    for (int i = bb; i < be && i < (int)pf.stmts.size(); ++i) {
+                        if (covered[(size_t)(i - bb)]) continue;
+                        const Stmt& s2 = pf.stmts[(size_t)i];
+                        if (s2.enclosingFunc != fi) continue;   // 嵌套函数体语句不是本函数根
+                        events.push_back({1, i, s2.location.line, s2.location.col});
+                    }
+                }
+                for (const int vi : buckets.varsByFunc[(size_t)fi])
+                    if (!ownedVars.count(vi))
+                        events.push_back({0, vi, pf.variables[(size_t)vi].location.line, pf.variables[(size_t)vi].location.col});
+                for (const int ni : buckets.childrenByParent[(size_t)fi])
+                    events.push_back({2, ni, pf.functions[(size_t)ni].location.line, pf.functions[(size_t)ni].location.col});
+                // 输入序与旧稳定序一致：同位置变量在前、其后语句、其后函数；下标升序平局
+                std::sort(events.begin(), events.end(), [](const Ev& a, const Ev& b) {
+                    if (a.line != b.line) return a.line < b.line;
+                    if (a.col != b.col) return a.col < b.col;
+                    if (a.rank != b.rank) return a.rank < b.rank;
+                    return a.idx < b.idx;
+                });
                 for (const Ev& ev : events) {
-                    if (ev.isFunc) {  // 嵌套函数继承外层定义点的块快照（外层局部不捕获）
+                    if (ev.rank == 2) {   // 嵌套函数继承外层定义点的块快照（外层局部不捕获）
                         resolveFuncBody(fid, ev.idx, snap);
                         continue;
                     }
-                    VarStmt& stmt = pf.variables[(size_t)ev.idx];
-                    // 右值先读：先读到值后，后面的写是赋值（第 17 篇判据）
-                    if (stmt.valueKind == VarValueKind::Ref) {
-                        if (stmt.valueParts.size() == 1) {
-                            const std::string& rname = stmt.valueParts[0];
-                            const auto sit = state.find(rname);
-                            if (sit != state.end()) {
-                                if (sit->second.kind == VarBinding::BlockGlobal || sit->second.kind == VarBinding::TrueGlobal)
-                                    setOuterCells(stmt.valueBinding, stmt.valueScope, stmt.valueCellFile, stmt.valueCellBlock,
-                                                  stmt.valueCellName, stmt.valueImportRec, sit->second.ref, sit->second.rec);
-                                else
-                                    stmt.valueBinding = sit->second.kind;
-                            } else if (const VisRef vis = visibleBinding(snap, rname); vis.ref.kind != VarBinding::Unresolved) {
-                                state[rname] = {vis.ref.kind, vis.rec, vis.ref};
-                                setOuterCells(stmt.valueBinding, stmt.valueScope, stmt.valueCellFile, stmt.valueCellBlock,
-                                              stmt.valueCellName, stmt.valueImportRec, vis.ref, vis.rec);
-                            } else {
-                                state[rname] = {VarBinding::Local, -1, {}};
-                                stmt.valueBinding = VarBinding::Local;
-                            }
-                        } else {
-                            deferred.emplace_back(&stmt, fid);
-                        }
-                    }
-                    if (stmt.form == VarForm::ImportBind) {
-                        // 函数内 import：从该句起在本函数顺序绑定（先整模块加载已由 Resolve 完成）
-                        ResolvedFile& ownFile = resolvedFiles.at(filePaths_[(size_t)fid]);
-                        const ImpClass cls = classifyImport(ownFile, stmt);
-                        const std::string effName = stmt.nameImplicit
-                            ? (cls.kind == 2 ? stmt.lhsParts.back()
-                                             : (stmt.lhsParts.empty() ? stmt.name : stmt.lhsParts[0]))
-                            : stmt.name;
-                        stmt.name = effName;
-                        if (cls.kind == 2) {
-                            ImportBindRec rec;
-                            rec.kind = VarBinding::BlockGlobal;
-                            rec.scope = cls.scope;
-                            rec.member = stmt.lhsParts.back();
-                            rec.bindName = effName;
-                            rec.seq = 0;
-                            rec.fid = fid;
-                            rec.blockId = stmt.blockId;
-                            rec.loc = stmt.location;
-                            rec.ref = {VarBinding::BlockGlobal, -1, -1, cls.scope, rec.member};
-                            const int ridx = (int)importBinds.size();
-                            importBinds.push_back(rec);
-                            stmt.binding = VarBinding::BlockGlobal;
-                            stmt.cellScope = cls.scope;
-                            stmt.cellFile = -1;
-                            stmt.cellBlock = -1;
-                            stmt.cellName = rec.member;
-                            stmt.importRec = ridx;
-                            state[effName] = {VarBinding::BlockGlobal, ridx, rec.ref};
-                        } else if (cls.kind == 1) {
-                            // 模块值占位：点分读写走 funcBindings 定源作用域，本格只承裸名赋值占位
-                            stmt.binding = VarBinding::Local;
-                            stmt.cellName = effName;
-                            state[effName] = {VarBinding::Local, -1, {}};
-                        } else {
-                            stmt.binding = VarBinding::Unresolved;  // 单个函数导入：裸名变量不绑
-                        }
+                    if (ev.rank == 1) {
+                        walkOne(ev.idx, state, 0);
                         continue;
                     }
-                    if (stmt.lhsParts.size() > 1) {
-                        if (stmt.valueKind != VarValueKind::Ref || stmt.valueParts.size() <= 1)
-                            deferred.emplace_back(&stmt, fid);
-                        continue;
-                    }
-                    const std::string& name = stmt.name;
-                    const auto sit = state.find(name);
-                    switch (stmt.form) {
-                        case VarForm::DeclSemi:
-                        case VarForm::ColonEq:  // 函数内 := 按局部声明初始化（:= 的 shared 只在段落顶层成真全局）
-                            if (sit != state.end() && sit->second.kind == VarBinding::PrivateGlobal) {
-                                stmt.binding = VarBinding::PrivateGlobal;
-                            } else {
-                                stmt.binding = VarBinding::Local;
-                                state[name] = {VarBinding::Local, -1, {}};
-                            }
-                            break;
-                        case VarForm::Assign:
-                            if (sit != state.end()) {
-                                if (sit->second.kind == VarBinding::BlockGlobal || sit->second.kind == VarBinding::TrueGlobal)
-                                    setOuterCells(stmt.binding, stmt.cellScope, stmt.cellFile, stmt.cellBlock,
-                                                  stmt.cellName, stmt.importRec, sit->second.ref, sit->second.rec);
-                                else
-                                    stmt.binding = sit->second.kind;
-                            } else {  // 先写未读 = 初始化，用本次调用局部变量（外层可见也不绑）
-                                stmt.binding = VarBinding::Local;
-                                state[name] = {VarBinding::Local, -1, {}};
-                            }
-                            break;
-                        case VarForm::GlobalSemi:
-                        case VarForm::GlobalAssign:  // 函数内 global 仍为专有变量（shared 已由 Parser 拒绝）
-                            stmt.binding = VarBinding::PrivateGlobal;
-                            state[name] = {VarBinding::PrivateGlobal, -1, {}};
-                            break;
-                        case VarForm::ExternDecl:
-                        case VarForm::ExternAssign: {
-                            const VisRef vis = visibleBinding(snap, name);
-                            if (vis.ref.kind == VarBinding::Unresolved)
-                                throw Error(stmt.location, "extern '" + name + "' 找不到外层变量");
-                            state[name] = {vis.ref.kind, vis.rec, vis.ref};
-                            setOuterCells(stmt.binding, stmt.cellScope, stmt.cellFile, stmt.cellBlock,
-                                          stmt.cellName, stmt.importRec, vis.ref, vis.rec);
-                            break;
-                        }
-                        case VarForm::ImportBind:
-                            break;  // 已在上方 lhsParts>1 预处理中处理
-                    }
+                    bindOneVar(pf.variables[(size_t)ev.idx], ev.idx, state, 0);
                 }
             };
 
         // ---- 主遍：按执行处理序逐文件、逐块处理块顶层语句与函数定义点快照 ----
+        std::unordered_map<int, int> topNextSlotByFile;   // 文件顶层初始化函数的槽位计数（语句内局部跨块续号）
         for (const std::filesystem::path& path : linkOrder()) {
             ResolvedFile& file = resolvedFiles.at(path);
             ParsedFile& pf = file.parsed;
             const int fid = pf.fileId;
-            // 本文件段落 priority（与 Codegen 顶层排序同口径：全名 -> 显式数字）
-            std::unordered_map<std::string, int> segPriority;
-            // 只对带 priority 的声明拼全名（沿父链 O(全长)）：全量备忘拼所有声明全名在深链
-            // 单文件下为 O(总名长)=O(深度^2) 字节，无 priority 时零成本。
-            for (size_t di = 0; di < pf.declared.size(); ++di) {
-                const DeclaredModule& decl = pf.declared[di];
-                if (decl.priority >= 0) segPriority.emplace(declaredFullName(pf, di), decl.priority);
-            }
-            const auto prioOf = [&](const std::string& segment) {
-                const auto it = segPriority.find(segment);
-                return it == segPriority.end() ? INT_MAX : it->second;
+            int& topNextSlot = topNextSlotByFile[fid];
+            // 本文件块 priority（每块实例属性，第 4 篇 §4.6；与 Codegen 顶层排序同口径）：
+            // 写了 priority 的块在前、按浮点值升序；未写的排最后；同值按书写序。
+            const auto prioKeyOf = [&](int blockId) {
+                const auto it = pf.blockPrios.find(blockId);
+                return it == pf.blockPrios.end() ? std::pair<int, double>{1, 0.0} : std::pair<int, double>{0, it->second};
             };
-            struct TopEv { bool isFunc; int idx; int prio; int line; int col; };
+            struct TopEv { int rank; int idx; int prioPhase; double prio; int line; int col; };   // 0 变量 / 1 语句根 / 2 函数
             std::vector<TopEv> events;
+            // 顶层语句体内（if/while/switch/init 区间内）的变量记录归语句行走绑定，不进块顶层事件
+            std::unordered_set<int> ownedTopVars;
+            std::vector<int> topStmtRoots;
+            {
+                std::vector<char> covered(pf.stmts.size(), 0);
+                const auto markRange = [&](int b2, int e2) {
+                    if (b2 < 0) return;
+                    for (int i = b2; i < e2 && i < (int)pf.stmts.size(); ++i) covered[(size_t)i] = 1;
+                };
+                for (int i = 0; i < (int)pf.stmts.size(); ++i) {
+                    const Stmt& s2 = pf.stmts[(size_t)i];
+                    if (s2.enclosingFunc >= 0) continue;
+                    markRange(s2.initBegin, s2.initEnd);
+                    markRange(s2.thenBegin, s2.thenEnd);
+                    markRange(s2.elseBegin, s2.elseEnd);
+                    for (const auto& cs3 : s2.cases) markRange(cs3.begin, cs3.end);
+                }
+                for (int i = 0; i < (int)pf.stmts.size(); ++i) {
+                    const Stmt& s2 = pf.stmts[(size_t)i];
+                    if (s2.enclosingFunc >= 0) continue;
+                    if (covered[(size_t)i]) {
+                        if ((s2.kind == StmtKind::VarDeclStmt || s2.kind == StmtKind::UniqueStmt) && s2.varIndex >= 0)
+                            ownedTopVars.insert(s2.varIndex);
+                    } else if (s2.kind != StmtKind::VarDeclStmt && s2.kind != StmtKind::UniqueStmt) {
+                        topStmtRoots.push_back(i);   // 根级 VarDeclStmt 由块顶层变量事件处理
+                    }
+                }
+            }
             for (int vi = 0; vi < (int)pf.variables.size(); ++vi) {
                 const VarStmt& st = pf.variables[(size_t)vi];
-                if (st.enclosingFunc < 0) events.push_back({false, vi, prioOf(st.segment), st.location.line, st.location.col});
+                if (st.enclosingFunc < 0 && !ownedTopVars.count(vi)) {
+                    const auto pk = prioKeyOf(st.blockId);
+                    events.push_back({0, vi, pk.first, pk.second, st.location.line, st.location.col});
+                }
+            }
+            for (const int si : topStmtRoots) {
+                const Stmt& s2 = pf.stmts[(size_t)si];
+                const auto pk = prioKeyOf(s2.blockId);
+                events.push_back({1, si, pk.first, pk.second, s2.location.line, s2.location.col});
             }
             for (int fi = 0; fi < (int)pf.functions.size(); ++fi) {
                 const FunctionDecl& fn = pf.functions[(size_t)fi];
-                if (fn.parentFunc < 0) events.push_back({true, fi, prioOf(fn.segment), fn.location.line, fn.location.col});
+                if (fn.parentFunc < 0) {
+                    const auto pk = prioKeyOf(fn.blockId);
+                    events.push_back({2, fi, pk.first, pk.second, fn.location.line, fn.location.col});
+                }
             }
             // 同上：输入序为变量、函数各按下标记升序，平局键 (isFunc,idx) 复刻稳定序，免临时缓冲
             std::sort(events.begin(), events.end(), [](const TopEv& a, const TopEv& b) {
+                if (a.prioPhase != b.prioPhase) return a.prioPhase < b.prioPhase;
                 if (a.prio != b.prio) return a.prio < b.prio;
                 if (a.line != b.line) return a.line < b.line;
                 if (a.col != b.col) return a.col < b.col;
-                if (a.isFunc != b.isFunc) return !a.isFunc;
+                if (a.rank != b.rank) return a.rank < b.rank;
                 return a.idx < b.idx;
             });
             std::unordered_map<int, std::unordered_map<std::string, BlockBoundEntry>> blockBound;  // blockId -> 名 -> 归属/导入记录
+            std::unordered_set<std::string> topModuleNames;   // seg\x1fname：已处理到的整模块导入名（顶层语句行走判模块值用）
             // 块顶层名字查找：本块已绑 -> 该归属；真全局已声明（先处理块）-> 真全局；否则在本块建块变量。
             // 导入绑定已在本块登记（rec>=0）时直接沿用源单元（本块不另建影子单元）。
             const auto topLookup = [&](int blockId, const std::string& scope, const std::string& name, bool exported,
@@ -525,9 +989,291 @@ namespace rp::modules {
                 stmt.cellName = stmt.name;
                 blockBound[stmt.blockId][stmt.name] = {{VarBinding::TrueGlobal, fid, -1, scope, stmt.name}, -1};
             };
+
+            // ---- 顶层语句行走（段落顶层 if/while/print 等语句根；语句内变量为语句局部）----
+            const auto makeTopOuter = [&](const std::string& seg, int blockId) {
+                return std::function<bool(const std::string&, const Location&, CellRef&, int&, bool&)>(
+                    [&, seg, blockId](const std::string& name, const Location& loc, CellRef& refOut, int& recOut, bool& modOut) {
+                        const std::string scope = scopeKeyOf(fid, seg);
+                        const auto [ref, lrec] = topLookup(blockId, scope, name, false, loc);
+                        refOut = ref;
+                        recOut = lrec;
+                        modOut = topModuleNames.count(seg + '\x1f' + name) > 0;
+                        return true;
+                    });
+            };
+            const auto makeTopCtx = [&](NameStateMap& env, const std::string& seg, int blockId, int mode) {
+                BindCtx c;
+                c.fid = fid;
+                c.funcIdx = -1;
+                c.blockId = blockId;
+                c.seg = seg;
+                c.state = &env;
+                c.nextSlot = &topNextSlot;
+                c.mode = mode;
+                c.topLevel = true;
+                c.outer = makeTopOuter(seg, blockId);
+                return c;
+            };
+            const auto setOuterCellsTop = [](VarBinding& bindOut, std::string& scopeOut, int& fileOut, int& blockOut,
+                                             std::string& cellNameOut, int& recOut, const CellRef& ref, int rec) {
+                bindOut = ref.kind;
+                scopeOut = ref.scope;
+                fileOut = ref.fileId;
+                blockOut = ref.block;
+                cellNameOut = ref.cellName;
+                recOut = rec;
+            };
+            // 单条顶层语句内变量记录绑定（env 为当前语句作用域；mode 1 循环体 / 2 语句内）
+            const std::function<void(VarStmt&, int, NameStateMap&, int)> bindOneTopVar =
+                [&](VarStmt& stmt, int stmtIdx, NameStateMap& env, int mode) {
+                    const std::string& seg = stmt.segment;
+                    const std::string scope = scopeKeyOf(fid, seg);
+                    if (stmt.valueKind == VarValueKind::Ref) {
+                        if (stmt.valueParts.size() == 1) {
+                            const std::string& rname = stmt.valueParts[0];
+                            const auto eit = env.find(rname);
+                            if (eit != env.end() && eit->second.kind != VarBinding::Unresolved) {
+                                if (eit->second.kind == VarBinding::BlockGlobal || eit->second.kind == VarBinding::TrueGlobal)
+                                    setOuterCellsTop(stmt.valueBinding, stmt.valueScope, stmt.valueCellFile, stmt.valueCellBlock,
+                                                     stmt.valueCellName, stmt.valueImportRec, eit->second.ref, eit->second.rec);
+                                else {
+                                    stmt.valueBinding = eit->second.kind;
+                                    stmt.valueSlot = eit->second.slot;
+                                }
+                            } else {
+                                const auto [ref, vrec] = topLookup(stmt.blockId, scope, rname, false, stmt.location);
+                                setOuterCellsTop(stmt.valueBinding, stmt.valueScope, stmt.valueCellFile, stmt.valueCellBlock,
+                                                 stmt.valueCellName, stmt.valueImportRec, ref, vrec);
+                            }
+                        } else {
+                            deferred.emplace_back(&stmt, fid);
+                        }
+                    } else if (stmt.valueKind == VarValueKind::Expr && stmt.exprIndex >= 0) {
+                        BindCtx c = makeTopCtx(env, seg, stmt.blockId, mode);
+                        bindExpr(pf, stmt.exprIndex, c);
+                    }
+                    if (stmt.form == VarForm::ImportBind) {
+                        // 语句内 import：同函数内口径，只在本作用域顺序绑定
+                        const ImpClass cls = classifyImport(file, stmt);
+                        const std::string effName = stmt.nameImplicit
+                            ? (cls.kind == 2 ? stmt.lhsParts.back()
+                                             : (stmt.lhsParts.empty() ? stmt.name : stmt.lhsParts[0]))
+                            : stmt.name;
+                        stmt.name = effName;
+                        const VarBinding localKind = mode == 1 ? VarBinding::LoopLocal : VarBinding::InitLocal;
+                        if (cls.kind == 2) {
+                            ImportBindRec rec;
+                            rec.kind = VarBinding::BlockGlobal;
+                            rec.scope = cls.scope;
+                            rec.member = stmt.lhsParts.back();
+                            rec.bindName = effName;
+                            rec.seq = 0;
+                            rec.fid = fid;
+                            rec.blockId = stmt.blockId;
+                            rec.loc = stmt.location;
+                            rec.ref = {VarBinding::BlockGlobal, -1, -1, cls.scope, rec.member};
+                            const int ridx = (int)importBinds.size();
+                            importBinds.push_back(rec);
+                            stmt.binding = VarBinding::BlockGlobal;
+                            stmt.cellScope = cls.scope;
+                            stmt.cellFile = -1;
+                            stmt.cellBlock = -1;
+                            stmt.cellName = rec.member;
+                            stmt.importRec = ridx;
+                            env[effName] = {VarBinding::BlockGlobal, ridx, rec.ref};
+                        } else if (cls.kind == 1) {
+                            stmt.binding = localKind;
+                            stmt.cellName = effName;
+                            stmt.slot = topNextSlot++;
+                            env[effName] = {localKind, -1, {}, stmtIdx, stmt.slot, true};
+                            topModuleNames.insert(seg + '\x1f' + effName);
+                        } else {
+                            stmt.binding = VarBinding::Unresolved;   // 单个函数导入：裸名变量不绑
+                        }
+                        return;
+                    }
+                    if (stmt.lhsParts.size() > 1) {
+                        if (stmt.valueKind != VarValueKind::Ref || stmt.valueParts.size() <= 1)
+                            deferred.emplace_back(&stmt, fid);
+                        return;
+                    }
+                    const std::string& name = stmt.name;
+                    const auto eit = env.find(name);
+                    const VarBinding localKind = mode == 1 ? VarBinding::LoopLocal : VarBinding::InitLocal;
+                    switch (stmt.form) {
+                        case VarForm::DeclSemi:
+                        case VarForm::ColonEq:   // 语句内 := 是语句局部（真全局只在块顶层成）
+                            stmt.binding = localKind;
+                            stmt.slot = topNextSlot++;
+                            env[name] = {localKind, -1, {}, stmtIdx, stmt.slot, false};
+                            break;
+                        case VarForm::Assign:
+                            if (eit != env.end() && eit->second.kind != VarBinding::Unresolved) {
+                                if (eit->second.kind == VarBinding::BlockGlobal || eit->second.kind == VarBinding::TrueGlobal)
+                                    setOuterCellsTop(stmt.binding, stmt.cellScope, stmt.cellFile, stmt.cellBlock,
+                                                     stmt.cellName, stmt.importRec, eit->second.ref, eit->second.rec);
+                                else {
+                                    stmt.binding = eit->second.kind;
+                                    stmt.slot = eit->second.slot;
+                                }
+                            } else if (blockBound[stmt.blockId].count(name) || trueCells.count(trueKey(scope, name))) {
+                                const auto [ref, lrec] = topLookup(stmt.blockId, scope, name, false, stmt.location);
+                                setOuterCellsTop(stmt.binding, stmt.cellScope, stmt.cellFile, stmt.cellBlock,
+                                                 stmt.cellName, stmt.importRec, ref, lrec);
+                            } else {
+                                stmt.binding = localKind;
+                                stmt.slot = topNextSlot++;
+                                env[name] = {localKind, -1, {}, stmtIdx, stmt.slot, false};
+                            }
+                            break;
+                        case VarForm::GlobalSemi:
+                        case VarForm::GlobalAssign:   // 顶层语句内 global：语句局部、只执行一次（Codegen 按形态加守卫）
+                            stmt.binding = localKind;
+                            stmt.slot = topNextSlot++;
+                            env[name] = {localKind, -1, {}, stmtIdx, stmt.slot, false};
+                            break;
+                        case VarForm::ExternDecl:
+                        case VarForm::ExternAssign:
+                            throw Error(stmt.location, "extern 只能在函数体内声明");
+                        case VarForm::ImportBind:
+                            break;   // 已在上方处理
+                    }
+                };
+            // 顶层 init 影子：新建 InitLocal 若本块/真全局同名已绑，记拷贝入来源（test 同 topLookup 口径）
+            const auto recordTopShadows = [&](Stmt& owner, int b, int e2, const std::string& seg, int blockId,
+                                              const std::string& prefix) {
+                if (b < 0) return;
+                const std::string scope = scopeKeyOf(fid, seg);
+                for (int i = b; i < e2 && i < (int)pf.stmts.size(); ++i) {
+                    const Stmt& s2 = pf.stmts[(size_t)i];
+                    if ((s2.kind != StmtKind::VarDeclStmt && s2.kind != StmtKind::UniqueStmt) || s2.varIndex < 0) continue;
+                    const VarStmt& vs = pf.variables[(size_t)s2.varIndex];
+                    if (vs.binding != VarBinding::InitLocal) continue;
+                    const auto bit = blockBound[blockId].find(vs.name);
+                    const auto tit = trueCells.find(trueKey(scope, vs.name));
+                    if (bit == blockBound[blockId].end() && tit == trueCells.end()) continue;
+                    InitShadowInfo info;
+                    info.name = vs.name;
+                    if (bit != blockBound[blockId].end()) {
+                        info.outerKind = bit->second.ref.kind;
+                        info.outerScope = bit->second.ref.scope;
+                        info.outerFile = bit->second.ref.fileId;
+                        info.outerBlock = bit->second.ref.block;
+                        info.outerCellName = bit->second.ref.cellName;
+                        info.outerRec = bit->second.rec;
+                    } else {
+                        info.outerKind = VarBinding::TrueGlobal;
+                        info.outerScope = scope;
+                        info.outerFile = fid;
+                        info.outerBlock = -1;
+                        info.outerCellName = vs.name;
+                        info.outerRec = -1;
+                    }
+                    info.shadowCellName = prefix + "$" + vs.name;
+                    info.shadowRec = s2.varIndex;
+                    owner.initShadows.push_back(std::move(info));
+                }
+            };
+            std::function<void(int, NameStateMap&, int)> walkTopOne;
+            const std::function<void(int, int, NameStateMap&, int)> walkTopList =
+                [&](int b, int e2, NameStateMap& env, int mode) {
+                    for (int i = b; i < e2; ++i) walkTopOne(i, env, mode);
+                };
+            walkTopOne = [&](int sidx, NameStateMap& env, int mode) {
+                if (sidx < 0 || sidx >= (int)pf.stmts.size()) return;
+                Stmt& s = pf.stmts[(size_t)sidx];
+                const auto bindE2 = [&](int ei, NameStateMap& m, int md) {
+                    if (ei < 0) return;
+                    BindCtx c = makeTopCtx(m, s.segment, s.blockId, md);
+                    bindExpr(pf, ei, c);
+                };
+                switch (s.kind) {
+                    case StmtKind::ExprStmt:
+                    case StmtKind::PrintStmt:
+                    case StmtKind::BindStmt:
+                        bindE2(s.expr, env, mode);
+                        break;
+                    case StmtKind::DestructureStmt: {
+                        bindE2(s.expr, env, mode);
+                        for (const int ni : s.destructureNames) {
+                            BindCtx c = makeTopCtx(env, s.segment, s.blockId, mode);
+                            bindTarget(pf, ni, c);
+                        }
+                        break;
+                    }
+                    case StmtKind::VarDeclStmt:
+                    case StmtKind::UniqueStmt:
+                        if (s.varIndex >= 0) bindOneTopVar(pf.variables[(size_t)s.varIndex], s.varIndex, env, mode);
+                        break;
+                    case StmtKind::IfStmt: {
+                        NameStateMap chain = env;
+                        int cur = sidx;
+                        const int branchMode = mode == 1 ? 1 : 2;
+                        for (;;) {
+                            Stmt& cs = pf.stmts[(size_t)cur];
+                            NameStateMap s2 = chain;
+                            if (cs.initBegin >= 0) walkTopList(cs.initBegin, cs.initEnd, s2, 2);
+                            recordTopShadows(cs, cs.initBegin, cs.initEnd, cs.segment, cs.blockId,
+                                             "sh$f" + std::to_string(fid) + "s" + std::to_string(cur));
+                            bindE2(cs.cond, s2, 2);
+                            { NameStateMap sb = s2; walkTopList(cs.thenBegin, cs.thenEnd, sb, branchMode); }
+                            bool chained = false;
+                            if (cs.elseBegin >= 0 && cs.elseEnd == cs.elseBegin + 1 &&
+                                cs.elseBegin < (int)pf.stmts.size() &&
+                                pf.stmts[(size_t)cs.elseBegin].kind == StmtKind::IfStmt) {
+                                chain = std::move(s2);
+                                cur = cs.elseBegin;
+                                chained = true;
+                            }
+                            if (chained) continue;
+                            if (cs.elseBegin >= 0) { NameStateMap sb = s2; walkTopList(cs.elseBegin, cs.elseEnd, sb, branchMode); }
+                            break;
+                        }
+                        break;
+                    }
+                    case StmtKind::WhileStmt: {
+                        NameStateMap s2 = env;
+                        if (s.initBegin >= 0) walkTopList(s.initBegin, s.initEnd, s2, 2);
+                        recordTopShadows(s, s.initBegin, s.initEnd, s.segment, s.blockId,
+                                         "sh$f" + std::to_string(fid) + "s" + std::to_string(sidx));
+                        if (!s.rangeVar.empty()) {
+                            for (const int ei : s.rangeEnds) bindE2(ei, s2, 2);
+                            const int slot = topNextSlot++;
+                            s2[s.rangeVar] = {VarBinding::LoopLocal, -1, {}, -1, slot, false};
+                            if (s.rangeVarExpr >= 0) {
+                                Expr& re = pf.exprs[(size_t)s.rangeVarExpr];
+                                re.bindKind = VarBinding::LoopLocal;
+                                re.bindParam = slot;
+                                re.bindScope = "T";
+                            }
+                        } else {
+                            bindE2(s.cond, s2, 2);
+                        }
+                        { NameStateMap sb = s2; walkTopList(s.thenBegin, s.thenEnd, sb, 1); }
+                        break;
+                    }
+                    case StmtKind::SwitchStmt: {
+                        bindE2(s.expr, env, mode);
+                        const int branchMode = mode == 1 ? 1 : 2;
+                        for (auto& cs2 : s.cases) {
+                            for (const int ei : cs2.exprs) bindE2(ei, env, mode);
+                            NameStateMap sb = env;
+                            walkTopList(cs2.begin, cs2.end, sb, branchMode);
+                        }
+                        break;
+                    }
+                }
+            };
+
             for (const TopEv& ev : events) {
                 ++curSeq;
-                if (ev.isFunc) {
+                if (ev.rank == 1) {   // 顶层语句根：语句内绑定（块变量同口径经 topLookup）
+                    NameStateMap env;
+                    walkTopOne(ev.idx, env, 0);
+                    continue;
+                }
+                if (ev.rank == 2) {
                     const FunctionDecl& fn = pf.functions[(size_t)ev.idx];
                     FuncSnap snap{scopeKeyOf(fid, fn.segment), fid, fn.blockId, curSeq};
                     snaps[((long long)fid << 32) | (unsigned int)ev.idx] = snap;
@@ -549,6 +1295,11 @@ namespace rp::modules {
                     } else {
                         deferred.emplace_back(&stmt, fid);
                     }
+                }
+                if (stmt.valueKind == VarValueKind::Expr && stmt.exprIndex >= 0) {
+                    NameStateMap emptyEnv;
+                    BindCtx c = makeTopCtx(emptyEnv, stmt.segment, stmt.blockId, 0);
+                    bindExpr(pf, stmt.exprIndex, c);
                 }
                 if (stmt.form == VarForm::ImportBind) {
                     // 段落顶层 import：整模块已先行导入（Resolve），此处按分类绑入本块/真全局。
@@ -583,8 +1334,10 @@ namespace rp::modules {
                     } else if (cls.kind == 1 && stmt.shared) {
                         // ↑([global] shared) import 的模块值：本模块真全局单元，全模块唯一
                         declareTrueGlobal(stmt, scope, cls.identity);
+                        topModuleNames.insert(stmt.segment + '\x1f' + effName);
                     } else if (cls.kind == 1) {
                         // 普通/global 模块值导入：本块变量占位（点分读写走段落 bindings 定源）；shared 不在此
+                        topModuleNames.insert(stmt.segment + '\x1f' + effName);
                         const auto [ref, lrec] = topLookup(stmt.blockId, scope, effName, stmt.exported, stmt.location);
                         stmt.binding = ref.kind;
                         stmt.cellScope = ref.scope;
@@ -1088,6 +1841,34 @@ namespace rp::modules {
                 }
             }
         }
+        // 表达式层导入绑定回填（bindRec>=0 者：源单元文件/块在第二遍落格后方知）
+        for (const std::filesystem::path& fp : filePaths_) {
+            ParsedFile& pf = resolvedFiles.at(fp).parsed;
+            for (Expr& e : pf.exprs) {
+                if (e.bindRec >= 0 && e.bindRec < (int)importBinds.size()) {
+                    const CellRef& ref = importBinds[(size_t)e.bindRec].ref;
+                    e.bindKind = ref.kind;
+                    e.bindScope = ref.scope;
+                    e.bindFile = ref.fileId;
+                    e.bindBlock = ref.block;
+                    e.bindCellName = ref.cellName;
+                }
+            }
+        }
+        // init 影子来源回填（导入记录落格后补 outerFile/Block）
+        for (const std::filesystem::path& fp : filePaths_) {
+            ParsedFile& pf = resolvedFiles.at(fp).parsed;
+            for (Stmt& st2 : pf.stmts)
+                for (InitShadowInfo& info : st2.initShadows)
+                    if (info.outerRec >= 0 && info.outerRec < (int)importBinds.size() &&
+                        (info.outerKind == VarBinding::BlockGlobal || info.outerKind == VarBinding::TrueGlobal)) {
+                        const CellRef& ref = importBinds[(size_t)info.outerRec].ref;
+                        info.outerScope = ref.scope;
+                        info.outerFile = ref.fileId;
+                        info.outerBlock = ref.block;
+                        info.outerCellName = ref.cellName;
+                    }
+        }
         for (auto& [stmt, fid] : deferred) {
             ResolvedFile& file = resolvedFiles.at(filePaths_[(size_t)fid]);
             if (stmt->valueKind == VarValueKind::Ref && stmt->valueParts.size() > 1) {
@@ -1108,6 +1889,21 @@ namespace rp::modules {
                 stmt->cellBlock = ref.block;
                 stmt->cellName = ref.cellName;
             }
+        }
+
+        // ---- 表达式层点分路径第二遍落格（与 deferred 变量语句同口径）----
+        for (const auto& dd : deferredDotted) {
+            ResolvedFile& file = resolvedFiles.at(filePaths_[(size_t)dd.fid]);
+            ParsedFile& pf = file.parsed;
+            if (dd.exprIdx < 0 || dd.exprIdx >= (int)pf.exprs.size() || dd.parts.empty()) continue;
+            Expr& e = pf.exprs[(size_t)dd.exprIdx];
+            const std::string scope = dottedScope(file, e.seg, dd.parts, e.location, true, dd.encFunc);
+            const CellRef ref = exportedCell(scope, dd.parts.back(), e.location);
+            e.bindKind = ref.kind;
+            e.bindScope = ref.scope;
+            e.bindFile = ref.fileId;
+            e.bindBlock = ref.block;
+            e.bindCellName = ref.cellName;
         }
 
         // ---- 依赖模块变量的函数禁单独 import（传递依赖沿已解析调用图）----

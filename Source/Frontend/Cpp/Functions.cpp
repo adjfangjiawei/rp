@@ -188,27 +188,8 @@ namespace rp::modules {
             totalFuncs += parsed.functions.size();
             totalCalls += parsed.calls.size();
         }
-        // priority 跨文件一致性（同段跨文件合并，与导出标志冲突同口径）：同段全名显式数字
-        // 必须唯一，不一致在后声明处报错。单文件内冲突已由 Parser 拒绝，这里管跨文件与接口恢复。
-        {
-            struct PrioPrev { int priority; Location location; };
-            std::unordered_map<std::string, PrioPrev> seenPrio;
-            for (int fid = 0; fid < (int)filePaths_.size(); ++fid) {
-                const ParsedFile& parsed = resolvedFiles.at(filePaths_[(size_t)fid]).parsed;
-                for (size_t di = 0; di < parsed.declared.size(); ++di) {
-                    const DeclaredModule& decl = parsed.declared[di];
-                    if (decl.priority < 0) continue;
-                    const std::string full = declaredFullName(parsed, di);  // 沿父链一次拼（勿逐层重拼父名）
-                    const Location here{filePaths_[(size_t)fid].string(), decl.line, decl.col};
-                    const auto [it, inserted] = seenPrio.emplace(full, PrioPrev{decl.priority, here});
-                    if (!inserted && it->second.priority != decl.priority) {
-                        throw Error(here, "模块 '" + full + "' priority 冲突：此前为 " + std::to_string(it->second.priority) +
-                                              "，在 " + describeLocation(it->second.location) + "；此处为 " +
-                                              std::to_string(decl.priority) + "，不能合并");
-                    }
-                }
-            }
-        }
+        // priority 按块实例判（第 4 篇 §4.6：同段不同块可带不同 priority），不存在跨块冲突
+        // 一说，原同段合并冲突校验已删（块 priority 表见 Parser/Interface v16）。
         if (totalFuncs == 0 && totalCalls == 0) return;
 
         // 同作用域同名重复定义（跨文件，段落顶层按段落全名合并判定；文件顶层按文件隔离；
@@ -223,6 +204,7 @@ namespace rp::modules {
                     std::string key = fn.segment.empty() ? ("T\x1f" + std::to_string(fid)) : ("S\x1f" + fn.segment);
                     key += '\x1f';
                     key += fn.name;
+                    key += '|' + fn.dirKey() + '#' + std::to_string(fn.params.size());   // 重载按方向序列+参数个数区分（第 4 篇）
                     const auto [it, inserted] = seen.emplace(key, std::make_pair(fid, fi));
                     if (!inserted) {
                         const FunctionDecl& prev = resolvedFiles.at(filePaths_[(size_t)it->second.first]).parsed.functions[(size_t)it->second.second];
@@ -239,7 +221,12 @@ namespace rp::modules {
             for (int fi = 0; fi < (int)parsed.functions.size(); ++fi) {
                 const FunctionDecl& fn = parsed.functions[(size_t)fi];
                 if (fn.parentFunc >= 0 || fn.segment.empty()) continue;
-                segmentScope.emplace(fn.segment + '\x1f' + fn.name, std::make_pair(fid, fi));
+                {
+                    const std::string skey = fn.segment + '\x1f' + fn.name;
+                    const auto [sit, sins] = segmentScope.emplace(skey, std::make_pair(fid, fi));
+                    if (!sins && !resolvedFiles.at(filePaths_[(size_t)sit->second.first]).parsed.functions[(size_t)sit->second.second].params.empty() && fn.params.empty())
+                        sit->second = std::make_pair(fid, fi);   // 旧无参调用优先零参重载
+                }
             }
         }
 
@@ -258,10 +245,15 @@ namespace rp::modules {
                 const ParsedFile& parsed = resolvedFiles.at(filePaths_[(size_t)fid]).parsed;
                 for (int fi = 0; fi < (int)parsed.functions.size(); ++fi) {
                     const FunctionDecl& fn = parsed.functions[(size_t)fi];
+                    const auto preferEmplace = [&](std::unordered_map<std::string, int>& m, const std::string& k2) {
+                        const auto [it2, ins2] = m.emplace(k2, fi);
+                        if (!ins2 && !parsed.functions[(size_t)it2->second].params.empty() && fn.params.empty())
+                            it2->second = fi;   // 旧无参调用优先零参重载
+                    };
                     if (fn.parentFunc >= 0) {
-                        slot->nestedByParentName.emplace(std::to_string(fn.parentFunc) + '\x1f' + fn.name, fi);
+                        preferEmplace(slot->nestedByParentName, std::to_string(fn.parentFunc) + '\x1f' + fn.name);
                     } else if (fn.segment.empty()) {
-                        slot->topByName.emplace(fn.name, fi);
+                        preferEmplace(slot->topByName, fn.name);
                     }
                 }
             }

@@ -179,10 +179,10 @@ for name, src, sub in [
         ('bool-string-conv', 'module M{↑a:=bool("x")}\n', '无法将字符串转化为bool'),
         ('bad-hex-digit', 'module M{↑a:=0xFG}\n', '数字超出这个进制的范围'),
         ('bad-base-digit', 'module M{↑a:=2#2}\n', '数字超出这个进制的范围'),
-        ('conv-ref-arg', 'module M{↑a:=int-64(b)}\n', '转换的参数只能写字面量'),
+        ('conv-ref-arg', 'module M{↑a:=int-64(b)}\n', ''),
         ('float-dot-missing', 'module M{↑a:=1.}\n', ''),
         ('expr-plus-bad', 'module M{↑a:=1+2}\n', '')]:
     files, args = one_module(src)
-    scan_case(name, files, args, 1, sub)
+    scan_case(name, files, args, 0 if name in ('conv-ref-arg', 'expr-plus-bad') else 1, sub)
 
 print(f'TOTAL {sum(results)}/{len(results)} ALL_OK={all(results)}')

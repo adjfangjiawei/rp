@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "Diag.h"
+#include "ExprModel.h"
 
 // 无参函数声明层记录（#18）：定义与调用的解析产物，按文件存于 ParsedFile。
 // 跨文件校验在 Functions.cpp，IR 生成在 Codegen.cpp，接口记录在 Interface.cpp。
@@ -19,6 +20,14 @@ namespace rp::modules {
         bool exported = false;
         Location location;
         int blockId = 0;  // 定义所在模块代码块实例号（本文件内，变量可见性快照用，#20）
+        std::vector<FuncParam> params;  // 第 4 篇带参形态（无参为旧扫描形态、空）
+        int bodyBegin = -1, bodyEnd = -1;  // 语句池中函数体语句区间（-1 = 旧扫描形态）
+        std::string dirKey() const {  // 方向序列键：↓='i'、↑='o'（重载区分用）
+            std::string k;
+            k.reserve(params.size());
+            for (const FuncParam& pm : params) k.push_back(pm.output ? 'o' : 'i');
+            return k;
+        }
     };
 
     // 一条无参调用记录（#18）：parser 在顶层/段落顶层与函数体内扫描到的成句形态。
@@ -27,12 +36,16 @@ namespace rp::modules {
     // （文件号 + 该文件 functions 下标，-1 为未解析到登记函数：函数体内不判定）。
     struct CallSite {
         int enclosingFunc = -1;   // 直接所在函数下标（-1 = 顶层/段落顶层）
+        int blockId = 0;          // 调用所在模块代码块实例号（本文件内，块 priority 排序用）
         std::string segment;      // 调用所在模块段落全名（空 = 文件顶层段）
         std::vector<std::string> parts;
         bool paren = false;
         Location location;
         int targetFile = -1;
         int targetFunc = -1;
+        // 带参调用补充（第 4 篇）：argCount=-1 为旧扫描的无参形态；exprIndex 指向实参表达式节点。
+        int argCount = -1;
+        int exprIndex = -1;
     };
 
 }  // namespace rp::modules

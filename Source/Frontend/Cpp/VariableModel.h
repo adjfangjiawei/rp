@@ -20,7 +20,7 @@ namespace rp::modules {
     enum class VarForm : uint8_t { DeclSemi = 0, ColonEq = 1, Assign = 2, GlobalSemi = 3, GlobalAssign = 4, ExternDecl = 5, ExternAssign = 6, ImportBind = 7 };
 
     // 右值形态：无值（声明语句）/字面量 true/false/none/变量名引用（点分路径）/基本字面量。
-    enum class VarValueKind : uint8_t { ImplicitNone = 0, TrueLit = 1, FalseLit = 2, NoneLit = 3, Ref = 4, BasicLit = 5 };
+    enum class VarValueKind : uint8_t { ImplicitNone = 0, TrueLit = 1, FalseLit = 2, NoneLit = 3, Ref = 4, BasicLit = 5, Expr = 6 };
 
     // 基本字面量的种类（第 2 篇子集）：整数/浮点存规范值，字符串/字节存解码后的字节串。
     // basicType 存静态类型名（int-64、hex-float-64、string 等），供接口与内容哈希使用。
@@ -28,7 +28,7 @@ namespace rp::modules {
 
     // 绑定归属（Variables.cpp 解析后回填）：BlockGlobal 模块代码块全局变量、
     // TrueGlobal 真全局变量、Local 函数局部变量、PrivateGlobal 函数专有变量（global）。
-    enum class VarBinding : uint8_t { Unresolved = 0, BlockGlobal = 1, TrueGlobal = 2, Local = 3, PrivateGlobal = 4 };
+    enum class VarBinding : uint8_t { Unresolved = 0, BlockGlobal = 1, TrueGlobal = 2, Local = 3, PrivateGlobal = 4, Param = 5, LoopLocal = 6, InitLocal = 7 };
 
     struct VarStmt {
         int enclosingFunc = -1;              // 直接所在函数下标（-1 = 块顶层）
@@ -41,6 +41,8 @@ namespace rp::modules {
         bool colonEq = false;                // global/extern 赋值是否带 :=
         bool shared = false;                 // global shared（仅 global 后、段落顶层）；:= 只提供 shared 语义不自带 global
         bool importGlobal = false;           // ImportBind 的 global 前缀（shared 时同为 true）
+        bool unique = false;                 // unique *名 声明（第 4 篇移动语义标记）
+        bool clearValue = false;             // Expr 且 exprIndex<0：a=; 清空（类型 none）
         bool nameImplicit = false;           // ImportBind 绑定名未显式写出（as/= 均无），按源路径推导
         VarValueKind valueKind = VarValueKind::ImplicitNone;
         std::vector<std::string> valueParts; // Ref 时的点分路径
@@ -50,6 +52,7 @@ namespace rp::modules {
         double floatValue = 0.0;               // Float 时的数值
         bool boolValue = false;                // Bool 时的数值
         std::string textValue;                 // String/Bytes 时解码后的字节串
+        int exprIndex = -1;                    // Expr 时表达式池下标（ParsedFile.exprs）
         Location location;
         // ---- 解析回填（Variables.cpp，只在内存，接口不落盘此组字段）----
         VarBinding binding = VarBinding::Unresolved;        // 左值归属
@@ -64,6 +67,8 @@ namespace rp::modules {
         std::string valueCellName;
         int importRec = -1;                  // 绑到导入源单元的记录下标（Variables 导入表，第二遍回填 cellFile 等）
         int valueImportRec = -1;
+        int slot = -1;                       // Local/Param/LoopLocal/InitLocal 时语句格槽号（绑定期分配，Codegen 用）
+        int valueSlot = -1;                  // valueBinding 为 Local 系时的来源槽号
     };
 
 }  // namespace rp::modules

@@ -21,7 +21,6 @@ namespace rp::modules {
             int line = 1;
             int col = 1;
             std::vector<DeclaredChild> children;  // 接口文本中按段名有序，读入即有序
-            int priority = -1;  // v10：显式块优先级（-1 = 未指定），记录末字段存 priority+1
         };
 
         struct InterfaceData {
@@ -34,6 +33,7 @@ namespace rp::modules {
             std::vector<FunctionDecl> functions;  // v9：无参函数定义记录（#18）
             std::vector<CallSite> calls;          // v9：无参调用记录（#18）
             std::vector<VarStmt> variables;       // v11 引入、v12 增 ImportBind：变量声明/赋值记录（#20）
+            std::map<int, double> blockPrios;     // v16：块实例号 -> priority 浮点值（未指定者不在表内）
         };
     std::pair<std::string, std::string> serializeInterface(const ParsedFile& parsed, const std::string& contentHash, uint64_t size, unsigned long long mtime);
     bool readInterface(const std::filesystem::path& path, InterfaceData& data, bool modulesOnly = false, bool actionsOnly = false);

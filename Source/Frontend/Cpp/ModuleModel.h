@@ -11,6 +11,7 @@
 
 #include "Diag.h"
 #include "Registry.h"
+#include "ExprModel.h"
 #include "FunctionModel.h"
 #include "VariableModel.h"
 
@@ -48,6 +49,10 @@ namespace rp::modules {
         std::vector<FunctionDecl> functions;                                // 无参函数定义（解析顺序）
         std::vector<CallSite> calls;                                        // 无参调用（扫描顺序）
         std::vector<VarStmt> variables;                                     // 变量声明/赋值（出现顺序，#20）
+        std::map<int, double> blockPrios;                                   // 块实例号 -> priority 值（第 4 篇 §4.6 每块属性；未指定者不在表内，排序排最后）
+        std::vector<Expr> exprs;                                            // 表达式池（第 2 篇表达式层，节点以下标引用）
+        std::vector<Stmt> stmts;                                            // 语句池（print/if/裸表达式/分支内声明/参数化定义体）
+        bool hasExprLayer() const { return !exprs.empty() || !stmts.empty(); }
         std::vector<DeclaredModule> declared;                               // 本文件 module 声明（进入接口/内容键）
         std::vector<DeclaredChild> childArena;                              // 本文件全部声明子项竞技场（下标即链节点身份）
         int fileId = -1;                                                  // System 文件号（filePaths 下标，加载序，emplace 时赋）

@@ -1,4 +1,8 @@
-// 接口 v15 二进制序列化/读取（顺序分段解码、全文件尾校验和）与接口索引存储（账本读写、闲置龄剪枝）。
+// 接口 v16 二进制序列化/读取（顺序分段解码、全文件尾校验和）与接口索引存储（账本读写、闲置龄剪枝）。
+// v16 相对 v15：priority 改为每块实例属性（declared 记录删优先级字段，模块段后增块 priority 表
+// 块号->浮点位）；调用记录增块实例号。含表达式层记录（表达式/语句/模板函数）的文件不写接口
+// （见 ModuleSystem 加载点：那批记录无序列化形态，逐次重解析保证键正确）。
+// v15 相对 v14：variable 记录尾增基本字面量字段（种类/类型名/整数文字/浮点位/布尔/字节串），值形态 5 为 BasicLit。
 // v15 相对 v14：variable 记录尾增基本字面量字段（种类/类型名/整数文字/浮点位/布尔/字节串），值形态 5 为 BasicLit。
 // v14 相对 v13：文本三段格式改二进制（varint/长度前缀字符串，见 serializeInterface 处布局注），
 //   体积约为文本 1/4~1/5、解码免逐行分词与逐条校验和；魔数行与配置串同步升版，旧缓存靠新配置目录隔离。
@@ -100,13 +104,14 @@ namespace {
 
 }  // namespace
 
-        // v15 二进制布局（两文件同头，尾随全文件 FNV-1a 64 校验和）：
-        //   魔数行 "rp-module-interface 15\n" / "rp-binding-data 15\n"
+        // v16 二进制布局（两文件同头，尾随全文件 FNV-1a 64 校验和）：
+        //   魔数行 "rp-module-interface 16\n" / "rp-binding-data 16\n"
         //   公共头：str config / str content / str stem / uvarint size / uvarint mtime
-        //   .rpmod 段：uvarint 模块数 [zigzag 父 / str 段名 / line / col / zigzag 优先级 /
-        //     uvarint 子数 (str 名 / byte 导出 / line / col)...]、uvarint 函数数
+        //   .rpmod 段：uvarint 模块数 [zigzag 父 / str 段名 / line / col /
+        //     uvarint 子数 (str 名 / byte 导出 / line / col)...]、
+        //     uvarint 块priority数 [zigzag 块号 / u64 浮点位...]（v16 每块属性）、uvarint 函数数
         //     [str 名 / str 段 / zigzag 父函数 / byte 导出 / line / col / zigzag 块号]、
-        //     uvarint 调用数 [str 段 / zigzag 所在函数 / byte 带括号 / line / col / uvarint 路径段数+str...]、
+        //     uvarint 调用数 [str 段 / zigzag 所在函数 / zigzag 块号 / byte 带括号 / line / col / uvarint 路径段数+str...]、
         //     uvarint 变量数 [str 段 / zigzag 所在函数 / zigzag 块号 / byte 形态 / byte 值形态 /
         //     byte 标志(1导出2冒号等式4shared8importGlobal16名隐式) / line / col / str 名 /
         //     uvarint lhs段数+str... / uvarint 值段数+str... / byte 基本种类 / str 类型名 / str 整数文字 / u64 浮点位 / byte 布尔 / str 字节串]
@@ -129,7 +134,7 @@ namespace {
                 out.reserve(4096 + parsed.declared.size() * 24 + parsed.functions.size() * 24 +
                             parsed.calls.size() * 16 + parsed.variables.size() * 40 + parsed.actions.size() * 24);
             };
-            std::string rpmod = buildHeader("rp-module-interface 15\n");
+            std::string rpmod = buildHeader("rp-module-interface 16\n");
             reserveFor(rpmod);
             putUvarint(rpmod, (uint64_t)parsed.declared.size());
             for (const DeclaredModule& decl : parsed.declared) {
@@ -137,7 +142,6 @@ namespace {
                 putStr(rpmod, decl.segment);
                 putUvarint(rpmod, (uint64_t)decl.line);
                 putUvarint(rpmod, (uint64_t)decl.col);
-                putZigzag(rpmod, decl.priority);
                 putUvarint(rpmod, (uint64_t)decl.childCount);
                 for (const DeclaredChild& child : parsed.childrenOf(decl)) {
                     putStr(rpmod, child.name);
@@ -145,6 +149,11 @@ namespace {
                     putUvarint(rpmod, (uint64_t)child.line);
                     putUvarint(rpmod, (uint64_t)child.col);
                 }
+            }
+            putUvarint(rpmod, (uint64_t)parsed.blockPrios.size());
+            for (const auto& [bid, pv] : parsed.blockPrios) {
+                putZigzag(rpmod, bid);
+                putU64LE(rpmod, std::bit_cast<uint64_t>(pv));
             }
             putUvarint(rpmod, (uint64_t)parsed.functions.size());
             for (const FunctionDecl& fn : parsed.functions) {
@@ -160,6 +169,7 @@ namespace {
             for (const CallSite& call : parsed.calls) {
                 putStr(rpmod, call.segment);
                 putZigzag(rpmod, call.enclosingFunc);
+                putZigzag(rpmod, call.blockId);
                 putByte(rpmod, call.paren ? 1 : 0);
                 putUvarint(rpmod, (uint64_t)call.location.line);
                 putUvarint(rpmod, (uint64_t)call.location.col);
@@ -191,7 +201,7 @@ namespace {
             }
             putU64LE(rpmod, fnvMix(14695981039346656037ULL, std::string_view(rpmod)));
 
-            std::string bnd = buildHeader("rp-binding-data 15\n");
+            std::string bnd = buildHeader("rp-binding-data 16\n");
             reserveFor(bnd);
             putUvarint(bnd, (uint64_t)parsed.actions.size());
             for (const Action& action : parsed.actions) {
@@ -265,8 +275,8 @@ namespace {
                 const size_t nl = whole.find('\n');
                 if (nl == std::string_view::npos || whole.size() < nl + 1 + 8) return false;
                 const std::string_view magic = whole.substr(0, nl);
-                const bool isBinding = magic == "rp-binding-data 15";
-                if (!isBinding && magic != "rp-module-interface 15") return false;
+                const bool isBinding = magic == "rp-binding-data 16";
+                if (!isBinding && magic != "rp-module-interface 16") return false;
                 BinCursor cur{whole.data() + nl + 1, whole.data() + whole.size() - 8};
                 if (cur.str() != configHashHexImpl()) return false;
                 data.content = cur.str();
@@ -318,7 +328,6 @@ namespace {
                         decl.segment = cur.str();
                         decl.line = cur.uvarintInt();
                         decl.col = cur.uvarintInt();
-                        decl.priority = cur.zigzagInt();
                         const uint64_t childCount = cur.uvarint();
                         if (!cur.countSane(childCount)) return false;
                         decl.children.reserve((size_t)childCount);
@@ -334,6 +343,16 @@ namespace {
                         if (decl.parent < -1 || decl.parent >= (int)data.modules.size()) return false;
                         data.modules.push_back(std::move(decl));
                     }
+                    count = cur.uvarint();
+                    if (!cur.countSane(count)) return false;
+                    for (uint64_t i = 0; i < count; ++i) {
+                        const int bid = cur.zigzagInt();
+                        if ((size_t)(cur.end - cur.p) < 8) { cur.ok = false; break; }
+                        const double pv = std::bit_cast<double>(loadU64LE(cur.p));
+                        cur.p += 8;
+                        if (cur.ok) data.blockPrios[bid] = pv;
+                    }
+                    if (!cur.ok) return false;
                     count = cur.uvarint();
                     if (!cur.countSane(count)) return false;
                     data.functions.reserve((size_t)count);
@@ -355,6 +374,7 @@ namespace {
                         CallSite call;
                         call.segment = cur.str();
                         call.enclosingFunc = cur.zigzagInt();
+                        call.blockId = cur.zigzagInt();
                         call.paren = cur.boolean();
                         call.location = {"", cur.uvarintInt(), cur.uvarintInt()};
                         call.parts = readParts();

@@ -158,6 +158,8 @@ namespace rp::modules {
         void resolveFunctions();
         // 变量声明跨文件校验（#20）：resolveFunctions 之后统一执行（Variables.cpp）
         void resolveVariables();
+        // 表达式层静态检查（第 1、2、4、6 篇）：resolveVariables 之后统一执行（ExprCheck.cpp）
+        void checkExpressions();
         // 按已切分的段名向量定位/加载命名模块（免全名字符串拆分往返）；nodeOut 非空时回带节点下标
         bool ensureNamedParts(const std::vector<std::string>& parts, const std::filesystem::path& fromFile, const Location& location, int* nodeOut = nullptr);
         void validatePublicChain(const std::vector<std::string>& parts, const Location& location, const std::string& segment) const;
