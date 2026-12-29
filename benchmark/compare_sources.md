@@ -6,7 +6,7 @@ C++ 静态型（编译运行的 prog.cpp）、C++ variant 型（动态型对照�
 
 ## 对照口径
 
-- 静态型 C++ = 纯标量局部变量 + 全局量，编译器可证明的下界；不加任何易变沉淀/屏障，最终输出为唯一可观察点，两侧均可任意折叠。
+- 静态型 C++ = 纯标量局部变量 + 全局量，编译器可证明的下界；不加任何易变沉淀/屏障，最终输出为唯一可观察点，两侧均可任意折叠。注意语言层差异：C++ 局部量在语义上只是值名、中间值不可观察；RP 顶层变量是格子（单元），语义上是长存的存储位置（地址可取、别的函数可读写、类型可覆写），每步写入可观察。静态列是下界参照，不是存储语义等价物；存储等价物是 variant 列。
 - variant 型 = 外部链接全局 `std::variant<long long,StrT>`，`get<>` 类型检查即动态分派成本，与 RP 格子+标签分派同构。
 - 字符串一律不用 std::string。RP 字符串是不可变 (ptr,len) 值：字面量指向只读存储、赋值零拷贝、拼接/重复新建分配、覆写旧串不释放。C++ 等价物用同布局胖指针 `struct StrT{const char*p; unsigned long long n;}` 手工 malloc/memcpy 逐项镜像（见 str_repeat_temp / str_concat_var / len_loop / streq_change / strcmp_loop）。
 - RP 侧一律用语言惯用法书写：`n↓` 自减、`s↑` 自增、`s↑(n%7)` 带括号（箭头优先级高于 % 与 *，不带括号的 s↑n%7 是 (s↑n)%7）、字面量 `"ab"↑3` 重复、拼接覆写临时值（`u=s+t`）。
@@ -15,8 +15,8 @@ C++ 静态型（编译运行的 prog.cpp）、C++ variant 型（动态型对照�
 
 ## 已知不对称（如实标注）
 
-1. `bool_loop`：C++ 局部量奇偶翻转可闭式折叠整环，RP 条件写格不可折（约 2.1x），属折叠能力不对称，非运行期判定开销。
-2. fn 系列、`simple_count`、`nested_loop`、`dyn_overwrite`：两侧在 -O2 下均被编译器大幅折叠（RP 1ms 级 ≈ 启动开销），比值仅作参考，真实长循环以 int_loop、float_loop、str_repeat_temp、str_concat_var 为准。
+1. `bool_loop`：存储语义不对称（见上）。C++ 局部量中间值不可观察，编译器把奇偶环向量化了约 32 倍；RP 格子每步写语义上可观察，不得批量抹除。差距量的是存储语义差，不是 bool 判定开销（两侧判定都是一次取标签比较）。
+2. fn 系列、`simple_count`、`nested_loop`、`dyn_overwrite`：两侧在 -O2 下均被编译器大幅折叠（RP 1ms 级数 ≈ 启动开销），比值仅作参考，真实长循环以 int_loop、float_loop、str_repeat_temp、str_concat_var 为准。
 
 ## int_loop
 

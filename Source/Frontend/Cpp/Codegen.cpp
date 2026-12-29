@@ -3568,7 +3568,6 @@ apply:
                     else groups.push_back({up, 1});
                 }
                 const bool hasRight = e.b >= 0;
-                const std::string right = hasRight ? emitValue(e.b) : std::string();
                 // 数值箭头静态单成员直算：与 Binary 快路径同口径（↑ 加、↓ 减、↑↑ 乘、
                 // 无右操作数加/减 1），免 rt.binop/rt.inc1 标签分派；↓↓ 结果恒 float，
                 // 其后组按 float 口径续算；异型/未知组回退通用路径，语义不变。
@@ -3578,7 +3577,14 @@ apply:
                 const bool rightFloat = hasRight && isFloat64TypeSet(e.b);
                 const std::string oneIntTxt = intConstText("1");
                 const std::string oneFloatTxt = "{ i64 4, i64 0, i64 0, double 1.000000e+00, ptr null, i64 0 }";
+                const bool leftWriteable = e.a >= 0 && e.a < (int)pf->exprs.size() &&
+                    (pf->exprs[(size_t)e.a].kind == ExprKind::Name ||
+                     pf->exprs[(size_t)e.a].kind == ExprKind::DotIndex ||
+                     pf->exprs[(size_t)e.a].kind == ExprKind::Index);
                 for (const Grp& g : groups) {
+                    // 每一步重读右边变量（01 篇）：右边与左边同名时须见上一步写回结果，
+                    // 故右边逐步重发、左变量逐步写回（a↓↑a：5-5=0 后读到的右边是 0）
+                    const std::string right = hasRight ? emitValue(e.b) : std::string();
                     if (!hasRight) {
                         if (g.k == 1) {
                             if (curInt) cur = fastIntBinop(g.up ? 0 : 1, cur, oneIntTxt);
@@ -3586,9 +3592,7 @@ apply:
                             else if (g.up) cur = callRt("inc1", "%rp.Value " + cur + ", i64 0");
                             else cur = binopCall(1, cur, oneIntTxt);
                         }
-                        continue;
-                    }
-                    if (g.up) {
+                    } else if (g.up) {
                         if (g.k == 1) cur = (curInt && rightInt) ? fastIntBinop(0, cur, right) : (curFloat && rightFloat) ? fastFloatBinop(0, cur, right) : binopCall(0, cur, right);
                         else if (g.k == 2) cur = (curInt && rightInt) ? fastIntBinop(2, cur, right) : (curFloat && rightFloat) ? fastFloatBinop(2, cur, right) : binopCall(2, cur, right);
                         else if (g.k == 3) cur = binopCall(6, cur, right);
@@ -3602,11 +3606,7 @@ apply:
                         else if (g.k == 3) { cur = callRt("logt", "%rp.Value " + cur + ", %rp.Value " + right); curInt = curFloat = false; }
                         else { cur = callRt("invtetr", "%rp.Value " + cur + ", %rp.Value " + right); curInt = curFloat = false; }
                     }
-                }
-                if (e.a >= 0 && e.a < (int)pf->exprs.size()) {
-                    const Expr& le = pf->exprs[(size_t)e.a];
-                    if (le.kind == ExprKind::Name || le.kind == ExprKind::DotIndex || le.kind == ExprKind::Index)
-                        storeToExpr(e.a, cur);
+                    if (leftWriteable) storeToExpr(e.a, cur);
                 }
                 return cur;
             }
