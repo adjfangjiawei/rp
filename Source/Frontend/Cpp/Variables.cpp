@@ -307,9 +307,10 @@ namespace rp::modules {
             NameStateMap(const NameStateMap& o) { flattenFrom(o); }
             NameStateMap& operator=(const NameStateMap& o) {
                 if (this == &o) return *this;
-                own.clear();
+                NameStateMap tmp;   // 先在临时表摊平完再落本层：源链可能含本层（chain=s2 切换），先清空会毁层
+                tmp.flattenFrom(o);
+                own = std::move(tmp.own);
                 parent = nullptr;
-                flattenFrom(o);
                 return *this;
             }
             void flattenFrom(const NameStateMap& o) {
@@ -828,17 +829,19 @@ namespace rp::modules {
                             break;
                         case StmtKind::IfStmt: {
                             // else-if 链：前链 init 累积进后续 else 条件的状态（第 6 篇）
-                            NameStateMap chain = st;
+                            NameStateMap chain;
+                            chain.parent = &st;   // 覆盖层链：本语句内行走的累积 env 皆子层（原整表拷贝多分支×多局部为平方）
                             int cur = sidx;
                             const int branchMode = mode == 1 ? 1 : 2;
                             for (;;) {
                                 Stmt& cs = pf.stmts[(size_t)cur];
-                                NameStateMap s2 = chain;
+                                NameStateMap s2;
+                                s2.parent = &chain;
                                 if (cs.initBegin >= 0) walkList(cs.initBegin, cs.initEnd, s2, 2);
                                 recordInitShadows(pf, cs, cs.initBegin, cs.initEnd, chain,
                                                   "sh$f" + std::to_string(fid) + "v" + std::to_string(fi) + "s" + std::to_string(cur));
                                 bindE2(cs.cond, s2, 2);
-                                { NameStateMap sb = s2; walkList(cs.thenBegin, cs.thenEnd, sb, branchMode); }
+                                { NameStateMap sb; sb.parent = &s2; walkList(cs.thenBegin, cs.thenEnd, sb, branchMode); }
                                 bool chained = false;
                                 if (cs.elseBegin >= 0 && cs.elseEnd == cs.elseBegin + 1 &&
                                     cs.elseBegin < (int)pf.stmts.size() &&
@@ -848,13 +851,14 @@ namespace rp::modules {
                                     chained = true;
                                 }
                                 if (chained) continue;
-                                if (cs.elseBegin >= 0) { NameStateMap sb = s2; walkList(cs.elseBegin, cs.elseEnd, sb, branchMode); }
+                                if (cs.elseBegin >= 0) { NameStateMap sb; sb.parent = &s2; walkList(cs.elseBegin, cs.elseEnd, sb, branchMode); }
                                 break;
                             }
                             break;
                         }
                         case StmtKind::WhileStmt: {
-                            NameStateMap s2 = st;
+                            NameStateMap s2;
+                            s2.parent = &st;   // 覆盖层：init/条件写只进本层，体子 env 再子层（原整表拷贝多循环×多局部为平方）
                             if (s.initBegin >= 0) walkList(s.initBegin, s.initEnd, s2, 2);
                             recordInitShadows(pf, s, s.initBegin, s.initEnd, st,
                                               "sh$f" + std::to_string(fid) + "v" + std::to_string(fi) + "s" + std::to_string(sidx));
@@ -871,7 +875,7 @@ namespace rp::modules {
                             } else {
                                 bindE2(s.cond, s2, 2);
                             }
-                            { NameStateMap sb = s2; walkList(s.thenBegin, s.thenEnd, sb, 1); }
+                            { NameStateMap sb; sb.parent = &s2; walkList(s.thenBegin, s.thenEnd, sb, 1); }
                             for (int i = s.thenBegin; i < s.thenEnd && i >= 0 && i < (int)pf.stmts.size(); ++i) {
                                 const Stmt& bs = pf.stmts[(size_t)i];
                                 if ((bs.kind == StmtKind::VarDeclStmt || bs.kind == StmtKind::UniqueStmt) && bs.varIndex >= 0) {
@@ -1322,17 +1326,19 @@ namespace rp::modules {
                         if (s.varIndex >= 0) bindOneTopVar(pf.variables[(size_t)s.varIndex], s.varIndex, env, mode, initCtx);
                         break;
                     case StmtKind::IfStmt: {
-                        NameStateMap chain = env;
+                        NameStateMap chain;
+                        chain.parent = &env;   // 覆盖层链：累积 env 皆子层（原整表拷贝多分支×多局部为平方）
                         int cur = sidx;
                         const int branchMode = mode == 1 ? 1 : 2;
                         for (;;) {
                             Stmt& cs = pf.stmts[(size_t)cur];
-                            NameStateMap s2 = chain;
+                            NameStateMap s2;
+                            s2.parent = &chain;
                             if (cs.initBegin >= 0) walkTopList(cs.initBegin, cs.initEnd, s2, 2, true);
                             recordTopShadows(cs, cs.initBegin, cs.initEnd, cs.segment, cs.blockId,
                                              "sh$f" + std::to_string(fid) + "s" + std::to_string(cur));
                             bindE2(cs.cond, s2, 2);
-                            { NameStateMap sb = s2; walkTopList(cs.thenBegin, cs.thenEnd, sb, branchMode, false); }
+                            { NameStateMap sb; sb.parent = &s2; walkTopList(cs.thenBegin, cs.thenEnd, sb, branchMode, false); }
                             bool chained = false;
                             if (cs.elseBegin >= 0 && cs.elseEnd == cs.elseBegin + 1 &&
                                 cs.elseBegin < (int)pf.stmts.size() &&
@@ -1342,13 +1348,14 @@ namespace rp::modules {
                                 chained = true;
                             }
                             if (chained) continue;
-                            if (cs.elseBegin >= 0) { NameStateMap sb = s2; walkTopList(cs.elseBegin, cs.elseEnd, sb, branchMode, false); }
+                            if (cs.elseBegin >= 0) { NameStateMap sb; sb.parent = &s2; walkTopList(cs.elseBegin, cs.elseEnd, sb, branchMode, false); }
                             break;
                         }
                         break;
                     }
                     case StmtKind::WhileStmt: {
-                        NameStateMap s2 = env;
+                        NameStateMap s2;
+                        s2.parent = &env;   // 覆盖层：init/条件写只进本层，体子 env 再子层（原整表拷贝多循环×多局部为平方）
                         if (s.initBegin >= 0) walkTopList(s.initBegin, s.initEnd, s2, 2, true);
                         recordTopShadows(s, s.initBegin, s.initEnd, s.segment, s.blockId,
                                          "sh$f" + std::to_string(fid) + "s" + std::to_string(sidx));
@@ -1365,7 +1372,7 @@ namespace rp::modules {
                         } else {
                             bindE2(s.cond, s2, 2);
                         }
-                        { NameStateMap sb = s2; walkTopList(s.thenBegin, s.thenEnd, sb, 1, false); }
+                        { NameStateMap sb; sb.parent = &s2; walkTopList(s.thenBegin, s.thenEnd, sb, 1, false); }
                         break;
                     }
                     case StmtKind::SwitchStmt: {

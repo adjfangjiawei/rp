@@ -157,6 +157,23 @@ def gen_tuple_wide(n):
     return {"main.rp": "t=@" + ",".join(str(i) for i in range(n)) + "@\nprint t[0]\n"}
 
 
+def gen_branch_many(n):
+    lines = [f"v{i}={i}" for i in range(n)]
+    lines += [f"if v{i}={i}{{print v{i}}}" for i in range(n)]
+    return {"main.rp": "f{\n" + "\n".join(lines) + "\n}\nf\n"}
+
+
+def gen_while_many(n):
+    lines = [f"v{i}={i}" for i in range(n)]
+    lines += [f"while v{i}<{i+1}{{v{i}={i+1}}}" for i in range(n)]
+    lines.append("print v0")
+    return {"main.rp": "f{\n" + "\n".join(lines) + "\n}\nf\n"}
+
+
+def gen_big_string(n):
+    return {"main.rp": 'print "' + "x" * n + '"\n'}
+
+
 CASES = {
     "fn_many": (lambda s: gen_fn_many(s), [250, 500, 1000, 2000, 4000]),
     "fn_chain": (lambda s: gen_fn_chain(s), [250, 500, 1000, 2000, 4000]),
@@ -179,6 +196,9 @@ CASES = {
     "shadow_chain": (lambda s: gen_shadow_chain(s), [250, 500, 1000, 2000, 4000]),
     "cond_chain": (lambda s: gen_cond_chain(s), [100, 200, 400, 800]),
     "tuple_wide": (lambda s: gen_tuple_wide(s), [100, 200, 400, 800]),
+    "branch_many": (lambda s: gen_branch_many(s), [100, 200, 400, 800]),
+    "while_many": (lambda s: gen_while_many(s), [100, 200, 400, 800]),
+    "big_string": (lambda s: gen_big_string(s), [10000, 20000, 40000, 80000]),
 }
 
 
