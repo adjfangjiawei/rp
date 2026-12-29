@@ -160,6 +160,27 @@ files, args = one_module('module M{↑m:=9223372036854775807\n↑a:=m+1\n↑t:=t
 so_case('fp-type-after', files, args, expect_values([
     (true_sym('M', 'a'), {'tag': 3, 'int': 9223372036854775808}), (true_sym('M', 't'), {'tag': 5, 'text': b'int-64'})]))
 
+# ---- float-64 内联快路径（Codegen fastFloatBinop）与 string 拼接内联、布尔运算内联真值 ----
+files, args = one_module('module M{↑m:=1.5\n↑a:=m+2.25}\n')
+so_case('ff-add', files, args, expect_values([(true_sym('M', 'a'), {'tag': 4, 'float': 3.75})]))
+files, args = one_module('module M{↑m:=1.5\n↑a:=m-0.5\n↑b:=m*2.0\n↑c:=m/0.5}\n')
+so_case('ff-sub-mul-div', files, args, expect_values([
+    (true_sym('M', 'a'), {'tag': 4, 'float': 1.0}), (true_sym('M', 'b'), {'tag': 4, 'float': 3.0}),
+    (true_sym('M', 'c'), {'tag': 4, 'float': 3.0})]))
+files, args = one_module('module M{↑m:=1.5\n↑z:=0.0\n↑a:=m/z}\n')
+so_case('ff-divzero-var', files, args, expect_values([(true_sym('M', 'a'), {'tag': 4, 'float': float('inf')})]))
+files, args = one_module('module M{↑a:="x"+"y"\n↑b:=a+"z"\n↑c:=""+"q"\n↑d:="w"+""}\n')
+so_case('sc-concat', files, args, expect_values([
+    (true_sym('M', 'a'), {'tag': 5, 'text': b'xy'}), (true_sym('M', 'b'), {'tag': 5, 'text': b'xyz'}),
+    (true_sym('M', 'c'), {'tag': 5, 'text': b'q'}), (true_sym('M', 'd'), {'tag': 5, 'text': b'w'})]))
+files, args = one_module('module M{↑a:=true&&false\n↑b:=true||false\n↑c:=!true\n↑d:=1<2&&2<3}\n')
+so_case('bool-ops-inline', files, args, expect_values([
+    (true_sym('M', 'a'), {'tag': 1}), (true_sym('M', 'b'), {'tag': 2}),
+    (true_sym('M', 'c'), {'tag': 1}), (true_sym('M', 'd'), {'tag': 2})]))
+files, args = one_module('module M{↑a:="x"=="x"\n↑b:=("x"=="y")}\n')
+so_case('str-eq-cells', files, args, expect_values([
+    (true_sym('M', 'a'), {'tag': 2}), (true_sym('M', 'b'), {'tag': 1})]))
+
 files, args = one_module('module M{↑a:="第一行\n第二行"}\n')
 so_case('string-multiline', files, args,
         expect_values([(true_sym('M', 'a'), {'tag': 5, 'text': '第一行\n第二行'.encode()})]))

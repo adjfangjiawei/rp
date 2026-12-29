@@ -12,7 +12,7 @@ int64/std::string 局部变量（编译器可证明的下界）。RP 侧靠 Expr
 """
 import argparse, os, pathlib, shutil, subprocess, sys, time
 
-RPC_DEFAULT = "/tmp/rpbuild-rel/bin/rpc"
+RPC_DEFAULT = str(pathlib.Path(__file__).resolve().parent.parent / "build" / "bin" / "rpc")
 WORK = pathlib.Path("/tmp/rp-perfcompare")
 BAR = 'asm volatile("" ::: "memory");'
 
@@ -76,6 +76,22 @@ CASES = {
         '#include <string>\n#include <cstdio>\nint main(){\n std::string s="abc",t="abc"; long long n=3000000,c=0;\n while(n>0){ if(s==t) c+=1; n-=1; ' + BAR + ' }\n std::printf("%lld\\n",c); return 0;}\n',
         None,
     ),
+    # 纯计数基线（无除法/无字符串）：隔离循环骨架本身开销
+    "simple_count": (
+        'n=5000000\ns=0\nwhile n>0{\nn=n-1\ns=s+1\n}\nprint s\n',
+        '#include <cstdio>\nint main(){\n long long n=5000000,s=0;\n while(n>0){ n-=1; s+=1; ' + BAR + ' }\n std::printf("%lld\\n",s); return 0;}\n',
+        '#include <variant>\n#include <string>\n#include <cstdio>\n'
+        'std::variant<long long,std::string> GN2, GS3;\n'
+        'int main(){\n GN2=5000000LL; GS3=0LL;\n'
+        ' while(std::get<long long>(GN2)>0){ GN2=std::get<long long>(GN2)-1; GS3=std::get<long long>(GS3)+1; }\n'
+        ' std::printf("%lld\\n",std::get<long long>(GS3)); return 0;}\n',
+    ),
+    # 变量字符串拼接（固定长度）：u=s+t 每轮新分配
+    "str_concat_var": (
+        's="abcdefghij"\nt="klmnopqrst"\nu=""\nn=2000000\nwhile n>0{\nu=s+t\nn=n-1\n}\nprint len(u)\n',
+        '#include <string>\n#include <cstdio>\nint main(){\n std::string s="abcdefghij",t="klmnopqrst",u; long long n=2000000;\n while(n>0){ u=s+t; n-=1; }\n std::printf("%zu\\n",u.size()); return 0;}\n',
+        None,
+    ),
 }
 
 
@@ -101,8 +117,8 @@ def main():
     shutil.rmtree(WORK, ignore_errors=True)
     WORK.mkdir(parents=True)
     env = dict(os.environ, RP_MODULE_CACHE=str(WORK / "rpcache"))
-    env["PATH"] = "/tmp/llvm19/root/usr/lib/llvm-19/bin:" + env.get("PATH", "")
-    env["LD_LIBRARY_PATH"] = "/tmp/llvm19/root/usr/lib/llvm-19/lib:/tmp/llvm19/root/usr/lib/x86_64-linux-gnu"
+    env["PATH"] = "/tmp/llvmroot/usr/lib/llvm-19/bin:" + env.get("PATH", "")
+    env["LD_LIBRARY_PATH"] = "/tmp/llvmroot/usr/lib/llvm-19/lib:" + env.get("LD_LIBRARY_PATH", "")
     print(f"{'case':18s} {'rp(ms)':>9s} {'cpp(ms)':>9s} {'variant(ms)':>12s}  rp/cpp var/rp  out")
     for name, (rp_src, cpp_src, var_src) in CASES.items():
         d = WORK / name
