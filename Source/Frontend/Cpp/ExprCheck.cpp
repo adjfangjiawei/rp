@@ -252,6 +252,7 @@ namespace rp::modules {
             std::unordered_map<std::string, TypeSet> types;
             std::unordered_map<std::string, KnownSeq> seqs;
             std::unordered_map<std::string, std::string> typeOf;   // 变量 -> 它存的是 type(谁) 的谁的键（守卫隔层追踪）
+            std::unordered_map<std::string, std::unordered_set<std::string>> typeOfRev;  // 值 -> 本层出处键集（typeOfEraseValue 反查，免整表扫描）
             // 覆盖层：写入只进上三表，读取经回退链（base）看全局格。原实现每函数整表拷贝全局格再合并，
             // 成本 O(F·全局键数）×轮数；覆盖层使拷贝/合并均为 O(本函数触键数）（global_cross 场景）。
             const TypeEnv* base = nullptr;
@@ -360,18 +361,37 @@ namespace rp::modules {
             env.seqs.erase(key);
             if (env.base) env.deadSeqs.insert(key);
         };
-        const auto typeOfErase = [](TypeEnv& env, const std::string& key) {
-            env.typeOf.erase(key);
+        const auto typeOfRevEraseKey = [](TypeEnv& env, const std::string& key) {
+            const auto it = env.typeOf.find(key);
+            if (it == env.typeOf.end()) return;
+            const auto rit = env.typeOfRev.find(it->second);
+            if (rit != env.typeOfRev.end()) {
+                rit->second.erase(key);
+                if (rit->second.empty()) env.typeOfRev.erase(rit);
+            }
+            env.typeOf.erase(it);
+        };
+        const auto typeOfSet = [&]( TypeEnv& env, const std::string& key, const std::string& val) {
+            typeOfRevEraseKey(env, key);
+            env.typeOf.emplace(key, val);
+            env.typeOfRev[val].insert(key);
+        };
+        const auto typeOfErase = [&]( TypeEnv& env, const std::string& key) {
+            typeOfRevEraseKey(env, key);
             if (env.base) env.deadTypeOf.insert(key);
         };
         // 清除“出处为 val 的全部记录”：本层删，回退层以 dead 标记挡住（原整表拷贝下回退层与本层同表）
         const auto typeOfEraseValue = [](TypeEnv& env, const std::string& val) {
-            for (auto it = env.typeOf.begin(); it != env.typeOf.end();)
-                it = it->second == val ? env.typeOf.erase(it) : std::next(it);
+            const auto rit = env.typeOfRev.find(val);
+            if (rit != env.typeOfRev.end()) {
+                for (const std::string& k : rit->second) env.typeOf.erase(k);
+                env.typeOfRev.erase(rit);
+            }
             const TypeEnv* e = env.base;
             while (e) {
-                for (const auto& [k, v] : e->typeOf)
-                    if (v == val) env.deadTypeOf.insert(k);
+                const auto bit = e->typeOfRev.find(val);
+                if (bit != e->typeOfRev.end())
+                    for (const std::string& k : bit->second) env.deadTypeOf.insert(k);
                 e = e->base;
             }
         };
@@ -390,14 +410,24 @@ namespace rp::modules {
                 const std::optional<std::string> eff = chainTypeOf(src, k);
                 if (eff && *eff == it->second) { ++it; continue; }
                 changed = true;
-                if (eff) { it->second = *eff; ++it; continue; }
+                const std::string oldV = it->second;
+                const auto ro = dst.typeOfRev.find(oldV);
+                if (ro != dst.typeOfRev.end()) {
+                    ro->second.erase(k);
+                    if (ro->second.empty()) dst.typeOfRev.erase(ro);
+                }
+                if (eff) {
+                    dst.typeOfRev[*eff].insert(k);
+                    it->second = *eff; ++it; continue;
+                }
                 it = dst.typeOf.erase(it);
                 if (dst.base) dst.deadTypeOf.insert(k);
             }
             for (const auto& [k, v] : src.typeOf) {
                 if (skipLocals && !k.empty() && k[0] == 'L') continue;
                 if (!dst.typeOf.count(k)) {
-                    dst.typeOf[k] = v;
+                    dst.typeOf.emplace(k, v);
+                    dst.typeOfRev[v].insert(k);
                     dst.deadTypeOf.erase(k);
                     changed = true;
                 }
@@ -441,6 +471,8 @@ namespace rp::modules {
             dst.typeOf = std::move(tmp.typeOf);
             dst.deadSeqs = std::move(tmp.deadSeqs);
             dst.deadTypeOf = std::move(tmp.deadTypeOf);
+            dst.typeOfRev.clear();
+            for (const auto& [k, v] : dst.typeOf) dst.typeOfRev[v].insert(k);
             dst.base = stopAt ? stopAt->base : nullptr;
         };
         const auto literalTypeOf = [](const Expr& e) -> TypeSet {
@@ -1367,7 +1399,7 @@ namespace rp::modules {
                             }
                             typeOfEraseValue(env, key);
                             typeOfErase(env, key);
-                            if (!srcKey.empty() && srcKey != key) env.typeOf[key] = srcKey;
+                            if (!srcKey.empty() && srcKey != key) typeOfSet(env, key, srcKey);
                         }
                     }
                     result = vset;
@@ -1648,14 +1680,14 @@ namespace rp::modules {
                     if (ve.kind == ExprKind::Call && ve.parts.size() == 1 && ve.parts[0] == "type" &&
                         ve.args.size() == 1) {
                         const std::string sk = keyOfExpr(pf.exprs[(size_t)ve.args[0]], fid);
-                        if (!sk.empty() && sk != key) env.typeOf[key] = sk;
+                        if (!sk.empty() && sk != key) typeOfSet(env, key, sk);
                     } else if (ve.kind == ExprKind::Name) {
                         const auto tv = chainTypeOf(env, keyOfExpr(ve, fid));
-                        if (tv) env.typeOf[key] = *tv;
+                        if (tv) typeOfSet(env, key, *tv);
                     }
                 } else if (vs.valueKind == VarValueKind::Ref) {
                     const auto tv = chainTypeOf(env, keyOfVarValue(vs, fid));
-                    if (tv) env.typeOf[key] = *tv;
+                    if (tv) typeOfSet(env, key, *tv);
                 }
                 std::optional<KnownSeq> ks;
                 if (vs.clearValue) {

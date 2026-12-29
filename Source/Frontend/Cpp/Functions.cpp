@@ -260,7 +260,19 @@ namespace rp::modules {
             return *slot;
         };
         // ---- ↑ 再导出函数面展开：目标模块函数视为登记段落定义（同名异源报错），存储/符号归源文件 ----
-        struct ExpFuncInfo { std::pair<int, int> origin; Location loc; };
+        struct ExpFuncInfo { std::pair<int, int> origin; int locIdx = -1; };
+        // 再导出面位置驻留池（与 Variables 面同口径）：条目只存下标，拷贝不复制 Location 字符串
+        std::vector<Location> faceLocs;
+        std::unordered_map<std::string, int> faceLocIdx;
+        const auto internFaceLoc = [&](const Location& loc) -> int {
+            std::string key = loc.file + '\x1f' + std::to_string(loc.line) + '\x1f' + std::to_string(loc.col);
+            const auto it = faceLocIdx.find(key);
+            if (it != faceLocIdx.end()) return it->second;
+            const int idx = (int)faceLocs.size();
+            faceLocs.push_back(loc);
+            faceLocIdx.emplace(std::move(key), idx);
+            return idx;
+        };
         std::unordered_map<std::string, ExpFuncInfo> reexportedFuncs;  // dest\x1fname -> 源函数
         std::unordered_map<int, std::unordered_map<std::string, ExpFuncInfo>> reexportedTopFuncs;  // dest 文件 -> 名 -> 源
         {
@@ -320,7 +332,7 @@ namespace rp::modules {
                 struct FaceEntry {
                     std::string rel;              // 相对源作用域的点分名（子段摊平带子段名前缀）
                     std::pair<int, int> origin;   // (fileId, funcIdx)
-                    Location via;                 // Via 条目引入层 rec 位置（Own 条目不用）
+                    int viaIdx = -1;        // Via 条目引入层 rec 位置下标（faceLocs；Own 条目不用）                 // Via 条目引入层 rec 位置（Own 条目不用）
                     bool own = false;
                 };
                 using Face = std::vector<FaceEntry>;
@@ -329,35 +341,60 @@ namespace rp::modules {
                 std::unordered_map<std::string, Face> faceFilteredCache;  // 键=作用域\x1f成员名
                 faceFilteredCache.reserve(allRecs.size() * 2 + 16);
                 std::unordered_set<std::string> faceInProgress;
-                const auto ownEntriesOf = [&](const std::string& scope, Face& out) {
+                long long faceCacheTotal = 0;  // 两备忘表条目总量（超限整表淘汰，纯备忘语义不变）
+                // Own 条目按作用域备忘 + (作用域,名) 索引（与 Variables 面同口径）
+                std::unordered_map<std::string, Face> ownFaceCache;
+                std::unordered_map<std::string, FaceEntry> ownEntryIndex;
+                for (const auto& [scope, fns] : ownFuncsByScope)
+                    for (const auto& [nm, pr] : fns)
+                        ownEntryIndex.emplace(scope + '\x1f' + nm, FaceEntry{nm, pr, -1, true});
+                for (int tfid = 0; tfid < (int)filePaths_.size(); ++tfid) {
+                    const std::string atScope = "@f" + std::to_string(tfid);
+                    for (const auto& [nm, fi] : fileIndex(tfid).topByName)
+                        ownEntryIndex.emplace(atScope + '\x1f' + nm, FaceEntry{nm, std::make_pair(tfid, fi), -1, true});
+                }
+                const auto ownFaceOf = [&](const std::string& scope) -> const Face& {
+                    const auto it = ownFaceCache.find(scope);
+                    if (it != ownFaceCache.end()) return it->second;
+                    Face face;
                     if (scope.rfind("@f", 0) == 0) {
                         const int tfid = std::stoi(scope.substr(2));
                         if (tfid >= 0 && tfid < (int)filePaths_.size())
                             for (const auto& [nm, fi] : fileIndex(tfid).topByName)
-                                out.push_back(FaceEntry{nm, std::make_pair(tfid, fi), Location{}, true});
-                        return;
+                                face.push_back(FaceEntry{nm, std::make_pair(tfid, fi), -1, true});
+                    } else {
+                        const auto oit = ownFuncsByScope.find(scope);
+                        if (oit != ownFuncsByScope.end())
+                            for (const auto& [nm, pr] : oit->second)
+                                face.push_back(FaceEntry{nm, pr, -1, true});
                     }
-                    const auto it = ownFuncsByScope.find(scope);
-                    if (it != ownFuncsByScope.end())
-                        for (const auto& [nm, pr] : it->second)
-                            out.push_back(FaceEntry{nm, pr, Location{}, true});
+                    return ownFaceCache.emplace(scope, std::move(face)).first->second;
+                };
+                const auto ownEntriesOf = [&](const std::string& scope, Face& out) {
+                    for (const FaceEntry& e : ownFaceOf(scope)) out.push_back(e);
                 };
                 // 把 contrib 条目并入 out：跨 rec 时 Own 转 Via（该 rec 位置），Via 保持原位置。
                 // 建面期去重：同一 (相对名, 源函数) 重复条目保留只放大菱形路径数（面大小随路径数
                 // 翻倍，深菱形即指数爆炸/OOM）；applyFace 对同源重复条目本就跳过，保留首见
                 // （via 随首条）与旧逐条应用逐项等价。判等字段与 applyFace 同源判定一致。
-                const auto appendContrib = [&](Face& out, Face& contrib, const Location& recLoc) {
-                    std::unordered_set<std::string> seen;
-                    seen.reserve(out.size() + contrib.size());
-                    const auto entryKey = [](const FaceEntry& e) {
-                        return e.rel + '\x1f' + std::to_string(e.origin.first) + '\x1f' + std::to_string(e.origin.second);
-                    };
-                    for (const FaceEntry& e : out) seen.insert(entryKey(e));
-                    for (auto& e : contrib) {
-                        if (!seen.insert(entryKey(e)).second) continue;
-                        if (e.own) { e.own = false; e.via = recLoc; }
-                        out.push_back(std::move(e));
+                // 去重键 = 相对名 + 源函数（判等与 applyFace 同源判定一致）；按帧增量维护 seen
+                // （appendContrib 定义于 FaceFrame 之后，与 Variables 面同构）
+                struct FaceKey {
+                    std::string rel;
+                    int fileId = 0, funcIdx = 0;
+                    bool operator==(const FaceKey& o) const {
+                        return fileId == o.fileId && funcIdx == o.funcIdx && rel == o.rel;
                     }
+                };
+                struct FaceKeyHash {
+                    size_t operator()(const FaceKey& k) const {
+                        size_t h = std::hash<std::string>{}(k.rel);
+                        h ^= (size_t)(unsigned)(k.fileId * 2654435761u) + (size_t)(unsigned)(k.funcIdx * 40503u) + (h << 6) + (h >> 2);
+                        return h;
+                    }
+                };
+                const auto faceKeyOf = [](const FaceEntry& e) {
+                    return FaceKey{e.rel, e.origin.first, e.origin.second};
                 };
                 // 面求值迭代化（显式栈）：与旧递归版 faceFull/faceFiltered 逐项等价——条目顺序
                 // （Own→子段摊平→各 rec 贡献）、环命中污染传播、未污染结果才入缓存、建面期同源
@@ -376,6 +413,33 @@ namespace rp::modules {
                     int pendKind = 0;     // 待并入子结果的类别：0 无 1 子段摊平 2 rec 贡献
                     std::string pendChild;
                     Location pendLoc;
+                    std::unordered_set<FaceKey, FaceKeyHash> seen;  // 已并入 out 的条目键（增量维护）
+                    bool seenReady = true;   // seen 是否与 out 同步（空表快路径并入后失效）
+                    bool isRoot = false;     // evalFace 根帧：仅根帧结果入缓存
+                };
+                // contrib 并入帧 out：空 out 快路径整表并入（各 Face 内部已去重）；seen 失效时先从 out 重建
+                const auto appendContrib = [&](FaceFrame& fr, Face& contrib, const Location& recLoc) {
+                    Face& out = fr.out;
+                    const int locIdx = internFaceLoc(recLoc);
+                    if (out.empty()) {
+                        for (auto& e : contrib) {
+                            if (e.own) { e.own = false; e.viaIdx = locIdx; }
+                            out.push_back(std::move(e));
+                        }
+                        fr.seenReady = false;
+                        return;
+                    }
+                    if (!fr.seenReady) {
+                        fr.seen.clear();
+                        fr.seen.reserve(out.size() + contrib.size());
+                        for (const FaceEntry& e : out) fr.seen.insert(faceKeyOf(e));
+                        fr.seenReady = true;
+                    }
+                    for (auto& e : contrib) {
+                        if (!fr.seen.insert(faceKeyOf(e)).second) continue;
+                        if (e.own) { e.own = false; e.viaIdx = locIdx; }
+                        out.push_back(std::move(e));
+                    }
                 };
                 const auto evalFace = [&](bool full, const std::string& scope, const std::string& member,
                                           bool& taintedOut) -> Face {
@@ -389,14 +453,17 @@ namespace rp::modules {
                     const std::string rootKey = full ? scope + '\x1f' : scope + '\x1f' + member;
                     if (faceInProgress.count(rootKey)) { taintedOut = true; return Face{}; }
                     std::vector<FaceFrame> stack;
-                    const auto pushFrame = [&](bool fFull, const std::string& fScope, const std::string& fMember) {
+                    const auto pushFrame = [&](bool fFull, const std::string& fScope, const std::string& fMember, bool isRoot) {
                         FaceFrame fr;
                         fr.scope = fScope;
                         fr.member = fFull ? std::string{} : fMember;
                         fr.full = fFull;
+                        fr.isRoot = isRoot;
                         faceInProgress.insert(fFull ? fScope + '\x1f' : fScope + '\x1f' + fMember);
                         if (fFull) {
                             ownEntriesOf(fScope, fr.out);
+                            fr.seen.reserve(fr.out.size() + 16);
+                            for (const FaceEntry& e : fr.out) fr.seen.insert(faceKeyOf(e));
                             // 子模块摊平：已导出直接子段落的面带 <子段名>. 前缀并入（名单预筛，顺序不变）
                             if (!fScope.empty() && fScope[0] != '@') {
                                 const int srcNode = srcNodeOf(fScope);
@@ -411,10 +478,11 @@ namespace rp::modules {
                                 }
                             }
                         } else {
-                            Face own;
-                            ownEntriesOf(fScope, own);
-                            for (auto& e : own)
-                                if (e.rel == fMember) fr.out.push_back(std::move(e));
+                            const auto oit = ownEntryIndex.find(fScope + '\x1f' + fMember);
+                            if (oit != ownEntryIndex.end()) {
+                                fr.out.push_back(oit->second);
+                                fr.seen.insert(faceKeyOf(oit->second));
+                            }
                         }
                         stack.push_back(std::move(fr));
                     };
@@ -436,7 +504,7 @@ namespace rp::modules {
                         }
                         return false;
                     };
-                    pushFrame(full, scope, member);
+                    pushFrame(full, scope, member, true);
                     while (!stack.empty()) {
                         FaceFrame& fr = stack.back();
                         bool pushed = false;
@@ -449,13 +517,14 @@ namespace rp::modules {
                                     if (subTainted) fr.tainted = true;
                                     for (auto& e : subResult) {
                                         e.rel = childName + '.' + e.rel;
+                                        if (fr.seenReady) fr.seen.insert(faceKeyOf(e));
                                         fr.out.push_back(std::move(e));
                                     }
                                     continue;
                                 }
                                 fr.pendKind = 1;
                                 fr.pendChild = childName;
-                                pushFrame(true, childScope, {});
+                                pushFrame(true, childScope, {}, false);
                                 pushed = true;
                                 break;
                             }
@@ -474,12 +543,12 @@ namespace rp::modules {
                                 const bool sFull = r2->member.empty();
                                 if (trySub(sFull, target2, r2->member)) {
                                     if (subTainted) fr.tainted = true;
-                                    appendContrib(fr.out, subResult, r2->location);
+                                    appendContrib(fr, subResult, r2->location);
                                     continue;
                                 }
                                 fr.pendKind = 2;
                                 fr.pendLoc = r2->location;
-                                pushFrame(sFull, target2, r2->member);
+                                pushFrame(sFull, target2, r2->member, false);
                                 pushed = true;
                                 break;
                             }
@@ -490,10 +559,12 @@ namespace rp::modules {
                         const std::string fKey = fFull ? fr.scope + '\x1f' : fr.scope + '\x1f' + fr.member;
                         const std::string fScope = fr.scope;
                         const bool fTainted = fr.tainted;
+                        const bool fRoot = fr.isRoot;
                         Face result = std::move(fr.out);
                         stack.pop_back();
                         faceInProgress.erase(fKey);
-                        if (!fTainted) {
+                        if (!fTainted && fRoot) {
+                            faceCacheTotal += (long long)result.size();
                             if (fFull) faceCache.emplace(fScope, result);
                             else faceFilteredCache.emplace(fKey, result);
                         }
@@ -503,10 +574,11 @@ namespace rp::modules {
                         if (parent.pendKind == 1) {
                             for (auto& e : result) {
                                 e.rel = parent.pendChild + '.' + e.rel;
+                                if (parent.seenReady) parent.seen.insert(faceKeyOf(e));
                                 parent.out.push_back(std::move(e));
                             }
                         } else {
-                            appendContrib(parent.out, result, parent.pendLoc);
+                            appendContrib(parent, result, parent.pendLoc);
                         }
                         parent.pendKind = 0;
                     }
@@ -529,7 +601,7 @@ namespace rp::modules {
                             ins = dest + '.' + e.rel.substr(0, dot);
                             leaf = e.rel.substr(dot + 1);
                         }
-                        const Location& via = e.own ? applyVia : e.via;
+                        const Location& via = e.own ? applyVia : faceLocs[(size_t)e.viaIdx];
                         const auto& origin = e.origin;
                         if (ins.rfind("@f", 0) == 0) {
                             const int dfid = std::stoi(ins.substr(2));
@@ -545,9 +617,9 @@ namespace rp::modules {
                             if (rit != topMap.end()) {
                                 if (rit->second.origin == origin) continue;
                                 throw Error(via, "再导出的函数 '" + leaf + "' 在模块 '" + destDisplay(ins) +
-                                                        "' 中有冲突的再导出（此前在 " + describeLocation(rit->second.loc) + "）");
+                                                        "' 中有冲突的再导出（此前在 " + describeLocation(faceLocs[(size_t)rit->second.locIdx]) + "）");
                             }
-                            topMap.emplace(leaf, ExpFuncInfo{origin, via});
+                            topMap.emplace(leaf, ExpFuncInfo{origin, e.own ? internFaceLoc(applyVia) : e.viaIdx});
                         } else {
                             const std::string key = ins + '\x1f' + leaf;
                             const auto sit = segmentScope.find(key);
@@ -561,9 +633,9 @@ namespace rp::modules {
                             if (rit != reexportedFuncs.end()) {
                                 if (rit->second.origin == origin) continue;
                                 throw Error(via, "再导出的函数 '" + leaf + "' 在模块 '" + destDisplay(ins) +
-                                                        "' 中有冲突的再导出（此前在 " + describeLocation(rit->second.loc) + "）");
+                                                        "' 中有冲突的再导出（此前在 " + describeLocation(faceLocs[(size_t)rit->second.locIdx]) + "）");
                             }
-                            reexportedFuncs.emplace(key, ExpFuncInfo{origin, via});
+                            reexportedFuncs.emplace(key, ExpFuncInfo{origin, e.own ? internFaceLoc(applyVia) : e.viaIdx});
                         }
                     }
                 };
@@ -574,6 +646,11 @@ namespace rp::modules {
                     Face face = rec->member.empty() ? faceFullCached(target, tainted)
                                                     : faceFiltered(target, rec->member, tainted);
                     applyFace(recDestScopeOf.at(rec), face, rec->location);
+                    if (faceCacheTotal > 2000000) {  // 面备忘超限整表淘汰（miss 重算，语义不变）
+                        faceCache.clear();
+                        faceFilteredCache.clear();
+                        faceCacheTotal = 0;
+                    }
                 }
             }
         }

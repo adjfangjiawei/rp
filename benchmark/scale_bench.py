@@ -174,6 +174,70 @@ def gen_big_string(n):
     return {"main.rp": 'print "' + "x" * n + '"\n'}
 
 
+
+def gen_wide_face(n):
+    decls = "\n".join(f"↑ x{i}={i}" for i in range(n))
+    reads = "\n".join(f"print M.x{i}" for i in range(n))
+    return {"main.rp": f"module M{{\n{decls}\n}}\nimport M\n{reads}\n"}
+
+
+def gen_wide_face_fn(n):
+    decls = "\n".join(f"↑ f{i}{{print {i}}}" for i in range(n))
+    calls = "\n".join(f"M.f{i}()" for i in range(n))
+    return {"main.rp": f"module M{{\n{decls}\n}}\nimport M\n{calls}\n"}
+
+
+def gen_reexport_fan(n):
+    decls = "\n".join(f"↑ x{i}={i}" for i in range(n))
+    layers = "\n".join(f"↑ module L{i} {{ ↑import R.L{i-1} }}" for i in range(1, n + 1))
+    reads = "\n".join(f"print R.L{n}.x{i}" for i in range(n))
+    return {"main.rp": f"module R {{\n↑ module L0 {{\n{decls}\n}}\n{layers}\n}}\nimport R.L{n}\n{reads}\n"}
+
+
+def gen_reexport_grow(n):
+    layers = ["↑ module L0 { ↑ x0=0 }"]
+    for i in range(1, n + 1):
+        layers.append(f"↑ module L{i} {{ ↑import R.L{i-1}\n↑ x{i}={i} }}")
+    reads = "\n".join(f"print R.L{n}.x{i}" for i in range(n))
+    return {"main.rp": "module R {\n" + "\n".join(layers) + f"\n}}\nimport R.L{n}\n{reads}\n"}
+
+
+def gen_diamond_reexport(d):
+    lines = ["module R {", "↑ module L0 { ↑ x=1 }",
+             "↑ module A1 { ↑import R.L0 }", "↑ module B1 { ↑import R.L0 }"]
+    for i in range(2, d + 1):
+        lines.append(f"↑ module A{i} {{ ↑import R.A{i-1}\n↑import R.B{i-1} }}")
+        lines.append(f"↑ module B{i} {{ ↑import R.A{i-1}\n↑import R.B{i-1} }}")
+    lines.append("}")
+    lines.append(f"import R.A{d}")
+    lines.append(f"print R.A{d}.x")
+    return {"main.rp": "\n".join(lines) + "\n"}
+
+
+def gen_reexport_fan_fn(n):
+    decls = "\n".join(f"↑ f{i}{{print {i}}}" for i in range(n))
+    layers = "\n".join(f"↑ module L{i} {{ ↑import R.L{i-1} }}" for i in range(1, n + 1))
+    calls = "\n".join(f"R.L{n}.f{i}()" for i in range(n))
+    return {"main.rp": f"module R {{\n↑ module L0 {{\n{decls}\n}}\n{layers}\n}}\nimport R.L{n}\n{calls}\n"}
+
+
+def gen_typeof_churn(n):
+    creates = "\n".join(f"t{i}=type(s)" for i in range(n))
+    assigns = "\n".join(f"t{i}=0" for i in range(n))
+    return {"main.rp": f"f{{\ns=1\n{creates}\n{assigns}\nprint s\n}}\nf()\n"}
+
+
+def gen_flat_early_read(n):
+    body = ["x0=0"] + [f"x{i}=x0+1" for i in range(1, n)] + [f"print x{n-1}"]
+    return {"main.rp": "f{\n" + "\n".join(body) + "\n}\nf()\n"}
+
+
+def gen_deep_dotted_many(n):
+    src = "module a{↑ module b{↑ module c{↑ module d{↑ module e{↑ module f{↑ x=7}}}}}}\nimport a\n"
+    src += "print a.b.c.d.e.f.x\n" * n
+    return {"main.rp": src}
+
+
 CASES = {
     "fn_many": (lambda s: gen_fn_many(s), [250, 500, 1000, 2000, 4000]),
     "fn_chain": (lambda s: gen_fn_chain(s), [250, 500, 1000, 2000, 4000]),
@@ -199,6 +263,15 @@ CASES = {
     "branch_many": (lambda s: gen_branch_many(s), [100, 200, 400, 800]),
     "while_many": (lambda s: gen_while_many(s), [100, 200, 400, 800]),
     "big_string": (lambda s: gen_big_string(s), [10000, 20000, 40000, 80000]),
+    "wide_face": (lambda s: gen_wide_face(s), [250, 500, 1000, 2000, 4000]),
+    "wide_face_fn": (lambda s: gen_wide_face_fn(s), [250, 500, 1000, 2000, 4000]),
+    "reexport_fan": (lambda s: gen_reexport_fan(s), [125, 250, 500, 1000]),  # 2000 超沙箱内存（登记表为 (作用域,名) 全量摊入，Ω(链深×面宽) 条目，设计口径）
+    "reexport_grow": (lambda s: gen_reexport_grow(s), [125, 250, 500, 1000]),
+    "diamond_reexport": (lambda s: gen_diamond_reexport(s), [10, 20, 40, 80, 160]),
+    "reexport_fan_fn": (lambda s: gen_reexport_fan_fn(s), [125, 250, 500, 1000]),
+    "typeof_churn": (lambda s: gen_typeof_churn(s), [500, 1000, 2000, 4000]),  # 8000 为 LLVM 对万语句级单函数的内存上限（--scan 已验前端线性，clang 单独复现 OOM）
+    "flat_early_read": (lambda s: gen_flat_early_read(s), [250, 500, 1000, 2000, 4000]),
+    "deep_dotted_many": (lambda s: gen_deep_dotted_many(s), [250, 500, 1000, 2000, 4000]),
 }
 
 
