@@ -137,6 +137,7 @@ scan_case('var-lengthen-expr-err', {'m.rp': 'a="ab"\nprint a↑3\n'}, ['m.rp'], 
 scan_case('var-append-err', {'m.rp': 'a="x"\na←←←"y"\nprint a\n'}, ['m.rp'], 1, '栈上变量不能进行变长操作')
 scan_case('var-selfconcat-err', {'m.rp': 'a="x"\na=a+"y"\nprint a\n'}, ['m.rp'], 1, '栈上变量不能进行变长操作')
 scan_case('var-selfconcat-self-err', {'m.rp': 'a="x"\na=a+a\nprint a\n'}, ['m.rp'], 1, '栈上变量不能进行变长操作')
+scan_case('var-alias-selfconcat-err', {'m.rp': 's="x"\nt=s\nt=t+"y"\nprint t\n'}, ['m.rp'], 1, '栈上变量不能进行变长操作')
 
 # ---- int-64 静态直算（Codegen fastIntBinop）：溢出静默回绕、类型不升（02 篇"溢出时静默"），
 #      运行期零检查（实现原则三/九）。变量除零与 INT64_MIN 除 -1 为未定义行为（硬件指令决定，

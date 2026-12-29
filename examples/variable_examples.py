@@ -1011,6 +1011,14 @@ exe_out_case('fn-arg-string-value',
              {'m.rp': 's="ab"↑2\nf v ↓{print v}\nf(s)\ns="zz"↑2\nprint s\n'},
              ['m.rp'], 'ababab\nzzzzzz\n')
 # 静态 bytes 下标写（含循环内动态下标）：原地写与越界增长语义不变
+# 第 8 篇 289 行允许形态：只读参加拼接、结果落到别的变量，源变量不变
+exe_out_case('str-readonly-concat-print',
+             {'m.rp': 's="x"\nprint s+"y"\nprint s\n'},
+             ['m.rp'], 'xy\nx\n')
+exe_out_case('str-concat-result-other-var',
+             {'m.rp': 's="x"\nt=s+"y"\nprint t\nprint s\n'},
+             ['m.rp'], 'xy\nx\n')
+# 静态 bytes 下标写（含循环内动态下标）：原地写与越界增长语义不变
 exe_out_case('bytes-index-write-loop',
              {'m.rp': 'b=bytes("abc")\nb[0]↑\nprint b[0]\nprint b[1]\nn=3\nwhile n>0{\nn↓\nb[n%3]↑\nprint b[0]+b[1]+b[2]\n}\n'},
              ['m.rp'], '98\n98\n296\n297\n298\n')
