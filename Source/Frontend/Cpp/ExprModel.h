@@ -169,6 +169,11 @@ namespace rp::modules {
         return end;
     }
 
+    // while{}「循环一次」编码：WhileStmt 且 cond=-1 且无范围变量（普通 while 必有条件或范围端点）
+    inline bool stmtIsOnce(const Stmt& s) {
+        return s.kind == StmtKind::WhileStmt && s.cond < 0 && s.rangeVar.empty() && s.rangeEnds.empty();
+    }
+
     // 函数参数（第 4 篇）：名字 参数…{ }，↓ 输入、↑ 输出，参数名后可写 =初始值。
     struct FuncParam {
         std::string name;

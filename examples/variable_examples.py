@@ -960,4 +960,12 @@ so_case('new-global-import-func-access',
          'main.rp': 'import big\nbig.show()\n'},
         ['main.rp', 'a.rp', 'agg.rp'], with_calls(['show'], [(true_sym('std$dhello', 'dog'), FALSE)]))
 
+# 全局作用域语句内 := 重声明：写已有外层格（03 篇），while 体内写条件变量须能让循环结束
+exe_case('stmt-colon-if-writes-outer',
+         {'m.rp': 'a=10\nif 1==1{\n a:=true\n}\nprint a\n'},
+         ['m.rp'])
+exe_case('stmt-colon-while-writes-outer',
+         {'m.rp': 'a=false\nwhile a=false{\n a:=true\n}\nprint a\n'},
+         ['m.rp'])
+
 print(f'TOTAL {sum(results)}/{len(results)} ALL_OK={all(results)}')

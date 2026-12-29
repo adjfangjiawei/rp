@@ -1067,8 +1067,8 @@ namespace rp::modules {
                 recOut = rec;
             };
             // 单条顶层语句内变量记录绑定（env 为当前语句作用域；mode 1 循环体 / 2 语句内）
-            const std::function<void(VarStmt&, int, NameStateMap&, int)> bindOneTopVar =
-                [&](VarStmt& stmt, int stmtIdx, NameStateMap& env, int mode) {
+            const std::function<void(VarStmt&, int, NameStateMap&, int, bool)> bindOneTopVar =
+                [&](VarStmt& stmt, int stmtIdx, NameStateMap& env, int mode, bool initCtx) {
                     const std::string& seg = stmt.segment;
                     const std::string scope = scopeKeyOf(fid, seg);
                     if (stmt.valueKind == VarValueKind::Ref) {
@@ -1150,11 +1150,25 @@ namespace rp::modules {
                     const auto eit = env.find(name);
                     const VarBinding localKind = mode == 1 ? VarBinding::LoopLocal : VarBinding::InitLocal;
                     switch (stmt.form) {
-                        case VarForm::DeclSemi:
-                        case VarForm::ColonEq:   // 语句内 := 是语句局部（真全局只在块顶层成）
+                        case VarForm::DeclSemi:   // 语句内单独声明：本语句块新建局部
                             stmt.binding = localKind;
                             stmt.slot = topNextSlot++;
                             env[name] = {localKind, -1, {}, stmtIdx, stmt.slot, false};
+                            break;
+                        case VarForm::ColonEq:   // 语句内 := 重声明：非 init 时已有格（env 外层格/块已绑/真全局）与 = 同绑该格，无绑定才在本块新建局部（真全局只在块顶层 := 成，见主遍；init 区间保持影子新建）
+                            if (!initCtx && eit != env.end() && eit->second.kind != VarBinding::Unresolved &&
+                                (eit->second.kind == VarBinding::BlockGlobal || eit->second.kind == VarBinding::TrueGlobal)) {
+                                setOuterCellsTop(stmt.binding, stmt.cellScope, stmt.cellFile, stmt.cellBlock,
+                                                 stmt.cellName, stmt.importRec, eit->second.ref, eit->second.rec);
+                            } else if (!initCtx && (blockBound[stmt.blockId].count(name) || trueCells.count(trueKey(scope, name)))) {
+                                const auto [ref, lrec] = topLookup(stmt.blockId, scope, name, false, stmt.location);
+                                setOuterCellsTop(stmt.binding, stmt.cellScope, stmt.cellFile, stmt.cellBlock,
+                                                 stmt.cellName, stmt.importRec, ref, lrec);
+                            } else {
+                                stmt.binding = localKind;
+                                stmt.slot = topNextSlot++;
+                                env[name] = {localKind, -1, {}, stmtIdx, stmt.slot, false};
+                            }
                             break;
                         case VarForm::Assign:
                             if (eit != env.end() && eit->second.kind != VarBinding::Unresolved) {
@@ -1223,17 +1237,17 @@ namespace rp::modules {
                     owner.initShadows.push_back(std::move(info));
                 }
             };
-            std::function<void(int, NameStateMap&, int)> walkTopOne;
-            const std::function<void(int, int, NameStateMap&, int)> walkTopList =
-                [&](int b, int e2, NameStateMap& env, int mode) {
+            std::function<void(int, NameStateMap&, int, bool)> walkTopOne;
+            const std::function<void(int, int, NameStateMap&, int, bool)> walkTopList =
+                [&](int b, int e2, NameStateMap& env, int mode, bool initCtx) {
                     // 直接子节点迭代：区间内的嵌套语句由其父语句行走负责，扁平逐个访问会随深度指数重复
                     for (int i = b; i < e2;) {
-                        walkTopOne(i, env, mode);
+                        walkTopOne(i, env, mode, initCtx);
                         const int nx = stmtSpanEnd(pf.stmts, i);
                         i = nx > i ? nx : i + 1;
                     }
                 };
-            walkTopOne = [&](int sidx, NameStateMap& env, int mode) {
+            walkTopOne = [&](int sidx, NameStateMap& env, int mode, bool initCtx) {
                 if (sidx < 0 || sidx >= (int)pf.stmts.size()) return;
                 Stmt& s = pf.stmts[(size_t)sidx];
                 const auto bindE2 = [&](int ei, NameStateMap& m, int md) {
@@ -1262,7 +1276,7 @@ namespace rp::modules {
                         break;
                     case StmtKind::VarDeclStmt:
                     case StmtKind::UniqueStmt:
-                        if (s.varIndex >= 0) bindOneTopVar(pf.variables[(size_t)s.varIndex], s.varIndex, env, mode);
+                        if (s.varIndex >= 0) bindOneTopVar(pf.variables[(size_t)s.varIndex], s.varIndex, env, mode, initCtx);
                         break;
                     case StmtKind::IfStmt: {
                         NameStateMap chain = env;
@@ -1271,11 +1285,11 @@ namespace rp::modules {
                         for (;;) {
                             Stmt& cs = pf.stmts[(size_t)cur];
                             NameStateMap s2 = chain;
-                            if (cs.initBegin >= 0) walkTopList(cs.initBegin, cs.initEnd, s2, 2);
+                            if (cs.initBegin >= 0) walkTopList(cs.initBegin, cs.initEnd, s2, 2, true);
                             recordTopShadows(cs, cs.initBegin, cs.initEnd, cs.segment, cs.blockId,
                                              "sh$f" + std::to_string(fid) + "s" + std::to_string(cur));
                             bindE2(cs.cond, s2, 2);
-                            { NameStateMap sb = s2; walkTopList(cs.thenBegin, cs.thenEnd, sb, branchMode); }
+                            { NameStateMap sb = s2; walkTopList(cs.thenBegin, cs.thenEnd, sb, branchMode, false); }
                             bool chained = false;
                             if (cs.elseBegin >= 0 && cs.elseEnd == cs.elseBegin + 1 &&
                                 cs.elseBegin < (int)pf.stmts.size() &&
@@ -1285,14 +1299,14 @@ namespace rp::modules {
                                 chained = true;
                             }
                             if (chained) continue;
-                            if (cs.elseBegin >= 0) { NameStateMap sb = s2; walkTopList(cs.elseBegin, cs.elseEnd, sb, branchMode); }
+                            if (cs.elseBegin >= 0) { NameStateMap sb = s2; walkTopList(cs.elseBegin, cs.elseEnd, sb, branchMode, false); }
                             break;
                         }
                         break;
                     }
                     case StmtKind::WhileStmt: {
                         NameStateMap s2 = env;
-                        if (s.initBegin >= 0) walkTopList(s.initBegin, s.initEnd, s2, 2);
+                        if (s.initBegin >= 0) walkTopList(s.initBegin, s.initEnd, s2, 2, true);
                         recordTopShadows(s, s.initBegin, s.initEnd, s.segment, s.blockId,
                                          "sh$f" + std::to_string(fid) + "s" + std::to_string(sidx));
                         if (!s.rangeVar.empty()) {
@@ -1308,7 +1322,7 @@ namespace rp::modules {
                         } else {
                             bindE2(s.cond, s2, 2);
                         }
-                        { NameStateMap sb = s2; walkTopList(s.thenBegin, s.thenEnd, sb, 1); }
+                        { NameStateMap sb = s2; walkTopList(s.thenBegin, s.thenEnd, sb, 1, false); }
                         break;
                     }
                     case StmtKind::SwitchStmt: {
@@ -1317,7 +1331,7 @@ namespace rp::modules {
                         for (auto& cs2 : s.cases) {
                             for (const int ei : cs2.exprs) bindE2(ei, env, mode);
                             NameStateMap sb = env;
-                            walkTopList(cs2.begin, cs2.end, sb, branchMode);
+                            walkTopList(cs2.begin, cs2.end, sb, branchMode, false);
                         }
                         break;
                     }
@@ -1328,7 +1342,7 @@ namespace rp::modules {
                 ++curSeq;
                 if (ev.rank == 1) {   // 顶层语句根：语句内绑定（块变量同口径经 topLookup）
                     NameStateMap env;
-                    walkTopOne(ev.idx, env, 0);
+                    walkTopOne(ev.idx, env, 0, false);
                     continue;
                 }
                 if (ev.rank == 2) {

@@ -3733,6 +3733,7 @@ apply:
                 }
                 const bool isRange = s.rangeEnds.size() >= 2 && !s.rangeDirs.empty();
                 if (!isRange) {
+                    if (rp::modules::stmtIsOnce(s)) { emitStmtRange(s.thenBegin, s.thenEnd); return; }  // while{} 只跑一遍：introLocals 已建格，体内直走一遍
                     if (s.cond < 0) return;
                     const std::string Lhead = freshLabel(), Lbody = freshLabel(), Lexit = freshLabel();
                     br(Lhead);

@@ -1824,6 +1824,16 @@ namespace rp::modules {
                     case StmtKind::WhileStmt: {
                         TypeEnv s2 = env;
                         if (s.initBegin >= 0) checkStmtList(pf, s.initBegin, s.initEnd, s2, ctx);
+                        if (stmtIsOnce(s)) {
+                            // while{} 只跑一遍：初始化后体内顺序检查一遍并汇合（无条件、无回边）
+                            TypeEnv bodyEnv = s2;
+                            if (s.thenBegin >= 0) checkStmtList(pf, s.thenBegin, s.thenEnd, bodyEnv, ctx);
+                            TypeEnv merged = env;
+                            mergeEnvInto(merged, s2);
+                            mergeEnvInto(merged, bodyEnv);
+                            env = std::move(merged);
+                            break;
+                        }
                         if (!s.rangeVar.empty()) {
                             TypeSet endsUnion;
                             for (const int ei : s.rangeEnds)

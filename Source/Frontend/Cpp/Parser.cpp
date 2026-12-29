@@ -86,6 +86,7 @@ namespace rp::modules {
                     parseUnimport();
                     continue;
                 }
+                if (isWord("forever") && isSymbol("{", 1)) { parseOneStmt(StmtCtx{}); continue; }
                 if (functionDefStartV2()) {
                     parseFunctionDef();
                     continue;
@@ -1920,6 +1921,7 @@ namespace rp::modules {
             }
             if (isWord("if")) { parseIfStmt(); return; }
             if (isWord("while")) { parseWhileStmt(); return; }
+            if (isWord("forever") && isSymbol("{", 1)) { parseForeverStmt(); return; }
             if (isWord("switch")) { parseSwitchStmt(); return; }
             if (functionDefStartV2()) {
                 if (!cx.allowDef) fail(at, "if/while 块里不能定义函数");
@@ -2013,6 +2015,17 @@ namespace rp::modules {
             const Location at = locOf(peek());
             ++pos;  // while
             const int si = pushStmtPlaceholder(StmtKind::WhileStmt, at);
+            if (isSymbol("{")) {
+                // while{} 循环一次：省略条件（cond=-1 且无范围变量，见 ExprModel::stmtIsOnce）
+                ++pos;  // {
+                const int thenB = (int)out.stmts.size();
+                parseStmtList(StmtCtx{});
+                const int thenE = (int)out.stmts.size();
+                expectSymbol("}");
+                Stmt& st = out.stmts[(size_t)si];
+                st.thenBegin = thenB; st.thenEnd = thenE;
+                return;
+            }
             const auto [sepPos, hasSemi] = scanHeaderSep();
             (void)sepPos;
             int initB = -1, initE = -1;
@@ -2056,6 +2069,24 @@ namespace rp::modules {
             st.initBegin = initB; st.initEnd = initE; st.cond = cond;
             st.rangeVar = rangeVar; st.rangeVarExpr = rangeVarExpr;
             st.rangeEnds = std::move(ends); st.rangeDirs = std::move(dirs);
+            st.thenBegin = thenB; st.thenEnd = thenE;
+        }
+        void parseForeverStmt() {
+            const Location at = locOf(peek());
+            ++pos;  // forever
+            const int si = pushStmtPlaceholder(StmtKind::WhileStmt, at);
+            expectSymbol("{");
+            const int thenB = (int)out.stmts.size();
+            parseStmtList(StmtCtx{});
+            const int thenE = (int)out.stmts.size();
+            expectSymbol("}");
+            BasicValue bv;
+            bv.kind = BasicKind::Bool;
+            bv.type = "bool";
+            bv.boolValue = true;
+            const int cond = mkLiteral(bv, at);  // forever = 条件恒真的 while（无 break，仅函数内 ↑ 返回可出）
+            Stmt& st = out.stmts[(size_t)si];
+            st.cond = cond;
             st.thenBegin = thenB; st.thenEnd = thenE;
         }
         void parseSwitchStmt() {

@@ -193,6 +193,88 @@ print p.a
 import 面积 from p.q
 面积()
 '''}, ['main.rp'], 1, '不能单独 import')
+    # 全局作用域语句内 := 重声明（03 篇）：写已有外层格，与 = 同效，不建真全局/影子本地
+    case.run('user08-模块语句内冒号写外层格', {'main.rp':'''module p{ 
+    ↑ a=10
+    if 1==1{
+        a:=true
+    }else{
+        a=错误
+    }
+    print a
+}
+import p
+print p.a
+'''}, 'true\ntrue\n')
+    case.run('user09-模块语句内冒号else分支', {'main.rp':'''module p{ 
+    ↑ a=10
+    if 1==2{
+        a:=true
+    }else{
+        a=错误
+    }
+    print a
+}
+import p
+print p.a
+'''}, 'none\nnone\n')
+    case.run('user10-用户原例确定分支形', {'main.rp':'''module p{ 
+    ↑ 面积 {
+        a = 100
+    }
+
+    ↑ a=10
+
+    if 1=1{
+        a:=true
+    }else{
+        a=错误
+    }
+    print a
+}
+import p
+
+p.面积()
+print p.a
+'''}, 'true\ntrue\n')
+    # forever / 空条件 while（06 篇 6.7）
+    case.run('loop01-while空条件循环一次', {'main.rp':'''s=0
+while{
+ s=1
+}
+print s
+'''}, '1\n')
+    case.run('loop02-while空条件体内局部', {'main.rp':'''while{
+ x=5
+}
+print x
+'''}, 'none\n')
+    case.run('loop03-forever函数内返回退出', {'main.rp':'''f{
+ n=0
+ forever{
+  n=n+1
+  if n=3{
+   print n
+   ↑
+  }
+ }
+ print 9
+}
+f
+'''}, '3\n')
+    case.run('loop04-forever作函数名', {'main.rp':'''forever a ↓{
+ print a
+}
+forever(1)
+'''}, '1\n')
+    case.run('loop05-while空条件嵌套', {'main.rp':'''i=0
+while i<2{
+ while{
+  i=i+1
+ }
+}
+print i
+'''}, '2\n')
     # 禁令
     case('ban01-导入自己具名', {'a.rp':'module std{import std}\n'}, ['a.rp'], 1, '不能导入自己')
     case('ban02-导入自己子模块', {'a.rp':'module std{↑ module hello{import std.hello}}\n'}, ['a.rp'], 1, '不能导入自己')
