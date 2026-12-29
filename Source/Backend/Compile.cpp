@@ -7,6 +7,7 @@
 #include <llvm-c/IRReader.h>
 #include <llvm-c/Target.h>
 #include <llvm-c/TargetMachine.h>
+#include <llvm-c/Transforms/PassBuilder.h>
 
 #if defined(__ANDROID__)
 #include <android/api-level.h>
@@ -108,9 +109,8 @@ namespace rp::backend {
         if (cache.level != optLevel || cache.triple != triple || !cache.machine) {
             LLVMTargetRef target = nullptr;
             if (LLVMGetTargetFromTriple(triple.c_str(), &target, &message)) throw Failure("LLVM 不支持目标 " + triple + "：" + take(message));
-            // 级别由命令行 -O 选择（默认 -O0）：当前前端 IR 只有无参函数定义与调用，无算术、访存、
-            // 分支指令可优化，-O1 的 Less 级对 decl30000 实测比 None 慢约 3 倍且对象字节逐字节一致，
-            // 故默认不做重度优化；显式 -O1..-O3 按级映射生效。IR 扩展出可优化指令后须重测默认级别。
+            // 级别由命令行 -O 选择（默认 -O0 不跑优化管线，保编译速度）；-O1..-O3 在发射前跑
+            // PassBuilder 标准管线（mem2reg/SROA/内联/GVN/循环加载消除等），级别同时映射代码生成档。
             const LLVMCodeGenOptLevel levels[] = {LLVMCodeGenLevelNone, LLVMCodeGenLevelLess, LLVMCodeGenLevelDefault, LLVMCodeGenLevelAggressive};
             cache.machine = Owner<LLVMOpaqueTargetMachine, LLVMDisposeTargetMachine>(
                 LLVMCreateTargetMachine(target, triple.c_str(), "", "", levels[optLevel], LLVMRelocPIC, LLVMCodeModelDefault));
@@ -121,6 +121,14 @@ namespace rp::backend {
         }
         LLVMSetTarget(module.get(), triple.c_str());
         LLVMSetModuleDataLayout(module.get(), cache.layout.get());
+        if (optLevel > 0) {
+            const char* pipeline = optLevel == 1 ? "default<O1>" : optLevel == 2 ? "default<O2>" : "default<O3>";
+            LLVMPassBuilderOptionsRef passOptions = LLVMCreatePassBuilderOptions();
+            LLVMErrorRef error = LLVMRunPasses(module.get(), pipeline, cache.machine.get(), passOptions);
+            LLVMDisposePassBuilderOptions(passOptions);
+            if (error)
+                throw Failure("LLVM 优化管线失败：" + take(LLVMGetErrorMessage(error)));
+        }
         if (LLVMTargetMachineEmitToFile(cache.machine.get(), module.get(), const_cast<char*>(object.c_str()), LLVMObjectFile, &message)) {
             throw Failure("LLVM 编译失败：" + take(message));
         }

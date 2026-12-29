@@ -2993,7 +2993,7 @@ apply:
                 return callRt("binop", "i64 " + std::to_string(code) + ", %rp.Value " + a + ", %rp.Value " + b + ", i64 " + std::to_string(mode));
             }
             // 静态单成员 int-64 表达式的内联快路径：il/ih 合并为 i128 运算、结果回.pack；
-            // 溢出（超 i128）/除零分支回退 rt.binop，使大整数与动态路径语义逐字不变。
+            // 超 i128 整除/模与变量除数除零走回退块；加减乘超 i128 为模 2^128 回绕（与 rt.binop 一致）。
             bool isInt64TypeSet(int idx) const {
                 if (idx < 0 || idx >= (int)pf->exprs.size()) return false;
                 const std::vector<std::string>& ts = pf->exprs[(size_t)idx].typeSet;
@@ -3004,7 +3004,43 @@ apply:
                 const std::vector<std::string>& ts = pf->exprs[(size_t)idx].typeSet;
                 return ts.size() == 1 && ts[0] == "float-64";
             }
-            // float-64 单成员内联：字段 3 (double) 直接 fadd/fsub/fmul/fdiv 打包（tag=4）；
+            bool isStringTypeSet(int idx) const {
+                if (idx < 0 || idx >= (int)pf->exprs.size()) return false;
+                const std::vector<std::string>& ts = pf->exprs[(size_t)idx].typeSet;
+                return ts.size() == 1 && ts[0] == "string";
+            }
+            // string 单成员相加内联：malloc(总长)+两次 memcpy 打包（tag=5），与 rt.concat 本体一致，
+            // 免经 rt.binop 分发的调用；空串守卫逐字对齐 rt.concat（长度 0 不 memcpy）。
+            std::string fastStringConcat(const std::string& av, const std::string& bv) {
+                const std::string pa = fresh(), la = fresh(), pb = fresh(), lb = fresh(), tot = fresh(), buf = fresh();
+                line(pa + " = extractvalue %rp.Value " + av + ", 4");
+                line(la + " = extractvalue %rp.Value " + av + ", 5");
+                line(pb + " = extractvalue %rp.Value " + bv + ", 4");
+                line(lb + " = extractvalue %rp.Value " + bv + ", 5");
+                line(tot + " = add i64 " + la + ", " + lb);
+                line(buf + " = call ptr @malloc(i64 " + tot + ")");
+                const std::string Lca = fresh(), Lsa = fresh(), Lcb = fresh(), Ljoin = fresh(), za = fresh(), zb = fresh();
+                line(za + " = icmp eq i64 " + la + ", 0");
+                line("br i1 " + za + ", label " + Lsa + ", label " + Lca);
+                block(Lca.substr(1));
+                line("call ptr @memcpy(ptr " + buf + ", ptr " + pa + ", i64 " + la + ")");
+                line("br label " + Lsa);
+                block(Lsa.substr(1));
+                const std::string dst = fresh();
+                line(dst + " = getelementptr inbounds i8, ptr " + buf + ", i64 " + la);
+                line(zb + " = icmp eq i64 " + lb + ", 0");
+                line("br i1 " + zb + ", label " + Ljoin + ", label " + Lcb);
+                block(Lcb.substr(1));
+                line("call ptr @memcpy(ptr " + dst + ", ptr " + pb + ", i64 " + lb + ")");
+                line("br label " + Ljoin);
+                block(Ljoin.substr(1));
+                const std::string t0 = fresh(), t1 = fresh(), t2 = fresh();
+                line(t0 + " = insertvalue %rp.Value zeroinitializer, i64 5, 0");
+                line(t1 + " = insertvalue %rp.Value " + t0 + ", ptr " + buf + ", 4");
+                line(t2 + " = insertvalue %rp.Value " + t1 + ", i64 " + tot + ", 5");
+                return t2;
+            }
+            // float-64 单成员内联：字段 3 (double) 直接 fadd/fsub/fmul/fdiv 打包（tag=4）;
             // IEEE 语义与 rt.binop 浮点分支一致（除零得 inf/nan、溢出得 inf、-0.0 保留）。
             std::string fastFloatBinop(int code, const std::string& av, const std::string& bv) {
                 const char* iop = code == 0 ? "fadd" : code == 1 ? "fsub" : code == 2 ? "fmul" : "fdiv";
@@ -3078,14 +3114,7 @@ apply:
                         line(ahi + " = extractvalue %rp.Value " + av + ", 2");
                         line(asg + " = ashr i64 " + alo + ", 63");
                         line(aFit + " = icmp eq i64 " + ahi + ", " + asg);
-                        std::string good = aFit;
-                        if (cdiv == -1) {
-                            const std::string amin = fresh(), nbad = fresh(), g2 = fresh();
-                            line(amin + " = icmp eq i64 " + alo + ", -9223372036854775808");
-                            line(nbad + " = xor i1 " + amin + ", true");
-                            line(g2 + " = and i1 " + aFit + ", " + nbad);
-                            good = g2;
-                        }
+                        const std::string good = aFit;  // INT64_MIN//-1 由下方 select 修正，不进回退谓词
                         ob = fresh();
                         line(ob + " = xor i1 " + good + ", true");
                         const std::string r64 = fresh();
@@ -3103,7 +3132,17 @@ apply:
                         const std::string fbv = binopCall(code, av, bv);
                         line("br label " + Ljoin);
                         block(Lok.substr(1));
-                        const std::string okv = packInt64(r64);
+                        std::string okv;
+                        if (cdiv == -1 && code == 3) {
+                            // INT64_MIN//-1 = 2^63（超出 i64）：select 出 i128 结果打包
+                            const std::string amin = fresh(), rs = fresh(), r128v = fresh();
+                            line(amin + " = icmp eq i64 " + alo + ", -9223372036854775808");
+                            line(rs + " = sext i64 " + r64 + " to i128");
+                            line(r128v + " = select i1 " + amin + ", i128 9223372036854775808, i128 " + rs);
+                            okv = packInt128(r128v);
+                        } else {
+                            okv = packInt64(r64);
+                        }
                         line("br label " + Ljoin);
                         block(Ljoin.substr(1));
                         const std::string v = fresh();
@@ -3162,7 +3201,7 @@ apply:
                     line(ov64 + " = call { i64, i1 } @llvm." + intr + ".with.overflow.i64(i64 " + alo + ", i64 " + blo + ")");
                     line(r64 + " = extractvalue { i64, i1 } " + ov64 + ", 0");
                     line(ob64 + " = extractvalue { i64, i1 } " + ov64 + ", 1");
-                    const std::string LfitOk = fresh(), LfitBig = fresh(), Lok = fresh(), LbigOk = fresh(), Lfb = fresh();
+                    const std::string LfitOk = fresh(), LfitBig = fresh();
                     line("br i1 " + ob64 + ", label " + LfitBig + ", label " + LfitOk);
                     block(LfitOk.substr(1));
                     okvFit = packInt64(r64);
@@ -3174,25 +3213,17 @@ apply:
                     line(rB + " = " + iop + " i128 " + ax + ", " + bx);
                     okvFitBig = packInt128(rB);
                     line("br label " + Ljoin);
-                    // 不拟合路径：i128 溢出检查，溢出回退 rt.binop
+                    // 不拟合路径：i128 运算（模 2^128 回绕与 rt.binop 语义一致，无需回退调用）
                     block(Lbig.substr(1));
                     const std::string a128 = valToI128(av);
                     const std::string b128 = valToI128(bv);
-                    const std::string ov = fresh();
-                    line(ov + " = call { i128, i1 } @llvm." + intr + ".with.overflow.i128(i128 " + a128 + ", i128 " + b128 + ")");
-                    const std::string rBig = fresh(), obBig = fresh();
-                    line(rBig + " = extractvalue { i128, i1 } " + ov + ", 0");
-                    line(obBig + " = extractvalue { i128, i1 } " + ov + ", 1");
-                    line("br i1 " + obBig + ", label " + Lfb + ", label " + LbigOk);
-                    block(LbigOk.substr(1));
+                    const std::string rBig = fresh();
+                    line(rBig + " = " + iop + " i128 " + a128 + ", " + b128);
                     okvBig = packInt128(rBig);
-                    line("br label " + Ljoin);
-                    block(Lfb.substr(1));
-                    const std::string fbv = binopCall(code, av, bv);
                     line("br label " + Ljoin);
                     block(Ljoin.substr(1));
                     const std::string v = fresh();
-                    line(v + " = phi %rp.Value [ " + okvFit + ", " + LfitOk + " ], [ " + okvFitBig + ", " + LfitBig + " ], [ " + okvBig + ", " + LbigOk + " ], [ " + fbv + ", " + Lfb + " ]");
+                    line(v + " = phi %rp.Value [ " + okvFit + ", " + LfitOk + " ], [ " + okvFitBig + ", " + LfitBig + " ], [ " + okvBig + ", " + Lbig + " ]");
                     return v;
                 }
                 const std::string Lfb = fresh(), Lok = fresh(), Ljoin = fresh();
@@ -3479,8 +3510,9 @@ apply:
                 if (!hasB) return av;
                 const bool fastInt = e.b >= 0 && isInt64TypeSet(e.a) && isInt64TypeSet(e.b);
                 const bool fastFloat = e.b >= 0 && isFloat64TypeSet(e.a) && isFloat64TypeSet(e.b);
+                const bool fastString = e.b >= 0 && isStringTypeSet(e.a) && isStringTypeSet(e.b);
                 switch (op) {
-                    case BinOp::Add: return fastInt ? fastIntBinop(0, av, bv) : fastFloat ? fastFloatBinop(0, av, bv) : binopCall(0, av, bv);
+                    case BinOp::Add: return fastInt ? fastIntBinop(0, av, bv) : fastFloat ? fastFloatBinop(0, av, bv) : fastString ? fastStringConcat(av, bv) : binopCall(0, av, bv);
                     case BinOp::Sub: return fastInt ? fastIntBinop(1, av, bv) : fastFloat ? fastFloatBinop(1, av, bv) : binopCall(1, av, bv);
                     case BinOp::Mul: return fastInt ? fastIntBinop(2, av, bv) : fastFloat ? fastFloatBinop(2, av, bv) : binopCall(2, av, bv);
                     case BinOp::DivInt: return fastInt ? fastIntBinop(3, av, bv) : binopCall(3, av, bv);
