@@ -2972,6 +2972,19 @@ apply:
                         line(c + " = icmp eq i64 " + tg + ", 2");
                         return c;
                     }
+                    if (isBoolTypeSet(idx)) {
+                        // bool 值即标签本身（2 真 1 假），真值 = tag==2，与 rt.tobool 逐项一致
+                        const std::string tg = fresh(), c = fresh();
+                        line(tg + " = extractvalue %rp.Value " + v + ", 0");
+                        line(c + " = icmp eq i64 " + tg + ", 2");
+                        return c;
+                    }
+                    if (isFloat64TypeSet(idx)) {
+                        const std::string d = fresh(), c = fresh();
+                        line(d + " = extractvalue %rp.Value " + v + ", 3");
+                        line(c + " = fcmp une double " + d + ", 0.000000e+00");
+                        return c;
+                    }
                     if (isInt64TypeSet(idx)) {
                         const std::string lo = fresh(), hi = fresh(), u = fresh(), c = fresh();
                         line(lo + " = extractvalue %rp.Value " + v + ", 1");
@@ -2990,6 +3003,18 @@ apply:
                     if (e.kind == ExprKind::Compare) {
                         const std::string tg = fresh();
                         line(tg + " = extractvalue %rp.Value " + v + ", 0");
+                        return tg;
+                    }
+                    if (isBoolTypeSet(idx)) {
+                        const std::string tg = fresh();
+                        line(tg + " = extractvalue %rp.Value " + v + ", 0");
+                        return tg;
+                    }
+                    if (isFloat64TypeSet(idx)) {
+                        const std::string d = fresh(), nz = fresh(), tg = fresh();
+                        line(d + " = extractvalue %rp.Value " + v + ", 3");
+                        line(nz + " = fcmp une double " + d + ", 0.000000e+00");
+                        line(tg + " = select i1 " + nz + ", i64 2, i64 1");
                         return tg;
                     }
                     if (isInt64TypeSet(idx)) {
@@ -3033,6 +3058,23 @@ apply:
                 if (idx < 0 || idx >= (int)pf->exprs.size()) return false;
                 const std::vector<std::string>& ts = pf->exprs[(size_t)idx].typeSet;
                 return ts.size() == 1 && ts[0] == "string";
+            }
+            bool isBytesTypeSet(int idx) const {
+                if (idx < 0 || idx >= (int)pf->exprs.size()) return false;
+                const std::vector<std::string>& ts = pf->exprs[(size_t)idx].typeSet;
+                return ts.size() == 1 && ts[0] == "bytes";
+            }
+            bool isBoolTypeSet(int idx) const {
+                if (idx < 0 || idx >= (int)pf->exprs.size()) return false;
+                const std::vector<std::string>& ts = pf->exprs[(size_t)idx].typeSet;
+                return ts.size() == 1 && ts[0] == "bool";
+            }
+            // rt.cmp 的 ord 口径（-1/0/1）落比较码：0 等 1 不等 2 小于 3 大于 4 小于等于 5 大于等于
+            std::string cmpFromOrd(int code, const std::string& ord) {
+                const char* pred = code == 0 ? "eq" : code == 1 ? "ne" : code == 2 ? "slt" : code == 3 ? "sgt" : code == 4 ? "sle" : "sge";
+                const std::string t = fresh();
+                line(t + " = icmp " + pred + " i64 " + ord + ", 0");
+                return t;
             }
             // string 单成员相加内联：malloc(总长)+两次 memcpy 打包（tag=5），与 rt.concat 本体一致，
             // 免经 rt.binop 分发的调用；空串守卫逐字对齐 rt.concat（长度 0 不 memcpy）。
@@ -3462,6 +3504,42 @@ apply:
                         line(blo2 + " = extractvalue %rp.Value " + vals[i + 1] + ", 1");
                         t = fresh();
                         line(t + " = icmp " + pred + " i64 " + alo2 + ", " + blo2);
+                    } else if (isFloat64TypeSet(e.args[i]) && isFloat64TypeSet(e.args[i + 1])) {
+                        // float-64 直算：fcmp 出 ord 再落码，与 rt.cmp 浮点路（含 NaN）逐项一致
+                        const std::string ad = fresh(), bd = fresh(), flt = fresh(), feq = fresh();
+                        const std::string o1 = fresh(), ord = fresh();
+                        line(ad + " = extractvalue %rp.Value " + vals[i] + ", 3");
+                        line(bd + " = extractvalue %rp.Value " + vals[i + 1] + ", 3");
+                        line(flt + " = fcmp olt double " + ad + ", " + bd);
+                        line(feq + " = fcmp oeq double " + ad + ", " + bd);
+                        line(o1 + " = select i1 " + flt + ", i64 -1, i64 1");
+                        line(ord + " = select i1 " + feq + ", i64 0, i64 " + o1);
+                        t = cmpFromOrd(code, ord);
+                    } else if ((isStringTypeSet(e.args[i]) && isStringTypeSet(e.args[i + 1])) ||
+                               (isBytesTypeSet(e.args[i]) && isBytesTypeSet(e.args[i + 1]))) {
+                        // string/bytes 直算：minlen memcmp + 长度破平，与 rt.cmp strpath 逐项一致
+                        const std::string pa = fresh(), pb = fresh(), la = fresh(), lb = fresh();
+                        const std::string lalt = fresh(), minlen = fresh(), m = fresh();
+                        const std::string meq = fresh(), mneg = fresh(), leneq = fresh();
+                        const std::string slt = fresh(), seq = fresh(), o1 = fresh(), ord = fresh();
+                        line(pa + " = extractvalue %rp.Value " + vals[i] + ", 4");
+                        line(pb + " = extractvalue %rp.Value " + vals[i + 1] + ", 4");
+                        line(la + " = extractvalue %rp.Value " + vals[i] + ", 5");
+                        line(lb + " = extractvalue %rp.Value " + vals[i + 1] + ", 5");
+                        line(lalt + " = icmp ult i64 " + la + ", " + lb);
+                        line(minlen + " = select i1 " + lalt + ", i64 " + la + ", i64 " + lb);
+                        line(m + " = call i32 @memcmp(ptr " + pa + ", ptr " + pb + ", i64 " + minlen + ")");
+                        line(meq + " = icmp eq i32 " + m + ", 0");
+                        line(mneg + " = icmp slt i32 " + m + ", 0");
+                        line(leneq + " = icmp eq i64 " + la + ", " + lb);
+                        const std::string t1 = fresh(), t2 = fresh();
+                        line(t1 + " = and i1 " + meq + ", " + lalt);
+                        line(slt + " = or i1 " + mneg + ", " + t1);
+                        line(seq + " = and i1 " + meq + ", " + leneq);
+                        line(o1 + " = select i1 " + slt + ", i64 -1, i64 1");
+                        line(ord + " = select i1 " + seq + ", i64 0, i64 " + o1);
+                        (void)t2;
+                        t = cmpFromOrd(code, ord);
                     } else {
                         t = fresh();
                         line(t + " = call i1 @rp.rt.cmp(i64 " + std::to_string(code) + ", %rp.Value " + vals[i] +
@@ -3629,10 +3707,20 @@ apply:
                         }
                         return callRt("typename", "%rp.Value " + A(0));
                     }
-                    if (last == "len") return callRt("len", "%rp.Value " + A(0));
+                    if (last == "len") {
+                        const int ai0 = e.args.empty() ? -1 : e.args[0];
+                        if (isStringTypeSet(ai0) || isBytesTypeSet(ai0)) {
+                            // 静态 string/bytes：长度恒在字段 5（rt.len 本体除数值归零外即取字段 5）
+                            const std::string ln = fresh();
+                            line(ln + " = extractvalue %rp.Value " + A(0) + ", 5");
+                            return packInt64(ln);
+                        }
+                        if (isInt64TypeSet(ai0) || isFloat64TypeSet(ai0)) return packInt64("0");
+                        return callRt("len", "%rp.Value " + A(0));
+                    }
                     if (last == "number") return callRt("number", "%rp.Value " + A(0));
                     if (last == "bytes") return callRt("bytesconv", "%rp.Value " + A(0));
-                    if (last == "bool") return callRt("tobool", "%rp.Value " + A(0));
+                    if (last == "bool") return boolFromCond(truthyExpr(e.args.empty() ? -1 : e.args[0], A(0)));
                     if (last == "chr") return callRt("chr", "%rp.Value " + A(0));
                     if (last == "ord") return callRt("ord", "%rp.Value " + A(0));
                     if (last == "hex") return callRt("tobase", "%rp.Value " + A(0) + ", i64 16");

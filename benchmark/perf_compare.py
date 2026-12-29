@@ -89,6 +89,38 @@ CASES = {
         'void work(){ long long n=2000000; GI=0LL; while(n>0){ n-=1; GI=std::get<long long>(GI)+1; VSINK=std::get<long long>(GI); } }\n'
         'int main(){\n work();\n std::printf("%lld\\n",std::get<long long>(GI)); return 0;}\n',
     ),
+    # len() 循环：s 按奇偶在两种长度间覆写，每轮 c+=len(s)（静态 string 长度直取字段 5）
+    "len_loop": (
+        's="abcdefghij"\nn=2000000\nc=0\nwhile n>0{\nif n%2==0{\ns="abcdefghij"\n}else{\ns="abcde"\n}\nc=c+len(s)\nn=n-1\n}\nprint c\n',
+        '#include <string>\n#include <cstdio>\nint main(){\n std::string s="abcdefghij"; long long n=2000000,c=0;\n while(n>0){ if(n%2==0) s="abcdefghij"; else s="abcde"; c+=(long long)s.size(); n-=1; }\n std::printf("%lld\\n",c); return 0;}\n',
+        '#include <variant>\n#include <string>\n#include <cstdio>\n'
+        'std::variant<long long,std::string> GS4;\n'
+        'int main(){\n GS4=std::string("abcdefghij"); long long n=2000000,c=0;\n'
+        ' while(n>0){ if(n%2==0) GS4=std::string("abcdefghij"); else GS4=std::string("abcde"); c+=(long long)std::get<std::string>(GS4).size(); n-=1; }\n'
+        ' std::printf("%lld\\n",c); return 0;}\n',
+    ),
+    # 字符串相等变化：t 按奇偶在 "abc"/"abd" 间覆写，s==t 计数（静态 string 直算 memcmp）
+    "streq_change": (
+        's="abc"\nt="abc"\nn=2000000\nc=0\nwhile n>0{\nif n%2==0{\nt="abc"\n}else{\nt="abd"\n}\nif s==t{\nc=c+1\n}\nn=n-1\n}\nprint c\n',
+        '#include <string>\n#include <cstdio>\nint main(){\n std::string s="abc",t="abc"; long long n=2000000,c=0;\n while(n>0){ if(n%2==0) t="abc"; else t="abd"; if(s==t) c+=1; n-=1; }\n std::printf("%lld\\n",c); return 0;}\n',
+        '#include <variant>\n#include <string>\n#include <cstdio>\n'
+        'std::variant<long long,std::string> GS5, GT5;\n'
+        'int main(){\n GS5=std::string("abc"); GT5=std::string("abc"); long long n=2000000,c=0;\n'
+        ' while(n>0){ if(n%2==0) GT5=std::string("abc"); else GT5=std::string("abd"); if(std::get<std::string>(GS5)==std::get<std::string>(GT5)) c+=1; n-=1; }\n'
+        ' std::printf("%lld\\n",c); return 0;}\n',
+    ),
+    # 浮点比较循环：x 累加后与常量比较计数（静态 float-64 fcmp 直算）
+    "float_cmp_loop": (
+        'x=0.0\nn=2000000\nc=0\nwhile n>0{\nx=x+0.5\nif x<1000000.0{\nc=c+1\n}\nn=n-1\n}\nprint c\n',
+        '#include <cstdio>\nint main(){\n double x=0; long long n=2000000,c=0;\n while(n>0){ x+=0.5; if(x<1000000.0) c+=1; n-=1; }\n std::printf("%lld\\n",c); return 0;}\n',
+        None,
+    ),
+    # bool 条件循环：b 在真假间翻转，if b&&true 计数（静态 bool 真值直取标签）
+    "bool_loop": (
+        'b=true\nn=2000000\nc=0\nwhile n>0{\nif b&&true{\nc=c+1\nb=false\n}else{\nb=true\n}\nn=n-1\n}\nprint c\n',
+        '#include <cstdio>\nint main(){\n bool b=true; long long n=2000000,c=0;\n while(n>0){ if(b&&true){ c+=1; b=false; } else b=true; n-=1; }\n std::printf("%lld\\n",c); return 0;}\n',
+        None,
+    ),
     # 浮点累加（1.5/0.25 为二进制精确分数，和恒精确，打印口径 %.1f 对齐）
     "float_loop": (
         'x=0.0\ns=0.0\nn=1000000\nwhile n>0{\ns=s+1.5\nx=x+0.25\nn=n-1\n}\nprint s\nprint x\n',

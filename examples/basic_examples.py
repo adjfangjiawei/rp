@@ -178,6 +178,18 @@ so_case('bool-ops-inline', files, args, expect_values([
 files, args = one_module('module M{↑a:="x"=="x"\n↑b:=("x"=="y")}\n')
 so_case('str-eq-cells', files, args, expect_values([
     (true_sym('M', 'a'), {'tag': 2}), (true_sym('M', 'b'), {'tag': 1})]))
+files, args = one_module('module M{↑m:="abcd"\n↑a:=len(m)+2\n↑b:=len("xy")}\n')
+so_case('ln-var', files, args, expect_values([
+    (true_sym('M', 'a'), {'tag': 3, 'int': 6}), (true_sym('M', 'b'), {'tag': 3, 'int': 2})]))
+files, args = one_module('module M{↑m:=1.5\n↑a:=m<2.0\n↑b:=m>=1.5\n↑c:=m==2.5}\n')
+so_case('fc-cmp', files, args, expect_values([
+    (true_sym('M', 'a'), {'tag': 2}), (true_sym('M', 'b'), {'tag': 2}), (true_sym('M', 'c'), {'tag': 1})]))
+files, args = one_module('module M{↑m:="abc"\n↑n:="abd"\n↑a:=m<n\n↑b:=m==n\n↑c:=m>=n}\n')
+so_case('sq-var', files, args, expect_values([
+    (true_sym('M', 'a'), {'tag': 2}), (true_sym('M', 'b'), {'tag': 1}), (true_sym('M', 'c'), {'tag': 1})]))
+files, args = one_module('module M{↑a:=bool(0.0)\n↑b:=bool(2.5)\n↑c:=bool(0)}\n')
+so_case('bt-conv', files, args, expect_values([
+    (true_sym('M', 'a'), {'tag': 1}), (true_sym('M', 'b'), {'tag': 2}), (true_sym('M', 'c'), {'tag': 1})]))
 
 files, args = one_module('module M{↑a:="第一行\n第二行"}\n')
 so_case('string-multiline', files, args,
