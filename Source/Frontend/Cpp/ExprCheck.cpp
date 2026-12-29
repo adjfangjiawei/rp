@@ -221,6 +221,18 @@ namespace rp::modules {
             return arithPair(op, ta, tb);
         }
 
+        // 单名变量是否栈上绑定（第 8 篇栈纪律）：局部/参数/循环与初始化局部、块变量单元。
+        // 模块真全局/专有全局单元与导入别名（bindRec>=0，落源全局格）不算栈上。
+        bool isStackNameVar(const Expr& e) {
+            if (e.kind != ExprKind::Name || e.parts.size() != 1 || e.bindModule || e.bindFuncOnly || e.bindRec >= 0)
+                return false;
+            switch (e.bindKind) {
+                case VarBinding::Local: case VarBinding::Param: case VarBinding::LoopLocal:
+                case VarBinding::InitLocal: case VarBinding::BlockGlobal: return true;
+                default: return false;
+            }
+        }
+
     }  // namespace
 
     void System::checkExpressions() {
@@ -1248,6 +1260,13 @@ namespace rp::modules {
                     }
                     if (e.b < 0) { result = la; checkLitOverflow(e, op, le, nullptr, result); break; }   // 无右操作数：移位/移除末尾，结果类型即左类型
                     const TypeSet rb = checkExpr(pf, e.b, env, fid, true);
+                    if (op == BinOpX::Append && le && isStackNameVar(*le)) {
+                        for (const std::string& m : la) {
+                            const TKind tk = parseTypeName(m).kind;
+                            if (tk == TKind::String || tk == TKind::Bytes || tk == TKind::Tuple)
+                                throw Error(e.location, "栈上变量不能进行变长操作: '" + le->parts[0] + "'（第 8 篇）");
+                        }
+                    }
                     if ((op == BinOpX::DivR || op == BinOpX::DivI || op == BinOpX::Mod) && re && isLiteralZero(*re))
                         throw Error(re->location, "除数为 0");
                     if ((op == BinOpX::ShL || op == BinOpX::ShR) && re && re->kind == ExprKind::Literal &&
@@ -1295,6 +1314,20 @@ namespace rp::modules {
                         const char ch = (b2 == 0x86 && b3 == 0x91) ? 'u' : 'd';
                         if (!groups.empty() && groups.back().first == ch) groups.back().second++;
                         else groups.emplace_back(ch, 1);
+                    }
+                    // 第 8 篇通则：栈上变量不能进行变长操作。↑ 段恒写回左操作数（与语句/表达式位置
+                    // 无关）：单名栈上变量被 ↑ 段写回、且变量类型含字符串/bytes 时编译期报错。
+                    // 字面量/临时值左操作数、定长数值变量、重赋值覆盖均不受影响。
+                    if (leftE && isStackNameVar(*leftE)) {
+                        bool grow = false;
+                        for (const auto& g : groups) if (g.first == 'u') grow = true;
+                        bool varLen = false;
+                        for (const std::string& m : cur) {
+                            const TKind tk = parseTypeName(m).kind;
+                            if (tk == TKind::String || tk == TKind::Bytes) varLen = true;
+                        }
+                        if (grow && varLen)
+                            throw Error(e.location, "栈上变量不能进行变长操作: '" + leftE->parts[0] + "'（第 8 篇）");
                     }
                     for (const auto& [ch, k] : groups) {
                         if (now.empty()) break;

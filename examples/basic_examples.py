@@ -127,6 +127,14 @@ for name, lit, want in [
 # ---- 字符串与字节 ----
 files, args = one_module('module M{↑a:="hé\\n"}\n')
 so_case('string-escape', files, args, expect_values([(true_sym('M', 'a'), {'tag': 5, 'text': 'hé\n'.encode()})]))
+so_case('string-lit-up-append', *one_module('module M{↑a:="hello"↑5}\n'),
+        expect_values([(true_sym('M', 'a'), {'tag': 5, 'text': b'hellohellohellohellohellohello'})]))
+
+# 第 8 篇通则：栈上变量不能进行变长操作（单名变量被原地写回变长 -> 编译期报错；
+# 字面量/临时值 ↑ 与常规定长、重赋值覆盖不受影响）
+scan_case('var-lengthen-stmt-err', {'m.rp': 'a="ab"\na↑\nprint a\n'}, ['m.rp'], 1, '栈上变量不能进行变长操作')
+scan_case('var-lengthen-expr-err', {'m.rp': 'a="ab"\nprint a↑3\n'}, ['m.rp'], 1, '栈上变量不能进行变长操作')
+scan_case('var-append-err', {'m.rp': 'a="x"\na←←←"y"\nprint a\n'}, ['m.rp'], 1, '栈上变量不能进行变长操作')
 
 files, args = one_module('module M{↑a:="第一行\n第二行"}\n')
 so_case('string-multiline', files, args,
