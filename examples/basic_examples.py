@@ -135,30 +135,28 @@ so_case('string-lit-up-append', *one_module('module M{↑a:="hello"↑5}\n'),
 scan_case('var-lengthen-stmt-err', {'m.rp': 'a="ab"\na↑\nprint a\n'}, ['m.rp'], 1, '栈上变量不能进行变长操作')
 scan_case('var-lengthen-expr-err', {'m.rp': 'a="ab"\nprint a↑3\n'}, ['m.rp'], 1, '栈上变量不能进行变长操作')
 scan_case('var-append-err', {'m.rp': 'a="x"\na←←←"y"\nprint a\n'}, ['m.rp'], 1, '栈上变量不能进行变长操作')
+scan_case('var-selfconcat-err', {'m.rp': 'a="x"\na=a+"y"\nprint a\n'}, ['m.rp'], 1, '栈上变量不能进行变长操作')
+scan_case('var-selfconcat-self-err', {'m.rp': 'a="x"\na=a+a\nprint a\n'}, ['m.rp'], 1, '栈上变量不能进行变长操作')
 
-# ---- int-64 内联快路径（Codegen fastIntBinop）：i64 溢出落 i128、除零/INT64_MIN 除 -1 回退运行时，
-#      常量除数特化与变量除数通用路径结果须逐字一致（含负被除数截断语义）----
+# ---- int-64 静态直算（Codegen fastIntBinop）：溢出静默回绕、类型不升（02 篇"溢出时静默"），
+#      运行期零检查（实现原则三/九）。变量除零与 INT64_MIN 除 -1 为未定义行为（硬件指令决定，
+#      同 C++），不可测、不设期望----
 files, args = one_module('module M{↑m:=9223372036854775807\n↑a:=m+1}\n')
-so_case('fp-add-ovf', files, args, expect_values([(true_sym('M', 'a'), {'tag': 3, 'int': 9223372036854775808})]))
+so_case('fp-add-ovf', files, args, expect_values([(true_sym('M', 'a'), {'tag': 3, 'int': -9223372036854775808})]))
 files, args = one_module('module M{↑m:=9223372036854775807\n↑a:=m*2}\n')
-so_case('fp-mul-ovf', files, args, expect_values([(true_sym('M', 'a'), {'tag': 3, 'int': 18446744073709551614})]))
+so_case('fp-mul-ovf', files, args, expect_values([(true_sym('M', 'a'), {'tag': 3, 'int': -2})]))
 files, args = one_module('module M{↑m:=-9223372036854775807\n↑a:=m-2}\n')
-so_case('fp-sub-ovf', files, args, expect_values([(true_sym('M', 'a'), {'tag': 3, 'int': -9223372036854775809})]))
+so_case('fp-sub-ovf', files, args, expect_values([(true_sym('M', 'a'), {'tag': 3, 'int': 9223372036854775807})]))
 files, args = one_module('module M{↑m:=4611686018427387904\n↑n:=m*4\n↑a:=n//3\n↑b:=n%3}\n')
 so_case('fp-divmod-big', files, args, expect_values([
-    (true_sym('M', 'a'), {'tag': 3, 'int': 6148914691236517205}), (true_sym('M', 'b'), {'tag': 3, 'int': 1})]))
-files, args = one_module('module M{↑z:=0\n↑a:=7//z\n↑b:=7%z}\n')
-so_case('fp-divzero', files, args, expect_values([
     (true_sym('M', 'a'), {'tag': 3, 'int': 0}), (true_sym('M', 'b'), {'tag': 3, 'int': 0})]))
-files, args = one_module('module M{↑m:=-9223372036854775807\n↑n:=m-1\n↑a:=n//-1\n↑b:=n%-1}\n')
-so_case('fp-mindiv-neg1', files, args, expect_values([
-    (true_sym('M', 'a'), {'tag': 3, 'int': 9223372036854775808}), (true_sym('M', 'b'), {'tag': 3, 'int': 0})]))
+# （变量除零 z 与 INT64_MIN 除 -1：未定义行为，不设期望。）
 files, args = one_module('module M{↑m:=0-100\n↑a:=m%7\n↑b:=m//7}\n')
 so_case('fp-constmod-neg', files, args, expect_values([
     (true_sym('M', 'a'), {'tag': 3, 'int': -2}), (true_sym('M', 'b'), {'tag': 3, 'int': -14})]))
 files, args = one_module('module M{↑m:=9223372036854775807\n↑a:=m+1\n↑t:=type(m+1)}\n')
 so_case('fp-type-after', files, args, expect_values([
-    (true_sym('M', 'a'), {'tag': 3, 'int': 9223372036854775808}), (true_sym('M', 't'), {'tag': 5, 'text': b'int-64'})]))
+    (true_sym('M', 'a'), {'tag': 3, 'int': -9223372036854775808}), (true_sym('M', 't'), {'tag': 5, 'text': b'int-64'})]))
 
 # ---- float-64 内联快路径（Codegen fastFloatBinop）与 string 拼接内联、布尔运算内联真值 ----
 files, args = one_module('module M{↑m:=1.5\n↑a:=m+2.25}\n')

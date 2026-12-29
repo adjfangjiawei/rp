@@ -37,12 +37,8 @@ CASES = {
         ' while(n>0){ n-=1; if(n%2==0) GA=std::string("hello"); else GA=1LL; s+=1; }\n'
         ' std::printf("%lld\\n%s\\n",s,std::holds_alternative<std::string>(GA)?"string":"int-64"); return 0;}\n',
     ),
-    # 字符串覆写构建：s=s+"x"（与 C++ s=s+"x" 同为整串复制语义；规模受 rp 旧串暂存内存限制）
-    "str_build": (
-        's=""\nn=8000\nwhile n>0{\ns=s+"x"\nn=n-1\n}\nprint len(s)\n',
-        '#include <string>\n#include <cstdio>\nint main(){\n std::string s; long long n=8000;\n while(n>0){ s=s+"x"; n-=1; }\n std::printf("%zu\\n",s.size()); return 0;}\n',
-        None,
-    ),
+    # （原 str_build 形态 s=s+"x" 违反第 8 篇变长写回通则，编译期报错，删除；合法字符串构建已由
+    # str_repeat_temp 与 sc-concat 覆盖。）
     # 字面量重复临时值覆写：s="ab"↑3（共 4 份）
     "str_repeat_temp": (
         's="?"\nn=1000000\nwhile n>0{\ns="ab"↑3\nn=n-1\n}\nprint len(s)\n',

@@ -1696,6 +1696,47 @@ namespace rp::modules {
                     break;
             }
             if (vs.clearValue) vset = setOf1("none");
+            // 第 8 篇通则补形态：把自拼接结果写回同一栈上单名变量（s=s+"x"）与 ↑/←←← 写回同罪，
+            // 编译期报错。只读参加拼接（print s+"x"）或写回收别的变量（t=s+"x"）不拦——那是实现
+            // 问题，前提是运行期不因此给栈上变量本身带来额外开销（08 篇"对栈上变量做拼接"）。
+            if (vs.valueKind == VarValueKind::Expr && vs.exprIndex >= 0 && !vs.clearValue &&
+                vs.lhsParts.size() == 1 &&
+                (vs.binding == VarBinding::Local || vs.binding == VarBinding::Param ||
+                 vs.binding == VarBinding::LoopLocal || vs.binding == VarBinding::InitLocal ||
+                 vs.binding == VarBinding::BlockGlobal)) {
+                bool varLen = false;
+                for (const std::string& m : vset) {
+                    const TKind tk = parseTypeName(m).kind;
+                    if (tk == TKind::String || tk == TKind::Bytes) varLen = true;
+                }
+                const std::string tkey = keyOfVarLhs(vs, fid);
+                if (!varLen && !tkey.empty()) {
+                    if (const auto tv = chainTypeOf(env, tkey)) {
+                        const TKind tk = parseTypeName(*tv).kind;
+                        if (tk == TKind::String || tk == TKind::Bytes) varLen = true;
+                    }
+                }
+                if (varLen && !tkey.empty()) {
+                    bool hit = false;
+                    std::vector<std::pair<int, bool>> work;
+                    work.emplace_back(vs.exprIndex, false);
+                    while (!work.empty() && !hit) {
+                        const auto [idx, underAdd] = work.back();
+                        work.pop_back();
+                        if (idx < 0 || idx >= (int)pf.exprs.size()) continue;
+                        const Expr& cur = pf.exprs[(size_t)idx];
+                        if (underAdd && cur.kind == ExprKind::Name && keyOfExpr(cur, fid) == tkey) { hit = true; break; }
+                        const bool childAdd = underAdd ||
+                            (cur.kind == ExprKind::Binary && (BinOp)cur.op == BinOp::Add);
+                        if (cur.a >= 0) work.emplace_back(cur.a, childAdd);
+                        if (cur.b >= 0) work.emplace_back(cur.b, childAdd);
+                        for (const int ai : cur.args) work.emplace_back(ai, childAdd);
+                    }
+                    if (hit)
+                        throw Error(pf.exprs[(size_t)vs.exprIndex].location,
+                                    "栈上变量不能进行变长操作: '" + vs.name + "'（第 8 篇）");
+                }
+            }
             if (vs.form == VarForm::ImportBind || vs.form == VarForm::ExternDecl) return;
             const std::string key = keyOfVarLhs(vs, fid);
             if (!key.empty() && vs.binding == VarBinding::TrueGlobal) {
