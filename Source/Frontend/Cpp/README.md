@@ -78,6 +78,8 @@ Parser 一律拒绝；函数体内非定义/调用/变量内容只按括号配�
   必须迭代实现、不得按链深递归）。每例独立子目录与冷 `RP_MODULE_CACHE`，以 `--scan` 或编译执行断言。
 - 周期性缩放/热点场景在 `benchmark/bench_fn.py`：`python3 bench_fn.py <label> [子串过滤]`，
   结果写同目录 `results-<label>.jsonl`；场景与缓存均在本仓库内（`benchmark/_bench/`、`examples/_out/`），用后删除、勿堆积。
+- IR 调试：环境变量 `RP_DUMP_IR=<路径>` 让 rpc 把每个模块发射的最终 IR 写到该路径
+  （Codegen.cpp `moduleIr` 的调试钩子）；未设置时只多一次 getenv 检查。
 
 ## 未来工作落点（按类型分开，勿混入声明层职责）
 

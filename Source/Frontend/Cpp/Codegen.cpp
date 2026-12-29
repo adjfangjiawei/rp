@@ -87,7 +87,11 @@ namespace rp::cli {
             char buf[64];
             std::snprintf(buf, sizeof(buf), "%.17g", v);
             std::string out = buf;
-            if (out.find_first_of(".eE") == std::string::npos && out != "inf" && out != "-inf" && out != "nan" && out != "-nan") out += ".0";
+            if (out.find('.') == std::string::npos) {
+                const size_t ep = out.find_first_of("eE");
+                if (ep != std::string::npos) out.insert(ep, ".0");
+                else if (out != "inf" && out != "-inf" && out != "nan" && out != "-nan") out += ".0";
+            }
             return out;
         }
         bool splitI128Text(const std::string& text, uint64_t& lo, uint64_t& hi) {
@@ -156,6 +160,8 @@ declare void @rp.rt.bytes_set(ptr, %rp.Value, %rp.Value)
 @.rp.s.tn.tuple = private constant [5 x i8] c"tuple"
 @.rp.s.fmt.g = private constant [5 x i8] c"%.*g\00"
 @.rp.s.fmt.g2 = private constant [3 x i8] c"%g\00"
+@.rp.s.fmt.g15 = private constant [6 x i8] c"%.15g\00"
+@.rp.s.fmt.g17 = private constant [6 x i8] c"%.17g\00"
 @.rp.s.fmt.d = private constant [3 x i8] c"%d\00"
 @.rp.s.space = private constant [1 x i8] c" "
 @.rp.s.nl = private constant [1 x i8] c"\0A"
@@ -638,9 +644,53 @@ iret:
   %ilen = phi i64 [ %dlen, %iposblk ], [ %dlen2, %inegblk ]
   br label %fret
 blkfloat:
-  %fm = getelementptr inbounds [3 x i8], ptr @.rp.s.fmt.g2, i64 0, i64 0
-  %nf32 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr %buf, i64 %cap, ptr %fm, double %u)
-  %nfl = sext i32 %nf32 to i64
+  %fm15 = getelementptr inbounds [6 x i8], ptr @.rp.s.fmt.g15, i64 0, i64 0
+  %n1 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr %buf, i64 %cap, ptr %fm15, double %u)
+  %back1 = call double @strtod(ptr %buf, ptr null)
+  %same1 = fcmp oeq double %back1, %u
+  %n1x = sext i32 %n1 to i64
+  br i1 %same1, label %fscan, label %fredo
+fredo:
+  %fm17 = getelementptr inbounds [6 x i8], ptr @.rp.s.fmt.g17, i64 0, i64 0
+  %n2 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr %buf, i64 %cap, ptr %fm17, double %u)
+  %n2x = sext i32 %n2 to i64
+  br label %fscan
+fscan:
+  %fn = phi i64 [ %n1x, %blkfloat ], [ %n2x, %fredo ]
+  br label %fsloop
+fsloop:
+  %fi = phi i64 [ 0, %fscan ], [ %fi2, %fsbody ]
+  %ffound = phi i1 [ false, %fscan ], [ %ffound2, %fsbody ]
+  %fdone1 = icmp sge i64 %fi, %fn
+  br i1 %fdone1, label %fsdone, label %fsbody
+fsbody:
+  %fep = getelementptr inbounds i8, ptr %buf, i64 %fi
+  %fch = load i8, ptr %fep
+  %fisdot = icmp eq i8 %fch, 46
+  %fise = icmp eq i8 %fch, 101
+  %fisE = icmp eq i8 %fch, 69
+  %fisn = icmp eq i8 %fch, 110
+  %fisi = icmp eq i8 %fch, 105
+  %ff1 = or i1 %fisdot, %fise
+  %ff2 = or i1 %fisE, %fisn
+  %ff3 = or i1 %ff1, %ff2
+  %ff4 = or i1 %ff3, %fisi
+  %ffound2 = or i1 %ffound, %ff4
+  %fi2 = add i64 %fi, 1
+  br label %fsloop
+fsdone:
+  %ffoundf = phi i1 [ %ffound, %fsloop ]
+  br i1 %ffoundf, label %fdone, label %fappend
+fappend:
+  %fpd = getelementptr inbounds i8, ptr %buf, i64 %fn
+  store i8 46, ptr %fpd
+  %fn1 = add i64 %fn, 1
+  %fpz = getelementptr inbounds i8, ptr %buf, i64 %fn1
+  store i8 48, ptr %fpz
+  %nfin = add i64 %fn, 2
+  br label %fdone
+fdone:
+  %nfinf = phi i64 [ %fn, %fsdone ], [ %nfin, %fappend ]
   br label %fret
 blkstr:
   %sz = icmp eq i64 %len, 0
@@ -729,7 +779,7 @@ tdoneblk:
   %tusedf = phi i64 [ %tused, %tloop ]
   br label %fret
 fret:
-  %flen = phi i64 [ 4, %blknone ], [ 5, %blkfalse ], [ 4, %blktrue ], [ %ilen, %iret ], [ %nfl, %blkfloat ], [ %slen, %strret ], [ %btot, %bdoneblk ], [ %tusedf, %tdoneblk ]
+  %flen = phi i64 [ 4, %blknone ], [ 5, %blkfalse ], [ 4, %blktrue ], [ %ilen, %iret ], [ %nfinf, %fdone ], [ %slen, %strret ], [ %btot, %bdoneblk ], [ %tusedf, %tdoneblk ]
   ret i64 %flen
 }
 
@@ -755,9 +805,22 @@ define private %rp.Value @rp.rt.str(%rp.Value %v) {
 entry:
   %tag = extractvalue %rp.Value %v, 0
   %is5 = icmp eq i64 %tag, 5
-  br i1 %is5, label %asis, label %fmt
+  br i1 %is5, label %asis, label %chk6
 asis:
   ret %rp.Value %v
+chk6:
+  %is6 = icmp eq i64 %tag, 6
+  br i1 %is6, label %chkutf, label %fmt
+chkutf:
+  %p6 = extractvalue %rp.Value %v, 4
+  %l6 = extractvalue %rp.Value %v, 5
+  %oku = call i1 @rp.rt.validutf8(ptr %p6, i64 %l6)
+  br i1 %oku, label %ret6, label %bad6
+ret6:
+  %nv6 = insertvalue %rp.Value %v, i64 5, 0
+  ret %rp.Value %nv6
+bad6:
+  ret %rp.Value zeroinitializer
 fmt:
   %sz = call i64 @rp.rt.estimate(%rp.Value %v)
   %tot = add i64 %sz, 64
@@ -899,6 +962,193 @@ fin:
   ret i128 %accf
 }
 
+define private %rp.Value @rp.rt.strshift(%rp.Value %v, i64 %k0, i64 %dir) {
+entry:
+  %p = extractvalue %rp.Value %v, 4
+  %len = extractvalue %rp.Value %v, 5
+  %kneg = icmp slt i64 %k0, 0
+  %k1 = select i1 %kneg, i64 0, i64 %k0
+  %kbig = icmp sgt i64 %k1, %len
+  %k = select i1 %kbig, i64 %len, i64 %k1
+  %isright = icmp eq i64 %dir, 1
+  br i1 %isright, label %right, label %left
+left:
+  br label %lwalk
+lwalk:
+  %off = phi i64 [ 0, %left ], [ %offc, %lbody ]
+  %lrem = phi i64 [ %k, %left ], [ %lrem2, %lbody ]
+  %lstop = icmp eq i64 %lrem, 0
+  %latend = icmp sge i64 %off, %len
+  %ldone = or i1 %lstop, %latend
+  br i1 %ldone, label %lfin, label %lbody
+lbody:
+  %ep = getelementptr inbounds i8, ptr %p, i64 %off
+  %ch = load i8, ptr %ep
+  %u = zext i8 %ch to i64
+  %c1v = icmp ult i64 %u, 128
+  %c2v = icmp ult i64 %u, 224
+  %c3v = icmp ult i64 %u, 240
+  %cl2 = select i1 %c1v, i64 1, i64 2
+  %cl3 = select i1 %c2v, i64 %cl2, i64 3
+  %cl = select i1 %c3v, i64 %cl3, i64 4
+  %off1 = add i64 %off, %cl
+  %over = icmp sgt i64 %off1, %len
+  %offc = select i1 %over, i64 %len, i64 %off1
+  %lrem2 = sub i64 %lrem, 1
+  br label %lwalk
+lfin:
+  %offf = phi i64 [ %off, %lwalk ]
+  %tail = sub i64 %len, %offf
+  %newlen = add i64 %tail, %k
+  %buf = call ptr @malloc(i64 %newlen)
+  %srcf = getelementptr inbounds i8, ptr %p, i64 %offf
+  %rc1 = call ptr @memcpy(ptr %buf, ptr %srcf, i64 %tail)
+  %padp = getelementptr inbounds i8, ptr %buf, i64 %tail
+  %rc2 = call ptr @memset(ptr %padp, i32 32, i64 %k)
+  %nv = insertvalue %rp.Value zeroinitializer, i64 5, 0
+  %nv2 = insertvalue %rp.Value %nv, ptr %buf, 4
+  %nv3 = insertvalue %rp.Value %nv2, i64 %newlen, 5
+  ret %rp.Value %nv3
+right:
+  br label %rwalk
+rwalk:
+  %end = phi i64 [ %len, %right ], [ %end2, %rend ]
+  %rrem = phi i64 [ %k, %right ], [ %rrem2, %rend ]
+  %rstop = icmp eq i64 %rrem, 0
+  %ratend = icmp eq i64 %end, 0
+  %rdone = or i1 %rstop, %ratend
+  br i1 %rdone, label %rfin, label %rbody
+rbody:
+  %e1 = sub i64 %end, 1
+  br label %rback
+rback:
+  %pos = phi i64 [ %e1, %rbody ], [ %pos2, %rbackbody ]
+  %iszero = icmp eq i64 %pos, 0
+  br i1 %iszero, label %rend, label %rchk
+rchk:
+  %ep3 = getelementptr inbounds i8, ptr %p, i64 %pos
+  %b3 = load i8, ptr %ep3
+  %u3 = zext i8 %b3 to i64
+  %cb1 = icmp uge i64 %u3, 128
+  %cb2 = icmp ule i64 %u3, 191
+  %iscont = and i1 %cb1, %cb2
+  br i1 %iscont, label %rbackbody, label %rend
+rbackbody:
+  %pos2 = sub i64 %pos, 1
+  br label %rback
+rend:
+  %end2 = phi i64 [ %pos, %rback ], [ %pos, %rchk ]
+  %rrem2 = sub i64 %rrem, 1
+  br label %rwalk
+rfin:
+  %endf = phi i64 [ %end, %rwalk ]
+  %newlen2 = add i64 %k, %endf
+  %buf2 = call ptr @malloc(i64 %newlen2)
+  %rc3 = call ptr @memset(ptr %buf2, i32 32, i64 %k)
+  %dst = getelementptr inbounds i8, ptr %buf2, i64 %k
+  %rc4 = call ptr @memcpy(ptr %dst, ptr %p, i64 %endf)
+  %nvR = insertvalue %rp.Value zeroinitializer, i64 5, 0
+  %nvR2 = insertvalue %rp.Value %nvR, ptr %buf2, 4
+  %nvR3 = insertvalue %rp.Value %nvR2, i64 %newlen2, 5
+  ret %rp.Value %nvR3
+}
+
+define private %rp.Value @rp.rt.bytshift(%rp.Value %v, i64 %k0, i64 %dir) {
+entry:
+  %p = extractvalue %rp.Value %v, 4
+  %len = extractvalue %rp.Value %v, 5
+  %kneg = icmp slt i64 %k0, 0
+  %k1 = select i1 %kneg, i64 0, i64 %k0
+  %kbig = icmp sgt i64 %k1, %len
+  %k = select i1 %kbig, i64 %len, i64 %k1
+  %newlen = sub i64 %len, %k
+  %buf = call ptr @malloc(i64 %newlen)
+  %isright = icmp eq i64 %dir, 1
+  br i1 %isright, label %right, label %left
+left:
+  %src = getelementptr inbounds i8, ptr %p, i64 %k
+  %rc1 = call ptr @memcpy(ptr %buf, ptr %src, i64 %newlen)
+  br label %fin
+right:
+  %rc2 = call ptr @memcpy(ptr %buf, ptr %p, i64 %newlen)
+  br label %fin
+fin:
+  %nv = insertvalue %rp.Value zeroinitializer, i64 6, 0
+  %nv2 = insertvalue %rp.Value %nv, ptr %buf, 4
+  %nv3 = insertvalue %rp.Value %nv2, i64 %newlen, 5
+  ret %rp.Value %nv3
+}
+
+define private i1 @rp.rt.validutf8(ptr %p, i64 %len) {
+entry:
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %i2, %step ]
+  %need = phi i64 [ 0, %entry ], [ %need2, %step ]
+  %lo = phi i64 [ 128, %entry ], [ %lo2, %step ]
+  %hi = phi i64 [ 191, %entry ], [ %hi2, %step ]
+  %done = icmp sge i64 %i, %len
+  br i1 %done, label %fin, label %body
+fin:
+  %needf = phi i64 [ %need, %loop ]
+  %isok = icmp eq i64 %needf, 0
+  ret i1 %isok
+body:
+  %ep = getelementptr inbounds i8, ptr %p, i64 %i
+  %b = load i8, ptr %ep
+  %u = zext i8 %b to i64
+  %isascii = icmp ult i64 %u, 128
+  %iscont = icmp ne i64 %need, 0
+  %inlo = icmp uge i64 %u, %lo
+  %inhi = icmp ule i64 %u, %hi
+  %inrange = and i1 %inlo, %inhi
+  %g1 = icmp uge i64 %u, 194
+  %l1 = icmp ule i64 %u, 223
+  %r1 = and i1 %g1, %l1
+  %e0 = icmp eq i64 %u, 224
+  %g2 = icmp uge i64 %u, 225
+  %l2 = icmp ule i64 %u, 236
+  %r2a = and i1 %g2, %l2
+  %edx = icmp eq i64 %u, 237
+  %g3 = icmp uge i64 %u, 238
+  %l3 = icmp ule i64 %u, 239
+  %r2b = and i1 %g3, %l3
+  %r2 = or i1 %e0, %r2a
+  %r2c = or i1 %r2, %r2b
+  %f0 = icmp eq i64 %u, 240
+  %g4 = icmp uge i64 %u, 241
+  %l4 = icmp ule i64 %u, 243
+  %r3a = and i1 %g4, %l4
+  %r3 = or i1 %f0, %r3a
+  %f4 = icmp eq i64 %u, 244
+  %lead2 = or i1 %r1, %r2c
+  %lead3 = or i1 %lead2, %r3
+  %leadvalid = or i1 %lead3, %f4
+  %leadall = or i1 %leadvalid, %isascii
+  %notrange = xor i1 %inrange, true
+  %notlead = xor i1 %leadall, true
+  %badflag = select i1 %iscont, i1 %notrange, i1 %notlead
+  br i1 %badflag, label %badblk, label %step
+badblk:
+  ret i1 false
+step:
+  %needm1 = sub i64 %need, 1
+  %nlead = select i1 %r1, i64 1, i64 2
+  %nlead2 = select i1 %r2c, i64 2, i64 %nlead
+  %nlead3 = select i1 %r3, i64 3, i64 %nlead2
+  %nlead4 = select i1 %f4, i64 3, i64 %nlead3
+  %needlead = select i1 %isascii, i64 0, i64 %nlead4
+  %need2 = select i1 %iscont, i64 %needm1, i64 %needlead
+  %lolead = select i1 %e0, i64 160, i64 128
+  %lolead2 = select i1 %f0, i64 144, i64 %lolead
+  %lo2 = select i1 %iscont, i64 128, i64 %lolead2
+  %hilead = select i1 %edx, i64 159, i64 191
+  %hilead2 = select i1 %f4, i64 143, i64 %hilead
+  %hi2 = select i1 %iscont, i64 191, i64 %hilead2
+  %i2 = add i64 %i, 1
+  br label %loop
+}
+
 define private %rp.Value @rp.rt.binop(i64 %op, %rp.Value %a, %rp.Value %b, i64 %r2) {
 entry:
   %ta = extractvalue %rp.Value %a, 0
@@ -928,24 +1178,93 @@ chk10:
   %o10 = icmp eq i64 %op, 10
   br i1 %o10, label %shiftr, label %dispatch
 shiftl:
-  %cntl = zext i64 %blo to i128
-  %rl = shl i128 %av, %cntl
-  %rv8 = insertvalue %rp.Value zeroinitializer, i64 3, 0
-  %rlol = trunc i128 %rl to i64
-  %rv8b = insertvalue %rp.Value %rv8, i64 %rlol, 1
-  %rhil = lshr i128 %rl, 64
-  %rhil64 = trunc i128 %rhil to i64
-  %rv8c = insertvalue %rp.Value %rv8b, i64 %rhil64, 2
+  %sh5 = icmp eq i64 %ta, 5
+  br i1 %sh5, label %shLstr, label %shLchk6
+shLchk6:
+  %sh6 = icmp eq i64 %ta, 6
+  br i1 %sh6, label %shLbyt, label %shLnum
+shLstr:
+  %slk = call %rp.Value @rp.rt.strshift(%rp.Value %a, i64 %blo, i64 0)
+  br label %join
+shLbyt:
+  %sbk = call %rp.Value @rp.rt.bytshift(%rp.Value %a, i64 %blo, i64 0)
+  br label %join
+shLnum:
+  %sh3 = icmp eq i64 %ta, 3
+  br i1 %sh3, label %shLint, label %shLoth
+shLoth:
+  %sh4 = icmp eq i64 %ta, 4
+  br i1 %sh4, label %shLflt, label %shLpass
+shLpass:
+  br label %join
+shLint:
+  %shn0 = icmp slt i64 %blo, 0
+  %shcnt = select i1 %shn0, i64 0, i64 %blo
+  %shcntz = zext i64 %shcnt to i128
+  %shbasez = zext i64 %r2 to i128
+  %shfac = call i128 @rp.rt.powi(i128 %shbasez, i128 %shcntz)
+  %shrl = mul i128 %av, %shfac
+  %shv8 = insertvalue %rp.Value zeroinitializer, i64 3, 0
+  %shrlol = trunc i128 %shrl to i64
+  %shv8b = insertvalue %rp.Value %shv8, i64 %shrlol, 1
+  %shrh = lshr i128 %shrl, 64
+  %shrh64 = trunc i128 %shrh to i64
+  %shv8c = insertvalue %rp.Value %shv8b, i64 %shrh64, 2
+  br label %join
+shLflt:
+  %shn0f = icmp slt i64 %blo, 0
+  %shcnt64 = select i1 %shn0f, i64 0, i64 %blo
+  %shbased = sitofp i64 %r2 to double
+  %shcntd = sitofp i64 %shcnt64 to double
+  %shfacd = call double @pow(double %shbased, double %shcntd)
+  %shresd = fmul double %auf, %shfacd
+  %shfv8 = insertvalue %rp.Value zeroinitializer, i64 4, 0
+  %shfv8b = insertvalue %rp.Value %shfv8, double %shresd, 3
   br label %join
 shiftr:
-  %cntr = zext i64 %blo to i128
-  %rr = lshr i128 %av, %cntr
-  %rv9 = insertvalue %rp.Value zeroinitializer, i64 3, 0
-  %rlor = trunc i128 %rr to i64
-  %rv9b = insertvalue %rp.Value %rv9, i64 %rlor, 1
-  %rhir = lshr i128 %rr, 64
-  %rhir64 = trunc i128 %rhir to i64
-  %rv9c = insertvalue %rp.Value %rv9b, i64 %rhir64, 2
+  %sh5r = icmp eq i64 %ta, 5
+  br i1 %sh5r, label %shRstr, label %shRchk6
+shRchk6:
+  %sh6r = icmp eq i64 %ta, 6
+  br i1 %sh6r, label %shRbyt, label %shRnum
+shRstr:
+  %srk = call %rp.Value @rp.rt.strshift(%rp.Value %a, i64 %blo, i64 1)
+  br label %join
+shRbyt:
+  %sbk2 = call %rp.Value @rp.rt.bytshift(%rp.Value %a, i64 %blo, i64 1)
+  br label %join
+shRnum:
+  %sh3r = icmp eq i64 %ta, 3
+  br i1 %sh3r, label %shRint, label %shRoth
+shRoth:
+  %sh4r = icmp eq i64 %ta, 4
+  br i1 %sh4r, label %shRflt, label %shRpass
+shRpass:
+  br label %join
+shRint:
+  %shrn0 = icmp slt i64 %blo, 0
+  %shrcnt = select i1 %shrn0, i64 0, i64 %blo
+  %shrcntz = zext i64 %shrcnt to i128
+  %shrbasez = zext i64 %r2 to i128
+  %shrfac = call i128 @rp.rt.powi(i128 %shrbasez, i128 %shrcntz)
+  %shdm = call { i128, i128 } @rp.rt.sdivmod128(i128 %av, i128 %shrfac)
+  %shrq = extractvalue { i128, i128 } %shdm, 0
+  %shv9 = insertvalue %rp.Value zeroinitializer, i64 3, 0
+  %shrlor = trunc i128 %shrq to i64
+  %shv9b = insertvalue %rp.Value %shv9, i64 %shrlor, 1
+  %shrhir = lshr i128 %shrq, 64
+  %shrhir64 = trunc i128 %shrhir to i64
+  %shv9c = insertvalue %rp.Value %shv9b, i64 %shrhir64, 2
+  br label %join
+shRflt:
+  %shrn0f = icmp slt i64 %blo, 0
+  %shrcnt64 = select i1 %shrn0f, i64 0, i64 %blo
+  %shrbased = sitofp i64 %r2 to double
+  %shrcntd = sitofp i64 %shrcnt64 to double
+  %shrfacd = call double @pow(double %shrbased, double %shrcntd)
+  %shresdr = fdiv double %auf, %shrfacd
+  %shfv9 = insertvalue %rp.Value zeroinitializer, i64 4, 0
+  %shfv9b = insertvalue %rp.Value %shfv9, double %shresdr, 3
   br label %join
 rmfirst:
   %isneg1 = icmp eq i64 %blo, -1
@@ -1098,7 +1417,7 @@ imake:
   %rv3 = insertvalue %rp.Value %iv2, i64 %ihi264, 2
   br label %join
 join:
-  %res = phi %rp.Value [ %rv1, %doconcat ], [ %rv2, %dorep ], [ %rv3, %imake ], [ %fv2, %fltpath ], [ %rv5, %boolpath ], [ %rv6, %rmcopy ], [ %rv7, %rmdo ], [ %rv8, %shiftl ], [ %rv9, %shiftr ]
+  %res = phi %rp.Value [ %rv1, %doconcat ], [ %rv2, %dorep ], [ %rv3, %imake ], [ %fv2, %fltpath ], [ %rv5, %boolpath ], [ %rv6, %rmcopy ], [ %rv7, %rmdo ], [ %slk, %shLstr ], [ %sbk, %shLbyt ], [ %shv8c, %shLint ], [ %shfv8b, %shLflt ], [ %a, %shLpass ], [ %srk, %shRstr ], [ %sbk2, %shRbyt ], [ %shv9c, %shRint ], [ %shfv9b, %shRflt ], [ %a, %shRpass ]
   ret %rp.Value %res
 }
 
@@ -1223,6 +1542,68 @@ entry:
   ret void
 }
 
+define private { i128, i64 } @rp.rt.strtoi128(ptr %cs) {
+entry:
+  %i0 = getelementptr inbounds i8, ptr %cs, i64 0
+  br label %wschk
+wschk:
+  %cp = phi ptr [ %i0, %entry ], [ %cp2, %wsbody ]
+  %ch = load i8, ptr %cp
+  %c32 = icmp eq i8 %ch, 32
+  %c9 = icmp eq i8 %ch, 9
+  %c10 = icmp eq i8 %ch, 10
+  %c11 = icmp eq i8 %ch, 11
+  %c12 = icmp eq i8 %ch, 12
+  %c13 = icmp eq i8 %ch, 13
+  %w1 = or i1 %c32, %c9
+  %w2 = or i1 %c10, %c11
+  %w3 = or i1 %c12, %c13
+  %w4 = or i1 %w1, %w2
+  %isws = or i1 %w4, %w3
+  br i1 %isws, label %wsbody, label %signchk
+wsbody:
+  %cp2 = getelementptr inbounds i8, ptr %cp, i64 1
+  br label %wschk
+signchk:
+  %isminus = icmp eq i8 %ch, 45
+  %isplus = icmp eq i8 %ch, 43
+  %issign = or i1 %isminus, %isplus
+  br i1 %issign, label %signbody, label %digentry
+signbody:
+  %cp3 = getelementptr inbounds i8, ptr %cp, i64 1
+  br label %digentry
+digentry:
+  %dp0 = phi ptr [ %cp, %signchk ], [ %cp3, %signbody ]
+  %neg = phi i1 [ false, %signchk ], [ %isminus, %signbody ]
+  br label %digloop
+digloop:
+  %dp = phi ptr [ %dp0, %digentry ], [ %dp2, %digbody ]
+  %acc = phi i128 [ 0, %digentry ], [ %acc2, %digbody ]
+  %any = phi i1 [ false, %digentry ], [ true, %digbody ]
+  %dch = load i8, ptr %dp
+  %dlo = icmp uge i8 %dch, 48
+  %dhi = icmp ule i8 %dch, 57
+  %isdig = and i1 %dlo, %dhi
+  br i1 %isdig, label %digbody, label %fin
+digbody:
+  %dv = sub i8 %dch, 48
+  %dvz = zext i8 %dv to i128
+  %acc1 = mul i128 %acc, 10
+  %acc2 = add i128 %acc1, %dvz
+  %dp2 = getelementptr inbounds i8, ptr %dp, i64 1
+  br label %digloop
+fin:
+  %accf = phi i128 [ %acc, %digloop ]
+  %anyf = phi i1 [ %any, %digloop ]
+  %negf = phi i1 [ %neg, %digloop ]
+  %nacc = sub i128 0, %accf
+  %val = select i1 %negf, i128 %nacc, i128 %accf
+  %mv = select i1 %anyf, i64 1, i64 0
+  %r0 = insertvalue { i128, i64 } zeroinitializer, i128 %val, 0
+  %r1 = insertvalue { i128, i64 } %r0, i64 %mv, 1
+  ret { i128, i64 } %r1
+}
+
 define private %rp.Value @rp.rt.conv_int(%rp.Value %v, i64 %mode) {
 entry:
   %tag = extractvalue %rp.Value %v, 0
@@ -1259,16 +1640,18 @@ other:
 parse:
   %cs = call ptr @rp.rt.cstr(%rp.Value %v)
   %endp = alloca ptr
-  %r = call i64 @strtoll(ptr %cs, ptr %endp, i32 10)
-  %epv = load ptr, ptr %endp
-  %moved = icmp ne ptr %epv, %cs
+  %pr = call { i128, i64 } @rp.rt.strtoi128(ptr %cs)
+  %piv = extractvalue { i128, i64 } %pr, 0
+  %mv = extractvalue { i128, i64 } %pr, 1
+  %moved = icmp ne i64 %mv, 0
   br i1 %moved, label %pin, label %pfloat
 pin:
   %pv = insertvalue %rp.Value zeroinitializer, i64 3, 0
-  %pv2 = insertvalue %rp.Value %pv, i64 %r, 1
-  %sgn = icmp slt i64 %r, 0
-  %ph = select i1 %sgn, i64 -1, i64 0
-  %pv3 = insertvalue %rp.Value %pv2, i64 %ph, 2
+  %ilp = trunc i128 %piv to i64
+  %pv2 = insertvalue %rp.Value %pv, i64 %ilp, 1
+  %ihp = lshr i128 %piv, 64
+  %ihp64 = trunc i128 %ihp to i64
+  %pv3 = insertvalue %rp.Value %pv2, i64 %ihp64, 2
   ret %rp.Value %pv3
 pfloat:
   %d = call double @strtod(ptr %cs, ptr %endp)
@@ -1700,17 +2083,26 @@ entry:
   %is6 = icmp eq i64 %tag, 6
   br i1 %is6, label %asis, label %chk5
 asis:
-  ret %rp.Value %v
+  %bcp = extractvalue %rp.Value %v, 4
+  %bcl = extractvalue %rp.Value %v, 5
+  %bcbuf = call ptr @malloc(i64 %bcl)
+  %bcc = call ptr @memcpy(ptr %bcbuf, ptr %bcp, i64 %bcl)
+  %bcv = insertvalue %rp.Value zeroinitializer, i64 6, 0
+  %bcv2 = insertvalue %rp.Value %bcv, ptr %bcbuf, 4
+  %bcv3 = insertvalue %rp.Value %bcv2, i64 %bcl, 5
+  ret %rp.Value %bcv3
 chk5:
   %is5 = icmp eq i64 %tag, 5
   br i1 %is5, label %fromstr, label %chk7
 fromstr:
-  %p = extractvalue %rp.Value %v, 4
-  %len = extractvalue %rp.Value %v, 5
-  %vv = insertvalue %rp.Value zeroinitializer, i64 6, 0
-  %vv2 = insertvalue %rp.Value %vv, ptr %p, 4
-  %vv3 = insertvalue %rp.Value %vv2, i64 %len, 5
-  ret %rp.Value %vv3
+  %fsp = extractvalue %rp.Value %v, 4
+  %fsl = extractvalue %rp.Value %v, 5
+  %fsbuf = call ptr @malloc(i64 %fsl)
+  %fsc = call ptr @memcpy(ptr %fsbuf, ptr %fsp, i64 %fsl)
+  %fsv = insertvalue %rp.Value zeroinitializer, i64 6, 0
+  %fsv2 = insertvalue %rp.Value %fsv, ptr %fsbuf, 4
+  %fsv3 = insertvalue %rp.Value %fsv2, i64 %fsl, 5
+  ret %rp.Value %fsv3
 chk7:
   %is7 = icmp eq i64 %tag, 7
   br i1 %is7, label %fromtuple, label %other
@@ -2140,8 +2532,33 @@ apply:
                 line(v + " = insertvalue %rp.Value zeroinitializer, i64 " + t + ", 0");
                 return v;
             }
-            std::string binopCall(int code, const std::string& a, const std::string& b) {
-                return callRt("binop", "i64 " + std::to_string(code) + ", %rp.Value " + a + ", %rp.Value " + b + ", i64 0");
+            void shiftWriteback(const Expr& e, const std::string& v) {
+                if (e.a >= 0 && e.a < (int)pf->exprs.size()) {
+                    const Expr& le = pf->exprs[(size_t)e.a];
+                    if (le.kind == ExprKind::Name || le.kind == ExprKind::DotIndex || le.kind == ExprKind::Index)
+                        storeToExpr(e.a, v);
+                }
+            }
+            std::string binopCall(int code, const std::string& a, const std::string& b, int mode = 0) {
+                return callRt("binop", "i64 " + std::to_string(code) + ", %rp.Value " + a + ", %rp.Value " + b + ", i64 " + std::to_string(mode));
+            }
+            // 移位按左操作数静态类型的进制乘/除（第 2 篇）；多成员同进制取之，混进制按十进制。
+            int shiftBase(int exprIdx) const {
+                if (exprIdx < 0 || exprIdx >= (int)pf->exprs.size()) return 10;
+                int result = -1;
+                for (const std::string& m : pf->exprs[(size_t)exprIdx].typeSet) {
+                    int b = 10;
+                    if (m.rfind("hex-", 0) == 0) b = 16;
+                    else if (m.rfind("binary-", 0) == 0) b = 2;
+                    else if (m.rfind("base-", 0) == 0) {
+                        int v = 0;
+                        for (size_t i = 5; i < m.size() && m[i] >= '0' && m[i] <= '9'; ++i) v = v * 10 + (m[i] - '0');
+                        if (v > 0) b = v;
+                    }
+                    if (result < 0) result = b;
+                    else if (result != b) return 10;
+                }
+                return result < 0 ? 10 : result;
             }
             // 名字/点路径的存储地址（已绑定时）；未绑定返回空
             std::string addrOfName(const Expr& e) {
@@ -2325,8 +2742,16 @@ apply:
                     case BinOp::Pow: return binopCall(6, av, bv);
                     case BinOp::Append: return callRt("append", "%rp.Value " + av + ", %rp.Value " + bv);
                     case BinOp::RemoveFirst: return binopCall(8, av, bv);
-                    case BinOp::ShiftL: return binopCall(9, av, bv);
-                    case BinOp::ShiftR: return binopCall(10, av, bv);
+                    case BinOp::ShiftL: {
+                        const std::string r = binopCall(9, av, bv, shiftBase(e.a));
+                        shiftWriteback(e, r);
+                        return r;
+                    }
+                    case BinOp::ShiftR: {
+                        const std::string r = binopCall(10, av, bv, shiftBase(e.a));
+                        shiftWriteback(e, r);
+                        return r;
+                    }
                     default: return binopCall(0, av, bv);
                 }
             }
@@ -2479,7 +2904,23 @@ apply:
                         return i < av.size() ? av[i] : std::string(noneVal());
                     };
                     if (last == "str") return callRt("str", "%rp.Value " + A(0));
-                    if (last == "type") return callRt("typename", "%rp.Value " + A(0));
+                    if (last == "type") {
+                        // 静态类型单一时直接发类型名常量（宽度/进制/结构体名运行期值里没有）；
+                        // 多成员时走运行时 typename 按标签分（成员同标签不可能，见 ExprCheck）。
+                        if (!e.args.empty() && e.args[0] >= 0 && e.args[0] < (int)pf->exprs.size()) {
+                            const Expr& ae = pf->exprs[(size_t)e.args[0]];
+                            if (ae.kind == ExprKind::Name && ae.bindModule) {
+                                const std::string sym = litSymFor(fileId, 't', litGlobalCtr++, "module", false);
+                                return litConst(BasicKind::String, "", 0.0, false, "module", sym);
+                            }
+                            if (ae.typeSet.size() == 1) {
+                                const std::string& tn = ae.typeSet[0];
+                                const std::string sym = litSymFor(fileId, 't', litGlobalCtr++, tn, false);
+                                return litConst(BasicKind::String, "", 0.0, false, tn, sym);
+                            }
+                        }
+                        return callRt("typename", "%rp.Value " + A(0));
+                    }
                     if (last == "len") return callRt("len", "%rp.Value " + A(0));
                     if (last == "number") return callRt("number", "%rp.Value " + A(0));
                     if (last == "bytes") return callRt("bytesconv", "%rp.Value " + A(0));
@@ -2647,6 +3088,7 @@ apply:
                 }
             }
             std::vector<char> stmtDone;
+            int litGlobalCtr = 0;
             void emitStmtRange(int b, int e);
             void emitStmt(const Stmt& s) {
                 switch (s.kind) {

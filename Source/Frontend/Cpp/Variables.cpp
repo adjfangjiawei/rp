@@ -358,7 +358,7 @@ namespace rp::modules {
                 e.bindRec = rec;
                 e.bindModule = mod;
                 if (!ctx.topLevel && ctx.state && ctx.snap)
-                    (*ctx.state)[name] = {ref.kind, rec, ref, -1, -1, false};   // 先读后写：外层名记入状态
+                    (*ctx.state)[name] = {ref.kind, rec, ref, -1, -1, mod};   // 先读后写：外层名记入状态
                 return;
             }
             if (ctx.topLevel) return;   // 顶层 outer 必成（topLookup 建块变量）
@@ -566,10 +566,19 @@ namespace rp::modules {
                 const std::function<bool(const std::string&, const Location&, CellRef&, int&, bool&)> outer =
                     [&](const std::string& name, const Location&, CellRef& refOut, int& recOut, bool& modOut) {
                         const VisRef vis = visibleBinding(snap, name);
-                        if (vis.ref.kind == VarBinding::Unresolved) return false;
+                        // 纯 import M 不建 VarStmt、快照里看不见：回退 Resolve 绑定表（非函数绑定即整模块名）
+                        const Binding* bnd = resolvedFiles.at(filePaths_[(size_t)fid]).bindings.find({fn.segment, name});
+                        const bool isMod = bnd != nullptr && !bnd->isFunction;
+                        if (vis.ref.kind == VarBinding::Unresolved) {
+                            if (!isMod) return false;
+                            refOut = {VarBinding::BlockGlobal, fid, fn.blockId, scopeKeyOf(fid, fn.segment), name};
+                            recOut = -1;
+                            modOut = true;
+                            return true;
+                        }
                         refOut = vis.ref;
                         recOut = vis.rec;
-                        modOut = false;
+                        modOut = isMod;
                         return true;
                     };
                 const auto setOuterCells = [&](VarBinding& bindOut, std::string& scopeOut, int& fileOut, int& blockOut,
@@ -999,6 +1008,11 @@ namespace rp::modules {
                         refOut = ref;
                         recOut = lrec;
                         modOut = topModuleNames.count(seg + '\x1f' + name) > 0;
+                        if (!modOut) {
+                            // 纯 import M 不建 VarStmt（Parser 跳过），整模块名只在 Resolve 绑定表：非函数绑定即模块值
+                            const Binding* bnd = file.bindings.find({seg, name});
+                            modOut = bnd != nullptr && !bnd->isFunction;
+                        }
                         return true;
                     });
             };

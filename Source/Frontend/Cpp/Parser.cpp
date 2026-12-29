@@ -1209,6 +1209,14 @@ namespace rp::modules {
             if (isSymbol("-")) {
                 const Location at = locOf(peek());
                 ++pos;
+                // -数字 直接折叠为负字面量（使 -9223372036854775808 可写）；
+                // 后跟 ** 时不折叠，保持 -2**2 = -(2**2) 的优先级。
+                if (peek().kind == Token::Number &&
+                    !(isSymbol("*", 1) && (isSymbol("*", 2) || (isArrowRunAt(2) && peek(2).text == "↑")))) {
+                    BasicValue v = parseBasicNumberText(peek().text, at, true);
+                    ++pos;
+                    return mkLiteral(v, at);
+                }
                 const int inner = parseUnaryLevel(opts);
                 Expr e; e.kind = ExprKind::Unary; e.op = (uint8_t)UnOp::Neg; e.location = at; e.a = inner;
                 return mkExpr(std::move(e));

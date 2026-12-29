@@ -164,7 +164,7 @@ namespace rp::modules {
                 case BinOpX::ShL:
                 case BinOpX::ShR:
                     if (B.kind != TKind::Int) return bad(PairFail::ShiftCount);
-                    if (A.kind == TKind::Int || A.kind == TKind::String || A.kind == TKind::Bytes) return ok(ta);
+                    if (A.kind == TKind::Int || A.kind == TKind::Float || A.kind == TKind::String || A.kind == TKind::Bytes) return ok(ta);
                     return bad(PairFail::Generic);
                 case BinOpX::Append:
                     if (A.kind == TKind::String && (B.kind == TKind::String || B.kind == TKind::Int)) return ok("string");
@@ -694,7 +694,7 @@ namespace rp::modules {
                         case BinOp::And: op = BinOpX::And; break;
                         default: op = BinOpX::Or; break;
                     }
-                    if (e.b < 0) break;   // 无右操作数（RemoveFirst 移除末尾）：类型在运行期定，宽容
+                    if (e.b < 0) { result = la; break; }   // 无右操作数：移位/移除末尾，结果类型即左类型
                     const TypeSet rb = checkExpr(pf, e.b, env, fid, true);
                     if ((op == BinOpX::DivR || op == BinOpX::DivI || op == BinOpX::Mod) && re && isLiteralZero(*re))
                         throw Error(re->location, "除数为 0");
