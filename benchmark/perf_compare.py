@@ -8,9 +8,9 @@ C++ 动态型用外部链接全局的 std::variant<long long,StrT> 承载同等�
 只有函数内局部变量才用局部量。禁止拿 main 局部量冒充顶层格子——局部量中间
 值不可观察、允许编译器任意变换，与格子语义不等价（2026-12-29 纠正）。两侧均
 不设易变沉淀/内存屏障，最终输出即唯一可观察点，编译器可自由折叠。字符串一律不用 std::string：RP 字符串是不
-可变 (ptr,len) 值（字面量指向只读存储、赋值零拷贝、拼接/重复新建分配、同一格覆写时旧自有缓冲回收（引用计数到零；字面量与共享缓冲不释放）），C++ 等价物用同布局胖指针 StrT 手工 malloc/memcpy 逐项镜像；
+可变 (ptr,len) 值（字面量指向只读存储、赋值零拷贝、拼接/重复新建分配；普通（栈）变量的字符串缓冲在帧内栈存储分配、覆写回收栈空间，堆变量才走堆单元与引用计数），C++ 等价物用同布局胖指针 StrT 逐项镜像（栈变量字符串以栈数组承载缓冲并逐字节写入，禁止拿堆分配冒充栈存储）；
 std::string 的 SSO 赋值与 operator+ 库路径与此不等价，不得用作对照（2026-12-29 纠正）。
-RP 侧一律用语言惯用法书写（↑/↓ 自增减、字面量 ↑ 重复、拼接覆写临时值），箭头优先级高于
+RP 侧一律用语言惯用法书写（↑/↓ 自增减、变量计数 ↑ 重复、拼接覆写临时值），箭头优先级高于
 % 与 *，故 s↑(n%7)、s↑(i*j) 须带括号（实测 s↑n%7 为 (s↑n)%7）。字符串构建用例的输出必须
 依赖每轮内容字节（ord 校验和），防止任一侧靠死分配消除空转。
 取 5 次运行最小值；工作目录 /tmp/rp-perfcompare（不入仓）；编译：rp -O2，C++ 用 clang++ -O2
@@ -47,13 +47,13 @@ CASES = {
     ),
     # （原 str_build 形态 s=s+"x" 违反第 8 篇变长写回通则，编译期报错，删除；合法字符串构建已由
     # str_repeat_temp 与 sc-concat 覆盖。）
-    # 运行期重复临时值覆写：计数 k 为格子（运行期值），s="ab"↑k 每轮新建堆缓冲（共 4 份、8 字节），
-    # 左操作数取字面量（变量作左操作数是写回该变量、属变长操作，见第 8 篇，故不用 t↑k）；
-    # 覆写 s 时上一轮自有缓冲回收（引用计数到零；初值字面量共享不释放）；c↑ord(s[n%8]) 使内容可观察。
-    # C++ 侧逐项镜像：malloc 8 字节 + 4 次 memcpy 后读 buf[n%8]，owned 旗标记自有缓冲、覆写时 free（堆对堆、回收对回收）。
+    # 运行期重复临时值覆写：s 是普通（栈）变量，s="ab"↑k（k 为格子、运行期计数）每轮在栈存储
+    # 新建 8 字节缓冲（共 4 份），覆写回收上一轮栈空间；左操作数取字面量（变量作左操作数是
+    # 写回该变量、属变长操作，见第 8 篇，故不用 t↑k）；c↑ord(s[n%8]) 使内容可观察。
+    # C++ 侧逐项镜像：栈数组缓冲每轮 memcpy 4 次写入后读 sbuf[n%8]（栈对栈、覆写重写同一栈缓冲）。
     "str_repeat_temp": (
         'k=3\ns="?"\nc=0\nn=1000000\nwhile n>0{\ns="ab"↑k\nc↑ord(s[n%8])\nn↓\n}\nprint c\n',
-        '#include <cstring>\n#include <cstdlib>\n#include <cstdio>\nstruct StrT{const char*p; unsigned long long n;};\nStrT GS; long long GK, GN, GC; bool GOWN;\nint main(){\n GS={"?",1}; GK=3; GN=1000000; GC=0; GOWN=false;\n while(GN>0){ long long cnt=GK+1; char*buf=(char*)std::malloc((size_t)(2*cnt)); for(long long i2=0;i2<cnt;i2++) std::memcpy(buf+2*i2,"ab",2); if(GOWN) std::free((void*)GS.p); GS={buf,(unsigned long long)(2*cnt)}; GOWN=true; GC+=(unsigned char)GS.p[GN%8]; GN-=1; }\n std::printf("%lld\\n",GC); return 0;}\n',
+        '#include <cstring>\n#include <cstdio>\nstruct StrT{const char*p; unsigned long long n;};\nStrT GS; long long GK, GN, GC;\nint main(){\n char sbuf[8];\n GS={"?",1}; GK=3; GN=1000000; GC=0;\n while(GN>0){ long long cnt=GK+1; for(long long i2=0;i2<cnt;i2++) std::memcpy(sbuf+2*i2,"ab",2); GS={sbuf,(unsigned long long)(2*cnt)}; GC+=(unsigned char)GS.p[GN%8]; GN-=1; }\n std::printf("%lld\\n",GC); return 0;}\n',
         None,
     ),
     # 嵌套整数循环：内层每轮 s+=i*j
@@ -154,11 +154,11 @@ CASES = {
         ' while(std::get<long long>(GN2)>0){ GN2=std::get<long long>(GN2)-1; GS3=std::get<long long>(GS3)+1; }\n'
         ' std::printf("%lld\\n",std::get<long long>(GS3)); return 0;}\n',
     ),
-    # 变量字符串拼接（固定长度）：u=s+t 每轮新分配后 c↑ord(u[n%20]) 使内容可观察；
-    # C++ 侧 catS 手写 malloc+两次 memcpy 后读 buf[n%20]，覆写时 free 上一轮自有缓冲（堆对堆、回收对回收）
+    # 变量字符串拼接（固定长度）：u 是普通（栈）变量，u=s+t 每轮在栈存储新建 20 字节缓冲后
+    # c↑ord(u[n%20]) 使内容可观察；C++ 侧逐项镜像：栈数组每轮两次 memcpy 写入后读 ubuf[n%20]（栈对栈）。
     "str_concat_var": (
         's="abcdefghij"\nt="klmnopqrst"\nu=""\nc=0\nn=2000000\nwhile n>0{\nu=s+t\nc↑ord(u[n%20])\nn↓\n}\nprint c\n',
-        '#include <cstring>\n#include <cstdlib>\n#include <cstdio>\nstruct StrT{const char*p; unsigned long long n;};\nstatic StrT catS(StrT a,StrT b){ unsigned long long n=a.n+b.n; char*buf=(char*)std::malloc(n?n:1); std::memcpy(buf,a.p,a.n); std::memcpy(buf+a.n,b.p,b.n); return {buf,n}; }\nStrT GS, GT, GU; long long GN, GC; bool GOWN=false;\nint main(){\n GS={"abcdefghij",10}; GT={"klmnopqrst",10}; GU={"",0}; GN=2000000; GC=0;\n while(GN>0){ StrT nv9=catS(GS,GT); if(GOWN) std::free((void*)GU.p); GU=nv9; GOWN=true; GC+=(unsigned char)GU.p[GN%20]; GN-=1; }\n std::printf("%lld\\n",GC); return 0;}\n',
+        '#include <cstring>\n#include <cstdio>\nstruct StrT{const char*p; unsigned long long n;};\nStrT GS, GT, GU; long long GN, GC;\nint main(){\n char ubuf[20];\n GS={"abcdefghij",10}; GT={"klmnopqrst",10}; GU={"",0}; GN=2000000; GC=0;\n while(GN>0){ std::memcpy(ubuf,GS.p,GS.n); std::memcpy(ubuf+GS.n,GT.p,GT.n); GU={ubuf,GS.n+GT.n}; GC+=(unsigned char)GU.p[GN%20]; GN-=1; }\n std::printf("%lld\\n",GC); return 0;}\n',
         None,
     ),
 }

@@ -9,15 +9,16 @@ C++ 静态型（编译运行的 prog.cpp）、C++ variant 型（动态型对照�
 - 存储语义两侧对齐：RP 顶层变量是格子（单元），C++ 静态型一律写文件级全局（外部链接）承载同等存储；类型静态已知走纯标量。禁止用 main 局部量冒充格子——局部量中间值不可观察、允许编译器任意变换，与格子语义不等价。只有函数内局部变量才用局部量（如 fn_inner_loop 的 work 内 n）。
 - variant 型 = 外部链接全局 `std::variant<long long,StrT>`，`get<>` 类型检查即动态分派成本，与 RP 格子+标签分派同构。
 - 两侧均不设易变沉淀/内存屏障，最终输出为唯一可观察点，编译器可自由折叠。
-- 字符串一律不用 std::string。RP 字符串是不可变 (ptr,len) 值：字面量指向只读存储、赋值零拷贝、拼接/重复新建分配；同一格覆写时，旧的自有缓冲随引用计数到零回收，字面量与共享缓冲不释放。C++ 等价物用同布局胖指针 `struct StrT{const char*p; unsigned long long n;}` 手工 malloc/memcpy 逐项镜像，覆写回收以 owned 旗标记自有缓冲并 free（见 str_repeat_temp / str_concat_var；len_loop / streq_change / strcmp_loop 只做字面量赋值与比较）。禁止拿 std::string 的 SSO 栈值冒充 RP 字符串值。
-- RP 侧一律用语言惯用法书写：`n↓` 自减、`s↑` 自增、`s↑(n%7)` 带括号（箭头优先级高于 % 与 *，不带括号的 s↑n%7 是 (s↑n)%7）、拼接覆写临时值（`u=s+t`）。字面量重复（`"ab"↑3`）是编译期常量值，不作运行期分配的对照；运行期重复的计数用格子（str_repeat_temp 的 `s="ab"↑k`，k 为格子、每轮新分配；变量作箭头左操作数是写回该变量，属变长操作）。
-- 字符串构建用例（str_repeat_temp / str_concat_var）的输出是每轮内容字节校验和（`ord(s[n%8])` / `ord(u[n%20])`），使每轮分配不可被任一侧死分配消除空转；两侧均堆分配，覆写旧自有缓冲两侧同步回收。
+- 字符串一律不用 std::string。RP 字符串是不可变 (ptr,len) 值：字面量指向只读存储、赋值零拷贝、拼接/重复新建分配；普通（栈）变量的字符串缓冲在帧内栈存储分配、覆写回收栈空间，堆变量（`*` 声明）才走堆单元与引用计数。C++ 等价物用同布局胖指针 `struct StrT{const char*p; unsigned long long n;}` 逐项镜像：栈变量字符串以栈数组承载缓冲并逐字节写入，字面量赋值只换指针+长度（见 str_repeat_temp / str_concat_var / len_loop / streq_change / strcmp_loop）。禁止拿堆分配冒充栈变量的字符串缓冲，也禁止拿 std::string 的 SSO 栈值冒充 RP 字符串值。
+- RP 侧一律用语言惯用法书写：`n↓` 自减、`s↑` 自增、`s↑(n%7)` 带括号（箭头优先级高于 % 与 *，不带括号的 s↑n%7 是 (s↑n)%7）、拼接覆写临时值（`u=s+t`）。运行期重复的计数用格子（str_repeat_temp 的 `s="ab"↑k`，k 为格子、每轮新分配；变量作箭头左操作数是写回该变量，属变长操作）。
+- 字符串构建用例（str_repeat_temp / str_concat_var）的输出是每轮内容字节校验和（`ord(s[n%8])` / `ord(u[n%20])`），使每轮写栈缓冲不可被任一侧死写消除空转；两侧缓冲均在栈存储，覆写重写同一栈缓冲。
 - 此前与 std::string 的对照、以及用 main 局部量冒充格子的对照均已作废。
 
 ## 已知事项（如实标注）
 
 1. fn 系列、`simple_count`、`nested_loop`、`dyn_overwrite`：两侧在 -O2 下均被编译器大幅折叠（RP 1ms 级数 ≈ 启动开销），比值仅作参考，真实长循环以 int_loop、float_loop、str_repeat_temp、str_concat_var、bool_loop 为准。
 2. `bool_loop` 残余差距（约 1.1x）为格子布局宽（tag+128 位载荷整格读写）对纯标量全局的逐项开销，非标签判定开销。
+3. `str_repeat_temp`、`str_concat_var` 镜像已按语言特性（普通变量字符串栈存储）写；当前编译器仍为其走堆分配（`rt.repeat`/拼接 malloc 且不回收），修编译器前此二例比值反映实现差距，不反映语言成本。
 
 ## int_loop
 
@@ -116,13 +117,13 @@ print c
 ### C++ 静态型
 ```cpp
 #include <cstring>
-#include <cstdlib>
 #include <cstdio>
 struct StrT{const char*p; unsigned long long n;};
-StrT GS; long long GK, GN, GC; bool GOWN;
+StrT GS; long long GK, GN, GC;
 int main(){
- GS={"?",1}; GK=3; GN=1000000; GC=0; GOWN=false;
- while(GN>0){ long long cnt=GK+1; char*buf=(char*)std::malloc((size_t)(2*cnt)); for(long long i2=0;i2<cnt;i2++) std::memcpy(buf+2*i2,"ab",2); if(GOWN) std::free((void*)GS.p); GS={buf,(unsigned long long)(2*cnt)}; GOWN=true; GC+=(unsigned char)GS.p[GN%8]; GN-=1; }
+ char sbuf[8];
+ GS={"?",1}; GK=3; GN=1000000; GC=0;
+ while(GN>0){ long long cnt=GK+1; for(long long i2=0;i2<cnt;i2++) std::memcpy(sbuf+2*i2,"ab",2); GS={sbuf,(unsigned long long)(2*cnt)}; GC+=(unsigned char)GS.p[GN%8]; GN-=1; }
  std::printf("%lld\n",GC); return 0;}
 ```
 
@@ -585,14 +586,13 @@ print c
 ### C++ 静态型
 ```cpp
 #include <cstring>
-#include <cstdlib>
 #include <cstdio>
 struct StrT{const char*p; unsigned long long n;};
-static StrT catS(StrT a,StrT b){ unsigned long long n=a.n+b.n; char*buf=(char*)std::malloc(n?n:1); std::memcpy(buf,a.p,a.n); std::memcpy(buf+a.n,b.p,b.n); return {buf,n}; }
-StrT GS, GT, GU; long long GN, GC; bool GOWN=false;
+StrT GS, GT, GU; long long GN, GC;
 int main(){
+ char ubuf[20];
  GS={"abcdefghij",10}; GT={"klmnopqrst",10}; GU={"",0}; GN=2000000; GC=0;
- while(GN>0){ StrT nv9=catS(GS,GT); if(GOWN) std::free((void*)GU.p); GU=nv9; GOWN=true; GC+=(unsigned char)GU.p[GN%20]; GN-=1; }
+ while(GN>0){ std::memcpy(ubuf,GS.p,GS.n); std::memcpy(ubuf+GS.n,GT.p,GT.n); GU={ubuf,GS.n+GT.n}; GC+=(unsigned char)GU.p[GN%20]; GN-=1; }
  std::printf("%lld\n",GC); return 0;}
 ```
 
