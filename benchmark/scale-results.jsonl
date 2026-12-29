@@ -30,3 +30,111 @@
 {"case": "top_vars", "scale": 2000, "seconds": 1.0336, "times": [1.0066, 1.0605], "outcome": "success", "rss_children_kb": 301752, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
 {"case": "top_vars", "scale": 4000, "seconds": 2.1086, "times": [2.0874, 2.1298], "outcome": "success", "rss_children_kb": 301752, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
 {"case": "top_vars", "scale": 8000, "seconds": 4.4665, "times": [4.3955, 4.5375], "outcome": "success", "rss_children_kb": 450104, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "nested_if", "scale": 50, "seconds": 0.2482, "times": [0.2482], "outcome": "success", "rss_children_kb": 66388, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "nested_if", "scale": 100, "seconds": 0.2845, "times": [0.2845], "outcome": "success", "rss_children_kb": 67624, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "nested_if", "scale": 200, "seconds": 0.2225, "times": [0.2225], "outcome": "success", "rss_children_kb": 69592, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "nested_if", "scale": 400, "seconds": 0.3159, "times": [0.3159], "outcome": "success", "rss_children_kb": 76072, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "nested_if", "scale": 800, "seconds": 0.4524, "times": [0.4524], "outcome": "success", "rss_children_kb": 86820, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "nested_while", "scale": 50, "seconds": 0.2634, "times": [0.2634], "outcome": "success", "rss_children_kb": 86820, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "nested_while", "scale": 100, "seconds": 0.6047, "times": [0.6047], "outcome": "success", "rss_children_kb": 86820, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "nested_while", "scale": 200, "seconds": 1.4929, "times": [1.4929], "outcome": "success", "rss_children_kb": 86820, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "nested_while", "scale": 400, "seconds": 5.1084, "times": [5.1084], "outcome": "success", "rss_children_kb": 86820, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "wide_stmts", "scale": 250, "seconds": 0.2854, "times": [0.2854], "outcome": "success", "rss_children_kb": 88984, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "wide_stmts", "scale": 500, "seconds": 0.5291, "times": [0.5291], "outcome": "success", "rss_children_kb": 113000, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "wide_stmts", "scale": 1000, "seconds": 0.9431, "times": [0.9431], "outcome": "success", "rss_children_kb": 162156, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "wide_stmts", "scale": 2000, "seconds": 1.8296, "times": [1.8296], "outcome": "success", "rss_children_kb": 260332, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "wide_stmts", "scale": 4000, "seconds": 4.2823, "times": [4.2823], "outcome": "success", "rss_children_kb": 456264, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "many_modules", "scale": 25, "seconds": 0.3612, "times": [0.3612], "outcome": "error:/home/user/benchwork/many_modules_25/main.rp:50:1: 错误: 模块 'M24' 中没有函数 'f'", "rss_children_kb": 456264, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "many_modules", "scale": 50, "seconds": 0.3854, "times": [0.3854], "outcome": "error:/home/user/benchwork/many_modules_50/main.rp:100:1: 错误: 模块 'M49' 中没有函数 'f'", "rss_children_kb": 456264, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "many_modules", "scale": 100, "seconds": 0.7641, "times": [0.7641], "outcome": "error:/home/user/benchwork/many_modules_100/main.rp:200:1: 错误: 模块 'M99' 中没有函数 'f'", "rss_children_kb": 456264, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "many_modules", "scale": 200, "seconds": 1.4919, "times": [1.4919], "outcome": "error:/home/user/benchwork/many_modules_200/main.rp:400:1: 错误: 模块 'M199' 中没有函数 'f'", "rss_children_kb": 456264, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "else_chain", "scale": 50, "seconds": 0.2033, "times": [0.2033], "outcome": "success", "rss_children_kb": 456264, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "else_chain", "scale": 100, "seconds": 0.2267, "times": [0.2267], "outcome": "success", "rss_children_kb": 456264, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "else_chain", "scale": 200, "seconds": 0.3364, "times": [0.3364], "outcome": "success", "rss_children_kb": 456264, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "else_chain", "scale": 400, "seconds": 0.3816, "times": [0.3816], "outcome": "success", "rss_children_kb": 456264, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "else_chain", "scale": 800, "seconds": 0.5597, "times": [0.5597], "outcome": "success", "rss_children_kb": 456264, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "flat_expr", "scale": 100, "seconds": 0.1959, "times": [0.1959], "outcome": "success", "rss_children_kb": 456264, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "flat_expr", "scale": 200, "seconds": 0.201, "times": [0.201], "outcome": "success", "rss_children_kb": 456264, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "flat_expr", "scale": 400, "seconds": 0.244, "times": [0.244], "outcome": "success", "rss_children_kb": 456264, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "flat_expr", "scale": 800, "seconds": 0.3436, "times": [0.3436], "outcome": "success", "rss_children_kb": 456264, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "nested_while", "scale": 50, "seconds": 0.2594, "times": [0.2594], "outcome": "success", "rss_children_kb": 67180, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "nested_while", "scale": 100, "seconds": 0.5, "times": [0.5], "outcome": "success", "rss_children_kb": 68148, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "nested_while", "scale": 200, "seconds": 1.3414, "times": [1.3414], "outcome": "success", "rss_children_kb": 70452, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "nested_while", "scale": 400, "seconds": 5.0153, "times": [5.0153], "outcome": "success", "rss_children_kb": 77064, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "many_modules", "scale": 25, "seconds": 1.3414, "times": [1.3414], "outcome": "success", "rss_children_kb": 77064, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "many_modules", "scale": 50, "seconds": 2.5984, "times": [2.5984], "outcome": "success", "rss_children_kb": 77064, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "many_modules", "scale": 100, "seconds": 5.1409, "times": [5.1409], "outcome": "success", "rss_children_kb": 86152, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "many_modules", "scale": 200, "seconds": 11.6476, "times": [11.6476], "outcome": "success", "rss_children_kb": 103372, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "else_chain", "scale": 50, "seconds": 0.1831, "times": [0.1831], "outcome": "success", "rss_children_kb": 103372, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "else_chain", "scale": 100, "seconds": 0.224, "times": [0.224], "outcome": "success", "rss_children_kb": 103372, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "else_chain", "scale": 200, "seconds": 0.285, "times": [0.285], "outcome": "success", "rss_children_kb": 103372, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "else_chain", "scale": 400, "seconds": 0.338, "times": [0.338], "outcome": "success", "rss_children_kb": 103372, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "else_chain", "scale": 800, "seconds": 0.6246, "times": [0.6246], "outcome": "success", "rss_children_kb": 103372, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "nested_while", "scale": 50, "seconds": 0.2547, "times": [0.2547], "outcome": "success", "rss_children_kb": 66632, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "nested_while", "scale": 100, "seconds": 0.2466, "times": [0.2466], "outcome": "success", "rss_children_kb": 67972, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "nested_while", "scale": 200, "seconds": 0.2949, "times": [0.2949], "outcome": "success", "rss_children_kb": 71020, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "nested_while", "scale": 400, "seconds": 0.4233, "times": [0.4233], "outcome": "success", "rss_children_kb": 77484, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "many_modules", "scale": 25, "seconds": 1.3181, "times": [1.3181], "outcome": "success", "rss_children_kb": 72504, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "many_modules", "scale": 50, "seconds": 2.2293, "times": [2.2293], "outcome": "success", "rss_children_kb": 77152, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "many_modules", "scale": 100, "seconds": 5.1413, "times": [5.1413], "outcome": "success", "rss_children_kb": 86024, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "many_modules", "scale": 200, "seconds": 11.4446, "times": [11.4446], "outcome": "success", "rss_children_kb": 103348, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "fn_many", "scale": 250, "seconds": 0.3586, "times": [0.3664, 0.3508], "outcome": "success", "rss_children_kb": 70144, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "fn_many", "scale": 500, "seconds": 0.5641, "times": [0.5689, 0.5593], "outcome": "success", "rss_children_kb": 76524, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "fn_many", "scale": 1000, "seconds": 0.9929, "times": [0.9775, 1.0084], "outcome": "success", "rss_children_kb": 88068, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "fn_many", "scale": 2000, "seconds": 1.8154, "times": [1.7839, 1.8469], "outcome": "success", "rss_children_kb": 111436, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "fn_many", "scale": 4000, "seconds": 3.6957, "times": [3.7871, 3.6042], "outcome": "success", "rss_children_kb": 158748, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "fn_chain", "scale": 250, "seconds": 0.4709, "times": [0.4245, 0.5173], "outcome": "success", "rss_children_kb": 158748, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "fn_chain", "scale": 500, "seconds": 0.7842, "times": [0.7674, 0.8011], "outcome": "success", "rss_children_kb": 158748, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "fn_chain", "scale": 1000, "seconds": 1.2845, "times": [1.3101, 1.2589], "outcome": "success", "rss_children_kb": 158748, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "fn_chain", "scale": 2000, "seconds": 2.5263, "times": [2.5083, 2.5442], "outcome": "success", "rss_children_kb": 158748, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "fn_chain", "scale": 4000, "seconds": 4.8301, "times": [4.8822, 4.7779], "outcome": "success", "rss_children_kb": 158748, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "global_cross", "scale": 250, "seconds": 0.3999, "times": [0.4272, 0.3726], "outcome": "success", "rss_children_kb": 158748, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "global_cross", "scale": 500, "seconds": 0.6131, "times": [0.5886, 0.6375], "outcome": "success", "rss_children_kb": 158748, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "global_cross", "scale": 1000, "seconds": 1.1277, "times": [1.0729, 1.1825], "outcome": "success", "rss_children_kb": 158748, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "global_cross", "scale": 2000, "seconds": 2.1554, "times": [2.1262, 2.1846], "outcome": "success", "rss_children_kb": 158748, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "vars_per_fn", "scale": 250, "seconds": 1.0607, "times": [1.0508, 1.0705], "outcome": "success", "rss_children_kb": 158748, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "vars_per_fn", "scale": 500, "seconds": 1.9605, "times": [1.9624, 1.9586], "outcome": "success", "rss_children_kb": 158748, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "vars_per_fn", "scale": 1000, "seconds": 3.6094, "times": [3.6443, 3.5744], "outcome": "success", "rss_children_kb": 158748, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "vars_per_fn", "scale": 2000, "seconds": 7.5825, "times": [7.5136, 7.6515], "outcome": "success", "rss_children_kb": 183024, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "vars_per_fn", "scale": 4000, "seconds": 14.9381, "times": [14.9424, 14.9338], "outcome": "success", "rss_children_kb": 301208, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "deep_expr", "scale": 25, "seconds": 0.1869, "times": [0.1989, 0.175], "outcome": "success", "rss_children_kb": 301208, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "deep_expr", "scale": 50, "seconds": 0.2501, "times": [0.2946, 0.2057], "outcome": "success", "rss_children_kb": 301208, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "deep_expr", "scale": 100, "seconds": 0.2638, "times": [0.3363, 0.1912], "outcome": "success", "rss_children_kb": 301208, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "deep_expr", "scale": 200, "seconds": 0.1942, "times": [0.1807, 0.2076], "outcome": "success", "rss_children_kb": 301208, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "deep_expr", "scale": 400, "seconds": 0.2677, "times": [0.268, 0.2674], "outcome": "success", "rss_children_kb": 301208, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "wide_args", "scale": 100, "seconds": 0.2893, "times": [0.3296, 0.249], "outcome": "success", "rss_children_kb": 301208, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "wide_args", "scale": 200, "seconds": 0.363, "times": [0.3419, 0.3841], "outcome": "success", "rss_children_kb": 301208, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "wide_args", "scale": 400, "seconds": 0.714, "times": [0.6614, 0.7667], "outcome": "success", "rss_children_kb": 301208, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "wide_args", "scale": 800, "seconds": 1.3154, "times": [1.2745, 1.3564], "outcome": "success", "rss_children_kb": 301208, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "top_vars", "scale": 1000, "seconds": 0.6307, "times": [0.6492, 0.6122], "outcome": "success", "rss_children_kb": 301208, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "top_vars", "scale": 2000, "seconds": 1.2485, "times": [1.2597, 1.2373], "outcome": "success", "rss_children_kb": 301208, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "top_vars", "scale": 4000, "seconds": 2.5823, "times": [2.4689, 2.6956], "outcome": "success", "rss_children_kb": 301208, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "top_vars", "scale": 8000, "seconds": 5.5475, "times": [5.5881, 5.5069], "outcome": "success", "rss_children_kb": 452780, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "nested_if", "scale": 50, "seconds": 0.1824, "times": [0.1783, 0.1865], "outcome": "success", "rss_children_kb": 452780, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "nested_if", "scale": 100, "seconds": 0.1907, "times": [0.1868, 0.1946], "outcome": "success", "rss_children_kb": 452780, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "nested_if", "scale": 200, "seconds": 0.2806, "times": [0.2723, 0.2889], "outcome": "success", "rss_children_kb": 452780, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "nested_if", "scale": 400, "seconds": 0.3112, "times": [0.3259, 0.2966], "outcome": "success", "rss_children_kb": 452780, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "nested_if", "scale": 800, "seconds": 0.4656, "times": [0.5237, 0.4075], "outcome": "success", "rss_children_kb": 452780, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "nested_while", "scale": 50, "seconds": 0.1885, "times": [0.1771, 0.1999], "outcome": "success", "rss_children_kb": 452780, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "nested_while", "scale": 100, "seconds": 0.31, "times": [0.3562, 0.2638], "outcome": "success", "rss_children_kb": 452780, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "nested_while", "scale": 200, "seconds": 0.2673, "times": [0.2665, 0.268], "outcome": "success", "rss_children_kb": 452780, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "nested_while", "scale": 400, "seconds": 0.4347, "times": [0.4365, 0.4328], "outcome": "success", "rss_children_kb": 452780, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "nested_while", "scale": 800, "seconds": 0.7215, "times": [0.7021, 0.7408], "outcome": "success", "rss_children_kb": 452780, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "wide_stmts", "scale": 250, "seconds": 0.429, "times": [0.4164, 0.4416], "outcome": "success", "rss_children_kb": 452780, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "wide_stmts", "scale": 500, "seconds": 0.7228, "times": [0.6142, 0.8313], "outcome": "success", "rss_children_kb": 452780, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "wide_stmts", "scale": 1000, "seconds": 1.1846, "times": [1.1726, 1.1967], "outcome": "success", "rss_children_kb": 452780, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "wide_stmts", "scale": 2000, "seconds": 2.2896, "times": [2.3121, 2.2671], "outcome": "success", "rss_children_kb": 452780, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "wide_stmts", "scale": 4000, "seconds": 5.1801, "times": [5.2125, 5.1477], "outcome": "success", "rss_children_kb": 455176, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "many_modules", "scale": 25, "seconds": 1.5198, "times": [1.3493, 1.6903], "outcome": "success", "rss_children_kb": 455176, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "many_modules", "scale": 50, "seconds": 2.651, "times": [2.6963, 2.6058], "outcome": "success", "rss_children_kb": 455176, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "many_modules", "scale": 100, "seconds": 5.043, "times": [4.9501, 5.1359], "outcome": "success", "rss_children_kb": 455176, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "many_modules", "scale": 200, "seconds": 11.352, "times": [11.473, 11.231], "outcome": "success", "rss_children_kb": 455176, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "else_chain", "scale": 50, "seconds": 0.18, "times": [0.192, 0.1679], "outcome": "success", "rss_children_kb": 455176, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "else_chain", "scale": 100, "seconds": 0.2523, "times": [0.3091, 0.1955], "outcome": "success", "rss_children_kb": 455176, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "else_chain", "scale": 200, "seconds": 0.2644, "times": [0.2619, 0.2668], "outcome": "success", "rss_children_kb": 455176, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "else_chain", "scale": 400, "seconds": 0.3737, "times": [0.3985, 0.3488], "outcome": "success", "rss_children_kb": 455176, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "else_chain", "scale": 800, "seconds": 0.5522, "times": [0.5386, 0.5658], "outcome": "success", "rss_children_kb": 455176, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "flat_expr", "scale": 100, "seconds": 0.228, "times": [0.2035, 0.2525], "outcome": "success", "rss_children_kb": 455176, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "flat_expr", "scale": 200, "seconds": 0.1775, "times": [0.1911, 0.1639], "outcome": "success", "rss_children_kb": 455176, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "flat_expr", "scale": 400, "seconds": 0.2299, "times": [0.2149, 0.2448], "outcome": "success", "rss_children_kb": 455176, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "flat_expr", "scale": 800, "seconds": 0.3441, "times": [0.3832, 0.305], "outcome": "success", "rss_children_kb": 455176, "rpc": "/tmp/rpbuild-rel/bin/rpc"}

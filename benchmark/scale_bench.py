@@ -68,6 +68,46 @@ def gen_top_vars(n):
     return {"main.rp": "\n".join(lines) + "\n"}
 
 
+def gen_nested_if(d):
+    src = "print 1"
+    for _ in range(d):
+        src = "if 1=1{\n" + src + "\n}"
+    return {"main.rp": src + "\n"}
+
+
+def gen_nested_while(d):
+    src = "i=0"
+    for _ in range(d):
+        src = "while i<1{\n" + src + "\n}"
+    return {"main.rp": src + "\nprint i\n"}
+
+
+def gen_wide_stmts(n):
+    body = " ".join([f"x{t}=x{t-1}+1" if t else "x0=0" for t in range(n)] + [f"print x{n-1}"])
+    return {"main.rp": "f{%s}\nf\n" % body}
+
+
+def gen_many_modules(n):
+    files = {}
+    for i in range(n):
+        files[f"x{i}.rp"] = f"module M{i}{{\n \u2191 f{{print {i}}}\n}}\n"
+    files["main.rp"] = "\n".join([f"import M{i}" for i in range(n)] +
+                                   [f"M{i}.f()" for i in range(n)]) + "\n"
+    return files
+
+
+def gen_else_chain(n):
+    parts = ["x=1", "if x=1{print 1}"]
+    for i in range(2, n + 1):
+        parts.append(f"else x={i}{{print {i}}}")
+    parts.append("else{print 0}")
+    return {"main.rp": "f{%s}\nf\n" % " ".join(parts)}
+
+
+def gen_flat_expr(n):
+    return {"main.rp": "print " + "+".join(["1"] * n) + "\n"}
+
+
 CASES = {
     "fn_many": (lambda s: gen_fn_many(s), [250, 500, 1000, 2000, 4000]),
     "fn_chain": (lambda s: gen_fn_chain(s), [250, 500, 1000, 2000, 4000]),
@@ -76,6 +116,12 @@ CASES = {
     "deep_expr": (lambda s: gen_deep_expr(s), [25, 50, 100, 200, 400]),  # 表达式深度守卫（下降512/子树1000）已落地，深嵌套干净报错不再段错误
     "wide_args": (lambda s: gen_wide_args(s), [100, 200, 400, 800]),
     "top_vars": (lambda s: gen_top_vars(s), [1000, 2000, 4000, 8000]),
+    "nested_if": (lambda s: gen_nested_if(s), [50, 100, 200, 400, 800]),
+    "nested_while": (lambda s: gen_nested_while(s), [50, 100, 200, 400, 800]),
+    "wide_stmts": (lambda s: gen_wide_stmts(s), [250, 500, 1000, 2000, 4000]),
+    "many_modules": (lambda s: gen_many_modules(s), [25, 50, 100, 200]),
+    "else_chain": (lambda s: gen_else_chain(s), [50, 100, 200, 400, 800]),
+    "flat_expr": (lambda s: gen_flat_expr(s), [100, 200, 400, 800]),
 }
 
 

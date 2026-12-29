@@ -376,15 +376,20 @@ namespace rp::modules {
             }
         };
         const auto mergeEnvInto = [&](TypeEnv& dst, const TypeEnv& src, bool skipLocals = false) {
+            bool changed = false;  // 本次合并是否真修改 dst（while 回边第二遍跳过判据）
             for (const auto& [k, v] : src.types) {
                 if (skipLocals && !k.empty() && k[0] == 'L') continue;
-                setUnionInto(dst[k], v);  // dst[k] 首见时从 dst 回退层种入，与整表拷贝等价
+                TypeSet& dstSet = dst[k];  // dst[k] 首见时从 dst 回退层种入，与整表拷贝等价（种入本身不算修改）
+                const size_t beforeSize = dstSet.size();
+                setUnionInto(dstSet, v);
+                if (dstSet.size() != beforeSize) changed = true;
             }
             // typeOf 出处仅当各汇合路一致时保留：dst 本层键按 src 有效值对齐（缺失即失效并向回退层标记）
             for (auto it = dst.typeOf.begin(); it != dst.typeOf.end();) {
                 const std::string k = it->first;
                 const std::optional<std::string> eff = chainTypeOf(src, k);
                 if (eff && *eff == it->second) { ++it; continue; }
+                changed = true;
                 if (eff) { it->second = *eff; ++it; continue; }
                 it = dst.typeOf.erase(it);
                 if (dst.base) dst.deadTypeOf.insert(k);
@@ -394,20 +399,23 @@ namespace rp::modules {
                 if (!dst.typeOf.count(k)) {
                     dst.typeOf[k] = v;
                     dst.deadTypeOf.erase(k);
+                    changed = true;
                 }
             }
             for (const std::string& k : src.deadTypeOf)
-                if (!dst.typeOf.count(k)) dst.deadTypeOf.insert(k);
+                if (!dst.typeOf.count(k) && dst.deadTypeOf.insert(k).second) changed = true;
             // 已知序列仅当各汇合路一致时保留（仍不从 src 插入，与原口径一致）
             for (auto it = dst.seqs.begin(); it != dst.seqs.end();) {
                 const std::string k = it->first;
                 const std::optional<KnownSeq> eff = chainSeq(src, k);
                 if (eff && *eff == it->second) { ++it; continue; }
+                changed = true;
                 it = dst.seqs.erase(it);
                 if (dst.base) dst.deadSeqs.insert(k);
             }
             for (const std::string& k : src.deadSeqs)
-                if (!dst.seqs.count(k)) dst.deadSeqs.insert(k);
+                if (!dst.seqs.count(k) && dst.deadSeqs.insert(k).second) changed = true;
+            return changed;
         };
         const auto literalTypeOf = [](const Expr& e) -> TypeSet {
             if (!e.basicType.empty()) return setOf1(normalizeType(e.basicType));
@@ -766,29 +774,24 @@ namespace rp::modules {
                         const auto scan = [&](int rootIdx) {
                             if (!conditional && rootIdx >= 0) collectCalls(pf, rootIdx, encFunc, fid, edges);
                         };
-                        int spanEnd = si + 1;
-                        const auto span = [&](int e2x) { if (e2x > spanEnd) spanEnd = e2x; };
                         switch (st.kind) {
                             case StmtKind::IfStmt:
                                 if (st.initBegin >= 0) walkR(pf, st.initBegin, st.initEnd, encFunc, fid, conditional);
                                 scan(st.cond);
                                 if (st.thenBegin >= 0) walkR(pf, st.thenBegin, st.thenEnd, encFunc, fid, true);
                                 if (st.elseBegin >= 0) walkR(pf, st.elseBegin, st.elseEnd, encFunc, fid, true);
-                                span(st.thenEnd); span(st.elseEnd);
                                 break;
                             case StmtKind::WhileStmt:
                                 if (st.initBegin >= 0) walkR(pf, st.initBegin, st.initEnd, encFunc, fid, conditional);
                                 scan(st.cond);
                                 for (const int ri : st.rangeEnds) scan(ri);
                                 if (st.thenBegin >= 0) walkR(pf, st.thenBegin, st.thenEnd, encFunc, fid, true);
-                                span(st.thenEnd);
                                 break;
                             case StmtKind::SwitchStmt: {
                                 scan(st.expr);
                                 for (const auto& c : st.cases) {
                                     for (const int ei2 : c.exprs) scan(ei2);
                                     if (c.begin >= 0) walkR(pf, c.begin, c.end, encFunc, fid, true);
-                                    span(c.end);
                                 }
                                 break;
                             }
@@ -801,7 +804,7 @@ namespace rp::modules {
                                 scan(st.expr);
                                 break;
                         }
-                        si = spanEnd - 1;   // 扁平池：支体已递归走过，跳过整条跨度防重复访问
+                        si = stmtSpanEnd(pf.stmts, si) - 1;   // 扁平池：支体已递归走过，跳过整条跨度防重复访问（stmtSpanEnd 含 init 区间与 else-if 整链）
                     }
                 };
             for (int fid2 = 0; fid2 < (int)filePaths_.size(); ++fid2) {
@@ -1721,7 +1724,7 @@ namespace rp::modules {
             return -1;
         };
 
-        struct WCtx { int fid; int funcIdx; int recheck = 0; };  // recheck：已处于外层循环回边第二遍重查的层数
+        struct WCtx { int fid; int funcIdx; int recheck = 0; int wdepth = 0; };  // recheck：已处于外层循环回边第二遍重查的层数；wdepth：while 嵌套层数（回边两遍深度封顶用）
         std::function<void(ParsedFile&, int, int, TypeEnv&, const WCtx&)> checkStmtList;
         const std::function<void(ParsedFile&, int, TypeEnv&, const WCtx&)> checkStmtOne =
             [&](ParsedFile& pf, int sidx, TypeEnv& env, const WCtx& ctx) {
@@ -1848,24 +1851,27 @@ namespace rp::modules {
                                             ? pf.exprs[(size_t)s.cond].location : s.location);
                         }
                         TypeEnv cur = s2;
-                        // 回边重查至多两遍；外层第二遍下钻时内层循环只走一遍，避免嵌套深度下 2^深 放大
-                        const int loopPasses = ctx.recheck == 0 ? 2 : 1;
+                        // 回边重查两遍仅限最外三层 while（wdepth<=2）：更深层一遍，使嵌套总成本 O(2^3·深度)=线性，
+                        // 而非「第一遍 recheck=0 全深度下钻」的平方；单层/浅层嵌套的两遍类型汇合语义不变
+                        const int loopPasses = (ctx.recheck == 0 && ctx.wdepth <= 2) ? 2 : 1;
                         for (int iter = 0; iter < loopPasses; ++iter) {
                             TypeEnv bodyEnv = cur;
                             if (s.thenBegin >= 0) {
+                                WCtx bodyCtx = ctx;
+                                ++bodyCtx.wdepth;
                                 if (iter == 0) {
-                                    checkStmtList(pf, s.thenBegin, s.thenEnd, bodyEnv, ctx);
+                                    checkStmtList(pf, s.thenBegin, s.thenEnd, bodyEnv, bodyCtx);
                                 } else {
-                                    WCtx ctx2 = ctx;
-                                    ++ctx2.recheck;
-                                    checkStmtList(pf, s.thenBegin, s.thenEnd, bodyEnv, ctx2);
+                                    ++bodyCtx.recheck;
+                                    checkStmtList(pf, s.thenBegin, s.thenEnd, bodyEnv, bodyCtx);
                                 }
                             }
-                            mergeEnvInto(cur, bodyEnv);
+                            const bool mergedChanged = mergeEnvInto(cur, bodyEnv);
                             if (s.rangeVar.empty() && iter == 0)
                                 requireBool(pf, s.cond, checkExpr(pf, s.cond, cur, ctx.fid, true),
                                             s.cond >= 0 && s.cond < (int)pf.exprs.size()
                                                 ? pf.exprs[(size_t)s.cond].location : s.location);
+                            if (!mergedChanged) break;  // 合并未改变 env：第二遍输入与第一遍相同、内层已按两遍查过，重复检查必同结果（嵌套 while 由平方降线性）
                         }
                         TypeEnv merged = env;
                         mergeEnvInto(merged, s2);
