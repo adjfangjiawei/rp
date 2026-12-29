@@ -6,6 +6,7 @@
 #include "ModuleInternal.h"
 
 #include <algorithm>
+#include <map>
 #include <unordered_set>
 
 namespace rp::modules {
@@ -237,6 +238,7 @@ namespace rp::modules {
         struct TypeEnv {
             std::unordered_map<std::string, TypeSet> types;
             std::unordered_map<std::string, KnownSeq> seqs;
+            std::unordered_map<std::string, std::string> typeOf;   // 变量 -> 它存的是 type(谁) 的谁的键（守卫隔层追踪）
             TypeSet& operator[](const std::string& k) { return types[k]; }
         };
         std::vector<std::vector<std::vector<TypeSet>>> parTypes(filePaths_.size());
@@ -262,9 +264,12 @@ namespace rp::modules {
                 case VarBinding::PrivateGlobal:
                     return "P" + std::to_string(fid) + ":" + std::to_string(encFunc) + ":" + cellName;
                 case VarBinding::BlockGlobal:
-                case VarBinding::TrueGlobal:
                     return "G" + std::to_string((int)kind) + ":" + scope + ":" + std::to_string(file) + ":" +
                            std::to_string(block) + ":" + cellName;
+                case VarBinding::TrueGlobal:
+                    // 真全局只有一个（按作用域+文件+名唯一），块号不得入键：函数体内写、模块顶层读必须同键
+                    return "G" + std::to_string((int)kind) + ":" + scope + ":" + std::to_string(file) + ":" +
+                           cellName;
                 default:
                     return {};
             }
@@ -287,11 +292,24 @@ namespace rp::modules {
             const auto it = env.types.find(key);
             return it == env.types.end() ? TypeSet{} : it->second;
         };
+        const auto envMemberTotal = [](const TypeEnv& env) {
+            size_t n = 0;
+            for (const auto& kv : env.types) n += kv.second.size();
+            return n;
+        };
         const auto mergeEnvInto = [](TypeEnv& dst, const TypeEnv& src) {
             for (const auto& [k, v] : src.types) {
                 TypeSet& d = dst.types[k];
                 setUnionInto(d, v);
             }
+            // typeOf 出处仅当各汇合路一致时保留
+            for (auto it = dst.typeOf.begin(); it != dst.typeOf.end();) {
+                const auto sit = src.typeOf.find(it->first);
+                if (sit == src.typeOf.end() || sit->second != it->second) it = dst.typeOf.erase(it);
+                else ++it;
+            }
+            for (const auto& [k, v] : src.typeOf)
+                if (!dst.typeOf.count(k)) dst.typeOf[k] = v;
             // 已知序列仅当各汇合路一致时保留
             for (auto it = dst.seqs.begin(); it != dst.seqs.end();) {
                 const auto sit = src.seqs.find(it->first);
@@ -446,8 +464,7 @@ namespace rp::modules {
         // ---- 调用目标按签名精化（在 resolveFunctions 按名解析之后）：参数个数/具名/方向 ----
         const auto matchSignature = [](const FunctionDecl& fn, const std::vector<std::string>& argNames,
                                        int argCount, std::vector<int>& mapping) -> bool {
-            // 位置实参按参数表全序填充（输入输出同列）；具名实参按名命中任意参数。
-            // 必填校验只卡输入参数：输出参数未传时由调用方落临时格。
+            // 调用只写输入参数（第 4 篇）：位置与具名实参只填输入参数，输出参数由左边落格。
             mapping.assign((size_t)argCount, -1);
             std::vector<char> taken(fn.params.size(), 0);
             int posNext = 0;
@@ -457,14 +474,14 @@ namespace rp::modules {
                 if (!an.empty()) {
                     int found = -1;
                     for (int pi = 0; pi < (int)fn.params.size(); ++pi)
-                        if (fn.params[(size_t)pi].name == an && !taken[(size_t)pi]) { found = pi; break; }
+                        if (fn.params[(size_t)pi].name == an && !taken[(size_t)pi] && !fn.params[(size_t)pi].output) { found = pi; break; }
                     if (found < 0) return false;
                     mapping[(size_t)ai] = found;
                     taken[(size_t)found] = 1;
                 } else {
+                    while (posNext < (int)fn.params.size() && (taken[(size_t)posNext] || fn.params[(size_t)posNext].output)) ++posNext;
                     if (posNext >= (int)fn.params.size()) return false;
                     const int pi = posNext++;
-                    if (taken[(size_t)pi]) return false;
                     mapping[(size_t)ai] = pi;
                     taken[(size_t)pi] = 1;
                 }
@@ -591,6 +608,105 @@ namespace rp::modules {
             }
         }
 
+        // ---- 无条件递归形式分析（02 篇）：函数体内无条件自调/互调（回到自己）= 无穷递归，编译期报错。
+        // 无条件 = 不在 if/while/switch 的支体内（头部的初始化与条件表达式在语句到达时必执行，支体不算）。
+        {
+            struct REdge { int tfile; int tfunc; Location at; };
+            std::map<std::pair<int, int>, std::vector<REdge>> rgraph;
+            const auto collectCalls = [&](ParsedFile& pf, int rootIdx, int encFunc, int fid,
+                                          std::vector<REdge>& out) {
+                std::vector<int> stack;
+                if (rootIdx >= 0) stack.push_back(rootIdx);
+                while (!stack.empty()) {
+                    const int ei = stack.back(); stack.pop_back();
+                    if (ei < 0 || ei >= (int)pf.exprs.size()) continue;
+                    const Expr& e = pf.exprs[(size_t)ei];
+                    if (e.kind == ExprKind::Call && e.callSite >= 0 && e.encFunc == encFunc &&
+                        !(e.parts.size() == 1 && isExprBuiltinName(e.parts[0]))) {
+                        std::string canon;
+                        const bool isConv = e.parts.size() == 1 && isConversionCallName(e.parts[0], canon);
+                        const CallSite& cs = pf.calls[(size_t)e.callSite];
+                        if (!isConv && cs.targetFile >= 0 && cs.targetFunc >= 0)
+                            out.push_back(REdge{cs.targetFile, cs.targetFunc, e.location});
+                    }
+                    if (e.a >= 0) stack.push_back(e.a);
+                    if (e.b >= 0) stack.push_back(e.b);
+                    for (const int ai : e.args) stack.push_back(ai);
+                }
+            };
+            const std::function<void(ParsedFile&, int, int, int, int, bool)> walkR =
+                [&](ParsedFile& pf, int b, int e2, int encFunc, int fid, bool conditional) {
+                    for (int si = b; si < e2; ++si) {
+                        if (si < 0 || si >= (int)pf.stmts.size()) continue;
+                        const Stmt& st = pf.stmts[(size_t)si];
+                        if (st.enclosingFunc != encFunc) continue;   // 嵌套函数体另行分析
+                        auto& edges = rgraph[{fid, encFunc}];
+                        const auto scan = [&](int rootIdx) {
+                            if (!conditional && rootIdx >= 0) collectCalls(pf, rootIdx, encFunc, fid, edges);
+                        };
+                        int spanEnd = si + 1;
+                        const auto span = [&](int e2x) { if (e2x > spanEnd) spanEnd = e2x; };
+                        switch (st.kind) {
+                            case StmtKind::IfStmt:
+                                if (st.initBegin >= 0) walkR(pf, st.initBegin, st.initEnd, encFunc, fid, conditional);
+                                scan(st.cond);
+                                if (st.thenBegin >= 0) walkR(pf, st.thenBegin, st.thenEnd, encFunc, fid, true);
+                                if (st.elseBegin >= 0) walkR(pf, st.elseBegin, st.elseEnd, encFunc, fid, true);
+                                span(st.thenEnd); span(st.elseEnd);
+                                break;
+                            case StmtKind::WhileStmt:
+                                if (st.initBegin >= 0) walkR(pf, st.initBegin, st.initEnd, encFunc, fid, conditional);
+                                scan(st.cond);
+                                for (const int ri : st.rangeEnds) scan(ri);
+                                if (st.thenBegin >= 0) walkR(pf, st.thenBegin, st.thenEnd, encFunc, fid, true);
+                                span(st.thenEnd);
+                                break;
+                            case StmtKind::SwitchStmt: {
+                                scan(st.expr);
+                                for (const auto& c : st.cases) {
+                                    for (const int ei2 : c.exprs) scan(ei2);
+                                    if (c.begin >= 0) walkR(pf, c.begin, c.end, encFunc, fid, true);
+                                    span(c.end);
+                                }
+                                break;
+                            }
+                            case StmtKind::VarDeclStmt:
+                            case StmtKind::UniqueStmt:
+                                if (st.varIndex >= 0 && st.varIndex < (int)pf.variables.size())
+                                    scan(pf.variables[(size_t)st.varIndex].exprIndex);
+                                break;
+                            default:
+                                scan(st.expr);
+                                break;
+                        }
+                        si = spanEnd - 1;   // 扁平池：支体已递归走过，跳过整条跨度防重复访问
+                    }
+                };
+            for (int fid2 = 0; fid2 < (int)filePaths_.size(); ++fid2) {
+                ParsedFile& pf = pfOf(fid2);
+                for (int fi = 0; fi < (int)pf.functions.size(); ++fi) {
+                    const FunctionDecl& fn = pf.functions[(size_t)fi];
+                    if (fn.bodyBegin < 0) continue;   // 旧扫描形态不判定
+                    walkR(pf, fn.bodyBegin, fn.bodyEnd, fi, fid2, false);
+                }
+            }
+            // DFS 找无条件调用环（自调/互调）
+            std::map<std::pair<int, int>, int> color;   // 0 白 1 灰 2 黑
+            const std::function<void(int, int)> dfs =
+                [&](int ffile, int ffunc) {
+                    color[{ffile, ffunc}] = 1;
+                    for (const REdge& e : rgraph[{ffile, ffunc}]) {
+                        const auto key = std::make_pair(e.tfile, e.tfunc);
+                        if (color[key] == 1)
+                            throw Error(e.at, "无穷递归（编译期形式分析可判定）");
+                        if (color[key] == 0) dfs(e.tfile, e.tfunc);
+                    }
+                    color[{ffile, ffunc}] = 2;
+                };
+            for (const auto& kv : rgraph)
+                if (color[kv.first] == 0) dfs(kv.first.first, kv.first.second);
+        }
+
         // ---- 成员对错误文案（「a 可能是 X」仅当出错侧确是并集变量时用）----
         const auto failPair = [](PairFail f, const Expr* L, const Expr* R, const std::string& ta, const std::string& tb,
                                  size_t laSize, size_t rbSize, const Location& loc) {
@@ -701,7 +817,11 @@ namespace rp::modules {
             switch (e.kind) {
                 case ExprKind::Name: {
                     const std::string key = keyOfExpr(e, fid);
-                    if (!key.empty()) {
+                    if (!key.empty() && e.bindKind == VarBinding::TrueGlobal) {
+                        // 真全局类型 = 全程序一切写入的并集（声明回放不得覆盖已累积的并集）
+                        setUnionInto(env[key], valueSet);
+                        env.seqs.erase(key);
+                    } else if (!key.empty()) {
                         env[key] = valueSet;
                         const std::optional<KnownSeq> ks = valueExprIdx >= 0
                             ? knownSeqOfExpr(pf, valueExprIdx, env, fid) : std::nullopt;
@@ -712,7 +832,10 @@ namespace rp::modules {
                 case ExprKind::DotIndex:
                     if (e.bindKind != VarBinding::Unresolved) {
                         const std::string key = keyOfExpr(e, fid);
-                        if (!key.empty()) {
+                        if (!key.empty() && e.bindKind == VarBinding::TrueGlobal) {
+                            setUnionInto(env[key], valueSet);
+                            env.seqs.erase(key);
+                        } else if (!key.empty()) {
                             env[key] = valueSet;
                             const std::optional<KnownSeq> ks = valueExprIdx >= 0
                                 ? knownSeqOfExpr(pf, valueExprIdx, env, fid) : std::nullopt;
@@ -1072,6 +1195,27 @@ namespace rp::modules {
                 case ExprKind::Assign: {
                     const TypeSet vset = e.b >= 0 ? checkExpr(pf, e.b, env, fid, true) : setOf1("none");
                     distributeTarget(pf, e.a, env, fid, vset, e.b);
+                    if (e.a >= 0 && e.a < (int)pf.exprs.size() && pf.exprs[(size_t)e.a].kind == ExprKind::Name) {
+                        const std::string key = keyOfExpr(pf.exprs[(size_t)e.a], fid);
+                        if (!key.empty()) {
+                            // 与 checkVarStmt 同口径维护 typeOf 出处（须在 distribute 后、且来源键先取）
+                            std::string srcKey;
+                            if (e.b >= 0 && e.b < (int)pf.exprs.size()) {
+                                const Expr& ve = pf.exprs[(size_t)e.b];
+                                if (ve.kind == ExprKind::Call && ve.parts.size() == 1 && ve.parts[0] == "type" &&
+                                    ve.args.size() == 1)
+                                    srcKey = keyOfExpr(pf.exprs[(size_t)ve.args[0]], fid);
+                                else if (ve.kind == ExprKind::Name) {
+                                    const auto it = env.typeOf.find(keyOfExpr(ve, fid));
+                                    if (it != env.typeOf.end()) srcKey = it->second;
+                                }
+                            }
+                            for (auto it = env.typeOf.begin(); it != env.typeOf.end();)
+                                it = it->second == key ? env.typeOf.erase(it) : std::next(it);
+                            env.typeOf.erase(key);
+                            if (!srcKey.empty() && srcKey != key) env.typeOf[key] = srcKey;
+                        }
+                    }
                     result = vset;
                     break;
                 }
@@ -1270,11 +1414,18 @@ namespace rp::modules {
                             Expr& ae = pf.exprs[(size_t)e.args[ai]];
                             if (ae.kind == ExprKind::Name && ae.parts.size() == 1 &&
                                 (ae.bindKind == VarBinding::Local || ae.bindKind == VarBinding::LoopLocal ||
-                                 ae.bindKind == VarBinding::InitLocal || ae.bindKind == VarBinding::Param)) {
+                                 ae.bindKind == VarBinding::InitLocal || ae.bindKind == VarBinding::Param ||
+                                 ae.bindKind == VarBinding::BlockGlobal || ae.bindKind == VarBinding::TrueGlobal ||
+                                 ae.bindKind == VarBinding::PrivateGlobal)) {
                                 for (const VarStmt& vs : pf.variables) {
-                                    if (vs.unique && vs.enclosingFunc == e.encFunc && vs.slot == ae.bindParam &&
+                                    const bool localMatch = vs.slot == ae.bindParam &&
                                         (vs.binding == VarBinding::Local || vs.binding == VarBinding::LoopLocal ||
-                                         vs.binding == VarBinding::InitLocal)) {
+                                         vs.binding == VarBinding::InitLocal);
+                                    const bool globalMatch = vs.binding == ae.bindKind &&
+                                        (vs.name == ae.parts[0] || vs.cellName == ae.bindCellName) &&
+                                        (ae.bindKind == VarBinding::PrivateGlobal ||
+                                         (vs.cellBlock == ae.bindBlock && vs.cellScope == ae.bindScope));
+                                    if (vs.unique && vs.enclosingFunc == e.encFunc && (localMatch || globalMatch)) {
                                         ae.movedFrom = true;
                                         env[keyOfExpr(ae, fid)] = setOf1("none");
                                         env.seqs.erase(keyOfExpr(ae, fid));
@@ -1327,8 +1478,31 @@ namespace rp::modules {
             if (vs.clearValue) vset = setOf1("none");
             if (vs.form == VarForm::ImportBind || vs.form == VarForm::ExternDecl) return;
             const std::string key = keyOfVarLhs(vs, fid);
-            if (!key.empty()) {
+            if (!key.empty() && vs.binding == VarBinding::TrueGlobal) {
+                setUnionInto(env[key], vset);
+                env.seqs.erase(key);
+            }
+            if (!key.empty() && vs.binding != VarBinding::TrueGlobal) {
                 env[key] = vset;
+                // typeOf 出处维护：被赋值的变量若是某 type() 存放的来源，旧出处失效；
+                // 本次值是 type(谁)（或另一个 type() 存放变量的拷贝）时才记新出处
+                for (auto it = env.typeOf.begin(); it != env.typeOf.end();)
+                    it = it->second == key ? env.typeOf.erase(it) : std::next(it);
+                env.typeOf.erase(key);
+                if (vs.valueKind == VarValueKind::Expr && vs.exprIndex >= 0) {
+                    const Expr& ve = pf.exprs[(size_t)vs.exprIndex];
+                    if (ve.kind == ExprKind::Call && ve.parts.size() == 1 && ve.parts[0] == "type" &&
+                        ve.args.size() == 1) {
+                        const std::string sk = keyOfExpr(pf.exprs[(size_t)ve.args[0]], fid);
+                        if (!sk.empty() && sk != key) env.typeOf[key] = sk;
+                    } else if (ve.kind == ExprKind::Name) {
+                        const auto it = env.typeOf.find(keyOfExpr(ve, fid));
+                        if (it != env.typeOf.end()) env.typeOf[key] = it->second;
+                    }
+                } else if (vs.valueKind == VarValueKind::Ref) {
+                    const auto it = env.typeOf.find(keyOfVarValue(vs, fid));
+                    if (it != env.typeOf.end()) env.typeOf[key] = it->second;
+                }
                 std::optional<KnownSeq> ks;
                 if (vs.clearValue) {
                     ks = std::nullopt;
@@ -1355,24 +1529,37 @@ namespace rp::modules {
         // ---- 类型守卫：type(a)=="T" / type(a)!="T"（第 2 篇）----
         struct Guard {
             bool present = false;
-            int nameExprIdx = -1;
+            std::string envKey;   // 被收窄变量的 env 键
             std::string typeName;
             bool eq = true;
         };
-        const auto extractGuard = [&](ParsedFile& pf, int condIdx) -> Guard {
+        const auto extractGuard = [&](ParsedFile& pf, int condIdx, const TypeEnv& env, int fid) -> Guard {
             Guard g;
             if (condIdx < 0 || condIdx >= (int)pf.exprs.size()) return g;
             const Expr& e = pf.exprs[(size_t)condIdx];
             if (e.kind != ExprKind::Compare || e.args.size() != 2 || e.ops.size() != 1) return g;
             const CmpOp op = (CmpOp)e.ops[0];
             if (op != CmpOp::Eq && op != CmpOp::Ne) return g;
+            // 一侧须能静态确定是 type(谁)：直接的 type() 调用，或存了 type(谁) 的变量（守卫隔一层）
+            const auto sideKeyOf = [&](int idx) -> std::string {
+                if (idx < 0 || idx >= (int)pf.exprs.size()) return {};
+                const Expr& c = pf.exprs[(size_t)idx];
+                if (c.kind == ExprKind::Call && c.parts.size() == 1 && c.parts[0] == "type" && c.args.size() == 1)
+                    return keyOfExpr(pf.exprs[(size_t)c.args[0]], fid);
+                if (c.kind == ExprKind::Name) {
+                    const std::string k = keyOfExpr(c, fid);
+                    const auto it = k.empty() ? env.typeOf.end() : env.typeOf.find(k);
+                    if (it != env.typeOf.end()) return it->second;
+                }
+                return {};
+            };
             const auto trySide = [&](int callIdx, int litIdx) -> bool {
-                const Expr& c = pf.exprs[(size_t)callIdx];
+                const std::string k = sideKeyOf(callIdx);
+                if (k.empty()) return false;
                 const Expr& l = pf.exprs[(size_t)litIdx];
-                if (c.kind != ExprKind::Call || c.parts.size() != 1 || c.parts[0] != "type" || c.args.size() != 1) return false;
                 if (l.kind != ExprKind::Literal || l.basicKind != BasicKind::String) return false;
                 g.present = true;
-                g.nameExprIdx = c.args[0];
+                g.envKey = k;
                 g.typeName = l.textValue;
                 g.eq = op == CmpOp::Eq;
                 return true;
@@ -1382,9 +1569,9 @@ namespace rp::modules {
             return g;
         };
         const auto applyGuard = [&](ParsedFile& pf, TypeEnv& env, int fid, const Guard& g, bool positive) {
-            if (!g.present || g.nameExprIdx < 0) return;
-            const std::string key = keyOfExpr(pf.exprs[(size_t)g.nameExprIdx], fid);
-            if (key.empty()) return;
+            (void)pf; (void)fid;
+            if (!g.present || g.envKey.empty()) return;
+            const std::string& key = g.envKey;
             const bool keepOnly = g.eq == positive;   // 正向取等号支：只剩该类型；负向（!= 的 then / == 的 else）：排除该类型
             TypeSet& cur = env[key];
             if (keepOnly) {
@@ -1394,9 +1581,12 @@ namespace rp::modules {
                 cur.erase(std::remove(cur.begin(), cur.end(), g.typeName), cur.end());
             }
         };
-        const auto requireBool = [](const TypeSet& s, const Location& loc) {
+        const auto requireBool = [](ParsedFile& pf, int condIdx, const TypeSet& s, const Location& loc) {
             for (const std::string& m : s)
                 if (m != "bool") throw Error(loc, "条件必须是布尔值");
+            if (s.empty() && condIdx >= 0 && condIdx < (int)pf.exprs.size() &&
+                pf.exprs[(size_t)condIdx].kind == ExprKind::Name)
+                throw Error(loc, "条件必须是布尔值");
         };
         const auto decidableBool = [&](ParsedFile& pf, int condIdx) -> int {
             // -1 不定 / 0 假 / 1 真（字面量布尔条件，分支不汇合）
@@ -1464,10 +1654,10 @@ namespace rp::modules {
                             TypeEnv s2 = chain;
                             if (cs.initBegin >= 0) checkStmtList(pf, cs.initBegin, cs.initEnd, s2, ctx);
                             const TypeSet condSet = checkExpr(pf, cs.cond, s2, ctx.fid, true);
-                            requireBool(condSet, cs.cond >= 0 && cs.cond < (int)pf.exprs.size()
+                            requireBool(pf, cs.cond, condSet, cs.cond >= 0 && cs.cond < (int)pf.exprs.size()
                                                      ? pf.exprs[(size_t)cs.cond].location : cs.location);
                             const int dec = decidableBool(pf, cs.cond);
-                            const Guard g = extractGuard(pf, cs.cond);
+                            const Guard g = extractGuard(pf, cs.cond, env, ctx.fid);
                             TypeEnv thenEnv = s2;
                             applyGuard(pf, thenEnv, ctx.fid, g, true);
                             TypeEnv elseBase = s2;   // 累积链：前链 init 已在 s2 里
@@ -1514,7 +1704,7 @@ namespace rp::modules {
                                 if (!key.empty()) s2[key] = endsUnion;
                             }
                         } else {
-                            requireBool(checkExpr(pf, s.cond, s2, ctx.fid, true),
+                            requireBool(pf, s.cond, checkExpr(pf, s.cond, s2, ctx.fid, true),
                                         s.cond >= 0 && s.cond < (int)pf.exprs.size()
                                             ? pf.exprs[(size_t)s.cond].location : s.location);
                         }
@@ -1524,7 +1714,7 @@ namespace rp::modules {
                             if (s.thenBegin >= 0) checkStmtList(pf, s.thenBegin, s.thenEnd, bodyEnv, ctx);
                             mergeEnvInto(cur, bodyEnv);
                             if (s.rangeVar.empty() && iter == 0)
-                                requireBool(checkExpr(pf, s.cond, cur, ctx.fid, true),
+                                requireBool(pf, s.cond, checkExpr(pf, s.cond, cur, ctx.fid, true),
                                             s.cond >= 0 && s.cond < (int)pf.exprs.size()
                                                 ? pf.exprs[(size_t)s.cond].location : s.location);
                         }
@@ -1618,8 +1808,10 @@ namespace rp::modules {
         };
 
         // ---- 驱动：整体迭代到参数类型集不动点（错误在任一迭代触发）----
-        for (int iter = 0; iter < 5; ++iter) {
+        // 全局格类型集也参与收敛：函数体后写的格可能在下一轮才被别处读到并报错（02 篇真全局并集）。
+        for (int iter = 0; iter < 10; ++iter) {
             changed = false;
+            const size_t membersBefore = envMemberTotal(gEnv);
             for (int fid = 0; fid < (int)filePaths_.size(); ++fid) {
                 ParsedFile& pf = pfOf(fid);
                 const int fileId = pf.fileId;
@@ -1657,6 +1849,7 @@ namespace rp::modules {
                     mergeEnvInto(gEnv, env);
                 }
             }
+            if (envMemberTotal(gEnv) > membersBefore) changed = true;
             if (!changed) break;
         }
     }

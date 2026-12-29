@@ -97,6 +97,7 @@ namespace rp::modules {
                 if (parenCallAhead()) { parseBareExprStmt(false); continue; }
                 if (scanParenCall(-1)) continue;
                 if (scanBareCall(-1, false)) continue;
+                if (isWord("unique") && isSymbol("*", 1)) { parseUniqueStmt(); continue; }
                 fail(locOf(peek()), "文件里只能有 import、unimport、module、函数定义、无参函数调用和变量声明/赋值");
             }
             recordCallsReachable();
@@ -279,8 +280,19 @@ namespace rp::modules {
             bool anyParam = false;
             while (true) {
                 if (tokAt(j).kind != Token::Word) return false;
-                if (!(symAt(j + 1, "↑") || symAt(j + 1, "↓"))) return false;
-                j += 2;
+                ++j;
+                if (symAt(j, "=")) {
+                    ++j;
+                    int depth = 0;
+                    while (tokAt(j).kind != Token::End) {
+                        if (symAt(j, "(") || symAt(j, "[")) ++depth;
+                        else if (symAt(j, ")") || symAt(j, "]")) --depth;
+                        else if (depth == 0 && (symAt(j, "↓") || symAt(j, "↑"))) break;
+                        ++j;
+                    }
+                }
+                if (!(symAt(j, "↑") || symAt(j, "↓"))) return false;
+                ++j;
                 anyParam = true;
                 if (symAt(j, "=")) {
                     ++j;
@@ -314,6 +326,14 @@ namespace rp::modules {
                     pm.name = std::string(pTok.text);
                     pm.location = locOf(pTok);
                     checkNotDoc02Reserved(pm.name, pm.location, "变量名");
+                    for (const FuncParam& prev : params)
+                        if (prev.name == pm.name) fail(pm.location, "参数名 " + pm.name + " 重复");
+                    if (isSymbol("=")) {
+                        ++pos;
+                        ExprOpts dopts; dopts.noArrowTail = true;
+                        pm.defaultExpr = parseExpression(dopts);
+                        pm.hasDefault = true;
+                    }
                     if (isSymbol("↓") && !peek().spaced) fail(locOf(peek()), "参数后缺少箭头（↓ 输入 / ↑ 输出）");
                     if (isSymbol("↑") && !peek().spaced) fail(locOf(peek()), "参数后缺少箭头（↓ 输入 / ↑ 输出）");
                     if (isSymbol("↓")) { pm.output = false; ++pos; }
@@ -1095,6 +1115,7 @@ namespace rp::modules {
             bool condArrows = false;   // if 条件中单个 →/← 是比较（> 与 <）
             bool eqIsCompare = true;   // 单个 = 是相等比较（条件）；句子层为 false（赋值在外层判）
             bool rangeArrows = false;  // while 条件里单个 →/← 是范围方向符，箭头链不得吃
+            bool noArrowTail = false;  // 参数默认式在方向箭头前：结尾的 ↓/↑ 是方向符，不得作移位链吃掉
         };
         int parseExpression(const ExprOpts& opts) { return parseOrLevel(opts); }
         int parseOrLevel(const ExprOpts& opts) {
@@ -1246,7 +1267,7 @@ namespace rp::modules {
         }
         int parsePostfixPrimary(const ExprOpts& opts) {
             int node = parsePrimaryCore(opts);
-            return parsePostfixTail(node, true, opts.rangeArrows);
+            return parsePostfixTail(node, !opts.noArrowTail, opts.rangeArrows);
         }
         // 实参括号：peek 在 '('（已确认紧挨）；具名实参 名=表达式
         std::pair<std::vector<int>, std::vector<std::string>> parseCallArgs() {
