@@ -49,6 +49,33 @@ CASES = {
         '#include <string>\n#include <cstdio>\nint main(){\n std::string s="?", t="ab"; long long n=1000000;\n while(n>0){ s=t+t+t+t; n-=1; }\n std::printf("%zu\\n",s.size()); return 0;}\n',
         None,
     ),
+    # 嵌套整数循环：内层每轮 s+=i*j
+    "nested_loop": (
+        'n=2500\ni=0\ns=0\nwhile i<n{\nj=0\nwhile j<n{\ns=s+i*j\nj=j+1\n}\ni=i+1\n}\nprint s\n',
+        '#include <cstdio>\nvolatile long long VSINK;\nint main(){\n long long n=2500,s=0;\n for(long long i=0;i<n;i++) for(long long j=0;j<n;j++){ s+=i*j; VSINK=s; ' + BAR + ' }\n std::printf("%lld\\n",s); return 0;}\n',
+        None,
+    ),
+    # 无参函数调用循环：每轮 inc() 使全局计数 +1
+    "fn_call_loop": (
+        's=0\ninc{s=s+1}\nn=3000000\nwhile n>0{\nn=n-1\ninc()\n}\nprint s\n',
+        '#include <cstdio>\nvolatile long long VSINK;\nlong long GS2;\nvoid inc(){GS2+=1;}\nint main(){\n long long n=3000000;\n while(n>0){ n-=1; inc(); VSINK=GS2; }\n std::printf("%lld\\n",GS2); return 0;}\n',
+        '#include <variant>\n#include <string>\n#include <cstdio>\n'
+        'volatile long long VSINK;\nstd::variant<long long,std::string> GI;\nvoid inc(){GI=std::get<long long>(GI)+1;}\n'
+        'int main(){\n GI=0LL; long long n=3000000;\n while(n>0){ n-=1; inc(); VSINK=std::get<long long>(GI); }\n'
+        ' std::printf("%lld\\n",std::get<long long>(GI)); return 0;}\n',
+    ),
+    # 浮点累加（1.5/0.25 为二进制精确分数，和恒精确，打印口径 %.1f 对齐）
+    "float_loop": (
+        'x=0.0\ns=0.0\nn=1000000\nwhile n>0{\ns=s+1.5\nx=x+0.25\nn=n-1\n}\nprint s\nprint x\n',
+        '#include <cstdio>\nvolatile double VSINKD;\nint main(){\n double x=0,s=0; long long n=1000000;\n while(n>0){ s+=1.5; x+=0.25; n-=1; VSINKD=s; ' + BAR + ' }\n std::printf("%.1f\\n%.1f\\n",s,x); return 0;}\n',
+        None,
+    ),
+    # 字符串相等比较循环
+    "strcmp_loop": (
+        's="abc"\nt="abc"\nn=3000000\nc=0\nwhile n>0{\nif s==t{\nc=c+1\n}\nn=n-1\n}\nprint c\n',
+        '#include <string>\n#include <cstdio>\nint main(){\n std::string s="abc",t="abc"; long long n=3000000,c=0;\n while(n>0){ if(s==t) c+=1; n-=1; ' + BAR + ' }\n std::printf("%lld\\n",c); return 0;}\n',
+        None,
+    ),
 }
 
 
