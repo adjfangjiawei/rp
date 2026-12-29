@@ -418,3 +418,15 @@
 {"case": "big_string", "scale": 20000, "seconds": 0.2026, "times": [0.1984, 0.2067], "outcome": "success", "rss_children_kb": 455136, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
 {"case": "big_string", "scale": 40000, "seconds": 0.1788, "times": [0.1806, 0.1769], "outcome": "success", "rss_children_kb": 455136, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
 {"case": "big_string", "scale": 80000, "seconds": 0.2285, "times": [0.1887, 0.2683], "outcome": "success", "rss_children_kb": 455136, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "import_chain", "scale": 25, "seconds": 1.5878, "times": [1.6236, 1.5519], "outcome": "success", "rss_children_kb": 69272, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "import_chain", "scale": 50, "seconds": 3.1831, "times": [3.1415, 3.2248], "outcome": "success", "rss_children_kb": 72900, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "import_chain", "scale": 100, "seconds": 6.8425, "times": [6.8521, 6.8328], "outcome": "success", "rss_children_kb": 82212, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "import_chain", "scale": 200, "seconds": 14.8597, "times": [15.3771, 14.3424], "outcome": "success", "rss_children_kb": 99344, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "branch_many", "scale": 100, "seconds": 0.2191, "times": [0.2249, 0.2133], "outcome": "success", "rss_children_kb": 99344, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "branch_many", "scale": 200, "seconds": 0.3453, "times": [0.3078, 0.3828], "outcome": "success", "rss_children_kb": 99344, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "branch_many", "scale": 400, "seconds": 0.4528, "times": [0.435, 0.4706], "outcome": "success", "rss_children_kb": 99344, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "branch_many", "scale": 800, "seconds": 0.8579, "times": [0.8717, 0.844], "outcome": "success", "rss_children_kb": 121100, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "while_many", "scale": 100, "seconds": 0.2358, "times": [0.2387, 0.2329], "outcome": "success", "rss_children_kb": 121100, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "while_many", "scale": 200, "seconds": 0.3097, "times": [0.293, 0.3263], "outcome": "success", "rss_children_kb": 121100, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "while_many", "scale": 400, "seconds": 0.5142, "times": [0.5521, 0.4762], "outcome": "success", "rss_children_kb": 121100, "rpc": "/tmp/rpbuild-rel/bin/rpc"}
+{"case": "while_many", "scale": 800, "seconds": 0.9945, "times": [1.0474, 0.9416], "outcome": "success", "rss_children_kb": 125768, "rpc": "/tmp/rpbuild-rel/bin/rpc"}

@@ -371,6 +371,9 @@ print i
     case('imp03-单独↑行之前的声明仍私有', {'主.rp':'import std.a\n','a.rp':'module std{module a{}\n↑\nmodule b{}}\n'}, ['主.rp','a.rp'], 1, '没有公有的')
     case('imp04-单独↑行之后的声明导出', {'主.rp':'import std.b\n','a.rp':'module std{module a{}\n↑\nmodule b{}}\n'}, ['主.rp','a.rp'], 0)
     case('imp05-别名全名导入兄弟子模块允许', {'a.rp':'module std{↑ module 甲{}\n↑ module 乙{h=import std.甲}}\n'}, ['a.rp'], 0)
+    case.run('imp06-成员导入带初始化写源格', {'main.rp':'module hello{↑ dog:=false}\nmodule big{\n    ↑ global shared dog=false\n    ↑ f{\n        dog=true\n        import hello.dog as dog=true\n        print dog\n        extern dog=false\n        print dog\n    }\n    ↑ show{print dog}\n}\nimport big\nimport hello\nbig.f()\nbig.show()\nprint hello.dog\nprint big.dog\n'}, 'true\nfalse\nfalse\ntrue\nfalse\n')
+    case.run('imp07-整模块导入在前成员导入绑源格', {'main.rp':'module hello{↑ dog:=false}\nimport hello\nflag:=true\nimport hello.dog as dog=flag\nprint dog\nprint hello.dog\n'}, 'true\ntrue\n')
+    case.run('imp08-成员导入初始化引用与表达式', {'main.rp':'module hello{↑ dog:=false\n↑ n:=7}\nimport hello\nf{\n    flag:=true\n    import hello.dog as dog=flag\n    print dog\n    import hello.n as n=1+2\n    print n\n    print hello.n\n}\nf()\nprint hello.dog\nprint hello.n\n'}, 'true\n3\n3\ntrue\n3\n')
 
 def suite_pathprobe(results):
     case = make_case('pathprobe', results, 1)

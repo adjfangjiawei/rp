@@ -240,7 +240,13 @@ namespace rp::modules {
                     if (root->named) {
                         std::vector<std::string> gp = splitDotted(named_.fullName(root->nodeIndex));
                         gp.insert(gp.end(), stmt.lhsParts.begin() + 1, stmt.lhsParts.end() - 1);
-                        if (named_.lookup(gp) >= 0) return ImpClass{1, {}, joinParts(gp, gp.size())};
+                        if (named_.lookup(gp) >= 0) {
+                            // 前缀是命名作用域：仅当展开全路径（含末段）也是命名节点时才是整模块导入；
+                            // 末段为该作用域的变量/函数成员时落入候选判定（整模块 import 在前会误判占位）
+                            std::vector<std::string> full = gp;
+                            full.push_back(stmt.lhsParts.back());
+                            if (named_.lookup(full) >= 0) return ImpClass{1, {}, joinParts(gp, gp.size())};
+                        }
                         candidates.push_back(joinParts(gp, gp.size()));
                     } else if (stmt.lhsParts.size() == 2) {
                         candidates.push_back("@f" + std::to_string(root->fileId));

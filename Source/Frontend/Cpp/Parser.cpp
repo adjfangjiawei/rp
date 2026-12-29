@@ -2446,10 +2446,10 @@ namespace rp::modules {
             request.enclosingFunc = enclosingFunc;
             // 变量成员/别名模块/函数内 import 同步登记 ImportBind 语句（绑定单元由 Variables 按源分类落）；
             // 纯 ↑import（无 global/shared）只登记再导出动作、不建裸名绑定语句。
-            const auto emitImportVarStmt = [&]() {
+            const auto emitImportVarStmt = [&]() -> int {
                 const bool explicitName = !request.bindName.empty();
-                if (!(enclosingFunc >= 0 || glob || shr || explicitName || request.parts.size() >= 2)) return;
-                if (reexport && !glob && !shr && enclosingFunc < 0) return;
+                if (!(enclosingFunc >= 0 || glob || shr || explicitName || request.parts.size() >= 2)) return -1;
+                if (reexport && !glob && !shr && enclosingFunc < 0) return -1;
                 VarStmt stmt;
                 stmt.enclosingFunc = enclosingFunc;
                 stmt.segment = enclosingFunc >= 0 ? out.functions[(size_t)enclosingFunc].segment : currentFull;
@@ -2475,6 +2475,7 @@ namespace rp::modules {
                 }
                 out.variables.push_back(std::move(stmt));
                 if (inStmtCtx_) appendVarDeclStmt((int)out.variables.size() - 1);
+                return (int)out.variables.size() - 1;
             };
             if (peek().kind == Token::Word && isSymbol("=", 1)) {
                 const Location bindAt = locOf(peek());
@@ -2494,7 +2495,13 @@ namespace rp::modules {
                     if (peek().kind != Token::Word) fail(locOf(peek()), "as 后应为别名");
                     { const Location bindAt = locOf(peek()); request.bindName = std::string(take().text); checkNotDoc02Reserved(request.bindName, bindAt, "变量名"); }
                 }
-                emitImportVarStmt();
+                const int impVi = emitImportVarStmt();
+                if (impVi >= 0 && isSymbol("=")) {
+                    ++pos;
+                    VarStmt tmp = out.variables[(size_t)impVi];
+                    parseVarValue(tmp);
+                    out.variables[(size_t)impVi] = std::move(tmp);
+                }
                 out.actions.push_back(std::move(request));
                 return;
             }
@@ -2535,7 +2542,13 @@ namespace rp::modules {
             }
             if (!fromForm && !request.bindName.empty())
                 importAliases_.push_back({request.bindName, request.parts});  // 供后续 from 语法按别名展开
-            emitImportVarStmt();
+            const int impVi = emitImportVarStmt();
+            if (impVi >= 0 && isSymbol("=")) {
+                ++pos;
+                VarStmt tmp = out.variables[(size_t)impVi];
+                parseVarValue(tmp);
+                out.variables[(size_t)impVi] = std::move(tmp);
+            }
             out.actions.push_back(std::move(request));
         }
 

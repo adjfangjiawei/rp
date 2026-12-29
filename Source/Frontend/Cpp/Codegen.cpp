@@ -3517,45 +3517,53 @@ apply:
             }
             void emitVarStmtByIndex(int vi) {
                 const VarStmt& st = pf->variables[(size_t)vi];
+                const auto stmtValue = [&]() -> std::string {
+                    if (st.clearValue) return noneVal();
+                    switch (st.valueKind) {
+                        case VarValueKind::Expr:
+                            return st.exprIndex >= 0 ? emitValue(st.exprIndex) : std::string(noneVal());
+                        case VarValueKind::Ref: {
+                            if (isLocalish(st.valueBinding)) {
+                                return loadFrom(slotAt(st.valueSlot));
+                            } else if (st.valueBinding == VarBinding::BlockGlobal ||
+                                       st.valueBinding == VarBinding::TrueGlobal ||
+                                       st.valueBinding == VarBinding::PrivateGlobal) {
+                                const std::string nm = !st.valueCellName.empty() ? st.valueCellName
+                                    : (st.valueParts.empty() ? std::string() : st.valueParts.back());
+                                const int cf = st.valueBinding == VarBinding::PrivateGlobal ? fileId : st.valueCellFile;
+                                return loadFrom(cellOf(st.valueBinding, st.valueScope, cf, st.valueCellBlock, nm, st.enclosingFunc));
+                            }
+                            return noneVal();
+                        }
+                        case VarValueKind::BasicLit: {
+                            std::string sym;
+                            if (st.basicKind == BasicKind::String || st.basicKind == BasicKind::Bytes)
+                                sym = litSymFor(fileId, 'v', vi, st.textValue, st.basicKind == BasicKind::Bytes);
+                            return litConst(st.basicKind, st.intText, st.floatValue, st.boolValue, st.textValue, sym, st.basicType);
+                        }
+                        case VarValueKind::TrueLit: return tagConst(2);
+                        case VarValueKind::FalseLit: return tagConst(1);
+                        default: return noneVal();
+                    }
+                };
                 if (st.form == VarForm::ImportBind) {
-                    // shared 模块导入的真全局格：声明即建格（模块值不存格，后续点分读写定源）
+                    // 导入绑定：成员导入指向源格（带 =值 时在绑定点向源格存初值）；
+                    // shared 模块导入的真全局格声明即建格（模块值不存格，后续点分读写定源）。
+                    const bool hasValue = st.valueKind != VarValueKind::NoneLit;
                     if (st.binding == VarBinding::TrueGlobal) {
                         const std::string nm = !st.cellName.empty() ? st.cellName : st.name;
-                        (void)cellOf(st.binding, st.cellScope, st.cellFile, st.cellBlock, nm, st.enclosingFunc);
+                        const std::string ptr = cellOf(st.binding, st.cellScope, st.cellFile, st.cellBlock, nm, st.enclosingFunc);
+                        if (hasValue) storeTo(ptr, stmtValue());
+                    } else if (hasValue && st.binding == VarBinding::BlockGlobal) {
+                        const std::string nm = !st.cellName.empty() ? st.cellName : st.name;
+                        storeTo(cellOf(st.binding, st.cellScope, st.cellFile, st.cellBlock, nm, st.enclosingFunc), stmtValue());
+                    } else if (hasValue && isLocalish(st.binding)) {
+                        storeTo(slotAt(st.slot), stmtValue());
                     }
                     return;
                 }
                 if (st.form == VarForm::ExternDecl) return;
-                std::string value;
-                if (st.clearValue) value = noneVal();
-                else switch (st.valueKind) {
-                    case VarValueKind::Expr:
-                        value = st.exprIndex >= 0 ? emitValue(st.exprIndex) : std::string(noneVal());
-                        break;
-                    case VarValueKind::Ref: {
-                        if (isLocalish(st.valueBinding)) {
-                            value = loadFrom(slotAt(st.valueSlot));
-                        } else if (st.valueBinding == VarBinding::BlockGlobal ||
-                                   st.valueBinding == VarBinding::TrueGlobal ||
-                                   st.valueBinding == VarBinding::PrivateGlobal) {
-                            const std::string nm = !st.valueCellName.empty() ? st.valueCellName
-                                : (st.valueParts.empty() ? std::string() : st.valueParts.back());
-                            const int cf = st.valueBinding == VarBinding::PrivateGlobal ? fileId : st.valueCellFile;
-                            value = loadFrom(cellOf(st.valueBinding, st.valueScope, cf, st.valueCellBlock, nm, st.enclosingFunc));
-                        } else value = noneVal();
-                        break;
-                    }
-                    case VarValueKind::BasicLit: {
-                        std::string sym;
-                        if (st.basicKind == BasicKind::String || st.basicKind == BasicKind::Bytes)
-                            sym = litSymFor(fileId, 'v', vi, st.textValue, st.basicKind == BasicKind::Bytes);
-                        value = litConst(st.basicKind, st.intText, st.floatValue, st.boolValue, st.textValue, sym, st.basicType);
-                        break;
-                    }
-                    case VarValueKind::TrueLit: value = tagConst(2); break;
-                    case VarValueKind::FalseLit: value = tagConst(1); break;
-                    default: value = noneVal(); break;
-                }
+                std::string value = stmtValue();
                 if (isLocalish(st.binding)) { storeTo(slotAt(st.slot), value); return; }
                 if (st.binding == VarBinding::PrivateGlobal) {
                     const std::string cellSym = privateCellSymbol(fileId, st.enclosingFunc, st.name);
@@ -3939,7 +3947,9 @@ apply:
         for (const CallSite& call : pf.calls)
             if (call.enclosingFunc < 0 && call.targetFunc >= 0) hasTopCall = true;
         for (const VarStmt& var : pf.variables)
-            if (var.enclosingFunc < 0 && var.form != VarForm::ImportBind && var.binding != VarBinding::Unresolved) { hasTopVar = true; break; }
+            if (var.enclosingFunc < 0 && var.binding != VarBinding::Unresolved &&
+                (var.form != VarForm::ImportBind ||
+                 (var.valueKind != VarValueKind::NoneLit && var.binding == VarBinding::BlockGlobal))) { hasTopVar = true; break; }
         for (size_t i = 0; i < pf.stmts.size(); ++i)
             if (pf.stmts[i].enclosingFunc < 0 && !coveredStmt[i]) { hasTopStmt = true; break; }
         if (pf.functions.empty() && !hasTopCall && !hasTopVar && !hasTopStmt) return "; rp 预编译模块\n";
@@ -4037,7 +4047,8 @@ apply:
                 const VarStmt& stmt = pf.variables[(size_t)vi];
                 if (stmt.enclosingFunc >= 0 || stmt.binding == VarBinding::Unresolved ||
                     coveredVars.count(vi)) continue;
-                if (stmt.form == VarForm::ImportBind && stmt.binding != VarBinding::TrueGlobal) continue;
+                if (stmt.form == VarForm::ImportBind && stmt.binding != VarBinding::TrueGlobal &&
+                    !(stmt.valueKind != VarValueKind::NoneLit && stmt.binding == VarBinding::BlockGlobal)) continue;
                 events.push_back({keyOf(stmt.blockId), stmt.location.line, stmt.location.col, 2, vi, seq++});
             }
             for (int si = 0; si < (int)pf.stmts.size(); ++si) {
