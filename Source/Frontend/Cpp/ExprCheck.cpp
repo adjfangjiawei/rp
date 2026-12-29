@@ -346,6 +346,49 @@ namespace rp::modules {
             out = neg ? -(long long)v : (long long)v;
             return true;
         };
+        // 全范围字面量解析（intText 规范十进制串，含 int-64 下限）
+        const auto parseLitI128 = [](const Expr& e, __int128& out) -> bool {
+            if (e.kind != ExprKind::Literal || e.basicKind != BasicKind::Int) return false;
+            const std::string& t = e.intText;
+            if (t.empty()) return false;
+            size_t i = 0;
+            bool neg = false;
+            if (t[0] == '-') { neg = true; i = 1; if (t.size() == 1) return false; }
+            __int128 v = 0;
+            for (; i < t.size(); ++i) {
+                if (t[i] < '0' || t[i] > '9') return false;
+                v = v * 10 + (t[i] - '0');
+            }
+            out = neg ? -v : v;
+            return true;
+        };
+        // 定宽整数类型的取值区间（bigint/>=128 位不查：i128 存储恒在界内或运行期另判）
+        const auto intRangeOf = [](const TInfo& ti, __int128& mn, __int128& mx) -> bool {
+            if (ti.kind != TKind::Int || ti.big || ti.bits < 1 || ti.bits >= 128) return false;
+            mn = -((__int128)1 << (ti.bits - 1));
+            mx = ((__int128)1 << (ti.bits - 1)) - 1;
+            return true;
+        };
+        const auto radixOf = [](const TInfo& ti) -> long long {
+            if (ti.prefix == "hex-") return 16;
+            if (ti.prefix == "binary-") return 2;
+            if (ti.prefix.rfind("base-", 0) == 0 && ti.prefix.size() > 6) {
+                const long long b = std::atoll(ti.prefix.substr(5, ti.prefix.size() - 6).c_str());
+                return b >= 2 ? b : 10;
+            }
+            return 10;
+        };
+        // base^exp（exp>=0）：溢出 i128 返回 true
+        const auto checkedPowI128 = [](__int128 base, long long exp, __int128& out) -> bool {
+            __int128 r = 1;
+            while (exp > 0) {
+                if (exp & 1LL) { if (__builtin_mul_overflow(r, base, &r)) return true; }
+                exp >>= 1;
+                if (exp && __builtin_mul_overflow(base, base, &base)) return true;
+            }
+            out = r;
+            return false;
+        };
         // 表达式的已知序列（字面量/名字拷贝/bytes·str 转换/元组长度）；其余不可决定
         const std::function<std::optional<KnownSeq>(ParsedFile&, int, const TypeEnv&, int)> knownSeqOfExpr =
             [&](ParsedFile& pf, int idx, const TypeEnv& env, int fid) -> std::optional<KnownSeq> {
@@ -583,6 +626,48 @@ namespace rp::modules {
                 return result;
             };
 
+        // 字面量运算溢出（编译期可决定）：两边皆字面量且结果超定宽整数界 → 编译报错
+        const auto checkLitOverflow = [&](const Expr& e, BinOpX op, const Expr* le, const Expr* re,
+                                          const TypeSet& result) {
+            if (result.size() != 1) return;
+            __int128 mn = 0, mx = 0;
+            if (!intRangeOf(parseTypeName(result[0]), mn, mx)) return;
+            const auto bad = [&]() { throw Error(e.location, "整数超出 " + result[0] + " 范围"); };
+            __int128 a = 0;
+            if (!le || !parseLitI128(*le, a)) return;
+            if (op == BinOpX::ShL) {
+                long long cnt = 1;
+                if (re) {
+                    __int128 c = 0;
+                    if (!parseLitI128(*re, c) || c < 0) return;
+                    if (c > 4096) { if (a != 0) bad(); return; }
+                    cnt = (long long)c;
+                }
+                __int128 f = 0;
+                if (checkedPowI128(radixOf(parseTypeName(result[0])), cnt, f)) bad();
+                __int128 r = 0;
+                if (__builtin_mul_overflow(a, f, &r)) bad();
+                if (r < mn || r > mx) bad();
+                return;
+            }
+            __int128 b = 0;
+            if (!re || !parseLitI128(*re, b)) return;
+            __int128 r = 0;
+            switch (op) {
+                case BinOpX::Add: r = a + b; break;
+                case BinOpX::Sub: r = a - b; break;
+                case BinOpX::Mul: if (__builtin_mul_overflow(a, b, &r)) bad(); break;
+                case BinOpX::DivI: if (b == 0) return; r = a / b; break;
+                case BinOpX::Mod: if (b == 0) return; r = a % b; break;
+                case BinOpX::Pow:
+                    if (b < 0 || b > 4096) { if (b >= 0 && a != 0 && a != 1 && a != -1) bad(); return; }
+                    if (checkedPowI128(a, (long long)b, r)) bad();
+                    break;
+                default: return;
+            }
+            if (r < mn || r > mx) bad();
+        };
+
         std::function<TypeSet(ParsedFile&, int, TypeEnv&, int, bool)> checkExpr;
         std::function<void(ParsedFile&, int, TypeEnv&, int, const TypeSet&, int)> checkTarget;
         const auto callOutputSets = [&](ParsedFile& pf, const Expr& e) -> std::vector<TypeSet> {
@@ -651,7 +736,15 @@ namespace rp::modules {
                                 !literalIntInRange(pf.exprs[(size_t)valueExprIdx], 0, 255))
                                 throw Error(pf.exprs[(size_t)valueExprIdx].location, "写入超出 0 到 255");
                         } else if (k == TKind::Tuple) {
-                            // 元组元素写入：静态不查元素类型（运行期元组长度为准）
+                            // 元组项数固定：字面下标 + 已知长度可决定越界时编译报错（动态越界运行期崩溃）
+                            if (e.b >= 0 && e.b < (int)pf.exprs.size()) {
+                                long long lit = 0;
+                                if (parseLitInt(pf.exprs[(size_t)e.b], lit)) {
+                                    const std::optional<KnownSeq> ks = e.a >= 0 ? knownSeqOfExpr(pf, e.a, env, fid) : std::nullopt;
+                                    if (ks && (lit < ks->lo || lit > ks->hi))
+                                        throw Error(pf.exprs[(size_t)e.b].location, "下标超出范围");
+                                }
+                            }
                         } else {
                             throw Error(e.location, "类型不同");
                         }
@@ -843,7 +936,7 @@ namespace rp::modules {
                         case BinOp::And: op = BinOpX::And; break;
                         default: op = BinOpX::Or; break;
                     }
-                    if (e.b < 0) { result = la; break; }   // 无右操作数：移位/移除末尾，结果类型即左类型
+                    if (e.b < 0) { result = la; checkLitOverflow(e, op, le, nullptr, result); break; }   // 无右操作数：移位/移除末尾，结果类型即左类型
                     const TypeSet rb = checkExpr(pf, e.b, env, fid, true);
                     if ((op == BinOpX::DivR || op == BinOpX::DivI || op == BinOpX::Mod) && re && isLiteralZero(*re))
                         throw Error(re->location, "除数为 0");
@@ -851,6 +944,7 @@ namespace rp::modules {
                         re->basicKind == BasicKind::Int && !re->intText.empty() && re->intText[0] == '-')
                         throw Error(re->location, "位数必须是非负整数");
                     result = checkPairs(op, la, rb, le, re, e.location);
+                    checkLitOverflow(e, op, le, re, result);
                     break;
                 }
                 case ExprKind::Compare: {
@@ -1007,7 +1101,23 @@ namespace rp::modules {
                                 const bool okm = k == TKind::Int || k == TKind::Float || k == TKind::String || k == TKind::None;
                                 if (!okm) throw Error(e.location, "类型不同");
                             }
-                            (void)tt;
+                            {
+                                __int128 mn = 0, mx = 0;
+                                if (intRangeOf(tt, mn, mx) && !e.args.empty()) {
+                                    const Expr& ae = pf.exprs[(size_t)e.args[0]];
+                                    if (ae.kind == ExprKind::Literal && ae.basicKind == BasicKind::Int) {
+                                        __int128 v = 0;
+                                        if (parseLitI128(ae, v) && (v < mn || v > mx))
+                                            throw Error(e.location, "整数超出 " + canon + " 范围");
+                                    } else if (ae.kind == ExprKind::Literal && ae.basicKind == BasicKind::Float) {
+                                        double mxD = 1.0;
+                                        for (int i = 1; i < tt.bits; ++i) mxD *= 2.0;
+                                        const double v = ae.floatValue;
+                                        if (v < -mxD - 1.0 || v >= mxD)
+                                            throw Error(e.location, "整数超出 " + canon + " 范围");
+                                    }
+                                }
+                            }
                             return as.empty() ? TypeSet{} : setOf1(canon);
                         }
                         if (single && isExprBuiltinName(last)) {

@@ -1427,18 +1427,8 @@ sidx:
   %offa = extractvalue %rp.Value %a, 1
   %is6a = icmp eq i64 %ta, 6
   %off = select i1 %is6a, i64 %offa, i64 0
-  %lomin = sub i64 0, %off
-  %lomax = sub i64 %la, %off
-  %in1 = icmp sge i64 %ilo, %lomin
-  %in2 = icmp slt i64 %ilo, %lomax
-  %ok = and i1 %in1, %in2
   %idx = add i64 %ilo, %off
-  br i1 %ok, label %schar, label %schempty
-schempty:
-  %sp = getelementptr inbounds [1 x i8], ptr @.rp.s.space, i64 0, i64 0
-  %ve = insertvalue %rp.Value zeroinitializer, i64 %ta, 0
-  %ve2 = insertvalue %rp.Value %ve, ptr %sp, 4
-  br label %join
+  br label %schar
 schar:
   %ep = getelementptr inbounds i8, ptr %pa, i64 %idx
   %byte = load i8, ptr %ep
@@ -1456,18 +1446,13 @@ bchar:
   %vb2 = insertvalue %rp.Value %vb, i64 %bz, 1
   br label %join
 tidx:
-  %tin1 = icmp sge i64 %ilo, 0
-  %tin2 = icmp ult i64 %ilo, %la
-  %tok = and i1 %tin1, %tin2
-  br i1 %tok, label %tload, label %tempty
-tempty:
-  br label %join
+  br label %tload
 tload:
   %tep = getelementptr inbounds %rp.Value, ptr %pa, i64 %ilo
   %tev = load %rp.Value, ptr %tep
   br label %join
 join:
-  %res = phi %rp.Value [ %ve2, %schempty ], [ %vc3, %cchar ], [ %vb2, %bchar ], [ zeroinitializer, %tempty ], [ %tev, %tload ], [ %v0, %other ]
+  %res = phi %rp.Value [ %vc3, %cchar ], [ %vb2, %bchar ], [ %tev, %tload ], [ %v0, %other ]
   ret %rp.Value %res
 }
 
