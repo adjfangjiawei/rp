@@ -7,6 +7,13 @@ namespace rp::modules {
 
     uint64_t localContentHash(const ParsedFile& parsed) {
         uint64_t hash = fnvMix(fnvMix(fnvMix(14695981039346656037ULL, "stem="), parsed.stem), "\n");
+        // 表达式层（exprs/stmts）不进下方任何记录哈希：文件含表达式层时把整源内容哈希混入键，
+        // 否则 print 1 改成 print 2 对象键不变而命中陈旧对象。无表达式层文件不混（键值与旧版一致）。
+        if (parsed.hasExprLayer()) {
+            hash = fnvMix(hash, "exprsrc=");
+            hash = fnvMix(hash, parsed.contentHash);
+            hash = fnvMix(hash, "\n");
+        }
         std::vector<uint64_t> fullHash(parsed.declared.size(), 14695981039346656037ULL);
         std::string number;  // 数字串复用缓冲，免逐条分配（喂入字节序列不变）
         for (size_t di = 0; di < parsed.declared.size(); ++di) {

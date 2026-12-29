@@ -274,9 +274,10 @@ def main():
           f'rc0={p0.returncode} rc={p.returncode}')
 
     # 二进制接口损坏（翻字节）回落重解析：warm 输出与冷跑逐字节一致（v14 尾校验和拒绝损坏文件）
+    # v17 起含表达式层的文件不写接口，本例须用纯声明文件（仅 import + 变量声明）才有 .rpmod 可 corrupt
     d = make('iface-corrupt-fallback', {
-        'main.rp': 'import M\n↑ top{M.f()}\n',
-        'a.rp': 'module M{↑x:=true\n↑ f{b=x\nx=false}}\n'})
+        'main.rp': 'import M\n',
+        'a.rp': 'module M{↑x:=true}\n'})
     p0 = run(d, ['--scan', str(d / 'main.rp')])
     rpmods = list((d / 'cache').rglob('*.rpmod'))
     ok = p0.returncode == 0 and bool(rpmods)
@@ -287,6 +288,31 @@ def main():
     p1 = run(d, ['--scan', str(d / 'main.rp')])
     check('iface-corrupt-fallback', ok and p1.returncode == 0 and p1.stdout == p0.stdout,
           f'rc0={p0.returncode} rc={p1.returncode} same={p1.stdout == p0.stdout}')
+
+    # 表达式层文件不进接口缓存：同一源码热缓存连跑结果须逐次一致（v17 前含表达式层文件也写
+    # 接口，第二次命中恢复丢掉 print 语句，未导入检查被绕过、再链接缺 main）
+    d = make('warm-expr-layer-rerun', {
+        'main.rp': 'module big{↑ dog:=false}\nprint big.dog\n'})
+    p1 = run(d, [str(d / 'main.rp'), '-o', str(d / 'prog'), '--no-link-stdlib'])
+    p2 = run(d, [str(d / 'main.rp'), '-o', str(d / 'prog'), '--no-link-stdlib'])
+    ok = (p1.returncode == 1 and p2.returncode == 1 and p1.stderr == p2.stderr
+          and "还没有导入 'big'" in p2.stderr)
+    (d / 'main.rp').write_text('module big{↑ dog:=false}\nimport big\nprint big.dog\n')
+    p3 = run(d, [str(d / 'main.rp'), '-o', str(d / 'prog'), '--no-link-stdlib'])
+    r3 = subprocess.run([str(d / 'prog')], capture_output=True, text=True, timeout=30) if p3.returncode == 0 else None
+    ok = ok and p3.returncode == 0 and r3 is not None and r3.stdout == 'false\n'
+    check('warm-expr-layer-rerun', ok, f'rc1={p1.returncode} rc2={p2.returncode} rc3={p3.returncode}')
+
+    # 对象缓存键含表达式层源内容：只改 print 的常量再编译须产出新对象（旧键不含表达式层会命中陈旧对象）
+    d = make('warm-objcache-expr-change', {'main.rp': 'print 1\n'})
+    p1 = run(d, [str(d / 'main.rp'), '-o', str(d / 'prog'), '--no-link-stdlib'])
+    r1 = subprocess.run([str(d / 'prog')], capture_output=True, text=True, timeout=30) if p1.returncode == 0 else None
+    (d / 'main.rp').write_text('print 2\n')
+    p2 = run(d, [str(d / 'main.rp'), '-o', str(d / 'prog'), '--no-link-stdlib'])
+    r2 = subprocess.run([str(d / 'prog')], capture_output=True, text=True, timeout=30) if p2.returncode == 0 else None
+    ok = (r1 is not None and r1.stdout == '1\n' and r2 is not None and r2.stdout == '2\n')
+    check('warm-objcache-expr-change', ok,
+          f'out1={r1.stdout.strip() if r1 else None} out2={r2.stdout.strip() if r2 else None}')
 
     print(f'TOTAL {sum(results)}/{len(results)} ALL_OK={all(results)}')
     sys.exit(0 if all(results) else 1)

@@ -178,11 +178,15 @@ namespace rp::modules {
                 throw;
             }
             try {  // 接口落盘失败不影响本次编译，只损失下次命中
+                // 表达式层（exprs/stmts）无序列化形态：含表达式层的文件禁止写接口——命中恢复会把
+                // 语句整体丢掉（print big.dog 热编译绕过未导入检查、链接缺 main），故逐次重解析。
+                if (!loaded.parsed.hasExprLayer()) {
                 const auto texts = serializeInterface(loaded.parsed, contentHash, source.size(), mtime);
                 writeInterfacePair(cfgDir / interfaceFileName(contentHash, stem), texts.first,
                                    cfgDir / bindingFileName(contentHash, stem), texts.second);
                 interfaceIndex[canonicalPath.string()] = {contentHash, fileSize, mtime};
                 interfaceIndexDirty = true;  // 同上，延迟到 resolve 结束一次落盘
+                }
             } catch (...) {
             }
         }

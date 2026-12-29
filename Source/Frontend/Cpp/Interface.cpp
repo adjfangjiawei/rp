@@ -1,4 +1,7 @@
-// 接口 v16 二进制序列化/读取（顺序分段解码、全文件尾校验和）与接口索引存储（账本读写、闲置龄剪枝）。
+// 接口 v17 二进制序列化/读取（顺序分段解码、全文件尾校验和）与接口索引存储（账本读写、闲置龄剪枝）。
+// v17 相对 v16：格式不变，仅版本失效——v16 曾把含表达式层（exprs/stmts 未序列化）的文件也写入
+// 接口，热缓存命中后语句整体丢失（print big.dog 第二次编译报错消失/链接缺 main）；新版加载点
+// 对表达式层文件禁止写接口，升版使已污染的 v16 接口不被新版读取。
 // v16 相对 v15：priority 改为每块实例属性（declared 记录删优先级字段，模块段后增块 priority 表
 // 块号->浮点位）；调用记录增块实例号。含表达式层记录（表达式/语句/模板函数）的文件不写接口
 // （见 ModuleSystem 加载点：那批记录无序列化形态，逐次重解析保证键正确）。
@@ -104,8 +107,8 @@ namespace {
 
 }  // namespace
 
-        // v16 二进制布局（两文件同头，尾随全文件 FNV-1a 64 校验和）：
-        //   魔数行 "rp-module-interface 16\n" / "rp-binding-data 16\n"
+        // v17 二进制布局（两文件同头，尾随全文件 FNV-1a 64 校验和；v17 与 v16 布局一致）：
+        //   魔数行 "rp-module-interface 17\n" / "rp-binding-data 17\n"
         //   公共头：str config / str content / str stem / uvarint size / uvarint mtime
         //   .rpmod 段：uvarint 模块数 [zigzag 父 / str 段名 / line / col /
         //     uvarint 子数 (str 名 / byte 导出 / line / col)...]、
@@ -134,7 +137,7 @@ namespace {
                 out.reserve(4096 + parsed.declared.size() * 24 + parsed.functions.size() * 24 +
                             parsed.calls.size() * 16 + parsed.variables.size() * 40 + parsed.actions.size() * 24);
             };
-            std::string rpmod = buildHeader("rp-module-interface 16\n");
+            std::string rpmod = buildHeader("rp-module-interface 17\n");
             reserveFor(rpmod);
             putUvarint(rpmod, (uint64_t)parsed.declared.size());
             for (const DeclaredModule& decl : parsed.declared) {
@@ -201,7 +204,7 @@ namespace {
             }
             putU64LE(rpmod, fnvMix(14695981039346656037ULL, std::string_view(rpmod)));
 
-            std::string bnd = buildHeader("rp-binding-data 16\n");
+            std::string bnd = buildHeader("rp-binding-data 17\n");
             reserveFor(bnd);
             putUvarint(bnd, (uint64_t)parsed.actions.size());
             for (const Action& action : parsed.actions) {
@@ -275,8 +278,8 @@ namespace {
                 const size_t nl = whole.find('\n');
                 if (nl == std::string_view::npos || whole.size() < nl + 1 + 8) return false;
                 const std::string_view magic = whole.substr(0, nl);
-                const bool isBinding = magic == "rp-binding-data 16";
-                if (!isBinding && magic != "rp-module-interface 16") return false;
+                const bool isBinding = magic == "rp-binding-data 17";
+                if (!isBinding && magic != "rp-module-interface 17") return false;
                 BinCursor cur{whole.data() + nl + 1, whole.data() + whole.size() - 8};
                 if (cur.str() != configHashHexImpl()) return false;
                 data.content = cur.str();

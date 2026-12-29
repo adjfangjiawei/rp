@@ -84,7 +84,7 @@ namespace rp::modules {
 
         std::string configHashHexImpl() {
             return fnvHex(fnvMix(14695981039346656037ULL,
-                                 "rp-module-interface-v16|rpc-2|opt=" + std::to_string(keyOptLevel()) + "|target=" + keyTarget()));
+                                 "rp-module-interface-v17|rpc-2|opt=" + std::to_string(keyOptLevel()) + "|target=" + keyTarget()));
         }
 
         // 接口缓存文件名: 内容哈希与文件 stem 的配对哈希(见 loadParsed 调用点说明)。
