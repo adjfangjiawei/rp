@@ -113,6 +113,8 @@ import p
 p.面积()
 print p.a
 '''}, '123\n100\n10\n')
+    # print a↑ 按箭头段语义：读外层 a 并自增（04 篇 inc{a↑} 例），输出 11 且外层 a 变 11；
+    # 旧预期 10/10 是返回尾规则误吃紧挨的 ↑ 的行为（2026-12-29 修正，见 Parser arrowReturnTail）
     case.run('user02-函数内普通读回退外层', {'main.rp':'''module p{ 
     ↑ a=10
     ↑ 面积 {
@@ -124,7 +126,7 @@ import p
 
 p.面积()
 print p.a
-'''}, '123\n10\n10\n')
+'''}, '123\n11\n11\n')
     case.run('user05-冒号强制声明遮蔽extern', {'main.rp':'''module p{ 
     ↑ global a=10
     ↑ 面积 {

@@ -3569,24 +3569,38 @@ apply:
                 }
                 const bool hasRight = e.b >= 0;
                 const std::string right = hasRight ? emitValue(e.b) : std::string();
+                // 数值箭头静态单成员直算：与 Binary 快路径同口径（↑ 加、↓ 减、↑↑ 乘、
+                // 无右操作数加/减 1），免 rt.binop/rt.inc1 标签分派；↓↓ 结果恒 float，
+                // 其后组按 float 口径续算；异型/未知组回退通用路径，语义不变。
+                bool curInt = e.a >= 0 && isInt64TypeSet(e.a);
+                bool curFloat = e.a >= 0 && isFloat64TypeSet(e.a);
+                const bool rightInt = hasRight && isInt64TypeSet(e.b);
+                const bool rightFloat = hasRight && isFloat64TypeSet(e.b);
+                const std::string oneIntTxt = intConstText("1");
+                const std::string oneFloatTxt = "{ i64 4, i64 0, i64 0, double 1.000000e+00, ptr null, i64 0 }";
                 for (const Grp& g : groups) {
                     if (!hasRight) {
                         if (g.k == 1) {
-                            if (g.up) cur = callRt("inc1", "%rp.Value " + cur + ", i64 0");
-                            else cur = binopCall(1, cur, intConstText("1"));
+                            if (curInt) cur = fastIntBinop(g.up ? 0 : 1, cur, oneIntTxt);
+                            else if (curFloat) cur = fastFloatBinop(g.up ? 0 : 1, cur, oneFloatTxt);
+                            else if (g.up) cur = callRt("inc1", "%rp.Value " + cur + ", i64 0");
+                            else cur = binopCall(1, cur, oneIntTxt);
                         }
                         continue;
                     }
                     if (g.up) {
-                        if (g.k == 1) cur = binopCall(0, cur, right);
-                        else if (g.k == 2) cur = binopCall(2, cur, right);
+                        if (g.k == 1) cur = (curInt && rightInt) ? fastIntBinop(0, cur, right) : (curFloat && rightFloat) ? fastFloatBinop(0, cur, right) : binopCall(0, cur, right);
+                        else if (g.k == 2) cur = (curInt && rightInt) ? fastIntBinop(2, cur, right) : (curFloat && rightFloat) ? fastFloatBinop(2, cur, right) : binopCall(2, cur, right);
                         else if (g.k == 3) cur = binopCall(6, cur, right);
-                        else cur = callRt("tetr", "%rp.Value " + cur + ", %rp.Value " + right);
+                        else { cur = callRt("tetr", "%rp.Value " + cur + ", %rp.Value " + right); curInt = curFloat = false; }
                     } else {
-                        if (g.k == 1) cur = binopCall(1, cur, right);
-                        else if (g.k == 2) cur = binopCall(4, cur, right);
-                        else if (g.k == 3) cur = callRt("logt", "%rp.Value " + cur + ", %rp.Value " + right);
-                        else cur = callRt("invtetr", "%rp.Value " + cur + ", %rp.Value " + right);
+                        if (g.k == 1) cur = (curInt && rightInt) ? fastIntBinop(1, cur, right) : (curFloat && rightFloat) ? fastFloatBinop(1, cur, right) : binopCall(1, cur, right);
+                        else if (g.k == 2) {
+                            cur = (curFloat && rightFloat) ? fastFloatBinop(4, cur, right) : binopCall(4, cur, right);
+                            curInt = false; curFloat = true;   // ↓↓ 结果恒 float-64（01 篇）
+                        }
+                        else if (g.k == 3) { cur = callRt("logt", "%rp.Value " + cur + ", %rp.Value " + right); curInt = curFloat = false; }
+                        else { cur = callRt("invtetr", "%rp.Value " + cur + ", %rp.Value " + right); curInt = curFloat = false; }
                     }
                 }
                 if (e.a >= 0 && e.a < (int)pf->exprs.size()) {

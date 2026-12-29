@@ -1582,9 +1582,11 @@ namespace rp::modules {
                     }
                 }
                 // 箭头链的箭头须与前一 token 同行：单独成行的 ↑（函数体内为返回语句）不被上一表达式吃掉；
-                // 函数体内 ↑ 后紧跟 } / ; 时同样留给语句层（res=a/b ↑} 单行尾随返回形）
+                // 函数体内带空格的 ↑ 后紧跟 } / ; 时同样留给语句层（res=a/b ↑} 单行尾随返回形）。
+                // 紧挨前一 token 的 ↑ 是运算符段：s↑} 为自增，不得被返回尾规则吃掉
+                // （单语句函数体 inc{s↑} 曾因此只发 load 不写回，输出恒 0）。
                 const bool arrowSameLine = pos == 0 || tokens[pos - 1].line == peek().line;
-                const bool arrowReturnTail = inStmtCtx_ && stmtFunc_ >= 0 && peek().text == "↑" &&
+                const bool arrowReturnTail = inStmtCtx_ && stmtFunc_ >= 0 && peek().spaced && peek().text == "↑" &&
                     (peek(1).kind == Token::End || isSymbol("}", 1) || isSymbol(";", 1));
                 if (arrows && arrowSameLine && !arrowReturnTail && isArrowRunAt(0) && !(rangeArrows && (peek().text == "→" || peek().text == "←"))) {
                     // 箭头链分段：段 = 左主式 + 箭头串 + 右操作数（紧挨、且该单位后没有续箭头时才 take）
@@ -1602,11 +1604,23 @@ namespace rp::modules {
                         segs.push_back(segIdx);
                         if (operand >= 0) break;
                         if (!canStartExprAt(0)) break;
-                        // 下一段的左是下一个单位（主键 + []/点/移位后缀，不含箭头）
+                        // 下一段的左是下一个单位（主键 + []/点/移位后缀，不含箭头），
+                        // 且该单位之后须紧跟箭头才续链：预读后无箭头则整单位退回，
+                        // 否则独立语句（inc() 调用、b=false）会被链路预读吞掉丢失
+                        // （fn_call_loop 的 inc() 曾因此不发、int 累加输出恒 0）。
+                        const int savePos = pos;
+                        const int saveExprs = (int)out.exprs.size();
+                        const int saveCalls = (int)out.calls.size();
                         int nextLhs = parsePrimaryCore(ExprOpts{});
                         nextLhs = parsePostfixTail(nextLhs, false, rangeArrows);
+                        if (!isArrowRunAt(0)) {
+                            pos = savePos;
+                            out.exprs.resize((size_t)saveExprs);
+                            exprDepth_.resize((size_t)saveExprs);
+                            out.calls.resize((size_t)saveCalls);
+                            break;
+                        }
                         lhs = nextLhs;
-                        if (!isArrowRunAt(0)) break;
                         if (rangeArrows && (peek().text == "→" || peek().text == "←")) break;
                     }
                     if (segs.size() == 1) {
