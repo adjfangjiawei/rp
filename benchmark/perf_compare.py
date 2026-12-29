@@ -3,9 +3,11 @@
 
 等价口径：RP 变量是可观察存储的格子（类型可覆写 int<->string、每次读写真格），
 C++ 动态型用外部链接全局的 std::variant<long long,StrT> 承载同等语义——
-存储不可被编译器证明消除，get<> 的类型检查即动态分派的等价成本。静态型为纯
-标量局部变量（编译器可证明的下界）。两侧均不设易变沉淀/内存屏障，最终输出即
-唯一可观察点，编译器可任意折叠。字符串一律不用 std::string：RP 字符串是不
+存储不可被编译器证明消除，get<> 的类型检查即动态分派的等价成本。静态型与 RP
+同存储语义：顶层变量一律写文件级全局（外部链接），类型静态已知走纯标量；
+只有函数内局部变量才用局部量。禁止拿 main 局部量冒充顶层格子——局部量中间
+值不可观察、允许编译器任意变换，与格子语义不等价（2026-12-29 纠正）。两侧均
+不设易变沉淀/内存屏障，最终输出即唯一可观察点，编译器可自由折叠。字符串一律不用 std::string：RP 字符串是不
 可变 (ptr,len) 值（字面量指向只读存储、赋值零拷贝、拼接/重复新建分配、覆写
 旧串不释放），C++ 等价物用同布局胖指针 StrT 手工 malloc/memcpy 逐项镜像；
 std::string 的 SSO 赋值与 operator+ 库路径与此不等价，不得用作对照（2026-12-29 纠正）。
@@ -27,7 +29,7 @@ CASES = {
     # 静态整数循环：每轮 n-=1; s+=n%7
     "int_loop": (
         'n=5000000\ns=0\nwhile n>0{\nn↓\ns↑(n%7)\n}\nprint s\n',
-        '#include <cstdio>\nint main(){\n long long n=5000000,s=0;\n while(n>0){ n-=1; s+=(n%7); }\n std::printf("%lld\\n",s); return 0;}\n',
+        '#include <cstdio>\nlong long GN, GS;\nint main(){\n GN=5000000; GS=0;\n while(GN>0){ GN-=1; GS+=(GN%7); }\n std::printf("%lld\\n",GS); return 0;}\n',
         '#include <variant>\n#include <cstdio>\nstruct StrT{const char*p; unsigned long long n;};\n'
         'std::variant<long long,StrT> GN, GS;\n'
         'int main(){\n GN=5000000LL; GS=0LL;\n'
@@ -37,7 +39,7 @@ CASES = {
     # 类型覆写循环（rp 核心语义）：a 在 int/string 间覆写，s 计数，末尾打印 a 的类型
     "dyn_overwrite": (
         'n=5000000\na=1\ns=0\nwhile n>0{\nn↓\nif n%2==0{\na="hello"\n}else{\na=1\n}\ns↑\n}\nprint s\nprint type(a)\n',
-        '#include <cstdio>\nstruct StrT{const char*p; unsigned long long n;};\nint main(){\n long long n=5000000,s=0; StrT a={"1",1};\n while(n>0){ n-=1; if(n%2==0) a={"hello",5}; else a={"1",1}; s+=1; }\n std::printf("%lld\\nstring\\n",s); (void)a; return 0;}\n',
+        '#include <cstdio>\nstruct StrT{const char*p; unsigned long long n;};\nlong long GN, GS; StrT GA;\nint main(){\n GN=5000000; GS=0; GA={"1",1};\n while(GN>0){ GN-=1; if(GN%2==0) GA={"hello",5}; else GA={"1",1}; GS+=1; }\n std::printf("%lld\\nstring\\n",GS); return 0;}\n',
         '#include <variant>\n#include <cstdio>\nstruct StrT{const char*p; unsigned long long n;};\n'
         'std::variant<long long,StrT> GA;\n'
         'int main(){\n long long n=5000000,s=0; GA=1LL;\n'
@@ -50,19 +52,19 @@ CASES = {
     # C++ 侧逐项镜像：malloc 8 字节 + 4 次 memcpy 后读 buf[n%8]，旧缓冲不释放（堆对堆）
     "str_repeat_temp": (
         's="?"\nc=0\nn=1000000\nwhile n>0{\ns="ab"↑3\nc↑ord(s[n%8])\nn↓\n}\nprint c\n',
-        '#include <cstring>\n#include <cstdlib>\n#include <cstdio>\nstruct StrT{const char*p; unsigned long long n;};\nint main(){\n StrT s={"?",1}; long long n=1000000,c=0;\n while(n>0){ char*buf=(char*)std::malloc(8); for(int k=0;k<4;k++) std::memcpy(buf+2*k,"ab",2); s={buf,8}; c+=(unsigned char)s.p[n%8]; n-=1; }\n std::printf("%lld\\n",c); return 0;}\n',
+        '#include <cstring>\n#include <cstdlib>\n#include <cstdio>\nstruct StrT{const char*p; unsigned long long n;};\nStrT GS; long long GN, GC;\nint main(){\n GS={"?",1}; GN=1000000; GC=0;\n while(GN>0){ char*buf=(char*)std::malloc(8); for(int k=0;k<4;k++) std::memcpy(buf+2*k,"ab",2); GS={buf,8}; GC+=(unsigned char)GS.p[GN%8]; GN-=1; }\n std::printf("%lld\\n",GC); return 0;}\n',
         None,
     ),
     # 嵌套整数循环：内层每轮 s+=i*j
     "nested_loop": (
         'n=2500\ni=0\ns=0\nwhile i<n{\nj=0\nwhile j<n{\ns↑(i*j)\nj↑\n}\ni↑\n}\nprint s\n',
-        '#include <cstdio>\nint main(){\n long long n=2500,s=0;\n for(long long i=0;i<n;i++) for(long long j=0;j<n;j++) s+=i*j;\n std::printf("%lld\\n",s); return 0;}\n',
+        '#include <cstdio>\nlong long GN, GI, GJ, GS;\nint main(){\n GN=2500; GS=0;\n for(GI=0;GI<GN;GI++) for(GJ=0;GJ<GN;GJ++) GS+=GI*GJ;\n std::printf("%lld\\n",GS); return 0;}\n',
         None,
     ),
     # 无参函数调用循环：每轮 inc() 使全局计数 +1
     "fn_call_loop": (
         's=0\ninc{s↑}\nn=3000000\nwhile n>0{\nn↓\ninc()\n}\nprint s\n',
-        '#include <cstdio>\nlong long GS2;\nvoid inc(){GS2+=1;}\nint main(){\n long long n=3000000;\n while(n>0){ n-=1; inc(); }\n std::printf("%lld\\n",GS2); return 0;}\n',
+        '#include <cstdio>\nlong long GS2, GN;\nvoid inc(){GS2+=1;}\nint main(){\n GN=3000000;\n while(GN>0){ GN-=1; inc(); }\n std::printf("%lld\\n",GS2); return 0;}\n',
         '#include <variant>\n#include <cstdio>\nstruct StrT{const char*p; unsigned long long n;};\n'
         'std::variant<long long,StrT> GI;\nvoid inc(){GI=std::get<long long>(GI)+1;}\n'
         'int main(){\n GI=0LL; long long n=3000000;\n while(n>0){ n-=1; inc(); }\n'
@@ -71,7 +73,7 @@ CASES = {
     # 每轮两次无参调用：inc(); inc()（总量与 fn_call_loop 同为 3000000 次自增）
     "fn_two_calls": (
         's=0\ninc{s↑}\nn=1500000\nwhile n>0{\nn↓\ninc()\ninc()\n}\nprint s\n',
-        '#include <cstdio>\nlong long GS2;\nvoid inc(){GS2+=1;}\nint main(){\n long long n=1500000;\n while(n>0){ n-=1; inc(); inc(); }\n std::printf("%lld\\n",GS2); return 0;}\n',
+        '#include <cstdio>\nlong long GS2, GN;\nvoid inc(){GS2+=1;}\nint main(){\n GN=1500000;\n while(GN>0){ GN-=1; inc(); inc(); }\n std::printf("%lld\\n",GS2); return 0;}\n',
         '#include <variant>\n#include <cstdio>\nstruct StrT{const char*p; unsigned long long n;};\n'
         'std::variant<long long,StrT> GI;\nvoid inc(){GI=std::get<long long>(GI)+1;}\n'
         'int main(){\n GI=0LL; long long n=1500000;\n while(n>0){ n-=1; inc(); inc(); }\n'
@@ -80,7 +82,7 @@ CASES = {
     # 嵌套调用：wrap() 内调 inc()，循环只调 wrap（与 fn_call_loop 同总量对照内联深度）
     "fn_nested": (
         's=0\ninc{s↑}\nwrap{inc()}\nn=3000000\nwhile n>0{\nn↓\nwrap()\n}\nprint s\n',
-        '#include <cstdio>\nlong long GS2;\nvoid inc(){GS2+=1;}\nvoid wrap(){inc();}\nint main(){\n long long n=3000000;\n while(n>0){ n-=1; wrap(); }\n std::printf("%lld\\n",GS2); return 0;}\n',
+        '#include <cstdio>\nlong long GS2, GN;\nvoid inc(){GS2+=1;}\nvoid wrap(){inc();}\nint main(){\n GN=3000000;\n while(GN>0){ GN-=1; wrap(); }\n std::printf("%lld\\n",GS2); return 0;}\n',
         '#include <variant>\n#include <cstdio>\nstruct StrT{const char*p; unsigned long long n;};\n'
         'std::variant<long long,StrT> GI;\nvoid inc(){GI=std::get<long long>(GI)+1;}\nvoid wrap(){inc();}\n'
         'int main(){\n GI=0LL; long long n=3000000;\n while(n>0){ n-=1; wrap(); }\n'
@@ -99,7 +101,7 @@ CASES = {
     # C++ 侧 s 为 StrT 胖指针，覆写仅换指针+长度，与 RP 字面量赋值零拷贝逐项镜像）
     "len_loop": (
         's="abcdefghij"\nn=2000000\nc=0\nwhile n>0{\nif n%2==0{\ns="abcdefghij"\n}else{\ns="abcde"\n}\nc↑len(s)\nn↓\n}\nprint c\n',
-        '#include <cstdio>\nstruct StrT{const char*p; unsigned long long n;};\nint main(){\n StrT s={"abcdefghij",10}; long long n=2000000,c=0;\n while(n>0){ if(n%2==0) s={"abcdefghij",10}; else s={"abcde",5}; c+=(long long)s.n; n-=1; }\n std::printf("%lld\\n",c); return 0;}\n',
+        '#include <cstdio>\nstruct StrT{const char*p; unsigned long long n;};\nStrT GS; long long GN, GC;\nint main(){\n GS={"abcdefghij",10}; GN=2000000; GC=0;\n while(GN>0){ if(GN%2==0) GS={"abcdefghij",10}; else GS={"abcde",5}; GC+=(long long)GS.n; GN-=1; }\n std::printf("%lld\\n",GC); return 0;}\n',
         '#include <variant>\n#include <cstdio>\nstruct StrT{const char*p; unsigned long long n;};\n'
         'std::variant<long long,StrT> GS4;\n'
         'int main(){\n GS4=StrT{"abcdefghij",10}; long long n=2000000,c=0;\n'
@@ -110,7 +112,7 @@ CASES = {
     # C++ 侧 eqS 为同口径手写：长度等 + memcmp）
     "streq_change": (
         's="abc"\nt="abc"\nn=2000000\nc=0\nwhile n>0{\nif n%2==0{\nt="abc"\n}else{\nt="abd"\n}\nif s==t{\nc↑\n}\nn↓\n}\nprint c\n',
-        '#include <cstring>\n#include <cstdio>\nstruct StrT{const char*p; unsigned long long n;};\nstatic bool eqS(StrT a,StrT b){return a.n==b.n && std::memcmp(a.p,b.p,a.n)==0;}\nint main(){\n StrT s={"abc",3},t={"abc",3}; long long n=2000000,c=0;\n while(n>0){ if(n%2==0) t={"abc",3}; else t={"abd",3}; if(eqS(s,t)) c+=1; n-=1; }\n std::printf("%lld\\n",c); return 0;}\n',
+        '#include <cstring>\n#include <cstdio>\nstruct StrT{const char*p; unsigned long long n;};\nstatic bool eqS(StrT a,StrT b){return a.n==b.n && std::memcmp(a.p,b.p,a.n)==0;}\nStrT GS, GT; long long GN, GC;\nint main(){\n GS={"abc",3}; GT={"abc",3}; GN=2000000; GC=0;\n while(GN>0){ if(GN%2==0) GT={"abc",3}; else GT={"abd",3}; if(eqS(GS,GT)) GC+=1; GN-=1; }\n std::printf("%lld\\n",GC); return 0;}\n',
         '#include <variant>\n#include <cstring>\n#include <cstdio>\nstruct StrT{const char*p; unsigned long long n;};\nstatic bool eqS(StrT a,StrT b){return a.n==b.n && std::memcmp(a.p,b.p,a.n)==0;}\n'
         'std::variant<long long,StrT> GS5, GT5;\n'
         'int main(){\n GS5=StrT{"abc",3}; GT5=StrT{"abc",3}; long long n=2000000,c=0;\n'
@@ -120,31 +122,31 @@ CASES = {
     # 浮点比较循环：x 累加后与常量比较计数（静态 float-64 fcmp 直算）
     "float_cmp_loop": (
         'x=0.0\nn=2000000\nc=0\nwhile n>0{\nx↑0.5\nif x<1000000.0{\nc↑\n}\nn↓\n}\nprint c\n',
-        '#include <cstdio>\nint main(){\n double x=0; long long n=2000000,c=0;\n while(n>0){ x+=0.5; if(x<1000000.0) c+=1; n-=1; }\n std::printf("%lld\\n",c); return 0;}\n',
+        '#include <cstdio>\ndouble GX; long long GN, GC;\nint main(){\n GX=0; GN=2000000; GC=0;\n while(GN>0){ GX+=0.5; if(GX<1000000.0) GC+=1; GN-=1; }\n std::printf("%lld\\n",GC); return 0;}\n',
         None,
     ),
     # bool 条件循环：b 在真假间翻转，if b&&true 计数（静态 bool 真值直取标签）
     "bool_loop": (
         'b=true\nn=2000000\nc=0\nwhile n>0{\nif b&&true{\nc↑;b=false\n}else{\nb=true\n}\nn↓\n}\nprint c\n',
-        '#include <cstdio>\nint main(){\n bool b=true; long long n=2000000,c=0;\n while(n>0){ if(b&&true){ c+=1; b=false; } else b=true; n-=1; }\n std::printf("%lld\\n",c); return 0;}\n',
+        '#include <cstdio>\nbool GB; long long GN, GC;\nint main(){\n GB=true; GN=2000000; GC=0;\n while(GN>0){ if(GB&&true){ GC+=1; GB=false; } else GB=true; GN-=1; }\n std::printf("%lld\\n",GC); return 0;}\n',
         None,
     ),
     # 浮点累加（1.5/0.25 为二进制精确分数，和恒精确，打印口径 %.1f 对齐）
     "float_loop": (
         'x=0.0\ns=0.0\nn=1000000\nwhile n>0{\ns↑1.5\nx↑0.25\nn↓\n}\nprint s\nprint x\n',
-        '#include <cstdio>\nint main(){\n double x=0,s=0; long long n=1000000;\n while(n>0){ s+=1.5; x+=0.25; n-=1; }\n std::printf("%.1f\\n%.1f\\n",s,x); return 0;}\n',
+        '#include <cstdio>\ndouble GX, GS; long long GN;\nint main(){\n GX=0; GS=0; GN=1000000;\n while(GN>0){ GS+=1.5; GX+=0.25; GN-=1; }\n std::printf("%.1f\\n%.1f\\n",GS,GX); return 0;}\n',
         None,
     ),
     # 字符串相等比较循环（C++ 侧 eqS 同 streq_change 口径）
     "strcmp_loop": (
         's="abc"\nt="abc"\nn=3000000\nc=0\nwhile n>0{\nif s==t{\nc↑\n}\nn↓\n}\nprint c\n',
-        '#include <cstring>\n#include <cstdio>\nstruct StrT{const char*p; unsigned long long n;};\nstatic bool eqS(StrT a,StrT b){return a.n==b.n && std::memcmp(a.p,b.p,a.n)==0;}\nint main(){\n StrT s={"abc",3},t={"abc",3}; long long n=3000000,c=0;\n while(n>0){ if(eqS(s,t)) c+=1; n-=1; }\n std::printf("%lld\\n",c); return 0;}\n',
+        '#include <cstring>\n#include <cstdio>\nstruct StrT{const char*p; unsigned long long n;};\nstatic bool eqS(StrT a,StrT b){return a.n==b.n && std::memcmp(a.p,b.p,a.n)==0;}\nStrT GS, GT; long long GN, GC;\nint main(){\n GS={"abc",3}; GT={"abc",3}; GN=3000000; GC=0;\n while(GN>0){ if(eqS(GS,GT)) GC+=1; GN-=1; }\n std::printf("%lld\\n",GC); return 0;}\n',
         None,
     ),
     # 纯计数基线（无除法/无字符串）：隔离循环骨架本身开销
     "simple_count": (
         'n=5000000\ns=0\nwhile n>0{\nn↓\ns↑\n}\nprint s\n',
-        '#include <cstdio>\nint main(){\n long long n=5000000,s=0;\n while(n>0){ n-=1; s+=1; }\n std::printf("%lld\\n",s); return 0;}\n',
+        '#include <cstdio>\nlong long GN, GS;\nint main(){\n GN=5000000; GS=0;\n while(GN>0){ GN-=1; GS+=1; }\n std::printf("%lld\\n",GS); return 0;}\n',
         '#include <variant>\n#include <cstdio>\nstruct StrT{const char*p; unsigned long long n;};\n'
         'std::variant<long long,StrT> GN2, GS3;\n'
         'int main(){\n GN2=5000000LL; GS3=0LL;\n'
@@ -155,7 +157,7 @@ CASES = {
     # C++ 侧 catS 手写 malloc+两次 memcpy 后读 buf[n%20]，旧缓冲不释放（堆对堆）
     "str_concat_var": (
         's="abcdefghij"\nt="klmnopqrst"\nu=""\nc=0\nn=2000000\nwhile n>0{\nu=s+t\nc↑ord(u[n%20])\nn↓\n}\nprint c\n',
-        '#include <cstring>\n#include <cstdlib>\n#include <cstdio>\nstruct StrT{const char*p; unsigned long long n;};\nstatic StrT catS(StrT a,StrT b){ unsigned long long n=a.n+b.n; char*buf=(char*)std::malloc(n?n:1); std::memcpy(buf,a.p,a.n); std::memcpy(buf+a.n,b.p,b.n); return {buf,n}; }\nint main(){\n StrT s={"abcdefghij",10},t={"klmnopqrst",10},u={"",0}; long long n=2000000,c=0;\n while(n>0){ u=catS(s,t); c+=(unsigned char)u.p[n%20]; n-=1; }\n std::printf("%lld\\n",c); return 0;}\n',
+        '#include <cstring>\n#include <cstdlib>\n#include <cstdio>\nstruct StrT{const char*p; unsigned long long n;};\nstatic StrT catS(StrT a,StrT b){ unsigned long long n=a.n+b.n; char*buf=(char*)std::malloc(n?n:1); std::memcpy(buf,a.p,a.n); std::memcpy(buf+a.n,b.p,b.n); return {buf,n}; }\nStrT GS, GT, GU; long long GN, GC;\nint main(){\n GS={"abcdefghij",10}; GT={"klmnopqrst",10}; GU={"",0}; GN=2000000; GC=0;\n while(GN>0){ GU=catS(GS,GT); GC+=(unsigned char)GU.p[GN%20]; GN-=1; }\n std::printf("%lld\\n",GC); return 0;}\n',
         None,
     ),
 }

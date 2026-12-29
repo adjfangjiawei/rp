@@ -6,17 +6,18 @@ C++ 静态型（编译运行的 prog.cpp）、C++ variant 型（动态型对照�
 
 ## 对照口径
 
-- 静态型 C++ = 纯标量局部变量 + 全局量，编译器可证明的下界；不加任何易变沉淀/屏障，最终输出为唯一可观察点，两侧均可任意折叠。注意语言层差异：C++ 局部量在语义上只是值名、中间值不可观察；RP 顶层变量是格子（单元），语义上是长存的存储位置（地址可取、别的函数可读写、类型可覆写），每步写入可观察。静态列是下界参照，不是存储语义等价物；存储等价物是 variant 列。
+- 存储语义两侧对齐：RP 顶层变量是格子（单元），C++ 静态型一律写文件级全局（外部链接）承载同等存储；类型静态已知走纯标量。禁止用 main 局部量冒充格子——局部量中间值不可观察、允许编译器任意变换，与格子语义不等价。只有函数内局部变量才用局部量（如 fn_inner_loop 的 work 内 n）。
 - variant 型 = 外部链接全局 `std::variant<long long,StrT>`，`get<>` 类型检查即动态分派成本，与 RP 格子+标签分派同构。
+- 两侧均不设易变沉淀/内存屏障，最终输出为唯一可观察点，编译器可自由折叠。
 - 字符串一律不用 std::string。RP 字符串是不可变 (ptr,len) 值：字面量指向只读存储、赋值零拷贝、拼接/重复新建分配、覆写旧串不释放。C++ 等价物用同布局胖指针 `struct StrT{const char*p; unsigned long long n;}` 手工 malloc/memcpy 逐项镜像（见 str_repeat_temp / str_concat_var / len_loop / streq_change / strcmp_loop）。
 - RP 侧一律用语言惯用法书写：`n↓` 自减、`s↑` 自增、`s↑(n%7)` 带括号（箭头优先级高于 % 与 *，不带括号的 s↑n%7 是 (s↑n)%7）、字面量 `"ab"↑3` 重复、拼接覆写临时值（`u=s+t`）。
 - 字符串构建用例（str_repeat_temp / str_concat_var）的输出是每轮内容字节校验和（`ord(s[n%8])` / `ord(u[n%20])`），使每轮分配不可被任一侧死分配消除空转；两侧均堆分配、旧缓冲不释放。
-- 此前与 std::string 的对照（len_loop 0.09x、streq_change 0.09x 等）已作废。
+- 此前与 std::string 的对照、以及用 main 局部量冒充格子的对照均已作废。
 
-## 已知不对称（如实标注）
+## 已知事项（如实标注）
 
-1. `bool_loop`：存储语义不对称（见上）。C++ 局部量中间值不可观察，编译器把奇偶环向量化了约 32 倍；RP 格子每步写语义上可观察，不得批量抹除。差距量的是存储语义差，不是 bool 判定开销（两侧判定都是一次取标签比较）。
-2. fn 系列、`simple_count`、`nested_loop`、`dyn_overwrite`：两侧在 -O2 下均被编译器大幅折叠（RP 1ms 级数 ≈ 启动开销），比值仅作参考，真实长循环以 int_loop、float_loop、str_repeat_temp、str_concat_var 为准。
+1. fn 系列、`simple_count`、`nested_loop`、`dyn_overwrite`：两侧在 -O2 下均被编译器大幅折叠（RP 1ms 级数 ≈ 启动开销），比值仅作参考，真实长循环以 int_loop、float_loop、str_repeat_temp、str_concat_var、bool_loop 为准。
+2. `bool_loop` 残余差距（约 1.1x）为格子布局宽（tag+128 位载荷整格读写）对纯标量全局的逐项开销，非标签判定开销。
 
 ## int_loop
 
@@ -34,10 +35,11 @@ print s
 ### C++ 静态型
 ```cpp
 #include <cstdio>
+long long GN, GS;
 int main(){
- long long n=5000000,s=0;
- while(n>0){ n-=1; s+=(n%7); }
- std::printf("%lld\n",s); return 0;}
+ GN=5000000; GS=0;
+ while(GN>0){ GN-=1; GS+=(GN%7); }
+ std::printf("%lld\n",GS); return 0;}
 ```
 
 ### C++ variant 型
@@ -76,10 +78,11 @@ print type(a)
 ```cpp
 #include <cstdio>
 struct StrT{const char*p; unsigned long long n;};
+long long GN, GS; StrT GA;
 int main(){
- long long n=5000000,s=0; StrT a={"1",1};
- while(n>0){ n-=1; if(n%2==0) a={"hello",5}; else a={"1",1}; s+=1; }
- std::printf("%lld\nstring\n",s); (void)a; return 0;}
+ GN=5000000; GS=0; GA={"1",1};
+ while(GN>0){ GN-=1; if(GN%2==0) GA={"hello",5}; else GA={"1",1}; GS+=1; }
+ std::printf("%lld\nstring\n",GS); return 0;}
 ```
 
 ### C++ variant 型
@@ -115,10 +118,11 @@ print c
 #include <cstdlib>
 #include <cstdio>
 struct StrT{const char*p; unsigned long long n;};
+StrT GS; long long GN, GC;
 int main(){
- StrT s={"?",1}; long long n=1000000,c=0;
- while(n>0){ char*buf=(char*)std::malloc(8); for(int k=0;k<4;k++) std::memcpy(buf+2*k,"ab",2); s={buf,8}; c+=(unsigned char)s.p[n%8]; n-=1; }
- std::printf("%lld\n",c); return 0;}
+ GS={"?",1}; GN=1000000; GC=0;
+ while(GN>0){ char*buf=(char*)std::malloc(8); for(int k=0;k<4;k++) std::memcpy(buf+2*k,"ab",2); GS={buf,8}; GC+=(unsigned char)GS.p[GN%8]; GN-=1; }
+ std::printf("%lld\n",GC); return 0;}
 ```
 
 ### C++ variant 型
@@ -145,10 +149,11 @@ print s
 ### C++ 静态型
 ```cpp
 #include <cstdio>
+long long GN, GI, GJ, GS;
 int main(){
- long long n=2500,s=0;
- for(long long i=0;i<n;i++) for(long long j=0;j<n;j++) s+=i*j;
- std::printf("%lld\n",s); return 0;}
+ GN=2500; GS=0;
+ for(GI=0;GI<GN;GI++) for(GJ=0;GJ<GN;GJ++) GS+=GI*GJ;
+ std::printf("%lld\n",GS); return 0;}
 ```
 
 ### C++ variant 型
@@ -171,11 +176,11 @@ print s
 ### C++ 静态型
 ```cpp
 #include <cstdio>
-long long GS2;
+long long GS2, GN;
 void inc(){GS2+=1;}
 int main(){
- long long n=3000000;
- while(n>0){ n-=1; inc(); }
+ GN=3000000;
+ while(GN>0){ GN-=1; inc(); }
  std::printf("%lld\n",GS2); return 0;}
 ```
 
@@ -210,11 +215,11 @@ print s
 ### C++ 静态型
 ```cpp
 #include <cstdio>
-long long GS2;
+long long GS2, GN;
 void inc(){GS2+=1;}
 int main(){
- long long n=1500000;
- while(n>0){ n-=1; inc(); inc(); }
+ GN=1500000;
+ while(GN>0){ GN-=1; inc(); inc(); }
  std::printf("%lld\n",GS2); return 0;}
 ```
 
@@ -249,12 +254,12 @@ print s
 ### C++ 静态型
 ```cpp
 #include <cstdio>
-long long GS2;
+long long GS2, GN;
 void inc(){GS2+=1;}
 void wrap(){inc();}
 int main(){
- long long n=3000000;
- while(n>0){ n-=1; wrap(); }
+ GN=3000000;
+ while(GN>0){ GN-=1; wrap(); }
  std::printf("%lld\n",GS2); return 0;}
 ```
 
@@ -333,10 +338,11 @@ print c
 ```cpp
 #include <cstdio>
 struct StrT{const char*p; unsigned long long n;};
+StrT GS; long long GN, GC;
 int main(){
- StrT s={"abcdefghij",10}; long long n=2000000,c=0;
- while(n>0){ if(n%2==0) s={"abcdefghij",10}; else s={"abcde",5}; c+=(long long)s.n; n-=1; }
- std::printf("%lld\n",c); return 0;}
+ GS={"abcdefghij",10}; GN=2000000; GC=0;
+ while(GN>0){ if(GN%2==0) GS={"abcdefghij",10}; else GS={"abcde",5}; GC+=(long long)GS.n; GN-=1; }
+ std::printf("%lld\n",GC); return 0;}
 ```
 
 ### C++ variant 型
@@ -379,10 +385,11 @@ print c
 #include <cstdio>
 struct StrT{const char*p; unsigned long long n;};
 static bool eqS(StrT a,StrT b){return a.n==b.n && std::memcmp(a.p,b.p,a.n)==0;}
+StrT GS, GT; long long GN, GC;
 int main(){
- StrT s={"abc",3},t={"abc",3}; long long n=2000000,c=0;
- while(n>0){ if(n%2==0) t={"abc",3}; else t={"abd",3}; if(eqS(s,t)) c+=1; n-=1; }
- std::printf("%lld\n",c); return 0;}
+ GS={"abc",3}; GT={"abc",3}; GN=2000000; GC=0;
+ while(GN>0){ if(GN%2==0) GT={"abc",3}; else GT={"abd",3}; if(eqS(GS,GT)) GC+=1; GN-=1; }
+ std::printf("%lld\n",GC); return 0;}
 ```
 
 ### C++ variant 型
@@ -419,10 +426,11 @@ print c
 ### C++ 静态型
 ```cpp
 #include <cstdio>
+double GX; long long GN, GC;
 int main(){
- double x=0; long long n=2000000,c=0;
- while(n>0){ x+=0.5; if(x<1000000.0) c+=1; n-=1; }
- std::printf("%lld\n",c); return 0;}
+ GX=0; GN=2000000; GC=0;
+ while(GN>0){ GX+=0.5; if(GX<1000000.0) GC+=1; GN-=1; }
+ std::printf("%lld\n",GC); return 0;}
 ```
 
 ### C++ variant 型
@@ -449,10 +457,11 @@ print c
 ### C++ 静态型
 ```cpp
 #include <cstdio>
+bool GB; long long GN, GC;
 int main(){
- bool b=true; long long n=2000000,c=0;
- while(n>0){ if(b&&true){ c+=1; b=false; } else b=true; n-=1; }
- std::printf("%lld\n",c); return 0;}
+ GB=true; GN=2000000; GC=0;
+ while(GN>0){ if(GB&&true){ GC+=1; GB=false; } else GB=true; GN-=1; }
+ std::printf("%lld\n",GC); return 0;}
 ```
 
 ### C++ variant 型
@@ -477,10 +486,11 @@ print x
 ### C++ 静态型
 ```cpp
 #include <cstdio>
+double GX, GS; long long GN;
 int main(){
- double x=0,s=0; long long n=1000000;
- while(n>0){ s+=1.5; x+=0.25; n-=1; }
- std::printf("%.1f\n%.1f\n",s,x); return 0;}
+ GX=0; GS=0; GN=1000000;
+ while(GN>0){ GS+=1.5; GX+=0.25; GN-=1; }
+ std::printf("%.1f\n%.1f\n",GS,GX); return 0;}
 ```
 
 ### C++ variant 型
@@ -509,10 +519,11 @@ print c
 #include <cstdio>
 struct StrT{const char*p; unsigned long long n;};
 static bool eqS(StrT a,StrT b){return a.n==b.n && std::memcmp(a.p,b.p,a.n)==0;}
+StrT GS, GT; long long GN, GC;
 int main(){
- StrT s={"abc",3},t={"abc",3}; long long n=3000000,c=0;
- while(n>0){ if(eqS(s,t)) c+=1; n-=1; }
- std::printf("%lld\n",c); return 0;}
+ GS={"abc",3}; GT={"abc",3}; GN=3000000; GC=0;
+ while(GN>0){ if(eqS(GS,GT)) GC+=1; GN-=1; }
+ std::printf("%lld\n",GC); return 0;}
 ```
 
 ### C++ variant 型
@@ -534,10 +545,11 @@ print s
 ### C++ 静态型
 ```cpp
 #include <cstdio>
+long long GN, GS;
 int main(){
- long long n=5000000,s=0;
- while(n>0){ n-=1; s+=1; }
- std::printf("%lld\n",s); return 0;}
+ GN=5000000; GS=0;
+ while(GN>0){ GN-=1; GS+=1; }
+ std::printf("%lld\n",GS); return 0;}
 ```
 
 ### C++ variant 型
@@ -576,10 +588,11 @@ print c
 #include <cstdio>
 struct StrT{const char*p; unsigned long long n;};
 static StrT catS(StrT a,StrT b){ unsigned long long n=a.n+b.n; char*buf=(char*)std::malloc(n?n:1); std::memcpy(buf,a.p,a.n); std::memcpy(buf+a.n,b.p,b.n); return {buf,n}; }
+StrT GS, GT, GU; long long GN, GC;
 int main(){
- StrT s={"abcdefghij",10},t={"klmnopqrst",10},u={"",0}; long long n=2000000,c=0;
- while(n>0){ u=catS(s,t); c+=(unsigned char)u.p[n%20]; n-=1; }
- std::printf("%lld\n",c); return 0;}
+ GS={"abcdefghij",10}; GT={"klmnopqrst",10}; GU={"",0}; GN=2000000; GC=0;
+ while(GN>0){ GU=catS(GS,GT); GC+=(unsigned char)GU.p[GN%20]; GN-=1; }
+ std::printf("%lld\n",GC); return 0;}
 ```
 
 ### C++ variant 型
