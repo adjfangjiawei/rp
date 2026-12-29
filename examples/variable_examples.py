@@ -151,7 +151,7 @@ so_case('cross-file-segment-write', {'a.rp': 'module M{↑a:=false}\n', 'b.rp': 
 # ---- 块排在声明前：先写建本块变量（第 17 篇 priority 例） ----
 def verify_priority(lib, syms):
     call_func(lib, syms, 'show')
-    blocks = [s for s in syms if s.startswith('rpB$')]
+    blocks = [s for s in syms if s.startswith('rpB$') and not s.endswith(('$sb', '$sc'))]
     ok = cell(lib, true_sym('M', 'a')) == FALSE and len(blocks) == 1 and cell(lib, blocks[0]) == TRUE
     return ok, f'true={cell(lib, true_sym("M", "a"))} blocks={[cell(lib, b) for b in blocks]}'
 so_case('priority-block-var',
@@ -164,7 +164,7 @@ exe_case('priority-block-var-exe',
          ['main.rp', 'm.rp'])
 
 def verify_top_read(lib, syms):
-    blocks = [cell(lib, s) for s in syms if s.startswith('rpB$')]
+    blocks = [cell(lib, s) for s in syms if s.startswith('rpB$') and not s.endswith(('$sb', '$sc'))]
     ok = cell(lib, true_sym('M', 'a')) == TRUE and sorted(blocks) == [NONE, NONE]
     return ok, f'true={cell(lib, true_sym("M", "a"))} blocks={sorted(blocks)}'
 so_case('top-read-creates-block',

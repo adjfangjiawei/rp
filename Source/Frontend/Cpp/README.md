@@ -64,7 +64,7 @@ Parser 一律拒绝；函数体内非定义/调用/变量内容只按括号配�
 | `Functions.cpp` | 无参函数跨文件面：函数导入增量索引（`indexNewFuncFiles`）、统一校验（`resolveFunctions`，含 `priority` 跨文件一致性、重复定义、调用目标解析）、再导出函数面展开（与变量面同构的显式栈迭代求值 + 冲突判定）、函数/调用记录的内容哈希混合（`hashFunctionRecords`） |
 | `ModuleGraph.cpp` | 模块图建边与 resolve 末尾检环（全名路径报告） |
 | `CacheKey.cpp` | 本地内容哈希（函数/调用混合委托 `Functions.cpp`、变量混合委托 `Variables.cpp`）、文件图 SCC 凝聚键、`linkOrder`、直接依赖路径出口、配置摘要/缓存目录定义 |
-| `Interface.cpp/.h` | 接口 v17 二进制分段序列化 + 尾随全文件 FNV-1a 校验和（`.rpmod` 声明 / `.bnd` 动作由魔数行定种类，`modulesOnly`/`actionsOnly` 仅保留签名）；reader 对版本不符/截断/校验失败一律返回 false 走重解析；接口账本索引读写与闲置龄剪枝 |
+| `Interface.cpp/.h` | 接口 v18 二进制分段序列化 + 尾随全文件 FNV-1a 校验和（`.rpmod` 声明 / `.bnd` 动作由魔数行定种类，`modulesOnly`/`actionsOnly` 仅保留签名）；reader 对版本不符/截断/校验失败一律返回 false 走重解析；接口账本索引读写与闲置龄剪枝 |
 | `FsUtil.cpp` | 统一 stat 备忘（`queryStat`/`statFileInfo` 一次 stat 取 size/mtime/是否常规文件）、stat 纪元校准与跳验备忘、原子写、目录共享锁、接口配对写、`FileLock` 实现 |
 | `Util.cpp` | 点分名拆合、FNV 哈希与配置摘要（M6 键维度）、缓存文件名、数字格式化 |
 | `Module.h` | 伞头（聚合 Diag/Registry/ModuleModel/System，保持既有 includer 不变） |
@@ -97,7 +97,7 @@ Parser 一律拒绝；函数体内非定义/调用/变量内容只按括号配�
 变量声明已由 #20 入界并完成；基本类型字面量子集随后入界（bool/none/整数/浮点/字符串/字节字面量
 与字面量转换，整数至多存 128 位，引用赋值只拷 `%rp.Value` 整格，不做类型集合判定）：
 记录在 `VariableModel.h`，扫描与转换在 `Parser.cpp` 变量小节，绑定判定在
-`Variables.cpp`，接口 v17 走配置串隔离，IR 在 `Codegen.cpp`。后续新语义（参数/表达式/结构体等）
+`Variables.cpp`，接口 v18 走配置串隔离，IR 在 `Codegen.cpp`。后续新语义（参数/表达式/结构体等）
 须另行立项，并按同一分面方式新增头/TU，不得再往既有大文件里堆；新增职责必须同时登记进本文件
 地图与 `CMakeLists.txt` 的 `rpc` target。
 

@@ -18,7 +18,7 @@ C++ 静态型（编译运行的 prog.cpp）、C++ variant 型（动态型对照�
 
 1. fn 系列、`simple_count`、`nested_loop`、`dyn_overwrite`：两侧在 -O2 下均被编译器大幅折叠（RP 1ms 级数 ≈ 启动开销），比值仅作参考，真实长循环以 int_loop、float_loop、str_repeat_temp、str_concat_var、bool_loop 为准。
 2. `bool_loop` 残余差距（约 1.1x）为格子布局宽（tag+128 位载荷整格读写）对纯标量全局的逐项开销，非标签判定开销。
-3. `str_repeat_temp`、`str_concat_var`、`str_concat_lit_loop` 已按语言特性（普通变量字符串存自己存储）实现：稳态循环不再每轮 `malloc`+`free`（IR 已核：循环内只剩写入与长度守卫，分配只在容量不足的扩容块）。残余比值（约 2 倍量级）为运行期长度的 `memcpy` 调用、`ord` 的 UTF-8 解码与容量/递减守卫分支，对 C++ 镜像的编译期已知长度内联存储。
+3. `str_repeat_temp`、`str_concat_var`、`str_concat_lit_loop` 已按语言特性（普通变量字符串存自己存储）实现：稳态循环不再每轮 `malloc`+`free`（IR 已核：循环内只剩写入与长度守卫，分配只在容量不足的扩容块）；嵌套拼接/重复/自重复落普通变量时操作数亦直接写入目标存储、不生成中间堆缓冲（`("a"↑n)↑` 巨量落局部变量时函数内无 `malloc`、栈溢出而非转堆，已由分配追踪核）。残余比值（约 2 倍量级）为运行期长度的 `memcpy` 调用、`ord` 的 UTF-8 解码与容量/递减守卫分支，对 C++ 镜像的编译期已知长度内联存储。
 
 ## int_loop
 

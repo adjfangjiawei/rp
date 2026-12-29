@@ -3755,173 +3755,178 @@ apply:
                 }
                 return false;
             }
-            // 拼接直写目标自有存储：源字符各拷一份写入（与通用拼接同一次写），值标记字段 2==2。
-            bool destConcatProd(int ea, int eb, const std::string& dst, const Comp& comp, std::string& out) {
-                const std::string av = emitValue(ea);
-                const std::string bv = emitValue(eb);
-                const std::string pa = fresh(), la = fresh(), pb = fresh(), lb = fresh(), tot = fresh();
-                line(pa + " = extractvalue %rp.Value " + av + ", 4");
-                line(la + " = extractvalue %rp.Value " + av + ", 5");
-                line(pb + " = extractvalue %rp.Value " + bv + ", 4");
-                line(lb + " = extractvalue %rp.Value " + bv + ", 5");
-                line(tot + " = add i64 " + la + ", " + lb);
-                emitStrDecrefSlot(dst);
-                const std::string buf = emitAcquireBuf(comp, tot);
-                const std::string za = fresh(), zb = fresh();
-                const std::string Lca = freshLabel(), Lsa = freshLabel(), Lcb = freshLabel(), Ljoin = freshLabel();
-                line(za + " = icmp eq i64 " + la + ", 0");
-                brIf(za, Lsa, Lca);
-                block(Lca);
-                line("call ptr @memcpy(ptr " + buf + ", ptr " + pa + ", i64 " + la + ")");
-                br(Lsa);
-                block(Lsa);
+            // 递归直写：先量出总长（叶子操作数只发射一次并缓存 SSA 值），按总长扩容目标存储，
+            // 再把表达式的每个源段直接写入目标存储对应偏移——嵌套拼接/重复/自重复都不产生
+            // 中间堆缓冲。叶子为普通表达式（变量、字面量、调用结果等），经 emitValue 取值。
+            std::unordered_map<int, std::string> leafValOf, lenOfCache, repCntOf;
+            bool isStrAdd(int idx) const {
+                if (idx < 0 || idx >= (int)pf->exprs.size()) return false;
+                const Expr& e = pf->exprs[(size_t)idx];
+                return e.kind == ExprKind::Binary && (BinOp)e.op == BinOp::Add && isStringTypeSet(e.a) && isStringTypeSet(e.b);
+            }
+            bool isStrArrow(int idx) const {
+                if (idx < 0 || idx >= (int)pf->exprs.size()) return false;
+                const Expr& e = pf->exprs[(size_t)idx];
+                return e.kind == ExprKind::ArrowSeg && e.arrowRun == "\xE2\x86\x91";
+            }
+            std::string measureStrLen(int idx) {
+                const auto cit = lenOfCache.find(idx);
+                if (cit != lenOfCache.end()) return cit->second;
+                const Expr& e = pf->exprs[(size_t)idx];
+                std::string r;
+                if (isStrAdd(idx)) {
+                    const std::string la = measureStrLen(e.a), lb = measureStrLen(e.b);
+                    r = fresh();
+                    line(r + " = add i64 " + la + ", " + lb);
+                } else if (isStrArrow(idx) && e.b >= 0 && isStringTypeSet(e.a) && isStringTypeSet(e.b)) {
+                    const std::string la = measureStrLen(e.a), lb = measureStrLen(e.b);
+                    r = fresh();
+                    line(r + " = add i64 " + la + ", " + lb);
+                } else if (isStrArrow(idx) && e.b >= 0 && isStringTypeSet(e.a) && isInt64TypeSet(e.b)) {
+                    const std::string la = measureStrLen(e.a);
+                    const std::string bv = emitValue(e.b);
+                    const std::string cnt0 = fresh(), cnt = fresh(), neg = fresh(), eff = fresh();
+                    line(cnt0 + " = extractvalue %rp.Value " + bv + ", 1");
+                    line(cnt + " = add i64 " + cnt0 + ", 1");
+                    line(neg + " = icmp slt i64 " + cnt + ", 0");
+                    line(eff + " = select i1 " + neg + ", i64 0, i64 " + cnt);
+                    repCntOf[idx] = eff;
+                    r = fresh();
+                    line(r + " = mul i64 " + la + ", " + eff);
+                } else if (isStrArrow(idx) && e.b < 0 && isStringTypeSet(e.a)) {
+                    const std::string la = measureStrLen(e.a);
+                    const std::string is0 = fresh(), two = fresh();
+                    line(is0 + " = icmp eq i64 " + la + ", 0");
+                    line(two + " = mul i64 " + la + ", 2");
+                    r = fresh();
+                    line(r + " = select i1 " + is0 + ", i64 1, i64 " + two);
+                } else {
+                    const std::string v = emitValue(idx);
+                    leafValOf[idx] = v;
+                    r = fresh();
+                    line(r + " = extractvalue %rp.Value " + v + ", 5");
+                }
+                lenOfCache[idx] = r;
+                return r;
+            }
+            void writeStrInto(int idx, const std::string& buf, const std::string& off) {
+                const Expr& e = pf->exprs[(size_t)idx];
+                if (isStrAdd(idx) || (isStrArrow(idx) && e.b >= 0 && isStringTypeSet(e.a) && isStringTypeSet(e.b))) {
+                    writeStrInto(e.a, buf, off);
+                    const std::string la = lenOfCache[e.a];
+                    const std::string off2 = fresh();
+                    line(off2 + " = add i64 " + off + ", " + la);
+                    writeStrInto(e.b, buf, off2);
+                    return;
+                }
+                if (isStrArrow(idx) && e.b >= 0 && isStringTypeSet(e.a) && isInt64TypeSet(e.b)) {
+                    const std::string la = lenOfCache[e.a], cnt = repCntOf[idx];
+                    const std::string la0 = fresh();
+                    const std::string Lloop = freshLabel(), Lbody = freshLabel(), Lnext = freshLabel(), Ldone = freshLabel();
+                    line(la0 + " = icmp eq i64 " + la + ", 0");
+                    brIf(la0, Ldone, Lloop);
+                    const std::string entryPred = curBlock;
+                    block(Lloop);
+                    const size_t phiPos = ir.size();
+                    const std::string iPh = fresh();
+                    const std::string phiLine = iPh + " = phi i64 [ 0, %" + entryPred + " ], [ 0, %PHNEXT ]\n";
+                    ir += "  " + phiLine;
+                    const std::string i = iPh, i2 = fresh(), done = fresh();
+                    line(done + " = icmp eq i64 " + i + ", " + cnt);
+                    brIf(done, Ldone, Lbody);
+                    block(Lbody);
+                    const std::string rel = fresh(), dstOff = fresh();
+                    line(rel + " = mul i64 " + i + ", " + la);
+                    line(dstOff + " = add i64 " + off + ", " + rel);
+                    writeStrInto(e.a, buf, dstOff);
+                    br(Lnext);
+                    block(Lnext);
+                    line(i2 + " = add i64 " + i + ", 1");
+                    br(Lloop);
+                    const std::string realPhi = iPh + " = phi i64 [ 0, %" + entryPred + " ], [ " + i2 + ", %" + Lnext + " ]\n";
+                    // phi 前驱须为实际跳转块：第二前驱为 Lnext 块（其内 br 回循环）；先占位发射后回填
+                    ir.replace(phiPos + 2, phiLine.size(), realPhi);
+                    block(Ldone);
+                    return;
+                }
+                if (isStrArrow(idx) && e.b < 0 && isStringTypeSet(e.a)) {
+                    const std::string la = lenOfCache[e.a];
+                    const std::string is0 = fresh();
+                    const std::string Lspace = freshLabel(), Lgo = freshLabel(), Ljoin = freshLabel();
+                    line(is0 + " = icmp eq i64 " + la + ", 0");
+                    brIf(is0, Lspace, Lgo);
+                    block(Lspace);
+                    const std::string sp = fresh();
+                    line(sp + " = getelementptr inbounds i8, ptr " + buf + ", i64 " + off);
+                    line("store i8 32, ptr " + sp);
+                    br(Ljoin);
+                    block(Lgo);
+                    writeStrInto(e.a, buf, off);
+                    const std::string offLa = fresh(), dstp = fresh();
+                    line(offLa + " = add i64 " + off + ", " + la);
+                    line(dstp + " = getelementptr inbounds i8, ptr " + buf + ", i64 " + offLa);
+                    const std::string srcOff = fresh();
+                    line(srcOff + " = getelementptr inbounds i8, ptr " + buf + ", i64 " + off);
+                    line("call ptr @memmove(ptr " + dstp + ", ptr " + srcOff + ", i64 " + la + ")");
+                    br(Ljoin);
+                    block(Ljoin);
+                    return;
+                }
+                const std::string v = leafValOf[idx];
+                const std::string pa = fresh(), len = fresh();
+                line(pa + " = extractvalue %rp.Value " + v + ", 4");
                 const std::string dstp = fresh();
-                line(dstp + " = getelementptr inbounds i8, ptr " + buf + ", i64 " + la);
-                line(zb + " = icmp eq i64 " + lb + ", 0");
-                brIf(zb, Ljoin, Lcb);
-                block(Lcb);
-                line("call ptr @memcpy(ptr " + dstp + ", ptr " + pb + ", i64 " + lb + ")");
-                br(Ljoin);
-                block(Ljoin);
-                if (freshStr.count(av)) emitStrDecrefVal(av);
-                if (freshStr.count(bv)) emitStrDecrefVal(bv);
-                out = emitStrBufValue(buf, tot);
-                line("store %rp.Value " + out + ", ptr " + dst);
-                return true;
-            }
-            // 重复直写目标自有存储：口径与 fastStringRepeat 一致（↑ 语义为原串再追加 cnt 份）。
-            bool destRepeatProd(int ea, int eb, const std::string& dst, const Comp& comp, std::string& out) {
-                const std::string av = emitValue(ea);
-                const std::string bv = emitValue(eb);
-                const std::string pa = fresh(), la = fresh(), cnt0 = fresh(), cnt = fresh();
-                line(pa + " = extractvalue %rp.Value " + av + ", 4");
-                line(la + " = extractvalue %rp.Value " + av + ", 5");
-                line(cnt0 + " = extractvalue %rp.Value " + bv + ", 1");
-                line(cnt + " = add i64 " + cnt0 + ", 1");
-                const std::string Lzero = freshLabel(), Lgo = freshLabel();
-                const std::string Lloop = freshLabel(), Lbody = freshLabel(), Lcopy = freshLabel(), Lnext = freshLabel();
-                const std::string Ldone = freshLabel(), Ljoin = freshLabel();
-                const std::string neg = fresh();
-                line(neg + " = icmp slt i64 " + cnt + ", 0");
-                brIf(neg, Lzero, Lgo);
-                block(Lzero);
-                emitStrDecrefSlot(dst);
-                if (freshStr.count(av)) emitStrDecrefVal(av);
-                const std::string vz0 = fresh(), vz = fresh();
-                line(vz0 + " = insertvalue %rp.Value zeroinitializer, i64 5, 0");
-                line(vz + " = insertvalue %rp.Value " + vz0 + ", i64 0, 5");
-                line("store %rp.Value " + vz + ", ptr " + dst);
-                const std::string predZero = curBlock;
-                br(Ljoin);
-                block(Lgo);
-                const std::string tot = fresh();
-                line(tot + " = mul i64 " + la + ", " + cnt);
-                emitStrDecrefSlot(dst);
-                const std::string buf = emitAcquireBuf(comp, tot);
-                const std::string goJoin = curBlock;
-                br(Lloop);
-                block(Lloop);
-                const std::string i = fresh(), i2 = fresh(), done = fresh();
-                line(i + " = phi i64 [ 0, %" + goJoin + " ], [ " + i2 + ", %" + Lnext + " ]");
-                line(done + " = icmp eq i64 " + i + ", " + cnt);
-                brIf(done, Ldone, Lbody);
-                block(Lbody);
-                const std::string off = fresh(), dstp = fresh(), la0 = fresh();
-                line(off + " = mul i64 " + i + ", " + la);
                 line(dstp + " = getelementptr inbounds i8, ptr " + buf + ", i64 " + off);
-                line(la0 + " = icmp eq i64 " + la + ", 0");
-                brIf(la0, Lnext, Lcopy);
-                block(Lcopy);
-                line("call ptr @memcpy(ptr " + dstp + ", ptr " + pa + ", i64 " + la + ")");
-                br(Lnext);
-                block(Lnext);
-                line(i2 + " = add i64 " + i + ", 1");
-                br(Lloop);
-                block(Ldone);
-                if (freshStr.count(av)) emitStrDecrefVal(av);
-                const std::string vv = emitStrBufValue(buf, tot);
-                line("store %rp.Value " + vv + ", ptr " + dst);
-                const std::string predDone = curBlock;
-                br(Ljoin);
-                block(Ljoin);
-                out = fresh();
-                line(out + " = phi %rp.Value [ " + vz + ", %" + predZero + " ], [ " + vv + ", %" + predDone + " ]");
-                return true;
+                const std::string nz = fresh();
+                const std::string Lmv = freshLabel(), LmvEnd = freshLabel();
+                line(nz + " = icmp ne i64 " + lenOfCache[idx] + ", 0");
+                brIf(nz, Lmv, LmvEnd);
+                block(Lmv);
+                line("call ptr @memcpy(ptr " + dstp + ", ptr " + pa + ", i64 " + lenOfCache[idx] + ")");
+                br(LmvEnd);
+                block(LmvEnd);
             }
-            // 自重复直写目标自有存储：空串成一个空格（02 篇），其余两份写入。
-            bool destSelfRepeatProd(int ea, const std::string& dst, const Comp& comp, std::string& out) {
-                const std::string av = emitValue(ea);
-                const std::string pa = fresh(), len = fresh(), is0 = fresh();
-                const std::string Lspace = freshLabel(), Lgo = freshLabel(), Ldone = freshLabel();
-                line(pa + " = extractvalue %rp.Value " + av + ", 4");
-                line(len + " = extractvalue %rp.Value " + av + ", 5");
-                line(is0 + " = icmp eq i64 " + len + ", 0");
-                brIf(is0, Lspace, Lgo);
-                block(Lspace);
-                const std::string sp = fresh(), s0 = fresh(), s1 = fresh(), s2 = fresh();
-                line(sp + " = getelementptr inbounds [1 x i8], ptr @.rp.s.space, i64 0, i64 0");
-                line(s0 + " = insertvalue %rp.Value zeroinitializer, i64 5, 0");
-                line(s1 + " = insertvalue %rp.Value " + s0 + ", ptr " + sp + ", 4");
-                line(s2 + " = insertvalue %rp.Value " + s1 + ", i64 1, 5");
-                emitStrDecrefSlot(dst);
-                if (freshStr.count(av)) emitStrDecrefVal(av);
-                line("store %rp.Value " + s2 + ", ptr " + dst);
-                const std::string predSpace = curBlock;
-                br(Ldone);
-                block(Lgo);
-                const std::string tot = fresh(), dstp = fresh();
-                line(tot + " = mul i64 " + len + ", 2");
-                emitStrDecrefSlot(dst);
-                const std::string buf = emitAcquireBuf(comp, tot);
-                line("call ptr @memcpy(ptr " + buf + ", ptr " + pa + ", i64 " + len + ")");
-                line(dstp + " = getelementptr inbounds i8, ptr " + buf + ", i64 " + len);
-                line("call ptr @memcpy(ptr " + dstp + ", ptr " + pa + ", i64 " + len + ")");
-                if (freshStr.count(av)) emitStrDecrefVal(av);
-                const std::string vv = emitStrBufValue(buf, tot);
-                line("store %rp.Value " + vv + ", ptr " + dst);
-                const std::string predGo = curBlock;
-                br(Ldone);
-                block(Ldone);
-                out = fresh();
-                line(out + " = phi %rp.Value [ " + s2 + ", %" + predSpace + " ], [ " + vv + ", %" + predGo + " ]");
-                return true;
-            }
-            // 结果落有自有存储的普通变量且为拼接/重复/自重复时直写其存储；左右量字面量可折叠或
-            // 表达式读到目标变量本身时返回 false 走通用路径（语义不变）。
+            // 结果落有自有存储的普通变量且为拼接/重复/自重复（含嵌套）时递归直写其存储；
+            // 左右量字面量可折叠或表达式读到目标变量本身时返回 false 走通用路径（语义不变）。
             bool tryDestStringProd(int rhs, const std::string& dst, std::string& out) {
                 if (rhs < 0 || rhs >= (int)pf->exprs.size()) return false;
                 Comp comp;
                 if (!compOf(dst, comp)) return false;
+                if (!(isStrAdd(rhs) || isStrArrow(rhs))) return false;
                 const Expr& e = pf->exprs[(size_t)rhs];
-                if (e.kind == ExprKind::Binary && (BinOp)e.op == BinOp::Add && isStringTypeSet(e.a) && isStringTypeSet(e.b)) {
+                if (isStrAdd(rhs)) {
                     if (exprReadsPtr(e.a, dst) || exprReadsPtr(e.b, dst)) return false;
                     std::string la, lb;
                     if (literalStringOf(e.a, la) && literalStringOf(e.b, lb)) return false;
-                    return destConcatProd(e.a, e.b, dst, comp, out);
-                }
-                if (e.kind == ExprKind::ArrowSeg && e.arrowRun == "\xE2\x86\x91") {
-                    if (e.a < 0) return false;
+                } else {
+                    if (e.a < 0 || !isStringTypeSet(e.a)) return false;
+                    if (e.b >= 0 && !isStringTypeSet(e.b) && !isInt64TypeSet(e.b)) return false;
                     const Expr& le = pf->exprs[(size_t)e.a];
                     if (le.kind == ExprKind::Name || le.kind == ExprKind::DotIndex || le.kind == ExprKind::Index) return false;
-                    if (exprReadsPtr(e.a, dst)) return false;
-                    if (e.b >= 0 && exprReadsPtr(e.b, dst)) return false;
-                    if (isStringTypeSet(e.a) && e.b >= 0 && isStringTypeSet(e.b)) {
-                        std::string la, lb;
-                        if (literalStringOf(e.a, la) && literalStringOf(e.b, lb)) return false;
-                        return destConcatProd(e.a, e.b, dst, comp, out);
-                    }
-                    if (isStringTypeSet(e.a) && e.b >= 0 && isInt64TypeSet(e.b)) {
-                        std::string lb; long long n = 0;
-                        if (literalStringOf(e.a, lb) && literalInt64Of(e.b, n)) return false;
-                        return destRepeatProd(e.a, e.b, dst, comp, out);
-                    }
-                    if (isStringTypeSet(e.a) && e.b < 0) {
-                        std::string lb;
-                        if (literalStringOf(e.a, lb)) return false;
-                        return destSelfRepeatProd(e.a, dst, comp, out);
-                    }
+                    if (exprReadsPtr(e.a, dst) || (e.b >= 0 && exprReadsPtr(e.b, dst))) return false;
+                    std::string lb;
+                    if (e.b >= 0 && isStringTypeSet(e.b) && literalStringOf(e.a, lb) && literalStringOf(e.b, lb)) return false;
+                    long long n = 0;
+                    if (e.b >= 0 && isInt64TypeSet(e.b) && literalStringOf(e.a, lb) && literalInt64Of(e.b, n)) return false;
+                    if (e.b < 0 && literalStringOf(e.a, lb)) return false;
                 }
-                return false;
+                leafValOf.clear(); lenOfCache.clear(); repCntOf.clear();
+                const std::string tot = measureStrLen(rhs);
+                emitStrDecrefSlot(dst);
+                const std::string buf = emitAcquireBuf(comp, tot);
+                const std::string isz = fresh();
+                line(isz + " = icmp ne i64 " + tot + ", 0");
+                const std::string Lwr = freshLabel(), Lend = freshLabel();
+                brIf(isz, Lwr, Lend);
+                block(Lwr);
+                writeStrInto(rhs, buf, "0");
+                br(Lend);
+                block(Lend);
+                for (const auto& kv : leafValOf)
+                    if (freshStr.count(kv.second)) emitStrDecrefVal(kv.second);
+                out = emitStrBufValue(buf, tot);
+                line("store %rp.Value " + out + ", ptr " + dst);
+                return true;
             }
             void storeToExpr(int idx, const std::string& val, int valExpr = -1) {
                 if (idx < 0 || idx >= (int)pf->exprs.size()) return;
@@ -5329,7 +5334,7 @@ apply:
         std::string ir = "; rp module\n";
         ir += "%rp.Value = type { i64, i64, i64, double, ptr, i64 }\n";
         ir += em.pending;
-        if (pf.hasExprLayer()) ir += kRuntimeDecls;
+        ir += kRuntimeDecls;  // 无表达式层的模块落格亦可引用运行时符号，声明恒拼接
         ir += em.ir;
         if (isEntry && (forExecutable || hasTopCall)) {
             ir += "define i32 @main() {\nentry:\n  ret i32 0\n}\n";
