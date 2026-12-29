@@ -64,8 +64,8 @@ namespace rp::modules {
         }
         if (totalVars == 0 && !anyExprLayer) return;
 
-        struct TrueCell { int fileId; bool exported = false; long long declSeq = 0; std::string importFrom; };
-        struct BlockCell { std::string scope; bool exported = false; Location exportLoc; bool hasExportLoc = false; long long createSeq = 0; };
+        struct TrueCell { int fileId; bool exported = false; long long declSeq = 0; std::string importFrom; long long globalSeq = -1; };
+        struct BlockCell { std::string scope; bool exported = false; Location exportLoc; bool hasExportLoc = false; long long createSeq = 0; long long globalSeq = -1; };
         struct CellRef { VarBinding kind = VarBinding::Unresolved; int fileId = -1; int block = -1; std::string scope; std::string cellName; };
         struct VisRef { CellRef ref; int rec = -1; };  // rec>=0：导入绑定，ref 为预置值（file/block/cellName 第二遍回填）
         struct BlockBoundEntry { CellRef ref; int rec = -1; };
@@ -127,16 +127,20 @@ namespace rp::modules {
         const auto visibleBinding = [&](const FuncSnap& snap, const std::string& name) -> VisRef {
             VisRef best;
             long long bestSeq = -1;
+            // 访问权限：真全局/块变量须有用 global 关键字声明过的记录（globalSeq）才对函数可见，
+            // 没加 global 的真全局变量与模块代码块全局变量函数内绑不到（段落顶层与模块外访问不受限）
             const auto tit = trueCells.find(trueKey(snap.scope, name));
-            if (tit != trueCells.end() && tit->second.declSeq < snap.seq) {
+            if (tit != trueCells.end() && tit->second.declSeq < snap.seq &&
+                tit->second.globalSeq >= 0 && tit->second.globalSeq < snap.seq) {
                 best.ref = cellRefOf(VarBinding::TrueGlobal, snap.scope, snap.fid, -1, name);
-                bestSeq = tit->second.declSeq;
+                bestSeq = tit->second.globalSeq;
             }
             const auto bit = blockCells.find(blockKey(snap.fid, snap.blockId, name));
-            if (bit != blockCells.end() && bit->second.createSeq < snap.seq && bit->second.createSeq > bestSeq) {
+            if (bit != blockCells.end() && bit->second.createSeq < snap.seq &&
+                bit->second.globalSeq >= 0 && bit->second.globalSeq < snap.seq && bit->second.globalSeq > bestSeq) {
                 best.ref = {VarBinding::BlockGlobal, snap.fid, snap.blockId, snap.scope, name};
                 best.rec = -1;
-                bestSeq = bit->second.createSeq;
+                bestSeq = bit->second.globalSeq;
             }
             const auto iit = impByBlock.find(blockKey(snap.fid, snap.blockId, ""));
             if (iit != impByBlock.end()) {
@@ -731,7 +735,7 @@ namespace rp::modules {
                             case VarForm::ExternAssign: {
                                 const VisRef vis = visibleBinding(snap, name);
                                 if (vis.ref.kind == VarBinding::Unresolved)
-                                    throw Error(stmt.location, "extern '" + name + "' 找不到外层变量");
+                                    throw Error(stmt.location, "extern 的对象不存在：'" + name + "'（外层没有可访问的同名变量）");
                                 st[name] = {vis.ref.kind, vis.rec, vis.ref};
                                 setOuterCells(stmt.binding, stmt.cellScope, stmt.cellFile, stmt.cellBlock,
                                               stmt.cellName, stmt.importRec, vis.ref, vis.rec);
@@ -769,6 +773,11 @@ namespace rp::modules {
                             }
                             break;
                         }
+                        case StmtKind::ReturnStmt:
+                            break;
+                        case StmtKind::DeleteStmt:
+                            bindE2(s.expr, st, mode);
+                            break;
                         case StmtKind::VarDeclStmt:
                         case StmtKind::UniqueStmt:
                             if (s.varIndex >= 0) bindOneVar(pf.variables[(size_t)s.varIndex], s.varIndex, st, mode);
@@ -995,13 +1004,15 @@ namespace rp::modules {
                 return {ref, -1};
             };
             // 真全局声明落格（同段同名只能声明一次）；importFrom 记共享导入来源以便同名导入比对。
-            const auto declareTrueGlobal = [&](VarStmt& stmt, const std::string& scope, const std::string& importFrom) {
+            const auto declareTrueGlobal = [&](VarStmt& stmt, const std::string& scope, const std::string& importFrom, bool byGlobalKeyword) {
                 const std::string tk = trueKey(scope, stmt.name);
                 const auto tit = trueCells.find(tk);
                 if (tit != trueCells.end() && (importFrom.empty() || tit->second.importFrom != importFrom))
                     throw Error(stmt.location, "变量 '" + stmt.name + "' 重复声明：真全局变量只能声明一次");
                 if (tit == trueCells.end())
-                    trueCells.emplace(tk, TrueCell{fid, stmt.exported, curSeq, importFrom});
+                    trueCells.emplace(tk, TrueCell{fid, stmt.exported, curSeq, importFrom, byGlobalKeyword ? curSeq : -1});
+                else if (byGlobalKeyword && tit->second.globalSeq < 0)
+                    tit->second.globalSeq = curSeq;
                 stmt.binding = VarBinding::TrueGlobal;
                 stmt.cellScope = scope;
                 stmt.cellFile = fid;
@@ -1237,6 +1248,11 @@ namespace rp::modules {
                         }
                         break;
                     }
+                    case StmtKind::ReturnStmt:
+                        break;
+                    case StmtKind::DeleteStmt:
+                        bindE2(s.expr, env, mode);
+                        break;
                     case StmtKind::VarDeclStmt:
                     case StmtKind::UniqueStmt:
                         if (s.varIndex >= 0) bindOneTopVar(pf.variables[(size_t)s.varIndex], s.varIndex, env, mode);
@@ -1375,7 +1391,7 @@ namespace rp::modules {
                         stmt.importRec = ridx;
                     } else if (cls.kind == 1 && stmt.shared) {
                         // ↑([global] shared) import 的模块值：本模块真全局单元，全模块唯一
-                        declareTrueGlobal(stmt, scope, cls.identity);
+                        declareTrueGlobal(stmt, scope, cls.identity, true);
                         topModuleNames.insert(stmt.segment + '\x1f' + effName);
                     } else if (cls.kind == 1) {
                         // 普通/global 模块值导入：本块变量占位（点分读写走段落 bindings 定源）；shared 不在此
@@ -1399,15 +1415,15 @@ namespace rp::modules {
                 }
                 const std::string& name = stmt.name;
                 switch (stmt.form) {
-                    case VarForm::ColonEq:  // := 只提供 shared：段落顶层无 global 时仍是真全局声明
-                        declareTrueGlobal(stmt, scope, "");
+                    case VarForm::ColonEq:  // := 只提供 shared：段落顶层无 global 时仍是真全局声明（无 global 关键字，函数内无访问权限）
+                        declareTrueGlobal(stmt, scope, "", false);
                         break;
                     case VarForm::GlobalSemi:
                     case VarForm::GlobalAssign:
                         // 带 shared（global shared a=v）或带 :=（global a:=v）时真全局；
                         // 只写普通 global（无 shared、无 :=）只是本块变量的显式声明。
                         if (stmt.shared || stmt.colonEq) {
-                            declareTrueGlobal(stmt, scope, "");
+                            declareTrueGlobal(stmt, scope, "", true);
                         } else {
                             const auto [ref, lrec] = topLookup(stmt.blockId, scope, name, stmt.exported, stmt.location);
                             stmt.binding = ref.kind;
@@ -1416,6 +1432,14 @@ namespace rp::modules {
                             stmt.cellBlock = ref.block;
                             stmt.cellName = ref.cellName;
                             stmt.importRec = lrec;
+                            // 纯 global 声明：本块变量自此对函数有访问权限（真全局同理，topLookup 已命中其格时）
+                            if (stmt.binding == VarBinding::TrueGlobal) {
+                                TrueCell& tc = trueCells[trueKey(scope, name)];
+                                if (tc.globalSeq < 0) tc.globalSeq = curSeq;
+                            } else if (stmt.binding == VarBinding::BlockGlobal) {
+                                BlockCell& bc = blockCells[blockKey(fid, stmt.blockId, name)];
+                                if (bc.globalSeq < 0) bc.globalSeq = curSeq;
+                            }
                         }
                         break;
                     case VarForm::DeclSemi:

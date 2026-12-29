@@ -166,6 +166,7 @@ declare double @strtod(ptr, ptr)
 declare i64 @strtoll(ptr, ptr, i32)
 declare i32 @rand()
 declare ptr @malloc(i64)
+declare void @free(ptr)
 declare ptr @memcpy(ptr, ptr, i64)
 declare ptr @memset(ptr, i32, i64)
 declare i32 @memcmp(ptr, ptr, i64)
@@ -2636,6 +2637,7 @@ apply:
             // 份键 = 各输入参数在全部调用点的静态类型名组合（笛卡尔积枚举，末尾恒有全空缺省份）；
             // 函数入口按输入参数的实际 typename 选份，专有格读写走选中份的槽。
             std::unordered_map<long long, std::vector<std::vector<std::string>>> privKeyCache;
+            std::string retLabel;   // 当前函数统一出口标号（单独 ↑ 返回语句跳转至此）
             std::unordered_map<std::string, std::string> privPtrByBase;    // 专有格基符号 -> 当前份槽指针 SSA
             std::unordered_map<std::string, std::string> privInitByBase;   // 专有格基符号 -> 当前份初始化标志指针 SSA
 
@@ -3597,6 +3599,38 @@ apply:
             void emitStmtRange(int b, int e);
             void emitStmt(const Stmt& s) {
                 switch (s.kind) {
+                    case StmtKind::ReturnStmt:
+                        if (!retLabel.empty()) {
+                            line("br label %" + retLabel);
+                            block(freshLabel());   // 返回后的不可达续块，承接其后语句
+                        }
+                        return;
+                    case StmtKind::DeleteStmt: {
+                        // 释放变量堆指针并置 none（登记保留，再赋值重新分配；未绑定则无事发生）
+                        if (s.expr >= 0 && s.expr < (int)pf->exprs.size()) {
+                            const std::string ptr = addrOfName(pf->exprs[(size_t)s.expr]);
+                            if (!ptr.empty()) {
+                                // 只释放自有拷贝缓冲：bytes(6)/tuple(7) 经 deepcopy 必为新缓冲；
+                                // 字符串(5)是共享不可变缓冲（字面量静态区/别名共享最佳深度拷贝直通），释放必崩
+                                const std::string v = loadFrom(ptr);
+                                const std::string tg = fresh(), c6 = fresh(), c7 = fresh(), cor = fresh();
+                                const std::string Lok = freshLabel(), Ldone = freshLabel();
+                                line(tg + " = extractvalue %rp.Value " + v + ", 0");
+                                line(c6 + " = icmp eq i64 " + tg + ", 6");
+                                line(c7 + " = icmp eq i64 " + tg + ", 7");
+                                line(cor + " = or i1 " + c6 + ", " + c7);
+                                brIf(cor, Lok, Ldone);
+                                block(Lok);
+                                const std::string dp = fresh();
+                                line(dp + " = extractvalue %rp.Value " + v + ", 4");
+                                line("call void @free(ptr " + dp + ")");
+                                br(Ldone);
+                                block(Ldone);
+                                storeTo(ptr, noneVal());
+                            }
+                        }
+                        return;
+                    }
                     case StmtKind::VarDeclStmt:
                     case StmtKind::UniqueStmt:
                         if (s.varIndex >= 0) emitVarStmtByIndex(s.varIndex);
@@ -3815,6 +3849,7 @@ apply:
             if (em.pf) em.stmtDone.assign(em.pf->stmts.size(), 0);
             em.counter = 0;
             em.labelCtr = 0;
+            em.retLabel = fn ? em.freshLabel() + "R" : std::string();
             int maxSlot = 0;
             const auto it = em.slotMaxByEnc.find(encFunc + 1);
             if (it != em.slotMaxByEnc.end()) maxSlot = it->second;
@@ -3946,6 +3981,10 @@ apply:
             beginFunc(em, fi, &fn);
             if (fn.bodyBegin >= 0) em.emitStmtRange(fn.bodyBegin, fn.bodyEnd);
             else emitLegacyBody(fi);
+            if (!em.retLabel.empty()) {
+                em.line("br label %" + em.retLabel);
+                em.ir += em.retLabel + ":\n";
+            }
             em.ir += "  ret void\n}\n";
         }
 

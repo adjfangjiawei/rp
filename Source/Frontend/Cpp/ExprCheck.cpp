@@ -6,6 +6,8 @@
 #include "ModuleInternal.h"
 
 #include <algorithm>
+#include <functional>
+#include <iostream>
 #include <map>
 #include <unordered_set>
 
@@ -1641,6 +1643,10 @@ namespace rp::modules {
                                         i < elems.size() ? elems[i] : TypeSet{}, s.expr);
                         break;
                     }
+                    case StmtKind::ReturnStmt:
+                        break;   // 单独 ↑ 返回：无表达式可查，输出格已由赋值语句写好
+                    case StmtKind::DeleteStmt:
+                        break;   // delete 名：释放与警告在收尾扫描中处理
                     case StmtKind::VarDeclStmt:
                     case StmtKind::UniqueStmt:
                         if (s.varIndex >= 0) checkVarStmt(pf, pf.variables[(size_t)s.varIndex], env, ctx.fid);
@@ -1851,6 +1857,144 @@ namespace rp::modules {
             }
             if (envMemberTotal(gEnv) > membersBefore) changed = true;
             if (!changed) break;
+        }
+
+        // ---- unsafe 警告扫描（第 8 / 34 篇）：不动点后只跑一次，警告上 stderr 不中断编译 ----
+        for (int fid = 0; fid < (int)filePaths_.size(); ++fid) {
+            ParsedFile& pf = pfOf(fid);
+            auto warnAt = [&](const Location& loc, const std::string& msg) {
+                const std::string f = !loc.file.empty() ? loc.file : pf.path.string();
+                std::cerr << f << ':' << loc.line << ':' << loc.col << ": 警告: " << msg << '\n';
+            };
+            const int nf = (int)pf.functions.size();
+            // 每函数被 delete 的参数下标集（按参数总序），供跨函数释放判定
+            std::vector<std::unordered_set<int>> fnDeletedParamIdx((size_t)nf);
+            std::map<std::string, std::vector<int>> fnIdxByName;
+            for (int fi = 0; fi < nf; ++fi) {
+                const FunctionDecl& fn = pf.functions[(size_t)fi];
+                fnIdxByName[fn.name].push_back(fi);
+                std::unordered_map<std::string, int> paramIdx;
+                for (int pi = 0; pi < (int)fn.params.size(); ++pi) paramIdx[fn.params[(size_t)pi].name] = pi;
+                if (fn.bodyBegin < 0) continue;
+                for (int si = fn.bodyBegin; si < fn.bodyEnd && si < (int)pf.stmts.size(); ++si) {
+                    const Stmt& st = pf.stmts[(size_t)si];
+                    if (st.kind != StmtKind::DeleteStmt) continue;
+                    const auto it = paramIdx.find(st.deleteName);
+                    if (it != paramIdx.end()) fnDeletedParamIdx[(size_t)fi].insert(it->second);
+                }
+            }
+            // 顺序扫描：释放后使用 / 重复释放 / 跨函数释放后在本层续用
+            auto unsafeNamesOf = [&](int enc) {
+                std::unordered_set<std::string> out;
+                for (const VarStmt& v : pf.variables)
+                    if (v.unsafe && v.enclosingFunc == enc) out.insert(v.name);
+                return out;
+            };
+            auto scanStmts = [&](int enc, const std::vector<int>& stmtIdxs) {
+                std::unordered_set<std::string> dead, warned, everDeleted;
+                const std::unordered_set<std::string> unsafeNames = unsafeNamesOf(enc);
+                std::function<void(int)> walkExpr = [&](int ei) {
+                    if (ei < 0 || ei >= (int)pf.exprs.size()) return;
+                    const Expr& e = pf.exprs[(size_t)ei];
+                    if (e.kind == ExprKind::Assign) {
+                        walkExpr(e.b);
+                        if (e.a >= 0 && e.a < (int)pf.exprs.size()) {
+                            const Expr& t = pf.exprs[(size_t)e.a];
+                            if (t.kind == ExprKind::Name && !t.parts.empty()) dead.erase(t.parts[0]);
+                        }
+                        return;
+                    }
+                    if (e.kind == ExprKind::Name && !e.parts.empty()) {
+                        const std::string& nm = e.parts[0];
+                        if (dead.count(nm) && !warned.count(nm)) {
+                            warned.insert(nm);
+                            warnAt(e.location, "变量「" + nm + "」已 delete 后又被使用：旧指针已释放，读到的是 none，继续使用可能访问失效内存");
+                        }
+                        return;
+                    }
+                    if (e.kind == ExprKind::Call && !e.parts.empty()) {
+                        const auto fit = fnIdxByName.find(e.parts.back());
+                        if (fit != fnIdxByName.end()) {
+                            for (int cfi : fit->second) {
+                                if (fnDeletedParamIdx[(size_t)cfi].empty()) continue;
+                                const FunctionDecl& cfn = pf.functions[(size_t)cfi];
+                                int ordinal = -1;
+                                for (int pi = 0; pi < (int)cfn.params.size(); ++pi) {
+                                    if (cfn.params[(size_t)pi].output) continue;
+                                    ++ordinal;
+                                    if (!fnDeletedParamIdx[(size_t)cfi].count(pi)) continue;
+                                    if (ordinal >= (int)e.args.size()) continue;
+                                    const int ai = e.args[(size_t)ordinal];
+                                    if (ai < 0 || ai >= (int)pf.exprs.size()) continue;
+                                    const Expr& ae = pf.exprs[(size_t)ai];
+                                    if (ae.kind == ExprKind::Name && !ae.parts.empty() && unsafeNames.count(ae.parts[0])) {
+                                        warnAt(ae.location, "unsafe 变量「" + ae.parts[0] + "」传入「" + cfn.name + "」后在函数内被 delete，调用后不可再使用");
+                                        dead.insert(ae.parts[0]);
+                                        everDeleted.insert(ae.parts[0]);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    walkExpr(e.a);
+                    walkExpr(e.b);
+                    for (int c : e.args) walkExpr(c);
+                };
+                // 顶层变量记录不在 stmts 中：按位置合并进扫描序（再赋值清除 dead 集）
+                std::vector<const VarStmt*> topVars;
+                if (enc < 0)
+                    for (const VarStmt& v : pf.variables)
+                        if (v.enclosingFunc < 0) topVars.push_back(&v);
+                size_t varPtr = 0;
+                auto flushVars = [&](const Location* upto) {
+                    while (varPtr < topVars.size() &&
+                           (!upto || std::tie(topVars[varPtr]->location.line, topVars[varPtr]->location.col) <
+                                     std::tie(upto->line, upto->col))) {
+                        const VarStmt& v = *topVars[varPtr++];
+                        if (v.exprIndex >= 0) walkExpr(v.exprIndex);
+                        dead.erase(v.name);
+                    }
+                };
+                for (int si : stmtIdxs) {
+                    const Stmt& st = pf.stmts[(size_t)si];
+                    flushVars(&st.location);
+                    if (st.kind == StmtKind::DeleteStmt) {
+                        if (dead.count(st.deleteName))
+                            warnAt(st.location, "重复 delete「" + st.deleteName + "」：指针已释放，再次释放是未定义行为");
+                        dead.insert(st.deleteName);
+                        everDeleted.insert(st.deleteName);
+                        continue;
+                    }
+                    if (st.varIndex >= 0 && st.varIndex < (int)pf.variables.size()) {
+                        const VarStmt& v = pf.variables[(size_t)st.varIndex];
+                        if (v.exprIndex >= 0) walkExpr(v.exprIndex);
+                        dead.erase(v.name);
+                        continue;
+                    }
+                    if (st.expr >= 0) walkExpr(st.expr);
+                    if (st.cond >= 0) walkExpr(st.cond);
+                }
+                flushVars(nullptr);
+                // 泄漏：从未被 delete 的 unsafe 变量（直删与被调函数释放都算已释放；
+                // delete 后再赋值不清除账目，按名字近似）
+                for (const VarStmt& v : pf.variables) {
+                    if (v.unsafe && v.enclosingFunc == enc && !everDeleted.count(v.name))
+                        warnAt(v.location, "unsafe 变量「" + v.name + "」没有被 delete，作用域结束时泄漏（建议加 delete " + v.name + "，或去掉 unsafe）");
+                }
+            };
+            {
+                std::vector<int> topIdxs;
+                for (int si = 0; si < (int)pf.stmts.size(); ++si)
+                    if (pf.stmts[(size_t)si].enclosingFunc < 0) topIdxs.push_back(si);
+                scanStmts(-1, topIdxs);
+            }
+            for (int fi = 0; fi < nf; ++fi) {
+                const FunctionDecl& fn = pf.functions[(size_t)fi];
+                if (fn.bodyBegin < 0) continue;
+                std::vector<int> idxs;
+                for (int si = fn.bodyBegin; si < fn.bodyEnd && si < (int)pf.stmts.size(); ++si) idxs.push_back(si);
+                scanStmts(fi, idxs);
+            }
         }
     }
 

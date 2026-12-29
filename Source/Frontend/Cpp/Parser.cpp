@@ -97,7 +97,9 @@ namespace rp::modules {
                 if (parenCallAhead()) { parseBareExprStmt(false); continue; }
                 if (scanParenCall(-1)) continue;
                 if (scanBareCall(-1, false)) continue;
-                if (isWord("unique") && isSymbol("*", 1)) { parseUniqueStmt(); continue; }
+                if (isWord("unique") && (isSymbol("*", 1) || isWord("unsafe", 1))) { parseUniqueStmt(); continue; }
+                if (isWord("unsafe") && (isSymbol("*", 1) || isWord("unique", 1))) { parseUnsafeStmt(); continue; }
+                if (isWord("delete") && peek(1).kind == Token::Word && peek(1).line == peek().line) { parseOneStmt(StmtCtx{}); continue; }
                 fail(locOf(peek()), "文件里只能有 import、unimport、module、函数定义、无参函数调用和变量声明/赋值");
             }
             recordCallsReachable();
@@ -247,6 +249,7 @@ namespace rp::modules {
         }
         // 省括号裸名调用（顶层口径）：名字处于语句边界、其后不是构成其它形态的 token
         bool scanBareCall(int enclosingFunc, bool needBoundary) {
+            if (isWord("delete")) return false;   // delete 名 是释放语句，不是裸调用
             if (!isNameAt(0)) return false;
             if (needBoundary && !atStatementBoundary(pos)) return false;
             const Token& next = peek(1);
@@ -279,6 +282,13 @@ namespace rp::modules {
             size_t j = i + 1;
             bool anyParam = false;
             while (true) {
+                bool preDir = false;
+                if (symAt(j, "↓") || symAt(j, "↑")) {
+                    // 前缀方向（↓名 输入 / ↑名 输出）：箭头必须紧贴参数名，空格形不认（仍归后缀风格）
+                    if (tokAt(j + 1).kind != Token::Word || tokAt(j + 1).spaced) return false;
+                    preDir = true;
+                    ++j;
+                }
                 if (tokAt(j).kind != Token::Word) return false;
                 ++j;
                 if (symAt(j, "=")) {
@@ -291,8 +301,10 @@ namespace rp::modules {
                         ++j;
                     }
                 }
-                if (!(symAt(j, "↑") || symAt(j, "↓"))) return false;
-                ++j;
+                // 参数名后箭头归属：已带前缀方向且箭头紧贴下一参数名时，箭头是下一参数的前缀，不吃
+                if ((symAt(j, "↑") || symAt(j, "↓")) &&
+                    !(preDir && tokAt(j + 1).kind == Token::Word && !tokAt(j + 1).spaced)) ++j;
+                else if (!preDir) return false;
                 anyParam = true;
                 if (symAt(j, "=")) {
                     ++j;
@@ -306,6 +318,7 @@ namespace rp::modules {
                 }
                 if (symAt(j, ",")) { ++j; continue; }
                 if (tokAt(j).kind == Token::Word && (symAt(j + 1, "↑") || symAt(j + 1, "↓"))) continue;   // 空格分隔的下一参数
+                if ((symAt(j, "↓") || symAt(j, "↑")) && tokAt(j + 1).kind == Token::Word && !tokAt(j + 1).spaced) continue;   // 紧贴前缀形的下一参数
                 break;
             }
             return anyParam && symAt(j, "{");
@@ -320,6 +333,13 @@ namespace rp::modules {
             std::vector<FuncParam> params;
             if (!isSymbol("{")) {
                 while (true) {
+                    // 前缀方向：↓名 = 输入参数、↑名 = 输出参数（箭头紧贴参数名）
+                    bool preDir = false, preOut = false;
+                    if ((isSymbol("↓") || isSymbol("↑")) && peek(1).kind == Token::Word && !peek(1).spaced) {
+                        preOut = isSymbol("↑");
+                        ++pos;
+                        preDir = true;
+                    }
                     if (peek().kind != Token::Word) fail(locOf(peek()), "参数应为名字");
                     const Token pTok = take();
                     FuncParam pm;
@@ -334,11 +354,17 @@ namespace rp::modules {
                         pm.defaultExpr = parseExpression(dopts);
                         pm.hasDefault = true;
                     }
-                    if (isSymbol("↓") && !peek().spaced) fail(locOf(peek()), "参数后缺少箭头（↓ 输入 / ↑ 输出）");
-                    if (isSymbol("↑") && !peek().spaced) fail(locOf(peek()), "参数后缺少箭头（↓ 输入 / ↑ 输出）");
-                    if (isSymbol("↓")) { pm.output = false; ++pos; }
-                    else if (isSymbol("↑")) { pm.output = true; ++pos; }
-                    else fail(locOf(peek()), "参数后应为 ↓（输入）或 ↑（输出）");
+                    // 紧贴下一参数名的箭头归下一参数（前缀），不算本参数后缀
+                    const bool mineArrow = (isSymbol("↓") || isSymbol("↑")) &&
+                        !(preDir && peek(1).kind == Token::Word && !peek(1).spaced);
+                    if (mineArrow && !peek().spaced) fail(locOf(peek()), "参数后缺少箭头（↓ 输入 / ↑ 输出）");
+                    if (mineArrow) {
+                        if (preDir) fail(locOf(peek()), "参数方向只能写一处");
+                        pm.output = isSymbol("↑");
+                        ++pos;
+                    } else if (preDir) {
+                        pm.output = preOut;
+                    } else fail(locOf(peek()), "参数后应为 ↓（输入）或 ↑（输出）");
                     if (isSymbol("=")) {
                         ++pos;
                         pm.defaultExpr = parseExpression(ExprOpts{});
@@ -347,6 +373,7 @@ namespace rp::modules {
                     params.push_back(std::move(pm));
                     if (isSymbol(",")) { ++pos; continue; }
                     if (!isSymbol("{") && peek().kind == Token::Word && (isSymbol("↓", 1) || isSymbol("↑", 1))) continue;   // 空格分隔的下一参数
+                    if ((isSymbol("↓") || isSymbol("↑")) && peek(1).kind == Token::Word && !peek(1).spaced) continue;   // 紧贴前缀形的下一参数
                     break;
                 }
             }
@@ -1491,7 +1518,12 @@ namespace rp::modules {
                         continue;
                     }
                 }
-                if (arrows && isArrowRunAt(0) && !(rangeArrows && (peek().text == "→" || peek().text == "←"))) {
+                // 箭头链的箭头须与前一 token 同行：单独成行的 ↑（函数体内为返回语句）不被上一表达式吃掉；
+                // 函数体内 ↑ 后紧跟 } / ; 时同样留给语句层（res=a/b ↑} 单行尾随返回形）
+                const bool arrowSameLine = pos == 0 || tokens[pos - 1].line == peek().line;
+                const bool arrowReturnTail = inStmtCtx_ && stmtFunc_ >= 0 && peek().text == "↑" &&
+                    (peek(1).kind == Token::End || isSymbol("}", 1) || isSymbol(";", 1));
+                if (arrows && arrowSameLine && !arrowReturnTail && isArrowRunAt(0) && !(rangeArrows && (peek().text == "→" || peek().text == "←"))) {
                     // 箭头链分段：段 = 左主式 + 箭头串 + 右操作数（紧挨、且该单位后没有续箭头时才 take）
                     std::vector<int> segs;
                     int lhs = node;
@@ -1795,7 +1827,29 @@ namespace rp::modules {
         void parseOneStmt(const StmtCtx& cx) {
             if (isSymbol(";") || isSymbol(",")) { ++pos; return; }
             if (isSymbol("↓")) { ++pos; switchFall_ = true; return; }
+            if (stmtFunc_ >= 0 && isSymbol("↑")) {
+                // 函数体内单独一行 ↑（后无同行名字）= 按函数头输出直接返回（早退）；
+                // ↑名 同行仍是导出变量声明，段落顶层单独 ↑ 仍是导出开关（走主循环），互不冲突
+                const Token& nx = peek(1);
+                if (nx.kind == Token::End || nx.line != peek().line || nx.text == "}" || isSymbol(";", 1)) {
+                    const Location at2 = locOf(peek());
+                    ++pos;
+                    mkStmt(StmtKind::ReturnStmt, at2, -1);
+                    return;
+                }
+            }
             const Location at = locOf(peek());
+            if (isWord("delete") && peek(1).kind == Token::Word && peek(1).line == peek().line) {
+                // delete 名：释放该变量堆指针并置 none（登记保留，再赋值重新分配；未声明变量无事发生）
+                // 目标存为 Name 表达式，绑定解析与代码生成复用普通名字通道（局格/全局格）
+                ++pos;
+                Expr ne; ne.kind = ExprKind::Name; ne.location = locOf(peek());
+                ne.parts = {std::string(take().text)};
+                const int ni = mkExpr(std::move(ne));
+                mkStmt(StmtKind::DeleteStmt, at, ni);
+                out.stmts.back().deleteName = out.exprs[(size_t)ni].parts[0];
+                return;
+            }
             if (isWord("print")) {
                 ++pos;
                 const int e = parseExpression(ExprOpts{});
@@ -1811,7 +1865,8 @@ namespace rp::modules {
                 return;
             }
             if (importStartAt(0)) { parseImport(stmtFunc_); return; }
-            if (isWord("unique") && isSymbol("*", 1)) { parseUniqueStmt(); return; }
+            if (isWord("unique") && (isSymbol("*", 1) || isWord("unsafe", 1))) { parseUniqueStmt(); return; }
+            if (isWord("unsafe") && (isSymbol("*", 1) || isWord("unique", 1))) { parseUnsafeStmt(); return; }
             if (isSymbol("{")) {
                 // 裸块语句：块内语句按当前上下文展开（归属同外层）
                 ++pos;
@@ -1975,6 +2030,7 @@ namespace rp::modules {
         }
         void parseUniqueStmt() {
             const Location at = locOf(peek());
+            if (isWord("unsafe", 1)) fail(at, "unique 不能和 unsafe 一起声明");
             pos += 2;  // unique *
             if (!isNameAt(0)) fail(locOf(peek()), "unique 后应为变量名");
             VarStmt stmt;
@@ -1997,6 +2053,39 @@ namespace rp::modules {
             out.variables.push_back(std::move(stmt));
             Stmt st;
             st.kind = StmtKind::UniqueStmt;
+            st.location = at;
+            st.segment = ctxSeg();
+            st.blockId = ctxBlock();
+            st.enclosingFunc = stmtFunc_;
+            st.varIndex = (int)out.variables.size() - 1;
+            out.stmts.push_back(std::move(st));
+        }
+        // unsafe *名[=值|;]：堆变量手动管理声明（第 8 篇规格登记；堆模型落地前只登记标记与校验）
+        void parseUnsafeStmt() {
+            const Location at = locOf(peek());
+            if (isWord("unique", 1)) fail(at, "unique 不能和 unsafe 一起声明");
+            pos += 2;  // unsafe *
+            if (!isNameAt(0)) fail(locOf(peek()), "unsafe 后应为变量名");
+            VarStmt stmt;
+            stmt.enclosingFunc = stmtFunc_;
+            stmt.segment = ctxSeg();
+            stmt.blockId = ctxBlock();
+            stmt.location = at;
+            stmt.name = std::string(take().text);
+            checkNotDoc02Reserved(stmt.name, at, "变量名");
+            stmt.lhsParts = {stmt.name};
+            stmt.unsafe = true;
+            if (isSymbol("=")) {
+                ++pos;
+                stmt.form = VarForm::Assign;
+                parseVarValue(stmt);
+            } else {
+                stmt.form = VarForm::DeclSemi;
+                if (isSymbol(";")) ++pos;
+            }
+            out.variables.push_back(std::move(stmt));
+            Stmt st;
+            st.kind = StmtKind::VarDeclStmt;
             st.location = at;
             st.segment = ctxSeg();
             st.blockId = ctxBlock();

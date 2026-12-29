@@ -100,7 +100,9 @@ namespace rp::modules {
         UniqueStmt = 5,    // unique *名 声明（varIndex 指向变量记录，unique 标记在 VarStmt）
         BindStmt = 6,      // 表达式 bind 名（doc09，本阶段仅解析并按检查报错）
         SwitchStmt = 7,    // switch 操作数 {case …}
-        DestructureStmt = 8  // 表达式 → @名,名@：多输出/元组解构到变量
+        DestructureStmt = 8,  // 表达式 → @名,名@：多输出/元组解构到变量
+        ReturnStmt = 9,     // 函数体内单独 ↑：按函数头输出直接返回（早退）
+        DeleteStmt = 10     // delete 名：释放名（deleteName）的堆指针并置 none（第 8 篇）
     };
 
     struct SwitchCase {
@@ -140,6 +142,7 @@ namespace rp::modules {
         std::vector<SwitchCase> cases;       // Switch 的 case（顺序即书写序）
         int varIndex = -1;                   // VarDeclStmt/UniqueStmt 的变量记录下标
         std::string bindName;                // BindStmt 目标名
+        std::string deleteName;              // DeleteStmt 目标名
         std::vector<int> destructureNames;   // DestructureStmt 的目标 Name 表达式下标
         std::vector<std::string> introLocals;  // 循环体内首次出现的局部名（代码生成在语句首建格）
         std::vector<InitShadowInfo> initShadows;  // if/while 初始化影子变量（拷贝入清单）

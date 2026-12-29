@@ -42,6 +42,7 @@ namespace rp::modules {
         bool shared = false;                 // global shared（仅 global 后、段落顶层）；:= 只提供 shared 语义不自带 global
         bool importGlobal = false;           // ImportBind 的 global 前缀（shared 时同为 true）
         bool unique = false;                 // unique *名 声明（第 4 篇移动语义标记）
+        bool unsafe = false;                 // unsafe *名 声明（第 8 篇手动管理标记，堆模型落地前仅登记）
         bool clearValue = false;             // Expr 且 exprIndex<0：a=; 清空（类型 none）
         bool nameImplicit = false;           // ImportBind 绑定名未显式写出（as/= 均无），按源路径推导
         VarValueKind valueKind = VarValueKind::ImplicitNone;
