@@ -1479,7 +1479,7 @@ strblk:
   %o0 = icmp eq i64 %op, 0
   br i1 %o0, label %stradd, label %strchk0
 stradd:
-  br i1 %tb3s, label %dorep, label %doconcat
+  br i1 %tb3s, label %dorepadd, label %doconcat
 strchk0:
   %o7 = icmp eq i64 %op, 7
   br i1 %o7, label %doconcat, label %strchk2
@@ -1496,6 +1496,10 @@ dorep:
   %bfi = fptosi double %buf2 to i64
   %cnt = select i1 %tb4, i64 %bfi, i64 %blo
   %rv2 = call %rp.Value @rp.rt.repeat(%rp.Value %a, i64 %cnt)
+  br label %join
+dorepadd:
+  %cntadd = add i64 %blo, 1
+  %rvadd = call %rp.Value @rp.rt.repeat(%rp.Value %a, i64 %cntadd)
   br label %join
 numblk:
   %ta3 = icmp eq i64 %ta, 3
@@ -1592,7 +1596,7 @@ imake:
   %rv3 = insertvalue %rp.Value %iv2, i64 %ihi264, 2
   br label %join
 join:
-  %res = phi %rp.Value [ %rv1, %doconcat ], [ %rv2, %dorep ], [ %rv3, %imake ], [ %fv2, %fltpath ], [ %rv5, %boolpath ], [ %rmrvn3, %rmnok ], [ %rmrv7c, %rmdo ], [ %slk, %shLstr ], [ %sbk, %shLbyt ], [ %shv8c, %shLint ], [ %shfv8b, %shLflt ], [ %a, %shLpass ], [ %srk, %shRstr ], [ %sbk2, %shRbyt ], [ %shv9c, %shRint ], [ %shfv9b, %shRflt ], [ %a, %shRpass ]
+  %res = phi %rp.Value [ %rv1, %doconcat ], [ %rv2, %dorep ], [ %rvadd, %dorepadd ], [ %rv3, %imake ], [ %fv2, %fltpath ], [ %rv5, %boolpath ], [ %rmrvn3, %rmnok ], [ %rmrv7c, %rmdo ], [ %slk, %shLstr ], [ %sbk, %shLbyt ], [ %shv8c, %shLint ], [ %shfv8b, %shLflt ], [ %a, %shLpass ], [ %srk, %shRstr ], [ %sbk2, %shRbyt ], [ %shv9c, %shRint ], [ %shfv9b, %shRflt ], [ %a, %shRpass ]
   ret %rp.Value %res
 }
 
