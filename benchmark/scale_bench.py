@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 WORK = Path("/home/user/benchwork")
 RESULTS = ROOT / "benchmark" / "scale-results.jsonl"
 
-RPC_DEFAULT = "/tmp/rpbuild-rel/bin/rpc"
+RPC_DEFAULT = str(Path(__file__).resolve().parent.parent / "build" / "bin" / "rpc")
 
 
 def gen_fn_many(n):

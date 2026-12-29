@@ -2641,6 +2641,11 @@ apply:
             int labelCtr = 0;
             std::vector<std::string> slotPtr; // 槽号 -> 指针 SSA 名（%sN / 输出参数的入参 ptr）
             std::unordered_map<long long, std::string> symCache;
+            // 数值打包值的载荷出处（packed SSA 名 -> (lo,hi) / double SSA 名）：落格窄存储用。
+            // 只写 tag 与载荷字段，其余字段按 tag 分派永不读（既存字段残留无害），
+            // 免整结构体存储在优化后变成逐轮 memset 常量尾部（fn_call_loop 实测瓶颈）。
+            std::unordered_map<std::string, std::pair<std::string, std::string>> intPairOf;
+            std::unordered_map<std::string, std::string> floatDblOf;
             std::unordered_set<std::string> ownSyms;
             std::unordered_set<std::string> declaredSyms;  // pending 里已输出的名字（单元/字面量/函数声明共用命名空间无冲突规则：字面量 rpS$、单元 rpG$/rpB$/rpP$、函数同形）
             std::unordered_map<int, int> slotMaxByEnc;     // encFunc+1 -> 最大槽号+1（本文件）
@@ -2898,6 +2903,26 @@ apply:
                 return t;
             }
             void storeTo(const std::string& ptr, const std::string& val, bool needCopy = true) {
+                // 数值打包值窄存储：int 只写 tag/lo/hi、float 只写 tag/double（其余字段不经 tag 分派不读），
+                // 避免整结构体存储被后端拆成"逐轮 memset 常量尾部"。数值无深拷贝对象，直通等价。
+                if (const auto iit = intPairOf.find(val); iit != intPairOf.end()) {
+                    const std::string g0 = fresh(), g1 = fresh(), g2 = fresh();
+                    line(g0 + " = getelementptr inbounds %rp.Value, ptr " + ptr + ", i64 0, i32 0");
+                    line(g1 + " = getelementptr inbounds %rp.Value, ptr " + ptr + ", i64 0, i32 1");
+                    line(g2 + " = getelementptr inbounds %rp.Value, ptr " + ptr + ", i64 0, i32 2");
+                    line("store i64 3, ptr " + g0);
+                    line("store i64 " + iit->second.first + ", ptr " + g1);
+                    line("store i64 " + iit->second.second + ", ptr " + g2);
+                    return;
+                }
+                if (const auto fit = floatDblOf.find(val); fit != floatDblOf.end()) {
+                    const std::string g0 = fresh(), g3 = fresh();
+                    line(g0 + " = getelementptr inbounds %rp.Value, ptr " + ptr + ", i64 0, i32 0");
+                    line(g3 + " = getelementptr inbounds %rp.Value, ptr " + ptr + ", i64 0, i32 3");
+                    line("store i64 4, ptr " + g0);
+                    line("store double " + fit->second + ", ptr " + g3);
+                    return;
+                }
                 // 值语义：落格即副本（字节串/元组深拷贝，其余直通）；旧路径无运行时不挂钩。
                 // needCopy=false：值静态类型不可能为 bytes/tuple（deepcopy 恒直通），或值为 none 零值。
                 if (pf->hasExprLayer() && needCopy && val != "zeroinitializer") {
@@ -3050,6 +3075,7 @@ apply:
                 line(r + " = " + iop + " double " + ad + ", " + bd);
                 line(t0 + " = insertvalue %rp.Value zeroinitializer, i64 4, 0");
                 line(t1 + " = insertvalue %rp.Value " + t0 + ", double " + r + ", 3");
+                floatDblOf[t1] = r;
                 return t1;
             }
             std::string valToI128(const std::string& v) {
@@ -3070,6 +3096,7 @@ apply:
                 line(t0 + " = insertvalue %rp.Value zeroinitializer, i64 3, 0");
                 line(t1 + " = insertvalue %rp.Value " + t0 + ", i64 " + lo + ", 1");
                 line(t2 + " = insertvalue %rp.Value " + t1 + ", i64 " + hi + ", 2");
+                intPairOf[t2] = {lo, hi};
                 return t2;
             }
             // i64 结果直接打包（tag=3、hi=符号扩展），免 i128 合并/拆分（fit 路径与整除/模结果域）。
@@ -3079,6 +3106,7 @@ apply:
                 line(t0 + " = insertvalue %rp.Value zeroinitializer, i64 3, 0");
                 line(t1 + " = insertvalue %rp.Value " + t0 + ", i64 " + lo64 + ", 1");
                 line(t2 + " = insertvalue %rp.Value " + t1 + ", i64 " + hi + ", 2");
+                intPairOf[t2] = {lo64, hi};
                 return t2;
             }
             // 字面量整数（intConstText 的结构体常量文本）解析：值在 i64 内且非零时返回真。

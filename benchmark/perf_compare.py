@@ -6,13 +6,15 @@ C++ 动态型用外部链接全局的 std::variant<long long,std::string> 承载
 存储不可被编译器证明消除，get<> 的类型检查即动态分派的等价成本。静态型为纯
 int64/std::string 局部变量（编译器可证明的下界）。RP 侧靠 ExprCheck 静态类型集
 在可证单成员 int-64 时走内联快路径，覆写语义不变。
-取 5 次运行最小值；工作目录 /tmp/rp-perfcompare（不入仓）；编译：rp -O2，g++ -O2。
+取 5 次运行最小值；工作目录 /tmp/rp-perfcompare（不入仓）；编译：rp -O2，C++ 用 clang++ -O2
+（环境变量 CXX 可覆盖，找不到 clang++ 回退 g++），与 RP 同走 LLVM 工具链便于 IR 直接对照。
 
 用法: python3 benchmark/perf_compare.py [--rpc 路径] [--runs N]
 """
 import argparse, os, pathlib, shutil, subprocess, sys, time
 
 RPC_DEFAULT = str(pathlib.Path(__file__).resolve().parent.parent / "build" / "bin" / "rpc")
+CXX = os.environ.get("CXX") or shutil.which("clang++") or "g++"
 WORK = pathlib.Path("/tmp/rp-perfcompare")
 BAR = 'asm volatile("" ::: "memory");'
 
@@ -59,6 +61,33 @@ CASES = {
         'volatile long long VSINK;\nstd::variant<long long,std::string> GI;\nvoid inc(){GI=std::get<long long>(GI)+1;}\n'
         'int main(){\n GI=0LL; long long n=3000000;\n while(n>0){ n-=1; inc(); VSINK=std::get<long long>(GI); }\n'
         ' std::printf("%lld\\n",std::get<long long>(GI)); return 0;}\n',
+    ),
+    # 每轮两次无参调用：inc(); inc()（总量与 fn_call_loop 同为 3000000 次自增）
+    "fn_two_calls": (
+        's=0\ninc{s=s+1}\nn=1500000\nwhile n>0{\nn=n-1\ninc()\ninc()\n}\nprint s\n',
+        '#include <cstdio>\nvolatile long long VSINK;\nlong long GS2;\nvoid inc(){GS2+=1;}\nint main(){\n long long n=1500000;\n while(n>0){ n-=1; inc(); VSINK=GS2; inc(); VSINK=GS2; }\n std::printf("%lld\\n",GS2); return 0;}\n',
+        '#include <variant>\n#include <string>\n#include <cstdio>\n'
+        'volatile long long VSINK;\nstd::variant<long long,std::string> GI;\nvoid inc(){GI=std::get<long long>(GI)+1;}\n'
+        'int main(){\n GI=0LL; long long n=1500000;\n while(n>0){ n-=1; inc(); VSINK=std::get<long long>(GI); inc(); VSINK=std::get<long long>(GI); }\n'
+        ' std::printf("%lld\\n",std::get<long long>(GI)); return 0;}\n',
+    ),
+    # 嵌套调用：wrap() 内调 inc()，循环只调 wrap（与 fn_call_loop 同总量对照内联深度）
+    "fn_nested": (
+        's=0\ninc{s=s+1}\nwrap{inc()}\nn=3000000\nwhile n>0{\nn=n-1\nwrap()\n}\nprint s\n',
+        '#include <cstdio>\nvolatile long long VSINK;\nlong long GS2;\nvoid inc(){GS2+=1;}\nvoid wrap(){inc();}\nint main(){\n long long n=3000000;\n while(n>0){ n-=1; wrap(); VSINK=GS2; }\n std::printf("%lld\\n",GS2); return 0;}\n',
+        '#include <variant>\n#include <string>\n#include <cstdio>\n'
+        'volatile long long VSINK;\nstd::variant<long long,std::string> GI;\nvoid inc(){GI=std::get<long long>(GI)+1;}\nvoid wrap(){inc();}\n'
+        'int main(){\n GI=0LL; long long n=3000000;\n while(n>0){ n-=1; wrap(); VSINK=std::get<long long>(GI); }\n'
+        ' std::printf("%lld\\n",std::get<long long>(GI)); return 0;}\n',
+    ),
+    # 函数内本地循环：work 内部用局部 n 数满 2000000 后把计数写回全局 s
+    "fn_inner_loop": (
+        's=0\nwork{global extern s\nn=2000000\ns=0\nwhile n>0{\nn=n-1\ns=s+1\n}}\nwork()\nprint s\n',
+        '#include <cstdio>\nvolatile long long VSINK;\nlong long GS2;\nvoid work(){ long long n=2000000; GS2=0; while(n>0){ n-=1; GS2+=1; VSINK=GS2; } }\nint main(){\n work();\n std::printf("%lld\\n",GS2); return 0;}\n',
+        '#include <variant>\n#include <string>\n#include <cstdio>\n'
+        'volatile long long VSINK;\nstd::variant<long long,std::string> GI;\n'
+        'void work(){ long long n=2000000; GI=0LL; while(n>0){ n-=1; GI=std::get<long long>(GI)+1; VSINK=std::get<long long>(GI); } }\n'
+        'int main(){\n work();\n std::printf("%lld\\n",std::get<long long>(GI)); return 0;}\n',
     ),
     # 浮点累加（1.5/0.25 为二进制精确分数，和恒精确，打印口径 %.1f 对齐）
     "float_loop": (
@@ -125,7 +154,7 @@ def main():
         if p.returncode != 0:
             print(f"{name}: RP 编译失败: {p.stderr.strip()[:200]}"); continue
         (d / "prog.cpp").write_text(cpp_src)
-        c = subprocess.run(["g++", "-O2", "-o", "cpp", "prog.cpp"], cwd=d, capture_output=True, text=True, timeout=300)
+        c = subprocess.run([CXX, "-O2", "-o", "cpp", "prog.cpp"], cwd=d, capture_output=True, text=True, timeout=300)
         if c.returncode != 0:
             print(f"{name}: C++ 编译失败: {c.stderr.strip()[:200]}"); continue
         tr, out_r = time_run(d / "rp", args.runs)
@@ -136,7 +165,7 @@ def main():
         same = (out_r == out_c)
         if var_src:
             (d / "prog_var.cpp").write_text(var_src)
-            subprocess.run(["g++", "-O2", "-o", "cppvar", "prog_var.cpp"], cwd=d, capture_output=True, text=True, timeout=300)
+            subprocess.run([CXX, "-O2", "-o", "cppvar", "prog_var.cpp"], cwd=d, capture_output=True, text=True, timeout=300)
             tv, out_v = time_run(d / "cppvar", args.runs)
             if tv is None:
                 print(f"{name}: variant 运行失败 {out_v}"); continue
