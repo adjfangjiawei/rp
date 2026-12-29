@@ -140,6 +140,38 @@ CASES = {
         '#include <cstring>\n#include <cstdio>\nstruct StrT{const char*p; unsigned long long n;};\nStrT GS, GT, GU; long long GN, GC;\nint main(){\n char ubuf[20];\n GS={"abcdefghij",10}; GT={"klmnopqrst",10}; GU={"",0}; GN=2000000; GC=0;\n while(GN>0){ std::memcpy(ubuf,GS.p,GS.n); std::memcpy(ubuf+GS.n,GT.p,GT.n); GU={ubuf,GS.n+GT.n}; GC+=(unsigned char)GU.p[GN%20]; GN-=1; }\n std::printf("%lld\\n",GC); return 0;}\n',
         None,
     ),
+    # 后端 -O2 下仍保留真实调用（函数符号进入成品，-O0→-O2 改善 2.3 倍但未内联消除；
+    # 调用约定为全结构体 %rp.Value 传值，差距含传值布局余量，非 memcpy）
+    # 变量除数整除/取模循环：d 在 3..9 间循环（运行期值），s 累加 n//d 与 n%d（静态 int-64 直算）。
+    "var_div_loop": (
+        'd=7\nn=3000000\ns=0\nwhile n>0{\nn↓\ns↑(n//d)\ns↑(n%d)\nd↑\nif d>9{\nd=3\n}}\nprint s\n',
+        '#include <cstdio>\nlong long GD, GN, GS;\nint main(){\n GD=7; GN=3000000; GS=0;\n while(GN>0){ GN-=1; GS+=(GN/GD); GS+=(GN%GD); GD+=1; if(GD>9) GD=3; }\n std::printf("%lld\\n",GS); return 0;}\n',
+        None,
+    ),
+    # 字符串下标 ord 循环：s 为字面量（只读存储），每轮 c↑ord(s[n%10]) 读字节（静态 string 下标直读）。
+    "str_index_loop": (
+        's="abcdefghij"\nn=2000000\nc=0\nwhile n>0{\nc↑ord(s[n%10])\nn↓\n}\nprint c\n',
+        '#include <cstdio>\nstruct StrT{const char*p; unsigned long long n;};\nStrT GS; long long GN, GC;\nint main(){\n GS={"abcdefghij",10}; GN=2000000; GC=0;\n while(GN>0){ GC+=(unsigned char)GS.p[GN%10]; GN-=1; }\n std::printf("%lld\\n",GC); return 0;}\n',
+        '#include <variant>\n#include <cstdio>\nstruct StrT{const char*p; unsigned long long n;};\nstd::variant<long long,StrT> GS; long long GN, GC;\nint main(){\n GS=StrT{"abcdefghij",10}; GN=2000000; GC=0;\n while(GN>0){ GC+=(unsigned char)std::get<StrT>(GS).p[GN%10]; GN-=1; }\n std::printf("%lld\\n",GC); return 0;}\n',
+    ),
+    # 带参函数调用循环：add(v) 把运行期参数 n%7 加进全局 s（顶层格子），C++ 侧同签名值传参、全局量承载。
+    "fn_arg_loop": (
+        's=0\nadd v ↓{global extern s\ns↑v}\nn=2000000\nwhile n>0{\nn↓\nadd(n%7)}\nprint s\n',
+        '#include <cstdio>\nlong long GS2, GN;\nvoid add(long long v){GS2+=v;}\nint main(){\n GN=2000000;\n while(GN>0){ GN-=1; add(GN%7); }\n std::printf("%lld\\n",GS2); return 0;}\n',
+        '#include <variant>\n#include <cstdio>\nstruct StrT{const char*p; unsigned long long n;};\nstd::variant<long long,StrT> GI; long long GN;\nvoid add(long long v){GI=std::get<long long>(GI)+v;}\nint main(){\n GI=0LL; GN=2000000;\n while(GN>0){ GN-=1; add(GN%7); }\n std::printf("%lld\\n",std::get<long long>(GI)); return 0;}\n',
+    ),
+    # 浮点乘除加循环：x 依次 ×2 / ÷2 / +0.5（精确二进制分数，输出 %.1f 对齐）。
+    "float_arith_loop": (
+        'x=2.0\nn=1000000\nwhile n>0{\nx↑↑2.0\nx↓↓2.0\nx↑0.5\nn↓\n}\nprint x\n',
+        '#include <cstdio>\ndouble GX; long long GN;\nint main(){\n GX=2.0; GN=1000000;\n while(GN>0){ GX*=2.0; GX/=2.0; GX+=0.5; GN-=1; }\n std::printf("%.1f\\n",GX); return 0;}\n',
+        None,
+    ),
+    # bool 逻辑循环：b 每轮取反，if b||false 计数（静态 bool 直取标签）。
+    "bool_ops_loop": (
+        'b=true\nn=2000000\nc=0\nwhile n>0{\nif b||false{\nc↑}\nb=!b\nn↓\n}\nprint c\n',
+        '#include <cstdio>\nbool GB; long long GN, GC;\nint main(){\n GB=true; GN=2000000; GC=0;\n while(GN>0){ if(GB||false) GC+=1; GB=!GB; GN-=1; }\n std::printf("%lld\\n",GC); return 0;}\n',
+        None,
+    ),
 }
 
 

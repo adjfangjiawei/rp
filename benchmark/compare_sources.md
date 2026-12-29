@@ -604,3 +604,166 @@ int main(){
 
 ### C++ variant 型
 （无）
+
+## var_div_loop
+
+### RP
+```rp
+d=7
+n=3000000
+s=0
+while n>0{
+n↓
+s↑(n//d)
+s↑(n%d)
+d↑
+if d>9{
+d=3
+}}
+print s
+```
+
+### C++ 静态型
+```cpp
+#include <cstdio>
+long long GD, GN, GS;
+int main(){
+ GD=7; GN=3000000; GS=0;
+ while(GN>0){ GN-=1; GS+=(GN/GD); GS+=(GN%GD); GD+=1; if(GD>9) GD=3; }
+ std::printf("%lld\n",GS); return 0;}
+```
+
+### C++ variant 型
+（无）
+
+## str_index_loop
+
+### RP
+```rp
+s="abcdefghij"
+n=2000000
+c=0
+while n>0{
+c↑ord(s[n%10])
+n↓
+}
+print c
+```
+
+### C++ 静态型
+```cpp
+#include <cstdio>
+struct StrT{const char*p; unsigned long long n;};
+StrT GS; long long GN, GC;
+int main(){
+ GS={"abcdefghij",10}; GN=2000000; GC=0;
+ while(GN>0){ GC+=(unsigned char)GS.p[GN%10]; GN-=1; }
+ std::printf("%lld\n",GC); return 0;}
+```
+
+### C++ variant 型
+```cpp
+#include <variant>
+#include <cstdio>
+struct StrT{const char*p; unsigned long long n;};
+std::variant<long long,StrT> GS; long long GN, GC;
+int main(){
+ GS=StrT{"abcdefghij",10}; GN=2000000; GC=0;
+ while(GN>0){ GC+=(unsigned char)std::get<StrT>(GS).p[GN%10]; GN-=1; }
+ std::printf("%lld\n",GC); return 0;}
+```
+
+## fn_arg_loop
+
+### RP
+```rp
+s=0
+add v ↓{global extern s
+s↑v}
+n=2000000
+while n>0{
+n↓
+add(n%7)}
+print s
+```
+
+### C++ 静态型
+```cpp
+#include <cstdio>
+long long GS2, GN;
+void add(long long v){GS2+=v;}
+int main(){
+ GN=2000000;
+ while(GN>0){ GN-=1; add(GN%7); }
+ std::printf("%lld\n",GS2); return 0;}
+```
+
+### C++ variant 型
+```cpp
+#include <variant>
+#include <cstdio>
+struct StrT{const char*p; unsigned long long n;};
+std::variant<long long,StrT> GI; long long GN;
+void add(long long v){GI=std::get<long long>(GI)+v;}
+int main(){
+ GI=0LL; GN=2000000;
+ while(GN>0){ GN-=1; add(GN%7); }
+ std::printf("%lld\n",std::get<long long>(GI)); return 0;}
+```
+
+## float_arith_loop
+
+### RP
+```rp
+x=2.0
+n=1000000
+while n>0{
+x↑↑2.0
+x↓↓2.0
+x↑0.5
+n↓
+}
+print x
+```
+
+### C++ 静态型
+```cpp
+#include <cstdio>
+double GX; long long GN;
+int main(){
+ GX=2.0; GN=1000000;
+ while(GN>0){ GX*=2.0; GX/=2.0; GX+=0.5; GN-=1; }
+ std::printf("%.1f\n",GX); return 0;}
+```
+
+### C++ variant 型
+（无）
+
+## bool_ops_loop
+
+### RP
+```rp
+b=true
+n=2000000
+c=0
+while n>0{
+if b||false{
+c↑}
+b=!b
+n↓
+}
+print c
+```
+
+### C++ 静态型
+```cpp
+#include <cstdio>
+bool GB; long long GN, GC;
+int main(){
+ GB=true; GN=2000000; GC=0;
+ while(GN>0){ if(GB||false) GC+=1; GB=!GB; GN-=1; }
+ std::printf("%lld\n",GC); return 0;}
+```
+
+### C++ variant 型
+（无）

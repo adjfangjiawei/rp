@@ -3385,6 +3385,19 @@ apply:
                     case ExprKind::Index: {
                         const std::string bv = e.a >= 0 ? emitValue(e.a) : std::string(noneVal());
                         const std::string iv = e.b >= 0 ? emitValue(e.b) : std::string(noneVal());
+                        if (e.a >= 0 && e.b >= 0 && isBytesTypeSet(e.a) && isInt64TypeSet(e.b)) {
+                            // 静态 bytes 下标直算：rt.index 的 bytes 支（偏移相加后直读字节、零扩展成 int），
+                            // 免运行时调用与标签分派；越界不检查，与 rt.index 一致。
+                            const std::string pa = fresh(), offa = fresh(), ia = fresh(), sum = fresh(), ep = fresh(), byte = fresh(), bz = fresh();
+                            line(pa + " = extractvalue %rp.Value " + bv + ", 4");
+                            line(offa + " = extractvalue %rp.Value " + bv + ", 1");
+                            line(ia + " = extractvalue %rp.Value " + iv + ", 1");
+                            line(sum + " = add i64 " + ia + ", " + offa);
+                            line(ep + " = getelementptr inbounds i8, ptr " + pa + ", i64 " + sum);
+                            line(byte + " = load i8, ptr " + ep);
+                            line(bz + " = zext i8 " + byte + " to i64");
+                            return packInt64(bz);
+                        }
                         return callRt("index", "%rp.Value " + bv + ", %rp.Value " + iv);
                     }
                     case ExprKind::Unary: {
@@ -3698,6 +3711,38 @@ apply:
                     return stampCode(callRt("conv_int", "%rp.Value " + v + ", i64 0"), ccode);
                 }
                 if (single && isExprBuiltinName(last)) {
+                    if (last == "ord" && !e.args.empty() && e.args[0] >= 0 && e.args[0] < (int)pf->exprs.size()) {
+                        const Expr& ae = pf->exprs[(size_t)e.args[0]];
+                        if (ae.kind == ExprKind::Index && ae.a >= 0 && ae.b >= 0 && isStringTypeSet(ae.a) && isInt64TypeSet(ae.b)) {
+                            // 静态 string 下标接 ord：直读字节，免 rt.index 建单字串缓冲与 rt.ord 标签分派
+                            // （与两运行时串接语义一致）；字节 ≥128 需按 UTF-8 解码，回退单字串视图调 rt.ord。
+                            const std::string bv = emitValue(ae.a);
+                            const std::string iv = emitValue(ae.b);
+                            const std::string pa = fresh(), ia = fresh(), ep = fresh(), byte = fresh(), bz = fresh(), lt = fresh();
+                            line(pa + " = extractvalue %rp.Value " + bv + ", 4");
+                            line(ia + " = extractvalue %rp.Value " + iv + ", 1");
+                            line(ep + " = getelementptr inbounds i8, ptr " + pa + ", i64 " + ia);
+                            line(byte + " = load i8, ptr " + ep);
+                            line(bz + " = zext i8 " + byte + " to i64");
+                            line(lt + " = icmp ult i64 " + bz + ", 128");
+                            const std::string Lfast = freshLabel(), Lslow = freshLabel(), Ljoin = freshLabel();
+                            brIf(lt, Lfast, Lslow);
+                            block(Lfast);
+                            const std::string rf = packInt64(bz);
+                            br(Ljoin);
+                            block(Lslow);
+                            const std::string t0 = fresh(), t1 = fresh(), t2 = fresh();
+                            line(t0 + " = insertvalue %rp.Value zeroinitializer, i64 5, 0");
+                            line(t1 + " = insertvalue %rp.Value " + t0 + ", ptr " + ep + ", 4");
+                            line(t2 + " = insertvalue %rp.Value " + t1 + ", i64 1, 5");
+                            const std::string rs = callRt("ord", "%rp.Value " + t2);
+                            br(Ljoin);
+                            block(Ljoin);
+                            const std::string res = fresh();
+                            line(res + " = phi %rp.Value [ " + rf + ", %" + Lfast + " ], [ " + rs + ", %" + Lslow + " ]");
+                            return res;
+                        }
+                    }
                     std::vector<std::string> av;
                     for (const int ai : e.args) av.push_back(emitValue(ai));
                     const auto A = [&](size_t i) -> std::string {
@@ -3736,7 +3781,39 @@ apply:
                     if (last == "bytes") return callRt("bytesconv", "%rp.Value " + A(0));
                     if (last == "bool") return boolFromCond(truthyExpr(e.args.empty() ? -1 : e.args[0], A(0)));
                     if (last == "chr") return callRt("chr", "%rp.Value " + A(0));
-                    if (last == "ord") return callRt("ord", "%rp.Value " + A(0));
+                    if (last == "ord") {
+                        const int ai0 = e.args.empty() ? -1 : e.args[0];
+                        if (isStringTypeSet(ai0)) {
+                            // 静态 string 的 ord：空串归零、首字节 <128 直算（与 rt.ord 的 one 支一致），其余回退 rt.ord 解码。
+                            const std::string v = A(0);
+                            const std::string p = fresh(), len = fresh(), emp = fresh();
+                            line(p + " = extractvalue %rp.Value " + v + ", 4");
+                            line(len + " = extractvalue %rp.Value " + v + ", 5");
+                            line(emp + " = icmp eq i64 " + len + ", 0");
+                            const std::string Lzero = freshLabel(), Lgo = freshLabel(), Lfast = freshLabel(), Lslow = freshLabel(), Ljoin = freshLabel();
+                            brIf(emp, Lzero, Lgo);
+                            block(Lzero);
+                            const std::string rz = packInt64("0");
+                            br(Ljoin);
+                            block(Lgo);
+                            const std::string byte = fresh(), bz = fresh(), lt = fresh();
+                            line(byte + " = load i8, ptr " + p);
+                            line(bz + " = zext i8 " + byte + " to i64");
+                            line(lt + " = icmp ult i64 " + bz + ", 128");
+                            brIf(lt, Lfast, Lslow);
+                            block(Lfast);
+                            const std::string rf = packInt64(bz);
+                            br(Ljoin);
+                            block(Lslow);
+                            const std::string rs = callRt("ord", "%rp.Value " + v);
+                            br(Ljoin);
+                            block(Ljoin);
+                            const std::string res = fresh();
+                            line(res + " = phi %rp.Value [ " + rz + ", %" + Lzero + " ], [ " + rf + ", %" + Lfast + " ], [ " + rs + ", %" + Lslow + " ]");
+                            return res;
+                        }
+                        return callRt("ord", "%rp.Value " + A(0));
+                    }
                     if (last == "hex") return callRt("tobase", "%rp.Value " + A(0) + ", i64 16");
                     if (last == "bin") return callRt("tobase", "%rp.Value " + A(0) + ", i64 2");
                     if (last == "frombase") {
@@ -3784,13 +3861,14 @@ apply:
                 ensureFnDeclare(sym, fn);
                 const int np = (int)fn.params.size();
                 std::vector<std::string> paramArg((size_t)np), paramPtr((size_t)np);
+                std::vector<int> paramArgExpr((size_t)np, -1);
                 std::vector<char> argUsed(e.args.size(), 0);
                 for (size_t j = 0; j < e.args.size(); ++j) {
                     const int pi = j < e.callArgParams.size() ? e.callArgParams[j] : -1;
                     if (pi >= 0 && pi < np) {
                         argUsed[j] = 1;
                         if (fn.params[(size_t)pi].output) paramPtr[(size_t)pi] = addrOfArg(e.args[j]);
-                        else paramArg[(size_t)pi] = emitValue(e.args[j]);
+                        else { paramArg[(size_t)pi] = emitValue(e.args[j]); paramArgExpr[(size_t)pi] = e.args[j]; }
                     }
                 }
                 for (size_t j = 0; j < e.args.size(); ++j)
@@ -3814,8 +3892,9 @@ apply:
                             paramArg[(size_t)i] = noneVal();
                     }
                 }
+                // 实参深拷贝只为 bytes/tuple 的值语义（副本互不影响）；静态不可能为此二者时直传，与落格免拷贝同口径。
                 for (int i = 0; i < np; ++i)
-                    if (!fn.params[(size_t)i].output)
+                    if (!fn.params[(size_t)i].output && paramArg[(size_t)i] != "zeroinitializer" && typeNeedsCopy(paramArgExpr[(size_t)i]))
                         paramArg[(size_t)i] = callRt("deepcopy", "%rp.Value " + paramArg[(size_t)i]);
                 std::string sig;
                 for (int i = 0; i < np; ++i) {

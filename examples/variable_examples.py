@@ -92,6 +92,19 @@ def exe_case(name, files, args):
     check(name, ok, detail)
 
 
+def exe_out_case(name, files, args, expect):
+    d = make(name, files)
+    out = d / 'prog'
+    p = run(d, [str(d / a) for a in args] + ['-o', str(out), '--no-link-stdlib'])
+    ok = p.returncode == 0 and out.exists()
+    detail = f'rc={p.returncode} {(p.stderr.strip().splitlines() or [""])[0]}'
+    if ok:
+        q = subprocess.run([str(out)], capture_output=True, text=True, timeout=30)
+        ok = q.returncode == 0 and q.stdout == expect
+        detail = f'rc={q.returncode} out={q.stdout!r}'
+    check(name, ok, detail)
+
+
 def true_sym(scope, name):
     return f'rpG${scope}${name}'
 
@@ -967,5 +980,21 @@ exe_case('stmt-colon-if-writes-outer',
 exe_case('stmt-colon-while-writes-outer',
          {'m.rp': 'a=false\nwhile a=false{\n a:=true\n}\nprint a\n'},
          ['m.rp'])
+
+# 静态 string 下标 ord、bytes 下标直读、负数整除/取模（向零截断）与变量除数循环
+exe_out_case('ord-index-bytes-negdiv-values',
+             {'m.rp': 's="hello"\nprint ord(s[0])\nprint ord(s[4])\nprint ord("")\nb=bytes("abc")\nprint b[0]+b[2]\nprint (0-7)//2\nprint (0-7)%2\n'},
+             ['m.rp'], '104\n111\n0\n196\n-3\n-1\n')
+exe_out_case('var-divisor-loop-value',
+             {'m.rp': 'd=7\nn=1000\ns=0\nwhile n>0{\nn↓\ns↑(n//d)\ns↑(n%d)\nd↑\nif d>9{\nd=3\n}}\nprint s\n'},
+             ['m.rp'], '97114\n')
+# 带参函数：运行期参数累加进外层格子
+exe_out_case('fn-arg-loop-value',
+             {'m.rp': 's=0\nadd v ↓{global extern s\ns↑v}\nn=100\nwhile n>0{\nn↓\nadd(n%7)}\nprint s\n'},
+             ['m.rp'], '295\n')
+# bytes 实参仍是副本：参数内改写不影响调用处（免深拷贝只对非 bytes/tuple 静态类型生效）
+exe_out_case('fn-arg-bytes-copy-semantics',
+             {'m.rp': 'b=bytes("abc")\nf v ↓{v[0]=9\nprint v[0]}\nf(b)\nprint b[0]\n'},
+             ['m.rp'], '9\n97\n')
 
 print(f'TOTAL {sum(results)}/{len(results)} ALL_OK={all(results)}')
