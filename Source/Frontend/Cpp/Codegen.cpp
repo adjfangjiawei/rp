@@ -176,6 +176,12 @@ declare double @pow(double, double)
 declare double @log(double)
 declare double @llvm.trunc.f64(double)
 declare { i128, i1 } @llvm.umul.with.overflow.i128(i128, i128)
+declare { i128, i1 } @llvm.sadd.with.overflow.i128(i128, i128)
+declare { i128, i1 } @llvm.ssub.with.overflow.i128(i128, i128)
+declare { i128, i1 } @llvm.smul.with.overflow.i128(i128, i128)
+declare { i64, i1 } @llvm.sadd.with.overflow.i64(i64, i64)
+declare { i64, i1 } @llvm.ssub.with.overflow.i64(i64, i64)
+declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64)
 declare void @rp.rt.bytes_set(ptr, %rp.Value, %rp.Value)
 
 @.rp.s.none = private constant [5 x i8] c"none\00"
@@ -2930,6 +2936,138 @@ apply:
             std::string binopCall(int code, const std::string& a, const std::string& b, int mode = 0) {
                 return callRt("binop", "i64 " + std::to_string(code) + ", %rp.Value " + a + ", %rp.Value " + b + ", i64 " + std::to_string(mode));
             }
+            // 静态单成员 int-64 表达式的内联快路径：il/ih 合并为 i128 运算、结果回.pack；
+            // 溢出（超 i128）/除零分支回退 rt.binop，使大整数与动态路径语义逐字不变。
+            bool isInt64TypeSet(int idx) const {
+                if (idx < 0 || idx >= (int)pf->exprs.size()) return false;
+                const std::vector<std::string>& ts = pf->exprs[(size_t)idx].typeSet;
+                return ts.size() == 1 && ts[0] == "int-64";
+            }
+            std::string valToI128(const std::string& v) {
+                const std::string lo = fresh(), hi = fresh(), hx = fresh(), hs = fresh(), lx = fresh(), r = fresh();
+                line(lo + " = extractvalue %rp.Value " + v + ", 1");
+                line(hi + " = extractvalue %rp.Value " + v + ", 2");
+                line(hx + " = zext i64 " + hi + " to i128");
+                line(hs + " = shl i128 " + hx + ", 64");
+                line(lx + " = zext i64 " + lo + " to i128");
+                line(r + " = or i128 " + hs + ", " + lx);
+                return r;
+            }
+            std::string packInt128(const std::string& v128) {
+                const std::string hiT = fresh(), lo = fresh(), hi = fresh(), t0 = fresh(), t1 = fresh(), t2 = fresh();
+                line(hiT + " = ashr i128 " + v128 + ", 64");
+                line(lo + " = trunc i128 " + v128 + " to i64");
+                line(hi + " = trunc i128 " + hiT + " to i64");
+                line(t0 + " = insertvalue %rp.Value zeroinitializer, i64 3, 0");
+                line(t1 + " = insertvalue %rp.Value " + t0 + ", i64 " + lo + ", 1");
+                line(t2 + " = insertvalue %rp.Value " + t1 + ", i64 " + hi + ", 2");
+                return t2;
+            }
+            // code 与 binopCall 同口径（0 加 1 减 2 乘 3 整除 5 模）；div/mod 除零走回退块，
+            // sdiv/srem 在除零点产生的 poison 不会被快路径取用（ob 为真时进回退块）。
+            std::string fastIntBinop(int code, const std::string& av, const std::string& bv) {
+                std::string r128, ob;
+                if (code == 3 || code == 5) {
+                    // i128 sdiv/srem 在本目标落为 __divti3/__modti3(未链接)：双操作数同在 i64 内时
+                    // 走原生 i64 除法，超界/除零/INT64_MIN 与 -1 由安全除数挡下并回退 rt.binop。
+                    // 拟合检查直接用 lo/hi 对：hi == ashr(lo,63) 即 i64 值（免 i128 合并）。
+                    const std::string alo = fresh(), ahi = fresh(), blo = fresh(), bhi = fresh(), asg = fresh(), bsg = fresh();
+                    line(alo + " = extractvalue %rp.Value " + av + ", 1");
+                    line(ahi + " = extractvalue %rp.Value " + av + ", 2");
+                    line(blo + " = extractvalue %rp.Value " + bv + ", 1");
+                    line(bhi + " = extractvalue %rp.Value " + bv + ", 2");
+                    line(asg + " = ashr i64 " + alo + ", 63");
+                    line(bsg + " = ashr i64 " + blo + ", 63");
+                    const std::string aFit = fresh(), bFit = fresh(), nz = fresh(), amin = fresh(), bneg1 = fresh(), novf = fresh(), t1 = fresh(), t2 = fresh(), good = fresh(), bsafe = fresh(), r64 = fresh();
+                    line(aFit + " = icmp eq i64 " + ahi + ", " + asg);
+                    line(bFit + " = icmp eq i64 " + bhi + ", " + bsg);
+                    line(nz + " = icmp ne i64 " + blo + ", 0");
+                    line(amin + " = icmp eq i64 " + alo + ", -9223372036854775808");
+                    line(bneg1 + " = icmp eq i64 " + blo + ", -1");
+                    line(novf + " = and i1 " + amin + ", " + bneg1);
+                    line(t1 + " = and i1 " + aFit + ", " + bFit);
+                    line(t2 + " = and i1 " + t1 + ", " + nz);
+                    const std::string nbad = fresh();
+                    line(nbad + " = xor i1 " + novf + ", true");
+                    line(good + " = and i1 " + t2 + ", " + nbad);
+                    ob = fresh();
+                    line(ob + " = xor i1 " + good + ", true");
+                    line(bsafe + " = select i1 " + good + ", i64 " + blo + ", i64 1");
+                    line(r64 + " = " + (code == 3 ? "sdiv" : "srem") + " i64 " + alo + ", " + bsafe);
+                    r128 = fresh();
+                    line(r128 + " = sext i64 " + r64 + " to i128");
+                } else {
+                    const char* intr = code == 0 ? "sadd" : code == 1 ? "ssub" : "smul";
+                    const char* iop = code == 0 ? "add" : code == 1 ? "sub" : "mul";
+                    const std::string alo = fresh(), ahi = fresh(), blo = fresh(), bhi = fresh(), asg = fresh(), bsg = fresh();
+                    line(alo + " = extractvalue %rp.Value " + av + ", 1");
+                    line(ahi + " = extractvalue %rp.Value " + av + ", 2");
+                    line(blo + " = extractvalue %rp.Value " + bv + ", 1");
+                    line(bhi + " = extractvalue %rp.Value " + bv + ", 2");
+                    line(asg + " = ashr i64 " + alo + ", 63");
+                    line(bsg + " = ashr i64 " + blo + ", 63");
+                    const std::string fA = fresh(), fB = fresh(), fit = fresh();
+                    line(fA + " = icmp eq i64 " + ahi + ", " + asg);
+                    line(fB + " = icmp eq i64 " + bhi + ", " + bsg);
+                    line(fit + " = and i1 " + fA + ", " + fB);
+                    const std::string Lfit = fresh(), Lbig = fresh(), Ljoin = fresh();
+                    line("br i1 " + fit + ", label " + Lfit + ", label " + Lbig);
+                    // 拟合路径：i64 溢出检查；溢出时两 i64 操作数的 i128 结果恒存在（|乘积|<=2^126）
+                    block(Lfit.substr(1));
+                    const std::string ov64 = fresh(), r64 = fresh(), ob64 = fresh();
+                    line(ov64 + " = call { i64, i1 } @llvm." + intr + ".with.overflow.i64(i64 " + alo + ", i64 " + blo + ")");
+                    line(r64 + " = extractvalue { i64, i1 } " + ov64 + ", 0");
+                    line(ob64 + " = extractvalue { i64, i1 } " + ov64 + ", 1");
+                    const std::string LfitOk = fresh(), LfitBig = fresh(), Lok = fresh(), LbigOk = fresh(), Lfb = fresh();
+                    line("br i1 " + ob64 + ", label " + LfitBig + ", label " + LfitOk);
+                    block(LfitOk.substr(1));
+                    const std::string rS = fresh();
+                    line(rS + " = sext i64 " + r64 + " to i128");
+                    line("br label " + Lok);
+                    block(LfitBig.substr(1));
+                    const std::string ax = fresh(), bx = fresh(), rB = fresh();
+                    line(ax + " = sext i64 " + alo + " to i128");
+                    line(bx + " = sext i64 " + blo + " to i128");
+                    line(rB + " = " + iop + " i128 " + ax + ", " + bx);
+                    line("br label " + Lok);
+                    // 不拟合路径：i128 溢出检查，溢出回退 rt.binop
+                    block(Lbig.substr(1));
+                    const std::string a128 = valToI128(av);
+                    const std::string b128 = valToI128(bv);
+                    const std::string ov = fresh();
+                    line(ov + " = call { i128, i1 } @llvm." + intr + ".with.overflow.i128(i128 " + a128 + ", i128 " + b128 + ")");
+                    const std::string rBig = fresh(), obBig = fresh();
+                    line(rBig + " = extractvalue { i128, i1 } " + ov + ", 0");
+                    line(obBig + " = extractvalue { i128, i1 } " + ov + ", 1");
+                    line("br i1 " + obBig + ", label " + Lfb + ", label " + LbigOk);
+                    block(LbigOk.substr(1));
+                    line("br label " + Lok);
+                    block(Lok.substr(1));
+                    const std::string r128v = fresh();
+                    line(r128v + " = phi i128 [ " + rS + ", " + LfitOk + " ], [ " + rB + ", " + LfitBig + " ], [ " + rBig + ", " + LbigOk + " ]");
+                    const std::string okv = packInt128(r128v);
+                    line("br label " + Ljoin);
+                    block(Lfb.substr(1));
+                    const std::string fbv = binopCall(code, av, bv);
+                    line("br label " + Ljoin);
+                    block(Ljoin.substr(1));
+                    const std::string v = fresh();
+                    line(v + " = phi %rp.Value [ " + okv + ", " + Lok + " ], [ " + fbv + ", " + Lfb + " ]");
+                    return v;
+                }
+                const std::string Lfb = fresh(), Lok = fresh(), Ljoin = fresh();
+                line("br i1 " + ob + ", label " + Lfb + ", label " + Lok);
+                block(Lfb.substr(1));
+                const std::string fbv = binopCall(code, av, bv);
+                line("br label " + Ljoin);
+                block(Lok.substr(1));
+                const std::string okv = packInt128(r128);
+                line("br label " + Ljoin);
+                block(Ljoin.substr(1));
+                const std::string v = fresh();
+                line(v + " = phi %rp.Value [ " + fbv + ", " + Lfb + " ], [ " + okv + ", " + Lok + " ]");
+                return v;
+            }
             // 移位按左操作数静态类型的进制乘/除（第 2 篇）；多成员同进制取之，混进制按十进制。
             int shiftBase(int exprIdx) const {
                 if (exprIdx < 0 || exprIdx >= (int)pf->exprs.size()) return 10;
@@ -3201,13 +3339,14 @@ apply:
                 else if (op == BinOp::ShiftL || op == BinOp::ShiftR) { bv = intConstText("1"); hasB = true; }
                 else if (op == BinOp::RemoveFirst) { bv = intConstText("-1"); hasB = true; }
                 if (!hasB) return av;
+                const bool fastInt = e.b >= 0 && isInt64TypeSet(e.a) && isInt64TypeSet(e.b);
                 switch (op) {
-                    case BinOp::Add: return binopCall(0, av, bv);
-                    case BinOp::Sub: return binopCall(1, av, bv);
-                    case BinOp::Mul: return binopCall(2, av, bv);
-                    case BinOp::DivInt: return binopCall(3, av, bv);
+                    case BinOp::Add: return fastInt ? fastIntBinop(0, av, bv) : binopCall(0, av, bv);
+                    case BinOp::Sub: return fastInt ? fastIntBinop(1, av, bv) : binopCall(1, av, bv);
+                    case BinOp::Mul: return fastInt ? fastIntBinop(2, av, bv) : binopCall(2, av, bv);
+                    case BinOp::DivInt: return fastInt ? fastIntBinop(3, av, bv) : binopCall(3, av, bv);
                     case BinOp::DivReal: return binopCall(4, av, bv);
-                    case BinOp::Mod: return binopCall(5, av, bv);
+                    case BinOp::Mod: return fastInt ? fastIntBinop(5, av, bv) : binopCall(5, av, bv);
                     case BinOp::Pow: return binopCall(6, av, bv);
                     case BinOp::Append: {
                         const std::string r = callRt("append", "%rp.Value " + av + ", %rp.Value " + bv);
@@ -3240,9 +3379,17 @@ apply:
                 const size_t pairs = vals.size() - 1;
                 for (size_t i = 0; i < pairs; ++i) {
                     const int code = i < e.ops.size() ? (int)e.ops[i] : 0;
-                    const std::string t = fresh();
-                    line(t + " = call i1 @rp.rt.cmp(i64 " + std::to_string(code) + ", %rp.Value " + vals[i] +
-                         ", %rp.Value " + vals[i + 1] + ")");
+                    std::string t;
+                    if (isInt64TypeSet(e.args[i]) && isInt64TypeSet(e.args[i + 1])) {
+                        // rt.cmp 码口径：0 等 1 不等 2 小于 3 大于 4 小于等于 5 大于等于
+                        const char* pred = code == 0 ? "eq" : code == 1 ? "ne" : code == 2 ? "slt" : code == 3 ? "sgt" : code == 4 ? "sle" : "sge";
+                        t = fresh();
+                        line(t + " = icmp " + pred + " i128 " + valToI128(vals[i]) + ", " + valToI128(vals[i + 1]));
+                    } else {
+                        t = fresh();
+                        line(t + " = call i1 @rp.rt.cmp(i64 " + std::to_string(code) + ", %rp.Value " + vals[i] +
+                             ", %rp.Value " + vals[i + 1] + ")");
+                    }
                     if (acc.empty()) acc = t;
                     else {
                         const std::string na = fresh();

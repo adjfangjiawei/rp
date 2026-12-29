@@ -104,10 +104,17 @@ namespace rp::cli {
         std::vector<ObjectItem> items;
         for (const fs::path& path : order) {
             const auto c0 = clk::now();
-            std::string ir = moduleIr(system, system.file(path), path == system.entryFile(),
-                                      !options.output.ends_with(".o") && !options.output.ends_with(".so"));
+            const fs::path object = cache / (system.cacheKey(path) + ".o");
+            // 对象已在缓存中时免生成 IR（compileCachedObject 命中即直接返回）：逐文件 codegen 是
+            // 热编译的主要前端开销。键含表达式层源哈希与配置摘要，命中即同源同配置；对象由
+            // 临时文件 rename 原子发布，存在必为曾完整编译成功的产物。
+            error.clear();
+            const bool cached = fs::exists(object, error);
+            const std::string ir = cached ? std::string()
+                                          : moduleIr(system, system.file(path), path == system.entryFile(),
+                                                     !options.output.ends_with(".o") && !options.output.ends_with(".so"));
             codegenMs += msOf(c0, clk::now());
-            items.push_back({path, system.file(path).parsed.stem, cache / (system.cacheKey(path) + ".o"),
+            items.push_back({path, system.file(path).parsed.stem, object,
                              system.directDepPaths(path), std::move(ir)});
         }
         const auto b0 = clk::now();
