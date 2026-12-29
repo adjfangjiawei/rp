@@ -8,8 +8,7 @@ C++ 动态型用外部链接全局的 std::variant<long long,StrT> 承载同等�
 只有函数内局部变量才用局部量。禁止拿 main 局部量冒充顶层格子——局部量中间
 值不可观察、允许编译器任意变换，与格子语义不等价（2026-12-29 纠正）。两侧均
 不设易变沉淀/内存屏障，最终输出即唯一可观察点，编译器可自由折叠。字符串一律不用 std::string：RP 字符串是不
-可变 (ptr,len) 值（字面量指向只读存储、赋值零拷贝、拼接/重复新建分配、覆写
-旧串不释放），C++ 等价物用同布局胖指针 StrT 手工 malloc/memcpy 逐项镜像；
+可变 (ptr,len) 值（字面量指向只读存储、赋值零拷贝、拼接/重复新建分配、同一格覆写时旧自有缓冲回收（引用计数到零；字面量与共享缓冲不释放）），C++ 等价物用同布局胖指针 StrT 手工 malloc/memcpy 逐项镜像；
 std::string 的 SSO 赋值与 operator+ 库路径与此不等价，不得用作对照（2026-12-29 纠正）。
 RP 侧一律用语言惯用法书写（↑/↓ 自增减、字面量 ↑ 重复、拼接覆写临时值），箭头优先级高于
 % 与 *，故 s↑(n%7)、s↑(i*j) 须带括号（实测 s↑n%7 为 (s↑n)%7）。字符串构建用例的输出必须
@@ -48,11 +47,13 @@ CASES = {
     ),
     # （原 str_build 形态 s=s+"x" 违反第 8 篇变长写回通则，编译期报错，删除；合法字符串构建已由
     # str_repeat_temp 与 sc-concat 覆盖。）
-    # 字面量重复临时值覆写：s="ab"↑3（共 4 份）后 c↑ord(s[n%8]) 使每轮内容可观察；
-    # C++ 侧逐项镜像：malloc 8 字节 + 4 次 memcpy 后读 buf[n%8]，旧缓冲不释放（堆对堆）
+    # 运行期重复临时值覆写：计数 k 为格子（运行期值），s="ab"↑k 每轮新建堆缓冲（共 4 份、8 字节），
+    # 左操作数取字面量（变量作左操作数是写回该变量、属变长操作，见第 8 篇，故不用 t↑k）；
+    # 覆写 s 时上一轮自有缓冲回收（引用计数到零；初值字面量共享不释放）；c↑ord(s[n%8]) 使内容可观察。
+    # C++ 侧逐项镜像：malloc 8 字节 + 4 次 memcpy 后读 buf[n%8]，owned 旗标记自有缓冲、覆写时 free（堆对堆、回收对回收）。
     "str_repeat_temp": (
-        's="?"\nc=0\nn=1000000\nwhile n>0{\ns="ab"↑3\nc↑ord(s[n%8])\nn↓\n}\nprint c\n',
-        '#include <cstring>\n#include <cstdlib>\n#include <cstdio>\nstruct StrT{const char*p; unsigned long long n;};\nStrT GS; long long GN, GC;\nint main(){\n GS={"?",1}; GN=1000000; GC=0;\n while(GN>0){ char*buf=(char*)std::malloc(8); for(int k=0;k<4;k++) std::memcpy(buf+2*k,"ab",2); GS={buf,8}; GC+=(unsigned char)GS.p[GN%8]; GN-=1; }\n std::printf("%lld\\n",GC); return 0;}\n',
+        'k=3\ns="?"\nc=0\nn=1000000\nwhile n>0{\ns="ab"↑k\nc↑ord(s[n%8])\nn↓\n}\nprint c\n',
+        '#include <cstring>\n#include <cstdlib>\n#include <cstdio>\nstruct StrT{const char*p; unsigned long long n;};\nStrT GS; long long GK, GN, GC; bool GOWN;\nint main(){\n GS={"?",1}; GK=3; GN=1000000; GC=0; GOWN=false;\n while(GN>0){ long long cnt=GK+1; char*buf=(char*)std::malloc((size_t)(2*cnt)); for(long long i2=0;i2<cnt;i2++) std::memcpy(buf+2*i2,"ab",2); if(GOWN) std::free((void*)GS.p); GS={buf,(unsigned long long)(2*cnt)}; GOWN=true; GC+=(unsigned char)GS.p[GN%8]; GN-=1; }\n std::printf("%lld\\n",GC); return 0;}\n',
         None,
     ),
     # 嵌套整数循环：内层每轮 s+=i*j
@@ -154,10 +155,10 @@ CASES = {
         ' std::printf("%lld\\n",std::get<long long>(GS3)); return 0;}\n',
     ),
     # 变量字符串拼接（固定长度）：u=s+t 每轮新分配后 c↑ord(u[n%20]) 使内容可观察；
-    # C++ 侧 catS 手写 malloc+两次 memcpy 后读 buf[n%20]，旧缓冲不释放（堆对堆）
+    # C++ 侧 catS 手写 malloc+两次 memcpy 后读 buf[n%20]，覆写时 free 上一轮自有缓冲（堆对堆、回收对回收）
     "str_concat_var": (
         's="abcdefghij"\nt="klmnopqrst"\nu=""\nc=0\nn=2000000\nwhile n>0{\nu=s+t\nc↑ord(u[n%20])\nn↓\n}\nprint c\n',
-        '#include <cstring>\n#include <cstdlib>\n#include <cstdio>\nstruct StrT{const char*p; unsigned long long n;};\nstatic StrT catS(StrT a,StrT b){ unsigned long long n=a.n+b.n; char*buf=(char*)std::malloc(n?n:1); std::memcpy(buf,a.p,a.n); std::memcpy(buf+a.n,b.p,b.n); return {buf,n}; }\nStrT GS, GT, GU; long long GN, GC;\nint main(){\n GS={"abcdefghij",10}; GT={"klmnopqrst",10}; GU={"",0}; GN=2000000; GC=0;\n while(GN>0){ GU=catS(GS,GT); GC+=(unsigned char)GU.p[GN%20]; GN-=1; }\n std::printf("%lld\\n",GC); return 0;}\n',
+        '#include <cstring>\n#include <cstdlib>\n#include <cstdio>\nstruct StrT{const char*p; unsigned long long n;};\nstatic StrT catS(StrT a,StrT b){ unsigned long long n=a.n+b.n; char*buf=(char*)std::malloc(n?n:1); std::memcpy(buf,a.p,a.n); std::memcpy(buf+a.n,b.p,b.n); return {buf,n}; }\nStrT GS, GT, GU; long long GN, GC; bool GOWN=false;\nint main(){\n GS={"abcdefghij",10}; GT={"klmnopqrst",10}; GU={"",0}; GN=2000000; GC=0;\n while(GN>0){ StrT nv9=catS(GS,GT); if(GOWN) std::free((void*)GU.p); GU=nv9; GOWN=true; GC+=(unsigned char)GU.p[GN%20]; GN-=1; }\n std::printf("%lld\\n",GC); return 0;}\n',
         None,
     ),
 }
