@@ -66,7 +66,8 @@ namespace rp::modules {
 
         struct TrueCell { int fileId; bool exported = false; long long declSeq = 0; std::string importFrom; long long globalSeq = -1; };
         struct BlockCell { std::string scope; bool exported = false; Location exportLoc; bool hasExportLoc = false; long long createSeq = 0; long long globalSeq = -1; };
-        struct CellRef { VarBinding kind = VarBinding::Unresolved; int fileId = -1; int block = -1; std::string scope; std::string cellName; };
+        struct CellRef { VarBinding kind = VarBinding::Unresolved; int fileId = -1; int block = -1; std::string scope; std::string cellName;
+                         bool operator==(const CellRef&) const = default; };
         struct VisRef { CellRef ref; int rec = -1; };  // rec>=0：导入绑定，ref 为预置值（file/block/cellName 第二遍回填）
         struct BlockBoundEntry { CellRef ref; int rec = -1; };
         // import 变量成员绑定记录：主遍登记（顺序与快照序号在此确定），第二遍出口表齐全后落到源单元。
@@ -295,8 +296,49 @@ namespace rp::modules {
             int varStmt = -1;             // 声明它的 VarStmt 下标（本地类）
             int slot = -1;                // Param=参数下标；Local 系=槽号
             bool module = false;          // 整模块导入占位（点分读走 dottedScope）
+            bool operator==(const NameState&) const = default;
         };
-        using NameStateMap = std::unordered_map<std::string, NameState>;
+        // 名字状态表（覆盖层）：parent 非空时读回退外层、写只进本层（switch 各 case 子 env 用，开销 O(1)，
+        // 原整表拷贝使多 case×多局部为平方）；拷贝恒摊平深拷贝，分支副本的快照语义与原普通 map 一致
+        struct NameStateMap {
+            const NameStateMap* parent = nullptr;
+            std::unordered_map<std::string, NameState> own;
+            NameStateMap() = default;
+            NameStateMap(const NameStateMap& o) { flattenFrom(o); }
+            NameStateMap& operator=(const NameStateMap& o) {
+                if (this == &o) return *this;
+                own.clear();
+                parent = nullptr;
+                flattenFrom(o);
+                return *this;
+            }
+            void flattenFrom(const NameStateMap& o) {
+                if (o.parent) flattenFrom(*o.parent);
+                for (const auto& [k, v] : o.own) own[k] = v;
+            }
+            const NameState* findChain(const std::string& k) const {
+                for (const NameStateMap* e = this; e; e = e->parent) {
+                    const auto it = e->own.find(k);
+                    if (it != e->own.end()) return &it->second;
+                }
+                return nullptr;
+            }
+            bool count(const std::string& k) const { return findChain(k) != nullptr; }
+            using iterator = std::unordered_map<std::string, NameState>::iterator;
+            iterator find(const std::string& k) {   // 命中链上键则种入本层返本层迭代器（原地改写语义不变），未命中返 end()
+                auto it = own.find(k);
+                if (it != own.end()) return it;
+                if (parent) if (const NameState* v = parent->findChain(k)) return own.emplace(k, *v).first;
+                return own.end();
+            }
+            iterator end() { return own.end(); }
+            NameState& operator[](const std::string& k) {
+                auto it = own.find(k);
+                if (it != own.end()) return it->second;
+                if (parent) if (const NameState* v = parent->findChain(k)) return own.emplace(k, *v).first->second;
+                return own[k];
+            }
+        };
         struct BindCtx {
             int fid = -1;
             int funcIdx = -1;
@@ -522,20 +564,20 @@ namespace rp::modules {
                 if ((s.kind != StmtKind::VarDeclStmt && s.kind != StmtKind::UniqueStmt) || s.varIndex < 0) continue;
                 const VarStmt& vs = pf.variables[(size_t)s.varIndex];
                 if (vs.binding != VarBinding::InitLocal) continue;
-                const auto oit = outerState.find(vs.name);
-                if (oit == outerState.end() || oit->second.kind == VarBinding::Unresolved) continue;
+                const NameState* ov = outerState.findChain(vs.name);
+                if (!ov || ov->kind == VarBinding::Unresolved) continue;
                 InitShadowInfo info;
                 info.name = vs.name;
-                info.outerKind = oit->second.kind;
-                if (oit->second.kind == VarBinding::BlockGlobal || oit->second.kind == VarBinding::TrueGlobal) {
-                    info.outerScope = oit->second.ref.scope;
-                    info.outerFile = oit->second.ref.fileId;
-                    info.outerBlock = oit->second.ref.block;
-                    info.outerCellName = oit->second.ref.cellName;
-                    info.outerRec = oit->second.rec;
+                info.outerKind = ov->kind;
+                if (ov->kind == VarBinding::BlockGlobal || ov->kind == VarBinding::TrueGlobal) {
+                    info.outerScope = ov->ref.scope;
+                    info.outerFile = ov->ref.fileId;
+                    info.outerBlock = ov->ref.block;
+                    info.outerCellName = ov->ref.cellName;
+                    info.outerRec = ov->rec;
                 } else {
                     info.outerCellName = vs.name;
-                    info.outerRec = oit->second.slot;   // 本地类外层：outerRec 记来源槽号
+                    info.outerRec = ov->slot;   // 本地类外层：outerRec 记来源槽号
                 }
                 info.shadowCellName = prefix + "$" + vs.name;
                 info.shadowRec = s.varIndex;
@@ -845,7 +887,8 @@ namespace rp::modules {
                             const int branchMode = mode == 1 ? 1 : 2;
                             for (auto& cs2 : s.cases) {
                                 for (const int ei : cs2.exprs) bindE2(ei, st, mode);
-                                NameStateMap sb = st;
+                                NameStateMap sb;   // 覆盖层子 env：读回退 st、写只进本层，case 绑定不外泄（原整表拷贝多 case×多局部为平方）
+                                sb.parent = &st;
                                 walkList(cs2.begin, cs2.end, sb, branchMode);
                             }
                             break;
@@ -1330,7 +1373,8 @@ namespace rp::modules {
                         const int branchMode = mode == 1 ? 1 : 2;
                         for (auto& cs2 : s.cases) {
                             for (const int ei : cs2.exprs) bindE2(ei, env, mode);
-                            NameStateMap sb = env;
+                            NameStateMap sb;   // 覆盖层子 env：读回退 env、写只进本层，case 绑定不外泄（原整表拷贝多 case×多局部为平方）
+                            sb.parent = &env;
                             walkTopList(cs2.begin, cs2.end, sb, branchMode, false);
                         }
                         break;

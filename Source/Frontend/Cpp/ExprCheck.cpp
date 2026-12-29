@@ -1881,10 +1881,10 @@ namespace rp::modules {
                     }
                     case StmtKind::SwitchStmt: {
                         const TypeSet opSet = checkExpr(pf, s.expr, env, ctx.fid, true);
-                        std::vector<TypeEnv> ends;
-                        ends.push_back(env);
+                        TypeEnv merged = env;   // 各 case 以覆盖层子 env 独立检查、只合并子层改动键（原整表拷贝+全量合并在多 case×多局部时为平方）
                         for (auto& cs2 : s.cases) {
-                            TypeEnv caseEnv = env;
+                            TypeEnv caseEnv;
+                            caseEnv.base = &env;
                             for (const int ei : cs2.exprs) {
                                 const TypeSet csSet = checkExpr(pf, ei, caseEnv, ctx.fid, true);
                                 // 单个候选且为布尔表达式时看真假（第 6 篇），不做相等成员对校验
@@ -1897,10 +1897,8 @@ namespace rp::modules {
                                 }
                             }
                             if (cs2.begin >= 0) checkStmtList(pf, cs2.begin, cs2.end, caseEnv, ctx);
-                            ends.push_back(std::move(caseEnv));
+                            mergeEnvInto(merged, caseEnv);
                         }
-                        TypeEnv merged = ends.empty() ? TypeEnv{} : ends[0];
-                        for (size_t ei2 = 1; ei2 < ends.size(); ++ei2) mergeEnvInto(merged, ends[ei2]);
                         env = std::move(merged);
                         break;
                     }

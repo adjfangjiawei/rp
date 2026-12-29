@@ -108,6 +108,55 @@ def gen_flat_expr(n):
     return {"main.rp": "print " + "+".join(["1"] * n) + "\n"}
 
 
+def gen_switch_many(n):
+    varlines = " ".join([f"v{t}={t}" for t in range(n)])
+    cases = "".join(f"case {i}: print {i} " for i in range(n))
+    return {"main.rp": f"f{{{varlines} switch v0{{{cases}}}}}\nf\n"}
+
+
+def gen_nested_calls(d):
+    expr = "1"
+    for _ in range(d):
+        expr = f"f({expr})"
+    return {"main.rp": f"f a \u2193,r \u2191{{r=a+1}}\nprint {expr}\n"}
+
+
+def gen_string_chain(n):
+    return {"main.rp": "print " + "+".join(['"x"'] * n) + "\n"}
+
+
+def gen_import_chain(n):
+    files = {}
+    for i in range(n):
+        body = f"import M{i+1}\n \u2191 f{{print {i}}}" if i + 1 < n else f"\u2191 f{{print {i}}}"
+        files[f"x{i}.rp"] = f"module M{i}{{{body}}}\n"
+    files["main.rp"] = "import M0\nM0.f()\n"
+    return files
+
+
+def gen_deep_mod_nest(d):
+    names = [f"M{i}" for i in range(d)]
+    src = "module " + "{\u2191 module ".join(names) + "{\n \u2191 f{print 1}\n" + "}" * d
+    path = ".".join(names)
+    return {"main.rp": src + f"\nimport {path}\n{path}.f()\n"}
+
+
+def gen_shadow_chain(n):
+    lines = ["a:=0"] + ["a:=a+1"] * (n - 1) + ["print a"]
+    return {"main.rp": "f{\n" + "\n".join(lines) + "\n}\nf\n"}
+
+
+def gen_cond_chain(n):
+    lines = [f"a{i}={i}" for i in range(n)]
+    chain = "<".join(f"a{i}" for i in range(n))
+    lines.append(f"if {chain}{{print 1}}")
+    return {"main.rp": "\n".join(lines) + "\n"}
+
+
+def gen_tuple_wide(n):
+    return {"main.rp": "t=@" + ",".join(str(i) for i in range(n)) + "@\nprint t[0]\n"}
+
+
 CASES = {
     "fn_many": (lambda s: gen_fn_many(s), [250, 500, 1000, 2000, 4000]),
     "fn_chain": (lambda s: gen_fn_chain(s), [250, 500, 1000, 2000, 4000]),
@@ -122,6 +171,14 @@ CASES = {
     "many_modules": (lambda s: gen_many_modules(s), [25, 50, 100, 200]),
     "else_chain": (lambda s: gen_else_chain(s), [50, 100, 200, 400, 800]),
     "flat_expr": (lambda s: gen_flat_expr(s), [100, 200, 400, 800]),
+    "switch_many": (lambda s: gen_switch_many(s), [100, 200, 400, 800]),
+    "nested_calls": (lambda s: gen_nested_calls(s), [50, 100, 200, 400]),
+    "string_chain": (lambda s: gen_string_chain(s), [250, 500, 750, 1000]),  # 平坦左深表达式深度守卫 1000 封顶
+    "import_chain": (lambda s: gen_import_chain(s), [25, 50, 100, 200]),
+    "deep_mod_nest": (lambda s: gen_deep_mod_nest(s), [25, 50, 100, 200]),
+    "shadow_chain": (lambda s: gen_shadow_chain(s), [250, 500, 1000, 2000, 4000]),
+    "cond_chain": (lambda s: gen_cond_chain(s), [100, 200, 400, 800]),
+    "tuple_wide": (lambda s: gen_tuple_wide(s), [100, 200, 400, 800]),
 }
 
 
