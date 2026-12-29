@@ -6,8 +6,8 @@ C++ 静态型（编译运行的 prog.cpp）、C++ variant 型（动态型对照�
 
 ## 对照口径
 
-- 存储语义两侧对齐：RP 顶层变量是格子（单元），C++ 静态型一律写文件级全局（外部链接）承载同等存储；类型静态已知走纯标量。禁止用 main 局部量冒充格子——局部量中间值不可观察、允许编译器任意变换，与格子语义不等价。只有函数内局部变量才用局部量（如 fn_inner_loop 的 work 内 n）。
-- variant 型 = 外部链接全局 `std::variant<long long,StrT>`，`get<>` 类型检查即动态分派成本，与 RP 格子+标签分派同构。
+- 存储语义两侧对齐：RP 顶层变量是格子（单元），C++ 静态型与 variant 型一律写文件级全局（外部链接）承载同等存储，计数器同样是全局不写 main 局部量；类型静态已知走纯标量。禁止用 main 局部量冒充格子——局部量中间值不可观察、允许编译器任意变换，与格子语义不等价。只有函数内局部变量才用局部量（如 fn_inner_loop 的 work 内 n，两侧同为函数局部）。
+- variant 型 = 外部链接全局 `std::variant<long long,StrT>` 承载动态型变量，其余计数器同为文件级全局；`get<>` 的类型检查即动态分派成本，与 RP 格子+标签分派同构。
 - 两侧均不设易变沉淀/内存屏障，最终输出为唯一可观察点，编译器可自由折叠。
 - 字符串一律不用 std::string。RP 字符串是不可变 (ptr,len) 值：字面量指向只读存储、赋值零拷贝、拼接/重复新建分配；普通（栈）变量的字符串缓冲在帧内栈存储分配、覆写回收栈空间，堆变量（`*` 声明）才走堆单元与引用计数。C++ 等价物用同布局胖指针 `struct StrT{const char*p; unsigned long long n;}` 逐项镜像：栈变量字符串以栈数组承载缓冲并逐字节写入，字面量赋值只换指针+长度（见 str_repeat_temp / str_concat_var / len_loop / streq_change / strcmp_loop）。禁止拿堆分配冒充栈变量的字符串缓冲，也禁止拿 std::string 的 SSO 栈值冒充 RP 字符串值。
 - RP 侧一律用语言惯用法书写：`n↓` 自减、`s↑` 自增、`s↑(n%7)` 带括号（箭头优先级高于 % 与 *，不带括号的 s↑n%7 是 (s↑n)%7）、拼接覆写临时值（`u=s+t`）。运行期重复的计数用格子（str_repeat_temp 的 `s="ab"↑k`，k 为格子、每轮新分配；变量作箭头左操作数是写回该变量，属变长操作）。
@@ -92,10 +92,11 @@ int main(){
 #include <cstdio>
 struct StrT{const char*p; unsigned long long n;};
 std::variant<long long,StrT> GA;
+long long GN, GS;
 int main(){
- long long n=5000000,s=0; GA=1LL;
- while(n>0){ n-=1; if(n%2==0) GA=StrT{"hello",5}; else GA=1LL; s+=1; }
- std::printf("%lld\n%s\n",s,std::holds_alternative<StrT>(GA)?"string":"int-64"); return 0;}
+ GN=5000000; GS=0; GA=1LL;
+ while(GN>0){ GN-=1; if(GN%2==0) GA=StrT{"hello",5}; else GA=1LL; GS+=1; }
+ std::printf("%lld\n%s\n",GS,std::holds_alternative<StrT>(GA)?"string":"int-64"); return 0;}
 ```
 
 ## str_repeat_temp
@@ -192,10 +193,11 @@ int main(){
 #include <cstdio>
 struct StrT{const char*p; unsigned long long n;};
 std::variant<long long,StrT> GI;
+long long GN;
 void inc(){GI=std::get<long long>(GI)+1;}
 int main(){
- GI=0LL; long long n=3000000;
- while(n>0){ n-=1; inc(); }
+ GI=0LL; GN=3000000;
+ while(GN>0){ GN-=1; inc(); }
  std::printf("%lld\n",std::get<long long>(GI)); return 0;}
 ```
 
@@ -231,10 +233,11 @@ int main(){
 #include <cstdio>
 struct StrT{const char*p; unsigned long long n;};
 std::variant<long long,StrT> GI;
+long long GN;
 void inc(){GI=std::get<long long>(GI)+1;}
 int main(){
- GI=0LL; long long n=1500000;
- while(n>0){ n-=1; inc(); inc(); }
+ GI=0LL; GN=1500000;
+ while(GN>0){ GN-=1; inc(); inc(); }
  std::printf("%lld\n",std::get<long long>(GI)); return 0;}
 ```
 
@@ -271,11 +274,12 @@ int main(){
 #include <cstdio>
 struct StrT{const char*p; unsigned long long n;};
 std::variant<long long,StrT> GI;
+long long GN;
 void inc(){GI=std::get<long long>(GI)+1;}
 void wrap(){inc();}
 int main(){
- GI=0LL; long long n=3000000;
- while(n>0){ n-=1; wrap(); }
+ GI=0LL; GN=3000000;
+ while(GN>0){ GN-=1; wrap(); }
  std::printf("%lld\n",std::get<long long>(GI)); return 0;}
 ```
 
@@ -353,10 +357,11 @@ int main(){
 #include <cstdio>
 struct StrT{const char*p; unsigned long long n;};
 std::variant<long long,StrT> GS4;
+long long GN, GC;
 int main(){
- GS4=StrT{"abcdefghij",10}; long long n=2000000,c=0;
- while(n>0){ if(n%2==0) GS4=StrT{"abcdefghij",10}; else GS4=StrT{"abcde",5}; c+=(long long)std::get<StrT>(GS4).n; n-=1; }
- std::printf("%lld\n",c); return 0;}
+ GS4=StrT{"abcdefghij",10}; GN=2000000; GC=0;
+ while(GN>0){ if(GN%2==0) GS4=StrT{"abcdefghij",10}; else GS4=StrT{"abcde",5}; GC+=(long long)std::get<StrT>(GS4).n; GN-=1; }
+ std::printf("%lld\n",GC); return 0;}
 ```
 
 ## streq_change
@@ -402,10 +407,11 @@ int main(){
 struct StrT{const char*p; unsigned long long n;};
 static bool eqS(StrT a,StrT b){return a.n==b.n && std::memcmp(a.p,b.p,a.n)==0;}
 std::variant<long long,StrT> GS5, GT5;
+long long GN, GC;
 int main(){
- GS5=StrT{"abc",3}; GT5=StrT{"abc",3}; long long n=2000000,c=0;
- while(n>0){ if(n%2==0) GT5=StrT{"abc",3}; else GT5=StrT{"abd",3}; if(eqS(std::get<StrT>(GS5),std::get<StrT>(GT5))) c+=1; n-=1; }
- std::printf("%lld\n",c); return 0;}
+ GS5=StrT{"abc",3}; GT5=StrT{"abc",3}; GN=2000000; GC=0;
+ while(GN>0){ if(GN%2==0) GT5=StrT{"abc",3}; else GT5=StrT{"abd",3}; if(eqS(std::get<StrT>(GS5),std::get<StrT>(GT5))) GC+=1; GN-=1; }
+ std::printf("%lld\n",GC); return 0;}
 ```
 
 ## float_cmp_loop
