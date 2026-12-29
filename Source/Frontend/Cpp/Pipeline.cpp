@@ -89,7 +89,9 @@ namespace rp::cli {
         }
         if (options.output.ends_with(".o")) {
             if (order.size() != 1) throw std::runtime_error("多个模块不能只编译成一个目标文件，请输出 .so 或可执行程序");
-            rp::backend::compile(moduleIr(system, system.file(order[0]), true, false), options.output, options.level);
+            const std::string irText = moduleIr(system, system.file(order[0]), true, false);
+            if (!options.emitIr.empty()) { std::ofstream dump(options.emitIr); dump << irText; }
+            rp::backend::compile(irText, options.output, options.level);
             return 0;
         }
         const fs::path cache = rp::modules::cacheDirectory();
@@ -109,10 +111,14 @@ namespace rp::cli {
             // 热编译的主要前端开销。键含表达式层源哈希与配置摘要，命中即同源同配置；对象由
             // 临时文件 rename 原子发布，存在必为曾完整编译成功的产物。
             error.clear();
-            const bool cached = fs::exists(object, error);
+            const bool cached = fs::exists(object, error) && options.emitIr.empty();
             const std::string ir = cached ? std::string()
                                           : moduleIr(system, system.file(path), path == system.entryFile(),
                                                      !options.output.ends_with(".o") && !options.output.ends_with(".so"));
+            if (!options.emitIr.empty() && path == system.entryFile()) {
+                std::ofstream dump(options.emitIr);
+                dump << ir;
+            }
             codegenMs += msOf(c0, clk::now());
             items.push_back({path, system.file(path).parsed.stem, object,
                              system.directDepPaths(path), std::move(ir)});
@@ -243,6 +249,10 @@ namespace {
                 if (ec) canon = fs::absolute(nodes[i], ec).lexically_normal();
                 items[i].ir = moduleIr(sys, sys.file(canon), nodes[i] == nodes.back(),
                                        !options.output.ends_with(".o") && !options.output.ends_with(".so"));
+                if (!options.emitIr.empty() && nodes[i] == nodes.back()) {
+                    std::ofstream dump(options.emitIr);
+                    dump << items[i].ir;
+                }
             }
         };
         if (options.output.ends_with(".o")) {

@@ -27,7 +27,8 @@ namespace {
             << "      " << program << " --scan <主程序.rp> [模块.rp…] > <映射文件>\n"
             << "      " << program << " --from-scan <映射文件> -o <输出> [--jobs N]\n"
             << "输出以 .o 结尾时只把 IR 编成目标文件，以 .so 结尾时链接为动态库，其余链接为可执行程序\n"
-            << "--link-lib <库名> 可重复：额外链接的系统库（默认链 stdc++，--no-link-stdlib 取消默认）；-O0 到 -O3 默认 -O0（不做重度优化，显式指定才按级生效）；--target <三元组> 指定目标并与级别一起进配置/对象键（默认后端三元组，RP_TARGET 同效，代码生成接入前目标只影响键）\n";
+            << "--link-lib <库名> 可重复：额外链接的系统库（默认链 stdc++，--no-link-stdlib 取消默认）；-O0 到 -O3 默认 -O0（不做重度优化，显式指定才按级生效）；--target <三元组> 指定目标并与级别一起进配置/对象键（默认后端三元组，RP_TARGET 同效，代码生成接入前目标只影响键）\n"
+            << "--emit-ir <文件>  把入口文件生成的 LLVM IR 写到该文件供分析（强制生成 IR，产物不变）\n";
     }
 
     int usage(const char* program) {
@@ -81,6 +82,10 @@ int main(int argc, char* argv[]) {
             options.target = argv[++i];
         } else if (argument.starts_with("--target=") && argument.size() > 9) {
             options.target = argument.substr(9);
+        } else if (argument == "--emit-ir" && i + 1 < argc) {
+            options.emitIr = argv[++i];
+        } else if (argument.starts_with("--emit-ir=") && argument.size() > 10) {
+            options.emitIr = argument.substr(10);
         } else if (argument.size() == 3 && argument.starts_with("-O") && argument[2] >= '0' && argument[2] <= '3') {
             options.level = argument[2] - '0';
         } else if (argument.starts_with("-")) {

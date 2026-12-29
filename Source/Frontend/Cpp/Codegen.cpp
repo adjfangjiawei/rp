@@ -2897,9 +2897,10 @@ apply:
                 line(t + " = load %rp.Value, ptr " + ptr);
                 return t;
             }
-            void storeTo(const std::string& ptr, const std::string& val) {
-                // 值语义：落格即副本（字节串/元组深拷贝，其余直通）；旧路径无运行时不挂钩
-                if (pf->hasExprLayer()) {
+            void storeTo(const std::string& ptr, const std::string& val, bool needCopy = true) {
+                // 值语义：落格即副本（字节串/元组深拷贝，其余直通）；旧路径无运行时不挂钩。
+                // needCopy=false：值静态类型不可能为 bytes/tuple（deepcopy 恒直通），或值为 none 零值。
+                if (pf->hasExprLayer() && needCopy && val != "zeroinitializer") {
                     const std::string v = callRt("deepcopy", "%rp.Value " + val);
                     line("store %rp.Value " + v + ", ptr " + ptr);
                     return;
@@ -2926,6 +2927,61 @@ apply:
                 line(v + " = insertvalue %rp.Value zeroinitializer, i64 " + t + ", 0");
                 return v;
             }
+            // 静态类型不可能含 bytes/tuple 时 deepcopy 恒直通（见 @rp.rt.deepcopy），落格免调用。
+            bool typeNeedsCopy(int idx) const {
+                if (idx < 0 || idx >= (int)pf->exprs.size()) return true;
+                const std::vector<std::string>& ts = pf->exprs[(size_t)idx].typeSet;
+                if (ts.empty()) return true;
+                for (const std::string& m : ts)
+                    if (m == "bytes" || m == "tuple") return true;
+                return false;
+            }
+            // 条件真值：比较表达式（标签恒 1/2）与单成员 int-64（lo|hi!=0）可内联判定，免 rt.tobool 调用，
+            // 与 tobool 定义逐项一致；其余走通用 truthy。
+            std::string truthyExpr(int idx, const std::string& v) {
+                if (idx >= 0 && idx < (int)pf->exprs.size()) {
+                    const Expr& e = pf->exprs[(size_t)idx];
+                    if (e.kind == ExprKind::Compare) {
+                        const std::string tg = fresh(), c = fresh();
+                        line(tg + " = extractvalue %rp.Value " + v + ", 0");
+                        line(c + " = icmp eq i64 " + tg + ", 2");
+                        return c;
+                    }
+                    if (isInt64TypeSet(idx)) {
+                        const std::string lo = fresh(), hi = fresh(), u = fresh(), c = fresh();
+                        line(lo + " = extractvalue %rp.Value " + v + ", 1");
+                        line(hi + " = extractvalue %rp.Value " + v + ", 2");
+                        line(u + " = or i64 " + lo + ", " + hi);
+                        line(c + " = icmp ne i64 " + u + ", 0");
+                        return c;
+                    }
+                }
+                return truthy(v);
+            }
+            // 表达式的 bool 标签（1/2）：And/Or 右操作数免 tobool 调用（口径同 truthyExpr）。
+            std::string boolTagOf(int idx, const std::string& v) {
+                if (idx >= 0 && idx < (int)pf->exprs.size()) {
+                    const Expr& e = pf->exprs[(size_t)idx];
+                    if (e.kind == ExprKind::Compare) {
+                        const std::string tg = fresh();
+                        line(tg + " = extractvalue %rp.Value " + v + ", 0");
+                        return tg;
+                    }
+                    if (isInt64TypeSet(idx)) {
+                        const std::string lo = fresh(), hi = fresh(), u = fresh(), nz = fresh(), tg = fresh();
+                        line(lo + " = extractvalue %rp.Value " + v + ", 1");
+                        line(hi + " = extractvalue %rp.Value " + v + ", 2");
+                        line(u + " = or i64 " + lo + ", " + hi);
+                        line(nz + " = icmp ne i64 " + u + ", 0");
+                        line(tg + " = select i1 " + nz + ", i64 2, i64 1");
+                        return tg;
+                    }
+                }
+                const std::string t = callRt("tobool", "%rp.Value " + v);
+                const std::string tg = fresh();
+                line(tg + " = extractvalue %rp.Value " + t + ", 0");
+                return tg;
+            }
             void shiftWriteback(const Expr& e, const std::string& v) {
                 if (e.a >= 0 && e.a < (int)pf->exprs.size()) {
                     const Expr& le = pf->exprs[(size_t)e.a];
@@ -2942,6 +2998,23 @@ apply:
                 if (idx < 0 || idx >= (int)pf->exprs.size()) return false;
                 const std::vector<std::string>& ts = pf->exprs[(size_t)idx].typeSet;
                 return ts.size() == 1 && ts[0] == "int-64";
+            }
+            bool isFloat64TypeSet(int idx) const {
+                if (idx < 0 || idx >= (int)pf->exprs.size()) return false;
+                const std::vector<std::string>& ts = pf->exprs[(size_t)idx].typeSet;
+                return ts.size() == 1 && ts[0] == "float-64";
+            }
+            // float-64 单成员内联：字段 3 (double) 直接 fadd/fsub/fmul/fdiv 打包（tag=4）；
+            // IEEE 语义与 rt.binop 浮点分支一致（除零得 inf/nan、溢出得 inf、-0.0 保留）。
+            std::string fastFloatBinop(int code, const std::string& av, const std::string& bv) {
+                const char* iop = code == 0 ? "fadd" : code == 1 ? "fsub" : code == 2 ? "fmul" : "fdiv";
+                const std::string ad = fresh(), bd = fresh(), r = fresh(), t0 = fresh(), t1 = fresh();
+                line(ad + " = extractvalue %rp.Value " + av + ", 3");
+                line(bd + " = extractvalue %rp.Value " + bv + ", 3");
+                line(r + " = " + iop + " double " + ad + ", " + bd);
+                line(t0 + " = insertvalue %rp.Value zeroinitializer, i64 4, 0");
+                line(t1 + " = insertvalue %rp.Value " + t0 + ", double " + r + ", 3");
+                return t1;
             }
             std::string valToI128(const std::string& v) {
                 const std::string lo = fresh(), hi = fresh(), hx = fresh(), hs = fresh(), lx = fresh(), r = fresh();
@@ -2963,10 +3036,81 @@ apply:
                 line(t2 + " = insertvalue %rp.Value " + t1 + ", i64 " + hi + ", 2");
                 return t2;
             }
+            // i64 结果直接打包（tag=3、hi=符号扩展），免 i128 合并/拆分（fit 路径与整除/模结果域）。
+            std::string packInt64(const std::string& lo64) {
+                const std::string hi = fresh(), t0 = fresh(), t1 = fresh(), t2 = fresh();
+                line(hi + " = ashr i64 " + lo64 + ", 63");
+                line(t0 + " = insertvalue %rp.Value zeroinitializer, i64 3, 0");
+                line(t1 + " = insertvalue %rp.Value " + t0 + ", i64 " + lo64 + ", 1");
+                line(t2 + " = insertvalue %rp.Value " + t1 + ", i64 " + hi + ", 2");
+                return t2;
+            }
+            // 字面量整数（intConstText 的结构体常量文本）解析：值在 i64 内且非零时返回真。
+            // 常量除数可免除数侧检查与"安全除数"select，让后端把 sdiv/srem 化为乘法魔数。
+            static bool constInt64Of(const std::string& v, long long& out) {
+                const std::string pfx = "{ i64 3, i64 ";
+                if (v.rfind(pfx, 0) != 0) return false;
+                const size_t pos = pfx.size();
+                const size_t comma = v.find(',', pos);
+                if (comma == std::string::npos || v.compare(comma, 6, ", i64 ") != 0) return false;
+                const size_t pos2 = comma + 6;
+                const size_t comma2 = v.find(',', pos2);
+                if (comma2 == std::string::npos) return false;
+                unsigned long long lo = 0, hi = 0;
+                try {
+                    lo = std::stoull(v.substr(pos, comma - pos));
+                    hi = std::stoull(v.substr(pos2, comma2 - pos2));
+                } catch (...) { return false; }
+                const unsigned long long signExt = (long long)lo < 0 ? ~0ULL : 0ULL;
+                if (hi != signExt || lo == 0) return false;
+                out = (long long)lo;
+                return true;
+            }
             // code 与 binopCall 同口径（0 加 1 减 2 乘 3 整除 5 模）；div/mod 除零走回退块，
             // sdiv/srem 在除零点产生的 poison 不会被快路径取用（ob 为真时进回退块）。
             std::string fastIntBinop(int code, const std::string& av, const std::string& bv) {
                 std::string r128, ob;
+                {   // 常量除数特化：除数非零且在 i64 内已知，只查被除数拟合（除数为 -1 时另查 INT64_MIN）
+                    long long cdiv = 0;
+                    if ((code == 3 || code == 5) && constInt64Of(bv, cdiv)) {
+                        const std::string alo = fresh(), ahi = fresh(), asg = fresh(), aFit = fresh();
+                        line(alo + " = extractvalue %rp.Value " + av + ", 1");
+                        line(ahi + " = extractvalue %rp.Value " + av + ", 2");
+                        line(asg + " = ashr i64 " + alo + ", 63");
+                        line(aFit + " = icmp eq i64 " + ahi + ", " + asg);
+                        std::string good = aFit;
+                        if (cdiv == -1) {
+                            const std::string amin = fresh(), nbad = fresh(), g2 = fresh();
+                            line(amin + " = icmp eq i64 " + alo + ", -9223372036854775808");
+                            line(nbad + " = xor i1 " + amin + ", true");
+                            line(g2 + " = and i1 " + aFit + ", " + nbad);
+                            good = g2;
+                        }
+                        ob = fresh();
+                        line(ob + " = xor i1 " + good + ", true");
+                        const std::string r64 = fresh();
+                        if (cdiv == -1) {
+                            // 除数 -1 不可直接 sdiv/srem：INT64_MIN/-1 的 idiv 在未优化级会陷阱(SIGFPE)，
+                            // 即使结果被回退分支丢弃；商用 0-alo（回绕无害）、余恒 0，正确性由 good 守卫。
+                            if (code == 3) line(r64 + " = sub i64 0, " + alo);
+                            else line(r64 + " = sub i64 " + alo + ", " + alo);
+                        } else {
+                            line(r64 + " = " + (code == 3 ? "sdiv" : "srem") + " i64 " + alo + ", " + std::to_string(cdiv));
+                        }
+                        const std::string Lfb = fresh(), Lok = fresh(), Ljoin = fresh();
+                        line("br i1 " + ob + ", label " + Lfb + ", label " + Lok);
+                        block(Lfb.substr(1));
+                        const std::string fbv = binopCall(code, av, bv);
+                        line("br label " + Ljoin);
+                        block(Lok.substr(1));
+                        const std::string okv = packInt64(r64);
+                        line("br label " + Ljoin);
+                        block(Ljoin.substr(1));
+                        const std::string v = fresh();
+                        line(v + " = phi %rp.Value [ " + fbv + ", " + Lfb + " ], [ " + okv + ", " + Lok + " ]");
+                        return v;
+                    }
+                }
                 if (code == 3 || code == 5) {
                     // i128 sdiv/srem 在本目标落为 __divti3/__modti3(未链接)：双操作数同在 i64 内时
                     // 走原生 i64 除法，超界/除零/INT64_MIN 与 -1 由安全除数挡下并回退 rt.binop。
@@ -2994,11 +3138,11 @@ apply:
                     line(ob + " = xor i1 " + good + ", true");
                     line(bsafe + " = select i1 " + good + ", i64 " + blo + ", i64 1");
                     line(r64 + " = " + (code == 3 ? "sdiv" : "srem") + " i64 " + alo + ", " + bsafe);
-                    r128 = fresh();
-                    line(r128 + " = sext i64 " + r64 + " to i128");
+                    r128 = r64;  // 整除/模结果必在 i64 内（被除数拟合时商/余不溢出 i64），尾部走 packInt64
                 } else {
                     const char* intr = code == 0 ? "sadd" : code == 1 ? "ssub" : "smul";
                     const char* iop = code == 0 ? "add" : code == 1 ? "sub" : "mul";
+                    std::string okvFit, okvFitBig, okvBig;
                     const std::string alo = fresh(), ahi = fresh(), blo = fresh(), bhi = fresh(), asg = fresh(), bsg = fresh();
                     line(alo + " = extractvalue %rp.Value " + av + ", 1");
                     line(ahi + " = extractvalue %rp.Value " + av + ", 2");
@@ -3021,15 +3165,15 @@ apply:
                     const std::string LfitOk = fresh(), LfitBig = fresh(), Lok = fresh(), LbigOk = fresh(), Lfb = fresh();
                     line("br i1 " + ob64 + ", label " + LfitBig + ", label " + LfitOk);
                     block(LfitOk.substr(1));
-                    const std::string rS = fresh();
-                    line(rS + " = sext i64 " + r64 + " to i128");
-                    line("br label " + Lok);
+                    okvFit = packInt64(r64);
+                    line("br label " + Ljoin);
                     block(LfitBig.substr(1));
                     const std::string ax = fresh(), bx = fresh(), rB = fresh();
                     line(ax + " = sext i64 " + alo + " to i128");
                     line(bx + " = sext i64 " + blo + " to i128");
                     line(rB + " = " + iop + " i128 " + ax + ", " + bx);
-                    line("br label " + Lok);
+                    okvFitBig = packInt128(rB);
+                    line("br label " + Ljoin);
                     // 不拟合路径：i128 溢出检查，溢出回退 rt.binop
                     block(Lbig.substr(1));
                     const std::string a128 = valToI128(av);
@@ -3041,18 +3185,14 @@ apply:
                     line(obBig + " = extractvalue { i128, i1 } " + ov + ", 1");
                     line("br i1 " + obBig + ", label " + Lfb + ", label " + LbigOk);
                     block(LbigOk.substr(1));
-                    line("br label " + Lok);
-                    block(Lok.substr(1));
-                    const std::string r128v = fresh();
-                    line(r128v + " = phi i128 [ " + rS + ", " + LfitOk + " ], [ " + rB + ", " + LfitBig + " ], [ " + rBig + ", " + LbigOk + " ]");
-                    const std::string okv = packInt128(r128v);
+                    okvBig = packInt128(rBig);
                     line("br label " + Ljoin);
                     block(Lfb.substr(1));
                     const std::string fbv = binopCall(code, av, bv);
                     line("br label " + Ljoin);
                     block(Ljoin.substr(1));
                     const std::string v = fresh();
-                    line(v + " = phi %rp.Value [ " + okv + ", " + Lok + " ], [ " + fbv + ", " + Lfb + " ]");
+                    line(v + " = phi %rp.Value [ " + okvFit + ", " + LfitOk + " ], [ " + okvFitBig + ", " + LfitBig + " ], [ " + okvBig + ", " + LbigOk + " ], [ " + fbv + ", " + Lfb + " ]");
                     return v;
                 }
                 const std::string Lfb = fresh(), Lok = fresh(), Ljoin = fresh();
@@ -3061,7 +3201,7 @@ apply:
                 const std::string fbv = binopCall(code, av, bv);
                 line("br label " + Ljoin);
                 block(Lok.substr(1));
-                const std::string okv = packInt128(r128);
+                const std::string okv = packInt64(r128);
                 line("br label " + Ljoin);
                 block(Ljoin.substr(1));
                 const std::string v = fresh();
@@ -3111,12 +3251,12 @@ apply:
                 line(ilo + " = extractvalue %rp.Value " + idxVal + ", 1");
                 return ilo;
             }
-            void storeToExpr(int idx, const std::string& val) {
+            void storeToExpr(int idx, const std::string& val, int valExpr = -1) {
                 if (idx < 0 || idx >= (int)pf->exprs.size()) return;
                 const Expr& e = pf->exprs[(size_t)idx];
                 if (e.kind == ExprKind::Name || e.kind == ExprKind::DotIndex) {
                     const std::string ptr = addrOfName(e);
-                    if (!ptr.empty()) storeTo(ptr, val);
+                    if (!ptr.empty()) storeTo(ptr, val, typeNeedsCopy(valExpr));
                     return;
                 }
                 if (e.kind == ExprKind::Index && e.a >= 0 && e.b >= 0) {
@@ -3274,7 +3414,7 @@ apply:
                     case ExprKind::Unary: {
                         const std::string av = e.a >= 0 ? emitValue(e.a) : std::string(noneVal());
                         if (e.op == (uint8_t)UnOp::Not) {
-                            const std::string c = truthy(av);
+                            const std::string c = truthyExpr(e.a, av);
                             const std::string nc = fresh();
                             line(nc + " = xor i1 " + c + ", true");
                             return boolFromCond(nc);
@@ -3291,7 +3431,7 @@ apply:
                     }
                     case ExprKind::Assign: {
                         const std::string v = e.b >= 0 ? emitValue(e.b) : std::string(noneVal());
-                        if (e.a >= 0) storeToExpr(e.a, v);
+                        if (e.a >= 0) storeToExpr(e.a, v, e.b);
                         return v;
                     }
                     case ExprKind::Tuple: {
@@ -3314,16 +3454,14 @@ apply:
                 const BinOp op = (BinOp)e.op;
                 const std::string av = e.a >= 0 ? emitValue(e.a) : std::string(noneVal());
                 if (op == BinOp::And || op == BinOp::Or) {
-                    const std::string c = truthy(av);
+                    const std::string c = truthyExpr(e.a, av);
                     const std::string Lrhs = freshLabel(), Lshort = freshLabel(), Ljoin = freshLabel();
                     if (op == BinOp::And) brIf(c, Lrhs, Lshort); else brIf(c, Lshort, Lrhs);
                     block(Lshort);
                     br(Ljoin);
                     block(Lrhs);
                     const std::string bv = e.b >= 0 ? emitValue(e.b) : std::string(noneVal());
-                    const std::string tb = callRt("tobool", "%rp.Value " + bv);
-                    const std::string tg = fresh();
-                    line(tg + " = extractvalue %rp.Value " + tb + ", 0");
+                    const std::string tg = boolTagOf(e.b, bv);
                     br(Ljoin);
                     block(Ljoin);
                     const std::string tag = fresh();
@@ -3340,12 +3478,13 @@ apply:
                 else if (op == BinOp::RemoveFirst) { bv = intConstText("-1"); hasB = true; }
                 if (!hasB) return av;
                 const bool fastInt = e.b >= 0 && isInt64TypeSet(e.a) && isInt64TypeSet(e.b);
+                const bool fastFloat = e.b >= 0 && isFloat64TypeSet(e.a) && isFloat64TypeSet(e.b);
                 switch (op) {
-                    case BinOp::Add: return fastInt ? fastIntBinop(0, av, bv) : binopCall(0, av, bv);
-                    case BinOp::Sub: return fastInt ? fastIntBinop(1, av, bv) : binopCall(1, av, bv);
-                    case BinOp::Mul: return fastInt ? fastIntBinop(2, av, bv) : binopCall(2, av, bv);
+                    case BinOp::Add: return fastInt ? fastIntBinop(0, av, bv) : fastFloat ? fastFloatBinop(0, av, bv) : binopCall(0, av, bv);
+                    case BinOp::Sub: return fastInt ? fastIntBinop(1, av, bv) : fastFloat ? fastFloatBinop(1, av, bv) : binopCall(1, av, bv);
+                    case BinOp::Mul: return fastInt ? fastIntBinop(2, av, bv) : fastFloat ? fastFloatBinop(2, av, bv) : binopCall(2, av, bv);
                     case BinOp::DivInt: return fastInt ? fastIntBinop(3, av, bv) : binopCall(3, av, bv);
-                    case BinOp::DivReal: return binopCall(4, av, bv);
+                    case BinOp::DivReal: return fastFloat ? fastFloatBinop(4, av, bv) : binopCall(4, av, bv);
                     case BinOp::Mod: return fastInt ? fastIntBinop(5, av, bv) : binopCall(5, av, bv);
                     case BinOp::Pow: return binopCall(6, av, bv);
                     case BinOp::Append: {
@@ -3704,18 +3843,18 @@ apply:
                     if (st.binding == VarBinding::TrueGlobal) {
                         const std::string nm = !st.cellName.empty() ? st.cellName : st.name;
                         const std::string ptr = cellOf(st.binding, st.cellScope, st.cellFile, st.cellBlock, nm, st.enclosingFunc);
-                        if (hasValue) storeTo(ptr, stmtValue());
+                        if (hasValue) storeTo(ptr, stmtValue(), typeNeedsCopy(st.exprIndex));
                     } else if (hasValue && st.binding == VarBinding::BlockGlobal) {
                         const std::string nm = !st.cellName.empty() ? st.cellName : st.name;
-                        storeTo(cellOf(st.binding, st.cellScope, st.cellFile, st.cellBlock, nm, st.enclosingFunc), stmtValue());
+                        storeTo(cellOf(st.binding, st.cellScope, st.cellFile, st.cellBlock, nm, st.enclosingFunc), stmtValue(), typeNeedsCopy(st.exprIndex));
                     } else if (hasValue && isLocalish(st.binding)) {
-                        storeTo(slotAt(st.slot), stmtValue());
+                        storeTo(slotAt(st.slot), stmtValue(), typeNeedsCopy(st.exprIndex));
                     }
                     return;
                 }
                 if (st.form == VarForm::ExternDecl) return;
                 std::string value = stmtValue();
-                if (isLocalish(st.binding)) { storeTo(slotAt(st.slot), value); return; }
+                if (isLocalish(st.binding)) { storeTo(slotAt(st.slot), value, typeNeedsCopy(st.exprIndex)); return; }
                 if (st.binding == VarBinding::PrivateGlobal) {
                     const std::string cellSym = privateCellSymbol(fileId, st.enclosingFunc, st.name);
                     const auto pit2 = privPtrByBase.find(cellSym);
@@ -3729,14 +3868,14 @@ apply:
                             line(c + " = icmp eq i8 " + g + ", 0");
                             brIf(c, Ldo, Lskip);
                             block(Ldo);
-                            storeTo(ptr, value);
+                            storeTo(ptr, value, typeNeedsCopy(st.exprIndex));
                             line("store i8 1, ptr " + iptr);
                             br(Ljoin);
                             block(Lskip);
                             br(Ljoin);
                             block(Ljoin);
                         } else {
-                            storeTo(ptr, value);
+                            storeTo(ptr, value, typeNeedsCopy(st.exprIndex));
                         }
                         return;
                     }
@@ -3749,7 +3888,7 @@ apply:
                         line(c + " = icmp eq i8 " + g + ", 0");
                         brIf(c, Ldo, Lskip);
                         block(Ldo);
-                        storeTo("@" + cellSym, value);
+                        storeTo("@" + cellSym, value, typeNeedsCopy(st.exprIndex));
                         line("store i8 1, ptr @" + cellSym + "$init");
                         br(Ljoin);
                         block(Lskip);
@@ -3757,13 +3896,13 @@ apply:
                         block(Ljoin);
                     } else {
                         ensureCell(cellSym, true);
-                        storeTo("@" + cellSym, value);
+                        storeTo("@" + cellSym, value, typeNeedsCopy(st.exprIndex));
                     }
                     return;
                 }
                 if (st.binding == VarBinding::BlockGlobal || st.binding == VarBinding::TrueGlobal) {
                     const std::string nm = !st.cellName.empty() ? st.cellName : st.name;
-                    storeTo(cellOf(st.binding, st.cellScope, st.cellFile, st.cellBlock, nm, st.enclosingFunc), value);
+                    storeTo(cellOf(st.binding, st.cellScope, st.cellFile, st.cellBlock, nm, st.enclosingFunc), value, typeNeedsCopy(st.exprIndex));
                 }
             }
             void copyInShadows(const Stmt& s) {
@@ -3865,7 +4004,7 @@ apply:
                 copyInShadows(s);
                 emitStmtRange(s.initBegin, s.initEnd);
                 const std::string cv = s.cond >= 0 ? emitValue(s.cond) : std::string(tagConst(2));
-                const std::string c = truthy(cv);
+                const std::string c = truthyExpr(s.cond, cv);
                 const std::string Lt = freshLabel(), Le = freshLabel(), Lend = freshLabel();
                 const bool hasElse = s.elseBegin >= 0 && s.elseEnd > s.elseBegin;
                 brIf(c, Lt, hasElse ? Le : Lend);
@@ -3898,7 +4037,7 @@ apply:
                     br(Lhead);
                     block(Lhead);
                     const std::string cv = emitValue(s.cond);
-                    const std::string c = truthy(cv);
+                    const std::string c = truthyExpr(s.cond, cv);
                     brIf(c, Lbody, Lexit);
                     block(Lbody);
                     emitStmtRange(s.thenBegin, s.thenEnd);

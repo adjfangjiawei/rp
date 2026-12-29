@@ -16,6 +16,7 @@ namespace rp::cli {
         std::string target;  // --target 目标三元组（空为后端默认/RP_TARGET），与 level 一起进配置与对象键（M6）
         int jobs = 0;       // 模块对象并行度，0 为按机器核数自动（RP_JOBS 可覆盖，上限 64）
         bool scan = false;  // 只输出依赖图与模块映射，不编译不链接
+        std::string emitIr;  // --emit-ir <文件>：入口文件生成的 LLVM IR 写出（强制生成，产物不变）
         std::string fromScan;  // 第二阶段：只消费 --scan 映射文件编译，不重解析源码
     };
 
