@@ -204,6 +204,8 @@ namespace rp::cli {
         using rp::modules::normalizeTypeName;
         using rp::modules::parseTypeName;
 
+        class ScanState;
+
         struct Emitter {
             const System* sys = nullptr;
             const ParsedFile* pf = nullptr;   // 当前表达式归属文件（默认值切换用）
@@ -458,6 +460,10 @@ namespace rp::cli {
                                      std::map<std::string, std::vector<std::pair<bool, std::string>>>& nameKeys, std::set<std::pair<bool, std::string>>& indexBases,
                                      std::vector<Edge>& edges);
             void kindsScanAndStamp(std::map<std::string, Acc>& cells, std::map<std::string, Acc>& slots, std::map<std::string, Acc>& paramIn);
+            void kindsScanRunAll(ScanState& st);
+            CellInfo kindsAdjustInfo(ScanState& st, const std::string& key, const Acc& a, CellInfo ci, bool isParamSlot);
+            bool kindsIsParamSlotKey(const std::string& key);
+            std::string kindsInfoKeyOf(bool isCell, const std::string& key);
             CellInfo promote(const Acc& a);
             CellInfo sigInfoOf(const long long key, bool output, int pi);
             bool sigIsNativeAbi(const long long key, const FunctionDecl& fn);
