@@ -119,6 +119,7 @@ namespace rp::modules {
             Face faceFullCached(const std::string& scope, bool& tainted);
             Face faceFiltered(const std::string& scope, const std::string& member, bool& tainted);
             void applyFace(const std::string& dest, const Face& face, const Location& applyVia);
+            void checkFuncVarDeps();
         };
 
     }  // namespace variables

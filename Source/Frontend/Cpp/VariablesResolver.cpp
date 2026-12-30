@@ -976,80 +976,7 @@ namespace rp::modules {
             e.bindCellName = ref.cellName;
         }
 
-        // ---- 依赖模块变量的函数禁单独 import（传递依赖沿已解析调用图）----
-        {
-            const int fileCount = (int)sys_.filePaths_.size();
-            std::vector<size_t> funcBase((size_t)fileCount + 1, 0);
-            for (int fid = 0; fid < fileCount; ++fid)
-                funcBase[(size_t)fid + 1] = funcBase[(size_t)fid] + sys_.resolvedFiles.at(sys_.filePaths_[(size_t)fid]).parsed.functions.size();
-            const size_t totalFuncs = funcBase.back();
-            std::vector<char> dep(totalFuncs, 0);
-            std::vector<std::vector<int>> callers(totalFuncs);
-            const auto nodeOf = [&](int fid, int fi) { return (int)(funcBase[(size_t)fid] + (size_t)fi); };
-            for (int fid = 0; fid < fileCount; ++fid) {
-                const ParsedFile& pf = sys_.resolvedFiles.at(sys_.filePaths_[(size_t)fid]).parsed;
-                for (const VarStmt& stmt : pf.variables) {
-                    if (stmt.enclosingFunc < 0) continue;
-                    if (stmt.binding == VarBinding::BlockGlobal || stmt.binding == VarBinding::TrueGlobal ||
-                        stmt.valueBinding == VarBinding::BlockGlobal || stmt.valueBinding == VarBinding::TrueGlobal)
-                        dep[(size_t)nodeOf(fid, stmt.enclosingFunc)] = 1;
-                }
-                for (const CallSite& call : pf.calls) {
-                    if (call.enclosingFunc < 0 || call.targetFunc < 0) continue;
-                    callers[(size_t)nodeOf(call.targetFile, call.targetFunc)].push_back(nodeOf(fid, call.enclosingFunc));
-                }
-            }
-            std::queue<int> work;
-            for (size_t i = 0; i < totalFuncs; ++i) if (dep[i]) work.push((int)i);
-            while (!work.empty()) {
-                const int cur = work.front(); work.pop();
-                for (const int caller : callers[(size_t)cur]) {
-                    if (!dep[(size_t)caller]) { dep[(size_t)caller] = 1; work.push(caller); }
-                }
-            }
-            const auto dependsOnVars = [&](int fid, int fi) {
-                return fi >= 0 && dep[(size_t)nodeOf(fid, fi)] != 0;
-            };
-            for (int fid = 0; fid < fileCount; ++fid) {
-                ResolvedFile& file = sys_.resolvedFiles.at(sys_.filePaths_[(size_t)fid]);
-                const auto checkBinding = [&](const std::pair<std::string, std::string>& key, const Binding& binding) {
-                    if (!binding.isFunction || !dependsOnVars(binding.fileId, binding.funcIndex)) return;
-                    // 同文件同段落另有整模块绑定指向同一目标模块时，模块顶层已随整模块导入执行，依赖安全，放行
-                    {
-                        const ParsedFile& targetPf = sys_.resolvedFiles.at(sys_.filePaths_[(size_t)binding.fileId]).parsed;
-                        const FunctionDecl& targetFn = targetPf.functions[(size_t)binding.funcIndex];
-                        const int targetNode = targetFn.segment.empty() ? -1 : sys_.named_.lookup(splitDotted(targetFn.segment));
-                        const auto hasWhole = [&](const std::pair<std::string, std::string>& k2, const Binding& b2) {
-                            if (b2.isFunction || k2.first != key.first) return false;
-                            // 整文件绑定导入（fileId 命中）时该文件顶层已执行，段落内函数同样安全
-                            return b2.named ? (targetNode >= 0 && b2.nodeIndex == targetNode)
-                                            : (b2.fileId == binding.fileId);
-                        };
-                        bool exempt = false;
-                        if (file.bindings.big) {
-                            for (const auto& [k2, b2] : *file.bindings.big) if (hasWhole(k2, b2)) { exempt = true; break; }
-                        } else {
-                            for (const auto& [k2, b2] : file.bindings.small) if (hasWhole(k2, b2)) { exempt = true; break; }
-                        }
-                        if (exempt) return;
-                    }
-                    Location loc{sys_.filePaths_[(size_t)fid].string(), 1, 1};
-                    for (const Action& action : file.parsed.actions) {
-                        if (!action.isImport || action.segment != key.first) continue;
-                        const std::string& bound = !action.bindName.empty() ? action.bindName
-                                                     : (!action.parts.empty() ? action.parts.back() : action.bindName);
-                        if (bound == key.second) { loc = action.location; break; }
-                    }
-                    throw Error(loc, "函数 '" + key.second + "' 依赖模块变量，不能单独 import，请 import 整个模块");
-                };
-                if (file.bindings.big) {
-                    for (const auto& [key, binding] : *file.bindings.big) checkBinding(key, binding);
-                } else {
-                    for (const auto& [key, binding] : file.bindings.small) checkBinding(key, binding);
-                }
-            }
-            // 变量成员 import 本身已在第二遍落格时校验（整模块先行导入后绑定并掩盖其余成员），此处不再拒绝。
-        }
+        checkFuncVarDeps();
 
         }
 
@@ -2911,6 +2838,81 @@ namespace rp::modules {
                         }
                         reexportedVarIdx.emplace(key, ExpVarInfo{ref, e.own ? internFaceLoc(applyVia) : e.viaIdx});
                     }
+        }
+
+        // ---- 依赖模块变量的函数禁单独 import（传递依赖沿已解析调用图）----
+        void VarResolver::checkFuncVarDeps() {
+            const int fileCount = (int)sys_.filePaths_.size();
+            std::vector<size_t> funcBase((size_t)fileCount + 1, 0);
+            for (int fid = 0; fid < fileCount; ++fid)
+                funcBase[(size_t)fid + 1] = funcBase[(size_t)fid] + sys_.resolvedFiles.at(sys_.filePaths_[(size_t)fid]).parsed.functions.size();
+            const size_t totalFuncs = funcBase.back();
+            std::vector<char> dep(totalFuncs, 0);
+            std::vector<std::vector<int>> callers(totalFuncs);
+            const auto nodeOf = [&](int fid, int fi) { return (int)(funcBase[(size_t)fid] + (size_t)fi); };
+            for (int fid = 0; fid < fileCount; ++fid) {
+                const ParsedFile& pf = sys_.resolvedFiles.at(sys_.filePaths_[(size_t)fid]).parsed;
+                for (const VarStmt& stmt : pf.variables) {
+                    if (stmt.enclosingFunc < 0) continue;
+                    if (stmt.binding == VarBinding::BlockGlobal || stmt.binding == VarBinding::TrueGlobal ||
+                        stmt.valueBinding == VarBinding::BlockGlobal || stmt.valueBinding == VarBinding::TrueGlobal)
+                        dep[(size_t)nodeOf(fid, stmt.enclosingFunc)] = 1;
+                }
+                for (const CallSite& call : pf.calls) {
+                    if (call.enclosingFunc < 0 || call.targetFunc < 0) continue;
+                    callers[(size_t)nodeOf(call.targetFile, call.targetFunc)].push_back(nodeOf(fid, call.enclosingFunc));
+                }
+            }
+            std::queue<int> work;
+            for (size_t i = 0; i < totalFuncs; ++i) if (dep[i]) work.push((int)i);
+            while (!work.empty()) {
+                const int cur = work.front(); work.pop();
+                for (const int caller : callers[(size_t)cur]) {
+                    if (!dep[(size_t)caller]) { dep[(size_t)caller] = 1; work.push(caller); }
+                }
+            }
+            const auto dependsOnVars = [&](int fid, int fi) {
+                return fi >= 0 && dep[(size_t)nodeOf(fid, fi)] != 0;
+            };
+            for (int fid = 0; fid < fileCount; ++fid) {
+                ResolvedFile& file = sys_.resolvedFiles.at(sys_.filePaths_[(size_t)fid]);
+                const auto checkBinding = [&](const std::pair<std::string, std::string>& key, const Binding& binding) {
+                    if (!binding.isFunction || !dependsOnVars(binding.fileId, binding.funcIndex)) return;
+                    // 同文件同段落另有整模块绑定指向同一目标模块时，模块顶层已随整模块导入执行，依赖安全，放行
+                    {
+                        const ParsedFile& targetPf = sys_.resolvedFiles.at(sys_.filePaths_[(size_t)binding.fileId]).parsed;
+                        const FunctionDecl& targetFn = targetPf.functions[(size_t)binding.funcIndex];
+                        const int targetNode = targetFn.segment.empty() ? -1 : sys_.named_.lookup(splitDotted(targetFn.segment));
+                        const auto hasWhole = [&](const std::pair<std::string, std::string>& k2, const Binding& b2) {
+                            if (b2.isFunction || k2.first != key.first) return false;
+                            // 整文件绑定导入（fileId 命中）时该文件顶层已执行，段落内函数同样安全
+                            return b2.named ? (targetNode >= 0 && b2.nodeIndex == targetNode)
+                                            : (b2.fileId == binding.fileId);
+                        };
+                        bool exempt = false;
+                        if (file.bindings.big) {
+                            for (const auto& [k2, b2] : *file.bindings.big) if (hasWhole(k2, b2)) { exempt = true; break; }
+                        } else {
+                            for (const auto& [k2, b2] : file.bindings.small) if (hasWhole(k2, b2)) { exempt = true; break; }
+                        }
+                        if (exempt) return;
+                    }
+                    Location loc{sys_.filePaths_[(size_t)fid].string(), 1, 1};
+                    for (const Action& action : file.parsed.actions) {
+                        if (!action.isImport || action.segment != key.first) continue;
+                        const std::string& bound = !action.bindName.empty() ? action.bindName
+                                                     : (!action.parts.empty() ? action.parts.back() : action.bindName);
+                        if (bound == key.second) { loc = action.location; break; }
+                    }
+                    throw Error(loc, "函数 '" + key.second + "' 依赖模块变量，不能单独 import，请 import 整个模块");
+                };
+                if (file.bindings.big) {
+                    for (const auto& [key, binding] : *file.bindings.big) checkBinding(key, binding);
+                } else {
+                    for (const auto& [key, binding] : file.bindings.small) checkBinding(key, binding);
+                }
+            }
+            // 变量成员 import 本身已在第二遍落格时校验（整模块先行导入后绑定并掩盖其余成员），此处不再拒绝。
         }
 
     }  // namespace variables
