@@ -9,6 +9,16 @@
 namespace rp::modules {
     namespace exprcheck {
 
+        // ---- 类型守卫：type(a)=="T" / type(a)!="T"（第 2 篇）----
+        struct Guard {
+            bool present = false;
+            std::string envKey;   // 被收窄变量的 env 键
+            std::string typeName;
+            bool eq = true;
+        };
+
+        struct WalkCtx { int fid; int funcIdx; int recheck = 0; int wdepth = 0; };  // recheck：已处于外层循环回边第二遍重查的层数；wdepth：while 嵌套层数（回边两遍深度封顶用）
+
         class ExprCheckCtx {
         public:
             ExprCheckCtx(const std::vector<std::filesystem::path>& filePaths,
@@ -67,6 +77,12 @@ namespace rp::modules {
             void checkTarget(ParsedFile& pf, int idx, TypeEnv& env, int fid, const TypeSet& valueSet, int valueExprIdx, int elemIndex);
             void distributeTarget(ParsedFile& pf, int tIdx, TypeEnv& env, int fid, const TypeSet& vset, int vExprIdx);
             TypeSet checkExpr(ParsedFile& pf, int idx, TypeEnv& env, int fid, bool valuePos);
+            void checkVarStmt(ParsedFile& pf, VarStmt& vs, TypeEnv& env, int fid);
+            void checkStmtOne(ParsedFile& pf, int idx, TypeEnv& env, const WalkCtx& ctx);
+            void checkStmtList(ParsedFile& pf, int b, int e2, TypeEnv& env, const WalkCtx& ctx);
+            Guard extractGuard(ParsedFile& pf, int condIdx, const TypeEnv& env, int fid);
+            void applyGuard(ParsedFile& pf, TypeEnv& env, int fid, const Guard& g, bool positive);
+            int decidableBool(ParsedFile& pf, int condIdx);
 
         private:
             const std::vector<std::filesystem::path>& filePaths_;
