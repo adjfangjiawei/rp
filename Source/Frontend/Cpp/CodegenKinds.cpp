@@ -80,7 +80,7 @@ namespace rp::cli {
         std::string Emitter::tyForInfo(const CellInfo& info) {
             if (info.kind == CellKind::Dyn) return "%rp.Value";
             if (info.kind == CellKind::Tuple) return info.shape.llvmTy;
-            if (info.kind == CellKind::Str && info.inlineLen >= 0)
+            if ((info.kind == CellKind::Str || info.kind == CellKind::Bytes) && info.inlineLen >= 0)
                 return "[" + std::to_string(info.inlineLen) + " x i8]";
             if (info.kind == CellKind::UnionCompact)
                 return "[" + std::to_string(info.inlineLen + 1) + " x i8]";  // payload + 尾随 1B tag
@@ -94,7 +94,7 @@ namespace rp::cli {
                 case CellKind::I32: case CellKind::I64: case CellKind::I128: return "0";
                 case CellKind::F32: case CellKind::F64: return "0.000000e+00";
                 case CellKind::Str: return info.inlineLen >= 0 ? "zeroinitializer" : "{ ptr null }";
-                case CellKind::Bytes: return "{ ptr null, i64 0, i64 0, i64 0 }";
+                case CellKind::Bytes: return info.inlineLen >= 0 ? "zeroinitializer" : "{ ptr null, i64 0, i64 0, i64 0 }";
                 default: return "zeroinitializer";
             }
         }
@@ -391,6 +391,13 @@ namespace rp::cli {
                     const long long L = (long long)text.size();
                     if (L > a.inlineLen) a.inlineLen = L;
                 };
+                const auto noteBytesAssign = [&](Acc& a, bool haveConst, const std::string& text) {
+                    // bytes 内联格宽即逻辑长度（格内无长度元数据、内容可含 0 不能扫描定长）：全部赋值必须与格宽同长，不同长即取消内联资格
+                    if (!haveConst) { a.strInlineBad = true; return; }
+                    const long long L = (long long)text.size();
+                    if (a.inlineLen < 0) a.inlineLen = L;
+                    else if (a.inlineLen != L) a.strInlineBad = true;
+                };
                 // ---- 变量记录：声明/赋值的取值类型进目标格 ----
                 for (const VarStmt& vs : pf2.variables) {
                     const auto dst = dstOfVar(vs, fid);
@@ -425,7 +432,7 @@ namespace rp::cli {
                                 if (hasStrT) { std::string cs; noteStrAssign(*a, constStrPF(pf2, fid, vs.exprIndex, cs), cs); }
                                 if (hasBytesT) {
                                     if (ve.kind == ExprKind::Literal && ve.basicKind == BasicKind::Bytes)
-                                        noteStrAssign(*a, true, ve.textValue);
+                                        noteBytesAssign(*a, true, ve.textValue);
                                     else a->strInlineBad = true;
                                 }
                             }
@@ -454,8 +461,9 @@ namespace rp::cli {
                             break;
                         default:
                             addTypes(*a, {basicTypeOfVar(vs)});
-                            if (vs.valueKind == VarValueKind::BasicLit &&
-                                (vs.basicKind == BasicKind::String || vs.basicKind == BasicKind::Bytes))
+                            if (vs.valueKind == VarValueKind::BasicLit && vs.basicKind == BasicKind::Bytes)
+                                noteBytesAssign(*a, true, vs.textValue);
+                            else if (vs.valueKind == VarValueKind::BasicLit && vs.basicKind == BasicKind::String)
                                 noteStrAssign(*a, true, vs.textValue);
                             else if (basicTypeOfVar(vs) == "string") a->strInlineBad = true;
                             break;
@@ -497,7 +505,7 @@ namespace rp::cli {
                                       if (hasStrT) { std::string cs; noteStrAssign(*a, constStrPF(pf2, fid, e.b, cs), cs); }
                                       if (hasBytesT) {
                                           if (ve.kind == ExprKind::Literal && ve.basicKind == BasicKind::Bytes)
-                                              noteStrAssign(*a, true, ve.textValue);
+                                              noteBytesAssign(*a, true, ve.textValue);
                                           else a->strInlineBad = true;
                                       } }
                                     if (ve.kind == ExprKind::Name) {
@@ -1246,7 +1254,7 @@ namespace rp::cli {
                 // 内容恒定已知字符串按字节数内联存放、末尾无 \0（08 篇：编译期已知字面量长度
                 // 非运行时元数据）；长度编译期不可决定者末尾必带 \0——包括末尾变量，
                 // 不得靠栈底/RSP 位置定长（后端优化与寄存器溢出会破坏位置假设）
-                if (tn == "string" && !a.strInlineBad && a.inlineLen > 0) info.inlineLen = a.inlineLen;
+                if ((tn == "string" || tn == "bytes") && !a.strInlineBad && a.inlineLen > 0) info.inlineLen = a.inlineLen;
                 else if (tn == "string") info.nulTerm = true;
                 return info;
             }

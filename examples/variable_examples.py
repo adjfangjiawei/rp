@@ -1050,7 +1050,6 @@ exe_out_case('str-delete-alias-literal',
 exe_out_case('fn-arg-string-value',
              {'m.rp': 's="ab"↑2\nf v ↓{print v}\nf(s)\ns="zz"↑2\nprint s\n'},
              ['m.rp'], 'ababab\nzzzzzz\n')
-# 静态 bytes 下标写（含循环内动态下标）：原地写与越界增长语义不变
 # 第 8 篇 289 行允许形态：只读参加拼接、结果落到别的变量，源变量不变
 exe_out_case('str-readonly-concat-print',
              {'m.rp': 's="x"\nprint s+"y"\nprint s\n'},
@@ -1120,9 +1119,20 @@ exe_out_case('str-nested-snapshot-after-overwrite',
 exe_out_case('str-nested-mixed-snapshot',
              {'m.rp': 'k=2\ns=("ab"↑k)+"c"\nt=s+s\nprint t\nprint len(t)\n'},
              ['m.rp'], 'abababcabababc\n14\n')
-# 静态 bytes 下标写（含循环内动态下标）：原地写与越界增长语义不变
+# 静态 bytes 下标写（含循环内动态下标）：原地写；写越界按 02 篇，可判定报错、判定不了是未定义行为，绝不补 0 增长
 exe_out_case('bytes-index-write-loop',
              {'m.rp': 'b=bytes("abc")\nb[0]↑\nprint b[0]\nprint b[1]\nn=3\nwhile n>0{\nn↓\nb[n%3]↑\nprint b[0]+b[1]+b[2]\n}\n'},
              ['m.rp'], '98\n98\n296\n297\n298\n')
+
+
+# bytes 写值域与写下标（02 篇）：编译期可判定越界报错；判定不了不报错
+scan_case('bytes-write-value-literal-err', {'m.rp': 'b=bytes(1)\nb[0]=256\n'}, ['m.rp'], 1, '写入超出 0 到 255')
+scan_case('bytes-write-value-expr-err', {'m.rp': 'b=bytes(1)\nb[0]=200+100\n'}, ['m.rp'], 1, '写入超出 0 到 255')
+scan_case('bytes-write-value-random1000-err', {'m.rp': 'b=bytes(1)\nb[0]=random(1000)\n'}, ['m.rp'], 1, '写入超出 0 到 255')
+exe_out_case('bytes-write-value-random100-ok', {'m.rp': 'b=bytes(1)\nb[0]=random(100)\nprint b[0]<100\n'}, ['m.rp'], 'true\n')
+scan_case('bytes-write-index-oob-err', {'m.rp': 'b=bytes("hé")\nb[5]=10\n'}, ['m.rp'], 1, '下标超出范围')
+scan_case('bytes-write-index-random-ok', {'m.rp': 'b=bytes("hé")\nb[random(1000)]=10\n'}, ['m.rp'], 0, '')
+scan_case('bytes-append-stack-err', {'m.rp': 'b=bytes(1)\nb←←←100\n'}, ['m.rp'], 1, '栈上变量不能进行变长操作')
+exe_out_case('bytes-append-heap-ok', {'m.rp': 'unsafe *b=bytes(1)\nb←←←100\nprint b\ndelete b\n'}, ['m.rp'], 'bytes([0,100])\n')
 
 print(f'TOTAL {sum(results)}/{len(results)} ALL_OK={all(results)}')

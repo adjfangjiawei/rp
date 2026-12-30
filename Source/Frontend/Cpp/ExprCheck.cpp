@@ -1306,6 +1306,132 @@ namespace rp::modules {
             }
         };
 
+        // 编译期整数范围事实（02 篇字节写入）：已知值/已知运算/random() 的结果范围；算不出返回 nullopt（不报错）。
+        // 值写 bytes 元素时范围须落在 0..255（random(1000) 的 0..999 编译期报错）；下标写时范围与长度的关系判可判定越界（见 checkTarget Index）。
+        std::function<std::optional<std::pair<long long, long long>>(ParsedFile&, int, const TypeEnv&, int)> intRangeOfExpr;
+        intRangeOfExpr = [&](ParsedFile& pf, int idx, const TypeEnv& env, int fid)
+            -> std::optional<std::pair<long long, long long>> {
+            if (idx < 0 || idx >= (int)pf.exprs.size()) return std::nullopt;
+            if (const std::optional<long long> v = knownIntOfExpr(pf, idx, env, fid))
+                return std::pair<long long, long long>{*v, *v};
+            const Expr& e = pf.exprs[(size_t)idx];
+            const auto fit = [](__int128 lo, __int128 hi) -> std::optional<std::pair<long long, long long>> {
+                const __int128 lim = (__int128)4000000000000000000ULL;
+                if (lo < -lim || hi > lim || lo > hi) return std::nullopt;
+                return std::pair<long long, long long>{(long long)lo, (long long)hi};
+            };
+            const auto mulR = [&](const std::pair<long long, long long>& a,
+                                  const std::pair<long long, long long>& b) -> std::optional<std::pair<long long, long long>> {
+                __int128 c[4] = {(__int128)a.first * b.first, (__int128)a.first * b.second,
+                                 (__int128)a.second * b.first, (__int128)a.second * b.second};
+                __int128 lo = c[0], hi = c[0];
+                for (int i = 1; i < 4; ++i) { lo = c[i] < lo ? c[i] : lo; hi = c[i] > hi ? c[i] : hi; }
+                return fit(lo, hi);
+            };
+            switch (e.kind) {
+                case ExprKind::Unary: {
+                    if ((UnOp)e.op != UnOp::Neg || e.a < 0) return std::nullopt;
+                    const auto r = intRangeOfExpr(pf, e.a, env, fid);
+                    if (!r) return std::nullopt;
+                    return fit(-(__int128)r->second, -(__int128)r->first);
+                }
+                case ExprKind::Binary: {
+                    if (e.b < 0) return std::nullopt;
+                    const auto ra = intRangeOfExpr(pf, e.a, env, fid);
+                    const auto rb = intRangeOfExpr(pf, e.b, env, fid);
+                    if (!ra || !rb) return std::nullopt;
+                    switch ((BinOp)e.op) {
+                        case BinOp::Add: return fit((__int128)ra->first + rb->first, (__int128)ra->second + rb->second);
+                        case BinOp::Sub: return fit((__int128)ra->first - rb->second, (__int128)ra->second - rb->first);
+                        case BinOp::Mul: return mulR(*ra, *rb);
+                        case BinOp::Mod: {
+                            // rp 取模向零截断（符号随被除数，套件 (0-7)%2=-1）：结果幅值 < |除数|、符号随被除数
+                            __int128 mag = -1;  // 结果幅值上界 |除数|-1
+                            if (rb->first == rb->second && rb->first != 0)
+                                mag = rb->first > 0 ? (__int128)rb->first - 1 : -(__int128)rb->first - 1;
+                            else if (rb->first > 0) mag = (__int128)rb->second - 1;
+                            else if (rb->second < 0) mag = -(__int128)rb->first - 1;
+                            else return std::nullopt;
+                            if (ra->second <= 0) return fit(-mag, 0);
+                            if (ra->first >= 0) return fit(0, mag);
+                            return fit(-mag, mag);
+                        }
+                        case BinOp::ShiftL: case BinOp::ShiftR: {
+                            if (rb->first != rb->second || rb->first < 0 || rb->first > 62) return std::nullopt;
+                            const int c = (int)rb->first;
+                            if ((BinOp)e.op == BinOp::ShiftL)
+                                return fit((__int128)ra->first << c, (__int128)ra->second << c);
+                            const auto fdiv = [](long long v, int c) -> __int128 {
+                                __int128 d = (__int128)1 << c;
+                                __int128 q = (__int128)v / d;
+                                if ((__int128)v % d != 0 && v < 0) --q;
+                                return q;
+                            };
+                            return fit(fdiv(ra->first, c), fdiv(ra->second, c));
+                        }
+                        default: return std::nullopt;
+                    }
+                }
+                case ExprKind::ArrowSeg: {
+                    auto cur = intRangeOfExpr(pf, e.a, env, fid);
+                    if (!cur) return std::nullopt;
+                    std::optional<std::pair<long long, long long>> cr;
+                    if (e.b >= 0) { cr = intRangeOfExpr(pf, e.b, env, fid); if (!cr) return std::nullopt; }
+                    std::vector<std::pair<char, int>> groups;
+                    for (size_t i = 0; i + 3 <= e.arrowRun.size(); i += 3) {
+                        const unsigned char b2 = (unsigned char)e.arrowRun[i + 1];
+                        const unsigned char b3 = (unsigned char)e.arrowRun[i + 2];
+                        const char ch = (b2 == 0x86 && b3 == 0x91) ? 'u' : 'd';
+                        if (!groups.empty() && groups.back().first == ch) groups.back().second++;
+                        else groups.emplace_back(ch, 1);
+                    }
+                    for (const auto& [ch, k] : groups) {
+                        if (cr) {
+                            if (ch == 'u' && k == 1) { auto r = fit((__int128)cur->first + cr->first, (__int128)cur->second + cr->second); if (!r) return std::nullopt; cur = r; }
+                            else if (ch == 'u' && k == 2) { auto r = mulR(*cur, *cr); if (!r) return std::nullopt; cur = r; }
+                            else if (ch == 'd' && k == 1) { auto r = fit((__int128)cur->first - cr->second, (__int128)cur->second - cr->first); if (!r) return std::nullopt; cur = r; }
+                            else return std::nullopt;
+                        } else {
+                            if (ch == 'u' && k == 1) { auto r = fit((__int128)cur->first + 1, (__int128)cur->second + 1); if (!r) return std::nullopt; cur = r; }
+                            else if (ch == 'd' && k == 1) { auto r = fit((__int128)cur->first - 1, (__int128)cur->second - 1); if (!r) return std::nullopt; cur = r; }
+                            else return std::nullopt;
+                        }
+                    }
+                    return cur;
+                }
+                case ExprKind::Call: {
+                    if (e.parts.size() != 1 || e.parts[0] != "random") return std::nullopt;
+                    const auto pt = [&](int ai) -> std::optional<long long> {
+                        if (ai < 0 || ai >= (int)e.args.size()) return std::nullopt;
+                        const auto r = intRangeOfExpr(pf, e.args[(size_t)ai], env, fid);
+                        if (!r || r->first != r->second) return std::nullopt;
+                        return r->first;
+                    };
+                    if (e.args.size() == 1) {
+                        const auto n = pt(0);
+                        if (!n || *n <= 0) return std::nullopt;
+                        return fit(0, (__int128)*n - 1);
+                    }
+                    if (e.args.size() == 2) {
+                        const auto a = pt(0), b = pt(1);
+                        if (!a || !b || *a >= *b) return std::nullopt;
+                        return fit(*a, (__int128)*b - 1);
+                    }
+                    return std::nullopt;
+                }
+                case ExprKind::Index: {
+                    // bytes 元素读出恒在 0..255（基类型全为 bytes 时）
+                    if (e.a < 0 || e.a >= (int)pf.exprs.size()) return std::nullopt;
+                    const Expr& be = pf.exprs[(size_t)e.a];
+                    if (be.typeSet.empty()) return std::nullopt;
+                    for (const std::string& m : be.typeSet)
+                        if (parseTypeName(m).kind != TKind::Bytes) return std::nullopt;
+                    return fit(0, 255);
+                }
+                default: return std::nullopt;
+            }
+        };
+
         // ---- 长度元数据纪律（第 8 篇「长度元数据不得绑定」）----
         // 普通字符串格（函数局部/参数与静态存储区全局同规）只存指针、绝无长度元数据：一切须读长度的使用点（拼接/比较/取 len/打印/存入原生格/
         // 传参/下标写入/负索引）要求该值编译期长度已知。违例不立即抛（类型集在迭代轮次间增长，
@@ -1781,9 +1907,27 @@ namespace rp::modules {
                         if (k == TKind::Bytes) {
                             for (const std::string& vm : valueSet)
                                 if (vm != "int-64") throw Error(e.location, "类型不同");
+                            // 值域（02 篇）：编译期范围可判定且落在 0..255 外时报错；范围判定不了时不报错。
+                            // random(1000) 的范围 0..999 编译期可判定，故报错（与字面量 256 同口径）。
                             if (valueExprIdx >= 0 && valueExprIdx < (int)pf.exprs.size() &&
-                                !literalIntInRange(pf.exprs[(size_t)valueExprIdx], 0, 255))
-                                throw Error(pf.exprs[(size_t)valueExprIdx].location, "写入超出 0 到 255");
+                                !(pf.exprs[(size_t)valueExprIdx].kind == ExprKind::ArrowSeg &&
+                                  pf.exprs[(size_t)valueExprIdx].a == idx)) {
+                                // 箭头写回（b[i]↑）不入值域检查：自增/自减在字节宽内回绕（存 i8 截断），恒在 0..255
+                                bool badVal = false;
+                                const auto vr = intRangeOfExpr(pf, valueExprIdx, env, fid);
+                                if (vr) badVal = vr->first < 0 || vr->second > 255;
+                                else badVal = !literalIntInRange(pf.exprs[(size_t)valueExprIdx], 0, 255);
+                                if (badVal)
+                                    throw Error(pf.exprs[(size_t)valueExprIdx].location, "写入超出 0 到 255");
+                            }
+                            // 写下标（02 篇）：长度与下标范围都可判定、且范围全在界外时报错。范围与界外重叠
+                            // （如 random(1000)）判定不了实际是否越界：不报错、不处理（未定义行为）。
+                            if (e.a >= 0 && e.b >= 0) {
+                                const std::optional<KnownSeq> ks = knownSeqOfExpr(pf, e.a, env, fid);
+                                const auto ir = intRangeOfExpr(pf, e.b, env, fid);
+                                if (ks && ir && (ir->second < ks->lo || ir->first > ks->hi))
+                                    throw Error(pf.exprs[(size_t)e.b].location, "下标超出范围");
+                            }
                         } else if (k == TKind::Tuple) {
                             // 元组项数固定：字面下标 + 已知长度可决定越界时编译报错（动态越界运行期崩溃）
                             if (e.b >= 0 && e.b < (int)pf.exprs.size()) {
@@ -1798,7 +1942,8 @@ namespace rp::modules {
                             throw Error(e.location, "类型不同");
                         }
                     }
-                    // 已知序列的基是名字时按补 0 语义更新范围/内容（字面量下标与值才可决定）
+                    // 已知序列的基是名字时更新范围/内容（字面量下标与值才可决定）。
+                    // bytes 下标写不改长度：范围外写后已知序列作废（02 篇：可判定越界已报错，判定不了是未定义行为），不补 0 扩展。
                     if (e.a >= 0 && e.a < (int)pf.exprs.size()) {
                         const Expr& be = pf.exprs[(size_t)e.a];
                         if (be.kind == ExprKind::Name || be.kind == ExprKind::DotIndex) {
@@ -1811,7 +1956,12 @@ namespace rp::modules {
                                 long long lit = 0;
                                 const bool idxLit = e.b >= 0 && e.b < (int)pf.exprs.size() &&
                                                     parseLitInt(pf.exprs[(size_t)e.b], lit);
+                                bool bytesBase = false;
+                                for (const std::string& m : bs)
+                                    if (parseTypeName(m).kind == TKind::Bytes) bytesBase = true;
                                 if (!idxLit) {
+                                    seqErase(env, key);
+                                } else if (bytesBase && (lit < sq.lo || lit > sq.hi)) {
                                     seqErase(env, key);
                                 } else {
                                     const long long oldLo = sq.lo;
@@ -2000,7 +2150,8 @@ namespace rp::modules {
                     }
                     if (e.b < 0) { result = la; checkLitOverflow(e, op, le, nullptr, result); break; }   // 无右操作数：移位/移除末尾，结果类型即左类型
                     const TypeSet rb = checkExpr(pf, e.b, env, fid, true);
-                    if (op == BinOpX::Append && le && isStackNameVar(*le)) {
+                    if (op == BinOpX::Append && le && isStackNameVar(*le) &&
+                        !heapKeysByFile[(size_t)fid].count(keyOfExpr(*le, fid))) {
                         for (const std::string& m : la) {
                             const TKind tk = parseTypeName(m).kind;
                             if (tk == TKind::String || tk == TKind::Bytes || tk == TKind::Tuple)
@@ -2064,7 +2215,8 @@ namespace rp::modules {
                     // 第 8 篇通则：栈上变量不能进行变长操作。↑ 段恒写回左操作数（与语句/表达式位置
                     // 无关）：单名栈上变量被 ↑ 段写回、且变量类型含字符串/bytes 时编译期报错。
                     // 字面量/临时值左操作数、定长数值变量、重赋值覆盖均不受影响。
-                    if (leftE && isStackNameVar(*leftE)) {
+                    if (leftE && isStackNameVar(*leftE) &&
+                        !heapKeysByFile[(size_t)fid].count(keyOfExpr(*leftE, fid))) {
                         bool grow = false;
                         for (const auto& g : groups) if (g.first == 'u') grow = true;
                         bool varLen = false;
@@ -2530,7 +2682,7 @@ namespace rp::modules {
                         if (cur.b >= 0) work.emplace_back(cur.b, childAdd);
                         for (const int ai : cur.args) work.emplace_back(ai, childAdd);
                     }
-                    if (hit)
+                    if (hit && !heapKeysByFile[(size_t)fid].count(tkey))
                         throw Error(pf.exprs[(size_t)vs.exprIndex].location,
                                     "栈上变量不能进行变长操作: '" + vs.name + "'（第 8 篇）");
                 }

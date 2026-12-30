@@ -138,7 +138,7 @@ namespace rp::cli {
         Emitter::TVal Emitter::loadTyped(const std::string& ptr, const CellInfo& info) {
             const std::string ty = tyForInfo(info);
             const std::string t = fresh();
-            if (!(info.kind == CellKind::Str && info.inlineLen >= 0) && info.kind != CellKind::UnionCompact)
+            if (!((info.kind == CellKind::Str || info.kind == CellKind::Bytes) && info.inlineLen >= 0) && info.kind != CellKind::UnionCompact)
                 line(t + " = load " + ty + ", ptr " + ptr);
             if (info.kind == CellKind::Str && info.inlineLen >= 0) {
                 const std::string nn = std::to_string(info.inlineLen);
@@ -150,6 +150,22 @@ namespace rp::cli {
                 r.v = ins; r.aux = 2;
                 const auto lit2 = cellLen.find(ptr);
                 r.lenVal = lit2 != cellLen.end() ? std::to_string(lit2->second) : inlineScanLen(gp, info.inlineLen);
+                return r;
+            }
+            if (info.kind == CellKind::Bytes && info.inlineLen >= 0) {
+                // 内联 bytes 格读：格内只有内容字节，逻辑长度即格宽（分类器保证全部赋值与格宽同长，见 noteBytesAssign）；
+                // 组成临时描述符（ptr=格地址、off=0、len=格宽、own=0 借用）供读端按字段取数，格本身不含任何元数据
+                const std::string nn = std::to_string(info.inlineLen);
+                const std::string gp = fresh();
+                line(gp + " = getelementptr inbounds [" + nn + " x i8], ptr " + ptr + ", i64 0, i64 0");
+                const std::string ins = fresh();
+                line(ins + " = insertvalue %rp.Bytes zeroinitializer, ptr " + gp + ", 0");
+                const std::string ins2 = fresh();
+                line(ins2 + " = insertvalue %rp.Bytes " + ins + ", i64 " + std::to_string(info.inlineLen) + ", 2");
+                TVal r; r.kind = CellKind::Bytes; r.typeName = "bytes"; r.ty = "%rp.Bytes";
+                r.v = ins2; r.aux = 2;
+                const auto lit2 = cellLen.find(ptr);
+                r.lenVal = lit2 != cellLen.end() ? std::to_string(lit2->second) : std::to_string(info.inlineLen);
                 return r;
             }
             if (info.kind == CellKind::UnionCompact) {
@@ -331,6 +347,7 @@ namespace rp::cli {
             }
             if (target.kind == CellKind::UnionCompact) return storeUnionCompact(ptr, val, target, valExpr, borrow);
             TVal sv = convertNativeToInfo(val, target);
+            if (target.kind == CellKind::Bytes && target.inlineLen >= 0) return storeBytesInline(ptr, sv, val, target, valExpr);
             if (target.kind == CellKind::Str) return storeStrTyped(ptr, sv, val, target, valExpr);
             if (target.kind == CellKind::Bytes) {
                 if (borrow) {
@@ -742,6 +759,41 @@ namespace rp::cli {
             TVal rv = makeNativeT(target, res, resAux);
             rv.lenVal = len;
             return rv;
+        }
+
+        // 内联 bytes 格写：源描述符的 ptr/off/len 按格宽截断后 memcpy 进格、余量补零（分类器保证同长）。
+        // 格内只有内容字节，无描述符、无堆缓冲；深拷贝语义由 memcpy 保证（源缓冲此后与格脱钩）。
+        Emitter::TVal Emitter::storeBytesInline(const std::string& ptr, const TVal& sv, const TVal& val, const CellInfo& target, int valExpr) {
+            const std::string nn = std::to_string(target.inlineLen);
+            const std::string gp = fresh();
+            line(gp + " = getelementptr inbounds [" + nn + " x i8], ptr " + ptr + ", i64 0, i64 0");
+            if (val.kind == CellKind::None || (val.isDyn() && val.v == "zeroinitializer")) {
+                const std::string mc = fresh();
+                line(mc + " = call ptr @memset(ptr " + ptr + ", i32 0, i64 " + nn + ")");
+                cellProv[ptr] = 2;
+                setCellLen(ptr, "0", -1);
+                return makeBytesFromParts(gp, "0", "0", "0", 2);
+            }
+            const std::string sp = extractField("%rp.Bytes", sv.v, 0);
+            const std::string soff = extractField("%rp.Bytes", sv.v, 1);
+            std::string slen = sv.lenVal;
+            if (slen.empty()) slen = extractField("%rp.Bytes", sv.v, 2);
+            const std::string src = fresh(), isNull = fresh(), lenG = fresh(), over = fresh(), lenC = fresh(), srcG = fresh();
+            line(src + " = getelementptr inbounds i8, ptr " + sp + ", i64 " + soff);
+            line(isNull + " = icmp eq ptr " + sp + ", null");
+            line(lenG + " = select i1 " + isNull + ", i64 0, i64 " + slen);
+            line(over + " = icmp ugt i64 " + lenG + ", " + nn);
+            line(lenC + " = select i1 " + over + ", i64 " + nn + ", i64 " + lenG);
+            line(srcG + " = select i1 " + isNull + ", ptr " + ptr + ", ptr " + src);
+            const std::string dc = fresh();
+            line(dc + " = call ptr @memcpy(ptr " + ptr + ", ptr " + srcG + ", i64 " + lenC + ")");
+            { const std::string rem = fresh(), zp = fresh(), mc = fresh();
+              line(rem + " = sub i64 " + nn + ", " + lenC);
+              line(zp + " = getelementptr inbounds i8, ptr " + ptr + ", i64 " + lenC);
+              line(mc + " = call ptr @memset(ptr " + zp + ", i32 0, i64 " + rem + ")"); }
+            cellProv[ptr] = 2;
+            setCellLen(ptr, slen, valExpr);
+            return makeBytesFromParts(gp, "0", lenC, "0", 2);
         }
 
         std::string Emitter::loadFrom(const std::string& ptr) {
@@ -1269,8 +1321,7 @@ namespace rp::cli {
             if (e.kind == ExprKind::Index && e.a >= 0 && e.b >= 0) {
                 if (storeNativeIndexWrite(e, makeDynT(val), valExpr)) return;
                 // 静态 bytes 写下标：已知是 bytes 时不在同一静态场景里留 7/6/5 三分派。
-                // 字段 1 是偏移、字段 5 是容量；越界（负下标扩展或 >=容量）按 7.6/2 篇
-                // 补 0 扩展规则生成新缓冲，但不经 rt.deepcopy，避免拼完再整段拷一遍。
+                // 字段 1 是偏移、字段 5 是总长；越界按 02 篇：可判定越界编译期已报错，判定不了是未定义行为，不补 0 扩展。
                 if (isBytesTypeSet(e.a) && isInt64TypeSet(e.b)) {
                     const std::string bptr = addrOfName(pf->exprs[(size_t)e.a]);
                     if (!bptr.empty()) {
@@ -1422,52 +1473,7 @@ namespace rp::cli {
                 line("store i8 " + b8 + ", ptr " + eb);
                 br(Ldone);
                 block(Lext);
-                // 范围外写：前后补 0 扩展，已有元素下标不变（第 7 篇 7.6、第 2 篇字节）
-                const std::string negIdx = fresh();
-                line(negIdx + " = sub i64 0, " + iraw);
-                const std::string useNeg = fresh();
-                line(useNeg + " = icmp slt i64 " + iraw + ", 0");
-                const std::string candOff = fresh();
-                line(candOff + " = select i1 " + useNeg + ", i64 " + negIdx + ", i64 " + off);
-                const std::string cOff = fresh();
-                line(cOff + " = icmp ugt i64 " + candOff + ", " + off);
-                const std::string newOff = fresh();
-                line(newOff + " = select i1 " + cOff + ", i64 " + candOff + ", i64 " + off);
-                const std::string idx1 = fresh();
-                line(idx1 + " = add i64 " + iraw + ", 1");
-                const std::string cLen = fresh();
-                line(cLen + " = icmp sgt i64 " + idx1 + ", " + llen);
-                const std::string newLen = fresh();
-                line(newLen + " = select i1 " + cLen + ", i64 " + idx1 + ", i64 " + llen);
-                const std::string tot = fresh();
-                line(tot + " = add i64 " + newOff + ", " + newLen);
-                const std::string nb = fresh();
-                line(nb + " = call ptr @malloc(i64 " + tot + ")");
-                const std::string zm = fresh();
-                line(zm + " = call ptr @memset(ptr " + nb + ", i32 0, i64 " + tot + ")");
-                const std::string shift = fresh();
-                line(shift + " = sub i64 " + newOff + ", " + off);
-                const std::string dst = fresh();
-                line(dst + " = getelementptr inbounds i8, ptr " + nb + ", i64 " + shift);
-                const std::string oldTot = fresh();
-                line(oldTot + " = add i64 " + la + ", 0");
-                const std::string cp = fresh();
-                line(cp + " = call ptr @memcpy(ptr " + dst + ", ptr " + pa + ", i64 " + oldTot + ")");
-                const std::string eff2 = fresh();
-                line(eff2 + " = add i64 " + iraw + ", " + newOff);
-                const std::string eb2 = fresh();
-                line(eb2 + " = getelementptr inbounds i8, ptr " + nb + ", i64 " + eff2);
-                const std::string lo2 = fresh();
-                line(lo2 + " = extractvalue %rp.Value " + val + ", 1");
-                const std::string b82 = fresh();
-                line(b82 + " = trunc i64 " + lo2 + " to i8");
-                line("store i8 " + b82 + ", ptr " + eb2);
-                const std::string nv0 = fresh(), nv1 = fresh(), nv2 = fresh(), nv3 = fresh();
-                line(nv0 + " = insertvalue %rp.Value zeroinitializer, i64 6, 0");
-                line(nv1 + " = insertvalue %rp.Value " + nv0 + ", i64 " + newOff + ", 1");
-                line(nv2 + " = insertvalue %rp.Value " + nv1 + ", ptr " + nb + ", 4");
-                line(nv3 + " = insertvalue %rp.Value " + nv2 + ", i64 " + tot + ", 5");
-                storeToExpr(e.a, nv3);
+                // 范围外写：未定义行为，不处理（不扩展、不落字，免得写穿缓冲）——02 篇字节
                 br(Ldone);
                 block(Ldone);
             }
@@ -1512,21 +1518,22 @@ namespace rp::cli {
                 return b8;
             };
             if (info.kind == CellKind::Bytes) {
+                if (info.inlineLen >= 0) {
+                    // 定长内联格直写（02 篇）：可判定越界已由检查器在编译期报错，判定不了时实际越界是未定义行为——
+                    // 不生成界限检查、不写时拷贝、不补 0 扩展，字节直接落进格内 [L x i8] 存储
+                    const std::string nn = std::to_string(info.inlineLen);
+                    const std::string eb = fresh();
+                    line(eb + " = getelementptr inbounds [" + nn + " x i8], ptr " + ptr + ", i64 0, i64 " + iraw);
+                    line("store i8 " + byteOf(val) + ", ptr " + eb);
+                    return true;
+                }
+                // 堆描述符形（unsafe *b 与未内联格）：借用（own!=1）时写时拷贝一份后直写堆缓冲，界内下标不查界限；
+                // 越界是未定义行为，不再生成补 0 扩展分支（02 篇）
                 TVal bt = loadTyped(ptr, infoForType("bytes"));
                 const std::string p = extractField("%rp.Bytes", bt.v, 0);
                 const std::string off = extractField("%rp.Bytes", bt.v, 1);
-                const std::string la = extractField("%rp.Bytes", bt.v, 2);
                 const std::string own = extractField("%rp.Bytes", bt.v, 3);
-                const std::string negOff = fresh(), llen = fresh(), cLo = fresh(), cHi = fresh(), cIn = fresh();
-                line(negOff + " = sub i64 0, " + off);
-                line(llen + " = sub i64 " + la + ", " + off);
-                line(cLo + " = icmp sge i64 " + iraw + ", " + negOff);
-                line(cHi + " = icmp slt i64 " + iraw + ", " + llen);
-                line(cIn + " = and i1 " + cLo + ", " + cHi);
-                const std::string Lin = freshLabel(), Lext = freshLabel(), Ljoin = freshLabel();
-                brIf(cIn, Lin, Lext);
-                block(Lin);
-                const std::string cOwn = fresh(), Lown = freshLabel(), Lcow = freshLabel(), Lwrite = freshLabel();
+                const std::string cOwn = fresh(), Lown = freshLabel(), Lcow = freshLabel(), Lwrite = freshLabel(), Ljoin = freshLabel();
                 line(cOwn + " = icmp eq i64 " + own + ", 1");
                 brIf(cOwn, Lown, Lcow);
                 block(Lown);
@@ -1534,7 +1541,6 @@ namespace rp::cli {
                 br(Lwrite);
                 block(Lcow);
                 TVal copied = copyBytesNative(bt);
-                const std::string cown2 = fresh();
                 line("store %rp.Bytes " + copied.v + ", ptr " + ptr);
                 const std::string p2 = extractField("%rp.Bytes", copied.v, 0);
                 const std::string off2 = extractField("%rp.Bytes", copied.v, 1);
@@ -1548,45 +1554,6 @@ namespace rp::cli {
                 line(eff + " = add i64 " + iraw + ", " + useOff);
                 line(eb + " = getelementptr inbounds i8, ptr " + useP + ", i64 " + eff);
                 line("store i8 " + byteOf(val) + ", ptr " + eb);
-                br(Ljoin);
-                block(Lext);
-                const std::string negIdx = fresh(), useNeg = fresh(), candOff = fresh(), cOff = fresh(), newOff = fresh();
-                const std::string idx1 = fresh(), cLen = fresh(), newLen = fresh(), tot = fresh();
-                line(negIdx + " = sub i64 0, " + iraw);
-                line(useNeg + " = icmp slt i64 " + iraw + ", 0");
-                line(candOff + " = select i1 " + useNeg + ", i64 " + negIdx + ", i64 " + off);
-                line(cOff + " = icmp ugt i64 " + candOff + ", " + off);
-                line(newOff + " = select i1 " + cOff + ", i64 " + candOff + ", i64 " + off);
-                line(idx1 + " = add i64 " + iraw + ", 1");
-                line(cLen + " = icmp sgt i64 " + idx1 + ", " + llen);
-                line(newLen + " = select i1 " + cLen + ", i64 " + idx1 + ", i64 " + llen);
-                line(tot + " = add i64 " + newOff + ", " + newLen);
-                const std::string nb = fresh(), zsz = fresh();
-                line(nb + " = call ptr @malloc(i64 " + tot + ")");
-                line(zsz + " = icmp ne i64 " + tot + ", 0");
-                const std::string Lz1 = freshLabel(), Lz2 = freshLabel(), Lcp = freshLabel(), Lsk = freshLabel();
-                brIf(zsz, Lz1, Lz2);
-                block(Lz1);
-                line("call ptr @memset(ptr " + nb + ", i32 0, i64 " + tot + ")");
-                br(Lz2);
-                block(Lz2);
-                const std::string dstOff = fresh(), dst = fresh(), srcOk = fresh();
-                line(dstOff + " = sub i64 " + newOff + ", " + off);
-                line(dst + " = getelementptr inbounds i8, ptr " + nb + ", i64 " + dstOff);
-                line(srcOk + " = icmp ne i64 " + la + ", 0");
-                brIf(srcOk, Lcp, Lsk);
-                block(Lcp);
-                line("call ptr @memcpy(ptr " + dst + ", ptr " + p + ", i64 " + la + ")");
-                br(Lsk);
-                block(Lsk);
-                const std::string epos = fresh(), eptr = fresh();
-                line(epos + " = add i64 " + iraw + ", " + newOff);
-                line(eptr + " = getelementptr inbounds i8, ptr " + nb + ", i64 " + epos);
-                line("store i8 " + byteOf(val) + ", ptr " + eptr);
-                TVal nv = makeBytesFromParts(nb, newOff, tot, "1", 1);
-                freshTypedBytes.insert(nv.v);
-                freeOldBytes(ptr);
-                line("store %rp.Bytes " + nv.v + ", ptr " + ptr);
                 br(Ljoin);
                 block(Ljoin);
                 return true;
