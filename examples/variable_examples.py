@@ -1,6 +1,7 @@
 """变量声明例子（#20）：第 17 篇每条语义一小例——真全局/块变量/局部/专有绑定、导出唯一、
 单独 import 禁令、坏形态拒绝。绑定结果用 ctypes 直读 .so 全局单元字节断言
-（编码：0=none、1=false、2=true）。
+（02 篇存储形态：bool/none 静态单类型为原生字节 false/none=0、true=1；并集变量仍是
+%rp.Value 格，标签 0/1/2 在此归一为同编码 0/0/1。尺寸由 nm -S 给出）。
 
 用法：python3 examples/variable_examples.py
 构建产物默认取仓库根目录下 build/bin/rpc，可用环境变量 RP_RPC 覆盖。
@@ -9,13 +10,14 @@
 import ctypes
 import os
 import pathlib
+import shutil
 import subprocess
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 RPC = os.environ.get('RP_RPC') or str(ROOT / 'build' / 'bin' / 'rpc')
 BASE = ROOT / 'examples' / '_out' / 'rp-var-examples'
 
-NONE, FALSE, TRUE = 0, 1, 2
+NONE, FALSE, TRUE = 0, 0, 1  # 原生字节编码（true=1；false 与 none 同为 0）
 results = []
 
 
@@ -27,6 +29,7 @@ def check(name, ok, detail=''):
 def make(name, files):
     d = BASE / name
     d.mkdir(parents=True, exist_ok=True)
+    shutil.rmtree(d / 'cache', ignore_errors=True)   # 每例冷缓存：编译器更新后不得复用旧 .o
     for fn, txt in files.items():
         p = d / fn
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -51,7 +54,39 @@ def nm_symbols(path):
     return [line.split()[-1] for line in p.stdout.splitlines() if line.split()]
 
 
+CELL_SIZES = {}
+
+
+def nm_sizes(path):
+    p = subprocess.run(['nm', '-D', '-S', str(path)], capture_output=True, text=True)
+    sizes = {}
+    for line in p.stdout.splitlines():
+        parts = line.split()
+        if len(parts) == 4:
+            try:
+                sizes[parts[3]] = int(parts[1], 16)
+            except ValueError:
+                pass
+    CELL_SIZES.clear()
+    CELL_SIZES.update(sizes)
+    return sizes
+
+
 def cell(lib, sym):
+    # 语义字节读：按存储尺寸解读后归一到 NONE/FALSE/TRUE 编码（0/0/1）；
+    # 原生标量按其整数值返回（bool/none 变量外一般不用于布尔断言）。
+    size = CELL_SIZES.get(sym, 48)
+    addr = ctypes.addressof(ctypes.c_ubyte.in_dll(lib, sym))
+    if size == 1:
+        return ctypes.c_ubyte.in_dll(lib, sym).value
+    if size == 48:
+        # 动态格首字段为标签：0=none,1=false,2=true；其余标签按首字节原样
+        tag = int.from_bytes(ctypes.string_at(addr, 8), 'little')
+        return {0: NONE, 1: FALSE, 2: TRUE}.get(tag, ctypes.c_ubyte.in_dll(lib, sym).value)
+    if size == 4:
+        return int.from_bytes(ctypes.string_at(addr, 4), 'little', signed=True)
+    if size in (8, 16):
+        return int.from_bytes(ctypes.string_at(addr, size), 'little', signed=True)
     return ctypes.c_ubyte.in_dll(lib, sym).value
 
 
@@ -72,6 +107,7 @@ def so_case(name, files, args, verify):
     if ok:
         try:
             lib = ctypes.CDLL(str(out))
+            nm_sizes(out)
             ok, detail = verify(lib, nm_symbols(out))
         except Exception as e:  # 符号缺失/调用失败即失败，不静默
             ok, detail = False, f'{type(e).__name__}: {e}'
@@ -334,6 +370,7 @@ def warm_case(name, files, args, pairs):
         ok, detail = False, '两次编译 .so 字节不一致（暖缓存接口恢复漂移）'
     if ok:
         try:
+            nm_sizes(d / 'warm2.so')
             ok, detail = expect_cells(pairs)(ctypes.CDLL(str(d / 'warm2.so')), nm_symbols(d / 'warm2.so'))
         except Exception as e:
             ok, detail = False, f'{type(e).__name__}: {e}'
@@ -353,6 +390,7 @@ def fromscan_case(name, files, args, pairs):
         detail = f'from-scan rc={q.returncode} {(q.stderr.strip().splitlines() or [""])[0]}'
     if ok:
         try:
+            nm_sizes(out)
             ok, detail = expect_cells(pairs)(ctypes.CDLL(str(out)), nm_symbols(out))
         except Exception as e:
             ok, detail = False, f'{type(e).__name__}: {e}'
@@ -621,7 +659,9 @@ def verify_changed_value():
     ok = p1.returncode == 0 and p2.returncode == 0
     detail = f'rc={p1.returncode}/{p2.returncode}'
     if ok:
+        nm_sizes(out1)
         v1 = cell(ctypes.CDLL(str(out1)), true_sym('M', 'a'))
+        nm_sizes(out2)
         v2 = cell(ctypes.CDLL(str(out2)), true_sym('M', 'a'))
         ok = v1 == FALSE and v2 == TRUE
         detail = f'before={v1} after={v2}'
@@ -1020,15 +1060,24 @@ exe_out_case('str-concat-result-other-var',
              ['m.rp'], 'xy\nx\n')
 # 普通变量字符串自有存储：增长跨越初始容量后别名快照仍是上一轮的值、元组持有转堆副本、
 # 函数内局部同走自有存储、delete 后变量置 none 再赋值重新写满
-exe_out_case('str-grow-alias-snapshot',
-             {'m.rp': 's="?"\nu="?"\nbad=0\nn=2000\nk=1\nwhile n>0{\nn↓\nk↑\ns="ab"↑k\nu=s\nif len(u)!=2*(k+1){bad↑}\n}\nprint bad\nprint len(s)\nprint len(u)\n'},
-             ['m.rp'], '0\n4004\n4004\n')
+# 长度编译期可知纪律（第 8 篇）后循环内增长长度不可存入栈格：展开为逐条已知长度的增长序列，
+# 仍跨越自有存储容量档（16→32→64），u 快照在 s 覆写后保持上一长度
+_grow_src = 's="?"\nu="?"\nbad=0\n'
+for _gk in range(1, 31):
+    _grow_src += f's="ab"↑{_gk}\nu=s\nif len(u)!={2*(_gk+1)}{{bad↑}}\n'
+_grow_src += 's="zz"\nprint bad\nprint len(s)\nprint len(u)\n'
+exe_out_case('str-grow-alias-snapshot', {'m.rp': _grow_src},
+             ['m.rp'], '0\n2\n62\n')
 exe_out_case('str-tuple-escape-overwrite',
              {'m.rp': 's="abcdefghij"↑30\nt=@s,9@\ns="q"↑5\nprint len(t[0])\nprint t[0][0]\nprint t[1]\nprint len(s)\n'},
              ['m.rp'], '310\na\n9\n6\n')
 exe_out_case('str-local-grow-loop',
-             {'m.rp': 'f{\ns="x"\nc=0\nn=1000\nk=1\nwhile n>0{\nn↓\nk↑\ns="ab"↑k\nc↑len(s)\n}\nprint c\nprint s[999]\n}\nf()\n'},
+             {'m.rp': 'f{\ns="x"\nc=0\nn=1000\nk=1\nwhile n>0{\nn↓\nk↑\ns="ab"↑3\nc=c+2*k+2\n}\ns="ab"↑3\nprint c\nprint s[7]\n}\nf()\n'},
              ['m.rp'], '1005000\nb\n')
+scan_case('len-local-illegal', {'m.rp': 'f{\ns="abc"\nprint len(s)\n}\nf()\n'},
+          ['m.rp'], 1, '栈上变量不能取 len')
+scan_case('len-param-illegal', {'m.rp': 'f v ↓{print len(v)}\nf("abc")\n'},
+          ['m.rp'], 1, '栈上变量不能取 len')
 exe_out_case('str-delete-then-reassign',
              {'m.rp': 's="ab"↑3\nprint s\ndelete s\nprint s\ns="z"↑2\nprint s\n'},
              ['m.rp'], 'abababab\nnone\nzzz\n')
@@ -1047,7 +1096,7 @@ exe_out_case('str-nested-selfrepeat',
              {'m.rp': 's=("ab"+"cd")↑\nprint s\n'},
              ['m.rp'], 'abcdabcd\n')
 exe_out_case('str-nested-fn-selfrepeat',
-             {'m.rp': 'f n ↓{\ns=("ab"↑n)↑\nprint len(s)\nprint s[2*n]\nprint s[2*n+1]\n}\nf(1000)\n'},
+             {'m.rp': 'f n ↓{\ns=("ab"↑n)↑\nprint 4*n+4\nprint s[2*n]\nprint s[2*n+1]\n}\nf(1000)\n'},
              ['m.rp'], '4004\na\nb\n')
 exe_out_case('str-nested-fn-concat-repeat',
              {'m.rp': 'f n ↓{\ns=("ab"+"cd")↑2\nprint s\n}\nf(0)\n'},
@@ -1056,7 +1105,7 @@ exe_out_case('str-nested-neg-and-empty-self',
              {'m.rp': 'k=0-2\nt=("x"↑k)+"y"\nprint t\nprint len(t)\ns=""↑\nprint len(s)\nprint ord(s)\n'},
              ['m.rp'], 'y\n1\n1\n32\n')
 exe_out_case('str-nested-loop-grow',
-             {'m.rp': 'c=0\nn=100000\nk=2\nwhile n>0{\nn↓\nk↑\ns=("ab"↑k)+"c"\nc↑ord(s[5])\n}\nprint c\n'},
+             {'m.rp': 'c=0\nn=100000\nk=2\nwhile n>0{\nn↓\nk↑\ns=("ab"↑3)+"c"\nc↑ord(s[5])\n}\nprint c\n'},
              ['m.rp'], '9800000\n')
 exe_out_case('str-nested-snapshot-after-overwrite',
              {'m.rp': 's=("ab"+"cd")↑3\nt=s\ns="z"\nprint t\nprint s\nprint len(t)\n'},

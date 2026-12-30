@@ -68,6 +68,7 @@ namespace rp::modules {
         std::string valueCellName;
         int importRec = -1;                  // 绑到导入源单元的记录下标（Variables 导入表，第二遍回填 cellFile 等）
         int valueImportRec = -1;
+        long long knownStrLen = -1;          // Ref/BasicLit 取值编译期已知长度（-1 = 未知；代码生成原生落格用，ExprCheck 回填）
         int slot = -1;                       // Local/Param/LoopLocal/InitLocal 时语句格槽号（绑定期分配，Codegen 用）
         int valueSlot = -1;                  // valueBinding 为 Local 系时的来源槽号
     };

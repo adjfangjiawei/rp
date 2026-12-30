@@ -85,10 +85,11 @@ CASES = {
         'void work(){ long long n=2000000; GI=0LL; while(n>0){ n-=1; GI=std::get<long long>(GI)+1; } }\n'
         'int main(){\n work();\n std::printf("%lld\\n",std::get<long long>(GI)); return 0;}\n',
     ),
-    # len() 循环：s 按奇偶在两种长度间覆写，每轮 c+=len(s)（静态 string 长度直取字段 5；
-    # C++ 侧 s 为 StrT 胖指针，覆写仅换指针+长度，与 RP 字面量赋值零拷贝逐项镜像）
+    # len() 循环：s 按奇偶在两种长度间覆写，每轮 c+=len(s)。长度运行期决定后原生格无长度
+    # 来源（第 8 篇编译期长度纪律），s 取 string/bytes 并集走动态格，len 仍为运行期读取，
+    # 与 C++ 侧 StrT 胖指针长度字段逐项镜像
     "len_loop": (
-        's="abcdefghij"\nn=2000000\nc=0\nwhile n>0{\nif n%2==0{\ns="abcdefghij"\n}else{\ns="abcde"\n}\nc↑len(s)\nn↓\n}\nprint c\n',
+        's=bytes("abcde")\nn=2000000\nc=0\nwhile n>0{\nif n%2==0{\ns="abcdefghij"\n}else{\ns=bytes("abcde")\n}\nc↑len(s)\nn↓\n}\nprint c\n',
         '#include <cstdio>\nstruct StrT{const char*p; unsigned long long n;};\nStrT GS; long long GN, GC;\nint main(){\n GS={"abcdefghij",10}; GN=2000000; GC=0;\n while(GN>0){ if(GN%2==0) GS={"abcdefghij",10}; else GS={"abcde",5}; GC+=(long long)GS.n; GN-=1; }\n std::printf("%lld\\n",GC); return 0;}\n',
         '#include <variant>\n#include <cstdio>\nstruct StrT{const char*p; unsigned long long n;};\nstd::variant<long long,StrT> GS4;\nlong long GN, GC;\nint main(){\n GS4=StrT{"abcdefghij",10}; GN=2000000; GC=0;\n while(GN>0){ if(GN%2==0) GS4=StrT{"abcdefghij",10}; else GS4=StrT{"abcde",5}; GC+=(long long)std::get<StrT>(GS4).n; GN-=1; }\n std::printf("%lld\\n",GC); return 0;}\n',
     ),

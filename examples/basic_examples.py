@@ -1,7 +1,7 @@
 """基本字面量例子（第 2 篇子集）：整数/浮点/字符串/字节字面量、字面量转换、
-范围检查与拒绝形态。值单元用 ctypes 直读 .so 全局单元的 %rp.Value 格断言
-（格布局：i64 标签, i64 整低, i64 整高, double, ptr, i64 长；标签 0=none,1=false,
-2=true,3=整数,4=浮点,5=字符串,6=字节）。
+范围检查与拒绝形态。值单元用 ctypes 直读 .so 全局单元的存储形态断言
+（02 篇：静态单类型变量只存值本身——原生标量/字符串二元组/字节四元组按符号
+尺寸解读；并集变量仍是 %rp.Value 格，按标签字段解读）。尺寸由 nm -S 给出。
 
 用法：python3 examples/basic_examples.py
 构建产物默认取仓库根目录下 build/bin/rpc，可用环境变量 RP_RPC 覆盖。
@@ -51,9 +51,52 @@ def nm_symbols(path):
     return [line.split()[-1] for line in p.stdout.splitlines() if line.split()]
 
 
-def read_cell(lib, sym):
+def nm_sizes(path):
+    p = subprocess.run(['nm', '-D', '-S', str(path)], capture_output=True, text=True)
+    sizes = {}
+    for line in p.stdout.splitlines():
+        parts = line.split()
+        if len(parts) == 4:
+            try:
+                sizes[parts[3]] = int(parts[1], 16)
+            except ValueError:
+                pass
+    return sizes
+
+
+def _signed(raw, bits):
+    v = int.from_bytes(raw, 'little')
+    return v - (1 << bits) if v >= (1 << (bits - 1)) else v
+
+
+def read_cell(lib, sym, sizes):
+    # 按存储尺寸解读：1=bool/none 原生字节，4/8/16=原生标量，24=string{ptr,len,kind}，
+    # 32=bytes{ptr,off,len,own}，48=并集变量的 %rp.Value 格（标签字段布局）。
+    size = sizes.get(sym, 48)
     addr = ctypes.addressof(ctypes.c_ubyte.in_dll(lib, sym))
-    data = ctypes.string_at(addr, 48)
+    data = ctypes.string_at(addr, size)
+    if size == 1:
+        return {'tag': 0, 'byte': data[0], 'int': data[0], 'float': 0.0, 'text': b''}
+    if size == 24:
+        ptr = int.from_bytes(data[0:8], 'little')
+        length = int.from_bytes(data[8:16], 'little')
+        text = ctypes.string_at(ptr, length) if length else b''
+        return {'tag': 5, 'byte': 0, 'int': 0, 'float': 0.0, 'text': text}
+    if size == 32:
+        ptr = int.from_bytes(data[0:8], 'little')
+        off = int.from_bytes(data[8:16], 'little')
+        length = int.from_bytes(data[16:24], 'little')
+        text = ctypes.string_at(ptr + off, length) if length else b''
+        return {'tag': 6, 'byte': 0, 'int': 0, 'float': 0.0, 'text': text}
+    if size == 16:
+        return {'tag': 3, 'byte': 0, 'int': _signed(data, 128), 'float': 0.0, 'text': b''}
+    if size == 8:
+        return {'tag': 3, 'byte': 0, 'int': _signed(data, 64),
+                'float': struct.unpack('<d', data)[0], 'text': b''}
+    if size == 4:
+        return {'tag': 3, 'byte': 0, 'int': _signed(data, 32),
+                'float': struct.unpack('<f', data)[0], 'text': b''}
+    # 48B 动态格（并集变量）：i64 标签, i64 整低, i64 整高, double, ptr, i64 长
     tag = int.from_bytes(data[0:8], 'little')
     lo = int.from_bytes(data[8:16], 'little')
     hi = int.from_bytes(data[16:24], 'little')
@@ -63,8 +106,8 @@ def read_cell(lib, sym):
     fval = struct.unpack_from('<d', data, 24)[0]
     ptr = int.from_bytes(data[32:40], 'little')
     length = int.from_bytes(data[40:48], 'little')
-    text = ctypes.string_at(ptr, length) if length else b''
-    return {'tag': tag, 'int': intval, 'float': fval, 'text': text}
+    text = ctypes.string_at(ptr, length) if length and tag in (5, 6) else b''
+    return {'tag': tag, 'byte': data[0], 'int': intval, 'float': fval, 'text': text}
 
 
 def so_case(name, files, args, verify):
@@ -76,7 +119,7 @@ def so_case(name, files, args, verify):
     if ok:
         try:
             lib = ctypes.CDLL(str(out))
-            ok, detail = verify(lib, nm_symbols(out))
+            ok, detail = verify(lib, nm_symbols(out), nm_sizes(out))
         except Exception as e:  # 符号缺失/读取失败即失败，不静默
             ok, detail = False, f'{type(e).__name__}: {e}'
     check(name, ok, detail)
@@ -87,17 +130,29 @@ def true_sym(scope, name):
 
 
 def expect_values(pairs):
-    # pairs: [(符号, 期望子集)]，子集键 tag/int/float/text
-    def verify(lib, syms):
+    # pairs: [(符号, 期望子集)]，子集键 tag/int/float/text。
+    # tag 只对动态格/字符串/字节格与 bool/none 原生字节断言（原生标量无标签，
+    # 由 int/float 值键断言）；bool/none 原生字节：true=1，其余（false/none）=0。
+    def verify(lib, syms, sizes):
         bad = []
         for sym, want in pairs:
             if sym not in syms:
                 bad.append(f'缺符号 {sym}')
                 continue
-            got = read_cell(lib, sym)
+            got = read_cell(lib, sym, sizes)
+            size = sizes.get(sym, 48)
             for key, expected in want.items():
+                if key == 'tag':
+                    if size in (4, 8, 16):
+                        continue
+                    if size == 1:
+                        if got['byte'] != (1 if expected == 2 else 0):
+                            bad.append(f"{sym}.byte={got['byte']} 期望 tag={expected}")
+                    elif got[key] != expected:
+                        bad.append(f"{sym}.{key}={got[key]!r} 期望 {expected!r}")
+                    continue
                 if got[key] != expected:
-                    bad.append(f'{sym}.{key}={got[key]!r} 期望 {expected!r}')
+                    bad.append(f"{sym}.{key}={got[key]!r} 期望 {expected!r}")
         return (not bad), '; '.join(bad) if bad else 'cells ok'
     return verify
 

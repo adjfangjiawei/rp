@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <map>
+#include <optional>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -2716,6 +2717,18 @@ apply:
             return k == VarBinding::Local || k == VarBinding::LoopLocal || k == VarBinding::InitLocal || k == VarBinding::Param;
         }
 
+        // 格存储种类（02 篇：每个程序点变量只有编译期可能类型集，运行期只有值本身）：
+        // 静态单类型格/参数按原生类型声明与传递，不带运行期类型信息；并集值只在 overhead
+        // 允许的那一步（print/type()/模板选份/守卫求值/转出容器读出等）才物化 %rp.Value。
+        // %rp.Value 仅是并集流经中间步时的载体，不是单类型值的表示。
+        enum class CellKind : int { Dyn = 0, I64 = 1, F64 = 2, Bool = 3, Str = 4, None = 5, I32 = 6, I128 = 7, F32 = 8, Bytes = 9, Tuple = 10 };
+
+        struct TypeParseInfo {
+            std::string cat = "other";  // none/bool/string/bytes/tuple/int/float/other
+            int bits = 64;
+            bool big = false;
+        };
+
         struct Emitter {
             const System* sys = nullptr;
             const ParsedFile* pf = nullptr;   // 当前表达式归属文件（默认值切换用）
@@ -2725,6 +2738,57 @@ apply:
             int counter = 0;
             int labelCtr = 0;
             std::vector<std::string> slotPtr; // 槽号 -> 指针 SSA 名（%sN / 输出参数的入参 ptr）
+            struct TupleShape {
+                std::string llvmTy;
+                std::vector<std::string> elemTypes;
+                std::vector<std::string> elemTys;
+                bool empty() const { return llvmTy.empty(); }
+            };
+            struct CellInfo {
+                CellKind kind = CellKind::Dyn;
+                std::string typeName;   // 单类型名（Dyn 时空）
+                TupleShape shape;       // kind==Tuple 时有效
+                bool native() const { return kind != CellKind::Dyn; }
+            };
+            std::unordered_map<std::string, CellInfo> cellInfoBySym;   // 全局格符号（去 $k 份后缀）-> 存储信息
+            std::unordered_map<std::string, CellInfo> slotInfoByKey;   // file:enc:slot -> 存储信息
+            std::vector<CellInfo> curSlotInfo;                         // 当前函数槽号 -> 存储信息（beginFunc 定）
+            struct FnSig {
+                std::vector<CellKind> inKinds;
+                std::vector<std::string> inTypes;
+                std::vector<TupleShape> inShapes;
+                std::vector<CellKind> outKinds;
+                std::vector<std::string> outTypes;
+                std::vector<TupleShape> outShapes;
+            };
+            std::unordered_map<long long, FnSig> fnSigByKey;           // (fid<<32)|fi -> 签名
+            std::unordered_map<std::string, FnSig> fnSigBySym;         // 函数符号 -> 签名
+            // 表达式值：静态单类型时为原生 LLVM 值（无 tag），并集/动态边界时才是 %rp.Value。
+            // aux：string 所有权（0=字面量/共享 1=堆引用计数 2=变量自有存储 3=参数借入）/ bytes own
+            // （0=借入 1=堆自有）；未知 -1。%rp.Str 只存指针（第 8 篇）：长度不入格，
+            // 由 lenVal 携带（常量文本 = 编译期已知长度，SSA = 动态值字段5），ExprCheck 注解兜底。
+            struct TVal {
+                CellKind kind = CellKind::Dyn;
+                std::string typeName;
+                std::string ty = "%rp.Value";
+                std::string v = "zeroinitializer";
+                TupleShape shape;
+                int aux = -1;
+                std::string lenVal;
+                bool isDyn() const { return kind == CellKind::Dyn; }
+            };
+            std::unordered_set<std::string> freshTypedStr;
+            std::unordered_set<std::string> freshTypedBytes;
+            // 原生字符串格事实（流敏感，分支/循环汇合时合并不一致即失效）：
+            // cellProv：格 ptr -> 当前所有权类（0 静态/借入 1 堆 2 自有存储 3 参数借入）；
+            // cellLen：格 ptr -> 编译期已知长度。跨函数读全局格无事实（aux=-1，逃逸时按长度转堆副本）。
+            std::unordered_map<std::string, int> cellProv;
+            std::unordered_map<std::string, long long> cellLen;
+            // 临时元组 SSA -> 各元素 (aux, lenVal)：buildTupleT 与 Dyn 元组转换时登记
+            std::unordered_map<std::string, std::vector<std::pair<int, std::string>>> tupleElemFacts;
+            bool kindsComputed = false;
+            std::vector<CellInfo> lastCallOutInfos;
+            std::vector<std::string> lastCallOutPtrs;
             std::unordered_map<long long, std::string> symCache;
             // 数值打包值的载荷出处（packed SSA 名 -> (lo,hi) / double SSA 名）：落格窄存储用。
             // 只写 tag 与载荷字段，其余字段按 tag 分派永不读（既存字段残留无害），
@@ -2800,6 +2864,1334 @@ apply:
                     return slotPtr[(size_t)slot];
                 return "%scr";
             }
+
+            // ---- 原生值辅助（静态单类型：只有值本身；并集才物化 %rp.Value）----
+            static TypeParseInfo parseTypeLite(const std::string& rawIn) {
+                TypeParseInfo ti;
+                std::string s2 = rawIn;
+                if (s2 == "int") s2 = "int-64";
+                if (s2 == "float" || s2 == "double") s2 = "float-64";
+                if (s2 == "none") { ti.cat = "none"; return ti; }
+                if (s2 == "bool") { ti.cat = "bool"; return ti; }
+                if (s2 == "string") { ti.cat = "string"; return ti; }
+                if (s2 == "bytes") { ti.cat = "bytes"; return ti; }
+                if (s2 == "tuple") { ti.cat = "tuple"; return ti; }
+                std::string t = s2;
+                if (t.rfind("hex-", 0) == 0) t.erase(0, 4);
+                else if (t.rfind("binary-", 0) == 0) t.erase(0, 7);
+                else if (t.rfind("base-", 0) == 0) {
+                    const size_t d = t.find('-', 5);
+                    if (d != std::string::npos) t.erase(0, d + 1);
+                }
+                const auto eat = [&](const char* w) {
+                    const size_t n = std::string(w).size();
+                    if (t.rfind(w, 0) == 0) { t.erase(0, n); return true; }
+                    return false;
+                };
+                if (eat("bigint")) { ti.cat = "int"; ti.big = true; }
+                else if (eat("bigfloat")) { ti.cat = "float"; ti.big = true; }
+                else if (eat("int")) ti.cat = "int";
+                else if (eat("float")) ti.cat = "float";
+                else return ti;
+                if (!t.empty() && t[0] == '-') {
+                    const std::string num = t.substr(1);
+                    if (!num.empty() && num.find_first_not_of("0123456789") == std::string::npos)
+                        ti.bits = std::atoi(num.c_str());
+                }
+                return ti;
+            }
+            static std::string normalizeTypeName(const std::string& name) {
+                if (name == "int") return "int-64";
+                if (name == "float" || name == "double") return "float-64";
+                return name;
+            }
+            static int tyBits(const std::string& ty) {
+                if (ty == "i1") return 1;
+                if (ty == "i8") return 8;
+                if (ty == "i32" || ty == "float") return 32;
+                if (ty == "i64" || ty == "double") return 64;
+                if (ty == "i128") return 128;
+                if (ty == "half") return 16;
+                return 0;
+            }
+            static bool isFloatTyStr(const std::string& ty) { return ty == "double" || ty == "float" || ty == "half"; }
+            static std::string llvmTyForType(const std::string& name, const TupleShape& shape) {
+                const TypeParseInfo ti = parseTypeLite(name);
+                if (ti.cat == "none") return "i8";
+                if (ti.cat == "bool") return "i1";
+                if (ti.cat == "string") return "%rp.Str";
+                if (ti.cat == "bytes") return "%rp.Bytes";
+                if (ti.cat == "tuple") return shape.empty() ? "%rp.Value" : shape.llvmTy;
+                if (ti.cat == "int") return ti.bits <= 32 ? "i32" : ti.bits <= 64 ? "i64" : "i128";
+                if (ti.cat == "float") return ti.bits == 32 && !ti.big ? "float" : "double";
+                return "%rp.Value";
+            }
+            static CellKind kindForType(const std::string& name) {
+                const TypeParseInfo ti = parseTypeLite(name);
+                if (ti.cat == "none") return CellKind::None;
+                if (ti.cat == "bool") return CellKind::Bool;
+                if (ti.cat == "string") return CellKind::Str;
+                if (ti.cat == "bytes") return CellKind::Bytes;
+                if (ti.cat == "tuple") return CellKind::Tuple;
+                if (ti.cat == "int") return ti.bits <= 32 ? CellKind::I32 : ti.bits <= 64 ? CellKind::I64 : CellKind::I128;
+                if (ti.cat == "float") return ti.bits == 32 && !ti.big ? CellKind::F32 : CellKind::F64;
+                return CellKind::Dyn;
+            }
+            static bool representableType(const std::string& name) {
+                return parseTypeLite(name).cat != "other";
+            }
+            static TupleShape shapeFromElemTypes(const std::vector<std::string>& elemTypes, bool& ok) {
+                TupleShape sh;
+                ok = !elemTypes.empty() && elemTypes.size() <= 64;
+                if (!ok) return sh;
+                sh.elemTypes = elemTypes;
+                std::string ty = "{ ";
+                for (size_t i = 0; i < elemTypes.size(); ++i) {
+                    const TypeParseInfo ti = parseTypeLite(elemTypes[i]);
+                    if (ti.cat == "tuple" || ti.cat == "other") { ok = false; return TupleShape{}; }
+                    const std::string et = llvmTyForType(elemTypes[i], TupleShape{});
+                    sh.elemTys.push_back(et);
+                    if (i) ty += ", ";
+                    ty += et;
+                }
+                ty += " }";
+                sh.llvmTy = ty;
+                return sh;
+            }
+            CellInfo infoForType(const std::string& nameIn) {
+                CellInfo info;
+                const std::string name = normalizeTypeName(nameIn);
+                const TypeParseInfo ti = parseTypeLite(name);
+                if (ti.cat == "other" || ti.cat == "tuple") return info;
+                info.kind = kindForType(name);
+                info.typeName = name;
+                return info;
+            }
+            CellInfo tupleInfo(const TupleShape& sh) {
+                CellInfo info;
+                if (sh.empty()) return info;
+                info.kind = CellKind::Tuple;
+                info.typeName = "tuple";
+                info.shape = sh;
+                return info;
+            }
+            std::string tyForInfo(const CellInfo& info) {
+                if (info.kind == CellKind::Dyn) return "%rp.Value";
+                if (info.kind == CellKind::Tuple) return info.shape.llvmTy;
+                return llvmTyForType(info.typeName, TupleShape{});
+            }
+            std::string zeroTextForInfo(const CellInfo& info) {
+                switch (info.kind) {
+                    case CellKind::None: return "0";
+                    case CellKind::Bool: return "false";
+                    case CellKind::I32: case CellKind::I64: case CellKind::I128: return "0";
+                    case CellKind::F32: case CellKind::F64: return "0.000000e+00";
+                    case CellKind::Str: return "{ ptr null }";
+                    case CellKind::Bytes: return "{ ptr null, i64 0, i64 0, i64 0 }";
+                    default: return "zeroinitializer";
+                }
+            }
+            TVal makeDynT(const std::string& v) {
+                TVal t; t.kind = CellKind::Dyn; t.ty = "%rp.Value"; t.v = v; return t;
+            }
+            TVal makeNativeT(const CellInfo& info, const std::string& v, int aux = -1) {
+                TVal t; t.kind = info.kind; t.typeName = info.typeName; t.ty = tyForInfo(info); t.v = v; t.shape = info.shape; t.aux = aux; return t;
+            }
+            TVal makeNoneT() { return makeNativeT(infoForType("none"), "0", 0); }
+            TVal makeBoolT(const std::string& v) { return makeNativeT(infoForType("bool"), v); }
+            std::string extractField(const std::string& ty, const std::string& v, int idx) {
+                const std::string t = fresh();
+                line(t + " = extractvalue " + ty + " " + v + ", " + std::to_string(idx));
+                return t;
+            }
+            std::string dynField(const std::string& d, int idx) { return extractField("%rp.Value", d, idx); }
+            std::string dynI128Of(const std::string& d) {
+                const std::string lo = dynField(d, 1), hi = dynField(d, 2);
+                const std::string hx = fresh(), hs = fresh(), lx = fresh(), r = fresh();
+                line(hx + " = zext i64 " + hi + " to i128");
+                line(hs + " = shl i128 " + hx + ", 64");
+                line(lx + " = zext i64 " + lo + " to i128");
+                line(r + " = or i128 " + hs + ", " + lx);
+                return r;
+            }
+            std::string castIntTo(const std::string& v, const std::string& fromTy, const std::string& toTy) {
+                if (fromTy == toTy) return v;
+                const std::string t = fresh();
+                if (tyBits(toTy) > tyBits(fromTy)) line(t + " = sext " + fromTy + " " + v + " to " + toTy);
+                else line(t + " = trunc " + fromTy + " " + v + " to " + toTy);
+                return t;
+            }
+            std::string castFloatTo(const std::string& v, const std::string& fromTy, const std::string& toTy) {
+                if (fromTy == toTy) return v;
+                const std::string t = fresh();
+                if (tyBits(toTy) > tyBits(fromTy)) line(t + " = fpext " + fromTy + " " + v + " to " + toTy);
+                else line(t + " = fptrunc " + fromTy + " " + v + " to " + toTy);
+                return t;
+            }
+            TVal makeStrFromParts(const std::string& p, const std::string& lenVal, int aux) {
+                const std::string t0 = fresh();
+                line(t0 + " = insertvalue %rp.Str zeroinitializer, ptr " + p + ", 0");
+                TVal t = makeNativeT(infoForType("string"), t0, aux);
+                t.lenVal = lenVal;
+                return t;
+            }
+            // 表达式编译期已知字符串长度（ExprCheck 注解），-1 = 未知
+            long long exprStrLen(int idx) const {
+                if (!pf || idx < 0 || idx >= (int)pf->exprs.size()) return -1;
+                return pf->exprs[(size_t)idx].strLen;
+            }
+            // lenVal 文本是否为非负整数常量（编译期长度）
+            static bool parseConstLen(const std::string& t, long long& out) {
+                if (t.empty() || t.find_first_not_of("0123456789") != std::string::npos) return false;
+                try { out = std::stoll(t); } catch (...) { return false; }
+                return true;
+            }
+            int provOf(const std::string& ptr) const {
+                const auto it = cellProv.find(ptr);
+                return it == cellProv.end() ? -1 : it->second;
+            }
+            // 格长度事实：运行期长度文本为常量优先，其次表达式编译期注解，最后失效
+            void setCellLen(const std::string& ptr, const std::string& lenText, int valExpr) {
+                long long cl = -1;
+                if (parseConstLen(lenText, cl)) { cellLen[ptr] = cl; return; }
+                if (valExpr >= 0) {
+                    const long long L = exprStrLen(valExpr);
+                    if (L >= 0) { cellLen[ptr] = L; return; }
+                }
+                cellLen.erase(ptr);
+            }
+            struct CellFacts {
+                std::unordered_map<std::string, int> prov;
+                std::unordered_map<std::string, long long> len;
+            };
+            CellFacts snapFacts() const { return CellFacts{cellProv, cellLen}; }
+            void restoreFacts(const CellFacts& f) {
+                cellProv = f.prov;
+                cellLen = f.len;
+            }
+            static void mergeFactMaps(auto& a, const auto& b) {
+                for (auto it = a.begin(); it != a.end();) {
+                    const auto jt = b.find(it->first);
+                    if (jt == b.end() || jt->second != it->second) it = a.erase(it);
+                    else ++it;
+                }
+            }
+            // 分支汇合：两侧一致才保留（与编译期长度的汇合纪律一致）
+            CellFacts mergeFacts(CellFacts a, const CellFacts& b) {
+                mergeFactMaps(a.prov, b.prov);
+                mergeFactMaps(a.len, b.len);
+                return a;
+            }
+            TVal makeBytesFromParts(const std::string& p, const std::string& off, const std::string& len, const std::string& ownText, int aux) {
+                const std::string t0 = fresh(), t1 = fresh(), t2 = fresh(), t3 = fresh();
+                line(t0 + " = insertvalue %rp.Bytes zeroinitializer, ptr " + p + ", 0");
+                line(t1 + " = insertvalue %rp.Bytes " + t0 + ", i64 " + off + ", 1");
+                line(t2 + " = insertvalue %rp.Bytes " + t1 + ", i64 " + len + ", 2");
+                line(t3 + " = insertvalue %rp.Bytes " + t2 + ", i64 " + ownText + ", 3");
+                return makeNativeT(infoForType("bytes"), t3, aux);
+            }
+            TVal tupleElemTVal(const TVal& t, const TupleShape& sh, size_t i) {
+                const std::string ev = extractField(t.ty, t.v, (int)i);
+                TVal r = makeNativeT(infoForType(sh.elemTypes[i]), ev);
+                const auto it = tupleElemFacts.find(t.v);
+                if (it != tupleElemFacts.end() && i < it->second.size()) {
+                    r.aux = it->second[i].first;
+                    r.lenVal = it->second[i].second;
+                }
+                return r;
+            }
+            TVal buildTupleT(const std::vector<TVal>& elems, const TupleShape& sh) {
+                std::string cur = "zeroinitializer";
+                for (size_t i = 0; i < elems.size(); ++i) {
+                    const std::string nt = fresh();
+                    line(nt + " = insertvalue " + sh.llvmTy + " " + cur + ", " + sh.elemTys[i] + " " + elems[i].v + ", " + std::to_string(i));
+                    cur = nt;
+                }
+                {
+                    std::vector<std::pair<int, std::string>> facts;
+                    for (const TVal& el : elems) facts.emplace_back(el.aux, el.lenVal);
+                    tupleElemFacts[cur] = std::move(facts);
+                }
+                return makeNativeT(tupleInfo(sh), cur);
+            }
+            void nativeStrIncrefPtr(const std::string& p) {
+                const std::string hp = fresh(), cnt = fresh(), nn = fresh();
+                line(hp + " = getelementptr inbounds i8, ptr " + p + ", i64 -8");
+                line(cnt + " = load i64, ptr " + hp);
+                line(nn + " = add i64 " + cnt + ", 1");
+                line("store i64 " + nn + ", ptr " + hp);
+            }
+            void nativeStrDecrefPtrVal(const std::string& p) {
+                const std::string hp = fresh(), cnt = fresh(), nn = fresh(), is0 = fresh();
+                const std::string Lfree = freshLabel(), Ldone = freshLabel();
+                line(hp + " = getelementptr inbounds i8, ptr " + p + ", i64 -8");
+                line(cnt + " = load i64, ptr " + hp);
+                line(nn + " = sub i64 " + cnt + ", 1");
+                line("store i64 " + nn + ", ptr " + hp);
+                line(is0 + " = icmp eq i64 " + nn + ", 0");
+                brIf(is0, Lfree, Ldone);
+                block(Lfree);
+                line("call void @free(ptr " + hp + ")");
+                br(Ldone);
+                block(Ldone);
+            }
+            void nativeStrIncrefPtrChecked(const std::string& p) {
+                const std::string nz = fresh();
+                line(nz + " = icmp ne ptr " + p + ", null");
+                const std::string Ldo = freshLabel(), Ldone = freshLabel();
+                brIf(nz, Ldo, Ldone);
+                block(Ldo);
+                nativeStrIncrefPtr(p);
+                br(Ldone);
+                block(Ldone);
+            }
+            void nativeStrDecrefPtrValChecked(const std::string& p) {
+                const std::string nz = fresh();
+                line(nz + " = icmp ne ptr " + p + ", null");
+                const std::string Ldo = freshLabel(), Ldone = freshLabel();
+                brIf(nz, Ldo, Ldone);
+                block(Ldo);
+                nativeStrDecrefPtrVal(p);
+                br(Ldone);
+                block(Ldone);
+            }
+            // 覆写原生字符串格：仅当格事实为堆所有权（1）才递减旧值；未知事实漏放不误放
+            void nativeStrDecrefOld(const std::string& ptr) {
+                if (provOf(ptr) != 1) return;
+                const TVal old = loadTyped(ptr, infoForType("string"));
+                const std::string p = extractField("%rp.Str", old.v, 0);
+                nativeStrDecrefPtrValChecked(p);
+            }
+            void freeOldBytes(const std::string& ptr) {
+                const TVal old = loadTyped(ptr, infoForType("bytes"));
+                const std::string own = extractField("%rp.Bytes", old.v, 3);
+                const std::string c1 = fresh();
+                line(c1 + " = icmp eq i64 " + own + ", 1");
+                const std::string Ldo = freshLabel(), Ldone = freshLabel();
+                brIf(c1, Ldo, Ldone);
+                block(Ldo);
+                const std::string p = extractField("%rp.Bytes", old.v, 0);
+                line("call void @free(ptr " + p + ")");
+                br(Ldone);
+                block(Ldone);
+            }
+            TVal copyBytesNative(const TVal& t) {
+                const std::string p = extractField("%rp.Bytes", t.v, 0);
+                const std::string off = extractField("%rp.Bytes", t.v, 1);
+                const std::string len = extractField("%rp.Bytes", t.v, 2);
+                const std::string nb = fresh();
+                line(nb + " = call ptr @malloc(i64 " + len + ")");
+                const std::string nz = fresh(), Lmv = freshLabel(), Lend = freshLabel();
+                line(nz + " = icmp ne i64 " + len + ", 0");
+                brIf(nz, Lmv, Lend);
+                block(Lmv);
+                line("call ptr @memcpy(ptr " + nb + ", ptr " + p + ", i64 " + len + ")");
+                br(Lend);
+                block(Lend);
+                TVal r = makeBytesFromParts(nb, off, len, "1", 1);
+                freshTypedBytes.insert(r.v);
+                return r;
+            }
+            TVal heapCopyStringNative(const TVal& t) {
+                const std::string p = extractField("%rp.Str", t.v, 0);
+                const std::string len = t.lenVal.empty() ? "0" : t.lenVal;
+                const std::string sz = fresh(), base = fresh(), bufp = fresh();
+                line(sz + " = add i64 " + len + ", 8");
+                line(base + " = call ptr @malloc(i64 " + sz + ")");
+                line("store i64 1, ptr " + base);
+                line(bufp + " = getelementptr inbounds i8, ptr " + base + ", i64 8");
+                const std::string nz = fresh(), Lmv = freshLabel(), Lend = freshLabel();
+                line(nz + " = icmp ne i64 " + len + ", 0");
+                brIf(nz, Lmv, Lend);
+                block(Lmv);
+                line("call ptr @memcpy(ptr " + bufp + ", ptr " + p + ", i64 " + len + ")");
+                br(Lend);
+                block(Lend);
+                TVal r = makeStrFromParts(bufp, len, 1);
+                freshTypedStr.insert(r.v);
+                return r;
+            }
+            TVal escapeCopyNative(TVal t) {
+                if (t.isDyn()) return t;
+                if (t.kind == CellKind::Str) {
+                    // 所有权类静态已知（格事实/构造点登记）：堆所有权增引用直存，静态字面量借用直存，
+                    // 其余（自有存储 2 / 参数借入 3 / 未知 -1）一律转堆副本（须 lenVal 可得：
+                    // 注解/格事实/Dyn 字段5 由调用方填充）。
+                    if (t.aux == 1) {
+                        if (!freshTypedStr.count(t.v)) nativeStrIncrefPtrChecked(extractField("%rp.Str", t.v, 0));
+                        return t;
+                    }
+                    if (t.aux == 0) return t;
+                    return heapCopyStringNative(t);
+                }
+                if (t.kind == CellKind::Bytes) {
+                    if (freshTypedBytes.count(t.v)) return t;
+                    return copyBytesNative(t);
+                }
+                if (t.kind == CellKind::Tuple) {
+                    std::vector<TVal> elems;
+                    for (size_t i = 0; i < t.shape.elemTypes.size(); ++i)
+                        elems.push_back(escapeCopyNative(tupleElemTVal(t, t.shape, i)));
+                    return buildTupleT(elems, t.shape);
+                }
+                return t;
+            }
+            std::string packToDyn(const TVal& tIn, bool escape) {
+                TVal t = tIn;
+                if (t.isDyn()) return t.v;
+                if (escape) t = escapeCopyNative(t);
+                switch (t.kind) {
+                    case CellKind::None: return "zeroinitializer";
+                    case CellKind::Bool: {
+                        if (t.v == "true") return tagConst(2);
+                        if (t.v == "false") return tagConst(1);
+                        const std::string tg = fresh(), v1 = fresh();
+                        line(tg + " = select i1 " + t.v + ", i64 2, i64 1");
+                        line(v1 + " = insertvalue %rp.Value zeroinitializer, i64 " + tg + ", 0");
+                        return v1;
+                    }
+                    case CellKind::I32: {
+                        const std::string x = castIntTo(t.v, "i32", "i64");
+                        return packInt64(x);
+                    }
+                    case CellKind::I64: return packInt64(t.v);
+                    case CellKind::I128: return packInt128(t.v);
+                    case CellKind::F32: case CellKind::F64: {
+                        std::string d = t.v;
+                        if (t.ty == "float") {
+                            d = fresh();
+                            line(d + " = fpext float " + t.v + " to double");
+                        }
+                        const std::string t0 = fresh(), t1 = fresh();
+                        line(t0 + " = insertvalue %rp.Value zeroinitializer, i64 4, 0");
+                        line(t1 + " = insertvalue %rp.Value " + t0 + ", double " + d + ", 3");
+                        floatDblOf[t1] = d;
+                        return t1;
+                    }
+                    case CellKind::Str: {
+                        const std::string p = extractField("%rp.Str", t.v, 0);
+                        const std::string len = t.lenVal.empty() ? "0" : t.lenVal;
+                        const std::string k = t.aux == 1 ? "1" : t.aux == 2 ? "2" : "0";
+                        const std::string t0 = fresh(), t1 = fresh(), t2 = fresh(), t3 = fresh();
+                        line(t0 + " = insertvalue %rp.Value zeroinitializer, i64 5, 0");
+                        line(t1 + " = insertvalue %rp.Value " + t0 + ", i64 " + k + ", 2");
+                        line(t2 + " = insertvalue %rp.Value " + t1 + ", ptr " + p + ", 4");
+                        line(t3 + " = insertvalue %rp.Value " + t2 + ", i64 " + len + ", 5");
+                        if (freshTypedStr.count(t.v)) freshStr.insert(t3);
+                        return t3;
+                    }
+                    case CellKind::Bytes: {
+                        const std::string p = extractField("%rp.Bytes", t.v, 0);
+                        const std::string off = extractField("%rp.Bytes", t.v, 1);
+                        const std::string len = extractField("%rp.Bytes", t.v, 2);
+                        const std::string t0 = fresh(), t1 = fresh(), t3 = fresh();
+                        std::string t2;
+                        line(t0 + " = insertvalue %rp.Value zeroinitializer, i64 6, 0");
+                        line(t1 + " = insertvalue %rp.Value " + t0 + ", i64 " + off + ", 1");
+                        t2 = fresh();
+                        line(t2 + " = insertvalue %rp.Value " + t1 + ", ptr " + p + ", 4");
+                        line(t3 + " = insertvalue %rp.Value " + t2 + ", i64 " + len + ", 5");
+                        if (freshTypedBytes.count(t.v)) freshStr.insert(t3);
+                        return t3;
+                    }
+                    case CellKind::Tuple: {
+                        const size_t n = t.shape.elemTypes.size();
+                        const std::string arr = fresh();
+                        line(arr + " = alloca [" + std::to_string(n ? n : 1) + " x %rp.Value]");
+                        for (size_t i = 0; i < n; ++i) {
+                            TVal ev = tupleElemTVal(t, t.shape, i);
+                            const std::string ed = packToDyn(ev, escape);
+                            const std::string ep = fresh();
+                            line(ep + " = getelementptr inbounds %rp.Value, ptr " + arr + ", i64 " + std::to_string(i));
+                            line("store %rp.Value " + ed + ", ptr " + ep);
+                        }
+                        return callRt("pack", "ptr " + arr + ", i64 " + std::to_string(n));
+                    }
+                    default: return "zeroinitializer";
+                }
+            }
+            TVal fromDynToInfo(const TVal& t, const CellInfo& info) {
+                if (!t.isDyn()) return convertNativeToInfo(t, info);
+                if (info.kind == CellKind::Dyn) return t;
+                const std::string d = t.v;
+                const std::string ty = tyForInfo(info);
+                switch (info.kind) {
+                    case CellKind::None: return makeNativeT(info, "0", 0);
+                    case CellKind::Bool: {
+                        const std::string tg = dynField(d, 0), c = fresh();
+                        line(c + " = icmp eq i64 " + tg + ", 2");
+                        return makeNativeT(info, c);
+                    }
+                    case CellKind::I32: case CellKind::I64: case CellKind::I128: {
+                        const std::string v128 = dynI128Of(d);
+                        return makeNativeT(info, castIntTo(v128, "i128", ty));
+                    }
+                    case CellKind::F32: case CellKind::F64: {
+                        const std::string dv = dynField(d, 3);
+                        if (ty == "float") {
+                            const std::string f = fresh();
+                            line(f + " = fptrunc double " + dv + " to float");
+                            return makeNativeT(info, f);
+                        }
+                        return makeNativeT(info, dv);
+                    }
+                    case CellKind::Str: {
+                        const std::string p = dynField(d, 4), len = dynField(d, 5);
+                        return makeStrFromParts(p, len, -1);
+                    }
+                    case CellKind::Bytes: {
+                        const std::string p = dynField(d, 4), off = dynField(d, 1), len = dynField(d, 5);
+                        return makeBytesFromParts(p, off, len, "0", 0);
+                    }
+                    case CellKind::Tuple: {
+                        const std::string p = dynField(d, 4);
+                        std::string cur = "zeroinitializer";
+                        std::vector<std::pair<int, std::string>> facts;
+                        for (size_t i = 0; i < info.shape.elemTypes.size(); ++i) {
+                            const std::string ep = fresh(), ev = fresh();
+                            line(ep + " = getelementptr inbounds %rp.Value, ptr " + p + ", i64 " + std::to_string(i));
+                            line(ev + " = load %rp.Value, ptr " + ep);
+                            TVal et = fromDynToInfo(makeDynT(ev), infoForType(info.shape.elemTypes[i]));
+                            facts.emplace_back(et.aux, et.lenVal);
+                            const std::string nt = fresh();
+                            line(nt + " = insertvalue " + info.shape.llvmTy + " " + cur + ", " + et.ty + " " + et.v + ", " + std::to_string(i));
+                            cur = nt;
+                        }
+                        if (!facts.empty()) tupleElemFacts[cur] = std::move(facts);
+                        return makeNativeT(info, cur);
+                    }
+                    default: return t;
+                }
+            }
+            TVal convertNativeToInfo(const TVal& t, const CellInfo& info) {
+                if (info.kind == CellKind::Dyn) return makeDynT(packToDyn(t, false));
+                if (t.isDyn()) return fromDynToInfo(t, info);
+                const std::string ty = tyForInfo(info);
+                const TypeParseInfo tc = parseTypeLite(t.typeName), tg = parseTypeLite(info.typeName);
+                if (t.ty == ty && tc.cat == tg.cat) {
+                    TVal r = makeNativeT(info, t.v, t.aux);
+                    r.lenVal = t.lenVal;
+                    return r;
+                }
+                if (tg.cat == "int") {
+                    if (tc.cat == "int") return makeNativeT(info, castIntTo(t.v, t.ty, ty), t.aux);
+                    if (tc.cat == "float") {
+                        const std::string x = fresh();
+                        line(x + " = fptosi " + t.ty + " " + t.v + " to i128");
+                        return makeNativeT(info, castIntTo(x, "i128", ty));
+                    }
+                    if (tc.cat == "bool") {
+                        const std::string x = fresh();
+                        line(x + " = zext i1 " + t.v + " to " + ty);
+                        return makeNativeT(info, x);
+                    }
+                    if (tc.cat == "none") return makeNativeT(info, "0");
+                }
+                if (tg.cat == "float") {
+                    if (tc.cat == "int") {
+                        const std::string x = fresh();
+                        line(x + " = sitofp " + t.ty + " " + t.v + " to " + ty);
+                        return makeNativeT(info, x);
+                    }
+                    if (tc.cat == "float") return makeNativeT(info, castFloatTo(t.v, t.ty, ty));
+                    if (tc.cat == "bool") {
+                        const std::string x = fresh(), y = fresh();
+                        line(x + " = zext i1 " + t.v + " to i64");
+                        line(y + " = sitofp i64 " + x + " to " + ty);
+                        return makeNativeT(info, y);
+                    }
+                    if (tc.cat == "none") return makeNativeT(info, zeroTextForInfo(info));
+                }
+                if (tg.cat == "bool") {
+                    if (tc.cat == "int") {
+                        const std::string x = fresh();
+                        line(x + " = icmp ne " + t.ty + " " + t.v + ", 0");
+                        return makeNativeT(info, x);
+                    }
+                    if (tc.cat == "float") {
+                        const std::string x = fresh();
+                        line(x + " = fcmp une " + t.ty + " " + t.v + ", 0.000000e+00");
+                        return makeNativeT(info, x);
+                    }
+                    if (tc.cat == "none") return makeNativeT(info, "false");
+                }
+                if (tg.cat == "none") return makeNativeT(info, "0", 0);
+                return fromDynToInfo(makeDynT(packToDyn(t, false)), info);
+            }
+            std::optional<TVal> nativeView(const TVal& t, int exprIdx) {
+                if (!t.isDyn()) return t;
+                if (exprIdx >= 0 && pf && exprIdx < (int)pf->exprs.size()) {
+                    const std::vector<std::string>& ts = pf->exprs[(size_t)exprIdx].typeSet;
+                    if (ts.size() == 1 && ts[0] != "tuple") {
+                        CellInfo info = infoForType(ts[0]);
+                        if (info.native()) return fromDynToInfo(t, info);
+                    }
+                }
+                return std::nullopt;
+            }
+            std::string typedInt64Val(const TVal& t, int exprIdx) {
+                if (auto v = nativeView(t, exprIdx)) {
+                    if (parseTypeLite(v->typeName).cat == "int")
+                        return castIntTo(v->v, v->ty, "i64");
+                    if (v->kind == CellKind::Bool) {
+                        const std::string x = fresh();
+                        line(x + " = zext i1 " + v->v + " to i64");
+                        return x;
+                    }
+                    if (v->kind == CellKind::None) return "0";
+                }
+                return "";
+            }
+            bool strFieldsOf(const TVal& t, int exprIdx, std::string& p, std::string& len, std::string& knd) {
+                if (!t.isDyn() && t.kind == CellKind::Str) {
+                    p = extractField("%rp.Str", t.v, 0);
+                    len = t.lenVal;
+                    if (len.empty() && exprIdx >= 0) {
+                        const long long L = exprStrLen(exprIdx);
+                        if (L >= 0) len = std::to_string(L);
+                    }
+                    knd = "";
+                    return true;
+                }
+                if (t.isDyn() && exprIdx >= 0 && pf && exprIdx < (int)pf->exprs.size()) {
+                    const std::vector<std::string>& ts = pf->exprs[(size_t)exprIdx].typeSet;
+                    if (ts.size() == 1 && ts[0] == "string") {
+                        p = dynField(t.v, 4); len = dynField(t.v, 5); knd = dynField(t.v, 2);
+                        return true;
+                    }
+                }
+                return false;
+            }
+            bool bytesFieldsOf(const TVal& t, int exprIdx, std::string& p, std::string& off, std::string& len) {
+                if (!t.isDyn() && t.kind == CellKind::Bytes) {
+                    p = extractField("%rp.Bytes", t.v, 0);
+                    off = extractField("%rp.Bytes", t.v, 1);
+                    len = extractField("%rp.Bytes", t.v, 2);
+                    return true;
+                }
+                if (t.isDyn() && exprIdx >= 0 && pf && exprIdx < (int)pf->exprs.size()) {
+                    const std::vector<std::string>& ts = pf->exprs[(size_t)exprIdx].typeSet;
+                    if (ts.size() == 1 && ts[0] == "bytes") {
+                        p = dynField(t.v, 4); off = dynField(t.v, 1); len = dynField(t.v, 5);
+                        return true;
+                    }
+                }
+                return false;
+            }
+            TVal loadTyped(const std::string& ptr, const CellInfo& info) {
+                const std::string ty = tyForInfo(info);
+                const std::string t = fresh();
+                line(t + " = load " + ty + ", ptr " + ptr);
+                if (info.kind == CellKind::Str) {
+                    TVal r = makeNativeT(info, t, provOf(ptr));
+                    const auto lit = cellLen.find(ptr);
+                    if (lit != cellLen.end()) r.lenVal = std::to_string(lit->second);
+                    return r;
+                }
+                return makeNativeT(info, t);
+            }
+            CellInfo infoForPtr(const std::string& ptr) {
+                CellInfo info;
+                if (ptr.size() >= 3 && ptr[0] == '%' && (ptr[1] == 's' || ptr[1] == 'a')) {
+                    bool digits = true;
+                    for (size_t i = 2; i < ptr.size(); ++i) if (ptr[i] < '0' || ptr[i] > '9') digits = false;
+                    if (digits) {
+                        const int idx = std::stoi(ptr.substr(2));
+                        if (idx >= 0 && idx < (int)curSlotInfo.size()) return curSlotInfo[(size_t)idx];
+                    }
+                    return info;
+                }
+                if (!ptr.empty() && ptr[0] == '@') {
+                    std::string sym = ptr.substr(1);
+                    const size_t kp = sym.rfind("$k");
+                    if (kp != std::string::npos && kp + 2 < sym.size() &&
+                        sym.find_first_not_of("0123456789", kp + 2) == std::string::npos)
+                        sym = sym.substr(0, kp);
+                    const auto it = cellInfoBySym.find(sym);
+                    if (it != cellInfoBySym.end()) return it->second;
+                }
+                return info;
+            }
+            TVal copyForStoreNative(const TVal& t, const CellInfo& info) {
+                if (info.kind == CellKind::Dyn) return t;
+                TVal sv = convertNativeToInfo(t, info);
+                if (info.kind == CellKind::Str) return escapeCopyNative(sv);
+                if (info.kind == CellKind::Bytes) {
+                    if (freshTypedBytes.count(sv.v)) return sv;
+                    return copyBytesNative(sv);
+                }
+                if (info.kind == CellKind::Tuple) {
+                    std::vector<TVal> elems;
+                    for (size_t i = 0; i < info.shape.elemTypes.size(); ++i) {
+                        TVal ev = tupleElemTVal(sv, info.shape, i);
+                        elems.push_back(copyForStoreNative(ev, infoForType(info.shape.elemTypes[i])));
+                    }
+                    return buildTupleT(elems, info.shape);
+                }
+                return sv;
+            }
+            TVal storeTyped(const std::string& ptr, const TVal& val, const CellInfo& target, int valExpr = -1, bool borrow = false) {
+                const std::string ty = tyForInfo(target);
+                if (target.kind == CellKind::Dyn) {
+                    if (val.isDyn()) {
+                        storeTo(ptr, val.v, typeNeedsCopy(valExpr), valExpr);
+                        return val;
+                    }
+                    TVal sv = val;
+                    const bool freshB = freshTypedBytes.count(val.v) != 0;
+                    if ((val.kind == CellKind::Bytes || val.kind == CellKind::Tuple) && !borrow && !freshB)
+                        sv = escapeCopyNative(val);
+                    const std::string dv = packToDyn(sv, false);
+                    storeTo(ptr, dv, false, valExpr);
+                    return makeDynT(dv);
+                }
+                TVal sv = convertNativeToInfo(val, target);
+                if (target.kind == CellKind::Str) {
+                    // 长度走编译期（sv.lenVal；空时用表达式注解补齐），所有权走格事实 cellProv：
+                    // aux=2 自有存储拷贝（无 companion 时转堆副本兜底）、aux=1/0 直接存（堆增引用、
+                    // 静态借用），aux=-1/3 按格事实/运行时 kind 字段分派（源格恒已知时编译期定案）。
+                    const std::string p = extractField("%rp.Str", sv.v, 0);
+                    std::string len = sv.lenVal;
+                    if (len.empty() && valExpr >= 0) {
+                        const long long L = exprStrLen(valExpr);
+                        if (L >= 0) len = std::to_string(L);
+                    }
+                    if (len.empty()) len = "0";  // 末路兜底：len 执法已保证读出点编译期可知
+                    sv.lenVal = len;
+                    if (sv.aux == 2) {
+                        Comp comp;
+                        if (compOf(ptr, comp)) {
+                            nativeStrDecrefOld(ptr);
+                            const std::string buf = emitAcquireBuf(comp, len);
+                            const std::string nz = fresh(), Lmv = freshLabel(), Lend = freshLabel();
+                            line(nz + " = icmp ne i64 " + len + ", 0");
+                            brIf(nz, Lmv, Lend);
+                            block(Lmv);
+                            line("call ptr @memmove(ptr " + buf + ", ptr " + p + ", i64 " + len + ")");
+                            br(Lend);
+                            block(Lend);
+                            TVal nv = makeStrFromParts(buf, len, 2);
+                            line("store %rp.Str " + nv.v + ", ptr " + ptr);
+                            cellProv[ptr] = 2;
+                            setCellLen(ptr, len, valExpr);
+                            return nv;
+                        }
+                        TVal copiedAux2 = heapCopyStringNative(sv);
+                        nativeStrDecrefOld(ptr);
+                        line("store %rp.Str " + copiedAux2.v + ", ptr " + ptr);
+                        cellProv[ptr] = 1;
+                        setCellLen(ptr, len, valExpr);
+                        return copiedAux2;
+                    }
+                    if (sv.aux == 1) {
+                        if (!freshTypedStr.count(sv.v)) nativeStrIncrefPtrChecked(p);
+                        nativeStrDecrefOld(ptr);
+                        line("store %rp.Str " + sv.v + ", ptr " + ptr);
+                        cellProv[ptr] = 1;
+                        setCellLen(ptr, len, valExpr);
+
+                        return sv;
+                    }
+                    if (sv.aux == 0) {
+                        nativeStrDecrefOld(ptr);
+                        line("store %rp.Str " + sv.v + ", ptr " + ptr);
+                        cellProv[ptr] = 0;
+                        setCellLen(ptr, len, valExpr);
+
+                        return sv;
+                    }
+                    // aux=-1（Dyn/未知）或 3（参数借入）：源 kind 静态已知者直行；否则按运行时 kind 字段分派
+                    long long cl = -1;
+                    const bool hasConst = parseConstLen(len, cl);
+                    if (sv.aux == 3) {
+                        // 函数参数借入：指针直存不拷贝（长度由读出点注解补齐），覆写不递减源缓冲
+                        nativeStrDecrefOld(ptr);
+                        line("store %rp.Str " + sv.v + ", ptr " + ptr);
+                        cellProv[ptr] = 3;
+                        cellLen.erase(ptr);
+                        return sv;
+                    }
+                    if (sv.aux == -1 && !sv.isDyn()) {
+                        // 借入源：目标有 companion 时拷入自有存储，否则按堆副本存（逃逸）
+                        Comp comp;
+                        if (compOf(ptr, comp)) {
+                            nativeStrDecrefOld(ptr);
+                            const std::string buf = emitAcquireBuf(comp, len);
+                            const std::string nz = fresh(), Lmv = freshLabel(), LmvEnd = freshLabel();
+                            line(nz + " = icmp ne i64 " + len + ", 0");
+                            brIf(nz, Lmv, LmvEnd);
+                            block(Lmv);
+                            line("call ptr @memmove(ptr " + buf + ", ptr " + p + ", i64 " + len + ")");
+                            br(LmvEnd);
+                            block(LmvEnd);
+                            TVal nv = makeStrFromParts(buf, len, 2);
+                            line("store %rp.Str " + nv.v + ", ptr " + ptr);
+                            cellProv[ptr] = 2;
+                            setCellLen(ptr, len, valExpr);
+                            return nv;
+                        }
+                        TVal copiedB = heapCopyStringNative(sv);
+                        nativeStrDecrefOld(ptr);
+                        line("store %rp.Str " + copiedB.v + ", ptr " + ptr);
+                        cellProv[ptr] = 1;
+                        setCellLen(ptr, len, valExpr);
+                        return copiedB;
+                    }
+                    // Dyn 运行期 kind 分派（字段2：1 堆 / 2 自有存储 / 其它静态）：2 拷贝入缓冲或转堆，
+                    // 1 增引用直存，其余直存；汇合后格事实失效
+                    const std::string k = dynField(sv.v, 2);
+                    Comp comp;
+                    const bool hasComp = compOf(ptr, comp);
+                    std::string res;
+                    int resAux = -1;
+                    if (hasComp) {
+                        const std::string c2 = fresh();
+                        line(c2 + " = icmp eq i64 " + k + ", 2");
+                        const std::string Lcp = freshLabel(), Lplain = freshLabel(), Ldone = freshLabel();
+                        brIf(c2, Lcp, Lplain);
+                        block(Lcp);
+                        nativeStrDecrefOld(ptr);
+                        const std::string buf = emitAcquireBuf(comp, len);
+                        const std::string nz = fresh(), Lmv = freshLabel(), LmvEnd = freshLabel();
+                        line(nz + " = icmp ne i64 " + len + ", 0");
+                        brIf(nz, Lmv, LmvEnd);
+                        block(Lmv);
+                        line("call ptr @memmove(ptr " + buf + ", ptr " + p + ", i64 " + len + ")");
+                        br(LmvEnd);
+                        block(LmvEnd);
+                        TVal nv = makeStrFromParts(buf, len, 2);
+                        const std::string predCp = curBlock;
+                        br(Ldone);
+                        block(Lplain);
+                        const std::string c1 = fresh();
+                        line(c1 + " = icmp eq i64 " + k + ", 1");
+                        const std::string Linc = freshLabel(), LincDone = freshLabel();
+                        brIf(c1, Linc, LincDone);
+                        block(Linc);
+                        nativeStrIncrefPtr(p);
+                        br(LincDone);
+                        block(LincDone);
+                        nativeStrDecrefOld(ptr);
+                        const std::string predPlain = curBlock;
+                        br(Ldone);
+                        block(Ldone);
+                        res = fresh();
+                        line(res + " = phi %rp.Str [ " + nv.v + ", %" + predCp + " ], [ " + sv.v + ", %" + predPlain + " ]");
+                        resAux = -1;
+                    } else {
+                        const std::string c1 = fresh();
+                        line(c1 + " = icmp eq i64 " + k + ", 1");
+                        const std::string Linc = freshLabel(), LincDone = freshLabel();
+                        brIf(c1, Linc, LincDone);
+                        block(Linc);
+                        nativeStrIncrefPtr(p);
+                        br(LincDone);
+                        block(LincDone);
+                        nativeStrDecrefOld(ptr);
+                        res = sv.v;
+                        resAux = 1;
+                    }
+                    line("store %rp.Str " + res + ", ptr " + ptr);
+                    cellProv.erase(ptr);
+                    setCellLen(ptr, len, valExpr);
+                    TVal rv = makeNativeT(target, res, resAux);
+                    rv.lenVal = len;
+                    return rv;
+                }
+                if (target.kind == CellKind::Bytes) {
+                    if (borrow) {
+                        const std::string nt = fresh();
+                        line(nt + " = insertvalue %rp.Bytes " + sv.v + ", i64 0, 3");
+                        TVal nv = makeNativeT(target, nt, 0);
+                        line("store %rp.Bytes " + nv.v + ", ptr " + ptr);
+                        return nv;
+                    }
+                    if (freshTypedBytes.count(sv.v)) {
+                        freeOldBytes(ptr);
+                        line("store %rp.Bytes " + sv.v + ", ptr " + ptr);
+                        return sv;
+                    }
+                    TVal copied = copyBytesNative(sv);
+                    freeOldBytes(ptr);
+                    line("store %rp.Bytes " + copied.v + ", ptr " + ptr);
+                    return copied;
+                }
+                if (target.kind == CellKind::Tuple) {
+                    TVal stored = copyForStoreNative(sv, target);
+                    line("store " + ty + " " + stored.v + ", ptr " + ptr);
+                    return stored;
+                }
+                (void)valExpr; (void)borrow;
+                line("store " + ty + " " + sv.v + ", ptr " + ptr);
+                return sv;
+            }
+            // ---- 静态种类计算（02 篇：每程序点只有编译期可能类型集）----
+            // 汇总全程序对每格/每槽的全部赋值来源（变量语句、赋值表达式、调用实参、
+            // 缺省值、输出参数回填、名字引用边、影子拷贝、删除置 none 等）与全部读取点
+            // 的静态类型集：赋值并集为单一原生类型、读取恒含于其内、且无未知来源时，
+            // 该格/槽/参数按原生类型存储；否则动态格。并集只活在静态分析里。
+            static bool isPlainNativeType(const std::string& name) {
+                if (name == "none" || name == "bool" || name == "string" || name == "bytes" || name == "tuple" ||
+                    name == "int-32" || name == "int-64" || name == "int-128" || name == "float-32" || name == "float-64")
+                    return true;
+                if (name.rfind("bigint-", 0) == 0) {
+                    const std::string n = name.substr(7);
+                    if (!n.empty() && n.find_first_not_of("0123456789") == std::string::npos) {
+                        const int v = std::atoi(n.c_str());
+                        return v >= 1 && v <= 128;
+                    }
+                }
+                if (name == "bigfloat-64") return true;
+                return false;
+            }
+            static std::string stripCopySuffix(std::string sym) {
+                for (const char* suf : {"$ik", "$k"}) {
+                    const size_t p = sym.rfind(suf);
+                    if (p != std::string::npos && p + std::string(suf).size() < sym.size() &&
+                        sym.find_first_not_of("0123456789", p + std::string(suf).size()) == std::string::npos)
+                        return sym.substr(0, p);
+                }
+                return sym;
+            }
+            static std::string shapeSigOf(const TupleShape& sh) {
+                std::string k;
+                for (const std::string& t : sh.elemTypes) { if (!k.empty()) k += ","; k += t; }
+                return k;
+            }
+            void computeKinds() {
+                if (kindsComputed || !sys || !pf) return;
+                kindsComputed = true;
+                struct Acc {
+                    std::set<std::string> types;
+                    std::set<std::string> readTypes;
+                    bool hasRead = false, bad = false, hasAssign = false;
+                    std::vector<TupleShape> shapes;
+                };
+                std::map<std::string, Acc> cells, slots, paramIn;
+                std::map<std::string, std::vector<std::pair<bool, std::string>>> nameKeys;
+                std::set<std::pair<bool, std::string>> indexBases;
+                struct Edge { bool dstCell; std::string dst; bool srcCell; std::string src; };
+                std::vector<Edge> edges;
+                const auto slotKeyOf = [](int fid, int enc, int slot) {
+                    return std::to_string(fid) + ":" + std::to_string(enc) + ":" + std::to_string(slot);
+                };
+                const auto addTypes = [](Acc& a, const std::vector<std::string>& ts) {
+                    a.hasAssign = true;
+                    if (ts.empty()) { a.bad = true; return; }
+                    for (const std::string& t : ts) a.types.insert(t);
+                };
+                const auto addShapeFrom = [&](Acc& a, const ParsedFile& pf2, int exprIdx) {
+                    if (exprIdx < 0 || exprIdx >= (int)pf2.exprs.size()) return;
+                    const Expr& te = pf2.exprs[(size_t)exprIdx];
+                    if (te.kind != ExprKind::Tuple) return;
+                    std::vector<std::string> ets;
+                    for (const int ai : te.args) {
+                        if (ai < 0 || ai >= (int)pf2.exprs.size()) return;
+                        const std::vector<std::string>& ats = pf2.exprs[(size_t)ai].typeSet;
+                        if (ats.size() != 1) return;
+                        ets.push_back(normalizeTypeName(ats[0]));
+                    }
+                    bool ok = false;
+                    TupleShape sh = shapeFromElemTypes(ets, ok);
+                    if (ok) a.shapes.push_back(sh);
+                };
+                const auto resolveName = [&](const Expr& e, int fid) -> std::pair<bool, std::string> {
+                    if (e.bindModule || e.bindFuncOnly) return {true, ""};
+                    if (isLocalish(e.bindKind) && e.bindParam >= 0)
+                        return {false, slotKeyOf(fid, e.encFunc, e.bindParam)};
+                    if (e.bindKind == VarBinding::BlockGlobal || e.bindKind == VarBinding::TrueGlobal ||
+                        e.bindKind == VarBinding::PrivateGlobal) {
+                        const std::string nm = !e.bindCellName.empty() ? e.bindCellName
+                            : (e.parts.empty() ? std::string() : e.parts.back());
+                        const int cf = e.bindKind == VarBinding::PrivateGlobal
+                            ? (e.bindFile >= 0 ? e.bindFile : fid) : e.bindFile;
+                        const std::string sym = cellSymbol(e.bindKind, e.bindScope, cf, e.bindBlock, nm, fid, e.encFunc);
+                        return {true, sym};
+                    }
+                    return {true, ""};
+                };
+                const auto accFor = [&](bool isCell, const std::string& key) -> Acc* {
+                    if (key.empty()) return nullptr;
+                    return isCell ? &cells[key] : &slots[key];
+                };
+                const auto dstOfVar = [&](const VarStmt& vs, int fid) -> std::pair<bool, std::string> {
+                    if (isLocalish(vs.binding) && vs.slot >= 0)
+                        return {false, slotKeyOf(fid, vs.enclosingFunc, vs.slot)};
+                    if (vs.binding == VarBinding::BlockGlobal || vs.binding == VarBinding::TrueGlobal ||
+                        vs.binding == VarBinding::PrivateGlobal) {
+                        const std::string nm = !vs.cellName.empty() ? vs.cellName : vs.name;
+                        const int cf = vs.binding == VarBinding::PrivateGlobal ? fid : vs.cellFile;
+                        return {true, cellSymbol(vs.binding, vs.cellScope, cf, vs.cellBlock, nm, fid, vs.enclosingFunc)};
+                    }
+                    return {true, ""};
+                };
+                const auto basicTypeOfVar = [](const VarStmt& vs) -> std::string {
+                    switch (vs.valueKind) {
+                        case VarValueKind::TrueLit: case VarValueKind::FalseLit: return "bool";
+                        case VarValueKind::BasicLit:
+                            switch (vs.basicKind) {
+                                case BasicKind::Bool: return "bool";
+                                case BasicKind::String: return "string";
+                                case BasicKind::Bytes: return "bytes";
+                                case BasicKind::None: return "none";
+                                default: return vs.basicType.empty() ? "none" : vs.basicType;
+                            }
+                        default: return "none";
+                    }
+                };
+                for (int fid = 0; fid < filePathsSize(); ++fid) {
+                    const ParsedFile& pf2 = sys->file(sys->filePaths()[(size_t)fid]).parsed;
+                    // ---- 变量记录：声明/赋值的取值类型进目标格 ----
+                    for (const VarStmt& vs : pf2.variables) {
+                        const auto dst = dstOfVar(vs, fid);
+                        Acc* a = accFor(dst.first, dst.second);
+                        if (!a) continue;
+                        if (!vs.name.empty())
+                            nameKeys[std::to_string(fid) + "|" + vs.name].push_back(dst);
+                        if (vs.unique || vs.unsafe) a->bad = true;
+                        if (vs.binding == VarBinding::PrivateGlobal && vs.enclosingFunc >= 0 &&
+                            keysFor(fid, vs.enclosingFunc).size() > 1)
+                            a->bad = true;
+                        if (vs.form == VarForm::ImportBind && vs.valueKind == VarValueKind::NoneLit) continue;
+                        if (vs.form == VarForm::ExternDecl) continue;
+                        // 输入参数的声明记录不携带取值（实参/缺省另行汇总），隐式 none 不计入
+                        const bool isInParam = vs.binding == VarBinding::Param && vs.enclosingFunc >= 0 &&
+                            vs.slot >= 0 && vs.slot < (int)pf2.functions[(size_t)vs.enclosingFunc].params.size() &&
+                            !pf2.functions[(size_t)vs.enclosingFunc].params[(size_t)vs.slot].output;
+                        switch (vs.valueKind) {
+                            case VarValueKind::Expr: {
+                                if (vs.clearValue || vs.exprIndex < 0) { addTypes(*a, {"none"}); break; }
+                                const Expr& ve = pf2.exprs[(size_t)vs.exprIndex];
+                                if (isInParam && vs.valueKind == VarValueKind::ImplicitNone) break;
+                                addTypes(*a, ve.typeSet);
+                                addShapeFrom(*a, pf2, vs.exprIndex);
+                                if (ve.kind == ExprKind::Name) {
+                                    const auto src = resolveName(ve, fid);
+                                    if (!src.second.empty()) edges.push_back({dst.first, dst.second, src.first, src.second});
+                                }
+                                break;
+                            }
+                            case VarValueKind::Ref: {
+                                if (isLocalish(vs.valueBinding) && vs.valueSlot >= 0)
+                                    edges.push_back({dst.first, dst.second, false, slotKeyOf(fid, vs.enclosingFunc, vs.valueSlot)});
+                                else if (vs.valueBinding == VarBinding::BlockGlobal || vs.valueBinding == VarBinding::TrueGlobal ||
+                                         vs.valueBinding == VarBinding::PrivateGlobal) {
+                                    const std::string nm = !vs.valueCellName.empty() ? vs.valueCellName
+                                        : (vs.valueParts.empty() ? std::string() : vs.valueParts.back());
+                                    const int cf = vs.valueBinding == VarBinding::PrivateGlobal ? fid : vs.valueCellFile;
+                                    const std::string sym = cellSymbol(vs.valueBinding, vs.valueScope, cf, vs.valueCellBlock, nm, fid, vs.enclosingFunc);
+                                    if (!sym.empty()) edges.push_back({dst.first, dst.second, true, sym});
+                                } else addTypes(*a, {"none"});
+                                break;
+                            }
+                            case VarValueKind::ImplicitNone:
+                                if (!isInParam) addTypes(*a, {"none"});
+                                break;
+                            default:
+                                addTypes(*a, {basicTypeOfVar(vs)});
+                                break;
+                        }
+                        if (vs.clearValue) addTypes(*a, {"none"});
+                    }
+                    // ---- 表达式：赋值目标、读取点、调用实参 ----
+                    for (const Expr& e : pf2.exprs) {
+                        if ((e.kind == ExprKind::Name || e.kind == ExprKind::DotIndex) &&
+                            !e.bindModule && !e.bindFuncOnly &&
+                            (isLocalish(e.bindKind) || e.bindKind == VarBinding::BlockGlobal ||
+                             e.bindKind == VarBinding::TrueGlobal || e.bindKind == VarBinding::PrivateGlobal)) {
+                            const auto rk = resolveName(e, fid);
+                            Acc* ra = accFor(rk.first, rk.second);
+                            if (ra) {
+                                ra->hasRead = true;
+                                if (e.typeSet.empty()) ra->bad = true;
+                                for (const std::string& t : e.typeSet) ra->readTypes.insert(t);
+                                if (e.movedFrom) addTypes(*ra, {"none"});
+                            }
+                        }
+                        if (e.kind == ExprKind::Assign && e.a >= 0) {
+                            const Expr& tgt = pf2.exprs[(size_t)e.a];
+                            if (tgt.kind == ExprKind::Name || tgt.kind == ExprKind::DotIndex) {
+                                const auto dk = resolveName(tgt, fid);
+                                Acc* a = accFor(dk.first, dk.second);
+                                if (a) {
+                                    if (e.b < 0) addTypes(*a, {"none"});
+                                    else {
+                                        const Expr& ve = pf2.exprs[(size_t)e.b];
+                                        addTypes(*a, ve.typeSet);
+                                        addShapeFrom(*a, pf2, e.b);
+                                        if (ve.kind == ExprKind::Name) {
+                                            const auto src = resolveName(ve, fid);
+                                            if (!src.second.empty()) edges.push_back({dk.first, dk.second, src.first, src.second});
+                                        }
+                                    }
+                                }
+                            } else if (tgt.kind == ExprKind::Index && tgt.a >= 0) {
+                                const Expr& base = pf2.exprs[(size_t)tgt.a];
+                                if (base.kind == ExprKind::Name) indexBases.insert(resolveName(base, fid));
+                            }
+                        }
+                        if (e.kind == ExprKind::ArrowSeg && e.b >= 0 &&
+                            pf2.exprs[(size_t)e.b].kind == ExprKind::Name) {
+                            const auto dk = resolveName(pf2.exprs[(size_t)e.b], fid);
+                            Acc* a = accFor(dk.first, dk.second);
+                            if (a) a->bad = true;
+                        }
+                        if (e.kind == ExprKind::Call && e.callSite >= 0) {
+                            const CallSite& cs = pf2.calls[(size_t)e.callSite];
+                            if (cs.targetFunc < 0 || cs.targetFile < 0) continue;
+                            const FunctionDecl& fnT = functionAt(*sys, cs.targetFile, cs.targetFunc);
+                            for (size_t j = 0; j < e.args.size(); ++j) {
+                                const int pi = j < e.callArgParams.size() ? e.callArgParams[(size_t)j] : -1;
+                                if (pi < 0 || pi >= (int)fnT.params.size()) continue;
+                                const int ai = e.args[j];
+                                if (ai < 0 || ai >= (int)pf2.exprs.size()) continue;
+                                if (fnT.params[(size_t)pi].output) {
+                                    const Expr& ae = pf2.exprs[(size_t)ai];
+                                    if (ae.kind == ExprKind::Name) {
+                                        const auto dk = resolveName(ae, fid);
+                                        if (!dk.second.empty())
+                                            edges.push_back({dk.first, dk.second, false,
+                                                             slotKeyOf(cs.targetFile, cs.targetFunc, pi)});
+                                    }
+                                } else {
+                                    Acc& pa = paramIn[slotKeyOf(cs.targetFile, cs.targetFunc, pi)];
+                                    addTypes(pa, pf2.exprs[(size_t)ai].typeSet);
+                                    addShapeFrom(pa, pf2, ai);
+                                }
+                            }
+                        }
+                    }
+                    // ---- 语句：解构、删除、范围变量、影子、unique ----
+                    for (const Stmt& st : pf2.stmts) {
+                        if (st.kind == StmtKind::DestructureStmt) {
+                            for (const int ni : st.destructureNames) {
+                                if (ni < 0 || ni >= (int)pf2.exprs.size()) continue;
+                                const auto dk = resolveName(pf2.exprs[(size_t)ni], fid);
+                                Acc* a = accFor(dk.first, dk.second);
+                                if (a) a->bad = true;
+                            }
+                        }
+                        if (st.kind == StmtKind::DeleteStmt && !st.deleteName.empty()) {
+                            const auto it = nameKeys.find(std::to_string(fid) + "|" + st.deleteName);
+                            if (it != nameKeys.end())
+                                for (const auto& dk : it->second) {
+                                    Acc* a = accFor(dk.first, dk.second);
+                                    if (a) addTypes(*a, {"none"});
+                                }
+                        }
+                        if (st.kind == StmtKind::WhileStmt && st.rangeVarExpr >= 0 &&
+                            !st.rangeEnds.empty() && st.rangeEnds[0] >= 0 &&
+                            st.rangeEnds[0] < (int)pf2.exprs.size()) {
+                            const auto dk = resolveName(pf2.exprs[(size_t)st.rangeVarExpr], fid);
+                            Acc* a = accFor(dk.first, dk.second);
+                            if (a) addTypes(*a, pf2.exprs[(size_t)st.rangeEnds[0]].typeSet);
+                        }
+                        if (st.kind == StmtKind::UniqueStmt && st.varIndex >= 0 &&
+                            st.varIndex < (int)pf2.variables.size()) {
+                            const auto dk = dstOfVar(pf2.variables[(size_t)st.varIndex], fid);
+                            Acc* a = accFor(dk.first, dk.second);
+                            if (a) a->bad = true;
+                        }
+                        for (const InitShadowInfo& info : st.initShadows) {
+                            if (info.shadowRec < 0 || info.shadowRec >= (int)pf2.variables.size()) continue;
+                            const VarStmt& sv = pf2.variables[(size_t)info.shadowRec];
+                            const auto dk = dstOfVar(sv, fid);
+                            if (dk.second.empty()) continue;
+                            if (isLocalish(info.outerKind) && info.outerRec >= 0 &&
+                                info.outerRec < (int)pf2.variables.size()) {
+                                const VarStmt& ov = pf2.variables[(size_t)info.outerRec];
+                                if (ov.slot >= 0)
+                                    edges.push_back({dk.first, dk.second, false, slotKeyOf(fid, ov.enclosingFunc, ov.slot)});
+                            } else if (info.outerKind == VarBinding::BlockGlobal ||
+                                       info.outerKind == VarBinding::TrueGlobal) {
+                                const std::string sym = cellSymbol(info.outerKind, info.outerScope, info.outerFile,
+                                                                   info.outerBlock, info.outerCellName, fid, st.enclosingFunc);
+                                if (!sym.empty()) edges.push_back({dk.first, dk.second, true, sym});
+                            } else {
+                                Acc* a = accFor(dk.first, dk.second);
+                                if (a) addTypes(*a, {"none"});
+                            }
+                        }
+                    }
+                    // ---- 参数缺省值 ----
+                    for (int fi = 0; fi < (int)pf2.functions.size(); ++fi) {
+                        const FunctionDecl& fn = pf2.functions[(size_t)fi];
+                        for (int pi = 0; pi < (int)fn.params.size(); ++pi) {
+                            const FuncParam& pm = fn.params[(size_t)pi];
+                            if (!pm.hasDefault || pm.defaultExpr < 0) continue;
+                            Acc& a = pm.output ? slots[slotKeyOf(fid, fi, pi)] : paramIn[slotKeyOf(fid, fi, pi)];
+                            addTypes(a, pf2.exprs[(size_t)pm.defaultExpr].typeSet);
+                            addShapeFrom(a, pf2, pm.defaultExpr);
+                        }
+                    }
+                }
+                // 引用边固定点传播
+                for (int iter = 0; iter < 64; ++iter) {
+                    bool changed = false;
+                    for (const Edge& ed : edges) {
+                        Acc* dst = accFor(ed.dstCell, ed.dst);
+                        Acc* src = accFor(ed.srcCell, ed.src);
+                        if (!dst || !src || dst == src) continue;
+                        for (const std::string& t : src->types)
+                            if (dst->types.insert(t).second) changed = true;
+                        if (src->hasAssign && !dst->hasAssign) { dst->hasAssign = true; changed = true; }
+                        if (src->bad && !dst->bad) { dst->bad = true; changed = true; }
+                        for (const TupleShape& sh : src->shapes) {
+                            bool seen = false;
+                            for (const TupleShape& ds : dst->shapes) if (shapeSigOf(ds) == shapeSigOf(sh)) seen = true;
+                            if (!seen) { dst->shapes.push_back(sh); changed = true; }
+                        }
+                    }
+                    if (!changed) break;
+                }
+                for (const auto& bk : indexBases) {
+                    Acc* a = accFor(bk.first, bk.second);
+                    if (a && a->types.size() == 1 && *a->types.begin() == "tuple") a->bad = true;
+                }
+                // 输入参数类型并入槽累积（槽内重赋值与实参同格）
+                for (const auto& kv : paramIn) {
+                    Acc& sa = slots[kv.first];
+                    for (const std::string& t : kv.second.types) sa.types.insert(t);
+                    sa.hasAssign = sa.hasAssign || kv.second.hasAssign;
+                    sa.bad = sa.bad || kv.second.bad;
+                    for (const TupleShape& sh : kv.second.shapes) sa.shapes.push_back(sh);
+                }
+                const auto promote = [this](const Acc& a) -> CellInfo {
+                    CellInfo info;
+                    if (a.bad || !a.hasAssign || a.types.size() != 1) return info;
+                    const std::string tn = normalizeTypeName(*a.types.begin());
+                    for (const std::string& rt : a.readTypes)
+                        if (normalizeTypeName(rt) != tn) return info;
+                    if (tn == "tuple") {
+                        std::set<std::string> sigs;
+                        TupleShape one;
+                        for (const TupleShape& sh : a.shapes) {
+                            if (sigs.insert(shapeSigOf(sh)).second) one = sh;
+                        }
+                        if (sigs.size() != 1) return info;
+                        for (const std::string& et : one.elemTypes)
+                            if (!isPlainNativeType(et) || et == "tuple") return info;
+                        return tupleInfo(one);
+                    }
+                    if (!isPlainNativeType(tn)) return info;
+                    return infoForType(tn);
+                };
+                for (const auto& kv : cells) cellInfoBySym[kv.first] = promote(kv.second);
+                for (const auto& kv : slots) slotInfoByKey[kv.first] = promote(kv.second);
+                // 函数签名：输入取实参并集，输出取体内赋值并集
+                for (int fid = 0; fid < filePathsSize(); ++fid) {
+                    const ParsedFile& pf2 = sys->file(sys->filePaths()[(size_t)fid]).parsed;
+                    for (int fi = 0; fi < (int)pf2.functions.size(); ++fi) {
+                        const FunctionDecl& fn = pf2.functions[(size_t)fi];
+                        FnSig sig;
+                        const int np = (int)fn.params.size();
+                        sig.inKinds.assign((size_t)np, CellKind::Dyn);
+                        sig.outKinds.assign((size_t)np, CellKind::Dyn);
+                        sig.inTypes.assign((size_t)np, "");
+                        sig.outTypes.assign((size_t)np, "");
+                        sig.inShapes.assign((size_t)np, TupleShape{});
+                        sig.outShapes.assign((size_t)np, TupleShape{});
+                        for (int pi = 0; pi < np; ++pi) {
+                            if (fn.params[(size_t)pi].output) {
+                                const auto it = slots.find(slotKeyOf(fid, fi, pi));
+                                CellInfo ci = it == slots.end() ? CellInfo{} : promote(it->second);
+                                sig.outKinds[(size_t)pi] = ci.kind;
+                                sig.outTypes[(size_t)pi] = ci.typeName;
+                                sig.outShapes[(size_t)pi] = ci.shape;
+                            } else {
+                                const auto it = paramIn.find(slotKeyOf(fid, fi, pi));
+                                CellInfo ci = it == paramIn.end() ? CellInfo{} : promote(it->second);
+                                sig.inKinds[(size_t)pi] = ci.kind;
+                                sig.inTypes[(size_t)pi] = ci.typeName;
+                                sig.inShapes[(size_t)pi] = ci.shape;
+                            }
+                        }
+                        const long long key = ((long long)fid << 32) | (unsigned int)fi;
+                        fnSigByKey[key] = sig;
+                        fnSigBySym[functionSymbol(*sys, fid, fi)] = sig;
+                    }
+                }
+                // 输出参数格相容性：签名原生输出与实参格必须同型，不合者降级动态格/签名
+                const auto infoKeyOf = [this](bool isCell, const std::string& key) -> std::string {
+                    if (key.empty()) return "?";
+                    if (isCell) {
+                        const auto it = cellInfoBySym.find(key);
+                        if (it == cellInfoBySym.end()) return "dyn";
+                        return std::to_string((int)it->second.kind) + ":" + it->second.typeName + ":" + shapeSigOf(it->second.shape);
+                    }
+                    const auto it = slotInfoByKey.find(key);
+                    if (it == slotInfoByKey.end()) return "dyn";
+                    return std::to_string((int)it->second.kind) + ":" + it->second.typeName + ":" + shapeSigOf(it->second.shape);
+                };
+                for (int round = 0; round < 4; ++round) {
+                    bool changed = false;
+                    for (int fid = 0; fid < filePathsSize(); ++fid) {
+                        const ParsedFile& pf2 = sys->file(sys->filePaths()[(size_t)fid]).parsed;
+                        for (const Expr& e : pf2.exprs) {
+                            if (e.kind != ExprKind::Call || e.callSite < 0) continue;
+                            const CallSite& cs = pf2.calls[(size_t)e.callSite];
+                            if (cs.targetFunc < 0 || cs.targetFile < 0) continue;
+                            const FunctionDecl& fnT = functionAt(*sys, cs.targetFile, cs.targetFunc);
+                            FnSig& sig = fnSigByKey[((long long)cs.targetFile << 32) | (unsigned int)cs.targetFunc];
+                            for (size_t j = 0; j < e.args.size(); ++j) {
+                                const int pi = j < e.callArgParams.size() ? e.callArgParams[(size_t)j] : -1;
+                                if (pi < 0 || pi >= (int)fnT.params.size() || !fnT.params[(size_t)pi].output) continue;
+                                const int ai = e.args[j];
+                                if (ai < 0 || ai >= (int)pf2.exprs.size()) continue;
+                                const Expr& ae = pf2.exprs[(size_t)ai];
+                                if (ae.kind != ExprKind::Name) continue;
+                                const auto dk = resolveName(ae, fid);
+                                if (dk.second.empty()) continue;
+                                CellInfo outInfo;
+                                outInfo.kind = sig.outKinds[(size_t)pi];
+                                outInfo.typeName = sig.outTypes[(size_t)pi];
+                                outInfo.shape = sig.outShapes[(size_t)pi];
+                                const std::string want = std::to_string((int)outInfo.kind) + ":" + outInfo.typeName + ":" + shapeSigOf(outInfo.shape);
+                                if (infoKeyOf(dk.first, dk.second) == want) continue;
+                                if (outInfo.kind != CellKind::Dyn) {
+                                    sig.outKinds[(size_t)pi] = CellKind::Dyn;
+                                    sig.outTypes[(size_t)pi] = "";
+                                    sig.outShapes[(size_t)pi] = TupleShape{};
+                                    changed = true;
+                                }
+                                // 实参格与（降级后的）签名不合 → 实参格动态化
+                                if (infoKeyOf(dk.first, dk.second) != want || outInfo.kind == CellKind::Dyn) {
+                                    CellInfo dyn;
+                                    if (dk.first) cellInfoBySym[dk.second] = dyn;
+                                    else slotInfoByKey[dk.second] = dyn;
+                                    changed = true;
+                                }
+                            }
+                        }
+                    }
+                    if (!changed) break;
+                }
+            }
+            CellInfo sigInfoOf(const long long key, bool output, int pi) {
+                CellInfo info;
+                const auto it = fnSigByKey.find(key);
+                if (it == fnSigByKey.end()) return info;
+                const FnSig& s = it->second;
+                if (output) {
+                    if (pi < 0 || pi >= (int)s.outKinds.size()) return info;
+                    info.kind = s.outKinds[(size_t)pi]; info.typeName = s.outTypes[(size_t)pi]; info.shape = s.outShapes[(size_t)pi];
+                } else {
+                    if (pi < 0 || pi >= (int)s.inKinds.size()) return info;
+                    info.kind = s.inKinds[(size_t)pi]; info.typeName = s.inTypes[(size_t)pi]; info.shape = s.inShapes[(size_t)pi];
+                }
+                return info;
+            }
+            bool sigIsNativeAbi(const long long key, const FunctionDecl& fn) {
+                if (fn.params.empty()) return false;
+                const auto it = fnSigByKey.find(key);
+                if (it == fnSigByKey.end()) return false;
+                const FnSig& s = it->second;
+                for (size_t pi = 0; pi < fn.params.size(); ++pi) {
+                    const CellKind k = fn.params[pi].output ? s.outKinds[pi] : s.inKinds[pi];
+                    if (k == CellKind::Dyn) return false;
+                }
+                return true;
+            }
             // ---- 字面量常量文本 ----
             static std::string tagConst(long long tag) {
                 return "{ i64 " + std::to_string(tag) + ", i64 0, i64 0, double 0.000000e+00, ptr null, i64 0 }";
@@ -2847,12 +4239,30 @@ apply:
             void ensureCell(const std::string& sym, bool owned, bool guard = false) {
                 if (sym.empty() || !declaredSyms.insert(sym).second) return;
                 if (owned && !guard) ownCellSyms.insert(sym);
-                if (guard)
+                if (guard) {
                     pending += "@" + sym + (owned ? " = global i8 0, align 1\n" : " = external global i8\n");
-                else
+                    return;
+                }
+                computeKinds();
+                CellInfo info;
+                const auto cit = cellInfoBySym.find(stripCopySuffix(sym));
+                if (cit != cellInfoBySym.end()) info = cit->second;
+                if (info.native()) {
+                    const std::string ty = tyForInfo(info);
+                    int align = 8;
+                    if (info.kind == CellKind::Bool || info.kind == CellKind::None) align = 1;
+                    else if (info.kind == CellKind::I32 || info.kind == CellKind::F32) align = 4;
+                    else if (info.kind == CellKind::I64 || info.kind == CellKind::F64) align = 8;
+                    if (owned)
+                        pending += "@" + sym + " = global " + ty + " " + zeroTextForInfo(info) +
+                                   ", align " + std::to_string(align) + "\n";
+                    else
+                        pending += "@" + sym + " = external global " + ty + "\n";
+                } else
                     // 显式 align 8 与 C++ 静态存储标量对齐一致（%rp.Value 最宽字段 8 字节）；不写时后端按大小默认给 16。
                     pending += "@" + sym + (owned ? " = global %rp.Value zeroinitializer, align 8\n" : " = external global %rp.Value\n");
             }
+            void ensureTypedCell(const std::string& sym, bool owned) { ensureCell(sym, owned, false); }
             std::string cellOf(VarBinding kind, const std::string& scope, int cfile, int cblock,
                                const std::string& name, int encFunc) {
                 if (kind == VarBinding::PrivateGlobal) {
@@ -2978,20 +4388,54 @@ apply:
                     privInitByBase[base] = iptr;
                 }
             }
+            bool sigNativeAbiFor(const std::string& sym, const FunctionDecl& fn) {
+                if (fn.params.empty()) return false;
+                const auto it = fnSigBySym.find(sym);
+                if (it == fnSigBySym.end()) return false;
+                const FnSig& sg = it->second;
+                if (sg.inKinds.size() != fn.params.size()) return false;
+                for (size_t i = 0; i < fn.params.size(); ++i) {
+                    const CellKind k = fn.params[i].output ? sg.outKinds[i] : sg.inKinds[i];
+                    if (k == CellKind::Dyn) return false;
+                }
+                return true;
+            }
             void ensureFnDeclare(const std::string& sym, const FunctionDecl& fn) {
                 if (ownSyms.count(sym) || !declaredSyms.insert(sym).second) return;
+                computeKinds();
+                const bool nativeAbi = sigNativeAbiFor(sym, fn);
+                const FnSig* sg = nativeAbi ? &fnSigBySym[sym] : nullptr;
                 std::string types;
                 for (size_t i = 0; i < fn.params.size(); ++i) {
                     if (i) types += ", ";
-                    types += fn.params[i].output ? "ptr" : "%rp.Value";
+                    if (nativeAbi && fn.params[i].output) {
+                        CellInfo ci; ci.kind = sg->outKinds[i]; ci.typeName = sg->outTypes[i]; ci.shape = sg->outShapes[i];
+                        types += tyForInfo(ci);
+                    } else if (nativeAbi) {
+                        CellInfo ci; ci.kind = sg->inKinds[i]; ci.typeName = sg->inTypes[i]; ci.shape = sg->inShapes[i];
+                        types += tyForInfo(ci);
+                    } else types += fn.params[i].output ? "ptr" : "%rp.Value";
                 }
                 pending += std::string(fn.exported ? "declare void @" : "declare hidden void @") + sym + "(" + types + ")\n";
             }
             // ---- 基本构造 ----
             std::string loadFrom(const std::string& ptr) {
+                CellInfo info = infoForPtr(ptr);
+                if (info.native()) {
+                    TVal t = loadTyped(ptr, info);
+                    return packToDyn(t, false);
+                }
                 const std::string t = fresh();
                 line(t + " = load %rp.Value, ptr " + ptr);
                 return t;
+            }
+            // 原生格直读（静态单类型：只有值本身，不经 %rp.Value）
+            TVal loadNameTyped(const std::string& ptr) {
+                CellInfo info = infoForPtr(ptr);
+                if (info.native()) return loadTyped(ptr, info);
+                const std::string t = fresh();
+                line(t + " = load %rp.Value, ptr " + ptr);
+                return makeDynT(t);
             }
             // 数值字面量常量文本解析（intConstText/litConst 形态）：供落格窄存储识别。
             // 只认带完整字段的常量结构体，字段 5 的类型码一并写回，避免窄存后 type() 读旧码。
@@ -3189,6 +4633,27 @@ apply:
                 return res;
             }
             void storeTo(const std::string& ptr, const std::string& val, bool needCopy = true, int valExpr = -1, bool noStrRef = false, bool compOk = true) {
+                // 原生格（静态单类型）：动态值转换后按原生类型存储（值语义副本规则同动态格）
+                {
+                    CellInfo tinfo = infoForPtr(ptr);
+                    if (tinfo.native()) {
+                        TVal in = convertNativeToInfo(makeDynT(val), tinfo);
+                        if (freshStr.count(val)) {
+                            // 新产临时值归属权转移（同旧路径 freshTmp 移动语义）：aux=1 时 storeTyped 不增引用
+                            if (tinfo.kind == CellKind::Str) { in.aux = 1; freshTypedStr.insert(in.v); }
+                            if (tinfo.kind == CellKind::Bytes) {
+                                // %rp.Value 无自有标志：重建 own=1 视图走移动支，覆写时基址才会被释放
+                                const std::string bp = extractField("%rp.Bytes", in.v, 0);
+                                const std::string bo = extractField("%rp.Bytes", in.v, 1);
+                                const std::string bl = extractField("%rp.Bytes", in.v, 2);
+                                in = makeBytesFromParts(bp, bo, bl, "1", 1);
+                                freshTypedBytes.insert(in.v);
+                            }
+                        }
+                        storeTyped(ptr, in, tinfo, valExpr, false);
+                        return;
+                    }
+                }
                 // 数值打包值窄存储：int 只写 tag/lo/hi、float 只写 tag/double（其余字段不经 tag 分派不读），
                 // 避免整结构体存储被后端拆成"逐轮 memset 常量尾部"。数值无深拷贝对象，直通等价。
                 if (const auto iit = intPairOf.find(val); iit != intPairOf.end()) {
@@ -3306,6 +4771,24 @@ apply:
             // rt.deepcopy 是递归运行时函数，后端不内联，逐调用无条件调用会留在循环里；
             // 这里按实际标签只在 6/7 时调用，调用点不再预拷贝（副本只做一份）。
             void storeInputParam(const std::string& ptr, const std::string& val) {
+                {
+                    CellInfo tinfo = infoForPtr(ptr);
+                    if (tinfo.native()) {
+                        TVal in = convertNativeToInfo(makeDynT(val), tinfo);
+                        if (freshStr.count(val)) {
+                            if (tinfo.kind == CellKind::Str) { in.aux = 1; freshTypedStr.insert(in.v); }
+                            if (tinfo.kind == CellKind::Bytes) {
+                                const std::string bp = extractField("%rp.Bytes", in.v, 0);
+                                const std::string bo = extractField("%rp.Bytes", in.v, 1);
+                                const std::string bl = extractField("%rp.Bytes", in.v, 2);
+                                in = makeBytesFromParts(bp, bo, bl, "1", 1);
+                                freshTypedBytes.insert(in.v);
+                            }
+                        }
+                        storeTyped(ptr, in, tinfo, -1, false);
+                        return;
+                    }
+                }
                 if (!pf || !pf->hasExprLayer() || val == "zeroinitializer") { storeTo(ptr, val, false, -1, false, false); return; }
                 const std::string tg = fresh(), c6 = fresh(), c7 = fresh(), cor = fresh();
                 const std::string Lcopy = freshLabel(), Lstore = freshLabel(), Ljoin = freshLabel();
@@ -4023,6 +5506,7 @@ apply:
                     return;
                 }
                 if (e.kind == ExprKind::Index && e.a >= 0 && e.b >= 0) {
+                    if (storeNativeIndexWrite(e, makeDynT(val), valExpr)) return;
                     // 静态 bytes 写下标：已知是 bytes 时不在同一静态场景里留 7/6/5 三分派。
                     // 字段 1 是偏移、字段 5 是容量；越界（负下标扩展或 >=容量）按 7.6/2 篇
                     // 补 0 扩展规则生成新缓冲，但不经 rt.deepcopy，避免拼完再整段拷一遍。
@@ -4227,7 +5711,7 @@ apply:
                     block(Ldone);
                 }
             }
-            std::string emitValue(int idx) {
+            std::string emitValueOld(int idx) {
                 if (idx < 0 || idx >= (int)pf->exprs.size()) return noneVal();
                 const Expr& e = pf->exprs[(size_t)idx];
                 switch (e.kind) {
@@ -4288,7 +5772,7 @@ apply:
                         if (e.a >= 0 && e.b >= 0 && pf->exprs[(size_t)e.a].kind == ExprKind::Name) {
                             const std::string dst = addrOfName(pf->exprs[(size_t)e.a]);
                             std::string out;
-                            if (!dst.empty() && tryDestStringProd(e.b, dst, out)) return out;
+                            if (!dst.empty() && infoForPtr(dst).kind == CellKind::Dyn && tryDestStringProd(e.b, dst, out)) return out;
                         }
                         const std::string v = e.b >= 0 ? emitValue(e.b) : std::string(noneVal());
                         if (e.a >= 0) storeToExpr(e.a, v, e.b);
@@ -4311,6 +5795,967 @@ apply:
                     case ExprKind::Call: return emitCall(e, idx, nullptr);
                 }
                 return noneVal();
+            }
+            // ---- 原生求值层：静态单类型表达式走原生 SSA（只有值本身），其余回退动态路径 ----
+            std::string singleTypeOf(int ix) const {
+                if (!pf || ix < 0 || ix >= (int)pf->exprs.size()) return "";
+                const std::vector<std::string>& ts = pf->exprs[(size_t)ix].typeSet;
+                return ts.size() == 1 ? normalizeTypeName(ts[0]) : std::string();
+            }
+            TVal makeLiteralT(BasicKind bk, const std::string& intText, double fv, bool bv,
+                              const std::string& text, const std::string& sym, const std::string& typeName) {
+                switch (bk) {
+                    case BasicKind::Bool: return makeBoolT(bv ? "true" : "false");
+                    case BasicKind::Int: {
+                        CellInfo info = infoForType(typeName.empty() ? "int-64" : typeName);
+                        if (!info.native() || parseTypeLite(info.typeName).cat != "int")
+                            return makeDynT(intConstText(intText, typeCodeOf(typeName)));
+                        const std::string ty = tyForInfo(info);
+                        const std::string txt = intText.empty() ? "0" : intText;
+                        std::string v = txt;
+                        if (ty != "i128") {
+                            v = fresh();
+                            line(v + " = trunc i128 " + txt + " to " + ty);
+                        }
+                        return makeNativeT(info, v);
+                    }
+                    case BasicKind::Float: {
+                        CellInfo info = infoForType(typeName.empty() ? "float-64" : typeName);
+                        if (!info.native() || parseTypeLite(info.typeName).cat != "float")
+                            return makeDynT(litConst(BasicKind::Float, intText, fv, bv, text, sym, typeName));
+                        const std::string ty = tyForInfo(info);
+                        std::string v = formatDoubleIr(fv);
+                        if (ty == "float") {
+                            v = fresh();
+                            line(v + " = fptrunc double " + formatDoubleIr(fv) + " to float");
+                        }
+                        return makeNativeT(info, v);
+                    }
+                    case BasicKind::String: {
+                        std::string p = "null";
+                        if (!sym.empty())
+                            p = "getelementptr inbounds ([" + std::to_string(text.size()) +
+                                " x i8], ptr @" + sym + ", i64 0, i64 0)";
+                        return makeStrFromParts(p, std::to_string(text.size()), 0);
+                    }
+                    case BasicKind::Bytes: {
+                        std::string p = "null";
+                        if (!sym.empty())
+                            p = "getelementptr inbounds ([" + std::to_string(text.size()) +
+                                " x i8], ptr @" + sym + ", i64 0, i64 0)";
+                        return makeBytesFromParts(p, "0", std::to_string(text.size()), "0", 0);
+                    }
+                    default: return makeNoneT();
+                }
+            }
+            std::string truthyT(const TVal& t, int exprIdx) {
+                if (!t.isDyn()) {
+                    switch (t.kind) {
+                        case CellKind::Bool: return t.v;
+                        case CellKind::None: return "false";
+                        case CellKind::I32: case CellKind::I64: case CellKind::I128: {
+                            const std::string c = fresh();
+                            line(c + " = icmp ne " + t.ty + " " + t.v + ", 0");
+                            return c;
+                        }
+                        case CellKind::F32: case CellKind::F64: {
+                            const std::string c = fresh();
+                            line(c + " = fcmp une " + t.ty + " " + t.v + ", 0.000000e+00");
+                            return c;
+                        }
+                        case CellKind::Str: {
+                            std::string len = t.lenVal;
+                            if (len.empty() && exprIdx >= 0) {
+                                const long long L = exprStrLen(exprIdx);
+                                if (L >= 0) len = std::to_string(L);
+                            }
+                            if (!len.empty()) {
+                                const std::string c = fresh();
+                                line(c + " = icmp ne i64 " + len + ", 0");
+                                return c;
+                            }
+                            // 末路兜底（编译期长度执法下不应到达）：以首字节判空
+                            const std::string p = extractField("%rp.Str", t.v, 0);
+                            const std::string nz = fresh();
+                            line(nz + " = icmp ne ptr " + p + ", null");
+                            const std::string pred0 = curBlock;
+                            const std::string Lb = freshLabel(), Ld = freshLabel();
+                            brIf(nz, Lb, Ld);
+                            block(Lb);
+                            const std::string ep = fresh(), byte = fresh(), nb = fresh();
+                            line(ep + " = getelementptr inbounds i8, ptr " + p + ", i64 0");
+                            line(byte + " = load i8, ptr " + ep);
+                            line(nb + " = icmp ne i8 " + byte + ", 0");
+                            const std::string predB = curBlock;
+                            br(Ld);
+                            block(Ld);
+                            const std::string res = fresh();
+                            line(res + " = phi i1 [ " + nb + ", %" + predB + " ], [ false, %" + pred0 + " ]");
+                            return res;
+                        }
+                        case CellKind::Bytes: {
+                            const std::string len = extractField("%rp.Bytes", t.v, 2);
+                            const std::string c = fresh();
+                            line(c + " = icmp ne i64 " + len + ", 0");
+                            return c;
+                        }
+                        default: return "";
+                    }
+                }
+                return truthyExpr(exprIdx, t.v);
+            }
+            std::string int64OfT(const TVal& t, int exprIdx) {
+                if (!t.isDyn()) {
+                    if (parseTypeLite(t.typeName).cat == "int") return castIntTo(t.v, t.ty, "i64");
+                    if (t.kind == CellKind::Bool) {
+                        const std::string x = fresh();
+                        line(x + " = zext i1 " + t.v + " to i64");
+                        return x;
+                    }
+                    if (t.kind == CellKind::None) return "0";
+                    return "";
+                }
+                return typedInt64Val(t, exprIdx);
+            }
+            std::string i128OfT(const TVal& t) {
+                if (t.ty == "i128") return t.v;
+                if (t.ty == "i1") {
+                    const std::string x = fresh();
+                    line(x + " = zext i1 " + t.v + " to i128");
+                    return x;
+                }
+                return castIntTo(t.v, t.ty, "i128");
+            }
+            std::string f64OfT(const TVal& t) {
+                if (t.ty == "double") return t.v;
+                if (t.ty == "float") {
+                    const std::string x = fresh();
+                    line(x + " = fpext float " + t.v + " to double");
+                    return x;
+                }
+                const std::string x = fresh();
+                line(x + " = sitofp " + t.ty + " " + t.v + " to double");
+                return x;
+            }
+            // 原生字符串运算消费新产临时值后释放其缓冲：原生临时（kind 恒 1）直减，
+            // 旧路径 %rp.Value 临时（freshStr 登记）按运行时 kind==1 条件递减——
+            // 拷贝完成后所有权不滞留，否则循环内每轮泄漏一份（030 篇值语义即时释放）。
+            void decrefFreshStrOperand(const TVal& t, const std::string& p, const std::string& /*knd*/) {
+                if (t.isDyn()) {
+                    if (!freshStr.count(t.v)) return;
+                    const std::string k = dynField(t.v, 2);
+                    const std::string c1 = fresh();
+                    line(c1 + " = icmp eq i64 " + k + ", 1");
+                    const std::string Ldo = freshLabel(), Ldone = freshLabel();
+                    brIf(c1, Ldo, Ldone);
+                    block(Ldo);
+                    nativeStrDecrefPtrVal(p);
+                    br(Ldone);
+                    block(Ldone);
+                    return;
+                }
+                // 原生新鲜值恒堆所有权（aux=1 或登记在册的 phi 结果 aux=-1）；空结果 ptr 为 null，
+                // 以 ptr 非空为准（kind=0 空串禁止恒减）
+                if (t.aux == 1 || (t.aux < 0 && freshTypedStr.count(t.v)))
+                    nativeStrDecrefPtrValChecked(p);
+            }
+            TVal concatStrT(const TVal& a, const TVal& b, int ea, int eb) {
+                std::string pa, la, ka, pb, lb, kb;
+                if (!strFieldsOf(a, ea, pa, la, ka) || !strFieldsOf(b, eb, pb, lb, kb)) return TVal{};
+                const std::string tot = fresh(), sz = fresh(), base = fresh(), bufp = fresh();
+                line(tot + " = add i64 " + la + ", " + lb);
+                line(sz + " = add i64 " + tot + ", 8");
+                line(base + " = call ptr @malloc(i64 " + sz + ")");
+                line("store i64 1, ptr " + base);
+                line(bufp + " = getelementptr inbounds i8, ptr " + base + ", i64 8");
+                const std::string Lca = freshLabel(), Lsa = freshLabel(), Lcb = freshLabel(), Ljoin = freshLabel();
+                const std::string za = fresh(), zb = fresh();
+                line(za + " = icmp eq i64 " + la + ", 0");
+                brIf(za, Lsa, Lca);
+                block(Lca);
+                line("call ptr @memcpy(ptr " + bufp + ", ptr " + pa + ", i64 " + la + ")");
+                br(Lsa);
+                block(Lsa);
+                const std::string dst = fresh();
+                line(dst + " = getelementptr inbounds i8, ptr " + bufp + ", i64 " + la);
+                line(zb + " = icmp eq i64 " + lb + ", 0");
+                brIf(zb, Ljoin, Lcb);
+                block(Lcb);
+                line("call ptr @memcpy(ptr " + dst + ", ptr " + pb + ", i64 " + lb + ")");
+                br(Ljoin);
+                block(Ljoin);
+                // 新产操作数临时值在拷贝后释放（所有权不滞留为泄漏）
+                decrefFreshStrOperand(a, pa, ka);
+                if (b.v != a.v) decrefFreshStrOperand(b, pb, kb);
+                TVal r = makeStrFromParts(bufp, tot, 1);
+                freshTypedStr.insert(r.v);
+                return r;
+            }
+            TVal concatBytesT(const TVal& a, const TVal& b, int ea, int eb) {
+                std::string pa, oa, la, pb, ob, lb;
+                if (!bytesFieldsOf(a, ea, pa, oa, la) || !bytesFieldsOf(b, eb, pb, ob, lb)) return TVal{};
+                const std::string tot = fresh(), nb = fresh();
+                line(tot + " = add i64 " + la + ", " + lb);
+                line(nb + " = call ptr @malloc(i64 " + tot + ")");
+                const std::string Lca = freshLabel(), Lsa = freshLabel(), Lcb = freshLabel(), Ljoin = freshLabel();
+                const std::string ea2 = fresh(), srcA = fresh(), eb2 = fresh(), srcB = fresh(), za = fresh(), zb = fresh();
+                line(ea2 + " = add i64 " + oa + ", 0");
+                line(srcA + " = getelementptr inbounds i8, ptr " + pa + ", i64 " + ea2);
+                line(za + " = icmp eq i64 " + la + ", 0");
+                brIf(za, Lsa, Lca);
+                block(Lca);
+                line("call ptr @memcpy(ptr " + nb + ", ptr " + srcA + ", i64 " + la + ")");
+                br(Lsa);
+                block(Lsa);
+                const std::string dst = fresh();
+                line(dst + " = getelementptr inbounds i8, ptr " + nb + ", i64 " + la);
+                line(eb2 + " = add i64 " + ob + ", 0");
+                line(srcB + " = getelementptr inbounds i8, ptr " + pb + ", i64 " + eb2);
+                line(zb + " = icmp eq i64 " + lb + ", 0");
+                brIf(zb, Ljoin, Lcb);
+                block(Lcb);
+                line("call ptr @memcpy(ptr " + dst + ", ptr " + srcB + ", i64 " + lb + ")");
+                br(Ljoin);
+                block(Ljoin);
+                // 新产操作数拷贝后释放：原生临时直放；旧路径 %rp.Value bytes 临时登记于 freshStr
+                // （binopCall/deepcopy 产自有缓冲，借用视图不登记），基址恒为 malloc 指针
+                if (freshTypedBytes.count(a.v) || (a.isDyn() && freshStr.count(a.v)))
+                    line("call void @free(ptr " + pa + ")");
+                if (b.v != a.v && (freshTypedBytes.count(b.v) || (b.isDyn() && freshStr.count(b.v))))
+                    line("call void @free(ptr " + pb + ")");
+                TVal r = makeBytesFromParts(nb, "0", tot, "1", 1);
+                freshTypedBytes.insert(r.v);
+                return r;
+            }
+            TVal repeatStrT(const TVal& a, const std::string& cnt, int ea, bool plusOne) {
+                std::string p, len, k;
+                if (!strFieldsOf(a, ea, p, len, k)) return TVal{};
+                std::string c = cnt;
+                if (plusOne) {
+                    c = fresh();
+                    line(c + " = add i64 " + cnt + ", 1");
+                }
+                const std::string neg = fresh(), tot = fresh(), sz = fresh(), base = fresh(), bufp = fresh();
+                const std::string Lzero = freshLabel(), Lgo = freshLabel();
+                line(neg + " = icmp slt i64 " + c + ", 0");
+                brIf(neg, Lzero, Lgo);
+                block(Lzero);
+                TVal vz = makeStrFromParts("null", "0", 0);
+                const std::string predZero = curBlock;
+                const std::string Ldone0 = freshLabel();
+                br(Ldone0);
+                block(Lgo);
+                line(tot + " = mul i64 " + len + ", " + c);
+                line(sz + " = add i64 " + tot + ", 8");
+                line(base + " = call ptr @malloc(i64 " + sz + ")");
+                line("store i64 1, ptr " + base);
+                line(bufp + " = getelementptr inbounds i8, ptr " + base + ", i64 8");
+                // 倍增拷贝：先放一份源串，再整段自拷贝翻倍至满（与旧直写目标缓冲同一总量级）
+                const std::string Lfirst = freshLabel(), Lloop = freshLabel(), Lbody = freshLabel(), Lnext = freshLabel(), Ldone = freshLabel();
+                const std::string zl = fresh();
+                line(zl + " = icmp eq i64 " + len + ", 0");
+                brIf(zl, Ldone, Lfirst);
+                block(Lfirst);
+                line("call ptr @memcpy(ptr " + bufp + ", ptr " + p + ", i64 " + len + ")");
+                const std::string predFirst = curBlock;
+                br(Lloop);
+                block(Lloop);
+                const std::string cur = fresh(), cur2 = fresh(), more = fresh();
+                line(cur + " = phi i64 [ " + len + ", %" + predFirst + " ], [ " + cur2 + ", %" + Lnext + " ]");
+                line(more + " = icmp ult i64 " + cur + ", " + tot);
+                brIf(more, Lbody, Ldone);
+                block(Lbody);
+                const std::string rem = fresh(), chunk = fresh(), clt = fresh(), dst = fresh();
+                line(rem + " = sub i64 " + tot + ", " + cur);
+                line(clt + " = icmp ult i64 " + cur + ", " + rem);
+                line(chunk + " = select i1 " + clt + ", i64 " + cur + ", i64 " + rem);
+                line(dst + " = getelementptr inbounds i8, ptr " + bufp + ", i64 " + cur);
+                line("call ptr @memcpy(ptr " + dst + ", ptr " + bufp + ", i64 " + chunk + ")");
+                br(Lnext);
+                block(Lnext);
+                line(cur2 + " = add i64 " + cur + ", " + chunk);
+                br(Lloop);
+                block(Ldone);
+                TVal vd = makeStrFromParts(bufp, tot, 1);
+                freshTypedStr.insert(vd.v);
+                const std::string predDone = curBlock;
+                br(Ldone0);
+                block(Ldone0);
+                const std::string res = fresh();
+                line(res + " = phi %rp.Str [ " + vz.v + ", %" + predZero + " ], [ " + vd.v + ", %" + predDone + " ]");
+                const std::string lenRes = fresh();
+                line(lenRes + " = phi i64 [ 0, %" + predZero + " ], [ " + tot + ", %" + predDone + " ]");
+                decrefFreshStrOperand(a, p, k);
+                TVal out = makeNativeT(infoForType("string"), res);
+                out.lenVal = lenRes;
+                freshTypedStr.insert(out.v);
+                return out;
+            }
+            bool constIntOf(int ix, long long& out) {
+                if (ix < 0 || ix >= (int)pf->exprs.size()) return false;
+                const Expr& e = pf->exprs[(size_t)ix];
+                if (e.kind != ExprKind::Literal || e.basicKind != BasicKind::Int) return false;
+                try { out = std::stoll(e.intText); } catch (...) { return false; }
+                return true;
+            }
+            void writebackT(const Expr& e, const TVal& v) {
+                if (e.a < 0 || e.a >= (int)pf->exprs.size()) return;
+                const Expr& le = pf->exprs[(size_t)e.a];
+                if (le.kind == ExprKind::Name || le.kind == ExprKind::DotIndex) {
+                    const std::string ptr = addrOfName(le);
+                    if (!ptr.empty()) {
+                        CellInfo info = infoForPtr(ptr);
+                        if (info.native()) { storeTyped(ptr, v, info, e.a); return; }
+                    }
+                }
+                storeToExpr(e.a, packToDyn(v, false));
+            }
+            TVal emitBinaryT(int idx, const Expr& e) {
+                const BinOp op = (BinOp)e.op;
+                const std::string ta = singleTypeOf(e.a);
+                const std::string tb = e.b >= 0 ? singleTypeOf(e.b) : std::string();
+                const std::string tr = singleTypeOf(idx);
+                const std::string ca = parseTypeLite(ta).cat, cb = parseTypeLite(tb).cat, cr = parseTypeLite(tr).cat;
+                if ((op == BinOp::And || op == BinOp::Or) && ta == "bool" && tb == "bool") {
+                    TVal lt = emitValueT(e.a);
+                    std::string lc = truthyT(lt, e.a);
+                    if (lc.empty()) lc = truthyExpr(e.a, packToDyn(lt, false));
+                    const std::string Lrhs = freshLabel(), Lshort = freshLabel(), Ljoin = freshLabel();
+                    if (op == BinOp::And) brIf(lc, Lrhs, Lshort);
+                    else brIf(lc, Lshort, Lrhs);
+                    block(Lshort);
+                    const std::string predShort = curBlock;
+                    br(Ljoin);
+                    const CellFacts snapPreRhs = snapFacts();
+                    block(Lrhs);
+                    TVal rt2 = emitValueT(e.b);
+                    std::string rc = truthyT(rt2, e.b);
+                    if (rc.empty()) rc = truthyExpr(e.b, packToDyn(rt2, false));
+                    const CellFacts snapPostRhs = snapFacts();
+                    const std::string predRhs = curBlock;
+                    br(Ljoin);
+                    block(Ljoin);
+                    restoreFacts(mergeFacts(snapPreRhs, snapPostRhs));
+                    const std::string res = fresh();
+                    const std::string shortV = op == BinOp::And ? "false" : "true";
+                    line(res + " = phi i1 [ " + shortV + ", %" + predShort + " ], [ " + rc + ", %" + predRhs + " ]");
+                    return makeBoolT(res);
+                }
+                long long constK = 0;
+                const bool intArith = (op == BinOp::Add || op == BinOp::Sub || op == BinOp::Mul ||
+                                       op == BinOp::DivInt || op == BinOp::Mod) &&
+                                      ca == "int" && cb == "int" && cr == "int" && isPlainNativeType(tr);
+                const bool floatArith = (op == BinOp::Add || op == BinOp::Sub || op == BinOp::Mul ||
+                                         op == BinOp::DivReal) &&
+                                        ca == "float" && cb == "float" && cr == "float" && isPlainNativeType(tr);
+                const bool divRealMixed = op == BinOp::DivReal && cr == "float" && isPlainNativeType(tr) &&
+                                          ((ca == "int" || ca == "float") && (cb == "int" || cb == "float")) &&
+                                          !(ca == "float" && cb == "float");
+                const bool strConcat = op == BinOp::Add && ta == "string" && tb == "string" && tr == "string";
+                const bool bytesConcat = op == BinOp::Add && ta == "bytes" && tb == "bytes" && tr == "bytes";
+                const bool strRepeatAdd = op == BinOp::Add && ta == "string" && cb == "int" && tr == "string";
+                const bool strRepeatMul = op == BinOp::Mul && ta == "string" && cb == "int" && tr == "string";
+                const bool appendStr = op == BinOp::Append && ta == "string" && tb == "string" && tr == "string";
+                const bool appendBytes = op == BinOp::Append && ta == "bytes" && tb == "bytes" && tr == "bytes";
+                const bool intPow = op == BinOp::Pow && ca == "int" && cb == "int" && cr == "int" &&
+                                    isPlainNativeType(tr) && constIntOf(e.b, constK) && constK >= 0 && constK <= 32;
+                const bool shiftConst = (op == BinOp::ShiftL || op == BinOp::ShiftR) && ca == "int" && cb == "int" &&
+                                        cr == "int" && isPlainNativeType(tr) && isPlainNativeType(ta) &&
+                                        constIntOf(e.b, constK) && constK >= 0 && constK <= 18;
+                if (!intArith && !floatArith && !divRealMixed && !strConcat && !bytesConcat && !strRepeatAdd &&
+                    !strRepeatMul && !appendStr && !appendBytes && !intPow && !shiftConst)
+                    return makeDynT(emitValueOld(idx));
+                TVal lt = e.a >= 0 ? emitValueT(e.a) : makeNoneT();
+                TVal rt2 = e.b >= 0 ? emitValueT(e.b) : makeNoneT();
+                const auto packFallback = [&](int code) -> TVal {
+                    const std::string r = binopCall(code, packToDyn(lt, false), packToDyn(rt2, false), op == BinOp::ShiftL || op == BinOp::ShiftR ? shiftBase(e.a) : 0);
+                    return makeDynT(r);
+                };
+                if (intArith || intPow || shiftConst) {
+                    if (lt.isDyn() || rt2.isDyn() || parseTypeLite(lt.typeName).cat != "int" || parseTypeLite(rt2.typeName).cat != "int")
+                        return packFallback(op == BinOp::Add ? 0 : op == BinOp::Sub ? 1 : op == BinOp::Mul ? 2 : op == BinOp::DivInt ? 3 : op == BinOp::Mod ? 5 : op == BinOp::Pow ? 6 : op == BinOp::ShiftL ? 9 : 10);
+                    const CellInfo rinfo = infoForType(tr);
+                    const std::string rty = tyForInfo(rinfo);
+                    std::string res;
+                    if (intPow) {
+                        res = "1";
+                        for (long long i = 0; i < constK; ++i) {
+                            const std::string m = fresh();
+                            line(m + " = mul i128 " + res + ", " + i128OfT(lt));
+                            res = m;
+                        }
+                    } else if (shiftConst) {
+                        long long base10 = 1;
+                        for (long long i = 0; i < constK; ++i) base10 *= 10;
+                        const std::string x128 = i128OfT(lt);
+                        const std::string m = fresh();
+                        if (op == BinOp::ShiftL) line(m + " = mul i128 " + x128 + ", " + std::to_string(base10));
+                        else line(m + " = sdiv i128 " + x128 + ", " + std::to_string(base10));
+                        res = m;
+                    } else if (op == BinOp::DivInt || op == BinOp::Mod) {
+                        // i128 除法在 x86-64 上是 __divti3 库调用（链接行不带 libgcc）：结果非 i128 且
+                        // 操作数均 int-32/64 型时走 i64 除法（值域内与 i128 除法等价），否则回退运行时。
+                        if (rty != "i128" && lt.ty != "i128" && rt2.ty != "i128") {
+                            const char* iop = op == BinOp::DivInt ? "sdiv" : "srem";
+                            const std::string a64 = castIntTo(lt.v, lt.ty, "i64");
+                            const std::string b64 = castIntTo(rt2.v, rt2.ty, "i64");
+                            const std::string r64 = fresh();
+                            line(r64 + " = " + std::string(iop) + " i64 " + a64 + ", " + b64);
+                            res = castIntTo(r64, "i64", "i128");
+                        } else {
+                            return packFallback(op == BinOp::DivInt ? 3 : 5);
+                        }
+                    } else {
+                        const char* iop = op == BinOp::Add ? "add" : op == BinOp::Sub ? "sub" : "mul";
+                        res = fresh();
+                        line(res + " = " + std::string(iop) + " i128 " + i128OfT(lt) + ", " + i128OfT(rt2));
+                    }
+                    TVal pres = makeNativeT(rinfo, castIntTo(res, "i128", rty));
+                    if (shiftConst) writebackT(e, pres);
+                    return pres;
+                }
+                if (floatArith || divRealMixed) {
+                    auto numOk = [](const TVal& t) {
+                        const std::string c = parseTypeLite(t.typeName).cat;
+                        return !t.isDyn() && (c == "int" || c == "float");
+                    };
+                    if (!numOk(lt) || !numOk(rt2)) return packFallback(op == BinOp::Add ? 0 : op == BinOp::Sub ? 1 : op == BinOp::Mul ? 2 : 4);
+                    const CellInfo rinfo = infoForType(tr);
+                    const char* fop = op == BinOp::Add ? "fadd" : op == BinOp::Sub ? "fsub" : op == BinOp::Mul ? "fmul" : "fdiv";
+                    const std::string r = fresh();
+                    line(r + " = " + std::string(fop) + " double " + f64OfT(lt) + ", " + f64OfT(rt2));
+                    return makeNativeT(rinfo, castFloatTo(r, "double", tyForInfo(rinfo)));
+                }
+                if (strConcat || appendStr) {
+                    TVal r = concatStrT(lt, rt2, e.a, e.b);
+                    if (r.isDyn()) return packFallback(0);
+                    if (appendStr) writebackT(e, r);
+                    return r;
+                }
+                if (bytesConcat || appendBytes) {
+                    TVal r = concatBytesT(lt, rt2, e.a, e.b);
+                    if (r.isDyn()) return packFallback(0);
+                    if (appendBytes) writebackT(e, r);
+                    return r;
+                }
+                if (strRepeatAdd || strRepeatMul) {
+                    const std::string cnt = int64OfT(rt2, e.b);
+                    if (cnt.empty()) return packFallback(op == BinOp::Add ? 0 : 2);
+                    TVal r = repeatStrT(lt, cnt, e.a, strRepeatAdd);
+                    if (r.isDyn()) return packFallback(op == BinOp::Add ? 0 : 2);
+                    return r;
+                }
+                return makeDynT(emitValueOld(idx));
+            }
+            TVal emitCompareT(int idx, const Expr& e) {
+                if (e.args.empty()) return makeDynT(emitValueOld(idx));
+                if (e.typeSet.size() != 1) return makeDynT(emitValueOld(idx));
+                std::vector<TVal> vals;
+                for (const int ai : e.args) {
+                    const std::string tn = singleTypeOf(ai);
+                    const std::string c = parseTypeLite(tn).cat;
+                    if (tn.empty() || !(c == "int" || c == "float" || c == "bool" || tn == "string" || tn == "bytes"))
+                        return makeDynT(emitValueOld(idx));
+                    vals.push_back(emitValueT(ai));
+                }
+                std::string acc;
+                const size_t pairs = vals.size() - 1;
+                for (size_t i = 0; i < pairs; ++i) {
+                    const int code = i < e.ops.size() ? (int)e.ops[i] : 0;
+                    const TVal& a = vals[i];
+                    const TVal& b = vals[i + 1];
+                    const std::string ca2 = a.isDyn() ? "" : parseTypeLite(a.typeName).cat;
+                    const std::string cb2 = b.isDyn() ? "" : parseTypeLite(b.typeName).cat;
+                    std::string t;
+                    if (!a.isDyn() && !b.isDyn() && (ca2 == "int" || ca2 == "bool") && (cb2 == "int" || cb2 == "bool")) {
+                        const char* pred = code == 0 ? "eq" : code == 1 ? "ne" : code == 2 ? "slt" : code == 3 ? "sgt" : code == 4 ? "sle" : "sge";
+                        t = fresh();
+                        line(t + " = icmp " + std::string(pred) + " i128 " + i128OfT(a) + ", " + i128OfT(b));
+                    } else if (!a.isDyn() && !b.isDyn() && ca2 == "float" && cb2 == "float") {
+                        const std::string ad = f64OfT(a), bd = f64OfT(b);
+                        const std::string flt = fresh(), feq = fresh(), o1 = fresh(), ord = fresh();
+                        line(flt + " = fcmp olt double " + ad + ", " + bd);
+                        line(feq + " = fcmp oeq double " + ad + ", " + bd);
+                        line(o1 + " = select i1 " + flt + ", i64 -1, i64 1");
+                        line(ord + " = select i1 " + feq + ", i64 0, i64 " + o1);
+                        t = cmpFromOrd(code, ord);
+                    } else if (!a.isDyn() && !b.isDyn() &&
+                               (a.kind == CellKind::Str || a.kind == CellKind::Bytes) && a.kind == b.kind) {
+                        std::string pa, la, pb, lb;
+                        if (a.kind == CellKind::Str) {
+                            std::string ka, kb;
+                            strFieldsOf(a, e.args[i], pa, la, ka);
+                            strFieldsOf(b, e.args[i + 1], pb, lb, kb);
+                        } else {
+                            std::string oa, ob;
+                            std::string pa0, pb0;
+                            bytesFieldsOf(a, e.args[i], pa0, oa, la);
+                            bytesFieldsOf(b, e.args[i + 1], pb0, ob, lb);
+                            pa = fresh(); pb = fresh();
+                            line(pa + " = getelementptr inbounds i8, ptr " + pa0 + ", i64 " + oa);
+                            line(pb + " = getelementptr inbounds i8, ptr " + pb0 + ", i64 " + ob);
+                        }
+                        if (la.empty() || lb.empty()) {
+                            t = fresh();
+                            line(t + " = call i1 @rp.rt.cmp(i64 " + std::to_string(code) + ", %rp.Value " +
+                                 packToDyn(a, false) + ", %rp.Value " + packToDyn(b, false) + ")");
+                        } else {
+                        const std::string lalt = fresh(), minlen = fresh(), m = fresh();
+                        const std::string meq = fresh(), mneg = fresh(), leneq = fresh();
+                        const std::string slt = fresh(), seq = fresh(), o1 = fresh(), ord = fresh();
+                        line(lalt + " = icmp ult i64 " + la + ", " + lb);
+                        line(minlen + " = select i1 " + lalt + ", i64 " + la + ", i64 " + lb);
+                        line(m + " = call i32 @memcmp(ptr " + pa + ", ptr " + pb + ", i64 " + minlen + ")");
+                        line(meq + " = icmp eq i32 " + m + ", 0");
+                        line(mneg + " = icmp slt i32 " + m + ", 0");
+                        line(leneq + " = icmp eq i64 " + la + ", " + lb);
+                        const std::string t1 = fresh();
+                        line(t1 + " = and i1 " + meq + ", " + lalt);
+                        line(slt + " = or i1 " + mneg + ", " + t1);
+                        line(seq + " = and i1 " + meq + ", " + leneq);
+                        line(o1 + " = select i1 " + slt + ", i64 -1, i64 1");
+                        line(ord + " = select i1 " + seq + ", i64 0, i64 " + o1);
+                        t = cmpFromOrd(code, ord);
+                        }
+                    } else {
+                        t = fresh();
+                        line(t + " = call i1 @rp.rt.cmp(i64 " + std::to_string(code) + ", %rp.Value " +
+                             packToDyn(a, false) + ", %rp.Value " + packToDyn(b, false) + ")");
+                    }
+                    if (acc.empty()) acc = t;
+                    else {
+                        const std::string na = fresh();
+                        line(na + " = and i1 " + acc + ", " + t);
+                        acc = na;
+                    }
+                }
+                if (acc.empty()) return makeBoolT("true");
+                return makeBoolT(acc);
+            }
+            bool storeNativeIndexWrite(const Expr& e, const TVal& val, int valExpr) {
+                if (e.kind != ExprKind::Index || e.a < 0 || e.b < 0) return false;
+                const Expr& base = pf->exprs[(size_t)e.a];
+                if (base.kind != ExprKind::Name && base.kind != ExprKind::DotIndex) return false;
+                const std::string ptr = addrOfName(base);
+                if (ptr.empty()) return false;
+                CellInfo info = infoForPtr(ptr);
+                if (!info.native()) return false;
+                TVal idxT = emitValueT(e.b);
+                const std::string iraw = int64OfT(idxT, e.b);
+                if (iraw.empty()) return false;
+                const auto byteOf = [&](const TVal& v) -> std::string {
+                    std::string x = int64OfT(v, valExpr);
+                    if (x.empty()) x = dynField(packToDyn(v, false), 1);
+                    const std::string b8 = fresh();
+                    line(b8 + " = trunc i64 " + x + " to i8");
+                    return b8;
+                };
+                if (info.kind == CellKind::Bytes) {
+                    TVal bt = loadTyped(ptr, infoForType("bytes"));
+                    const std::string p = extractField("%rp.Bytes", bt.v, 0);
+                    const std::string off = extractField("%rp.Bytes", bt.v, 1);
+                    const std::string la = extractField("%rp.Bytes", bt.v, 2);
+                    const std::string own = extractField("%rp.Bytes", bt.v, 3);
+                    const std::string negOff = fresh(), llen = fresh(), cLo = fresh(), cHi = fresh(), cIn = fresh();
+                    line(negOff + " = sub i64 0, " + off);
+                    line(llen + " = sub i64 " + la + ", " + off);
+                    line(cLo + " = icmp sge i64 " + iraw + ", " + negOff);
+                    line(cHi + " = icmp slt i64 " + iraw + ", " + llen);
+                    line(cIn + " = and i1 " + cLo + ", " + cHi);
+                    const std::string Lin = freshLabel(), Lext = freshLabel(), Ljoin = freshLabel();
+                    brIf(cIn, Lin, Lext);
+                    block(Lin);
+                    const std::string cOwn = fresh(), Lown = freshLabel(), Lcow = freshLabel(), Lwrite = freshLabel();
+                    line(cOwn + " = icmp eq i64 " + own + ", 1");
+                    brIf(cOwn, Lown, Lcow);
+                    block(Lown);
+                    const std::string predOwn = curBlock;
+                    br(Lwrite);
+                    block(Lcow);
+                    TVal copied = copyBytesNative(bt);
+                    const std::string cown2 = fresh();
+                    line("store %rp.Bytes " + copied.v + ", ptr " + ptr);
+                    const std::string p2 = extractField("%rp.Bytes", copied.v, 0);
+                    const std::string off2 = extractField("%rp.Bytes", copied.v, 1);
+                    const std::string predCow = curBlock;
+                    br(Lwrite);
+                    block(Lwrite);
+                    const std::string useP = fresh(), useOff = fresh();
+                    line(useP + " = phi ptr [ " + p + ", %" + predOwn + " ], [ " + p2 + ", %" + predCow + " ]");
+                    line(useOff + " = phi i64 [ " + off + ", %" + predOwn + " ], [ " + off2 + ", %" + predCow + " ]");
+                    const std::string eff = fresh(), eb = fresh();
+                    line(eff + " = add i64 " + iraw + ", " + useOff);
+                    line(eb + " = getelementptr inbounds i8, ptr " + useP + ", i64 " + eff);
+                    line("store i8 " + byteOf(val) + ", ptr " + eb);
+                    br(Ljoin);
+                    block(Lext);
+                    const std::string negIdx = fresh(), useNeg = fresh(), candOff = fresh(), cOff = fresh(), newOff = fresh();
+                    const std::string idx1 = fresh(), cLen = fresh(), newLen = fresh(), tot = fresh();
+                    line(negIdx + " = sub i64 0, " + iraw);
+                    line(useNeg + " = icmp slt i64 " + iraw + ", 0");
+                    line(candOff + " = select i1 " + useNeg + ", i64 " + negIdx + ", i64 " + off);
+                    line(cOff + " = icmp ugt i64 " + candOff + ", " + off);
+                    line(newOff + " = select i1 " + cOff + ", i64 " + candOff + ", i64 " + off);
+                    line(idx1 + " = add i64 " + iraw + ", 1");
+                    line(cLen + " = icmp sgt i64 " + idx1 + ", " + llen);
+                    line(newLen + " = select i1 " + cLen + ", i64 " + idx1 + ", i64 " + llen);
+                    line(tot + " = add i64 " + newOff + ", " + newLen);
+                    const std::string nb = fresh(), zsz = fresh();
+                    line(nb + " = call ptr @malloc(i64 " + tot + ")");
+                    line(zsz + " = icmp ne i64 " + tot + ", 0");
+                    const std::string Lz1 = freshLabel(), Lz2 = freshLabel(), Lcp = freshLabel(), Lsk = freshLabel();
+                    brIf(zsz, Lz1, Lz2);
+                    block(Lz1);
+                    line("call ptr @memset(ptr " + nb + ", i32 0, i64 " + tot + ")");
+                    br(Lz2);
+                    block(Lz2);
+                    const std::string dstOff = fresh(), dst = fresh(), srcOk = fresh();
+                    line(dstOff + " = sub i64 " + newOff + ", " + off);
+                    line(dst + " = getelementptr inbounds i8, ptr " + nb + ", i64 " + dstOff);
+                    line(srcOk + " = icmp ne i64 " + la + ", 0");
+                    brIf(srcOk, Lcp, Lsk);
+                    block(Lcp);
+                    line("call ptr @memcpy(ptr " + dst + ", ptr " + p + ", i64 " + la + ")");
+                    br(Lsk);
+                    block(Lsk);
+                    const std::string epos = fresh(), eptr = fresh();
+                    line(epos + " = add i64 " + iraw + ", " + newOff);
+                    line(eptr + " = getelementptr inbounds i8, ptr " + nb + ", i64 " + epos);
+                    line("store i8 " + byteOf(val) + ", ptr " + eptr);
+                    TVal nv = makeBytesFromParts(nb, newOff, tot, "1", 1);
+                    freshTypedBytes.insert(nv.v);
+                    freeOldBytes(ptr);
+                    line("store %rp.Bytes " + nv.v + ", ptr " + ptr);
+                    br(Ljoin);
+                    block(Ljoin);
+                    return true;
+                }
+                if (info.kind == CellKind::Str) {
+                    TVal bt = loadTyped(ptr, infoForType("string"));
+                    std::string p, len, k2;
+                    if (!strFieldsOf(bt, e.a, p, len, k2)) return false;
+                    if (len.empty()) return false;
+                    const std::string cLo = fresh(), cHi = fresh(), cIn = fresh();
+                    line(cLo + " = icmp sge i64 " + iraw + ", 0");
+                    line(cHi + " = icmp slt i64 " + iraw + ", " + len);
+                    line(cIn + " = and i1 " + cLo + ", " + cHi);
+                    const std::string Lin = freshLabel(), Ljoin = freshLabel();
+                    brIf(cIn, Lin, Ljoin);
+                    block(Lin);
+                    if (provOf(ptr) == 2) {
+                        const std::string eb = fresh();
+                        line(eb + " = getelementptr inbounds i8, ptr " + p + ", i64 " + iraw);
+                        line("store i8 " + byteOf(val) + ", ptr " + eb);
+                        br(Ljoin);
+                    } else {
+                        bt.lenVal = len;
+                        TVal copied = heapCopyStringNative(bt);
+                        nativeStrDecrefOld(ptr);
+                        line("store %rp.Str " + copied.v + ", ptr " + ptr);
+                        cellProv[ptr] = 1;
+                        setCellLen(ptr, len, e.a);
+
+                        const std::string p2 = extractField("%rp.Str", copied.v, 0);
+                        const std::string eb = fresh();
+                        line(eb + " = getelementptr inbounds i8, ptr " + p2 + ", i64 " + iraw);
+                        line("store i8 " + byteOf(val) + ", ptr " + eb);
+                        br(Ljoin);
+                    }
+                    block(Ljoin);
+                    return true;
+                }
+                if (info.kind == CellKind::Tuple) {
+                    long long k = 0;
+                    const int n = (int)info.shape.elemTypes.size();
+                    std::string elemPtr;
+                    if (constIntOf(e.b, k)) {
+                        const long long adj = k < 0 ? k + n : k;
+                        if (adj < 0 || adj >= n) return false;
+                        elemPtr = fresh();
+                        line(elemPtr + " = getelementptr inbounds " + info.shape.llvmTy + ", ptr " + ptr + ", i64 0, i32 " + std::to_string(adj));
+                        storeTyped(elemPtr, val, infoForType(info.shape.elemTypes[(size_t)adj]), valExpr);
+                        return true;
+                    }
+                    const std::string adj = fresh(), neg = fresh();
+                    line(neg + " = icmp slt i64 " + iraw + ", 0");
+                    const std::string nn = fresh();
+                    line(nn + " = add i64 " + iraw + ", " + std::to_string(n));
+                    line(adj + " = select i1 " + neg + ", i64 " + nn + ", i64 " + iraw);
+                    elemPtr = "";
+                    for (int i = 0; i < n; ++i) {
+                        const std::string ep = fresh();
+                        line(ep + " = getelementptr inbounds " + info.shape.llvmTy + ", ptr " + ptr + ", i64 0, i32 " + std::to_string(i));
+                        if (elemPtr.empty()) { elemPtr = ep; continue; }
+                        const std::string c = fresh(), sel = fresh();
+                        line(c + " = icmp eq i64 " + adj + ", " + std::to_string(i));
+                        line(sel + " = select i1 " + c + ", ptr " + ep + ", ptr " + elemPtr);
+                        elemPtr = sel;
+                    }
+                    if (elemPtr.empty()) return false;
+                    // 动态下标写异型元组：按元素实际类型分派不可行，退回旧路径（已发射下标表达式，改走旧写路径会重复副作用，故此处按首元素类型存）
+                    storeTyped(elemPtr, val, infoForType(info.shape.elemTypes[0]), valExpr);
+                    return true;
+                }
+                return false;
+            }
+            TVal emitValueT(int idx) {
+                TVal r = emitValueTCore(idx);
+                if (!r.isDyn() && pf) {
+                    if (r.kind == CellKind::Str && r.lenVal.empty()) {
+                        const long long L = exprStrLen(idx);
+                        if (L >= 0) r.lenVal = std::to_string(L);
+                    } else if (r.kind == CellKind::Tuple && idx >= 0 && idx < (int)pf->exprs.size()) {
+                        const Expr& ex = pf->exprs[(size_t)idx];
+                        const int n = (int)r.shape.elemTypes.size();
+                        if (n > 0 && (int)ex.strElemLens.size() == n) {
+                            const auto fit = tupleElemFacts.find(r.v);
+                            bool need = fit == tupleElemFacts.end();
+                            if (!need)
+                                for (int i = 0; i < n; ++i)
+                                    if (r.shape.elemTypes[(size_t)i] == "string" && fit->second[(size_t)i].second.empty() &&
+                                        ex.strElemLens[(size_t)i] >= 0) { need = true; break; }
+                            if (need) {
+                                std::vector<std::pair<int, std::string>> facts;
+                                for (int i = 0; i < n; ++i) {
+                                    int aux = -1;
+                                    std::string lv;
+                                    if (fit != tupleElemFacts.end() && i < (int)fit->second.size()) {
+                                        aux = fit->second[(size_t)i].first;
+                                        lv = fit->second[(size_t)i].second;
+                                    }
+                                    if (lv.empty() && ex.strElemLens[(size_t)i] >= 0)
+                                        lv = std::to_string(ex.strElemLens[(size_t)i]);
+                                    facts.emplace_back(aux, lv);
+                                }
+                                tupleElemFacts[r.v] = std::move(facts);
+                            }
+                        }
+                    }
+                }
+                return r;
+            }
+            TVal emitValueTCore(int idx) {
+                if (idx < 0 || idx >= (int)pf->exprs.size()) return makeDynT(noneVal());
+                const Expr& e = pf->exprs[(size_t)idx];
+                switch (e.kind) {
+                    case ExprKind::Literal: {
+                        std::string sym;
+                        if (e.basicKind == BasicKind::String || e.basicKind == BasicKind::Bytes)
+                            sym = litSymFor(fileId, 'e', idx, e.textValue, e.basicKind == BasicKind::Bytes);
+                        return makeLiteralT(e.basicKind, e.intText, e.floatValue, e.boolValue, e.textValue, sym, e.basicType);
+                    }
+                    case ExprKind::Name: {
+                        if (e.bindModule) return makeDynT(noneVal());
+                        const std::string ptr = addrOfName(e);
+                        if (!ptr.empty()) return loadNameTyped(ptr);
+                        return makeDynT(noneVal());
+                    }
+                    case ExprKind::DotIndex: {
+                        const std::string ptr = addrOfName(e);
+                        if (!ptr.empty()) return loadNameTyped(ptr);
+                        const std::string& mem = e.parts.empty() ? std::string() : e.parts[0];
+                        const bool digits = !mem.empty() && mem.find_first_not_of("0123456789") == std::string::npos;
+                        if (digits && e.a >= 0 && singleTypeOf(e.a) == "tuple") {
+                            TVal bt = emitValueT(e.a);
+                            if (!bt.isDyn() && bt.kind == CellKind::Tuple) {
+                                long long k = 0;
+                                try { k = std::stoll(mem); } catch (...) { k = -1; }
+                                const int n = (int)bt.shape.elemTypes.size();
+                                const long long adj = k < 0 ? k + n : k;
+                                if (adj >= 0 && adj < n) return tupleElemTVal(bt, bt.shape, (size_t)adj);
+                                return makeNoneT();
+                            }
+                            return makeDynT(callRt("index", "%rp.Value " + packToDyn(bt, true) + ", %rp.Value " + intConstText(mem)));
+                        }
+                        return makeDynT(emitValueOld(idx));
+                    }
+                    case ExprKind::Index: {
+                        const std::string ta = singleTypeOf(e.a);
+                        const std::string tb = singleTypeOf(e.b);
+                        if ((ta == "string" || ta == "bytes" || ta == "tuple") && parseTypeLite(tb).cat == "int") {
+                            TVal bt = emitValueT(e.a);
+                            TVal it = emitValueT(e.b);
+                            const std::string iraw = int64OfT(it, e.b);
+                            auto packIdxFallback = [&]() -> TVal {
+                                return makeDynT(callRt("index", "%rp.Value " + packToDyn(bt, true) + ", %rp.Value " + packToDyn(it, false)));
+                            };
+                            if (iraw.empty()) return packIdxFallback();
+                            if (ta == "string") {
+                                std::string p, len, k;
+                                if (!strFieldsOf(bt, e.a, p, len, k)) return packIdxFallback();
+                                const std::string ep = fresh(), byte = fresh(), buf = fresh();
+                                line(ep + " = getelementptr inbounds i8, ptr " + p + ", i64 " + iraw);
+                                line(byte + " = load i8, ptr " + ep);
+                                line(buf + " = call ptr @malloc(i64 1)");
+                                line("store i8 " + byte + ", ptr " + buf);
+                                return makeStrFromParts(buf, "1", 0);
+                            }
+                            if (ta == "bytes") {
+                                std::string p, off, len;
+                                if (!bytesFieldsOf(bt, e.a, p, off, len)) return packIdxFallback();
+                                const std::string eff = fresh(), ep = fresh(), byte = fresh(), bz = fresh();
+                                line(eff + " = add i64 " + iraw + ", " + off);
+                                line(ep + " = getelementptr inbounds i8, ptr " + p + ", i64 " + eff);
+                                line(byte + " = load i8, ptr " + ep);
+                                line(bz + " = zext i8 " + byte + " to i64");
+                                const std::string tr2 = singleTypeOf(idx);
+                                CellInfo rinfo = (parseTypeLite(tr2).cat == "int" && isPlainNativeType(tr2)) ? infoForType(tr2) : infoForType("int-64");
+                                return makeNativeT(rinfo, castIntTo(bz, "i64", tyForInfo(rinfo)));
+                            }
+                            if (!bt.isDyn() && bt.kind == CellKind::Tuple) {
+                                const int n = (int)bt.shape.elemTypes.size();
+                                long long k = 0;
+                                if (constIntOf(e.b, k)) {
+                                    const long long adj = k < 0 ? k + n : k;
+                                    if (adj >= 0 && adj < n) return tupleElemTVal(bt, bt.shape, (size_t)adj);
+                                    return makeNoneT();
+                                }
+                                bool sameType = n > 0;
+                                for (const std::string& et : bt.shape.elemTypes)
+                                    if (!isPlainNativeType(et) || et == "tuple" || et != bt.shape.elemTypes[0]) sameType = false;
+                                if (sameType) {
+                                    const std::string adj = fresh(), neg = fresh(), nn = fresh();
+                                    line(neg + " = icmp slt i64 " + iraw + ", 0");
+                                    line(nn + " = add i64 " + iraw + ", " + std::to_string(n));
+                                    line(adj + " = select i1 " + neg + ", i64 " + nn + ", i64 " + iraw);
+                                    CellInfo einfo = infoForType(bt.shape.elemTypes[0]);
+                                    std::string acc = tupleElemTVal(bt, bt.shape, 0).v;
+                                    for (int i = 1; i < n; ++i) {
+                                        const std::string ev = tupleElemTVal(bt, bt.shape, (size_t)i).v;
+                                        const std::string c = fresh(), sel = fresh();
+                                        const std::string ety = tyForInfo(einfo);
+                                        line(c + " = icmp eq i64 " + adj + ", " + std::to_string(i));
+                                        line(sel + " = select i1 " + c + ", " + ety + " " + ev + ", " + ety + " " + acc);
+                                        acc = sel;
+                                    }
+                                    return makeNativeT(einfo, acc);
+                                }
+                            }
+                            return packIdxFallback();
+                        }
+                        return makeDynT(emitValueOld(idx));
+                    }
+                    case ExprKind::Unary: {
+                        if (e.op == (uint8_t)UnOp::Not) {
+                            TVal at = e.a >= 0 ? emitValueT(e.a) : makeNoneT();
+                            std::string c = truthyT(at, e.a);
+                            if (c.empty()) c = truthyExpr(e.a, packToDyn(at, false));
+                            const std::string nc = fresh();
+                            line(nc + " = xor i1 " + c + ", true");
+                            return makeBoolT(nc);
+                        }
+                        const std::string ta = singleTypeOf(e.a);
+                        const std::string tr = singleTypeOf(idx);
+                        const std::string ca = parseTypeLite(ta).cat;
+                        if ((ca == "int" || ca == "float") && tr == ta && isPlainNativeType(tr)) {
+                            TVal at = emitValueT(e.a);
+                            if (!at.isDyn() && parseTypeLite(at.typeName).cat == ca) {
+                                CellInfo rinfo = infoForType(tr);
+                                if (ca == "int") {
+                                    const std::string x = fresh();
+                                    line(x + " = sub i128 0, " + i128OfT(at));
+                                    return makeNativeT(rinfo, castIntTo(x, "i128", tyForInfo(rinfo)));
+                                }
+                                const std::string x = fresh();
+                                line(x + " = fneg " + at.ty + " " + at.v);
+                                return makeNativeT(rinfo, castFloatTo(x, at.ty, tyForInfo(rinfo)));
+                            }
+                            return makeDynT(callRt("neg", "%rp.Value " + packToDyn(at, false)));
+                        }
+                        return makeDynT(emitValueOld(idx));
+                    }
+                    case ExprKind::Binary: return emitBinaryT(idx, e);
+                    case ExprKind::Compare: return emitCompareT(idx, e);
+                    case ExprKind::Assign: {
+                        TVal v = e.b >= 0 ? emitValueT(e.b) : makeNoneT();
+                        if (e.a >= 0) {
+                            const Expr& tgt = pf->exprs[(size_t)e.a];
+                            if (tgt.kind == ExprKind::Name || tgt.kind == ExprKind::DotIndex) {
+                                const std::string ptr = addrOfName(tgt);
+                                if (!ptr.empty()) {
+                                    CellInfo info = infoForPtr(ptr);
+                                    if (info.native()) return storeTyped(ptr, v, info, e.b);
+                                    storeTo(ptr, packToDyn(v, false), typeNeedsCopy(e.b), e.b);
+                                    return v;
+                                }
+                            } else if (tgt.kind == ExprKind::Index) {
+                                if (storeNativeIndexWrite(tgt, v, e.b)) return v;
+                            }
+                            storeToExpr(e.a, packToDyn(v, false), e.b);
+                        }
+                        return v;
+                    }
+                    case ExprKind::Tuple: {
+                        bool can = singleTypeOf(idx) == "tuple" && !e.args.empty() && e.args.size() <= 64;
+                        if (can) {
+                            for (const int ai : e.args) {
+                                const std::string tn = singleTypeOf(ai);
+                                if (tn.empty() || tn == "tuple" || !isPlainNativeType(tn)) can = false;
+                            }
+                        }
+                        if (!can) return makeDynT(emitValueOld(idx));
+                        std::vector<TVal> elems;
+                        bool ok = true;
+                        for (const int ai : e.args) {
+                            TVal ev = emitValueT(ai);
+                            if (ev.isDyn() || ev.kind == CellKind::Tuple) { ok = false; elems.push_back(ev); continue; }
+                            elems.push_back(convertNativeToInfo(ev, infoForType(singleTypeOf(ai))));
+                        }
+                        if (!ok) {
+                            const int n = (int)elems.size();
+                            const std::string arr = fresh();
+                            line(arr + " = alloca [" + std::to_string(n > 0 ? n : 1) + " x %rp.Value]");
+                            for (int i = 0; i < n; ++i) {
+                                const std::string ep = fresh();
+                                line(ep + " = getelementptr inbounds %rp.Value, ptr " + arr + ", i64 " + std::to_string(i));
+                                std::string dv;
+                                if (elems[(size_t)i].isDyn()) dv = emitStrEscapeCopy(elems[(size_t)i].v);
+                                else dv = packToDyn(escapeCopyNative(elems[(size_t)i]), false);
+                                line("store %rp.Value " + dv + ", ptr " + ep);
+                            }
+                            return makeDynT(callRt("pack", "ptr " + arr + ", i64 " + std::to_string(n)));
+                        }
+                        std::vector<std::string> ets;
+                        for (const int ai : e.args) ets.push_back(singleTypeOf(ai));
+                        bool sok = false;
+                        TupleShape sh = shapeFromElemTypes(ets, sok);
+                        if (!sok) return makeDynT(emitValueOld(idx));
+                        return buildTupleT(elems, sh);
+                    }
+                    case ExprKind::Call: return emitCallT(e, idx, nullptr);
+                    case ExprKind::ArrowSeg: {
+                        // 单 ↑ 字符串形态原生化：接整数=重复（cnt+1 份）、接字符串=拼接；
+                        // 左值为可写回名称时写回（同旧 emitArrowSeg 口径），其余形态回退旧路径。
+                        if (e.arrowRun == "\xE2\x86\x91" && e.a >= 0 && e.b >= 0 && singleTypeOf(idx) == "string") {
+                            const std::string ta = singleTypeOf(e.a), tb = singleTypeOf(e.b);
+                            const Expr& le = pf->exprs[(size_t)e.a];
+                            if (le.kind != ExprKind::Index) {
+                                const bool wb = le.kind == ExprKind::Name || le.kind == ExprKind::DotIndex;
+                                if (ta == "string" && parseTypeLite(tb).cat == "int") {
+                                    TVal lt = emitValueT(e.a);
+                                    TVal rt2 = emitValueT(e.b);
+                                    const std::string cnt = int64OfT(rt2, e.b);
+                                    if (!cnt.empty()) {
+                                        TVal r = repeatStrT(lt, cnt, e.a, true);
+                                        if (!r.isDyn()) { if (wb) writebackT(e, r); return r; }
+                                    }
+                                } else if (ta == "string" && tb == "string") {
+                                    TVal lt = emitValueT(e.a);
+                                    TVal rt2 = emitValueT(e.b);
+                                    TVal r = concatStrT(lt, rt2, e.a, e.b);
+                                    if (!r.isDyn()) { if (wb) writebackT(e, r); return r; }
+                                }
+                            }
+                        }
+                        return makeDynT(emitValueOld(idx));
+                    }
+                    default: return makeDynT(emitValueOld(idx));
+                }
+            }
+            std::string emitValue(int idx) {
+                TVal t = emitValueT(idx);
+                if (t.kind == CellKind::Tuple) return packToDyn(t, true);
+                return packToDyn(t, false);
             }
             std::string emitBinary(const Expr& e) {
                 const BinOp op = (BinOp)e.op;
@@ -4589,7 +7034,401 @@ apply:
                 fileId = saveFid;
                 return v;
             }
+            // ---- 调用原生层：单类型签名走原生参数/输出传递，其余回退动态 ABI ----
+            TVal emitForeignDefaultT(int targetFile, int exprIdx) {
+                const ParsedFile* savePf = pf;
+                const int saveFid = fileId;
+                pf = &sys->file(sys->filePaths()[(size_t)targetFile]).parsed;
+                fileId = targetFile;
+                TVal v = emitValueT(exprIdx);
+                pf = savePf;
+                fileId = saveFid;
+                return v;
+            }
+            TVal emitCallT(const Expr& e, int eidx, std::vector<std::string>* outPtrs) {
+                if (e.foldedBasic) {
+                    std::string sym;
+                    if (e.basicKind == BasicKind::String || e.basicKind == BasicKind::Bytes)
+                        sym = litSymFor(fileId, 'e', eidx, e.textValue, e.basicKind == BasicKind::Bytes);
+                    for (const int ai : e.args) (void)emitValueT(ai);
+                    return makeLiteralT(e.basicKind, e.intText, e.floatValue, e.boolValue, e.textValue, sym, e.basicType);
+                }
+                const std::string last = e.parts.empty() ? std::string() : e.parts.back();
+                const bool single = e.parts.size() == 1;
+                std::string canon;
+                if (single && isConversionCallName(last, canon)) {
+                    std::vector<TVal> av2;
+                    for (const int ai : e.args) av2.push_back(emitValueT(ai));
+                    TVal v = av2.empty() ? makeNoneT() : av2[0];
+                    const CellInfo tinfo = infoForType(canon);
+                    if (tinfo.native() && isPlainNativeType(normalizeTypeName(canon)) && !v.isDyn()) {
+                        const std::string vc = parseTypeLite(v.typeName).cat;
+                        if (vc == "int" || vc == "float" || vc == "bool" || vc == "none")
+                            return convertNativeToInfo(v, tinfo);
+                    }
+                    const long long ccode = typeCodeOf(canon);
+                    const auto stampCode = [&](const std::string& r) -> std::string {
+                        if (ccode == 0) return r;
+                        const std::string r2 = fresh();
+                        line(r2 + " = insertvalue %rp.Value " + r + ", i64 " + std::to_string(ccode) + ", 5");
+                        return r2;
+                    };
+                    const std::string dv = packToDyn(v, false);
+                    if (canon.rfind("hex-", 0) == 0) return makeDynT(stampCode(callRt("frombase", "%rp.Value " + dv + ", i64 16")));
+                    if (canon.rfind("binary-", 0) == 0) return makeDynT(stampCode(callRt("frombase", "%rp.Value " + dv + ", i64 2")));
+                    if (canon.rfind("base-", 0) == 0) {
+                        const size_t d = canon.find('-', 5);
+                        long long base = 10;
+                        if (d != std::string::npos && d > 5) base = std::atoll(canon.substr(5, d - 5).c_str());
+                        return makeDynT(stampCode(callRt("frombase", "%rp.Value " + dv + ", i64 " + std::to_string(base))));
+                    }
+                    if (canon.find("float") != std::string::npos) return makeDynT(stampCode(callRt("conv_float", "%rp.Value " + dv)));
+                    return makeDynT(stampCode(callRt("conv_int", "%rp.Value " + dv + ", i64 0")));
+                }
+                if (single && isExprBuiltinName(last)) {
+                    if (last == "ord" && !e.args.empty() && e.args[0] >= 0 && e.args[0] < (int)pf->exprs.size()) {
+                        const Expr& ae = pf->exprs[(size_t)e.args[0]];
+                        if (ae.kind == ExprKind::Index && ae.a >= 0 && ae.b >= 0 && isStringTypeSet(ae.a) && isInt64TypeSet(ae.b)) {
+                            TVal bv = emitValueT(ae.a);
+                            TVal iv = emitValueT(ae.b);
+                            std::string pa, la2, ka;
+                            const std::string iraw = int64OfT(iv, ae.b);
+                            if (!iraw.empty() && strFieldsOf(bv, ae.a, pa, la2, ka)) {
+                                const std::string ep = fresh(), byte = fresh(), bz = fresh(), lt = fresh();
+                                line(ep + " = getelementptr inbounds i8, ptr " + pa + ", i64 " + iraw);
+                                line(byte + " = load i8, ptr " + ep);
+                                line(bz + " = zext i8 " + byte + " to i64");
+                                line(lt + " = icmp ult i64 " + bz + ", 128");
+                                const std::string Lfast = freshLabel(), Lslow = freshLabel(), Ljoin = freshLabel();
+                                brIf(lt, Lfast, Lslow);
+                                block(Lfast);
+                                const std::string predF = curBlock;
+                                br(Ljoin);
+                                block(Lslow);
+                                const std::string t0 = fresh(), t1 = fresh(), t2 = fresh();
+                                line(t0 + " = insertvalue %rp.Value zeroinitializer, i64 5, 0");
+                                line(t1 + " = insertvalue %rp.Value " + t0 + ", ptr " + ep + ", 4");
+                                line(t2 + " = insertvalue %rp.Value " + t1 + ", i64 1, 5");
+                                const std::string rs = callRt("ord", "%rp.Value " + t2);
+                                const std::string rlo = dynField(rs, 1);
+                                const std::string predS = curBlock;
+                                br(Ljoin);
+                                block(Ljoin);
+                                const std::string res = fresh();
+                                line(res + " = phi i64 [ " + bz + ", %" + predF + " ], [ " + rlo + ", %" + predS + " ]");
+                                return makeNativeT(infoForType("int-64"), res);
+                            }
+                            return fromDynToInfo(makeDynT(callRt("ord", "%rp.Value " + packToDyn(bv, false))), infoForType("int-64"));
+                        }
+                    }
+                    std::vector<TVal> av;
+                    for (const int ai : e.args) av.push_back(emitValueT(ai));
+                    const auto A = [&](size_t i) -> TVal {
+                        return i < av.size() ? av[i] : makeNoneT();
+                    };
+                    const auto Adyn = [&](size_t i) -> std::string { return packToDyn(A(i), false); };
+                    const int ai0 = e.args.empty() ? -1 : e.args[0];
+                    if (last == "str") {
+                        if (!A(0).isDyn() && A(0).kind == CellKind::Str) return A(0);
+                        return fromDynToInfo(makeDynT(callRt("str", "%rp.Value " + Adyn(0))), infoForType("string"));
+                    }
+                    if (last == "type") {
+                        if (ai0 >= 0 && ai0 < (int)pf->exprs.size()) {
+                            const Expr& ae = pf->exprs[(size_t)ai0];
+                            if (ae.kind == ExprKind::Name && ae.bindModule) {
+                                const std::string sym = litSymFor(fileId, 't', litGlobalCtr++, "module", false);
+                                return makeLiteralT(BasicKind::String, "", 0.0, false, "module", sym, "string");
+                            }
+                            if (ae.typeSet.size() == 1) {
+                                const std::string& tn = ae.typeSet[0];
+                                const std::string sym = litSymFor(fileId, 't', litGlobalCtr++, tn, false);
+                                return makeLiteralT(BasicKind::String, "", 0.0, false, tn, sym, "string");
+                            }
+                        }
+                        return fromDynToInfo(makeDynT(callRt("typename", "%rp.Value " + Adyn(0))), infoForType("string"));
+                    }
+                    if (last == "len") {
+                        std::string p, len, k, off;
+                        if (strFieldsOf(A(0), ai0, p, len, k) && !len.empty())
+                            return makeNativeT(infoForType("int-64"), len);
+                        if (bytesFieldsOf(A(0), ai0, p, off, len) && !len.empty())
+                            return makeNativeT(infoForType("int-64"), len);
+                        if (isInt64TypeSet(ai0) || isFloat64TypeSet(ai0)) return makeNativeT(infoForType("int-64"), "0");
+                        return fromDynToInfo(makeDynT(callRt("len", "%rp.Value " + Adyn(0))), infoForType("int-64"));
+                    }
+                    if (last == "number") return makeDynT(callRt("number", "%rp.Value " + Adyn(0)));
+                    if (last == "bytes") {
+                        if (!A(0).isDyn() && A(0).kind == CellKind::Bytes) return A(0);
+                        return fromDynToInfo(makeDynT(callRt("bytesconv", "%rp.Value " + Adyn(0))), infoForType("bytes"));
+                    }
+                    if (last == "bool") {
+                        const std::string c = truthyT(A(0), ai0);
+                        if (!c.empty()) return makeBoolT(c);
+                        return makeDynT(boolFromCond(truthyExpr(ai0, Adyn(0))));
+                    }
+                    if (last == "chr") return fromDynToInfo(makeDynT(callRt("chr", "%rp.Value " + Adyn(0))), infoForType("string"));
+                    if (last == "ord") {
+                        std::string p, len, k;
+                        if (strFieldsOf(A(0), ai0, p, len, k)) {
+                            const CellInfo rinfo = infoForType("int-64");
+                            const std::string emp = fresh(), Lzero = freshLabel(), Lgo = freshLabel();
+                            const std::string Lfast = freshLabel(), Lslow = freshLabel(), Ljoin = freshLabel();
+                            line(emp + " = icmp eq i64 " + len + ", 0");
+                            brIf(emp, Lzero, Lgo);
+                            block(Lzero);
+                            br(Ljoin);
+                            block(Lgo);
+                            const std::string byte = fresh(), bz = fresh(), lt = fresh();
+                            line(byte + " = load i8, ptr " + p);
+                            line(bz + " = zext i8 " + byte + " to i64");
+                            line(lt + " = icmp ult i64 " + bz + ", 128");
+                            brIf(lt, Lfast, Lslow);
+                            block(Lfast);
+                            const std::string predF = curBlock;
+                            br(Ljoin);
+                            block(Lslow);
+                            const std::string rs = callRt("ord", "%rp.Value " + Adyn(0));
+                            const std::string rlo = dynField(rs, 1);
+                            const std::string predS = curBlock;
+                            br(Ljoin);
+                            block(Ljoin);
+                            const std::string res = fresh();
+                            line(res + " = phi i64 [ 0, %" + Lzero + " ], [ " + bz + ", %" + predF + " ], [ " + rlo + ", %" + predS + " ]");
+                            return makeNativeT(rinfo, res);
+                        }
+                        return fromDynToInfo(makeDynT(callRt("ord", "%rp.Value " + Adyn(0))), infoForType("int-64"));
+                    }
+                    if (last == "hex") return fromDynToInfo(makeDynT(callRt("tobase", "%rp.Value " + Adyn(0) + ", i64 16")), infoForType("string"));
+                    if (last == "bin") return fromDynToInfo(makeDynT(callRt("tobase", "%rp.Value " + Adyn(0) + ", i64 2")), infoForType("string"));
+                    if (last == "frombase") {
+                        std::string b64 = "10";
+                        std::string codeDyn;
+                        if (av.size() > 1) {
+                            const std::string b1 = int64OfT(A(1), e.args.size() > 1 ? e.args[1] : -1);
+                            if (!b1.empty()) {
+                                b64 = b1;
+                                codeDyn = fresh();
+                                line(codeDyn + " = or i64 " + b64 + ", 16384");
+                            } else {
+                                b64 = dynField(Adyn(1), 1);
+                                codeDyn = fresh();
+                                line(codeDyn + " = or i64 " + b64 + ", 16384");
+                            }
+                        }
+                        const std::string r = callRt("frombase", "%rp.Value " + Adyn(0) + ", i64 " + b64);
+                        if (codeDyn.empty()) {
+                            const std::string r2 = fresh();
+                            line(r2 + " = insertvalue %rp.Value " + r + ", i64 16394, 5");
+                            return makeDynT(r2);
+                        }
+                        const std::string r2 = fresh();
+                        line(r2 + " = insertvalue %rp.Value " + r + ", i64 " + codeDyn + ", 5");
+                        return makeDynT(r2);
+                    }
+                    if (last == "tobase") {
+                        std::string b64 = "10";
+                        if (av.size() > 1) {
+                            const std::string b1 = int64OfT(A(1), e.args.size() > 1 ? e.args[1] : -1);
+                            b64 = b1.empty() ? dynField(Adyn(1), 1) : b1;
+                        }
+                        return fromDynToInfo(makeDynT(callRt("tobase", "%rp.Value " + Adyn(0) + ", i64 " + b64)), infoForType("string"));
+                    }
+                    if (last == "random") {
+                        if (av.empty()) return makeDynT(callRt("rand", "i64 0"));
+                        const std::string r = callRt("rand", "i64 1");
+                        return makeDynT(binopCall(5, r, Adyn(0)));
+                    }
+                    return makeNoneT();
+                }
+                const CallSite* cs = (e.callSite >= 0 && e.callSite < (int)pf->calls.size())
+                    ? &pf->calls[(size_t)e.callSite] : nullptr;
+                if (!cs || cs->targetFunc < 0 || cs->targetFile < 0) {
+                    for (const int ai : e.args) (void)emitValueT(ai);
+                    return makeNoneT();
+                }
+                const FunctionDecl& fn = functionAt(*sys, cs->targetFile, cs->targetFunc);
+                const std::string sym = symOf(cs->targetFile, cs->targetFunc);
+                ensureFnDeclare(sym, fn);
+                const long long sigKey = ((long long)cs->targetFile << 32) | (unsigned int)cs->targetFunc;
+                const bool nativeAbi = sigNativeAbiFor(sym, fn);
+                const int np = (int)fn.params.size();
+                std::vector<TVal> paramArgT((size_t)np);
+                std::vector<char> hasArgT((size_t)np, 0);
+                std::vector<std::string> paramPtr((size_t)np);
+                std::vector<char> argUsed(e.args.size(), 0);
+                const auto resolveOut = [&](int aidx, const CellInfo& oi) -> std::string {
+                    const Expr& ae = pf->exprs[(size_t)aidx];
+                    if (ae.kind == ExprKind::Name || ae.kind == ExprKind::DotIndex) {
+                        const std::string pp = addrOfName(ae);
+                        if (!pp.empty()) return pp;
+                    }
+                    if (nativeAbi && ae.kind == ExprKind::Index && ae.a >= 0 && ae.b >= 0) {
+                        const Expr& base = pf->exprs[(size_t)ae.a];
+                        if (base.kind == ExprKind::Name || base.kind == ExprKind::DotIndex) {
+                            const std::string bp = addrOfName(base);
+                            if (!bp.empty()) {
+                                CellInfo binfo = infoForPtr(bp);
+                                if (binfo.kind == CellKind::Tuple) {
+                                    TVal it = emitValueT(ae.b);
+                                    const std::string iraw = int64OfT(it, ae.b);
+                                    if (!iraw.empty()) {
+                                        const int n = (int)binfo.shape.elemTypes.size();
+                                        const std::string adj = fresh(), neg = fresh(), nn = fresh();
+                                        line(neg + " = icmp slt i64 " + iraw + ", 0");
+                                        line(nn + " = add i64 " + iraw + ", " + std::to_string(n));
+                                        line(adj + " = select i1 " + neg + ", i64 " + nn + ", i64 " + iraw);
+                                        std::string sel;
+                                        for (int i = 0; i < n; ++i) {
+                                            const std::string ep = fresh();
+                                            line(ep + " = getelementptr inbounds " + binfo.shape.llvmTy + ", ptr " + bp + ", i64 0, i32 " + std::to_string(i));
+                                            if (sel.empty()) { sel = ep; continue; }
+                                            const std::string c = fresh(), s2 = fresh();
+                                            line(c + " = icmp eq i64 " + adj + ", " + std::to_string(i));
+                                            line(s2 + " = select i1 " + c + ", ptr " + ep + ", ptr " + sel);
+                                            sel = s2;
+                                        }
+                                        if (!sel.empty()) return sel;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (nativeAbi || oi.native()) {
+                        TVal v = emitValueT(aidx);
+                        const std::string tmp = fresh();
+                        const std::string ty = tyForInfo(oi);
+                        line(tmp + " = alloca " + ty);
+                        line("store " + ty + " " + zeroTextForInfo(oi) + ", ptr " + tmp);
+                        storeTyped(tmp, v, oi, aidx);
+                        return tmp;
+                    }
+                    return addrOfArg(aidx);
+                };
+                for (size_t j = 0; j < e.args.size(); ++j) {
+                    const int pi = j < e.callArgParams.size() ? e.callArgParams[j] : -1;
+                    if (pi >= 0 && pi < np) {
+                        argUsed[j] = 1;
+                        if (fn.params[(size_t)pi].output)
+                            paramPtr[(size_t)pi] = resolveOut(e.args[j], sigInfoOf(sigKey, true, pi));
+                        else {
+                            paramArgT[(size_t)pi] = emitValueT(e.args[j]);
+                            hasArgT[(size_t)pi] = 1;
+                        }
+                    }
+                }
+                for (size_t j = 0; j < e.args.size(); ++j)
+                    if (!argUsed[j]) (void)emitValueT(e.args[j]);
+                for (int i = 0; i < np; ++i) {
+                    const FuncParam& pm = fn.params[(size_t)i];
+                    if (pm.output) {
+                        if (paramPtr[(size_t)i].empty()) {
+                            const CellInfo oi = sigInfoOf(sigKey, true, i);
+                            if (nativeAbi || oi.native()) {
+                                const std::string tmp = fresh();
+                                const std::string ty = tyForInfo(oi);
+                                line(tmp + " = alloca " + ty);
+                                line("store " + ty + " " + zeroTextForInfo(oi) + ", ptr " + tmp);
+                                if (pm.hasDefault && pm.defaultExpr >= 0)
+                                    storeTyped(tmp, emitForeignDefaultT(cs->targetFile, pm.defaultExpr), oi);
+                                paramPtr[(size_t)i] = tmp;
+                            } else {
+                                const std::string tmp = fresh();
+                                line(tmp + " = alloca %rp.Value");
+                                if (pm.hasDefault && pm.defaultExpr >= 0)
+                                    storeTo(tmp, emitForeignDefault(cs->targetFile, pm.defaultExpr));
+                                else
+                                    storeTo(tmp, noneVal());
+                                paramPtr[(size_t)i] = tmp;
+                            }
+                        }
+                    } else if (!hasArgT[(size_t)i]) {
+                        if (pm.hasDefault && pm.defaultExpr >= 0)
+                            paramArgT[(size_t)i] = nativeAbi ? emitForeignDefaultT(cs->targetFile, pm.defaultExpr)
+                                                             : makeDynT(emitForeignDefault(cs->targetFile, pm.defaultExpr));
+                        else
+                            paramArgT[(size_t)i] = makeNoneT();
+                        hasArgT[(size_t)i] = 1;
+                    }
+                }
+                std::string sig;
+                for (int i = 0; i < np; ++i) {
+                    if (i) sig += ", ";
+                    if (fn.params[(size_t)i].output) sig += "ptr " + paramPtr[(size_t)i];
+                    else if (nativeAbi) {
+                        const CellInfo ii = sigInfoOf(sigKey, false, i);
+                        TVal cv = convertNativeToInfo(paramArgT[(size_t)i], ii);
+                        sig += tyForInfo(ii) + " " + cv.v;
+                    } else sig += "%rp.Value " + packToDyn(paramArgT[(size_t)i], false);
+                }
+                line("call void @" + sym + "(" + sig + ")");
+                for (size_t j = 0; j < e.args.size(); ++j) {
+                    const Expr& ae = pf->exprs[(size_t)e.args[j]];
+                    if (ae.movedFrom) {
+                        const std::string pp = addrOfName(ae);
+                        if (!pp.empty()) storeTo(pp, noneVal());
+                    }
+                }
+                std::vector<int> outs;
+                for (int i = 0; i < np; ++i) if (fn.params[(size_t)i].output) outs.push_back(i);
+                lastCallOutPtrs.clear();
+                lastCallOutInfos.clear();
+                for (const int oi2 : outs) {
+                    lastCallOutPtrs.push_back(paramPtr[(size_t)oi2]);
+                    lastCallOutInfos.push_back(sigInfoOf(sigKey, true, oi2));
+                }
+                if (outPtrs) *outPtrs = paramPtr;
+                if (outs.empty()) return makeNoneT();
+                if (outs.size() == 1) {
+                    const CellInfo oi = sigInfoOf(sigKey, true, outs[0]);
+                    if (oi.native()) return loadTyped(paramPtr[(size_t)outs[0]], oi);
+                    return makeDynT(loadFrom(paramPtr[(size_t)outs[0]]));
+                }
+                if (nativeAbi) {
+                    bool allNat = true;
+                    for (const int oi2 : outs) {
+                        const CellInfo oi = sigInfoOf(sigKey, true, oi2);
+                        if (!oi.native() || oi.kind == CellKind::Tuple) allNat = false;
+                    }
+                    if (allNat) {
+                        TupleShape sh;
+                        std::vector<TVal> elems;
+                        for (const int oi2 : outs) {
+                            const CellInfo oi = sigInfoOf(sigKey, true, oi2);
+                            sh.elemTypes.push_back(oi.typeName);
+                            sh.elemTys.push_back(tyForInfo(oi));
+                            elems.push_back(loadTyped(paramPtr[(size_t)oi2], oi));
+                        }
+                        sh.llvmTy = "{ ";
+                        for (size_t i = 0; i < sh.elemTys.size(); ++i) {
+                            if (i) sh.llvmTy += ", ";
+                            sh.llvmTy += sh.elemTys[i];
+                        }
+                        sh.llvmTy += " }";
+                        return buildTupleT(elems, sh);
+                    }
+                }
+                {
+                    const std::string arr = fresh();
+                    line(arr + " = alloca [" + std::to_string(outs.size()) + " x %rp.Value]");
+                    for (size_t k = 0; k < outs.size(); ++k) {
+                        const int pi = outs[k];
+                        const CellInfo oi = sigInfoOf(sigKey, true, pi);
+                        std::string dv;
+                        if (oi.native()) dv = packToDyn(escapeCopyNative(loadTyped(paramPtr[(size_t)pi], oi)), false);
+                        else dv = emitStrEscapeCopy(loadFrom(paramPtr[(size_t)pi]));
+                        const std::string ep = fresh();
+                        line(ep + " = getelementptr inbounds %rp.Value, ptr " + arr + ", i64 " + std::to_string(k));
+                        line("store %rp.Value " + dv + ", ptr " + ep);
+                    }
+                    return makeDynT(callRt("pack", "ptr " + arr + ", i64 " + std::to_string(outs.size())));
+                }
+            }
             std::string emitCall(const Expr& e, int eidx, std::vector<std::string>* outPtrs) {
+                TVal t = emitCallT(e, eidx, outPtrs);
+                if (t.kind == CellKind::Tuple) return packToDyn(t, true);
+                return packToDyn(t, false);
+            }
+            std::string emitCallOld(const Expr& e, int eidx, std::vector<std::string>* outPtrs) {
                 if (e.foldedBasic) {
                     std::string sym;
                     if (e.basicKind == BasicKind::String || e.basicKind == BasicKind::Bytes)
@@ -4869,7 +7708,7 @@ apply:
                     }
                 };
                 const auto storeInit = [&](const std::string& ptr) {
-                    if (st.valueKind == VarValueKind::Expr && st.exprIndex >= 0) {
+                    if (st.valueKind == VarValueKind::Expr && st.exprIndex >= 0 && infoForPtr(ptr).kind == CellKind::Dyn) {
                         std::string out;
                         if (tryDestStringProd(st.exprIndex, ptr, out)) return;
                     }
@@ -4943,6 +7782,10 @@ apply:
                     storeInit(cellOf(st.binding, st.cellScope, st.cellFile, st.cellBlock, nm, st.enclosingFunc));
                 }
             }
+            void detachFreshForCellLoad(const std::string& v) {
+                // 影子拷入原生格：源值仅被读引用，摘除新鲜登记免后续误判为可移动/可释放临时值
+                freshStr.erase(v); freshTypedStr.erase(v); freshTypedBytes.erase(v);
+            }
             void copyInShadows(const Stmt& s) {
                 for (const InitShadowInfo& info : s.initShadows) {
                     if (info.shadowRec < 0 || info.shadowRec >= (int)pf->variables.size()) continue;
@@ -4953,6 +7796,7 @@ apply:
                         v = loadFrom(cellOf(info.outerKind, info.outerScope, info.outerFile, info.outerBlock,
                                             info.outerCellName, s.enclosingFunc));
                     storeTo(dst, v);
+                    if (infoForPtr(dst).native()) detachFreshForCellLoad(v);
                 }
             }
             std::vector<char> stmtDone;
@@ -5025,8 +7869,13 @@ apply:
                         size_t oi = 0;
                         for (size_t i = 0; i < fn.params.size(); ++i) {
                             if (!fn.params[i].output) continue;
-                            if (oi < s.destructureNames.size() && i < ptrs.size() && !ptrs[i].empty())
-                                storeToExpr(s.destructureNames[oi], loadFrom(ptrs[i]));
+                            if (oi < s.destructureNames.size() && i < ptrs.size() && !ptrs[i].empty()) {
+                                std::string dv;
+                                if (oi < lastCallOutInfos.size() && lastCallOutInfos[oi].native())
+                                    dv = packToDyn(loadTyped(ptrs[i], lastCallOutInfos[oi]), false);
+                                else dv = loadFrom(ptrs[i]);
+                                storeToExpr(s.destructureNames[oi], dv);
+                            }
                             ++oi;
                         }
                     }
@@ -5044,18 +7893,27 @@ apply:
                 emitStmtRange(s.initBegin, s.initEnd);
                 const std::string cv = s.cond >= 0 ? emitValue(s.cond) : std::string(tagConst(2));
                 const std::string c = truthyExpr(s.cond, cv);
+                const CellFacts snapPre = snapFacts();
                 const std::string Lt = freshLabel(), Le = freshLabel(), Lend = freshLabel();
                 const bool hasElse = s.elseBegin >= 0 && s.elseEnd > s.elseBegin;
                 brIf(c, Lt, hasElse ? Le : Lend);
                 block(Lt);
                 emitStmtRange(s.thenBegin, s.thenEnd);
+                const CellFacts snapT = snapFacts();
                 br(Lend);
+                CellFacts merged;
                 if (hasElse) {
+                    restoreFacts(snapPre);
                     block(Le);
                     emitStmtRange(s.elseBegin, s.elseEnd);
+                    const CellFacts snapE = snapFacts();
                     br(Lend);
+                    merged = mergeFacts(snapT, snapE);
+                } else {
+                    merged = mergeFacts(snapT, snapPre);
                 }
                 block(Lend);
+                restoreFacts(merged);
             }
             void emitWhile(const Stmt& s) {
                 copyInShadows(s);
@@ -5072,6 +7930,7 @@ apply:
                 if (!isRange) {
                     if (rp::modules::stmtIsOnce(s)) { emitStmtRange(s.thenBegin, s.thenEnd); return; }  // while{} 只跑一遍：introLocals 已建格，体内直走一遍
                     if (s.cond < 0) return;
+                    const CellFacts snapPre = snapFacts();
                     const std::string Lhead = freshLabel(), Lbody = freshLabel(), Lexit = freshLabel();
                     br(Lhead);
                     block(Lhead);
@@ -5079,9 +7938,14 @@ apply:
                     const std::string c = truthyExpr(s.cond, cv);
                     brIf(c, Lbody, Lexit);
                     block(Lbody);
+                    // 回边第二轮起事实不可知：体内起点清空（读格走注解/安全路径），出口与入前汇合
+                    cellProv.clear();
+                    cellLen.clear();
                     emitStmtRange(s.thenBegin, s.thenEnd);
+                    const CellFacts snapBody = snapFacts();
                     br(Lhead);
                     block(Lexit);
+                    restoreFacts(mergeFacts(snapPre, snapBody));
                     return;
                 }
                 std::vector<std::string> ends;
@@ -5103,6 +7967,7 @@ apply:
                 const std::string Lexit = freshLabel();
                 const int nseg = (int)std::min(s.rangeDirs.size(), ends.size() > 0 ? ends.size() - 1 : 0);
                 for (int si = 0; si < nseg; ++si) {
+                    const CellFacts snapSeg = snapFacts();
                     const bool toRight = s.rangeDirs[(size_t)si] == 'R';
                     const std::string& segStart = toRight ? ends[(size_t)si] : ends[(size_t)si + 1];
                     const std::string& segEnd = toRight ? ends[(size_t)si + 1] : ends[(size_t)si];
@@ -5135,7 +8000,13 @@ apply:
                     brIf(cont, Lbody, Lnext);
                     block(Lbody);
                     storeTo(varPtr, cur, true, -1, true);
+                    cellProv.clear();
+                    cellLen.clear();
                     emitStmtRange(s.thenBegin, s.thenEnd);
+                    {
+                        const CellFacts snapSegBody = snapFacts();
+                        restoreFacts(mergeFacts(snapSeg, snapSegBody));
+                    }
                     brIf(up, Linc, Ldec);
                     block(Linc);
                     storeTo(rcur, binopCall(0, cur, intConstText("1")), true, -1, true);
@@ -5156,6 +8027,8 @@ apply:
                 for (auto& x : bodyL) x = freshLabel();
                 for (auto& x : testL) x = freshLabel();
                 const std::string Lend = freshLabel();
+                const CellFacts snapPre = snapFacts();
+                CellFacts mergedFacts = snapPre;
                 br(testL[0]);
                 for (int ci = 0; ci < nc; ++ci) {
                     const SwitchCase& sc = s.cases[(size_t)ci];
@@ -5190,11 +8063,14 @@ apply:
                 br(Lend);
                 for (int ci = 0; ci < nc; ++ci) {
                     block(bodyL[(size_t)ci]);
+                    restoreFacts(snapPre);
                     emitStmtRange(s.cases[(size_t)ci].begin, s.cases[(size_t)ci].end);
+                    mergedFacts = mergeFacts(mergedFacts, snapFacts());
                     if (s.cases[(size_t)ci].fallthrough && ci + 1 < nc) br(bodyL[(size_t)ci + 1]);
                     else br(Lend);
                 }
                 block(Lend);
+                restoreFacts(mergedFacts);
             }
         };
 
@@ -5224,6 +8100,27 @@ apply:
             em.slotPtr.assign((size_t)maxSlot, "");
             em.compBufPtr.assign((size_t)maxSlot, "");
             em.compCapPtr.assign((size_t)maxSlot, "");
+            em.computeKinds();
+            const long long sigKey = ((long long)em.fileId << 32) | (unsigned int)encFunc;
+            const bool nativeAbi = fn && encFunc >= 0 && em.sigIsNativeAbi(sigKey, *fn);
+            em.curSlotInfo.assign((size_t)maxSlot, Emitter::CellInfo{});
+            em.cellProv.clear();
+            em.cellLen.clear();
+            em.tupleElemFacts.clear();
+            for (int i = 0; i < maxSlot; ++i) {
+                Emitter::CellInfo ci;
+                if (fn && i < (int)fn->params.size() && fn->params[(size_t)i].output)
+                    ci = em.sigInfoOf(sigKey, true, i);
+                else if (fn && i < (int)fn->params.size() && !fn->params[(size_t)i].output && nativeAbi)
+                    ci = em.sigInfoOf(sigKey, false, i);
+                else {
+                    const auto sit = em.slotInfoByKey.find(std::to_string(em.fileId) + ":" + std::to_string(encFunc) + ":" + std::to_string(i));
+                    if (sit != em.slotInfoByKey.end()) ci = sit->second;
+                    if (fn && i < (int)fn->params.size() && !fn->params[(size_t)i].output && ci.kind == CellKind::Dyn && nativeAbi)
+                        ci = em.sigInfoOf(sigKey, false, i);
+                }
+                em.curSlotInfo[(size_t)i] = ci;
+            }
             em.curBlock = "entry";
             em.line("%scr = alloca %rp.Value");
             em.storeTo("%scr", "zeroinitializer", true, -1, true);
@@ -5234,21 +8131,34 @@ apply:
                 }
                 const std::string s = "%s" + std::to_string(i);
                 em.slotPtr[(size_t)i] = s;
-                em.line(s + " = alloca %rp.Value");
-                em.storeTo(s, "zeroinitializer", true, -1, true);
-                const std::string sb = "%sb" + std::to_string(i);
-                const std::string sc = "%sc" + std::to_string(i);
-                em.line(sb + " = alloca ptr");
-                em.line("store ptr null, ptr " + sb);
-                em.line(sc + " = alloca i64");
-                em.line("store i64 0, ptr " + sc);
-                em.compBufPtr[(size_t)i] = sb;
-                em.compCapPtr[(size_t)i] = sc;
+                const Emitter::CellInfo& ci = em.curSlotInfo[(size_t)i];
+                if (ci.native()) {
+                    const std::string ty = em.tyForInfo(ci);
+                    em.line(s + " = alloca " + ty);
+                    em.line("store " + ty + " " + em.zeroTextForInfo(ci) + ", ptr " + s);
+                } else {
+                    em.line(s + " = alloca %rp.Value");
+                    em.storeTo(s, "zeroinitializer", true, -1, true);
+                }
+                if (ci.kind == CellKind::Str || ci.kind == CellKind::Dyn) {
+                    const std::string sb = "%sb" + std::to_string(i);
+                    const std::string sc = "%sc" + std::to_string(i);
+                    em.line(sb + " = alloca ptr");
+                    em.line("store ptr null, ptr " + sb);
+                    em.line(sc + " = alloca i64");
+                    em.line("store i64 0, ptr " + sc);
+                    em.compBufPtr[(size_t)i] = sb;
+                    em.compCapPtr[(size_t)i] = sc;
+                }
             }
             if (fn) {
-                for (int i = 0; i < (int)fn->params.size(); ++i)
-                    if (!fn->params[(size_t)i].output)
-                        em.storeInputParam(em.slotPtr[(size_t)i], "%a" + std::to_string(i));
+                for (int i = 0; i < (int)fn->params.size(); ++i) {
+                    if (fn->params[(size_t)i].output) continue;
+                    if (nativeAbi) {
+                        Emitter::TVal av = em.makeNativeT(em.sigInfoOf(sigKey, false, i), "%a" + std::to_string(i), 3);
+                        em.storeTyped(em.slotPtr[(size_t)i], av, em.curSlotInfo[(size_t)i], -1, false);
+                    } else em.storeInputParam(em.slotPtr[(size_t)i], "%a" + std::to_string(i));
+                }
             }
             em.setupPrivSlots(encFunc, fn);
         }
@@ -5300,6 +8210,7 @@ apply:
         em.fileId = pf.fileId;
         for (int fi = 0; fi < (int)pf.functions.size(); ++fi)
             em.ownSyms.insert(functionSymbol(system, pf.fileId, fi));
+        em.computeKinds();
         const auto noteSlot = [&](int enc, int slot) {
             if (slot < 0) return;
             int& m = em.slotMaxByEnc[enc + 1];
@@ -5350,10 +8261,16 @@ apply:
         for (int fi = 0; fi < (int)pf.functions.size(); ++fi) {
             const FunctionDecl& fn = pf.functions[(size_t)fi];
             const char* linkage = fn.parentFunc >= 0 ? "define internal void @" : (fn.exported ? "define void @" : "define hidden void @");
+            const long long fsigKey = ((long long)pf.fileId << 32) | (unsigned int)fi;
+            const bool nativeAbi = em.sigIsNativeAbi(fsigKey, fn);
             std::string sig;
             for (size_t pi = 0; pi < fn.params.size(); ++pi) {
                 if (pi) sig += ", ";
-                sig += fn.params[pi].output ? "ptr %a" + std::to_string(pi) : "%rp.Value %a" + std::to_string(pi);
+                if (nativeAbi) {
+                    const Emitter::CellInfo ci = em.sigInfoOf(fsigKey, fn.params[pi].output, (int)pi);
+                    const std::string ty = em.tyForInfo(ci);
+                    sig += fn.params[pi].output ? ty + "* %a" + std::to_string(pi) : ty + " %a" + std::to_string(pi);
+                } else sig += fn.params[pi].output ? "ptr %a" + std::to_string(pi) : "%rp.Value %a" + std::to_string(pi);
             }
             em.ir += linkage;
             em.ir += em.symOf(pf.fileId, fi);
@@ -5419,6 +8336,8 @@ apply:
 
         std::string ir = "; rp module\n";
         ir += "%rp.Value = type { i64, i64, i64, double, ptr, i64 }\n";
+        ir += "%rp.Str = type { ptr }\n";
+        ir += "%rp.Bytes = type { ptr, i64, i64, i64 }\n";
         ir += em.pending;
         ir += kRuntimeDecls;  // 无表达式层的模块落格亦可引用运行时符号，声明恒拼接
         ir += em.ir;

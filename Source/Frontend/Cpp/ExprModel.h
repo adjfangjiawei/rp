@@ -77,6 +77,8 @@ namespace rp::modules {
         bool bindFuncOnly = false;   // 只有函数没有同名变量（值位置读报错 函数不能作值）
         // ---- 检查回填（ExprCheck.cpp，只在内存）----
         std::vector<std::string> typeSet;  // 静态类型集（排序去重后的类型名）
+        long long strLen = -1;             // 编译期已知字符串长度（-1 = 未知；栈上/静态字符串格不存运行时长度，读出长度须由此算出，第 8 篇）
+        std::vector<long long> strElemLens;  // 元组值各元素编译期已知长度（-1 = 未知，与元素序对齐）
         struct PairInfo {
             std::string typeA;
             std::string typeB;       // 无右操作数时为空

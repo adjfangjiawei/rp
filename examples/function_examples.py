@@ -113,7 +113,7 @@ def main():
     scan_case('nested-two-level', {'m.rp': 'f{a{b{} b()} a()}\n'}, ['m.rp'], 0)
     scan_case('paren-forward-top', {'m.rp': 'f()\nf{}\n'}, ['m.rp'], 0)
     scan_case('bare-after-def', {'m.rp': 'f{}\nf\n'}, ['m.rp'], 0)
-    scan_case('recursion', {'m.rp': 'f{f()}\n'}, ['m.rp'], 0)
+    scan_case('recursion', {'m.rp': 'f{f()}\n'}, ['m.rp'], 1, '无穷递归')
     scan_case('body-forward-paren', {'m.rp': 'f{g() g{}}\n'}, ['m.rp'], 0)
     scan_case('cross-file-segment', {
         'main.rp': 'import M\nM.f()\n',
