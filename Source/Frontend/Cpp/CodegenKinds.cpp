@@ -625,7 +625,7 @@ namespace rp::cli {
                         Acc* ra = accFor(cells, slots, rk.first, rk.second);
                         if (ra) {
                             ra->hasRead = true;
-                            if (e.typeSet.empty()) ra->bad = true;
+                            if (e.typeSet.empty() && e.bindKind != VarBinding::LiteralGlobal) ra->bad = true;
                             for (const std::string& t : e.typeSet) ra->readTypes.insert(t);
                             if (e.movedFrom) addTypes(*ra, {"none"});
                         }
@@ -1326,7 +1326,22 @@ namespace rp::cli {
                 if (e1 >= (int)pf2.functions.size()) return false;
                 return s1 < (int)pf2.functions[(size_t)e1].params.size();
             };
-            for (const auto& kv : cells) cellInfoBySym[kv.first] = adjustInfo(kv.first, kv.second, promote(kv.second), false);
+            for (const auto& kv : cells) { cellInfoBySym[kv.first] = adjustInfo(kv.first, kv.second, promote(kv.second), false);
+                if (cellInfoBySym[kv.first].kind == CellKind::Dyn && kv.first.find("rpS$") != std::string::npos) {
+                    // 字面量池格：存储形态恒为定长字节内联，由 acc 类型集定型（死分支未查致 bad 时亦然）
+                    bool onlyB = !kv.second.types.empty(), onlySB = !kv.second.types.empty();
+                    for (const std::string& t : kv.second.types) {
+                        const std::string nt = normalizeTypeName(t);
+                        if (nt != "bytes") onlyB = false;
+                        if (nt != "string" && nt != "bytes") onlySB = false;
+                    }
+                    if (onlySB && !kv.second.strInlineBad) {
+                        CellInfo r = infoForType(onlyB ? "bytes" : "string");
+                        r.inlineLen = std::max(kv.second.inlineLen, kv.second.bytesInlineLen);
+                        if (r.inlineLen > 0) cellInfoBySym[kv.first] = r;
+                    }
+                }
+            }
             for (const auto& kv : slots) {
                 CellInfo ci = adjustInfo(kv.first, kv.second, promote(kv.second), isParamSlotKey(kv.first));
                 if (paramIn.count(kv.first)) ci.nulTerm = false;  // 输入参数借入调用方缓冲，不带终止符

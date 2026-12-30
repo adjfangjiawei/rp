@@ -106,6 +106,30 @@ namespace rp::cli {
                 }
             };
             const auto storeInit = [&](const std::string& ptr) {
+                if (st.addrBind && st.addrTargetExpr >= 0 && st.addrTargetExpr < (int)pf->exprs.size()) {
+                    // address(getaddress(已知字面量)) 绑自身格（逃逸/描述符格）：初值按目标字面量本身求值落格；
+                    // 求值 address() 表达式只得地址值，通用拷贝路径会把文本指针/长度丢成空（描述符格尤甚）
+                    const Expr& te = pf->exprs[(size_t)st.addrTargetExpr];
+                    std::string text;
+                    bool known = false;
+                    if (te.kind == ExprKind::Literal && (te.basicKind == BasicKind::String || te.basicKind == BasicKind::Bytes)) { text = te.textValue; known = true; }
+                    else if (te.kind == ExprKind::Call && te.parts.size() == 1 && (te.parts[0] == "bytes" || te.parts[0] == "str") &&
+                             te.args.size() == 1 && te.args[0] >= 0 && te.args[0] < (int)pf->exprs.size()) {
+                        const Expr& ae = pf->exprs[(size_t)te.args[0]];
+                        if (ae.kind == ExprKind::Literal && ae.basicKind == BasicKind::String) { text = ae.textValue; known = true; }
+                    }
+                    if (known) {
+                        const CellInfo inf = infoForPtr(ptr);
+                        if ((inf.kind == CellKind::Str || inf.kind == CellKind::Bytes) && inf.inlineLen > 0 &&
+                            (long long)text.size() <= inf.inlineLen) {
+                            storeInlineText(ptr, inf, text);
+                            return;
+                        }
+                        TVal tv = emitValueT(st.addrTargetExpr);
+                        storeTyped(ptr, tv, inf, st.addrTargetExpr);
+                        return;
+                    }
+                }
                 {
                     const CellInfo inf = infoForPtr(ptr);
                     // Str/Bytes 内联格：已知文本直写格内并记长度事实（短写补零、事实=实际长度）；
@@ -114,6 +138,17 @@ namespace rp::cli {
                         std::string text;
                         bool ok = false;
                         if (st.valueKind == VarValueKind::Expr && st.exprIndex >= 0 && constStringOfExpr(st.exprIndex, text)) ok = true;
+                        else if (st.addrBind && st.addrTargetExpr >= 0 && st.addrTargetExpr < (int)pf->exprs.size()) {
+                            // address(getaddress(字面量)) 逃逸绑自身格：初值即目标字面量文本，直写格内
+                            // （求值 address() 表达式只能得到地址值，拷贝路径会漏掉文本本体）
+                            const Expr& te = pf->exprs[(size_t)st.addrTargetExpr];
+                            if (te.kind == ExprKind::Literal && (te.basicKind == BasicKind::String || te.basicKind == BasicKind::Bytes)) { text = te.textValue; ok = true; }
+                            else if (te.kind == ExprKind::Call && te.parts.size() == 1 && (te.parts[0] == "bytes" || te.parts[0] == "str") &&
+                                     te.args.size() == 1 && te.args[0] >= 0 && te.args[0] < (int)pf->exprs.size()) {
+                                const Expr& ae = pf->exprs[(size_t)te.args[0]];
+                                if (ae.kind == ExprKind::Literal && ae.basicKind == BasicKind::String) { text = ae.textValue; ok = true; }
+                            }
+                        }
                         else if (st.valueKind == VarValueKind::BasicLit &&
                                  (st.basicKind == BasicKind::String || st.basicKind == BasicKind::Bytes)) { text = st.textValue; ok = true; }
                         if (ok && (long long)text.size() <= inf.inlineLen) {

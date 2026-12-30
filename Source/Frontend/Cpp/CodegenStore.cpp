@@ -1568,6 +1568,27 @@ namespace rp::cli {
             const std::string iraw = int64OfT(idxT, e.b);
             if (iraw.empty()) return false;
             const auto byteOf = [&](const TVal& v) -> std::string {
+                if (valExpr >= 0 && isStringTypeSet(valExpr) && !isInt64TypeSet(valExpr)) {
+                    // 字符串值写下标：取首字节（空串写 0）
+                    std::string p, ln;
+                    if (v.kind == CellKind::Str) {
+                        p = extractField("%rp.Str", v.v, 0);
+                        ln = v.lenVal;
+                    } else {
+                        p = dynField(v.v, 4);
+                        ln = dynField(v.v, 5);
+                    }
+                    const std::string eb = fresh();
+                    line(eb + " = getelementptr inbounds i8, ptr " + p + ", i64 0");
+                    const std::string b0 = fresh();
+                    line(b0 + " = load i8, ptr " + eb);
+                    if (ln.empty()) return b0;
+                    const std::string isz = fresh();
+                    line(isz + " = icmp eq i64 " + ln + ", 0");
+                    const std::string bz = fresh();
+                    line(bz + " = select i1 " + isz + ", i8 0, i8 " + b0);
+                    return bz;
+                }
                 std::string x = int64OfT(v, valExpr);
                 if (x.empty()) x = dynField(packToDyn(v, false), 1);
                 const std::string b8 = fresh();
@@ -1616,6 +1637,14 @@ namespace rp::cli {
                 return true;
             }
             if (info.kind == CellKind::Str) {
+                if (info.inlineLen >= 0) {
+                    // 内联格（含池格）直写：可判定越界由检查器报错，判定不了是未定义行为（同 bytes 内联口径）
+                    const std::string nn = std::to_string(info.inlineLen);
+                    const std::string eb = fresh();
+                    line(eb + " = getelementptr inbounds [" + nn + " x i8], ptr " + ptr + ", i64 0, i64 " + iraw);
+                    line("store i8 " + byteOf(val) + ", ptr " + eb);
+                    return true;
+                }
                 TVal bt = loadTyped(ptr, infoForType("string"));
                 std::string p, len, k2;
                 if (!strFieldsOf(bt, e.a, p, len, k2)) return false;
@@ -1627,7 +1656,7 @@ namespace rp::cli {
                 const std::string Lin = freshLabel(), Ljoin = freshLabel();
                 brIf(cIn, Lin, Ljoin);
                 block(Lin);
-                if (provOf(ptr) == 2) {
+                if (info.inlineLen >= 0 || provOf(ptr) == 2) {  // 内联格/池格原地写字节，不回填描述符
                     const std::string eb = fresh();
                     line(eb + " = getelementptr inbounds i8, ptr " + p + ", i64 " + iraw);
                     line("store i8 " + byteOf(val) + ", ptr " + eb);

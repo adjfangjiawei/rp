@@ -182,6 +182,52 @@ namespace rp::modules {
             }
         }
 
+        // 变量在某位置之后是否还有使用（同格引用/用户调用/同名变量记录/delete/bind）：
+        // 变长箭头写回若目标此后不再被使用则不可观察，不算违规（第 8 篇死后变长放行）。
+        bool nameUsedAfterLoc(const ParsedFile& pf, const Expr& self, const Location& afterLoc) {
+            if (self.parts.empty()) return true;
+            const std::string& nm = self.parts[0];
+            const auto after = [&](const Location& l) {
+                return l.line > afterLoc.line || (l.line == afterLoc.line && l.col > afterLoc.col);
+            };
+            const auto sameVar = [&](const Expr& x) -> bool {
+                if ((x.kind != ExprKind::Name && x.kind != ExprKind::DotIndex) || x.parts.empty() || x.parts[0] != nm)
+                    return false;
+                if (x.bindKind != self.bindKind) return false;
+                switch (x.bindKind) {
+                    case VarBinding::LiteralGlobal: case VarBinding::BlockGlobal:
+                    case VarBinding::TrueGlobal: case VarBinding::PrivateGlobal:
+                        return x.bindCellName == self.bindCellName && x.bindFile == self.bindFile;
+                    default: {
+                        const int xo = x.bindOwnerFunc >= 0 ? x.bindOwnerFunc : x.encFunc;
+                        const int so = self.bindOwnerFunc >= 0 ? self.bindOwnerFunc : self.encFunc;
+                        return x.bindParam == self.bindParam && xo == so;
+                    }
+                }
+            };
+            for (const Expr& x : pf.exprs) {
+                if (!after(x.location)) continue;
+                if (x.kind == ExprKind::Call && x.callSite >= 0) return true;
+                if (sameVar(x)) return true;
+            }
+            const bool localSelf = self.bindKind == VarBinding::Local || self.bindKind == VarBinding::Param ||
+                                   self.bindKind == VarBinding::LoopLocal || self.bindKind == VarBinding::InitLocal;
+            const int selfOwner = self.bindOwnerFunc >= 0 ? self.bindOwnerFunc : self.encFunc;
+            for (const VarStmt& w : pf.variables) {
+                if (!after(w.location)) continue;
+                const std::string wn = w.lhsParts.empty() ? w.name : w.lhsParts[0];
+                if (wn != nm) continue;
+                if (localSelf && w.enclosingFunc != selfOwner) continue;
+                return true;
+            }
+            for (const Stmt& s : pf.stmts) {
+                if (!after(s.location)) continue;
+                if (s.kind == StmtKind::DeleteStmt && s.deleteName == nm) return true;
+                if (s.kind == StmtKind::BindStmt && s.bindName == nm) return true;
+            }
+            return false;
+        }
+
     }  // namespace
 
         // ---- 检查助手（自由函数，原为 checkExpressions 内的无捕获 lambda；类型同上移） ----
@@ -1975,6 +2021,37 @@ namespace rp::modules {
                                         throw Error(pf.exprs[(size_t)e.b].location, "下标超出范围");
                                 }
                             }
+                        } else if (k == TKind::String) {
+                            // 字符串下标写（第 2/8 篇）：只写首字节——值须单一 string（编译期已知时长度恰 1）
+                            // 或单一 int-64 字节码（值域 0..255 同 bytes 写）
+                            bool hasStrW = false, hasIntW = false;
+                            for (const std::string& vm : valueSet) {
+                                if (vm == "string") hasStrW = true;
+                                else if (vm == "int-64") hasIntW = true;
+                                else throw Error(e.location, "类型不同");
+                            }
+                            if (hasStrW && hasIntW) throw Error(e.location, "类型不同");
+                            if (hasStrW && valueExprIdx >= 0 && valueExprIdx < (int)pf.exprs.size()) {
+                                const auto ks2 = knownSeqOfExpr(pf, valueExprIdx, env, fid);
+                                if (ks2 && !(ks2->lo == 0 && ks2->hi == 0))
+                                    throw Error(pf.exprs[(size_t)valueExprIdx].location, "字符串下标写入的值长度须为 1");
+                            }
+                            if (hasIntW && !hasStrW && valueExprIdx >= 0 && valueExprIdx < (int)pf.exprs.size() &&
+                                !(pf.exprs[(size_t)valueExprIdx].kind == ExprKind::ArrowSeg &&
+                                  pf.exprs[(size_t)valueExprIdx].a == idx)) {
+                                bool badVal = false;
+                                const auto vr = intRangeOfExpr(pf, valueExprIdx, env, fid);
+                                if (vr) badVal = vr->first < 0 || vr->second > 255;
+                                else badVal = !literalIntInRange(pf.exprs[(size_t)valueExprIdx], 0, 255);
+                                if (badVal)
+                                    throw Error(pf.exprs[(size_t)valueExprIdx].location, "写入超出 0 到 255");
+                            }
+                            if (e.a >= 0 && e.b >= 0) {
+                                const std::optional<KnownSeq> ks = knownSeqOfExpr(pf, e.a, env, fid);
+                                const auto ir = intRangeOfExpr(pf, e.b, env, fid);
+                                if (ks && ir && (ir->second < ks->lo || ir->first > ks->hi))
+                                    throw Error(pf.exprs[(size_t)e.b].location, "下标超出范围");
+                            }
                         } else {
                             throw Error(e.location, "类型不同");
                         }
@@ -2188,6 +2265,7 @@ namespace rp::modules {
                     if (e.b < 0) { result = la; checkLitOverflow(e, op, le, nullptr, result); break; }   // 无右操作数：移位/移除末尾，结果类型即左类型
                     const TypeSet rb = checkExpr(pf, e.b, env, fid, true);
                     if (op == BinOpX::Append && le && isStackNameVar(*le) &&
+                        nameUsedAfterLoc(pf, *le, e.location) &&
                         !heapKeysByFile[(size_t)fid].count(keyOfExpr(*le, fid))) {
                         for (const std::string& m : la) {
                             const TKind tk = parseTypeName(m).kind;
@@ -2253,6 +2331,7 @@ namespace rp::modules {
                     // 无关）：单名栈上变量被 ↑ 段写回、且变量类型含字符串/bytes 时编译期报错。
                     // 字面量/临时值左操作数、定长数值变量、重赋值覆盖均不受影响。
                     if (leftE && isStackNameVar(*leftE) &&
+                        nameUsedAfterLoc(pf, *leftE, e.location) &&
                         !heapKeysByFile[(size_t)fid].count(keyOfExpr(*leftE, fid))) {
                         bool grow = false;
                         for (const auto& g : groups) if (g.first == 'u') grow = true;

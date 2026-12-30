@@ -188,7 +188,7 @@ so_case('string-lit-up-append', *one_module('module M{↑a:="hello"↑5}\n'),
 # 第 8 篇通则：栈上变量不能进行变长操作（单名变量被原地写回变长 -> 编译期报错；
 # 字面量/临时值 ↑ 与常规定长、重赋值覆盖不受影响）
 scan_case('var-lengthen-stmt-err', {'m.rp': 'a="ab"\na↑\nprint a\n'}, ['m.rp'], 1, '栈上变量不能进行变长操作')
-scan_case('var-lengthen-expr-err', {'m.rp': 'a="ab"\nprint a↑3\n'}, ['m.rp'], 1, '栈上变量不能进行变长操作')
+scan_case('var-lengthen-expr-dead-ok', {'m.rp': 'a="ab"\nprint a↑3\n'}, ['m.rp'], 0)
 scan_case('var-append-err', {'m.rp': 'a="x"\na←←←"y"\nprint a\n'}, ['m.rp'], 1, '栈上变量不能进行变长操作')
 scan_case('var-selfconcat-err', {'m.rp': 'a="x"\na=a+"y"\nprint a\n'}, ['m.rp'], 1, '栈上变量不能进行变长操作')
 scan_case('var-selfconcat-self-err', {'m.rp': 'a="x"\na=a+a\nprint a\n'}, ['m.rp'], 1, '栈上变量不能进行变长操作')

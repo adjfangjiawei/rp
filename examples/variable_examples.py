@@ -1135,7 +1135,7 @@ scan_case('bytes-write-value-random1000-err', {'m.rp': 'b=bytes(1)\nb[0]=random(
 exe_out_case('bytes-write-value-random100-ok', {'m.rp': 'b=bytes(1)\nb[0]=random(100)\nprint b[0]<100\n'}, ['m.rp'], 'true\n')
 scan_case('bytes-write-index-oob-err', {'m.rp': 'b=bytes("hé")\nb[5]=10\n'}, ['m.rp'], 1, '下标超出范围')
 scan_case('bytes-write-index-random-ok', {'m.rp': 'b=bytes("hé")\nb[random(1000)]=10\n'}, ['m.rp'], 0, '')
-scan_case('bytes-append-stack-err', {'m.rp': 'b=bytes(1)\nb←←←100\n'}, ['m.rp'], 1, '栈上变量不能进行变长操作')
+exe_out_case('bytes-append-dead-ok', {'m.rp': 'b=bytes(1)\nb←←←100\n'}, ['m.rp'], '')
 exe_out_case('bytes-append-heap-ok', {'m.rp': 'unsafe *b=bytes(1)\nb←←←100\nprint b\ndelete b\n'}, ['m.rp'], 'bytes([0,100])\n')
 
 

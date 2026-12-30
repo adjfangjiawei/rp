@@ -47,6 +47,7 @@ namespace rp::modules {
         bool addrAliased = false;          // 别名绑定命中：格直指目标格，初始化不写（Variables 拦截置位）
         bool addrDeadInit = false;         // 初值从未被观察即被整体覆盖：不触发逃逸拷贝（Variables 死活分析回填）
         bool addrPoolBind = false;         // 初值只读不改（读后可被整体覆盖）：字面量包装直绑池格、不逃逸（Variables 死活分析回填）
+        bool addrEscaped = false;          // 初值被就地改/经用户调用：逃逸成自身格（直绑字面量目标亦然，不得穿透池格）（Variables 死活分析回填）
         bool unique = false;                 // unique *名 声明（第 4 篇移动语义标记）
         bool unsafe = false;                 // unsafe *名 声明（第 8 篇手动管理标记）
         bool weak = false;                   // weak *名 弱引用声明（第 8 篇）
