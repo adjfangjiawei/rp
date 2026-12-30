@@ -50,6 +50,16 @@ namespace rp::modules {
                               const std::string& name);
             VisRef visibleBinding(const FuncSnap& snap, const std::string& name, bool arrowStrict);
             ImpClass classifyImport(ResolvedFile& file, const VarStmt& stmt);
+            struct DeferredDotted { int exprIdx; int fid; int encFunc; std::vector<std::string> parts; };
+            std::vector<DeferredDotted> deferredDotted;   // 点分路径表达式第二遍落格（出口表齐全后）
+            // enclosing 函数局部捕获查找（实现在 bucketsOf 之后赋值；签名：fid,内层函数,名,定义点位置 → kind/槽/属主）
+            std::function<bool(int, int, const std::string&, const Location&, VarBinding&, int&, int&)> findEnclosingLocal;
+            void bindEnclosingHit(const std::string& name, Expr& e, BindCtx& ctx, VarBinding k, int slot, int owner);
+            void resolveReadSingle(const std::string& name, Expr& e, BindCtx& ctx);
+            void resolveWriteSingle(const std::string& name, Expr& e, BindCtx& ctx);
+            void resolveArrowLeft(const std::string& name, Expr& e, BindCtx& ctx);
+            void bindExpr(ParsedFile& pf, int idx, BindCtx& ctx);
+            void bindTarget(ParsedFile& pf, int idx, BindCtx& ctx);
         };
 
     }  // namespace variables
