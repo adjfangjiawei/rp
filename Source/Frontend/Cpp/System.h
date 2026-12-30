@@ -19,9 +19,14 @@
 // 绑定判定在 Variables.cpp，IR 生成在 Codegen）；结构体/枚举等仍不处理（顶层出现即拒绝）。
 namespace rp::modules {
 
+    namespace variables {
+        class VarResolver;
+    }
+
     class System {
       public:
         friend void mergeChildModule(System&, int, const std::string&, bool, const Location&);
+        friend class variables::VarResolver;
         // M6 键维度：由 Main 在解析前注入优化级与目标三元组，进配置哈希（接口缓存目录与校验、cacheKey
         // 派生的对象名都由它决定）。真实代码生成接入前目标只影响键、不改变对象字节；未注入时为 -O0 与空目标。
         void configureKeyDimensions(int optLevel, const std::string& target);
