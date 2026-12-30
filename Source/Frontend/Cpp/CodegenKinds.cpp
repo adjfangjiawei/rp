@@ -408,14 +408,24 @@ namespace rp::cli {
                     if (L > a.inlineLen) a.inlineLen = L;
                 };
                 const auto noteBytesAssign = [&](Acc& a, bool haveConst, const std::string& text) {
-                    // bytes 同长只约束纯 bytes 格的格宽（格内无长度元数据、内容可含 0 不能扫描定长）：
-                    // bytesInlineLen 记全部 bytes 赋值长度，不一致即取消内联资格；
+                    // bytes 格宽按全部赋值最大长度定型（短写只写自身内容、其余补零，与字符串同规）：
+                    // bytesInlineLen 记最大赋值长度；长度不一记 bytesLenVaries，当前长度由读点 cellLen 事实提供，
+                    // 扫描精化证明不了（存在长度不定的读点）时回退描述符格，不内联（见 kindsScanAndStamp）；
                     // inlineLen 仍按最大长度更新，供混合 string/bytes 格走 string 最大长度口径（见 promote）
                     if (!haveConst) { a.strInlineBad = true; return; }
                     const long long L = (long long)text.size();
                     if (L > a.inlineLen) a.inlineLen = L;
                     if (a.bytesInlineLen < 0) a.bytesInlineLen = L;
-                    else if (a.bytesInlineLen != L) a.strInlineBad = true;
+                    else if (a.bytesInlineLen != L) a.bytesLenVaries = true;
+                    if (L > a.bytesInlineLen) a.bytesInlineLen = L;
+                };
+                const auto noteBytesAssignLen = [&](Acc& a, bool haveConst, long long L) {
+                    // 已知长度的 bytes 赋值（bytes(s) 等）：格宽取最大长度，长度不一记 bytesLenVaries
+                    if (!haveConst || L < 0) { a.strInlineBad = true; return; }
+                    if (L > a.inlineLen) a.inlineLen = L;
+                    if (a.bytesInlineLen < 0) a.bytesInlineLen = L;
+                    else if (a.bytesInlineLen != L) a.bytesLenVaries = true;
+                    if (L > a.bytesInlineLen) a.bytesInlineLen = L;
                 };
                 // 表达式的确切字符串长度（-1 = 编译期决定不了）：字面量、确切长度的名字、拼接/重复组合
                 const std::function<long long(int, int)> lenOfPF = [&](int idx, int depth) -> long long {
@@ -465,6 +475,9 @@ namespace rp::cli {
                         if (lb >= 0) { if (base > (1LL << 40) - lb) return -1; return base + lb; }
                         return -1;
                     }
+                    if (e.kind == ExprKind::Call && e.parts.size() == 1 && e.args.size() == 1 &&
+                        (e.parts[0] == "bytes" || e.parts[0] == "str" || e.parts[0] == "getaddress" || e.parts[0] == "address"))
+                        return lenOfPF(e.args[0], depth + 1);
                     return -1;
                 };
                 // ---- 变量记录：声明/赋值的取值类型进目标格 ----
@@ -504,6 +517,22 @@ namespace rp::cli {
                                         litB = te.parts[0] == "bytes" ? 1 : 0; litT = ae.textValue;
                                     }
                                 }
+                                if (litB < 0 && !vs.addrAliased && te.kind == ExprKind::Call && te.parts.size() == 1 &&
+                                    (te.parts[0] == "bytes" || te.parts[0] == "str") && te.args.size() == 1) {
+                                    // 包装临时目标的实参长度编译期已知（bytes(s)/str(s)）：逃逸成自身格，格宽按已知长度定型
+                                    const long long L = lenOfPF(te.args[0], 0);
+                                    if (L >= 0) {
+                                        if (te.parts[0] == "bytes") {
+                                            addTypes(*a, {"bytes"});
+                                            noteBytesAssignLen(*a, true, L);
+                                        } else {
+                                            addTypes(*a, {"string"});
+                                            if (L > a->inlineLen) a->inlineLen = L;
+                                            noteExactStrLen(dst, L);
+                                        }
+                                        break;
+                                    }
+                                }
                                 if (vs.addrAliased || litB >= 0) {
                                     if (litB == 0) {
                                         addTypes(*a, {"string"});
@@ -538,6 +567,11 @@ namespace rp::cli {
                                 if (hasBytesT) {
                                     if (ve.kind == ExprKind::Literal && ve.basicKind == BasicKind::Bytes)
                                         noteBytesAssign(*a, true, ve.textValue);
+                                    else if (ve.kind == ExprKind::Call && ve.parts.size() == 1 && ve.parts[0] == "bytes" && ve.args.size() == 1) {
+                                        std::string cs;
+                                        if (constStrPF(pf2, fid, ve.args[0], cs)) noteBytesAssign(*a, true, cs);
+                                        else noteBytesAssignLen(*a, true, lenOfPF(ve.args[0], 0));
+                                    }
                                     else a->strInlineBad = true;
                                 }
                             }
@@ -618,6 +652,11 @@ namespace rp::cli {
                                       if (hasBytesT) {
                                           if (ve.kind == ExprKind::Literal && ve.basicKind == BasicKind::Bytes)
                                               noteBytesAssign(*a, true, ve.textValue);
+                                          else if (ve.kind == ExprKind::Call && ve.parts.size() == 1 && ve.parts[0] == "bytes" && ve.args.size() == 1) {
+                                              std::string cs;
+                                              if (constStrPF(pf2, fid, ve.args[0], cs)) noteBytesAssign(*a, true, cs);
+                                              else noteBytesAssignLen(*a, true, lenOfPF(ve.args[0], 0));
+                                          }
                                           else a->strInlineBad = true;
                                       } }
                                     if (ve.kind == ExprKind::Name) {
@@ -816,9 +855,10 @@ namespace rp::cli {
             // ---- 语句顺序扫描（格形态精化）：none 是否被读观察到、并集是否在读取前被无条件覆盖坍缩 ----
             // 只在槽/格被单一函数（顶层计一处）触碰且无 bind/delete 污点时生效，保守优先：
             // 漏判至多少用紧凑形态，错判会把并集值当单类型读——故汇合/循环/输出实参一律按“可能被读”处理。
-            struct ScanSlot { bool mayNone = false; int state = 0; std::string singleType; };
+            struct ScanSlot { bool mayNone = false; int state = 0; std::string singleType; int lenState = 0; long long lenVal = -1; };  // lenState：0 未知 1 定长 2 不定
             using ScanEnv = std::map<std::string, ScanSlot>;
             std::map<std::string, bool> scanNoneObs;
+            std::map<std::string, bool> scanLenUncertainRead;  // 某读点处长度不定时记下（变长 bytes 内联回退判据）
             std::map<std::string, std::string> scanCollapsedType;
             std::map<std::string, std::set<long long>> scanTouched;
             std::set<long long> scanTaintedFuncs;
@@ -831,15 +871,16 @@ namespace rp::cli {
                 scanTouch(key);
                 ScanSlot& sl = env[key];
                 if (sl.mayNone) scanNoneObs[key] = true;
+                if (sl.lenState != 1) scanLenUncertainRead[key] = true;
                 if (sl.state == 2) sl.state = 3;  // 并集被读到：坍缩作废（此后不再记）
             };
             const auto scanAssignTypes = [&](ScanEnv& env, const std::string& key,
-                                             const std::vector<std::string>& types, bool conditional) {
+                                             const std::vector<std::string>& types, bool conditional, long long assignLen = -1) {
                 if (key.empty()) return;
                 scanTouch(key);
                 ScanSlot& sl = env[key];
                 if (types.size() != 1) {
-                    sl.state = 3; sl.mayNone = true; sl.singleType.clear();
+                    sl.state = 3; sl.mayNone = true; sl.singleType.clear(); sl.lenState = 2; sl.lenVal = -1;
                     scanCollapsedType.erase(key);
                     return;
                 }
@@ -851,9 +892,14 @@ namespace rp::cli {
                     } else if (sl.state == 0) {
                         sl.state = 1; sl.singleType = T;
                     }
+                    if (assignLen < 0) sl.lenState = 2;
+                    else if (sl.lenState == 1 && sl.lenVal != assignLen) sl.lenState = 2;
+                    else if (sl.lenState == 0) { sl.lenState = 1; sl.lenVal = assignLen; }
                 } else {
                     if (sl.state == 2) scanCollapsedType[key] = T;  // 并集尚未被读即被覆盖：坍缩为单类型格
                     sl.state = 1; sl.singleType = T;
+                    if (assignLen >= 0) { sl.lenState = 1; sl.lenVal = assignLen; }
+                    else sl.lenState = 2;
                 }
                 sl.mayNone = (T == "none");
             };
@@ -861,7 +907,7 @@ namespace rp::cli {
                 if (key.empty()) return;
                 scanTouch(key);
                 ScanSlot& sl = env[key];
-                sl.state = 3; sl.mayNone = true; sl.singleType.clear();
+                sl.state = 3; sl.mayNone = true; sl.singleType.clear(); sl.lenState = 2; sl.lenVal = -1;
                 scanCollapsedType.erase(key);
             };
             const auto scanJoin = [](const ScanEnv& a, const ScanEnv& b) {
@@ -875,8 +921,22 @@ namespace rp::cli {
                     if (x.state == 3 || y.state == 3) { x.state = 3; x.singleType.clear(); }
                     else if (x.state == y.state && (x.state != 1 || x.singleType == y.singleType)) { /* 同态保持 */ }
                     else { x.state = 2; x.singleType.clear(); }
+                    if (x.lenState == 1 && y.lenState == 1 && x.lenVal == y.lenVal) { /* 同长保持定长 */ }
+                    else if (x.lenState == 0 && y.lenState == 0) { x.lenVal = -1; }
+                    else { x.lenState = 2; x.lenVal = -1; }
                 }
                 return r;
+            };
+            const std::function<long long(const ParsedFile&, int, int)> scanLenOf =
+                [&](const ParsedFile& pf2, int idx, int depth) -> long long {
+                if (idx < 0 || depth > 16 || idx >= (int)pf2.exprs.size()) return -1;
+                const Expr& e = pf2.exprs[(size_t)idx];
+                if (e.kind == ExprKind::Literal && (e.basicKind == BasicKind::String || e.basicKind == BasicKind::Bytes))
+                    return (long long)e.textValue.size();
+                if (e.kind == ExprKind::Call && e.parts.size() == 1 && e.args.size() == 1 &&
+                    (e.parts[0] == "bytes" || e.parts[0] == "str" || e.parts[0] == "getaddress" || e.parts[0] == "address"))
+                    return scanLenOf(pf2, e.args[0], depth + 1);
+                return -1;
             };
             const std::function<void(const ParsedFile&, int, int, ScanEnv&, bool, std::set<int>&)> scanWalkExpr =
                 [&](const ParsedFile& pf2, int fid, int idx, ScanEnv& env, bool conditional, std::set<int>& seen) {
@@ -896,7 +956,7 @@ namespace rp::cli {
                     if (tgt.kind == ExprKind::Name) {
                         const auto dk = resolveName(tgt, fid);
                         if (!dk.second.empty())
-                            scanAssignTypes(env, dk.second, normOf(pf2.exprs[(size_t)e.b]), conditional);
+                            scanAssignTypes(env, dk.second, normOf(pf2.exprs[(size_t)e.b]), conditional, scanLenOf(pf2, e.b, 0));
                     } else if (tgt.kind == ExprKind::DotIndex) {
                         scanWalkExpr(pf2, fid, e.a, env, conditional, seen);
                         const auto dk = resolveName(tgt, fid);
@@ -958,9 +1018,11 @@ namespace rp::cli {
                 const auto dst = dstOfVar(vs, fid);
                 std::vector<std::string> types;
                 bool known = true;
+                long long assignLen = -1;
                 if (vs.clearValue) types = {"none"};
                 else if (vs.valueKind == VarValueKind::Expr && vs.exprIndex >= 0 &&
                          vs.exprIndex < (int)pf2.exprs.size()) {
+                    assignLen = scanLenOf(pf2, vs.exprIndex, 0);
                     scanWalkExpr(pf2, fid, vs.exprIndex, env, conditional, seen);
                     for (const std::string& t : pf2.exprs[(size_t)vs.exprIndex].typeSet) {
                         const std::string nt = normalizeTypeName(t);
@@ -969,12 +1031,16 @@ namespace rp::cli {
                 } else if (vs.valueKind == VarValueKind::ImplicitNone) types = {"none"};
                 else if (vs.valueKind == VarValueKind::BasicLit ||
                          vs.valueKind == VarValueKind::TrueLit || vs.valueKind == VarValueKind::FalseLit ||
-                         vs.valueKind == VarValueKind::NoneLit)
+                         vs.valueKind == VarValueKind::NoneLit) {
                     types = {basicTypeOfVar(vs)};
+                    if (vs.valueKind == VarValueKind::BasicLit &&
+                        (vs.basicKind == BasicKind::String || vs.basicKind == BasicKind::Bytes))
+                        assignLen = (long long)vs.textValue.size();
+                }
                 else known = false;
                 if (!dst.second.empty()) {
                     if (known && types.size() == 1)
-                        scanAssignTypes(env, dst.second, types, conditional);
+                        scanAssignTypes(env, dst.second, types, conditional, assignLen);
                     else
                         scanAssignUnknown(env, dst.second);
                 }
@@ -1172,6 +1238,10 @@ namespace rp::cli {
                 const auto tit = scanTouched.find(key);
                 if (tit == scanTouched.end() || tit->second.size() != 1) return ci;
                 if (scanTaintedFuncs.count(*tit->second.begin())) return ci;
+                if (a.bytesLenVaries && ci.kind == CellKind::Bytes && scanLenUncertainRead.count(key)) {
+                    // 变长 bytes 且有读点长度不定：内联格无长度元数据，回退描述符格带运行时长度
+                    return infoForType("bytes");
+                }
                 const auto colIt = scanCollapsedType.find(key);
                 if (colIt != scanCollapsedType.end()) {
                     const std::string& ft = colIt->second;

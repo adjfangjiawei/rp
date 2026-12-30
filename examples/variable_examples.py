@@ -1167,5 +1167,9 @@ exe_out_case('addr-bind-write', {'m.rp': 'q=5\na=address(getaddress(q))\na=7\npr
 exe_out_case('addr-var-operand', {'m.rp': 'q=5\np=getaddress(q)\nr=address(p)\nr=7\nprint q\n'}, ['m.rp'], '7\n')
 exe_out_case('addr-literal-pool', {'m.rp': 'b=address(getaddress("hello"))\nprint b\n'}, ['m.rp'], 'hello\n')
 exe_out_case('addr-bytes-wrap', {'m.rp': 'b=address(getaddress(bytes("hello")))\nb[0]=72\nprint b\n'}, ['m.rp'], 'bytes([72,101,108,108,111])\n')
+exe_out_case('addr-bytes-var-wrap', {'m.rp': 's="hello"\nb=address(getaddress(bytes(s)))\nprint b\n'}, ['m.rp'], 'bytes([104,101,108,108,111])\n')
+exe_out_case('addr-bytes-short-overwrite', {'m.rp': 'b=address(getaddress(bytes("hello")))\nb=bytes("xy")\nprint b\n'}, ['m.rp'], 'bytes([120,121])\n')
+exe_out_case('bytes-short-reassign', {'m.rp': 'b=bytes("hello")\nb=bytes("xy")\nprint b\n'}, ['m.rp'], 'bytes([120,121])\n')
+exe_out_case('fn-bytes-short-reassign', {'m.rp': 'f{b=bytes("hello")\nb=bytes("xy")\nprint b}\nf\n'}, ['m.rp'], 'bytes([120,121])\n')
 
 print(f'TOTAL {sum(results)}/{len(results)} ALL_OK={all(results)}')

@@ -108,7 +108,9 @@ namespace rp::cli {
             const auto storeInit = [&](const std::string& ptr) {
                 {
                     const CellInfo inf = infoForPtr(ptr);
-                    if (inf.kind == CellKind::Str && inf.inlineLen > 0) {
+                    // Str/Bytes 内联格：已知文本直写格内并记长度事实（短写补零、事实=实际长度）；
+                    // 只走 Str 分支会漏 BasicLit bytes 赋值：storeTo 以 valExpr=-1 落格抹掉长度事实，读点按格宽误读
+                    if ((inf.kind == CellKind::Str || inf.kind == CellKind::Bytes) && inf.inlineLen > 0) {
                         std::string text;
                         bool ok = false;
                         if (st.valueKind == VarValueKind::Expr && st.exprIndex >= 0 && constStringOfExpr(st.exprIndex, text)) ok = true;

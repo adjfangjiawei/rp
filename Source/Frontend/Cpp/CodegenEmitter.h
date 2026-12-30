@@ -234,7 +234,8 @@ namespace rp::cli {
                 std::set<std::string> readTypes;
                 bool hasRead = false, bad = false, hasAssign = false;
                 bool strInlineBad = false; long long inlineLen = -1;  // 内容已知字符串内联候选（见 promote）
-                long long bytesInlineLen = -1;  // 纯 bytes 格内联宽（全部 bytes 赋值同长，见 noteBytesAssign）
+                long long bytesInlineLen = -1;  // 纯 bytes 格内联宽（全部 bytes 赋值最大长度，见 noteBytesAssign）
+                bool bytesLenVaries = false;  // bytes 赋值长度不一：格宽取最大，当前长度靠读点事实；扫描证明不了则回退描述符格
                 bool arrowWrite = false;  // 有箭头写回（s↑ 等）：目标按结果类型原生计数
                 bool arrowBareInt = false;  // 有裸单箭头写回（s↑/s↓ 无右操作数）
                 bool arrowSameCell = false;  // 箭头右操作数与左目标同格（逐步重读，须动态格）

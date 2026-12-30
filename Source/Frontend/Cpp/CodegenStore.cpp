@@ -153,19 +153,20 @@ namespace rp::cli {
                 return r;
             }
             if (info.kind == CellKind::Bytes && info.inlineLen >= 0) {
-                // 内联 bytes 格读：格内只有内容字节，逻辑长度即格宽（分类器保证全部赋值与格宽同长，见 noteBytesAssign）；
-                // 组成临时描述符（ptr=格地址、off=0、len=格宽、own=0 借用）供读端按字段取数，格本身不含任何元数据
+                // 内联 bytes 格读：格内只有内容字节，格宽为全部赋值最大长度，逻辑长度取读点 cellLen 事实（短写后即短长）；
+                // 组成临时描述符（ptr=格地址、off=0、len=当前逻辑长度、own=0 借用）供读端按字段取数，格本身不含任何元数据
                 const std::string nn = std::to_string(info.inlineLen);
                 const std::string gp = fresh();
                 line(gp + " = getelementptr inbounds [" + nn + " x i8], ptr " + ptr + ", i64 0, i64 0");
                 const std::string ins = fresh();
                 line(ins + " = insertvalue %rp.Bytes zeroinitializer, ptr " + gp + ", 0");
+                const auto lit2 = cellLen.find(ptr);
+                const std::string lenText = lit2 != cellLen.end() ? std::to_string(lit2->second) : std::to_string(info.inlineLen);
                 const std::string ins2 = fresh();
-                line(ins2 + " = insertvalue %rp.Bytes " + ins + ", i64 " + std::to_string(info.inlineLen) + ", 2");
+                line(ins2 + " = insertvalue %rp.Bytes " + ins + ", i64 " + lenText + ", 2");
                 TVal r; r.kind = CellKind::Bytes; r.typeName = "bytes"; r.ty = "%rp.Bytes";
                 r.v = ins2; r.aux = 2;
-                const auto lit2 = cellLen.find(ptr);
-                r.lenVal = lit2 != cellLen.end() ? std::to_string(lit2->second) : std::to_string(info.inlineLen);
+                r.lenVal = lenText;
                 return r;
             }
             if (info.kind == CellKind::UnionCompact) {
