@@ -2738,6 +2738,9 @@ apply:
             int counter = 0;
             int labelCtr = 0;
             std::vector<std::string> slotPtr; // 槽号 -> 指针 SSA 名（%sN / 输出参数的入参 ptr）
+            mutable bool scrUsed = false;     // %scr 临时槽被引用才在入口块补 alloca（未用则零占用）
+            size_t scrPos = 0;                // 入口块起始插入点（finishScr 回填）
+            std::unordered_map<std::string, long long> constIntByKey;  // 格/槽键 -> 唯一字面量赋值常量（内容折叠用）
             struct TupleShape {
                 std::string llvmTy;
                 std::vector<std::string> elemTypes;
@@ -2747,6 +2750,8 @@ apply:
             struct CellInfo {
                 CellKind kind = CellKind::Dyn;
                 std::string typeName;   // 单类型名（Dyn 时空）
+                long long inlineLen = -1;  // kind==Str 且 >=0：内容编译期已知，按内容字节数内联 [N x i8] 存放（无指针/伴随格、无终止符）
+                bool nulTerm = false;      // kind==Str 且 inlineLen<0：长度编译期不可决定且读取点之前声明过别的变量，自有存储末尾带 \0
                 TupleShape shape;       // kind==Tuple 时有效
                 bool native() const { return kind != CellKind::Dyn; }
             };
@@ -2862,7 +2867,13 @@ apply:
             std::string slotAt(int slot) const {
                 if (slot >= 0 && slot < (int)slotPtr.size() && !slotPtr[(size_t)slot].empty())
                     return slotPtr[(size_t)slot];
+                scrUsed = true;
                 return "%scr";
+            }
+            void finishScr() {
+                if (!scrUsed) return;
+                scrUsed = false;
+                ir.insert(scrPos, "  %scr = alloca %rp.Value\n  store %rp.Value zeroinitializer, ptr %scr\n");
             }
 
             // ---- 原生值辅助（静态单类型：只有值本身；并集才物化 %rp.Value）----
@@ -2978,6 +2989,8 @@ apply:
             std::string tyForInfo(const CellInfo& info) {
                 if (info.kind == CellKind::Dyn) return "%rp.Value";
                 if (info.kind == CellKind::Tuple) return info.shape.llvmTy;
+                if (info.kind == CellKind::Str && info.inlineLen >= 0)
+                    return "[" + std::to_string(info.inlineLen) + " x i8]";
                 return llvmTyForType(info.typeName, TupleShape{});
             }
             std::string zeroTextForInfo(const CellInfo& info) {
@@ -2986,7 +2999,7 @@ apply:
                     case CellKind::Bool: return "false";
                     case CellKind::I32: case CellKind::I64: case CellKind::I128: return "0";
                     case CellKind::F32: case CellKind::F64: return "0.000000e+00";
-                    case CellKind::Str: return "{ ptr null }";
+                    case CellKind::Str: return info.inlineLen >= 0 ? "zeroinitializer" : "{ ptr null }";
                     case CellKind::Bytes: return "{ ptr null, i64 0, i64 0, i64 0 }";
                     default: return "zeroinitializer";
                 }
@@ -3481,7 +3494,18 @@ apply:
             TVal loadTyped(const std::string& ptr, const CellInfo& info) {
                 const std::string ty = tyForInfo(info);
                 const std::string t = fresh();
-                line(t + " = load " + ty + ", ptr " + ptr);
+                if (!(info.kind == CellKind::Str && info.inlineLen >= 0))
+                    line(t + " = load " + ty + ", ptr " + ptr);
+                if (info.kind == CellKind::Str && info.inlineLen >= 0) {
+                    const std::string nn = std::to_string(info.inlineLen);
+                    const std::string gp = fresh();
+                    line(gp + " = getelementptr inbounds [" + nn + " x i8], ptr " + ptr + ", i64 0, i64 0");
+                    const std::string ins = fresh();
+                    line(ins + " = insertvalue %rp.Str zeroinitializer, ptr " + gp + ", 0");
+                    TVal r; r.kind = CellKind::Str; r.typeName = "string"; r.ty = "%rp.Str";
+                    r.v = ins; r.aux = 2; r.lenVal = nn;
+                    return r;
+                }
                 if (info.kind == CellKind::Str) {
                     TVal r = makeNativeT(info, t, provOf(ptr));
                     const auto lit = cellLen.find(ptr);
@@ -3530,6 +3554,20 @@ apply:
                 }
                 return sv;
             }
+            // 内容已知格直写：发常量存储 + 登记格事实，返回 %rp.Str 形态值（指针指向本格内容）
+            TVal storeInlineText(const std::string& ptr, const CellInfo& info, const std::string& text) {
+                const std::string nn = std::to_string(info.inlineLen);
+                line("store " + llvmBytesConstant(text) + ", ptr " + ptr);
+                cellProv[ptr] = 2;
+                setCellLen(ptr, nn, -1);
+                const std::string gp = fresh();
+                line(gp + " = getelementptr inbounds [" + nn + " x i8], ptr " + ptr + ", i64 0, i64 0");
+                const std::string ins = fresh();
+                line(ins + " = insertvalue %rp.Str zeroinitializer, ptr " + gp + ", 0");
+                TVal rv; rv.kind = CellKind::Str; rv.typeName = "string"; rv.ty = "%rp.Str";
+                rv.v = ins; rv.aux = 2; rv.lenVal = nn;
+                return rv;
+            }
             TVal storeTyped(const std::string& ptr, const TVal& val, const CellInfo& target, int valExpr = -1, bool borrow = false) {
                 const std::string ty = tyForInfo(target);
                 if (target.kind == CellKind::Dyn) {
@@ -3547,6 +3585,28 @@ apply:
                 }
                 TVal sv = convertNativeToInfo(val, target);
                 if (target.kind == CellKind::Str) {
+                    if (target.inlineLen >= 0) {
+                        // 内容恒定已知格：按字节数直接写内容（分类器保证每次写入都是同长已知内容；
+                        // 求值失败兜底按已知长度 memcpy，语义不变）
+                        const std::string nn = std::to_string(target.inlineLen);
+                        std::string text;
+                        if (valExpr >= 0 && constStringOfExpr(valExpr, text) && (long long)text.size() == target.inlineLen) {
+                            return storeInlineText(ptr, target, text);
+                        } else {
+                            const std::string sp = extractField("%rp.Str", sv.v, 0);
+                            const std::string dc = fresh();
+                            line(dc + " = call ptr @memcpy(ptr " + ptr + ", ptr " + sp + ", i64 " + nn + ")");
+                        }
+                        cellProv[ptr] = 2;
+                        setCellLen(ptr, nn, valExpr);
+                        const std::string gp = fresh();
+                        line(gp + " = getelementptr inbounds [" + nn + " x i8], ptr " + ptr + ", i64 0, i64 0");
+                        const std::string ins = fresh();
+                        line(ins + " = insertvalue %rp.Str zeroinitializer, ptr " + gp + ", 0");
+                        TVal rv; rv.kind = CellKind::Str; rv.typeName = "string"; rv.ty = "%rp.Str";
+                        rv.v = ins; rv.aux = 2; rv.lenVal = nn;
+                        return rv;
+                    }
                     // 长度走编译期（sv.lenVal；空时用表达式注解补齐），所有权走格事实 cellProv：
                     // aux=2 自有存储拷贝（无 companion 时转堆副本兜底）、aux=1/0 直接存（堆增引用、
                     // 静态借用），aux=-1/3 按格事实/运行时 kind 字段分派（源格恒已知时编译期定案）。
@@ -3562,7 +3622,9 @@ apply:
                         Comp comp;
                         if (compOf(ptr, comp)) {
                             nativeStrDecrefOld(ptr);
-                            const std::string buf = emitAcquireBuf(comp, len);
+                            std::string need = len;
+                            if (target.nulTerm) { need = fresh(); line(need + " = add i64 " + len + ", 1"); }
+                            const std::string buf = emitAcquireBuf(comp, need);
                             const std::string nz = fresh(), Lmv = freshLabel(), Lend = freshLabel();
                             line(nz + " = icmp ne i64 " + len + ", 0");
                             brIf(nz, Lmv, Lend);
@@ -3570,6 +3632,11 @@ apply:
                             line("call ptr @memmove(ptr " + buf + ", ptr " + p + ", i64 " + len + ")");
                             br(Lend);
                             block(Lend);
+                            if (target.nulTerm) {
+                                const std::string zp = fresh();
+                                line(zp + " = getelementptr inbounds i8, ptr " + buf + ", i64 " + len);
+                                line("store i8 0, ptr " + zp);
+                            }
                             TVal nv = makeStrFromParts(buf, len, 2);
                             line("store %rp.Str " + nv.v + ", ptr " + ptr);
                             cellProv[ptr] = 2;
@@ -3592,7 +3659,7 @@ apply:
 
                         return sv;
                     }
-                    if (sv.aux == 0) {
+                    if (sv.aux == 0 && !target.nulTerm) {
                         nativeStrDecrefOld(ptr);
                         line("store %rp.Str " + sv.v + ", ptr " + ptr);
                         cellProv[ptr] = 0;
@@ -3611,12 +3678,15 @@ apply:
                         cellLen.erase(ptr);
                         return sv;
                     }
-                    if (sv.aux == -1 && !sv.isDyn()) {
-                        // 借入源：目标有 companion 时拷入自有存储，否则按堆副本存（逃逸）
+                    if ((sv.aux == -1 && !sv.isDyn()) || (sv.aux == 0 && target.nulTerm)) {
+                        // 借入源：目标有 companion 时拷入自有存储，否则按堆副本存（逃逸）；
+                        // 目标需要末尾 \0 时字面量借入无尾随空间（只读字面量区会越界），同样走拷贝
                         Comp comp;
                         if (compOf(ptr, comp)) {
                             nativeStrDecrefOld(ptr);
-                            const std::string buf = emitAcquireBuf(comp, len);
+                            std::string need = len;
+                            if (target.nulTerm) { need = fresh(); line(need + " = add i64 " + len + ", 1"); }
+                            const std::string buf = emitAcquireBuf(comp, need);
                             const std::string nz = fresh(), Lmv = freshLabel(), LmvEnd = freshLabel();
                             line(nz + " = icmp ne i64 " + len + ", 0");
                             brIf(nz, Lmv, LmvEnd);
@@ -3624,6 +3694,11 @@ apply:
                             line("call ptr @memmove(ptr " + buf + ", ptr " + p + ", i64 " + len + ")");
                             br(LmvEnd);
                             block(LmvEnd);
+                            if (target.nulTerm) {
+                                const std::string zp = fresh();
+                                line(zp + " = getelementptr inbounds i8, ptr " + buf + ", i64 " + len);
+                                line("store i8 0, ptr " + zp);
+                            }
                             TVal nv = makeStrFromParts(buf, len, 2);
                             line("store %rp.Str " + nv.v + ", ptr " + ptr);
                             cellProv[ptr] = 2;
@@ -3651,7 +3726,9 @@ apply:
                         brIf(c2, Lcp, Lplain);
                         block(Lcp);
                         nativeStrDecrefOld(ptr);
-                        const std::string buf = emitAcquireBuf(comp, len);
+                        std::string need = len;
+                        if (target.nulTerm) { need = fresh(); line(need + " = add i64 " + len + ", 1"); }
+                        const std::string buf = emitAcquireBuf(comp, need);
                         const std::string nz = fresh(), Lmv = freshLabel(), LmvEnd = freshLabel();
                         line(nz + " = icmp ne i64 " + len + ", 0");
                         brIf(nz, Lmv, LmvEnd);
@@ -3659,6 +3736,11 @@ apply:
                         line("call ptr @memmove(ptr " + buf + ", ptr " + p + ", i64 " + len + ")");
                         br(LmvEnd);
                         block(LmvEnd);
+                        if (target.nulTerm) {
+                            const std::string zp = fresh();
+                            line(zp + " = getelementptr inbounds i8, ptr " + buf + ", i64 " + len);
+                            line("store i8 0, ptr " + zp);
+                        }
                         TVal nv = makeStrFromParts(buf, len, 2);
                         const std::string predCp = curBlock;
                         br(Ldone);
@@ -3765,6 +3847,7 @@ apply:
                     std::set<std::string> types;
                     std::set<std::string> readTypes;
                     bool hasRead = false, bad = false, hasAssign = false;
+                    bool strInlineBad = false; long long inlineLen = -1;  // 内容已知字符串内联候选（见 promote）
                     std::vector<TupleShape> shapes;
                 };
                 std::map<std::string, Acc> cells, slots, paramIn;
@@ -3839,8 +3922,130 @@ apply:
                         default: return "none";
                     }
                 };
+                // ---- 编译期常量整数表：唯一字面量赋值且全程无写回的格/槽 -> 常量值（内容折叠计数用） ----
+                {
+                    std::unordered_map<std::string, int> assignCnt;
+                    std::unordered_map<std::string, long long> assignVal;
+                    std::unordered_set<std::string> written;
+                    const auto litIntText = [](const std::string& txt, long long& out) -> bool {
+                        uint64_t lo = 0, hi = 0;
+                        if (!splitI128Text(txt.empty() ? "0" : txt, lo, hi)) return false;
+                        const unsigned long long se = (long long)lo < 0 ? ~0ULL : 0ULL;
+                        if (hi != se) return false;
+                        out = (long long)lo;
+                        return true;
+                    };
+                    for (int fid = 0; fid < filePathsSize(); ++fid) {
+                        const ParsedFile& pf2 = sys->file(sys->filePaths()[(size_t)fid]).parsed;
+                        for (const VarStmt& vs : pf2.variables) {
+                            long long v = 0;
+                            bool isLit = false;
+                            if (vs.valueKind == VarValueKind::BasicLit && vs.basicKind == BasicKind::Int)
+                                isLit = litIntText(vs.intText, v);
+                            else if (vs.valueKind == VarValueKind::Expr && vs.exprIndex >= 0 &&
+                                     vs.exprIndex < (int)pf2.exprs.size()) {
+                                const Expr& ve = pf2.exprs[(size_t)vs.exprIndex];
+                                if (ve.kind == ExprKind::Literal && ve.basicKind == BasicKind::Int)
+                                    isLit = litIntText(ve.intText, v);
+                            }
+                            const auto dk = dstOfVar(vs, fid);
+                            if (dk.second.empty()) continue;
+                            if (isLit) { assignCnt[dk.second]++; assignVal[dk.second] = v; }
+                            else assignCnt[dk.second] += 2;
+                        }
+                        const auto markWrite = [&](const Expr& te, int fid2) {
+                            if (te.kind != ExprKind::Name) return;
+                            const auto dk = resolveName(te, fid2);
+                            if (!dk.second.empty()) written.insert(dk.second);
+                        };
+                        for (const Expr& e : pf2.exprs) {
+                            if (e.kind == ExprKind::Assign && e.a >= 0 && e.a < (int)pf2.exprs.size())
+                                markWrite(pf2.exprs[(size_t)e.a], fid);
+                            if (e.kind == ExprKind::ArrowSeg && e.a >= 0 && e.a < (int)pf2.exprs.size())
+                                markWrite(pf2.exprs[(size_t)e.a], fid);
+                            if (e.kind == ExprKind::Call && e.callSite >= 0) {
+                                const CallSite& cs = pf2.calls[(size_t)e.callSite];
+                                if (cs.targetFunc >= 0 && cs.targetFile >= 0) {
+                                    const FunctionDecl& fnT = functionAt(*sys, cs.targetFile, cs.targetFunc);
+                                    for (size_t j = 0; j < e.args.size(); ++j) {
+                                        const int pi = j < e.callArgParams.size() ? e.callArgParams[(size_t)j] : -1;
+                                        if (pi >= 0 && pi < (int)fnT.params.size() && fnT.params[(size_t)pi].output &&
+                                            e.args[j] >= 0 && e.args[j] < (int)pf2.exprs.size())
+                                            markWrite(pf2.exprs[(size_t)e.args[j]], fid);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    for (const auto& kv : assignVal)
+                        if (assignCnt[kv.first] == 1 && !written.count(kv.first))
+                            constIntByKey[kv.first] = kv.second;
+                }
+                // ---- 编译期已知内容求值（任意文件）：字面量/拼接/单 ↑ 重复、自重复，与 constStringOfExpr 同口径 ----
+                const std::function<bool(const ParsedFile&, int, int, std::string&)> constStrPF =
+                    [&](const ParsedFile& pf2, int fid, int idx, std::string& out) -> bool {
+                    if (idx < 0 || idx >= (int)pf2.exprs.size()) return false;
+                    const Expr& e = pf2.exprs[(size_t)idx];
+                    if (e.kind == ExprKind::Literal && e.basicKind == BasicKind::String) {
+                        out = e.textValue;
+                        return true;
+                    }
+                    if (e.kind == ExprKind::Binary && (BinOp)e.op == BinOp::Add && e.a >= 0 && e.b >= 0) {
+                        std::string L, R;
+                        if (!constStrPF(pf2, fid, e.a, L) || !constStrPF(pf2, fid, e.b, R)) return false;
+                        if (L.size() + R.size() > kFoldStrMax) return false;
+                        out = L + R;
+                        return true;
+                    }
+                    if (e.kind == ExprKind::ArrowSeg && e.arrowRun == "\xE2\x86\x91" && e.a >= 0) {
+                        std::string base;
+                        if (!constStrPF(pf2, fid, e.a, base)) return false;
+                        if (e.b < 0) {
+                            out = base.empty() ? std::string(" ") : base + base;
+                            return out.size() <= kFoldStrMax;
+                        }
+                        if (e.b >= (int)pf2.exprs.size()) return false;
+                        const Expr& re = pf2.exprs[(size_t)e.b];
+                        long long n = 0;
+                        bool haveN = false;
+                        if (re.kind == ExprKind::Literal && re.basicKind == BasicKind::Int) {
+                            uint64_t lo = 0, hi = 0;
+                            if (splitI128Text(re.intText.empty() ? "0" : re.intText, lo, hi)) {
+                                const unsigned long long se = (long long)lo < 0 ? ~0ULL : 0ULL;
+                                if (hi == se) { n = (long long)lo; haveN = true; }
+                            }
+                        } else if (re.kind == ExprKind::Name && !re.bindModule && !re.bindFuncOnly) {
+                            const auto rk = resolveName(re, fid);
+                            if (!rk.second.empty()) {
+                                const auto it = constIntByKey.find(rk.second);
+                                if (it != constIntByKey.end()) { n = it->second; haveN = true; }
+                            }
+                        }
+                        if (haveN) {
+                            if (n < 0) return false;
+                            const __int128 tot = (__int128)base.size() * (n + 1);
+                            if (tot > (__int128)kFoldStrMax) return false;
+                            out.clear();
+                            for (long long i = 0; i <= n; ++i) out += base;
+                            return true;
+                        }
+                        std::string rhs;
+                        if (constStrPF(pf2, fid, e.b, rhs) && base.size() + rhs.size() <= kFoldStrMax) {
+                            out = base + rhs;
+                            return true;
+                        }
+                        return false;
+                    }
+                    return false;
+                };
                 for (int fid = 0; fid < filePathsSize(); ++fid) {
                     const ParsedFile& pf2 = sys->file(sys->filePaths()[(size_t)fid]).parsed;
+                    const auto noteStrAssign = [&](Acc& a, bool haveConst, const std::string& text) {
+                        if (!haveConst) { a.strInlineBad = true; return; }
+                        const long long L = (long long)text.size();
+                        if (a.inlineLen < 0) a.inlineLen = L;
+                        else if (a.inlineLen != L) a.strInlineBad = true;
+                    };
                     // ---- 变量记录：声明/赋值的取值类型进目标格 ----
                     for (const VarStmt& vs : pf2.variables) {
                         const auto dst = dstOfVar(vs, fid);
@@ -3865,6 +4070,7 @@ apply:
                                 if (isInParam && vs.valueKind == VarValueKind::ImplicitNone) break;
                                 addTypes(*a, ve.typeSet);
                                 addShapeFrom(*a, pf2, vs.exprIndex);
+                                if (!isInParam) { std::string cs; noteStrAssign(*a, constStrPF(pf2, fid, vs.exprIndex, cs), cs); }
                                 if (ve.kind == ExprKind::Name) {
                                     const auto src = resolveName(ve, fid);
                                     if (!src.second.empty()) edges.push_back({dst.first, dst.second, src.first, src.second});
@@ -3872,6 +4078,7 @@ apply:
                                 break;
                             }
                             case VarValueKind::Ref: {
+                                a->strInlineBad = true;
                                 if (isLocalish(vs.valueBinding) && vs.valueSlot >= 0)
                                     edges.push_back({dst.first, dst.second, false, slotKeyOf(fid, vs.enclosingFunc, vs.valueSlot)});
                                 else if (vs.valueBinding == VarBinding::BlockGlobal || vs.valueBinding == VarBinding::TrueGlobal ||
@@ -3889,6 +4096,9 @@ apply:
                                 break;
                             default:
                                 addTypes(*a, {basicTypeOfVar(vs)});
+                                if (vs.valueKind == VarValueKind::BasicLit && vs.basicKind == BasicKind::String)
+                                    noteStrAssign(*a, true, vs.textValue);
+                                else a->strInlineBad = true;
                                 break;
                         }
                         if (vs.clearValue) addTypes(*a, {"none"});
@@ -3919,6 +4129,7 @@ apply:
                                         const Expr& ve = pf2.exprs[(size_t)e.b];
                                         addTypes(*a, ve.typeSet);
                                         addShapeFrom(*a, pf2, e.b);
+                                        { std::string cs; noteStrAssign(*a, constStrPF(pf2, fid, e.b, cs), cs); }
                                         if (ve.kind == ExprKind::Name) {
                                             const auto src = resolveName(ve, fid);
                                             if (!src.second.empty()) edges.push_back({dk.first, dk.second, src.first, src.second});
@@ -3930,11 +4141,31 @@ apply:
                                 if (base.kind == ExprKind::Name) indexBases.insert(resolveName(base, fid));
                             }
                         }
-                        if (e.kind == ExprKind::ArrowSeg && e.b >= 0 &&
-                            pf2.exprs[(size_t)e.b].kind == ExprKind::Name) {
-                            const auto dk = resolveName(pf2.exprs[(size_t)e.b], fid);
-                            Acc* a = accFor(dk.first, dk.second);
-                            if (a) a->bad = true;
+                        if (e.kind == ExprKind::ArrowSeg) {
+                            // 右操作数名字不再无条件判坏：并集只是静态分析的类型集合（02 篇），
+                            // 右操作数按其静态类型原生存放。仅当左操作数写回且与右操作数同格时，
+                            // 旧路径「逐步重读右边」需要动态格；左写回本身同时取消该格内容内联资格。
+                            bool leftWriteback = false;
+                            std::pair<bool, std::string> leftKey{false, ""};
+                            if (e.a >= 0 && e.a < (int)pf2.exprs.size()) {
+                                const Expr& le = pf2.exprs[(size_t)e.a];
+                                if (le.kind == ExprKind::Name) {
+                                    leftKey = resolveName(le, fid);
+                                    leftWriteback = !leftKey.second.empty();
+                                    if (leftWriteback) {
+                                        Acc* la = accFor(leftKey.first, leftKey.second);
+                                        if (la) la->strInlineBad = true;
+                                    }
+                                }
+                            }
+                            if (leftWriteback && e.b >= 0 && e.b < (int)pf2.exprs.size() &&
+                                pf2.exprs[(size_t)e.b].kind == ExprKind::Name) {
+                                const auto dk = resolveName(pf2.exprs[(size_t)e.b], fid);
+                                if (dk == leftKey) {
+                                    Acc* a = accFor(dk.first, dk.second);
+                                    if (a) a->bad = true;
+                                }
+                            }
                         }
                         if (e.kind == ExprKind::Call && e.callSite >= 0) {
                             const CallSite& cs = pf2.calls[(size_t)e.callSite];
@@ -3949,9 +4180,12 @@ apply:
                                     const Expr& ae = pf2.exprs[(size_t)ai];
                                     if (ae.kind == ExprKind::Name) {
                                         const auto dk = resolveName(ae, fid);
-                                        if (!dk.second.empty())
+                                        if (!dk.second.empty()) {
+                                            Acc* oa = accFor(dk.first, dk.second);
+                                            if (oa) oa->strInlineBad = true;
                                             edges.push_back({dk.first, dk.second, false,
                                                              slotKeyOf(cs.targetFile, cs.targetFunc, pi)});
+                                        }
                                     }
                                 } else {
                                     Acc& pa = paramIn[slotKeyOf(cs.targetFile, cs.targetFunc, pi)];
@@ -4074,10 +4308,20 @@ apply:
                         return tupleInfo(one);
                     }
                     if (!isPlainNativeType(tn)) return info;
-                    return infoForType(tn);
+                    info = infoForType(tn);
+                    // 内容恒定已知字符串按字节数内联存放、末尾无 \0（08 篇：编译期已知字面量长度
+                    // 非运行时元数据）；长度编译期不可决定者末尾必带 \0——包括末尾变量，
+                    // 不得靠栈底/RSP 位置定长（后端优化与寄存器溢出会破坏位置假设）
+                    if (tn == "string" && !a.strInlineBad && a.inlineLen > 0) info.inlineLen = a.inlineLen;
+                    else if (tn == "string") info.nulTerm = true;
+                    return info;
                 };
                 for (const auto& kv : cells) cellInfoBySym[kv.first] = promote(kv.second);
-                for (const auto& kv : slots) slotInfoByKey[kv.first] = promote(kv.second);
+                for (const auto& kv : slots) {
+                    CellInfo ci = promote(kv.second);
+                    if (paramIn.count(kv.first)) { ci.inlineLen = -1; ci.nulTerm = false; }  // 输入参数走调用方 ABI 传值，不内联、不带终止符
+                    slotInfoByKey[kv.first] = ci;
+                }
                 // 函数签名：输入取实参并集，输出取体内赋值并集
                 for (int fid = 0; fid < filePathsSize(); ++fid) {
                     const ParsedFile& pf2 = sys->file(sys->filePaths()[(size_t)fid]).parsed;
@@ -5022,6 +5266,80 @@ apply:
                 const std::string sym = litSymFor(fileId, 't', litGlobalCtr++, text, false);
                 return litConst(BasicKind::String, "", 0.0, false, text, sym);
             }
+            // 编译期常量整数求值（当前文件）：字面量，或 constIntByKey 中唯一字面量赋值且无写回的格/槽名。
+            bool constIntOfExpr(int idx, long long& out) {
+                if (idx < 0 || !pf || idx >= (int)pf->exprs.size()) return false;
+                const Expr& e = pf->exprs[(size_t)idx];
+                if (e.kind == ExprKind::Literal && e.basicKind == BasicKind::Int) {
+                    uint64_t lo = 0, hi = 0;
+                    if (!splitI128Text(e.intText.empty() ? "0" : e.intText, lo, hi)) return false;
+                    const unsigned long long signExt = (long long)lo < 0 ? ~0ULL : 0ULL;
+                    if (hi != signExt) return false;
+                    out = (long long)lo;
+                    return true;
+                }
+                if (e.kind == ExprKind::Name && !e.bindModule && !e.bindFuncOnly) {
+                    std::string key;
+                    if (isLocalish(e.bindKind) && e.bindParam >= 0)
+                        key = std::to_string(fileId) + ":" + std::to_string(e.encFunc) + ":" + std::to_string(e.bindParam);
+                    else if (e.bindKind == VarBinding::BlockGlobal || e.bindKind == VarBinding::TrueGlobal ||
+                             e.bindKind == VarBinding::PrivateGlobal) {
+                        const std::string nm = !e.bindCellName.empty() ? e.bindCellName
+                            : (e.parts.empty() ? std::string() : e.parts.back());
+                        const int cf = e.bindKind == VarBinding::PrivateGlobal
+                            ? (e.bindFile >= 0 ? e.bindFile : fileId) : e.bindFile;
+                        key = cellSymbol(e.bindKind, e.bindScope, cf, e.bindBlock, nm, fileId, e.encFunc);
+                    }
+                    if (key.empty()) return false;
+                    const auto it = constIntByKey.find(key);
+                    if (it == constIntByKey.end()) return false;
+                    out = it->second;
+                    return true;
+                }
+                return false;
+            }
+            // 编译期已知内容求值（当前文件）：字面量、拼接、单 ↑ 重复/追加、自重复。
+            // 语义与 emitArrowSeg 折叠路径逐字一致（↑ 接整数再追加 cnt 份、接字符串拼接、
+            // 无右操作数自重复一份、空串自重复成一个空格）。
+            bool constStringOfExpr(int idx, std::string& out) {
+                if (idx < 0 || !pf || idx >= (int)pf->exprs.size()) return false;
+                const Expr& e = pf->exprs[(size_t)idx];
+                if (e.kind == ExprKind::Literal && e.basicKind == BasicKind::String) {
+                    out = e.textValue;
+                    return true;
+                }
+                if (e.kind == ExprKind::Binary && (BinOp)e.op == BinOp::Add && e.a >= 0 && e.b >= 0) {
+                    std::string L, R;
+                    if (!constStringOfExpr(e.a, L) || !constStringOfExpr(e.b, R)) return false;
+                    if (L.size() + R.size() > kFoldStrMax) return false;
+                    out = L + R;
+                    return true;
+                }
+                if (e.kind == ExprKind::ArrowSeg && e.arrowRun == "\xE2\x86\x91" && e.a >= 0) {
+                    std::string base;
+                    if (!constStringOfExpr(e.a, base)) return false;
+                    if (e.b < 0) {
+                        out = base.empty() ? std::string(" ") : base + base;
+                        return out.size() <= kFoldStrMax;
+                    }
+                    long long n = 0;
+                    if (constIntOfExpr(e.b, n)) {
+                        if (n < 0) return false;
+                        const __int128 tot = (__int128)base.size() * (n + 1);
+                        if (tot > (__int128)kFoldStrMax) return false;
+                        out.clear();
+                        for (long long i = 0; i <= n; ++i) out += base;
+                        return true;
+                    }
+                    std::string rhs;
+                    if (constStringOfExpr(e.b, rhs) && base.size() + rhs.size() <= kFoldStrMax) {
+                        out = base + rhs;
+                        return true;
+                    }
+                    return false;
+                }
+                return false;
+            }
             // 静态 string 重复内联：与 rt.repeat 本体一致（cnt<0 得空串）。
             // 省 rt.binop 标签分派与一层调用；addOne 为箭头 ↑ 语义（原串保留再追加 cnt 份）。
             std::string fastStringRepeat(const std::string& av, const std::string& cntVal, bool addOne) {
@@ -5964,7 +6282,7 @@ apply:
                 if (!strFieldsOf(a, ea, pa, la, ka) || !strFieldsOf(b, eb, pb, lb, kb)) return TVal{};
                 const std::string tot = fresh(), sz = fresh(), base = fresh(), bufp = fresh();
                 line(tot + " = add i64 " + la + ", " + lb);
-                line(sz + " = add i64 " + tot + ", 8");
+                line(sz + " = add i64 " + tot + ", 9");  // +8 堆头 + 末尾 \0（长度由运行期决定时才有）
                 line(base + " = call ptr @malloc(i64 " + sz + ")");
                 line("store i64 1, ptr " + base);
                 line(bufp + " = getelementptr inbounds i8, ptr " + base + ", i64 8");
@@ -5984,6 +6302,7 @@ apply:
                 line("call ptr @memcpy(ptr " + dst + ", ptr " + pb + ", i64 " + lb + ")");
                 br(Ljoin);
                 block(Ljoin);
+                { const std::string zp = fresh(); line(zp + " = getelementptr inbounds i8, ptr " + bufp + ", i64 " + tot); line("store i8 0, ptr " + zp); }
                 // 新产操作数临时值在拷贝后释放（所有权不滞留为泄漏）
                 decrefFreshStrOperand(a, pa, ka);
                 if (b.v != a.v) decrefFreshStrOperand(b, pb, kb);
@@ -6046,7 +6365,7 @@ apply:
                 br(Ldone0);
                 block(Lgo);
                 line(tot + " = mul i64 " + len + ", " + c);
-                line(sz + " = add i64 " + tot + ", 8");
+                line(sz + " = add i64 " + tot + ", 9");  // +8 堆头 + 末尾 \0（长度由运行期计数决定时才有）
                 line(base + " = call ptr @malloc(i64 " + sz + ")");
                 line("store i64 1, ptr " + base);
                 line(bufp + " = getelementptr inbounds i8, ptr " + base + ", i64 8");
@@ -6076,6 +6395,7 @@ apply:
                 line(cur2 + " = add i64 " + cur + ", " + chunk);
                 br(Lloop);
                 block(Ldone);
+                { const std::string zp = fresh(); line(zp + " = getelementptr inbounds i8, ptr " + bufp + ", i64 " + tot); line("store i8 0, ptr " + zp); }
                 TVal vd = makeStrFromParts(bufp, tot, 1);
                 freshTypedStr.insert(vd.v);
                 const std::string predDone = curBlock;
@@ -6667,6 +6987,20 @@ apply:
                     case ExprKind::Binary: return emitBinaryT(idx, e);
                     case ExprKind::Compare: return emitCompareT(idx, e);
                     case ExprKind::Assign: {
+                        if (e.b >= 0 && e.a >= 0) {
+                            const Expr& tgt0 = pf->exprs[(size_t)e.a];
+                            if (tgt0.kind == ExprKind::Name) {
+                                const std::string ptr0 = addrOfName(tgt0);
+                                if (!ptr0.empty()) {
+                                    const CellInfo inf0 = infoForPtr(ptr0);
+                                    std::string text;
+                                    if (inf0.kind == CellKind::Str && inf0.inlineLen > 0 &&
+                                        constStringOfExpr(e.b, text) && (long long)text.size() == inf0.inlineLen) {
+                                        return storeInlineText(ptr0, inf0, text);
+                                    }
+                                }
+                            }
+                        }
                         TVal v = e.b >= 0 ? emitValueT(e.b) : makeNoneT();
                         if (e.a >= 0) {
                             const Expr& tgt = pf->exprs[(size_t)e.a];
@@ -7708,6 +8042,19 @@ apply:
                     }
                 };
                 const auto storeInit = [&](const std::string& ptr) {
+                    {
+                        const CellInfo inf = infoForPtr(ptr);
+                        if (inf.kind == CellKind::Str && inf.inlineLen > 0) {
+                            std::string text;
+                            bool ok = false;
+                            if (st.valueKind == VarValueKind::Expr && st.exprIndex >= 0 && constStringOfExpr(st.exprIndex, text)) ok = true;
+                            else if (st.valueKind == VarValueKind::BasicLit && st.basicKind == BasicKind::String) { text = st.textValue; ok = true; }
+                            if (ok && (long long)text.size() == inf.inlineLen) {
+                                storeInlineText(ptr, inf, text);
+                                return;
+                            }
+                        }
+                    }
                     if (st.valueKind == VarValueKind::Expr && st.exprIndex >= 0 && infoForPtr(ptr).kind == CellKind::Dyn) {
                         std::string out;
                         if (tryDestStringProd(st.exprIndex, ptr, out)) return;
@@ -8116,14 +8463,16 @@ apply:
                 else {
                     const auto sit = em.slotInfoByKey.find(std::to_string(em.fileId) + ":" + std::to_string(encFunc) + ":" + std::to_string(i));
                     if (sit != em.slotInfoByKey.end()) ci = sit->second;
+                    if (fn && i < (int)fn->params.size()) { ci.inlineLen = -1; ci.nulTerm = false; }  // 形参槽（入参 ABI/输出回填）不内联、不带终止符
                     if (fn && i < (int)fn->params.size() && !fn->params[(size_t)i].output && ci.kind == CellKind::Dyn && nativeAbi)
                         ci = em.sigInfoOf(sigKey, false, i);
                 }
                 em.curSlotInfo[(size_t)i] = ci;
             }
             em.curBlock = "entry";
-            em.line("%scr = alloca %rp.Value");
-            em.storeTo("%scr", "zeroinitializer", true, -1, true);
+            // %scr 仅在确有回退引用时补（slotAt 置位、finishScr 回填入口块），未用则零占用
+            em.scrUsed = false;
+            em.scrPos = em.ir.size();
             for (int i = 0; i < maxSlot; ++i) {
                 if (fn && i < (int)fn->params.size() && fn->params[(size_t)i].output) {
                     em.slotPtr[(size_t)i] = "%a" + std::to_string(i);
@@ -8140,7 +8489,7 @@ apply:
                     em.line(s + " = alloca %rp.Value");
                     em.storeTo(s, "zeroinitializer", true, -1, true);
                 }
-                if (ci.kind == CellKind::Str || ci.kind == CellKind::Dyn) {
+                if (ci.kind == CellKind::Dyn || (ci.kind == CellKind::Str && ci.inlineLen < 0)) {
                     const std::string sb = "%sb" + std::to_string(i);
                     const std::string sc = "%sc" + std::to_string(i);
                     em.line(sb + " = alloca ptr");
@@ -8282,6 +8631,7 @@ apply:
                 em.line("br label %" + em.retLabel);
                 em.ir += em.retLabel + ":\n";
             }
+            em.finishScr();
             em.ir += "  ret void\n}\n";
         }
 
@@ -8328,6 +8678,7 @@ apply:
                 else if (ev.kind == 1) emitLegacyCall(pf.calls[(size_t)ev.idx]);
                 else em.emitVarStmtByIndex(ev.idx);
             }
+            em.finishScr();
             em.ir += "  ret void\n}\n";
             em.ir += "@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @";
             em.ir += initSym;
