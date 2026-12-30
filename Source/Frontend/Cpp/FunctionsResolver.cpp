@@ -46,7 +46,6 @@ namespace rp::modules {
         }
 
         // 具名段落作用域索引：段落全名+名 -> (fileId, funcIdx)（重复已在上一步拒绝）
-        std::unordered_map<std::string, std::pair<int, int>> segmentScope;
         for (int fid = 0; fid < (int)sys_.filePaths_.size(); ++fid) {
             const ParsedFile& parsed = sys_.resolvedFiles.at(sys_.filePaths_[(size_t)fid]).parsed;
             for (int fi = 0; fi < (int)parsed.functions.size(); ++fi) {
@@ -61,73 +60,22 @@ namespace rp::modules {
             }
         }
 
+        fileIndexes.resize(sys_.filePaths_.size());
         // 每文件懒建索引：文件顶层名 -> 下标、(外层函数,名) -> 下标。旧实现每条裸名/
         // 文件模块限定调用都线性扫调用方（或目标方）全部函数，万级定义即平方项。
         // 键内嵌套名与顶层名首命中与线性扫描一致（同作用域重名已由 Parser/上一步拒绝）。
-        struct FileFuncIndex {
-            std::unordered_map<std::string, int> topByName;
-            std::unordered_map<std::string, int> nestedByParentName;
-        };
-        std::vector<std::unique_ptr<FileFuncIndex>> fileIndexes(sys_.filePaths_.size());
-        const auto fileIndex = [&](int fid) -> const FileFuncIndex& {
-            std::unique_ptr<FileFuncIndex>& slot = fileIndexes[(size_t)fid];
-            if (!slot) {
-                slot = std::make_unique<FileFuncIndex>();
-                const ParsedFile& parsed = sys_.resolvedFiles.at(sys_.filePaths_[(size_t)fid]).parsed;
-                for (int fi = 0; fi < (int)parsed.functions.size(); ++fi) {
-                    const FunctionDecl& fn = parsed.functions[(size_t)fi];
-                    const auto preferEmplace = [&](std::unordered_map<std::string, int>& m, const std::string& k2) {
-                        const auto [it2, ins2] = m.emplace(k2, fi);
-                        if (!ins2 && !parsed.functions[(size_t)it2->second].params.empty() && fn.params.empty())
-                            it2->second = fi;   // 旧无参调用优先零参重载
-                    };
-                    if (fn.parentFunc >= 0) {
-                        preferEmplace(slot->nestedByParentName, std::to_string(fn.parentFunc) + '\x1f' + fn.name);
-                    } else if (fn.segment.empty()) {
-                        preferEmplace(slot->topByName, fn.name);
-                    }
-                }
-            }
-            return *slot;
-        };
         // ---- ↑ 再导出函数面展开：目标模块函数视为登记段落定义（同名异源报错），存储/符号归源文件 ----
-        struct ExpFuncInfo { std::pair<int, int> origin; int locIdx = -1; };
         // 再导出面位置驻留池（与 Variables 面同口径）：条目只存下标，拷贝不复制 Location 字符串
-        std::vector<Location> faceLocs;
-        std::unordered_map<std::string, int> faceLocIdx;
-        const auto internFaceLoc = [&](const Location& loc) -> int {
-            std::string key = loc.file + '\x1f' + std::to_string(loc.line) + '\x1f' + std::to_string(loc.col);
-            const auto it = faceLocIdx.find(key);
-            if (it != faceLocIdx.end()) return it->second;
-            const int idx = (int)faceLocs.size();
-            faceLocs.push_back(loc);
-            faceLocIdx.emplace(std::move(key), idx);
-            return idx;
-        };
-        std::unordered_map<std::string, ExpFuncInfo> reexportedFuncs;  // dest\x1fname -> 源函数
-        std::unordered_map<int, std::unordered_map<std::string, ExpFuncInfo>> reexportedTopFuncs;  // dest 文件 -> 名 -> 源
         {
             bool anyRec = false;
             for (const std::filesystem::path& fp : sys_.filePaths_)
                 if (!sys_.resolvedFiles.at(fp).reexports.empty()) { anyRec = true; break; }
             if (anyRec) {
-                std::unordered_map<std::string, std::vector<std::pair<std::string, std::pair<int, int>>>> ownFuncsByScope;
                 for (const auto& [key, pr] : segmentScope) {
                     const size_t sep = key.find('\x1f');
                     ownFuncsByScope[key.substr(0, sep)].emplace_back(key.substr(sep + 1), pr);
                 }
-                const auto destDisplay = [&](const std::string& dest) {
-                    if (dest.rfind("@f", 0) == 0) {
-                        const int tfid = std::stoi(dest.substr(2));
-                        if (tfid >= 0 && tfid < (int)sys_.filePaths_.size()) return sys_.filePaths_[(size_t)tfid].stem().string();
-                    }
-                    return dest;
-                };
-                std::unordered_map<std::string, std::vector<const ReexportRec*>> recsByDest;
-                std::vector<const ReexportRec*> allRecs;
                 // 再导出登记的作用域串预计算一次（展开逐边重算命名全名在深链上为平方级重复）。
-                std::unordered_map<const ReexportRec*, std::string> recTargetScopeOf;
-                std::unordered_map<const ReexportRec*, std::string> recDestScopeOf;
                 for (const std::filesystem::path& fp : sys_.filePaths_) {
                     for (const ReexportRec& rec : sys_.resolvedFiles.at(fp).reexports) {
                         allRecs.push_back(&rec);
@@ -138,7 +86,6 @@ namespace rp::modules {
                     }
                 }
                 // 直接子段落表：父段 -> (子段名, 子段全名)。
-                std::unordered_map<std::string, std::vector<std::pair<std::string, std::string>>> childrenOf;
                 childrenOf.reserve(ownFuncsByScope.size() * 2 + 1);
                 for (const auto& kv : ownFuncsByScope) {
                     const std::string& scope = kv.first;
@@ -146,36 +93,15 @@ namespace rp::modules {
                     if (dot == std::string::npos) continue;
                     childrenOf[scope.substr(0, dot)].emplace_back(scope.substr(dot + 1), scope);
                 }
-                std::unordered_map<std::string, int> srcNodeCache;
-                const auto srcNodeOf = [&](const std::string& scope) {
-                    const auto it = srcNodeCache.find(scope);
-                    if (it != srcNodeCache.end()) return it->second;
-                    const int node = sys_.named_.lookup(splitDotted(scope));
-                    srcNodeCache.emplace(scope, node);
-                    return node;
-                };
                 // ---- 作用域面备忘（旧逐 dest 全链展开为 entries × 链深）----
                 // face(S)：S 导出函数面摊平为相对名条目表，只按源作用域计算一次并缓存；
                 // 经 rec 应用到 dest 时逐条插入（冲突判定/同源去重与旧展开逐项一致）。
                 // Own 条目 via 取应用 rec 位置；Via 条目携带引入层 rec 位置——报错定位与旧实现逐项一致。
                 // 环路径（inProgress 命中）的构建结果不入缓存、按 demand 重算；同源重复条目
                 // 建面期去重（appendContrib），异源同名保留、应用时判定。
-                struct FaceEntry {
-                    std::string rel;              // 相对源作用域的点分名（子段摊平带子段名前缀）
-                    std::pair<int, int> origin;   // (fileId, funcIdx)
-                    int viaIdx = -1;        // Via 条目引入层 rec 位置下标（faceLocs；Own 条目不用）                 // Via 条目引入层 rec 位置（Own 条目不用）
-                    bool own = false;
-                };
-                using Face = std::vector<FaceEntry>;
-                std::unordered_map<std::string, Face> faceCache;
                 faceCache.reserve(allRecs.size() * 2 + 16);
-                std::unordered_map<std::string, Face> faceFilteredCache;  // 键=作用域\x1f成员名
                 faceFilteredCache.reserve(allRecs.size() * 2 + 16);
-                std::unordered_set<std::string> faceInProgress;
-                long long faceCacheTotal = 0;  // 两备忘表条目总量（超限整表淘汰，纯备忘语义不变）
                 // Own 条目按作用域备忘 + (作用域,名) 索引（与 Variables 面同口径）
-                std::unordered_map<std::string, Face> ownFaceCache;
-                std::unordered_map<std::string, FaceEntry> ownEntryIndex;
                 for (const auto& [scope, fns] : ownFuncsByScope)
                     for (const auto& [nm, pr] : fns)
                         ownEntryIndex.emplace(scope + '\x1f' + nm, FaceEntry{nm, pr, -1, true});
@@ -210,44 +136,12 @@ namespace rp::modules {
                 // （via 随首条）与旧逐条应用逐项等价。判等字段与 applyFace 同源判定一致。
                 // 去重键 = 相对名 + 源函数（判等与 applyFace 同源判定一致）；按帧增量维护 seen
                 // （appendContrib 定义于 FaceFrame 之后，与 Variables 面同构）
-                struct FaceKey {
-                    std::string rel;
-                    int fileId = 0, funcIdx = 0;
-                    bool operator==(const FaceKey& o) const {
-                        return fileId == o.fileId && funcIdx == o.funcIdx && rel == o.rel;
-                    }
-                };
-                struct FaceKeyHash {
-                    size_t operator()(const FaceKey& k) const {
-                        size_t h = std::hash<std::string>{}(k.rel);
-                        h ^= (size_t)(unsigned)(k.fileId * 2654435761u) + (size_t)(unsigned)(k.funcIdx * 40503u) + (h << 6) + (h >> 2);
-                        return h;
-                    }
-                };
                 const auto faceKeyOf = [](const FaceEntry& e) {
                     return FaceKey{e.rel, e.origin.first, e.origin.second};
                 };
                 // 面求值迭代化（显式栈）：与旧递归版 faceFull/faceFiltered 逐项等价——条目顺序
                 // （Own→子段摊平→各 rec 贡献）、环命中污染传播、未污染结果才入缓存、建面期同源
                 // 去重（appendContrib）。递归版深度即再导出链深，万级深度默认栈即溢出段错误。
-                struct FaceFrame {
-                    std::string scope;
-                    std::string member;   // 全面时为空
-                    bool full = false;
-                    Face out;
-                    bool tainted = false;
-                    std::vector<std::pair<std::string, std::string>> kids;  // 已导出直接子段（子名,子全名），仅全面构建
-                    size_t kidIdx = 0;
-                    bool recsLoaded = false;
-                    const std::vector<const ReexportRec*>* recs = nullptr;
-                    size_t recIdx = 0;
-                    int pendKind = 0;     // 待并入子结果的类别：0 无 1 子段摊平 2 rec 贡献
-                    std::string pendChild;
-                    Location pendLoc;
-                    std::unordered_set<FaceKey, FaceKeyHash> seen;  // 已并入 out 的条目键（增量维护）
-                    bool seenReady = true;   // seen 是否与 out 同步（空表快路径并入后失效）
-                    bool isRoot = false;     // evalFace 根帧：仅根帧结果入缓存
-                };
                 // contrib 并入帧 out：空 out 快路径整表并入（各 Face 内部已去重）；seen 失效时先从 out 重建
                 const auto appendContrib = [&](FaceFrame& fr, Face& contrib, const Location& recLoc) {
                     Face& out = fr.out;
@@ -718,6 +612,54 @@ namespace rp::modules {
             }
         }
 
+        }
+
+        const FuncResolver::FileFuncIndex& FuncResolver::fileIndex(int fid) {
+        std::unique_ptr<FileFuncIndex>& slot = fileIndexes[(size_t)fid];
+        if (!slot) {
+            slot = std::make_unique<FileFuncIndex>();
+            const ParsedFile& parsed = sys_.resolvedFiles.at(sys_.filePaths_[(size_t)fid]).parsed;
+            for (int fi = 0; fi < (int)parsed.functions.size(); ++fi) {
+                const FunctionDecl& fn = parsed.functions[(size_t)fi];
+                const auto preferEmplace = [&](std::unordered_map<std::string, int>& m, const std::string& k2) {
+                    const auto [it2, ins2] = m.emplace(k2, fi);
+                    if (!ins2 && !parsed.functions[(size_t)it2->second].params.empty() && fn.params.empty())
+                        it2->second = fi;   // 旧无参调用优先零参重载
+                };
+                if (fn.parentFunc >= 0) {
+                    preferEmplace(slot->nestedByParentName, std::to_string(fn.parentFunc) + '\x1f' + fn.name);
+                } else if (fn.segment.empty()) {
+                    preferEmplace(slot->topByName, fn.name);
+                }
+            }
+        }
+        return *slot;
+        }
+
+        int FuncResolver::internFaceLoc(const Location& loc) {
+            std::string key = loc.file + '\x1f' + std::to_string(loc.line) + '\x1f' + std::to_string(loc.col);
+            const auto it = faceLocIdx.find(key);
+            if (it != faceLocIdx.end()) return it->second;
+            const int idx = (int)faceLocs.size();
+            faceLocs.push_back(loc);
+            faceLocIdx.emplace(std::move(key), idx);
+            return idx;
+        }
+
+        std::string FuncResolver::destDisplay(const std::string& dest) {
+            if (dest.rfind("@f", 0) == 0) {
+                const int tfid = std::stoi(dest.substr(2));
+                if (tfid >= 0 && tfid < (int)sys_.filePaths_.size()) return sys_.filePaths_[(size_t)tfid].stem().string();
+            }
+            return dest;
+        }
+
+        int FuncResolver::srcNodeOf(const std::string& scope) {
+            const auto it = srcNodeCache.find(scope);
+            if (it != srcNodeCache.end()) return it->second;
+            const int node = sys_.named_.lookup(splitDotted(scope));
+            srcNodeCache.emplace(scope, node);
+            return node;
         }
 
     }  // namespace functions
