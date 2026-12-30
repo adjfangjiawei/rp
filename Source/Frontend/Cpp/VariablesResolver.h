@@ -67,6 +67,7 @@ namespace rp::modules {
             std::unordered_map<int, FuncBuckets> bucketsByFile;
             const FuncBuckets& bucketsOf(int fid);
             void resolveFuncBody(int fid, int fi, const FuncSnap& snap);
+            void analyzeAddrBind(ParsedFile& pf);
         };
 
     }  // namespace variables
