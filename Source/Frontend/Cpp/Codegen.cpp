@@ -3491,6 +3491,35 @@ apply:
                 }
                 return false;
             }
+            // 内联格无长度事实时的有界扫描：自字节 0 起至多 max 字节找 \0（内容较短时其后均为零填充；
+            // 内容 == 格宽时以格宽为界停），结果即实际内容长度。合法读取点通常有编译期长度事实，
+            // 扫描只是事实缺失时的兜底（len() 本身在未知长度点已被编译层拒绝，不走到这里）。
+            std::string inlineScanLen(const std::string& base, long long maxv) {
+                const std::string pred0 = curBlock;
+                const std::string Lscan = freshLabel(), Lbody = freshLabel(), Ldone = freshLabel();
+                line("br label %" + Lscan);
+                block(Lscan);
+                const std::string i = fresh(), inext = fresh();
+                line(i + " = phi i64 [ 0, %" + pred0 + " ], [ %" + inext + ", %" + Lbody + " ]");
+                const std::string bp = fresh();
+                line(bp + " = getelementptr inbounds i8, ptr " + base + ", i64 " + i);
+                const std::string b = fresh();
+                line(b + " = load i8, ptr " + bp);
+                const std::string isz = fresh();
+                line(isz + " = icmp eq i8 " + b + ", 0");
+                const std::string atmax = fresh();
+                line(atmax + " = icmp uge i64 " + i + ", " + std::to_string(maxv));
+                const std::string either = fresh();
+                line(either + " = or i1 " + isz + ", " + atmax);
+                brIf(either, Ldone, Lbody);
+                block(Lbody);
+                line(inext + " = add i64 " + i + ", 1");
+                line("br label %" + Lscan);
+                block(Ldone);
+                const std::string r = fresh();
+                line(r + " = phi i64 [ " + i + ", %" + Lscan + " ]");
+                return r;
+            }
             TVal loadTyped(const std::string& ptr, const CellInfo& info) {
                 const std::string ty = tyForInfo(info);
                 const std::string t = fresh();
@@ -3503,7 +3532,9 @@ apply:
                     const std::string ins = fresh();
                     line(ins + " = insertvalue %rp.Str zeroinitializer, ptr " + gp + ", 0");
                     TVal r; r.kind = CellKind::Str; r.typeName = "string"; r.ty = "%rp.Str";
-                    r.v = ins; r.aux = 2; r.lenVal = nn;
+                    r.v = ins; r.aux = 2;
+                    const auto lit2 = cellLen.find(ptr);
+                    r.lenVal = lit2 != cellLen.end() ? std::to_string(lit2->second) : inlineScanLen(gp, info.inlineLen);
                     return r;
                 }
                 if (info.kind == CellKind::Str) {
@@ -3557,15 +3588,17 @@ apply:
             // 内容已知格直写：发常量存储 + 登记格事实，返回 %rp.Str 形态值（指针指向本格内容）
             TVal storeInlineText(const std::string& ptr, const CellInfo& info, const std::string& text) {
                 const std::string nn = std::to_string(info.inlineLen);
-                line("store " + llvmBytesConstant(text) + ", ptr " + ptr);
+                std::string padded = text;
+                if ((long long)padded.size() < info.inlineLen) padded.append((size_t)(info.inlineLen - (long long)padded.size()), '\0');
+                line("store " + llvmBytesConstant(padded) + ", ptr " + ptr);
                 cellProv[ptr] = 2;
-                setCellLen(ptr, nn, -1);
+                setCellLen(ptr, std::to_string(text.size()), -1);
                 const std::string gp = fresh();
                 line(gp + " = getelementptr inbounds [" + nn + " x i8], ptr " + ptr + ", i64 0, i64 0");
                 const std::string ins = fresh();
                 line(ins + " = insertvalue %rp.Str zeroinitializer, ptr " + gp + ", 0");
                 TVal rv; rv.kind = CellKind::Str; rv.typeName = "string"; rv.ty = "%rp.Str";
-                rv.v = ins; rv.aux = 2; rv.lenVal = nn;
+                rv.v = ins; rv.aux = 2; rv.lenVal = std::to_string(text.size());
                 return rv;
             }
             TVal storeTyped(const std::string& ptr, const TVal& val, const CellInfo& target, int valExpr = -1, bool borrow = false) {
@@ -3590,21 +3623,45 @@ apply:
                         // 求值失败兜底按已知长度 memcpy，语义不变）
                         const std::string nn = std::to_string(target.inlineLen);
                         std::string text;
-                        if (valExpr >= 0 && constStringOfExpr(valExpr, text) && (long long)text.size() == target.inlineLen) {
+                        std::string alen;
+                        if (valExpr >= 0 && constStringOfExpr(valExpr, text) && (long long)text.size() <= target.inlineLen) {
                             return storeInlineText(ptr, target, text);
                         } else {
                             const std::string sp = extractField("%rp.Str", sv.v, 0);
+                            alen = sv.lenVal;
+                            { long long cl0 = -1;
+                              if (!alen.empty() && !parseConstLen(alen, cl0)) {
+                                  const long long L0 = valExpr >= 0 ? exprStrLen(valExpr) : -1;
+                                  if (L0 >= 0) alen = std::to_string(L0);
+                                  else if (valExpr < 0) alen = nn;  // 入口拷贝：分类器保证实参长 == 格宽，不信装箱字段
+                              } }
+                            if (alen.empty() && valExpr >= 0) {
+                                const long long L0 = exprStrLen(valExpr);
+                                if (L0 >= 0) alen = std::to_string(L0);
+                            }
+                            if (alen.empty()) alen = nn;
                             const std::string dc = fresh();
-                            line(dc + " = call ptr @memcpy(ptr " + ptr + ", ptr " + sp + ", i64 " + nn + ")");
+                            line(dc + " = call ptr @memcpy(ptr " + ptr + ", ptr " + sp + ", i64 " + alen + ")");
+                            long long cl = -1;
+                            if (parseConstLen(alen, cl) && cl < target.inlineLen) {
+                                const std::string zp2 = fresh();
+                                line(zp2 + " = getelementptr inbounds i8, ptr " + ptr + ", i64 " + alen);
+                                const std::string mc = fresh();
+                                line(mc + " = call ptr @memset(ptr " + zp2 + ", i32 0, i64 " + std::to_string(target.inlineLen - cl) + ")");
+                            } else if (cl < 0) {
+                                const std::string zp = fresh();
+                                line(zp + " = getelementptr inbounds i8, ptr " + ptr + ", i64 " + alen);
+                                line("store i8 0, ptr " + zp);
+                            }
                         }
                         cellProv[ptr] = 2;
-                        setCellLen(ptr, nn, valExpr);
+                        setCellLen(ptr, alen, valExpr);
                         const std::string gp = fresh();
                         line(gp + " = getelementptr inbounds [" + nn + " x i8], ptr " + ptr + ", i64 0, i64 0");
                         const std::string ins = fresh();
                         line(ins + " = insertvalue %rp.Str zeroinitializer, ptr " + gp + ", 0");
                         TVal rv; rv.kind = CellKind::Str; rv.typeName = "string"; rv.ty = "%rp.Str";
-                        rv.v = ins; rv.aux = 2; rv.lenVal = nn;
+                        rv.v = ins; rv.aux = 2; rv.lenVal = alen;
                         return rv;
                     }
                     // 长度走编译期（sv.lenVal；空时用表达式注解补齐），所有权走格事实 cellProv：
@@ -4041,10 +4098,11 @@ apply:
                 for (int fid = 0; fid < filePathsSize(); ++fid) {
                     const ParsedFile& pf2 = sys->file(sys->filePaths()[(size_t)fid]).parsed;
                     const auto noteStrAssign = [&](Acc& a, bool haveConst, const std::string& text) {
+                        // 格按全部赋值的最大内容长度一次定型（预分配、运行期不增长）：
+                        // 较短赋值只写自身内容、其余字节零填充
                         if (!haveConst) { a.strInlineBad = true; return; }
                         const long long L = (long long)text.size();
-                        if (a.inlineLen < 0) a.inlineLen = L;
-                        else if (a.inlineLen != L) a.strInlineBad = true;
+                        if (L > a.inlineLen) a.inlineLen = L;
                     };
                     // ---- 变量记录：声明/赋值的取值类型进目标格 ----
                     for (const VarStmt& vs : pf2.variables) {
@@ -4191,6 +4249,13 @@ apply:
                                     Acc& pa = paramIn[slotKeyOf(cs.targetFile, cs.targetFunc, pi)];
                                     addTypes(pa, pf2.exprs[(size_t)ai].typeSet);
                                     addShapeFrom(pa, pf2, ai);
+                                    // 参数内联候选：每个调用点实参内容须编译期已知且同长（入口按定长拷贝）
+                                    { std::string cs;
+                                      if (constStrPF(pf2, fid, ai, cs)) {
+                                          const long long L = (long long)cs.size();
+                                          if (pa.inlineLen < 0) pa.inlineLen = L;
+                                          else if (pa.inlineLen != L) pa.strInlineBad = true;
+                                      } else pa.strInlineBad = true; }
                                 }
                             }
                         }
@@ -4256,6 +4321,14 @@ apply:
                             Acc& a = pm.output ? slots[slotKeyOf(fid, fi, pi)] : paramIn[slotKeyOf(fid, fi, pi)];
                             addTypes(a, pf2.exprs[(size_t)pm.defaultExpr].typeSet);
                             addShapeFrom(a, pf2, pm.defaultExpr);
+                            if (!pm.output) {
+                                std::string cs;
+                                if (constStrPF(pf2, fid, pm.defaultExpr, cs)) {
+                                    const long long L = (long long)cs.size();
+                                    if (a.inlineLen < 0) a.inlineLen = L;
+                                    else if (a.inlineLen != L) a.strInlineBad = true;
+                                } else a.strInlineBad = true;
+                            }
                         }
                     }
                 }
@@ -4289,6 +4362,14 @@ apply:
                     sa.hasAssign = sa.hasAssign || kv.second.hasAssign;
                     sa.bad = sa.bad || kv.second.bad;
                     for (const TupleShape& sh : kv.second.shapes) sa.shapes.push_back(sh);
+                    if (kv.second.strInlineBad) sa.strInlineBad = true;
+                    if (kv.second.inlineLen > sa.inlineLen) sa.inlineLen = kv.second.inlineLen;
+                }
+                for (const auto& kv : paramIn) {
+                    if (kv.second.strInlineBad || kv.second.inlineLen <= 0) continue;
+                    Acc& sa = slots[kv.first];
+                    // 入口按参数定长从实参缓冲拷入：实参长必须与格宽相等（不等回退指针槽+伴随）
+                    if (sa.inlineLen != kv.second.inlineLen) sa.strInlineBad = true;
                 }
                 const auto promote = [this](const Acc& a) -> CellInfo {
                     CellInfo info;
@@ -4319,7 +4400,7 @@ apply:
                 for (const auto& kv : cells) cellInfoBySym[kv.first] = promote(kv.second);
                 for (const auto& kv : slots) {
                     CellInfo ci = promote(kv.second);
-                    if (paramIn.count(kv.first)) { ci.inlineLen = -1; ci.nulTerm = false; }  // 输入参数走调用方 ABI 传值，不内联、不带终止符
+                    if (paramIn.count(kv.first)) ci.nulTerm = false;  // 输入参数借入调用方缓冲，不带终止符
                     slotInfoByKey[kv.first] = ci;
                 }
                 // 函数签名：输入取实参并集，输出取体内赋值并集
@@ -6995,7 +7076,7 @@ apply:
                                     const CellInfo inf0 = infoForPtr(ptr0);
                                     std::string text;
                                     if (inf0.kind == CellKind::Str && inf0.inlineLen > 0 &&
-                                        constStringOfExpr(e.b, text) && (long long)text.size() == inf0.inlineLen) {
+                                        constStringOfExpr(e.b, text) && (long long)text.size() <= inf0.inlineLen) {
                                         return storeInlineText(ptr0, inf0, text);
                                     }
                                 }
@@ -8049,7 +8130,7 @@ apply:
                             bool ok = false;
                             if (st.valueKind == VarValueKind::Expr && st.exprIndex >= 0 && constStringOfExpr(st.exprIndex, text)) ok = true;
                             else if (st.valueKind == VarValueKind::BasicLit && st.basicKind == BasicKind::String) { text = st.textValue; ok = true; }
-                            if (ok && (long long)text.size() == inf.inlineLen) {
+                            if (ok && (long long)text.size() <= inf.inlineLen) {
                                 storeInlineText(ptr, inf, text);
                                 return;
                             }
@@ -8193,6 +8274,32 @@ apply:
                         if (s.expr >= 0) (void)emitValue(s.expr);
                         return;
                     case StmtKind::PrintStmt: {
+                        // 字符串拼接打印分段直打：不物化拼接结果、不占额外存储（段序即求值序）
+                        std::vector<int> segs;
+                        const std::function<bool(int)> collect = [&](int ei) -> bool {
+                            if (ei < 0 || ei >= (int)pf->exprs.size()) return false;
+                            const Expr& e = pf->exprs[(size_t)ei];
+                            if (singleTypeOf(ei) != "string") return false;
+                            if (e.kind == ExprKind::Binary && (BinOp)e.op == BinOp::Add)
+                                return collect(e.a) && collect(e.b);
+                            if (e.kind == ExprKind::ArrowSeg && e.arrowRun == "\xE2\x86\x91" && e.b >= 0 &&
+                                singleTypeOf(e.b) == "string")
+                                return collect(e.a) && collect(e.b);
+                            segs.push_back(ei);
+                            return true;
+                        };
+                        if (s.expr >= 0 && collect(s.expr) && segs.size() >= 2) {
+                            for (const int ei : segs) {
+                                const std::string v = emitValue(ei);
+                                line("call void @rp.rt.writeval(%rp.Value " + v + ")");
+                            }
+                            { const std::string nls = litSymFor(fileId, 't', litGlobalCtr++, "\n", false);
+                              const std::string nlp = fresh();
+                              line(nlp + " = getelementptr inbounds [1 x i8], ptr @" + nls + ", i64 0, i64 0");
+                              const std::string nw = fresh();
+                              line(nw + " = call i64 @write(i32 1, ptr " + nlp + ", i64 1)"); }
+                            return;
+                        }
                         const std::string v = s.expr >= 0 ? emitValue(s.expr) : std::string(noneVal());
                         line("call void @rp.rt.print(%rp.Value " + v + ")");
                         return;
@@ -8458,12 +8565,18 @@ apply:
                 Emitter::CellInfo ci;
                 if (fn && i < (int)fn->params.size() && fn->params[(size_t)i].output)
                     ci = em.sigInfoOf(sigKey, true, i);
-                else if (fn && i < (int)fn->params.size() && !fn->params[(size_t)i].output && nativeAbi)
+                else if (fn && i < (int)fn->params.size() && !fn->params[(size_t)i].output && nativeAbi) {
                     ci = em.sigInfoOf(sigKey, false, i);
+                    // 签名只带种类/类型名：内容已知内联定长从槽分类叠加（实参同长已由分类器保证）
+                    const auto sit2 = em.slotInfoByKey.find(std::to_string(em.fileId) + ":" + std::to_string(encFunc) + ":" + std::to_string(i));
+                    if (sit2 != em.slotInfoByKey.end() && ci.kind == CellKind::Str && sit2->second.inlineLen >= 0)
+                        ci.inlineLen = sit2->second.inlineLen;
+                }
                 else {
                     const auto sit = em.slotInfoByKey.find(std::to_string(em.fileId) + ":" + std::to_string(encFunc) + ":" + std::to_string(i));
                     if (sit != em.slotInfoByKey.end()) ci = sit->second;
-                    if (fn && i < (int)fn->params.size()) { ci.inlineLen = -1; ci.nulTerm = false; }  // 形参槽（入参 ABI/输出回填）不内联、不带终止符
+                    if (fn && i < (int)fn->params.size() && fn->params[(size_t)i].output) { ci.inlineLen = -1; ci.nulTerm = false; }  // 输出形参写回调用方格，不内联
+                    else if (fn && i < (int)fn->params.size()) ci.nulTerm = false;  // 输入形参借入缓冲，不带终止符
                     if (fn && i < (int)fn->params.size() && !fn->params[(size_t)i].output && ci.kind == CellKind::Dyn && nativeAbi)
                         ci = em.sigInfoOf(sigKey, false, i);
                 }
