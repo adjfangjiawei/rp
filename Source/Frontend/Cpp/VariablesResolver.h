@@ -68,6 +68,47 @@ namespace rp::modules {
             const FuncBuckets& bucketsOf(int fid);
             void resolveFuncBody(int fid, int fi, const FuncSnap& snap);
             void analyzeAddrBind(ParsedFile& pf);
+            struct ExpVarInfo { CellRef ref; int locIdx = -1; };
+            using Face = std::vector<FaceEntry>;
+            struct FaceFrame {
+                std::string scope;
+                std::string member;   // 全面时为空
+                bool full = false;
+                Face out;
+                bool tainted = false;
+                std::vector<std::pair<std::string, std::string>> kids;  // 已导出直接子段（子名,子全名），仅全面构建
+                size_t kidIdx = 0;
+                bool recsLoaded = false;
+                const std::vector<const ReexportRec*>* recs = nullptr;
+                size_t recIdx = 0;
+                int pendKind = 0;     // 待并入子结果的类别：0 无 1 子段摊平 2 rec 贡献
+                std::string pendChild;
+                Location pendLoc;
+                std::unordered_set<FaceKey, FaceKeyHash> seen;  // 已并入 out 的条目键（增量维护）
+                bool seenReady = true;   // seen 是否与 out 同步（空表快路径并入后失效，下次并入前重建）
+                bool isRoot = false;     // evalFace 根帧：仅根帧结果入缓存（中间层全保留使总量 O(链深×面宽)）
+            };
+            std::unordered_map<std::string, std::pair<int, int>> exportedBlockIdx;
+            std::vector<Location> faceLocs;
+            std::unordered_map<std::string, int> faceLocIdx;
+            std::unordered_map<std::string, ExpVarInfo> reexportedVarIdx;  // scope\x1fname -> 源单元（↑ 再导出摊入）
+            std::unordered_map<std::string, std::vector<std::pair<std::string, CellRef>>> ownVarsByScope;
+            std::unordered_map<std::string, std::vector<const ReexportRec*>> recsByDest;
+            std::vector<const ReexportRec*> allRecs;
+            std::unordered_map<const ReexportRec*, std::string> recTargetScopeOf;
+            std::unordered_map<const ReexportRec*, std::string> recDestScopeOf;
+            std::unordered_map<std::string, std::vector<std::pair<std::string, std::string>>> childrenOf;
+            std::unordered_map<std::string, int> srcNodeCache;
+            std::unordered_map<std::string, Face> faceCache;
+            std::unordered_map<std::string, Face> faceFilteredCache;  // 键=作用域\x1f成员名
+            std::unordered_set<std::string> faceInProgress;
+            long long faceCacheTotal = 0;  // 两备忘表条目总量（超限整表淘汰，纯备忘语义不变）
+            std::unordered_map<std::string, Face> ownFaceCache;
+            std::unordered_map<std::string, FaceEntry> ownEntryIndex;
+            std::string scopeDisplay(const std::string& scope);
+            int internFaceLoc(const Location& loc);
+            int srcNodeOf(const std::string& scope);
+            CellRef exportedCell(const std::string& scope, const std::string& name, const Location& loc);
         };
 
     }  // namespace variables

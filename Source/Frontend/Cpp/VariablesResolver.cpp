@@ -803,7 +803,6 @@ namespace rp::modules {
             }
         }
         // 导出块变量索引：scope\x1fname -> (fid, blockId)（唯一性已查）
-        std::unordered_map<std::string, std::pair<int, int>> exportedBlockIdx;
         for (const auto& [key, cell] : blockCells) {
             if (!cell.exported) continue;
             const size_t p2 = key.rfind('\x1f');
@@ -813,27 +812,6 @@ namespace rp::modules {
         }
 
         // ---- 第二遍：点分路径（限定模块的读/写落到导出单元）----
-        const auto scopeDisplay = [&](const std::string& scope) {
-            if (scope.rfind("@f", 0) == 0) {
-                const int tfid = std::stoi(scope.substr(2));
-                if (tfid >= 0 && tfid < (int)sys_.filePaths_.size()) return sys_.filePaths_[(size_t)tfid].stem().string();
-            }
-            return scope;
-        };
-        struct ExpVarInfo { CellRef ref; int locIdx = -1; };
-        // 再导出面位置驻留池：FaceEntry/ExpVarInfo 只存下标，条目拷贝不复制 Location 字符串
-        std::vector<Location> faceLocs;
-        std::unordered_map<std::string, int> faceLocIdx;
-        const auto internFaceLoc = [&](const Location& loc) -> int {
-            std::string key = loc.file + '\x1f' + std::to_string(loc.line) + '\x1f' + std::to_string(loc.col);
-            const auto it = faceLocIdx.find(key);
-            if (it != faceLocIdx.end()) return it->second;
-            const int idx = (int)faceLocs.size();
-            faceLocs.push_back(loc);
-            faceLocIdx.emplace(std::move(key), idx);
-            return idx;
-        };
-        std::unordered_map<std::string, ExpVarInfo> reexportedVarIdx;  // scope\x1fname -> 源单元（↑ 再导出摊入）
         // 由点分路径（末段为变量名）定目标作用域；throwOnError=false 时失败返回空串（供 import 检查试探）
         const auto dottedScope = [&](ResolvedFile& file, const std::string& stmtSegment,
                                      const std::vector<std::string>& parts, const Location& loc, bool throwOnError,
@@ -915,7 +893,6 @@ namespace rp::modules {
                 if (!sys_.resolvedFiles.at(fp).reexports.empty()) { anyRec = true; break; }
             if (anyRec) {
                 // 各作用域自有导出变量（真全局优先于块变量在 exportedCell 判定，此处只枚举）
-                std::unordered_map<std::string, std::vector<std::pair<std::string, CellRef>>> ownVarsByScope;
                 for (const auto& [key, cell] : trueCells) {
                     if (!cell.exported) continue;
                     const size_t sep = key.find('\x1f');
@@ -927,11 +904,7 @@ namespace rp::modules {
                     ownVarsByScope[key.substr(0, sep)].emplace_back(key.substr(sep + 1),
                         CellRef{VarBinding::BlockGlobal, pr.first, pr.second, key.substr(0, sep), key.substr(sep + 1)});
                 }
-                std::unordered_map<std::string, std::vector<const ReexportRec*>> recsByDest;
-                std::vector<const ReexportRec*> allRecs;
                 // 再导出登记的作用域串预计算一次（展开逐边重算命名全名在深链上为平方级重复）。
-                std::unordered_map<const ReexportRec*, std::string> recTargetScopeOf;
-                std::unordered_map<const ReexportRec*, std::string> recDestScopeOf;
                 for (const std::filesystem::path& fp : sys_.filePaths_) {
                     for (const ReexportRec& rec : sys_.resolvedFiles.at(fp).reexports) {
                         allRecs.push_back(&rec);
@@ -942,7 +915,6 @@ namespace rp::modules {
                     }
                 }
                 // 直接子段落表：父段 -> (子段名, 子段全名)。
-                std::unordered_map<std::string, std::vector<std::pair<std::string, std::string>>> childrenOf;
                 childrenOf.reserve(ownVarsByScope.size() * 2 + 1);
                 for (const auto& kv : ownVarsByScope) {
                     const std::string& scope = kv.first;
@@ -950,24 +922,8 @@ namespace rp::modules {
                     if (dot == std::string::npos) continue;
                     childrenOf[scope.substr(0, dot)].emplace_back(scope.substr(dot + 1), scope);
                 }
-                std::unordered_map<std::string, int> srcNodeCache;
-                const auto srcNodeOf = [&](const std::string& scope) {
-                    const auto it = srcNodeCache.find(scope);
-                    if (it != srcNodeCache.end()) return it->second;
-                    const int node = sys_.named_.lookup(splitDotted(scope));
-                    srcNodeCache.emplace(scope, node);
-                    return node;
-                };
-                using Face = std::vector<FaceEntry>;
-                std::unordered_map<std::string, Face> faceCache;
                 faceCache.reserve(allRecs.size() * 2 + 16);
-                std::unordered_map<std::string, Face> faceFilteredCache;  // 键=作用域\x1f成员名
                 faceFilteredCache.reserve(allRecs.size() * 2 + 16);
-                std::unordered_set<std::string> faceInProgress;
-                long long faceCacheTotal = 0;  // 两备忘表条目总量（超限整表淘汰，纯备忘语义不变）
-                // Own 条目按作用域备忘（每作用域只建一次）+ (作用域,名) 索引（过滤面自身条目 O(1)）
-                std::unordered_map<std::string, Face> ownFaceCache;
-                std::unordered_map<std::string, FaceEntry> ownEntryIndex;
                 for (const auto& [scope, vars] : ownVarsByScope)
                     for (const auto& [nm, ref] : vars)
                         ownEntryIndex.emplace(scope + '\x1f' + nm, FaceEntry{nm, ref, -1, true});
@@ -988,24 +944,6 @@ namespace rp::modules {
                 // 面求值迭代化（显式栈）：与旧递归版 faceFull/faceFiltered 逐项等价——条目顺序
                 // （Own→子段摊平→各 rec 贡献）、环命中污染传播、未污染结果才入缓存、建面期同源
                 // 去重（appendContrib）。递归版深度即再导出链深，万级深度默认栈即溢出段错误。
-                struct FaceFrame {
-                    std::string scope;
-                    std::string member;   // 全面时为空
-                    bool full = false;
-                    Face out;
-                    bool tainted = false;
-                    std::vector<std::pair<std::string, std::string>> kids;  // 已导出直接子段（子名,子全名），仅全面构建
-                    size_t kidIdx = 0;
-                    bool recsLoaded = false;
-                    const std::vector<const ReexportRec*>* recs = nullptr;
-                    size_t recIdx = 0;
-                    int pendKind = 0;     // 待并入子结果的类别：0 无 1 子段摊平 2 rec 贡献
-                    std::string pendChild;
-                    Location pendLoc;
-                    std::unordered_set<FaceKey, FaceKeyHash> seen;  // 已并入 out 的条目键（增量维护）
-                    bool seenReady = true;   // seen 是否与 out 同步（空表快路径并入后失效，下次并入前重建）
-                    bool isRoot = false;     // evalFace 根帧：仅根帧结果入缓存（中间层全保留使总量 O(链深×面宽)）
-                };
                 // contrib 并入帧 out：空 out 快路径整表并入（各 Face 内部已去重）；seen 失效时先从 out 重建
                 const auto appendContrib = [&](FaceFrame& fr, Face& contrib, const Location& recLoc) {
                     Face& out = fr.out;
@@ -1244,18 +1182,6 @@ namespace rp::modules {
                 }
             }
         }
-        const auto exportedCell = [&](const std::string& scope, const std::string& name, const Location& loc) -> CellRef {
-            const auto tit = trueCells.find(trueKey(scope, name));
-            if (tit != trueCells.end() && tit->second.exported)  // 真全局与块变量都导出时认真全局
-                return {VarBinding::TrueGlobal, tit->second.fileId, -1, scope, name};
-            const auto rit = reexportedVarIdx.find(trueKey(scope, name));
-            if (rit != reexportedVarIdx.end())  // ↑ 再导出摊入的变量：存储归源模块
-                return rit->second.ref;
-            const auto bit = exportedBlockIdx.find(trueKey(scope, name));
-            if (bit != exportedBlockIdx.end())
-                return {VarBinding::BlockGlobal, bit->second.first, bit->second.second, scope, name};
-            throw Error(loc, "模块 '" + scopeDisplay(scope) + "' 中没有导出的变量 '" + name + "'");
-        };
         // import 变量成员第二遍落格：先整模块导入已完成，此处把登记的绑定指向源导出单元并回填各语句
         for (auto& rec : importBinds) {
             rec.ref = exportedCell(rec.scope, rec.member, rec.loc);
@@ -2939,6 +2865,45 @@ namespace rp::modules {
                     vs.addrEscaped = (decision == 3);
                 }
             }
+        }
+
+        std::string VarResolver::scopeDisplay(const std::string& scope) {
+            if (scope.rfind("@f", 0) == 0) {
+                const int tfid = std::stoi(scope.substr(2));
+                if (tfid >= 0 && tfid < (int)sys_.filePaths_.size()) return sys_.filePaths_[(size_t)tfid].stem().string();
+            }
+            return scope;
+        }
+
+        int VarResolver::internFaceLoc(const Location& loc) {
+            std::string key = loc.file + '\x1f' + std::to_string(loc.line) + '\x1f' + std::to_string(loc.col);
+            const auto it = faceLocIdx.find(key);
+            if (it != faceLocIdx.end()) return it->second;
+            const int idx = (int)faceLocs.size();
+            faceLocs.push_back(loc);
+            faceLocIdx.emplace(std::move(key), idx);
+            return idx;
+        }
+
+        int VarResolver::srcNodeOf(const std::string& scope) {
+                    const auto it = srcNodeCache.find(scope);
+                    if (it != srcNodeCache.end()) return it->second;
+                    const int node = sys_.named_.lookup(splitDotted(scope));
+                    srcNodeCache.emplace(scope, node);
+                    return node;
+        }
+
+        CellRef VarResolver::exportedCell(const std::string& scope, const std::string& name, const Location& loc) {
+            const auto tit = trueCells.find(trueKey(scope, name));
+            if (tit != trueCells.end() && tit->second.exported)  // 真全局与块变量都导出时认真全局
+                return {VarBinding::TrueGlobal, tit->second.fileId, -1, scope, name};
+            const auto rit = reexportedVarIdx.find(trueKey(scope, name));
+            if (rit != reexportedVarIdx.end())  // ↑ 再导出摊入的变量：存储归源模块
+                return rit->second.ref;
+            const auto bit = exportedBlockIdx.find(trueKey(scope, name));
+            if (bit != exportedBlockIdx.end())
+                return {VarBinding::BlockGlobal, bit->second.first, bit->second.second, scope, name};
+            throw Error(loc, "模块 '" + scopeDisplay(scope) + "' 中没有导出的变量 '" + name + "'");
         }
 
     }  // namespace variables
