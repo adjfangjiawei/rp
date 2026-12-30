@@ -22,219 +22,9 @@ namespace rp::modules {
         }
         if (totalVars == 0 && !anyExprLayer) return;
 
-        struct TrueCell { int fileId; bool exported = false; long long declSeq = 0; std::string importFrom; long long globalSeq = -1; };
-        struct BlockCell { std::string scope; bool exported = false; Location exportLoc; bool hasExportLoc = false; long long createSeq = 0; long long globalSeq = -1; };
-        struct VisRef { CellRef ref; int rec = -1; };  // rec>=0：导入绑定，ref 为预置值（file/block/cellName 第二遍回填）
-        struct BlockBoundEntry { CellRef ref; int rec = -1; };
-        // import 变量成员绑定记录：主遍登记（顺序与快照序号在此确定），第二遍出口表齐全后落到源单元。
-        struct ImportBindRec {
-            VarBinding kind = VarBinding::BlockGlobal;
-            std::string scope;     // 源模块作用域键
-            std::string member;    // 源导出成员名
-            std::string bindName;  // 本地绑定名
-            long long seq = 0;
-            int fid = -1;
-            int blockId = -1;
-            Location loc;
-            CellRef ref;
-            bool filled = false;
-        };
-        std::vector<ImportBindRec> importBinds;
-        std::unordered_map<std::string, std::vector<int>> impByBlock;  // blockKey(fid,block,"") -> 记录下标（快照可见性）
-        long long curSeq = 0;  // 处理序 event 序号（主遍每事件递增）
 
-        std::unordered_map<std::string, TrueCell> trueCells;    // scope\x1fname -> 真全局单元
-        std::unordered_map<std::string, BlockCell> blockCells;  // fid\x1fblock\x1fname -> 块变量单元
-        std::vector<std::pair<VarStmt*, int>> deferred;         // 点分路径语句第二遍处理（出口表齐全后）
 
-        const auto markExported = [&](VarBinding kind, const std::string& scope, int fid, int block,
-                                      const std::string& name, const Location& loc) {
-            if (kind == VarBinding::TrueGlobal) {
-                const auto it = trueCells.find(trueKey(scope, name));
-                if (it != trueCells.end()) it->second.exported = true;
-            } else if (kind == VarBinding::BlockGlobal) {
-                BlockCell& cell = blockCells[blockKey(fid, block, name)];
-                cell.scope = scope;
-                if (!cell.exported) { cell.exportLoc = loc; cell.hasExportLoc = true; }
-                cell.exported = true;
-            }
-        };
-        const auto cellRefOf = [&](VarBinding kind, const std::string& scope, int fid, int block,
-                                   const std::string& name) -> CellRef {
-            if (kind == VarBinding::TrueGlobal) {
-                const auto it = trueCells.find(trueKey(scope, name));
-                return {kind, it == trueCells.end() ? fid : it->second.fileId, -1, scope, name};
-            }
-            return {kind, fid, block, scope, name};
-        };
 
-        // 定义点可见的外层归属：真全局声明、本块块变量创建与本块 import 绑入均在定义序号之前者，
-        // 更晚成立者胜（块变量先建、真全局后声明时，定义在声明后的函数绑真全局，先于声明的绑块变量）。
-        // 普通读/extern 按创建序号可见（先读后写状态随读绑定外层）；箭头左目标（arrowStrict）按写解析：
-        // 块变量须带 global 标记（globalSeq）或 ↑ 导出才直绑外层，否则在函数内新建局部（04 篇 4.1）。
-        const auto visibleBinding = [&](const FuncSnap& snap, const std::string& name, bool arrowStrict) -> VisRef {
-            VisRef best;
-            long long bestSeq = -1;
-            const auto tit = trueCells.find(trueKey(snap.scope, name));
-            if (tit != trueCells.end() && tit->second.declSeq < snap.seq) {
-                best.ref = cellRefOf(VarBinding::TrueGlobal, snap.scope, snap.fid, -1, name);
-                bestSeq = tit->second.declSeq;
-            }
-            const auto bit = blockCells.find(blockKey(snap.fid, snap.blockId, name));
-            const long long visSeq = bit != blockCells.end()
-                ? (arrowStrict ? (bit->second.globalSeq >= 0 ? bit->second.globalSeq
-                                                              : (bit->second.exported ? bit->second.createSeq : -1))
-                               : bit->second.createSeq) : -1;
-            if (bit != blockCells.end() && visSeq >= 0 && visSeq < snap.seq && visSeq > bestSeq) {
-                best.ref = {VarBinding::BlockGlobal, snap.fid, snap.blockId, snap.scope, name};
-                best.rec = -1;
-                bestSeq = visSeq;
-            }
-            const auto iit = impByBlock.find(blockKey(snap.fid, snap.blockId, ""));
-            if (iit != impByBlock.end()) {
-                for (const int ridx : iit->second) {
-                    const ImportBindRec& rec = importBinds[(size_t)ridx];
-                    if (rec.bindName == name && rec.seq < snap.seq && rec.seq > bestSeq) {
-                        best.ref = rec.ref;
-                        best.rec = ridx;
-                        bestSeq = rec.seq;
-                    }
-                }
-            }
-            return best;
-        };
-
-        // ImportBind 源分类：整模块（module）/ 变量成员（member+scope）/ 未知（函数导入，归 Resolve 绑定）。
-        // 变量成员存在性先按解析级导出记号试探（区分同名函数导入），再导出成员留第二遍权威判定。
-        struct ImpClass { int kind = 0; std::string scope; std::string identity; };  // 0 未知 1 模块 2 变量成员
-        const auto classifyImport = [&](ResolvedFile& file, const VarStmt& stmt) -> ImpClass {
-            const auto parseVarExists = [&](const std::string& scope, const std::string& member) {
-                return sys_.scopeVarMemberExists(scope, member);
-            };
-            const auto parseFuncExists = [&](const std::string& scope, const std::string& member) {
-                return sys_.scopeFuncMember(scope, member, true).first >= 0;
-            };
-            // 再导出穿透探针：沿 reexportsByDest_（dest==当前作用域）跟到源头作用域查导出记号；
-            // 成员经再导出层到达时 parse 级探针看不见源头，分类须与 Resolve 的 deferred 定性同口径。
-            const auto viaReexportExists = [&](const std::string& scope, const std::string& member, bool wantFunc) {
-                // 正结果备忘与 Resolve.viaReexports 共用（reexportMemberMemo_）：命中即达；
-                // 找到源头时把回溯链（cur 沿 parent 到 scope）每个作用域都记下，整链只走一次。
-                std::pair<int, int> memoOut;
-                if (sys_.reexportMemberMemoHit(scope, member, wantFunc, memoOut)) return true;
-                // 已定性为相反类别的作用域整链剪枝（finishImport 记账，见 System.h）
-                const auto oppClass = [&](const std::string& sc) {
-                    const auto dcit = sys_.deferredMemberClass_.find(sc + '\0' + member);
-                    return dcit != sys_.deferredMemberClass_.end() && dcit->second != (wantFunc ? 'f' : 'v');
-                };
-                if (oppClass(scope)) return false;
-                std::vector<std::string> work{scope};
-                std::unordered_set<std::string> seen{scope};
-                std::unordered_map<std::string, std::string> parent;  // target -> 发现它的作用域
-                const auto putChain = [&](const std::string& from, const std::pair<int, int>& val) {
-                    for (std::string p = from;;) {
-                        sys_.reexportMemberMemoPut(p, member, wantFunc, val);
-                        const auto pit = parent.find(p);
-                        if (pit == parent.end()) break;
-                        p = pit->second;
-                    }
-                };
-                while (!work.empty()) {
-                    const std::string cur = work.back(); work.pop_back();
-                    if (sys_.reexportMemberMemoHit(cur, member, wantFunc, memoOut)) { putChain(cur, memoOut); return true; }
-                    if (oppClass(cur)) continue;  // 相反类别已定性：此支链无所求
-                    const auto dit = sys_.reexportsByDest_.find(cur);
-                    if (dit == sys_.reexportsByDest_.end()) continue;
-                    for (const auto& [rfid, ridx] : dit->second) {
-                        const ReexportRec& rec = sys_.resolvedFiles.at(sys_.filePaths_[(size_t)rfid]).reexports[(size_t)ridx];
-                        if (!rec.member.empty() && rec.member != member) continue;
-                        const std::string target = reexportTargetScope(rec, sys_.named_);
-                        if (target.empty()) continue;
-                        if (wantFunc) {
-                            const auto foundPair = sys_.scopeFuncMember(target, member, true);
-                            if (foundPair.first >= 0) { putChain(cur, foundPair); return true; }
-                        } else if (sys_.scopeVarMemberExists(target, member)) {
-                            putChain(cur, {-1, -1});
-                            return true;
-                        }
-                        if (seen.insert(target).second) { work.push_back(target); parent[target] = cur; }
-                    }
-                }
-                return false;
-            };
-            if (stmt.lhsParts.empty()) {  // 引号路径整文件模块：身份取 Resolve 已落的绑定
-                const Binding* b = nullptr;
-                if (stmt.enclosingFunc >= 0) {
-                    const auto it = file.funcBindings.find({stmt.enclosingFunc, stmt.name});
-                    if (it != file.funcBindings.end()) b = &it->second;
-                } else {
-                    b = file.bindings.find({stmt.segment, stmt.name});
-                }
-                if (b && !b->isFunction)
-                    return ImpClass{1, {}, b->named ? sys_.named_.fullName(b->nodeIndex) : "@f" + std::to_string(b->fileId)};
-                return ImpClass{1, {}, stmt.name};
-            }
-            if (sys_.named_.lookup(stmt.lhsParts) >= 0)
-                return ImpClass{1, {}, joinParts(stmt.lhsParts, stmt.lhsParts.size())};
-            if (stmt.lhsParts.size() >= 2) {
-                const std::string& member = stmt.lhsParts.back();
-                // 候选源作用域依次试探：已导入别名根 / 命名前缀 / 同名文件顶层（文件模块与命名模块可能同名并存，
-                // 以解析级导出记号为准：有导出变量记号 -> 成员，有导出函数记号且无变量 -> 函数导入）
-                std::vector<std::string> candidates;
-                const Binding* root = file.bindings.find({stmt.segment, stmt.lhsParts[0]});
-                if (root && !root->isFunction) {
-                    if (root->named) {
-                        std::vector<std::string> gp = splitDotted(sys_.named_.fullName(root->nodeIndex));
-                        gp.insert(gp.end(), stmt.lhsParts.begin() + 1, stmt.lhsParts.end() - 1);
-                        if (sys_.named_.lookup(gp) >= 0) {
-                            // 前缀是命名作用域：仅当展开全路径（含末段）也是命名节点时才是整模块导入；
-                            // 末段为该作用域的变量/函数成员时落入候选判定（整模块 import 在前会误判占位）
-                            std::vector<std::string> full = gp;
-                            full.push_back(stmt.lhsParts.back());
-                            if (sys_.named_.lookup(full) >= 0) return ImpClass{1, {}, joinParts(gp, gp.size())};
-                        }
-                        candidates.push_back(joinParts(gp, gp.size()));
-                    } else if (stmt.lhsParts.size() == 2) {
-                        candidates.push_back("@f" + std::to_string(root->fileId));
-                    }
-                }
-                std::vector<std::string> prefix(stmt.lhsParts.begin(), stmt.lhsParts.end() - 1);
-                if (sys_.named_.lookup(prefix) >= 0) candidates.push_back(joinParts(prefix, prefix.size()));
-                else if (sys_.named_.lookup({stmt.lhsParts[0]}) >= 0)
-                    candidates.push_back(joinParts(prefix, prefix.size()));  // ↑别名虚作用域前缀：面在展开表里，第二遍认领
-                if (stmt.lhsParts.size() == 2) {
-                    const auto stemIt = sys_.loadedByStem.find(stmt.lhsParts[0]);
-                    if (stemIt != sys_.loadedByStem.end())
-                        candidates.push_back("@f" + std::to_string(sys_.resolvedFiles.at(stemIt->second).parsed.fileId));
-                }
-                for (const std::string& cand : candidates) {
-                    // Resolve 已定性者直接采信（finishImport 记账）：跳过该候选的两类整链探针
-                    const auto dcit = sys_.deferredMemberClass_.find(cand + '\0' + member);
-                    if (dcit != sys_.deferredMemberClass_.end())
-                        return dcit->second == 'v' ? ImpClass{2, cand, {}} : ImpClass{};
-                    if (parseVarExists(cand, member) || viaReexportExists(cand, member, false)) return ImpClass{2, cand, {}};
-                    if (parseFuncExists(cand, member) || viaReexportExists(cand, member, true)) return ImpClass{};
-                }
-                if (!candidates.empty()) return ImpClass{2, candidates.front(), {}};  // 再导出成员/确无导出：第二遍判定
-                return ImpClass{};
-            }
-            // 单段模块值：绑定表（本条 import 的整文件/命名绑定）或同名文件
-            {
-                const std::string eff = stmt.nameImplicit ? stmt.lhsParts[0] : stmt.name;
-                const Binding* b = nullptr;
-                if (stmt.enclosingFunc >= 0) {
-                    const auto it = file.funcBindings.find({stmt.enclosingFunc, eff});
-                    if (it != file.funcBindings.end()) b = &it->second;
-                } else {
-                    b = file.bindings.find({stmt.segment, eff});
-                }
-                if (b && !b->isFunction)
-                    return ImpClass{1, {}, b->named ? sys_.named_.fullName(b->nodeIndex) : "@f" + std::to_string(b->fileId)};
-                const auto stemIt = sys_.loadedByStem.find(stmt.lhsParts[0]);
-                if (stemIt != sys_.loadedByStem.end())
-                    return ImpClass{1, {}, "@f" + std::to_string(sys_.resolvedFiles.at(stemIt->second).parsed.fileId)};
-                return ImpClass{};
-            }
-        };
 
 
         struct DeferredDotted { int exprIdx; int fid; int encFunc; std::vector<std::string> parts; };
@@ -2963,6 +2753,195 @@ namespace rp::modules {
             // 变量成员 import 本身已在第二遍落格时校验（整模块先行导入后绑定并掩盖其余成员），此处不再拒绝。
         }
 
+        }
+
+        void VarResolver::markExported(VarBinding kind, const std::string& scope, int fid, int block,
+                              const std::string& name, const Location& loc) {
+            if (kind == VarBinding::TrueGlobal) {
+                const auto it = trueCells.find(trueKey(scope, name));
+                if (it != trueCells.end()) it->second.exported = true;
+            } else if (kind == VarBinding::BlockGlobal) {
+                BlockCell& cell = blockCells[blockKey(fid, block, name)];
+                cell.scope = scope;
+                if (!cell.exported) { cell.exportLoc = loc; cell.hasExportLoc = true; }
+                cell.exported = true;
+            }
+        }
+
+        CellRef VarResolver::cellRefOf(VarBinding kind, const std::string& scope, int fid, int block,
+                              const std::string& name) {
+            if (kind == VarBinding::TrueGlobal) {
+                const auto it = trueCells.find(trueKey(scope, name));
+                return {kind, it == trueCells.end() ? fid : it->second.fileId, -1, scope, name};
+            }
+            return {kind, fid, block, scope, name};
+        }
+
+        // 定义点可见的外层归属：真全局声明、本块块变量创建与本块 import 绑入均在定义序号之前者，
+        // 更晚成立者胜（块变量先建、真全局后声明时，定义在声明后的函数绑真全局，先于声明的绑块变量）。
+        // 普通读/extern 按创建序号可见（先读后写状态随读绑定外层）；箭头左目标（arrowStrict）按写解析：
+        // 块变量须带 global 标记（globalSeq）或 ↑ 导出才直绑外层，否则在函数内新建局部（04 篇 4.1）。
+        VarResolver::VisRef VarResolver::visibleBinding(const FuncSnap& snap, const std::string& name, bool arrowStrict) {
+            VisRef best;
+            long long bestSeq = -1;
+            const auto tit = trueCells.find(trueKey(snap.scope, name));
+            if (tit != trueCells.end() && tit->second.declSeq < snap.seq) {
+                best.ref = cellRefOf(VarBinding::TrueGlobal, snap.scope, snap.fid, -1, name);
+                bestSeq = tit->second.declSeq;
+            }
+            const auto bit = blockCells.find(blockKey(snap.fid, snap.blockId, name));
+            const long long visSeq = bit != blockCells.end()
+                ? (arrowStrict ? (bit->second.globalSeq >= 0 ? bit->second.globalSeq
+                                                              : (bit->second.exported ? bit->second.createSeq : -1))
+                               : bit->second.createSeq) : -1;
+            if (bit != blockCells.end() && visSeq >= 0 && visSeq < snap.seq && visSeq > bestSeq) {
+                best.ref = {VarBinding::BlockGlobal, snap.fid, snap.blockId, snap.scope, name};
+                best.rec = -1;
+                bestSeq = visSeq;
+            }
+            const auto iit = impByBlock.find(blockKey(snap.fid, snap.blockId, ""));
+            if (iit != impByBlock.end()) {
+                for (const int ridx : iit->second) {
+                    const ImportBindRec& rec = importBinds[(size_t)ridx];
+                    if (rec.bindName == name && rec.seq < snap.seq && rec.seq > bestSeq) {
+                        best.ref = rec.ref;
+                        best.rec = ridx;
+                        bestSeq = rec.seq;
+                    }
+                }
+            }
+            return best;
+        }
+
+        // ImportBind 源分类：整模块（module）/ 变量成员（member+scope）/ 未知（函数导入，归 Resolve 绑定）。
+        // 变量成员存在性先按解析级导出记号试探（区分同名函数导入），再导出成员留第二遍权威判定。
+        VarResolver::ImpClass VarResolver::classifyImport(ResolvedFile& file, const VarStmt& stmt) {
+            const auto parseVarExists = [&](const std::string& scope, const std::string& member) {
+                return sys_.scopeVarMemberExists(scope, member);
+            };
+            const auto parseFuncExists = [&](const std::string& scope, const std::string& member) {
+                return sys_.scopeFuncMember(scope, member, true).first >= 0;
+            };
+            // 再导出穿透探针：沿 reexportsByDest_（dest==当前作用域）跟到源头作用域查导出记号；
+            // 成员经再导出层到达时 parse 级探针看不见源头，分类须与 Resolve 的 deferred 定性同口径。
+            const auto viaReexportExists = [&](const std::string& scope, const std::string& member, bool wantFunc) {
+                // 正结果备忘与 Resolve.viaReexports 共用（reexportMemberMemo_）：命中即达；
+                // 找到源头时把回溯链（cur 沿 parent 到 scope）每个作用域都记下，整链只走一次。
+                std::pair<int, int> memoOut;
+                if (sys_.reexportMemberMemoHit(scope, member, wantFunc, memoOut)) return true;
+                // 已定性为相反类别的作用域整链剪枝（finishImport 记账，见 System.h）
+                const auto oppClass = [&](const std::string& sc) {
+                    const auto dcit = sys_.deferredMemberClass_.find(sc + '\0' + member);
+                    return dcit != sys_.deferredMemberClass_.end() && dcit->second != (wantFunc ? 'f' : 'v');
+                };
+                if (oppClass(scope)) return false;
+                std::vector<std::string> work{scope};
+                std::unordered_set<std::string> seen{scope};
+                std::unordered_map<std::string, std::string> parent;  // target -> 发现它的作用域
+                const auto putChain = [&](const std::string& from, const std::pair<int, int>& val) {
+                    for (std::string p = from;;) {
+                        sys_.reexportMemberMemoPut(p, member, wantFunc, val);
+                        const auto pit = parent.find(p);
+                        if (pit == parent.end()) break;
+                        p = pit->second;
+                    }
+                };
+                while (!work.empty()) {
+                    const std::string cur = work.back(); work.pop_back();
+                    if (sys_.reexportMemberMemoHit(cur, member, wantFunc, memoOut)) { putChain(cur, memoOut); return true; }
+                    if (oppClass(cur)) continue;  // 相反类别已定性：此支链无所求
+                    const auto dit = sys_.reexportsByDest_.find(cur);
+                    if (dit == sys_.reexportsByDest_.end()) continue;
+                    for (const auto& [rfid, ridx] : dit->second) {
+                        const ReexportRec& rec = sys_.resolvedFiles.at(sys_.filePaths_[(size_t)rfid]).reexports[(size_t)ridx];
+                        if (!rec.member.empty() && rec.member != member) continue;
+                        const std::string target = reexportTargetScope(rec, sys_.named_);
+                        if (target.empty()) continue;
+                        if (wantFunc) {
+                            const auto foundPair = sys_.scopeFuncMember(target, member, true);
+                            if (foundPair.first >= 0) { putChain(cur, foundPair); return true; }
+                        } else if (sys_.scopeVarMemberExists(target, member)) {
+                            putChain(cur, {-1, -1});
+                            return true;
+                        }
+                        if (seen.insert(target).second) { work.push_back(target); parent[target] = cur; }
+                    }
+                }
+                return false;
+            };
+            if (stmt.lhsParts.empty()) {  // 引号路径整文件模块：身份取 Resolve 已落的绑定
+                const Binding* b = nullptr;
+                if (stmt.enclosingFunc >= 0) {
+                    const auto it = file.funcBindings.find({stmt.enclosingFunc, stmt.name});
+                    if (it != file.funcBindings.end()) b = &it->second;
+                } else {
+                    b = file.bindings.find({stmt.segment, stmt.name});
+                }
+                if (b && !b->isFunction)
+                    return ImpClass{1, {}, b->named ? sys_.named_.fullName(b->nodeIndex) : "@f" + std::to_string(b->fileId)};
+                return ImpClass{1, {}, stmt.name};
+            }
+            if (sys_.named_.lookup(stmt.lhsParts) >= 0)
+                return ImpClass{1, {}, joinParts(stmt.lhsParts, stmt.lhsParts.size())};
+            if (stmt.lhsParts.size() >= 2) {
+                const std::string& member = stmt.lhsParts.back();
+                // 候选源作用域依次试探：已导入别名根 / 命名前缀 / 同名文件顶层（文件模块与命名模块可能同名并存，
+                // 以解析级导出记号为准：有导出变量记号 -> 成员，有导出函数记号且无变量 -> 函数导入）
+                std::vector<std::string> candidates;
+                const Binding* root = file.bindings.find({stmt.segment, stmt.lhsParts[0]});
+                if (root && !root->isFunction) {
+                    if (root->named) {
+                        std::vector<std::string> gp = splitDotted(sys_.named_.fullName(root->nodeIndex));
+                        gp.insert(gp.end(), stmt.lhsParts.begin() + 1, stmt.lhsParts.end() - 1);
+                        if (sys_.named_.lookup(gp) >= 0) {
+                            // 前缀是命名作用域：仅当展开全路径（含末段）也是命名节点时才是整模块导入；
+                            // 末段为该作用域的变量/函数成员时落入候选判定（整模块 import 在前会误判占位）
+                            std::vector<std::string> full = gp;
+                            full.push_back(stmt.lhsParts.back());
+                            if (sys_.named_.lookup(full) >= 0) return ImpClass{1, {}, joinParts(gp, gp.size())};
+                        }
+                        candidates.push_back(joinParts(gp, gp.size()));
+                    } else if (stmt.lhsParts.size() == 2) {
+                        candidates.push_back("@f" + std::to_string(root->fileId));
+                    }
+                }
+                std::vector<std::string> prefix(stmt.lhsParts.begin(), stmt.lhsParts.end() - 1);
+                if (sys_.named_.lookup(prefix) >= 0) candidates.push_back(joinParts(prefix, prefix.size()));
+                else if (sys_.named_.lookup({stmt.lhsParts[0]}) >= 0)
+                    candidates.push_back(joinParts(prefix, prefix.size()));  // ↑别名虚作用域前缀：面在展开表里，第二遍认领
+                if (stmt.lhsParts.size() == 2) {
+                    const auto stemIt = sys_.loadedByStem.find(stmt.lhsParts[0]);
+                    if (stemIt != sys_.loadedByStem.end())
+                        candidates.push_back("@f" + std::to_string(sys_.resolvedFiles.at(stemIt->second).parsed.fileId));
+                }
+                for (const std::string& cand : candidates) {
+                    // Resolve 已定性者直接采信（finishImport 记账）：跳过该候选的两类整链探针
+                    const auto dcit = sys_.deferredMemberClass_.find(cand + '\0' + member);
+                    if (dcit != sys_.deferredMemberClass_.end())
+                        return dcit->second == 'v' ? ImpClass{2, cand, {}} : ImpClass{};
+                    if (parseVarExists(cand, member) || viaReexportExists(cand, member, false)) return ImpClass{2, cand, {}};
+                    if (parseFuncExists(cand, member) || viaReexportExists(cand, member, true)) return ImpClass{};
+                }
+                if (!candidates.empty()) return ImpClass{2, candidates.front(), {}};  // 再导出成员/确无导出：第二遍判定
+                return ImpClass{};
+            }
+            // 单段模块值：绑定表（本条 import 的整文件/命名绑定）或同名文件
+            {
+                const std::string eff = stmt.nameImplicit ? stmt.lhsParts[0] : stmt.name;
+                const Binding* b = nullptr;
+                if (stmt.enclosingFunc >= 0) {
+                    const auto it = file.funcBindings.find({stmt.enclosingFunc, eff});
+                    if (it != file.funcBindings.end()) b = &it->second;
+                } else {
+                    b = file.bindings.find({stmt.segment, eff});
+                }
+                if (b && !b->isFunction)
+                    return ImpClass{1, {}, b->named ? sys_.named_.fullName(b->nodeIndex) : "@f" + std::to_string(b->fileId)};
+                const auto stemIt = sys_.loadedByStem.find(stmt.lhsParts[0]);
+                if (stemIt != sys_.loadedByStem.end())
+                    return ImpClass{1, {}, "@f" + std::to_string(sys_.resolvedFiles.at(stemIt->second).parsed.fileId)};
+                return ImpClass{};
+            }
         }
 
     }  // namespace variables
