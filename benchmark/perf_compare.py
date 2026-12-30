@@ -79,7 +79,7 @@ CASES = {
     ),
     # 函数内本地循环：work 内部用局部 n 数满 2000000 后把计数写回全局 s
     "fn_inner_loop": (
-        's=0\nwork{global extern s\nn=2000000\ns=0\nwhile n>0{\nn↓\ns↑\n}}\nwork()\nprint s\n',
+        'global s=0\nwork{global extern s\nn=2000000\ns=0\nwhile n>0{\nn↓\ns↑\n}}\nwork()\nprint s\n',
         '#include <cstdio>\nlong long GS2;\nvoid work(){ long long n=2000000; GS2=0; while(n>0){ n-=1; GS2+=1; } }\nint main(){\n work();\n std::printf("%lld\\n",GS2); return 0;}\n',
         '#include <variant>\n#include <cstdio>\nstruct StrT{const char*p; unsigned long long n;};\n'
         'std::variant<long long,StrT> GI;\n'
@@ -158,7 +158,7 @@ CASES = {
     ),
     # 带参函数调用循环：add(v) 把运行期参数 n%7 加进全局 s（顶层格子），C++ 侧同签名值传参、全局量承载。
     "fn_arg_loop": (
-        's=0\nadd v ↓{global extern s\ns↑v}\nn=2000000\nwhile n>0{\nn↓\nadd(n%7)}\nprint s\n',
+        'global s=0\nadd v ↓{global extern s\ns↑v}\nn=2000000\nwhile n>0{\nn↓\nadd(n%7)}\nprint s\n',
         '#include <cstdio>\nlong long GS2, GN;\nvoid add(long long v){GS2+=v;}\nint main(){\n GN=2000000;\n while(GN>0){ GN-=1; add(GN%7); }\n std::printf("%lld\\n",GS2); return 0;}\n',
         '#include <variant>\n#include <cstdio>\nstruct StrT{const char*p; unsigned long long n;};\nstd::variant<long long,StrT> GI; long long GN;\nvoid add(long long v){GI=std::get<long long>(GI)+v;}\nint main(){\n GI=0LL; GN=2000000;\n while(GN>0){ GN-=1; add(GN%7); }\n std::printf("%lld\\n",std::get<long long>(GI)); return 0;}\n',
     ),

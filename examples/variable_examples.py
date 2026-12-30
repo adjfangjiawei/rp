@@ -318,6 +318,7 @@ scan_case('member-diamond-conflict', {
     'main.rp': 'import M\n'}, ['main.rp', 'm.rp', 'a.rp', 'b.rp'], 1, '冲突')
 scan_case('extern-missing-outer', {'m.rp': 'module M{↑f{extern a\na=true}}\n', 'main.rp': 'import M\n'},
           ['main.rp', 'm.rp'], 1, 'extern 的对象不存在')
+scan_case('extern-nonglobal-outer-err', {'m.rp': 'module M{a=false\n↑f{extern a\na=true}}\n', 'main.rp': 'import M\n'}, ['main.rp', 'm.rp'], 1, '没有写 global')
 scan_case('extern-at-top', {'m.rp': 'module M{extern a}\n', 'main.rp': 'import M\n'},
           ['main.rp', 'm.rp'], 1, 'extern 只能在函数体内')
 scan_case('dotted-unexported', {'m.rp': 'module M{a:=true}\n', 'main.rp': 'import M\nx=M.a\n'},
@@ -745,7 +746,7 @@ scan_case('form-decl-rhs-dotted-self', {'m.rp': 'module M{↑a:=M.a}\n', 'main.r
 
 # ---- extern / 专有深水 ----
 so_case('fbind-extern-binds-blockvar',
-        {'m.rp': 'module M{a=false\n↑f{extern a\na=true}}\n', 'main.rp': 'import M\nM.f()\n'},
+        {'m.rp': 'module M{global a=false\n↑f{extern a\na=true}}\n', 'main.rp': 'import M\nM.f()\n'},
         ['main.rp', 'm.rp'], lambda lib, syms: (call_func(lib, syms, 'f'),
             (len(block_syms(syms, 'a')) == 1 and cell(lib, block_syms(syms, 'a')[0]) == TRUE,
              'block ok'))[1])
@@ -1030,7 +1031,7 @@ exe_out_case('var-divisor-loop-value',
              ['m.rp'], '97114\n')
 # 带参函数：运行期参数累加进外层格子
 exe_out_case('fn-arg-loop-value',
-             {'m.rp': 's=0\nadd v ↓{global extern s\ns↑v}\nn=100\nwhile n>0{\nn↓\nadd(n%7)}\nprint s\n'},
+             {'m.rp': 'global s=0\nadd v ↓{global extern s\ns↑v}\nn=100\nwhile n>0{\nn↓\nadd(n%7)}\nprint s\n'},
              ['m.rp'], '295\n')
 # bytes 实参仍是副本：参数内改写不影响调用处（免深拷贝只对非 bytes/tuple 静态类型生效）
 exe_out_case('fn-arg-bytes-copy-semantics',

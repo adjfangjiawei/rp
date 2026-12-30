@@ -902,6 +902,19 @@ namespace rp::modules {
                                 const VisRef vis = visibleBinding(snap, name, false);
                                 if (vis.ref.kind == VarBinding::Unresolved)
                                     throw Error(stmt.location, "extern 的对象不存在：'" + name + "'（外层没有可访问的同名变量）");
+                                // extern 目标必须带 global（第 3 篇）：真全局/专有全局恒带 global 语义；块变量须 globalSeq>=0 或 ↑ 导出。
+                                // 普通读回退不受此限（visibleBinding 的读口径不变），只有 extern 声明这一形态在此拦截。
+                                {
+                                    bool globalTarget = vis.ref.kind == VarBinding::TrueGlobal ||
+                                                        vis.ref.kind == VarBinding::PrivateGlobal;
+                                    if (vis.ref.kind == VarBinding::BlockGlobal) {
+                                        const auto bit = blockCells.find(blockKey(vis.ref.fileId, vis.ref.block, vis.ref.cellName));
+                                        globalTarget = bit != blockCells.end() &&
+                                                       (bit->second.globalSeq >= 0 || bit->second.exported);
+                                    }
+                                    if (!globalTarget)
+                                        throw Error(stmt.location, "extern 的对象没有写 global：'" + name + "'（外层变量须带 global 才能 extern，第 3 篇）");
+                                }
                                 st[name] = {vis.ref.kind, vis.rec, vis.ref};
                                 setOuterCells(stmt.binding, stmt.cellScope, stmt.cellFile, stmt.cellBlock,
                                               stmt.cellName, stmt.importRec, vis.ref, vis.rec);
