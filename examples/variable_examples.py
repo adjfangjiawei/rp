@@ -1074,10 +1074,17 @@ exe_out_case('str-tuple-escape-overwrite',
 exe_out_case('str-local-grow-loop',
              {'m.rp': 'f{\ns="x"\nc=0\nn=1000\nk=1\nwhile n>0{\nn↓\nk↑\ns="ab"↑3\nc=c+2*k+2\n}\ns="ab"↑3\nprint c\nprint s[7]\n}\nf()\n'},
              ['m.rp'], '1005000\nb\n')
-scan_case('len-local-illegal', {'m.rp': 'f{\ns="abc"\nprint len(s)\n}\nf()\n'},
-          ['m.rp'], 1, '栈上变量不能取 len')
-scan_case('len-param-illegal', {'m.rp': 'f v ↓{print len(v)}\nf("abc")\n'},
-          ['m.rp'], 1, '栈上变量不能取 len')
+# len 只认编译期长度，栈上（局部/参数）与静态区同规：可算合法并折叠为常量，不可算报错
+exe_out_case('len-local-known', {'m.rp': 'f{\ns="abc"\nprint len(s)\n}\nf()\n'},
+             ['m.rp'], '3\n')
+scan_case('len-local-illegal', {'m.rp': 'f{\ns="abc"\nif random(2)==0{\ns="abcde"\n}\nprint len(s)\n}\nf()\n'},
+          ['m.rp'], 1, '需要编译期已知长度')
+exe_out_case('len-param-known', {'m.rp': 'f v ↓{print len(v)}\nf("abc")\n'},
+             ['m.rp'], '3\n')
+scan_case('len-param-illegal', {'m.rp': 'f v ↓{print len(v)}\nf("abc")\nf("a")\n'},
+          ['m.rp'], 1, '需要编译期已知长度')
+scan_case('len-static-illegal', {'m.rp': 's="ab"\nif random(2)==0{\ns="abcd"\n}\nprint len(s)\n'},
+          ['m.rp'], 1, '需要编译期已知长度')
 exe_out_case('str-delete-then-reassign',
              {'m.rp': 's="ab"↑3\nprint s\ndelete s\nprint s\ns="z"↑2\nprint s\n'},
              ['m.rp'], 'abababab\nnone\nzzz\n')

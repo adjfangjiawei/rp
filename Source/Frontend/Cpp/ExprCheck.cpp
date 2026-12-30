@@ -1266,7 +1266,7 @@ namespace rp::modules {
         };
 
         // ---- 长度元数据纪律（第 8 篇「长度元数据不得绑定」）----
-        // 栈上/静态字符串格只存指针：一切须读长度的使用点（拼接/比较/取 len/打印/存入原生格/
+        // 普通字符串格（函数局部/参数与静态存储区全局同规）只存指针、绝无长度元数据：一切须读长度的使用点（拼接/比较/取 len/打印/存入原生格/
         // 传参/下标写入/负索引）要求该值编译期长度已知。违例不立即抛（类型集在迭代轮次间增长，
         // 中间轮判定不可靠）——记入 pendingLenErr，每轮开始清零，收敛后统一抛。
         std::optional<Error> pendingLenErr;
@@ -1298,7 +1298,7 @@ namespace rp::modules {
             const Expr& e = pf.exprs[(size_t)idx];
             const std::string nm = e.parts.empty() ? std::string{} : e.parts.back();
             noteLenErr(e.location, std::string(what) + "需要编译期已知长度: '" + nm +
-                       "'（栈上/静态字符串格不存运行时长度，第 8 篇）");
+                       "'（普通字符串变量不存运行时长度，栈上与静态存储区同规，第 8 篇）");
         };
 
         // ---- 调用目标按签名精化（在 resolveFunctions 按名解析之后）：参数个数/具名/方向 ----
@@ -2261,16 +2261,11 @@ namespace rp::modules {
                             };
                             if (last == "len") {
                                 needArgs(1);
-                                // 栈上变量取 len 不合法（第 8 篇长度元数据不得绑定）：局部/参数不绑长度，取 len 编译期报错
-                                {
-                                    const Expr& le = pf.exprs[(size_t)e.args[0]];
-                                    if (le.kind == ExprKind::Name && !le.bindModule && le.bindRec < 0 &&
-                                        (le.bindKind == VarBinding::Local || le.bindKind == VarBinding::Param ||
-                                         le.bindKind == VarBinding::LoopLocal || le.bindKind == VarBinding::InitLocal))
-                                        throw Error(e.location, "栈上变量不能取 len: '" +
-                                            (le.parts.empty() ? std::string() : le.parts[0]) + "'（第 8 篇）");
-                                }
                                 const TypeSet as = argSet(0);
+                                // 取 len 只认编译期长度：栈上变量与静态存储区变量完全同规、不作区分。
+                                // 长度可编译期算出时合法（编译期折叠为常量，len 本身没有任何运行期
+                                // 计算，格内也绝无长度元数据）；算不出由 requireNameStrLen 统一判错
+                                // （第 8 篇长度元数据不得绑定）。
                                 if (!e.args.empty()) requireNameStrLen(pf, e.args[0], env, fid, "取 len");
                                 for (const std::string& m : as)
                                     if (parseTypeName(m).kind != TKind::String && parseTypeName(m).kind != TKind::Bytes)
