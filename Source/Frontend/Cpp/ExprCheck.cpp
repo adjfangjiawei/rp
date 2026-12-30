@@ -21,56 +21,8 @@ namespace rp::modules {
 
         using TypeSet = std::vector<std::string>;   // 排序去重后的类型名集
 
-        std::string normalizeType(const std::string& name) {
-            if (name == "int") return "int-64";
-            if (name == "float" || name == "double") return "float-64";
-            return name;
-        }
 
-        enum class TKind { None, Bool, String, Bytes, Int, Float, Tuple, Other };
-        struct TInfo {
-            TKind kind = TKind::Other;
-            std::string prefix;   // "", "hex-", "binary-", "base-N-"
-            int bits = 64;
-            bool big = false;
-        };
-        TInfo parseTypeName(const std::string& raw) {
-            TInfo ti;
-            std::string s = normalizeType(raw);
-            if (s == "none") { ti.kind = TKind::None; return ti; }
-            if (s == "bool") { ti.kind = TKind::Bool; return ti; }
-            if (s == "string") { ti.kind = TKind::String; return ti; }
-            if (s == "bytes") { ti.kind = TKind::Bytes; return ti; }
-            if (s == "tuple") { ti.kind = TKind::Tuple; return ti; }
-            const auto startsWith = [&](const std::string& pre) { return s.rfind(pre, 0) == 0; };
-            if (startsWith("hex-")) { ti.prefix = "hex-"; s.erase(0, 4); }
-            else if (startsWith("binary-")) { ti.prefix = "binary-"; s.erase(0, 7); }
-            else if (startsWith("base-")) {
-                const size_t dash = s.find('-', 5);
-                if (dash != std::string::npos) { ti.prefix = s.substr(0, dash + 1); s.erase(0, dash + 1); }
-            }
-            const auto eat = [&](const std::string& w) {
-                if (s.rfind(w, 0) == 0) { s.erase(0, w.size()); return true; }
-                return false;
-            };
-            if (eat("bigint")) { ti.kind = TKind::Int; ti.big = true; }
-            else if (eat("bigfloat")) { ti.kind = TKind::Float; ti.big = true; }
-            else if (eat("int")) ti.kind = TKind::Int;
-            else if (eat("float")) ti.kind = TKind::Float;
-            else return ti;
-            if (!s.empty() && s[0] == '-') {
-                const std::string num = s.substr(1);
-                if (!num.empty() && num.find_first_not_of("0123456789") == std::string::npos)
-                    ti.bits = std::atoi(num.c_str());
-            }
-            return ti;
-        }
         bool isIntType(const std::string& t) { return parseTypeName(t).kind == TKind::Int; }
-        bool isFloatType(const std::string& t) { return parseTypeName(t).kind == TKind::Float; }
-        bool isNumericType(const std::string& t) {
-            const TKind k = parseTypeName(t).kind;
-            return k == TKind::Int || k == TKind::Float;
-        }
 
         void setNormalize(TypeSet& s) {
             std::sort(s.begin(), s.end());
@@ -82,11 +34,6 @@ namespace rp::modules {
             dst.insert(dst.end(), src.begin(), src.end());
             setNormalize(dst);
             return dst.size() != before;
-        }
-        TypeSet setUnionOf(const TypeSet& a, const TypeSet& b) {
-            TypeSet r = a;
-            setUnionInto(r, b);
-            return r;
         }
         bool setContains(const TypeSet& s, const std::string& t) {
             return std::binary_search(s.begin(), s.end(), t);
@@ -304,17 +251,14 @@ namespace rp::modules {
         struct ParSeqFact {
             bool seen = false, dead = false;
             std::optional<KnownSeq> v;
-            bool operator==(const ParSeqFact&) const = default;
         };
         struct ParIntFact {
             bool seen = false, dead = false;
             std::optional<long long> v;
-            bool operator==(const ParIntFact&) const = default;
         };
         struct ParElemFact {
             bool seen = false, dead = false;
             std::vector<std::optional<KnownSeq>> v;
-            bool operator==(const ParElemFact&) const = default;
         };
         std::vector<std::vector<std::vector<ParSeqFact>>> parSeqs(filePaths_.size());
         std::vector<std::vector<std::vector<ParIntFact>>> parInts(filePaths_.size());
@@ -713,7 +657,7 @@ namespace rp::modules {
             dst.base = stopAt ? stopAt->base : nullptr;
         };
         const auto literalTypeOf = [](const Expr& e) -> TypeSet {
-            if (!e.basicType.empty()) return setOf1(normalizeType(e.basicType));
+            if (!e.basicType.empty()) return setOf1(normalizeTypeName(e.basicType));
             switch (e.basicKind) {
                 case BasicKind::Bool: return setOf1("bool");
                 case BasicKind::Int: return setOf1("int-64");
@@ -2203,7 +2147,6 @@ namespace rp::modules {
                 }
                 case ExprKind::Call: {
                     result = [&]() -> TypeSet {
-                        for (const int ai : e.args) (void)0;
                         const std::string last = e.parts.empty() ? std::string{} : e.parts.back();
                         const bool single = e.parts.size() == 1;
                         std::string canon;
@@ -3013,7 +2956,6 @@ namespace rp::modules {
             const size_t membersBefore = envMemberTotal(gEnv);
             for (int fid = 0; fid < (int)filePaths_.size(); ++fid) {
                 ParsedFile& pf = pfOf(fid);
-                const int fileId = pf.fileId;
                 {   // 文件顶层
                     TypeEnv env; env.base = &gEnv;  // 覆盖层：读回退全局格、写只进本层，收尾合并增量
                     walkMixed(pf, -1, -1, -1, env, WCtx{fid, -1});

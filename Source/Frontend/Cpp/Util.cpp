@@ -129,4 +129,42 @@ namespace rp::modules {
         // 两文件共享配置/内容/账本头，各自独立索引与整体校验；命中路径按需分读
         // （探测只读 .rpmod，后续代码生成可只读 .bnd），任一文件损坏即整体未命中重解析。
 
+        std::string normalizeTypeName(const std::string& name) {
+            if (name == "int") return "int-64";
+            if (name == "float" || name == "double") return "float-64";
+            return name;
+        }
+
+        TInfo parseTypeName(const std::string& raw) {
+            TInfo ti;
+            std::string s = normalizeTypeName(raw);
+            if (s == "none") { ti.kind = TKind::None; return ti; }
+            if (s == "bool") { ti.kind = TKind::Bool; return ti; }
+            if (s == "string") { ti.kind = TKind::String; return ti; }
+            if (s == "bytes") { ti.kind = TKind::Bytes; return ti; }
+            if (s == "tuple") { ti.kind = TKind::Tuple; return ti; }
+            const auto startsWith = [&](const std::string& pre) { return s.rfind(pre, 0) == 0; };
+            if (startsWith("hex-")) { ti.prefix = "hex-"; s.erase(0, 4); }
+            else if (startsWith("binary-")) { ti.prefix = "binary-"; s.erase(0, 7); }
+            else if (startsWith("base-")) {
+                const size_t dash = s.find('-', 5);
+                if (dash != std::string::npos) { ti.prefix = s.substr(0, dash + 1); s.erase(0, dash + 1); }
+            }
+            const auto eat = [&](const std::string& w) {
+                if (s.rfind(w, 0) == 0) { s.erase(0, w.size()); return true; }
+                return false;
+            };
+            if (eat("bigint")) { ti.kind = TKind::Int; ti.big = true; }
+            else if (eat("bigfloat")) { ti.kind = TKind::Float; ti.big = true; }
+            else if (eat("int")) ti.kind = TKind::Int;
+            else if (eat("float")) ti.kind = TKind::Float;
+            else return ti;
+            if (!s.empty() && s[0] == '-') {
+                const std::string num = s.substr(1);
+                if (!num.empty() && num.find_first_not_of("0123456789") == std::string::npos)
+                    ti.bits = std::atoi(num.c_str());
+            }
+            return ti;
+        }
+
 }  // namespace rp::modules

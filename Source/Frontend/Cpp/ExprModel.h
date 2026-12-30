@@ -196,10 +196,6 @@ namespace rp::modules {
         }
         // 类型名形态：[hex-|binary-|base-N-](int|bigint|float|bigfloat)[-N]
         std::string_view s = name;
-        const auto eatPrefix = [&](std::string_view p) {
-            if (s.substr(0, p.size()) == p) { s.remove_prefix(p.size()); return true; }
-            return false;
-        };
         if (s.substr(0, 4) == "hex-" || s.substr(0, 7) == "binary-") {
             s.remove_prefix(s.substr(0, 4) == "hex-" ? 4 : 7);
         } else if (s.substr(0, 5) == "base-") {

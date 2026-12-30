@@ -145,15 +145,6 @@ namespace {
         return true;
     }
 
-    std::string joinWords(const std::vector<std::string>& words, size_t begin, size_t end) {
-        std::string result;
-        for (size_t i = begin; i < end; ++i) {
-            if (i > begin) result += ' ';
-            result += words[i];
-        }
-        return result;
-    }
-
     // 第二阶段：读 --scan 写出的映射（file 顺序即链接顺序、depends-on 边、cache-key）建缓存
     // 对象后链接。全部对象已在缓存中时不打开任何 .rp 源码（对象按扫描键命名直接命中）；
     // 有缺失时才按源文件全量 resolve 生成 IR（键与顺序仍以映射为准）。
@@ -177,7 +168,7 @@ namespace {
         size_t lineNo = 0;
         while (std::getline(input, lineText)) {
             ++lineNo;
-            // 手工分段: 首词为行类型, 其后为路径(可含空格, 与旧 joinWords 拼接等价地取子串);
+            // 手工分段: 首词为行类型, 其后为路径(可含空格, 直接取子串);
             // cache-key 行末词为键。逐行 istringstream+words 分配在十万行扫描文件上开销显著。
             const std::string_view line(lineText);
             size_t begin = 0;

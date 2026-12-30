@@ -67,7 +67,7 @@ namespace rp::modules {
         struct TrueCell { int fileId; bool exported = false; long long declSeq = 0; std::string importFrom; long long globalSeq = -1; };
         struct BlockCell { std::string scope; bool exported = false; Location exportLoc; bool hasExportLoc = false; long long createSeq = 0; long long globalSeq = -1; };
         struct CellRef { VarBinding kind = VarBinding::Unresolved; int fileId = -1; int block = -1; std::string scope; std::string cellName;
-                         bool operator==(const CellRef&) const = default; };
+};
         struct VisRef { CellRef ref; int rec = -1; };  // rec>=0：导入绑定，ref 为预置值（file/block/cellName 第二遍回填）
         struct BlockBoundEntry { CellRef ref; int rec = -1; };
         // import 变量成员绑定记录：主遍登记（顺序与快照序号在此确定），第二遍出口表齐全后落到源单元。
@@ -216,11 +216,6 @@ namespace rp::modules {
                 }
                 return false;
             };
-            const auto memberOrFunction = [&](const std::string& scope, const std::string& member) -> ImpClass {
-                if (parseVarExists(scope, member) || viaReexportExists(scope, member, false)) return ImpClass{2, scope, {}};
-                if (parseFuncExists(scope, member) || viaReexportExists(scope, member, true)) return ImpClass{};
-                return ImpClass{2, scope, {}};  // 再导出成员或确无导出：第二遍判定/报错
-            };
             if (stmt.lhsParts.empty()) {  // 引号路径整文件模块：身份取 Resolve 已落的绑定
                 const Binding* b = nullptr;
                 if (stmt.enclosingFunc >= 0) {
@@ -307,7 +302,6 @@ namespace rp::modules {
             int varStmt = -1;             // 声明它的 VarStmt 下标（本地类）
             int slot = -1;                // Param=参数下标；Local 系=槽号
             bool module = false;          // 整模块导入占位（点分读走 dottedScope）
-            bool operator==(const NameState&) const = default;
         };
         // 名字状态表（覆盖层）：parent 非空时读回退外层、写只进本层（switch 各 case 子 env 用，开销 O(1)，
         // 原整表拷贝使多 case×多局部为平方）；拷贝恒摊平深拷贝，分支副本的快照语义与原普通 map 一致
@@ -335,7 +329,6 @@ namespace rp::modules {
                 }
                 return nullptr;
             }
-            bool count(const std::string& k) const { return findChain(k) != nullptr; }
             using iterator = std::unordered_map<std::string, NameState>::iterator;
             iterator find(const std::string& k) {   // 命中链上键则种入本层返本层迭代器（原地改写语义不变），未命中返 end()
                 auto it = own.find(k);

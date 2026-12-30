@@ -33,6 +33,15 @@ namespace rp::modules {
     std::string declaredFullName(const ParsedFile& parsed, size_t di);  // 单条声明沿父链一次拼全名 O(全长)
     uint64_t fnvMix(uint64_t hash, std::string_view text);
     std::string fnvHex(uint64_t hash);
+    std::string normalizeTypeName(const std::string& name);  // int->int-64、float/double->float-64，其余原样
+    enum class TKind { None, Bool, String, Bytes, Int, Float, Tuple, Other };
+    struct TInfo {
+        TKind kind = TKind::Other;
+        std::string prefix;   // "", "hex-", "binary-", "base-N-"
+        int bits = 64;
+        bool big = false;
+    };
+    TInfo parseTypeName(const std::string& raw);  // 数值类型名解析（含 hex-/binary-/base-N- 前缀与 -N 位宽后缀）
     uint64_t fnvMixHex(uint64_t hash, uint64_t value);  // 等价 fnvMix(hash, fnvHex(value))，免 snprintf 与堆分配
     int& keyOptLevel();
     std::string& keyTarget();

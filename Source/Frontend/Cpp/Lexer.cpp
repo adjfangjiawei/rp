@@ -220,7 +220,6 @@ namespace rp::modules {
         // 状态机识别深度 0 的 `module 名 {` 与 `module 名:priority 值 {`（值可为数字/浮点
         // 或转换调用 int-32(1) 形态）；以 module token 处的深度为准（旧三 token 环形窗口同口径）。
         int stage = 0;  // 0 空闲 1 已见 module 2 已见名 3 已见冒号 4 已见 priority 5 已见值 6 转换调用引导(token序列) 7 转换括号内
-        int parenDepth = 0;
         int moduleDepth = 0;
         std::string_view candName;
         int depth = 0;

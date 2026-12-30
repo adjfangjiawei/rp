@@ -244,7 +244,7 @@ function(rp_exports target)
 endfunction()
 
 # rpc：C++ 前端（解析命令行、词法 Lexer、语法分析 Parser、模块系统 Module，调用后端编译并链接，见 Source/Frontend/Cpp/Main.cpp）
-add_executable(rpc Source/Frontend/Cpp/Main.cpp Source/Frontend/Cpp/Pipeline.cpp Source/Frontend/Cpp/ObjectBuild.cpp Source/Frontend/Cpp/Codegen.cpp Source/Frontend/Cpp/Lexer.cpp Source/Frontend/Cpp/Parser.cpp
+add_executable(rpc Source/Frontend/Cpp/Main.cpp Source/Frontend/Cpp/Pipeline.cpp Source/Frontend/Cpp/ObjectBuild.cpp Source/Frontend/Cpp/Codegen.cpp Source/Frontend/Cpp/CodegenRuntime.cpp Source/Frontend/Cpp/CodegenEmitter.cpp Source/Frontend/Cpp/CodegenKinds.cpp Source/Frontend/Cpp/CodegenStore.cpp Source/Frontend/Cpp/CodegenValue.cpp Source/Frontend/Cpp/CodegenEmit.cpp Source/Frontend/Cpp/CodegenCall.cpp Source/Frontend/Cpp/CodegenStmt.cpp Source/Frontend/Cpp/Lexer.cpp Source/Frontend/Cpp/Parser.cpp
     Source/Frontend/Cpp/Util.cpp Source/Frontend/Cpp/FsUtil.cpp Source/Frontend/Cpp/Interface.cpp
     Source/Frontend/Cpp/DirectoryStore.cpp Source/Frontend/Cpp/Registry.cpp Source/Frontend/Cpp/ModuleSystem.cpp
     Source/Frontend/Cpp/Discovery.cpp Source/Frontend/Cpp/Resolve.cpp Source/Frontend/Cpp/Functions.cpp Source/Frontend/Cpp/Variables.cpp Source/Frontend/Cpp/ExprCheck.cpp Source/Frontend/Cpp/ModuleGraph.cpp

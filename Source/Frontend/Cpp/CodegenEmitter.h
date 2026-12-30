@@ -1,0 +1,620 @@
+#pragma once
+
+// 发射器 Emitter 的类声明与文件级辅助（原与发射器定义同处 Codegen.cpp）。
+// 方法定义按职责分置 CodegenKinds/Store/Value/Emit/Call/Stmt.cpp，基础件在本文件同名 cpp；
+// 模块装配 moduleIr 在 Codegen.cpp。
+
+#include <algorithm>
+#include <climits>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <map>
+#include <optional>
+#include <unordered_map>
+#include <unordered_set>
+
+#include "ModuleInternal.h"
+
+namespace rp::cli {
+    namespace detail {
+
+        // 段名/名字编码为 LLVM 安全标识符片段：`.` 与 `$` 转义，其余非 [$A-Za-z0-9_] 字节十六进制转义
+        inline std::string escapeSymbol(std::string_view text) {
+            std::string out;
+            out.reserve(text.size() + 4);
+            char buf[8];
+            for (const unsigned char c : text) {
+                if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') {
+                    out += (char)c;
+                } else if (c == '.') {
+                    out += "$d";
+                } else if (c == '$') {
+                    out += "$s";
+                } else {
+                    std::snprintf(buf, sizeof(buf), "$x%02x", (unsigned)c);
+                    out += buf;
+                }
+            }
+            return out;
+        }
+
+        // 数值类型名 -> field5 编码（进制低8位 | 位宽<<8；位宽0 = bigint/bigfloat；空名/缺省宽64进制10 得默认码）
+        // int/float 值的 field5 平时空闲（len 只对 string/bytes tag 有意义），借它带静态类型，
+        // 使运行期 typename 能区分 int-32/int-64、hex-int-64 等（模板份守卫、并集变量 type() 靠它）。
+        inline long long typeCodeOf(const std::string& name) {
+            if (name.empty()) return 0;
+            long long base = 10;
+            std::string rest = name;
+            const auto pre = [&](const char* p) { return rest.rfind(p, 0) == 0; };
+            if (pre("hex-")) { base = 16; rest.erase(0, 4); }
+            else if (pre("binary-")) { base = 2; rest.erase(0, 7); }
+            else if (pre("base-")) {
+                const size_t d = rest.find('-', 5);
+                if (d != std::string::npos) { base = std::atoll(rest.substr(5, d - 5).c_str()); rest.erase(0, d + 1); }
+            }
+            long long width = 64;
+            if (pre("bigint") || rest.rfind("bigint", 0) == 0 || rest.rfind("bigfloat", 0) == 0) width = 0;
+            else {
+                const size_t dash = rest.rfind('-');
+                if (dash != std::string::npos) {
+                    const std::string num = rest.substr(dash + 1);
+                    if (!num.empty() && num.find_first_not_of("0123456789") == std::string::npos)
+                        width = std::atoll(num.c_str());
+                }
+            }
+            return base | (width << 8);
+        }
+
+        inline std::string pathTag(const std::filesystem::path& path) {
+            return rp::modules::fnvHex(rp::modules::fnvMix(14695981039346656037ULL, path.string())).substr(0, 8);
+        }
+
+        // 函数的确定性符号名：段落顶层 rpF$<段落>$<名字>；文件顶层带文件路径短标签（同名文件
+        // 分属不同目录时不冲突）；嵌套函数在外层符号后追加 $名字链。
+        inline std::string functionSymbol(const rp::modules::System& system, int fileId, int funcIdx) {
+            // 带参函数符号带方向序列键（方向重载区分，见 02 篇 9.2）
+            const std::filesystem::path& path = system.filePaths()[(size_t)fileId];
+            const rp::modules::ParsedFile& pf = system.file(path).parsed;
+            const rp::modules::FunctionDecl& fn = pf.functions[(size_t)funcIdx];
+            const std::string dk = fn.params.empty() ? std::string() : "$" + fn.dirKey();
+            if (fn.parentFunc >= 0) {
+                return functionSymbol(system, fileId, fn.parentFunc) + "$" + escapeSymbol(fn.name) + dk;
+            }
+            if (fn.segment.empty()) {
+                return "rpF$" + escapeSymbol(pf.stem) + "$h" + pathTag(path) + "$" + escapeSymbol(fn.name) + dk;
+            }
+            return "rpF$" + escapeSymbol(fn.segment) + "$" + escapeSymbol(fn.name) + dk;
+        }
+
+        inline const rp::modules::FunctionDecl& functionAt(const rp::modules::System& system, int fileId, int funcIdx) {
+            return system.file(system.filePaths()[(size_t)fileId]).parsed.functions[(size_t)funcIdx];
+        }
+
+        // ---------- 变量单元符号（#20） ----------
+        // 值表示：i8 单元，0=none、1=false、2=true（bool/none 两型共用一格，赋值即写整格）。
+        inline std::string trueCellSymbol(const std::string& scope, const std::string& name) {
+            return "rpG$" + escapeSymbol(scope) + "$" + escapeSymbol(name);
+        }
+        inline std::string blockCellSymbol(int cellFile, int cellBlock, const std::string& name) {
+            return "rpB$f" + std::to_string(cellFile) + "$" + std::to_string(cellBlock) + "$" + escapeSymbol(name);
+        }
+        inline std::string privateCellSymbol(int fileId, int funcIdx, const std::string& name) {
+            return "rpP$f" + std::to_string(fileId) + "$" + std::to_string(funcIdx) + "$" + escapeSymbol(name);
+        }
+        inline std::string cellSymbol(rp::modules::VarBinding kind, const std::string& scope, int cellFile, int cellBlock,
+                               const std::string& name, int fileId, int encFunc) {
+            switch (kind) {
+                case rp::modules::VarBinding::TrueGlobal: return trueCellSymbol(scope, name);
+                case rp::modules::VarBinding::BlockGlobal: return blockCellSymbol(cellFile, cellBlock, name);
+                case rp::modules::VarBinding::PrivateGlobal: return privateCellSymbol(fileId, encFunc, name);
+                default: return {};
+            }
+        }
+
+
+        inline std::string formatDoubleIr(double v) {
+            char buf[64];
+            std::snprintf(buf, sizeof(buf), "%.17g", v);
+            std::string out = buf;
+            if (out.find('.') == std::string::npos) {
+                const size_t ep = out.find_first_of("eE");
+                if (ep != std::string::npos) out.insert(ep, ".0");
+                else if (out != "inf" && out != "-inf" && out != "nan" && out != "-nan") out += ".0";
+            }
+            return out;
+        }
+        inline bool splitI128Text(const std::string& text, uint64_t& lo, uint64_t& hi) {
+            lo = 0; hi = 0;
+            if (text.empty()) return false;
+            size_t i = 0;
+            bool neg = false;
+            if (text[i] == '-') { neg = true; ++i; if (i >= text.size()) return false; }
+            unsigned __int128 mag = 0;
+            for (; i < text.size(); ++i) {
+                const char c = text[i];
+                if (c < '0' || c > '9') return false;
+                mag = mag * 10 + (unsigned __int128)(c - '0');
+            }
+            if (neg) mag = (~mag) + 1;
+            lo = (uint64_t)mag;
+            hi = (uint64_t)(mag >> 64);
+            return true;
+        }
+        inline std::string llvmBytesConstant(const std::string& text) {
+            static const char* hexd = "0123456789ABCDEF";
+            std::string body;
+            body.reserve(text.size() * 2);
+            for (const unsigned char c : text) {
+                if (c == '"') body += "\\22";
+                else if (c == '\\') body += "\\5C";
+                else if (c >= 0x20 && c < 0x7f) body.push_back((char)c);
+                else { body.push_back('\\'); body.push_back(hexd[c >> 4]); body.push_back(hexd[c & 15]); }
+            }
+            return "[" + std::to_string(text.size()) + " x i8] c\"" + body + "\"";
+        }
+
+        // ---------- 表达式层发射器（第 2/4/6 篇） ----------
+        // 值一律以 %rp.Value（tag,lo,hi,double,ptr,len）在寄存器/栈格中传递；
+        // 函数签名：↓ 参数 %rp.Value、↑ 参数 ptr（调用方变量格地址，写回直达）。
+        using namespace rp::modules;
+
+        inline bool isLocalish(VarBinding k) {
+            return k == VarBinding::Local || k == VarBinding::LoopLocal || k == VarBinding::InitLocal || k == VarBinding::Param;
+        }
+
+        // 格存储种类（02 篇：每个程序点变量只有编译期可能类型集，运行期只有值本身）：
+        // 静态单类型格/参数按原生类型声明与传递，不带运行期类型信息；并集值只在 overhead
+        // 允许的那一步（print/type()/模板选份/守卫求值/转出容器读出等）才物化 %rp.Value。
+        // %rp.Value 仅是并集流经中间步时的载体，不是单类型值的表示。
+        enum class CellKind : int { Dyn = 0, I64 = 1, F64 = 2, Bool = 3, Str = 4, None = 5, I32 = 6, I128 = 7, F32 = 8, Bytes = 9, Tuple = 10, UnionCompact = 11 };
+
+
+        using rp::modules::TInfo;
+        using rp::modules::TKind;
+        using rp::modules::normalizeTypeName;
+        using rp::modules::parseTypeName;
+
+        struct Emitter {
+            const System* sys = nullptr;
+            const ParsedFile* pf = nullptr;   // 当前表达式归属文件（默认值切换用）
+            int fileId = -1;
+            std::string ir;                   // 函数定义正文
+            std::string pending;              // 字面量全局/单元/跨文件声明（模块级，发射中增补）
+            int counter = 0;
+            int labelCtr = 0;
+            std::vector<std::string> slotPtr; // 槽号 -> 指针 SSA 名（%sN / 输出参数的入参 ptr）
+            mutable bool scrUsed = false;     // %scr 临时槽被引用才在入口块补 alloca（未用则零占用）
+            size_t scrPos = 0;                // 入口块起始插入点（finishScr 回填）
+            std::unordered_map<std::string, long long> constIntByKey;  // 格/槽键 -> 唯一字面量赋值常量（内容折叠用）
+            struct TupleShape {
+                std::string llvmTy;
+                std::vector<std::string> elemTypes;
+                std::vector<std::string> elemTys;
+                bool empty() const { return llvmTy.empty(); }
+            };
+            struct CellInfo {
+                CellKind kind = CellKind::Dyn;
+                std::string typeName;   // 单类型名（Dyn 时空）
+                long long inlineLen = -1;  // kind==Str 且 >=0：内容编译期已知，按内容字节数内联 [N x i8] 存放（无指针/伴随格、无终止符）
+                bool nulTerm = false;      // kind==Str 且 inlineLen<0：长度编译期不可决定且读取点之前声明过别的变量，自有存储末尾带 \0
+                TupleShape shape;       // kind==Tuple 时有效
+                std::string unionTypes; // kind==UnionCompact 时有效：逗号分隔的成员规范类型名（payload 定长、tag 与 %rp.Value 同码：0 none/3 int/4 float/5 string）
+                bool native() const { return kind != CellKind::Dyn; }
+            };
+            std::unordered_map<std::string, CellInfo> cellInfoBySym;   // 全局格符号（去 $k 份后缀）-> 存储信息
+            std::unordered_map<std::string, CellInfo> slotInfoByKey;   // file:enc:slot -> 存储信息
+            std::vector<CellInfo> curSlotInfo;                         // 当前函数槽号 -> 存储信息（beginFunc 定）
+            struct FnSig {
+                std::vector<CellKind> inKinds;
+                std::vector<std::string> inTypes;
+                std::vector<TupleShape> inShapes;
+                std::vector<CellKind> outKinds;
+                std::vector<std::string> outTypes;
+                std::vector<TupleShape> outShapes;
+            };
+            std::unordered_map<long long, FnSig> fnSigByKey;           // (fid<<32)|fi -> 签名
+            std::unordered_map<std::string, FnSig> fnSigBySym;         // 函数符号 -> 签名
+            // 表达式值：静态单类型时为原生 LLVM 值（无 tag），并集/动态边界时才是 %rp.Value。
+            // aux：string 所有权（0=字面量/共享 1=堆引用计数 2=变量自有存储 3=参数借入）/ bytes own
+            // （0=借入 1=堆自有）；未知 -1。%rp.Str 只存指针（第 8 篇）：长度不入格，
+            // 由 lenVal 携带（常量文本 = 编译期已知长度，SSA = 动态值字段5），ExprCheck 注解兜底。
+            struct TVal {
+                CellKind kind = CellKind::Dyn;
+                std::string typeName;
+                std::string ty = "%rp.Value";
+                std::string v = "zeroinitializer";
+                TupleShape shape;
+                int aux = -1;
+                std::string lenVal;
+                bool isDyn() const { return kind == CellKind::Dyn; }
+            };
+            std::unordered_set<std::string> freshTypedStr;
+            std::unordered_set<std::string> freshTypedBytes;
+            // 原生字符串格事实（流敏感，分支/循环汇合时合并不一致即失效）：
+            // cellProv：格 ptr -> 当前所有权类（0 静态/借入 1 堆 2 自有存储 3 参数借入）；
+            // cellLen：格 ptr -> 编译期已知长度。跨函数读全局格无事实（aux=-1，逃逸时按长度转堆副本）。
+            std::unordered_map<std::string, int> cellProv;
+            std::unordered_map<std::string, long long> cellLen;
+            // 临时元组 SSA -> 各元素 (aux, lenVal)：buildTupleT 与 Dyn 元组转换时登记
+            std::unordered_map<std::string, std::vector<std::pair<int, std::string>>> tupleElemFacts;
+            bool kindsComputed = false;
+            std::vector<CellInfo> lastCallOutInfos;
+            std::vector<std::string> lastCallOutPtrs;
+            std::unordered_map<long long, std::string> symCache;
+            // 数值打包值的载荷出处（packed SSA 名 -> (lo,hi) / double SSA 名）：落格窄存储用。
+            // 只写 tag 与载荷字段，其余字段按 tag 分派永不读（既存字段残留无害），
+            // 免整结构体存储在优化后变成逐轮 memset 常量尾部（fn_call_loop 实测瓶颈）。
+            std::unordered_map<std::string, std::pair<std::string, std::string>> intPairOf;
+            std::unordered_set<std::string> freshStr;   // 新产自有字符串临时值：落格为移动（不增引用计数）
+            std::unordered_map<std::string, std::string> floatDblOf;
+            std::unordered_set<std::string> ownSyms;
+            std::unordered_set<std::string> declaredSyms;
+            std::unordered_map<std::string, std::string> litByText;  // 字面量按文本去重（同文一份全局）
+            std::unordered_set<std::string> ownCellSyms;  // 本模块拥有的全局格符号（ companion 存储据此定 external/定义）
+            std::vector<std::string> compBufPtr, compCapPtr;  // 槽号 -> 自有字符存储指针格/容量格 SSA 名（空=无）
+            std::string curBlock = "entry";  // 当前基本块名（phi 前驱用）  // pending 里已输出的名字（单元/字面量/函数声明共用命名空间无冲突规则：字面量 rpS$、单元 rpG$/rpB$/rpP$、函数同形）
+            std::unordered_map<int, int> slotMaxByEnc;     // encFunc+1 -> 最大槽号+1（本文件）
+            // 模板份专有格（02 篇）：异类型实参各一份，专有变量每份独立。
+            // 份键 = 各输入参数在全部调用点的静态类型名组合（笛卡尔积枚举，末尾恒有全空缺省份）；
+            // 函数入口按输入参数的实际 typename 选份，专有格读写走选中份的槽。
+            std::unordered_map<long long, std::vector<std::vector<std::string>>> privKeyCache;
+            std::string retLabel;   // 当前函数统一出口标号（单独 ↑ 返回语句跳转至此）
+            std::unordered_map<std::string, std::string> privPtrByBase;    // 专有格基符号 -> 当前份槽指针 SSA
+            std::unordered_map<std::string, std::string> privInitByBase;   // 专有格基符号 -> 当前份初始化标志指针 SSA
+            // 本文件辅助索引（按 pf 指针缓存，默认值发射会临时切换 pf）：专有格名按 encFunc 分桶 +
+            // introLocals 首命中表。原 setupPrivSlots/emitWhile 每（函数/循环）全表扫 pf->variables/exprs，
+            // 单文件 O(F·(V+E))；索引建一次后每查 O(1)/O(log n)，内容与原扫描逐项等价（桶序=表序、去重口径不变）。
+            struct AuxIndex {
+                std::unordered_map<int, std::vector<std::string>> privNamesByEnc;
+                std::map<std::pair<int, std::string>, int> introLocalByKey;  // (enc,name) -> 首个匹配变量下标
+            };
+            std::unordered_map<const ParsedFile*, AuxIndex> auxByPf;
+            const AuxIndex& auxIndex() {
+                const auto found = auxByPf.find(pf);
+                if (found != auxByPf.end()) return found->second;
+                AuxIndex idx;
+                if (pf) {
+                    std::unordered_map<int, std::unordered_set<std::string>> seenByEnc;
+                    const auto addName = [&](int enc, const std::string& nm) {
+                        if (nm.empty()) return;
+                        if (seenByEnc[enc].insert(nm).second) idx.privNamesByEnc[enc].push_back(nm);
+                    };
+                    for (int vi = 0; vi < (int)pf->variables.size(); ++vi) {
+                        const VarStmt& vs = pf->variables[(size_t)vi];
+                        if (vs.binding == VarBinding::PrivateGlobal) {
+                            addName(vs.enclosingFunc, vs.name);
+                            addName(vs.enclosingFunc, vs.cellName);
+                        }
+                        if (vs.slot >= 0 && isLocalish(vs.binding))
+                            idx.introLocalByKey.emplace(std::make_pair(vs.enclosingFunc, vs.name), vi);
+                    }
+                    for (const Expr& e : pf->exprs)
+                        if (e.bindKind == VarBinding::PrivateGlobal) {
+                            addName(e.encFunc, e.bindCellName);
+                            if (!e.parts.empty()) addName(e.encFunc, e.parts.back());
+                        }
+                }
+                return auxByPf.emplace(pf, std::move(idx)).first->second;
+            }
+
+            const std::string& symOf(int fid, int fi) {
+                const long long key = ((long long)fid << 32) | (unsigned int)(fi + 1);
+                const auto it = symCache.find(key);
+                if (it != symCache.end()) return it->second;
+                return symCache.emplace(key, functionSymbol(*sys, fid, fi)).first->second;
+            }
+            std::string fresh();
+            std::string freshLabel();
+            void line(const std::string& s);
+            void block(const std::string& name);
+            void br(const std::string& target);
+            void brIf(const std::string& cond, const std::string& t, const std::string& f);
+            std::string slotAt(int slot) const;
+            void finishScr();
+
+            // ---- 原生值辅助（静态单类型：只有值本身；并集才物化 %rp.Value）----
+            static int tyBits(const std::string& ty);
+            static std::string llvmTyForType(const std::string& name, const TupleShape& shape);
+            static CellKind kindForType(const std::string& name);
+            static TupleShape shapeFromElemTypes(const std::vector<std::string>& elemTypes, bool& ok);
+            CellInfo infoForType(const std::string& nameIn);
+            CellInfo tupleInfo(const TupleShape& sh);
+            std::string tyForInfo(const CellInfo& info);
+            std::string zeroTextForInfo(const CellInfo& info);
+            TVal makeDynT(const std::string& v);
+            TVal makeNativeT(const CellInfo& info, const std::string& v, int aux = -1);
+            TVal makeNoneT();
+            TVal makeBoolT(const std::string& v);
+            std::string extractField(const std::string& ty, const std::string& v, int idx);
+            std::string dynField(const std::string& d, int idx);
+            std::string dynI128Of(const std::string& d);
+            std::string castIntTo(const std::string& v, const std::string& fromTy, const std::string& toTy);
+            std::string castFloatTo(const std::string& v, const std::string& fromTy, const std::string& toTy);
+            TVal makeStrFromParts(const std::string& p, const std::string& lenVal, int aux);
+            // 表达式编译期已知字符串长度（ExprCheck 注解），-1 = 未知
+            long long exprStrLen(int idx) const {
+                if (!pf || idx < 0 || idx >= (int)pf->exprs.size()) return -1;
+                const long long L = pf->exprs[(size_t)idx].strLen;
+                if (L >= 0) return L;
+                const Expr& e = pf->exprs[(size_t)idx];
+                if (e.kind == ExprKind::Literal && e.basicKind == BasicKind::Bytes)
+                    return (long long)e.textValue.size();
+                return -1;
+            }
+            // lenVal 文本是否为非负整数常量（编译期长度）
+            static bool parseConstLen(const std::string& t, long long& out);
+            int provOf(const std::string& ptr) const;
+            // 格长度事实：运行期长度文本为常量优先，其次表达式编译期注解，最后失效
+            void setCellLen(const std::string& ptr, const std::string& lenText, int valExpr);
+            struct CellFacts {
+                std::unordered_map<std::string, int> prov;
+                std::unordered_map<std::string, long long> len;
+            };
+            CellFacts snapFacts() const;
+            void restoreFacts(const CellFacts& f);
+            static void mergeFactMaps(auto& a, const auto& b);
+            // 分支汇合：两侧一致才保留（与编译期长度的汇合纪律一致）
+            CellFacts mergeFacts(CellFacts a, const CellFacts& b);
+            TVal makeBytesFromParts(const std::string& p, const std::string& off, const std::string& len, const std::string& ownText, int aux);
+            TVal tupleElemTVal(const TVal& t, const TupleShape& sh, size_t i);
+            TVal buildTupleT(const std::vector<TVal>& elems, const TupleShape& sh);
+            void nativeStrIncrefPtr(const std::string& p);
+            void nativeStrDecrefPtrVal(const std::string& p);
+            void nativeStrIncrefPtrChecked(const std::string& p);
+            void nativeStrDecrefPtrValChecked(const std::string& p);
+            // 覆写原生字符串格：仅当格事实为堆所有权（1）才递减旧值；未知事实漏放不误放
+            void nativeStrDecrefOld(const std::string& ptr);
+            void freeOldBytes(const std::string& ptr);
+            TVal copyBytesNative(const TVal& t);
+            TVal heapCopyStringNative(const TVal& t);
+            TVal escapeCopyNative(TVal t);
+            std::string packToDyn(const TVal& tIn, bool escape);
+            TVal fromDynToInfo(const TVal& t, const CellInfo& info);
+            TVal convertNativeToInfo(const TVal& t, const CellInfo& info);
+            std::optional<TVal> nativeView(const TVal& t, int exprIdx);
+            std::string typedInt64Val(const TVal& t, int exprIdx);
+            bool strFieldsOf(const TVal& t, int exprIdx, std::string& p, std::string& len, std::string& knd);
+            bool bytesFieldsOf(const TVal& t, int exprIdx, std::string& p, std::string& off, std::string& len);
+            // 内联格无长度事实时的有界扫描：自字节 0 起至多 max 字节找 \0（内容较短时其后均为零填充；
+            // 内容 == 格宽时以格宽为界停），结果即实际内容长度。合法读取点通常有编译期长度事实，
+            // 扫描只是事实缺失时的兜底（len() 本身在未知长度点已被编译层拒绝，不走到这里）。
+            std::string inlineScanLen(const std::string& base, long long maxv);
+            TVal loadTyped(const std::string& ptr, const CellInfo& info);
+            CellInfo infoForPtr(const std::string& ptr);
+            TVal copyForStoreNative(const TVal& t, const CellInfo& info);
+            // 内容已知格直写：发常量存储 + 登记格事实，返回 %rp.Str 形态值（指针指向本格内容）
+            TVal storeInlineText(const std::string& ptr, const CellInfo& info, const std::string& text);
+            TVal storeTyped(const std::string& ptr, const TVal& val, const CellInfo& target, int valExpr = -1, bool borrow = false);
+            // ---- 静态种类计算（02 篇：每程序点只有编译期可能类型集）----
+            // 汇总全程序对每格/每槽的全部赋值来源（变量语句、赋值表达式、调用实参、
+            // 缺省值、输出参数回填、名字引用边、影子拷贝、删除置 none 等）与全部读取点
+            // 的静态类型集：赋值并集为单一原生类型、读取恒含于其内、且无未知来源时，
+            // 该格/槽/参数按原生类型存储；否则动态格。并集只活在静态分析里。
+            static bool isPlainNativeType(const std::string& name);
+            static std::string stripCopySuffix(std::string sym);
+            static std::string shapeSigOf(const TupleShape& sh);
+            void computeKinds();
+            CellInfo sigInfoOf(const long long key, bool output, int pi);
+            bool sigIsNativeAbi(const long long key, const FunctionDecl& fn);
+            // ---- 字面量常量文本 ----
+            static std::string tagConst(long long tag);
+            static std::string intConstText(const std::string& text, long long code = 0);
+            static const char* noneVal() { return "zeroinitializer"; }
+            // 字符串/字节字面量全局（登记一次）；file 为归属文件号，tagLetter 'e' 表达式 / 'v' 变量
+            std::string litSymFor(int file, char tagLetter, int idx, const std::string& text, bool isBytes);
+            std::string litConst(BasicKind bk, const std::string& intText, double fv, bool bv,
+                                 const std::string& text, const std::string& sym,
+                                 const std::string& typeName = "");
+            // ---- 单元登记 ----
+            void ensureCell(const std::string& sym, bool owned, bool guard = false);
+            std::string cellOf(VarBinding kind, const std::string& scope, int cfile, int cblock,
+                               const std::string& name, int encFunc);
+            // 本函数全部调用点的实参类型 -> 份键枚举（跨文件扫描，缓存）
+            const std::vector<std::vector<std::string>>& keysFor(int fid, int fi) {
+                const long long cacheKey = ((long long)fid << 32) | (unsigned int)fi;
+                const auto cit = privKeyCache.find(cacheKey);
+                if (cit != privKeyCache.end()) return cit->second;
+                std::vector<std::vector<std::string>> keys;
+                const FunctionDecl& fn = functionAt(*sys, fid, fi);
+                std::vector<int> inputs;
+                for (int i = 0; i < (int)fn.params.size(); ++i)
+                    if (!fn.params[(size_t)i].output) inputs.push_back(i);
+                const int np = (int)inputs.size();
+                std::vector<std::vector<std::string>> members((size_t)np);
+                for (int t = 0; t < (int)filePathsSize(); ++t) {
+                    const ParsedFile& pf2 = sys->file(sys->filePaths()[(size_t)t]).parsed;
+                    for (const Expr& e : pf2.exprs) {
+                        if (e.kind != ExprKind::Call || e.callSite < 0) continue;
+                        const CallSite& cs = pf2.calls[(size_t)e.callSite];
+                        if (cs.targetFile != fid || cs.targetFunc != fi) continue;
+                        for (size_t j = 0; j < e.args.size(); ++j) {
+                            const int pi = j < e.callArgParams.size() ? e.callArgParams[j] : -1;
+                            int pos = -1;
+                            for (int q = 0; q < np; ++q) if (inputs[(size_t)q] == pi) pos = q;
+                            if (pos < 0 || e.args[j] < 0 || e.args[j] >= (int)pf2.exprs.size()) continue;
+                            for (const std::string& tn : pf2.exprs[(size_t)e.args[j]].typeSet)
+                                if (std::find(members[(size_t)pos].begin(), members[(size_t)pos].end(), tn) == members[(size_t)pos].end())
+                                    members[(size_t)pos].push_back(tn);
+                        }
+                    }
+                }
+                long long total = 1;
+                for (int q = 0; q < np; ++q) total *= members[(size_t)q].empty() ? 1 : (long long)members[(size_t)q].size();
+                std::vector<std::string> dflt((size_t)np, "");
+                if (total <= 24 && np > 0) {
+                    std::vector<std::string> cur((size_t)np, "");
+                    const std::function<void(int)> gen = [&](int q) {
+                        if (q == np) { keys.push_back(cur); return; }
+                        if (members[(size_t)q].empty()) { cur[(size_t)q] = ""; gen(q + 1); return; }
+                        for (const std::string& tn : members[(size_t)q]) { cur[(size_t)q] = tn; gen(q + 1); }
+                    };
+                    gen(0);
+                }
+                bool hasDflt = false;
+                for (const auto& k : keys) if (k == dflt) hasDflt = true;
+                if (!hasDflt) keys.push_back(dflt);   // 缺省份恒在（无参/旧形态调用落此）
+                return privKeyCache.emplace(cacheKey, std::move(keys)).first->second;
+            }
+            int filePathsSize() const;
+            // 函数入口选份：按输入参数实际 typename 与份键逐项比对，算出份下标并备好各专有格槽指针
+            void setupPrivSlots(int encFunc, const FunctionDecl* fn);
+            bool sigNativeAbiFor(const std::string& sym, const FunctionDecl& fn);
+            void ensureFnDeclare(const std::string& sym, const FunctionDecl& fn);
+            // ---- 基本构造 ----
+            std::string loadFrom(const std::string& ptr);
+            // 原生格直读（静态单类型：只有值本身，不经 %rp.Value）
+            TVal loadNameTyped(const std::string& ptr);
+            // 数值字面量常量文本解析（intConstText/litConst 形态）：供落格窄存储识别。
+            // 只认带完整字段的常量结构体，字段 5 的类型码一并写回，避免窄存后 type() 读旧码。
+            static bool literalIntParts(const std::string& v, long long& lo, long long& hi, long long& code);
+            static bool literalFloatParts(const std::string& v, std::string& dbl, long long& code);
+            // 表达式静态类型可能含 string（含未知/空类型集）时才发引用计数增减；
+            // 自有字符串以字段 2==1 标记、字符指针前 8 字节存引用计数，字面量/静态/共享值恒跳过。
+            bool mayStr(int idx) const;
+            void emitStrIncref(const std::string& v);
+            void emitStrDecrefVal(const std::string& v);
+            void emitStrDecrefSlot(const std::string& ptr);
+            // 普通变量格的自有字符存储：局部槽在帧内（alloca），全局格在静态存储区（静态 arena bump，超限终止），与 C++ 内存模型一致（局部栈上、全局静态区、* 堆变量在堆）。
+            // 存于此的字符串值以字段 2==2 标记；容量只增，空间不足时倍增扩容，
+            // 全局旧块留在静态区（bump 不回收）、局部旧块随帧回收。定位不到存储的格（临时格/select 格/输出形参格）走既有路径原样。
+            struct Comp { std::string buf, cap; bool local = false; };
+            void ensureCompanionFor(const std::string& sym);
+            bool compOf(const std::string& ptr, Comp& c);
+            // 按需扩容并返回自有字符存储（当前块停在汇合块，可直接续写）
+            std::string emitAcquireBuf(const Comp& c, const std::string& need);
+            std::string emitStrBufValue(const std::string& buf, const std::string& len);
+            // 字段 2==2 的值离开普通变量格（进堆上结构）前转成堆副本；其余值经 deepcopy
+            // 原样返回（字段 2==1 时 deepcopy 已增引用），结果登记为新产值，调用方不再增减。
+            std::string emitStrEscapeCopy(const std::string& v);
+            void storeTo(const std::string& ptr, const std::string& val, bool needCopy = true, int valExpr = -1, bool noStrRef = false, bool compOk = true);
+            // 输入参数落格：只有 bytes/tuple 需要自有副本（值语义），其余标签直存。
+            // rt.deepcopy 是递归运行时函数，后端不内联，逐调用无条件调用会留在循环里；
+            // 这里按实际标签只在 6/7 时调用，调用点不再预拷贝（副本只做一份）。
+            void storeInputParam(const std::string& ptr, const std::string& val);
+            std::string callRt(const std::string& name, const std::string& args);
+            // 新产缓冲的运行时调用（concat/repeat/inc1/append）：结果登记为自有字符串临时值。
+            std::string freshRt(const std::string& name, const std::string& args);
+            std::string truthy(const std::string& v);
+            std::string boolFromCond(const std::string& c);
+            // 静态类型不可能含 bytes/tuple 时 deepcopy 恒直通（见 @rp.rt.deepcopy），落格免调用。
+            bool typeNeedsCopy(int idx) const;
+            // 条件真值：比较表达式（标签恒 1/2）与单成员 int-64（lo|hi!=0）可内联判定，免 rt.tobool 调用，
+            // 与 tobool 定义逐项一致；其余走通用 truthy。
+            std::string truthyExpr(int idx, const std::string& v);
+            // 表达式的 bool 标签（1/2）：And/Or 右操作数免 tobool 调用（口径同 truthyExpr）。
+            std::string boolTagOf(int idx, const std::string& v);
+            void shiftWriteback(const Expr& e, const std::string& v);
+            std::string binopCall(int code, const std::string& a, const std::string& b, int mode = 0);
+            // 静态单成员 int-64 表达式的内联快路径：il/ih 合并为 i128 运算、结果回.pack；
+            // 超 i128 整除/模与变量除数除零走回退块；加减乘超 i128 为模 2^128 回绕（与 rt.binop 一致）。
+            bool isInt64TypeSet(int idx) const;
+            bool isFloat64TypeSet(int idx) const;
+            bool isStringTypeSet(int idx) const;
+            bool isBytesTypeSet(int idx) const;
+            bool isBoolTypeSet(int idx) const;
+            // rt.cmp 的 ord 口径（-1/0/1）落比较码：0 等 1 不等 2 小于 3 大于 4 小于等于 5 大于等于
+            std::string cmpFromOrd(int code, const std::string& ord);
+            // string 单成员相加内联：malloc(总长)+两次 memcpy 打包（tag=5），与 rt.concat 本体一致，
+            // 免经 rt.binop 分发的调用；空串守卫逐字对齐 rt.concat（长度 0 不 memcpy）。
+            std::string fastStringConcat(const std::string& av, const std::string& bv);
+            // 字面量字符串折叠：左操作数/操作数全为字符串字面量（或整数计数字面量）时，
+            // 结果在编译期建成只读常量，与 rt.concat/rt.repeat 的运行时结果逐字节一致。
+            // 长度上限防编译期爆炸；超限回退运行时路径（不改变语义）。
+            static constexpr size_t kFoldStrMax = 1u << 20;
+            bool literalStringOf(int idx, std::string& out) const;
+            bool literalInt64Of(int idx, long long& out) const;
+            std::string foldedStringConst(const std::string& text);
+            // 编译期常量整数求值（当前文件）：字面量，或 constIntByKey 中唯一字面量赋值且无写回的格/槽名。
+            bool constIntOfExpr(int idx, long long& out);
+            // 编译期已知内容求值（当前文件）：字面量、拼接、单 ↑ 重复/追加、自重复。
+            // 语义与 emitArrowSeg 折叠路径逐字一致（↑ 接整数再追加 cnt 份、接字符串拼接、
+            // 无右操作数自重复一份、空串自重复成一个空格）。
+            bool constStringOfExpr(int idx, std::string& out);
+            // 静态 string 重复内联：与 rt.repeat 本体一致（cnt<0 得空串）。
+            // 省 rt.binop 标签分派与一层调用；addOne 为箭头 ↑ 语义（原串保留再追加 cnt 份）。
+            std::string fastStringRepeat(const std::string& av, const std::string& cntVal, bool addOne);
+            // 无右操作数 ↑ 的字符串自重复：空串成一个空格（02 篇），其余两份直写。
+            std::string fastStringSelfRepeat(const std::string& av);
+            // float-64 单成员内联：字段 3 (double) 直接 fadd/fsub/fmul/fdiv 打包（tag=4）;
+            // IEEE 语义与 rt.binop 浮点分支一致（除零得 inf/nan、溢出得 inf、-0.0 保留）。
+            std::string fastFloatBinop(int code, const std::string& av, const std::string& bv);
+            std::string packInt128(const std::string& v128);
+            // i64 结果直接打包（tag=3、hi=符号扩展），免 i128 合并/拆分（fit 路径与整除/模结果域）。
+            std::string packInt64(const std::string& lo64);
+            // 静态单成员 int-64 直算（02 篇：溢出静默、类型不升；实现原则三/九：运行期零检查、
+            // 静态已知就按静态走）：只取低字段发原生 i64 运算，结果符号扩展回填（packInt64）。
+            // 字面量除零已在前端报错；变量除零与 INT64_MIN 除 -1 为静默未定义行为，不加安全除数。
+            // code 与 binopCall 同口径（0 加 1 减 2 乘 3 整除 5 模）。
+            std::string fastIntBinop(int code, const std::string& av, const std::string& bv);
+            // 移位按左操作数静态类型的进制乘/除（第 2 篇）；多成员同进制取之，混进制按十进制。
+            int shiftBase(int exprIdx) const;
+            // 名字/点路径的存储地址（已绑定时）；未绑定返回空
+            std::string addrOfName(const Expr& e);
+            std::string loadName(const Expr& e);
+            // 锚定下标：直接取整数值（合法范围 [-左补齐数, 长度)，由检查期与运行时判）
+            std::string idxRaw(const std::string& idxVal);
+            // 表达式子树是否读到 ptr 所在变量（直写时源先于目标扩容/递减求值，读到目标则放弃直写走通用路径）
+            bool exprReadsPtr(int idx, const std::string& ptr);
+            // 递归直写：先量出总长（叶子操作数只发射一次并缓存 SSA 值），按总长扩容目标存储，
+            // 再把表达式的每个源段直接写入目标存储对应偏移——嵌套拼接/重复/自重复都不产生
+            // 中间堆缓冲。叶子为普通表达式（变量、字面量、调用结果等），经 emitValue 取值。
+            std::unordered_map<int, std::string> leafValOf, lenOfCache, repCntOf;
+            bool isStrAdd(int idx) const;
+            bool isStrArrow(int idx) const;
+            std::string measureStrLen(int idx);
+            // 写入是否全为常量字节存储（字面量叶子<=32B 的整宽写，重复/拼接/自重复递归组合）：
+            // 叶子值已在量长阶段缓存为 SSA，二次直写不重复求值（调用与变量读只在量长阶段发生一次）。
+            bool writeInlineOnly(int idx) const;
+            void writeStrInto(int idx, const std::string& buf, const std::string& off);
+            // 结果落有自有存储的普通变量且为拼接/重复/自重复（含嵌套）时递归直写其存储；
+            // 左右量字面量可折叠或表达式读到目标变量本身时返回 false 走通用路径（语义不变）。
+            bool tryDestStringProd(int rhs, const std::string& dst, std::string& out);
+            void storeToExpr(int idx, const std::string& val, int valExpr = -1);
+            std::string emitValueOld(int idx);
+            // ---- 原生求值层：静态单类型表达式走原生 SSA（只有值本身），其余回退动态路径 ----
+            std::string singleTypeOf(int ix) const;
+            TVal makeLiteralT(BasicKind bk, const std::string& intText, double fv, bool bv,
+                              const std::string& text, const std::string& sym, const std::string& typeName);
+            std::string truthyT(const TVal& t, int exprIdx);
+            std::string int64OfT(const TVal& t, int exprIdx);
+            std::string i128OfT(const TVal& t);
+            std::string f64OfT(const TVal& t);
+            // 原生字符串运算消费新产临时值后释放其缓冲：原生临时（kind 恒 1）直减，
+            // 旧路径 %rp.Value 临时（freshStr 登记）按运行时 kind==1 条件递减——
+            // 拷贝完成后所有权不滞留，否则循环内每轮泄漏一份（030 篇值语义即时释放）。
+            void decrefFreshStrOperand(const TVal& t, const std::string& p, const std::string& /*knd*/);
+            TVal concatStrT(const TVal& a, const TVal& b, int ea, int eb);
+            TVal concatBytesT(const TVal& a, const TVal& b, int ea, int eb);
+            TVal repeatStrT(const TVal& a, const std::string& cnt, int ea, bool plusOne);
+            bool constIntOf(int ix, long long& out);
+            void writebackT(const Expr& e, const TVal& v);
+            TVal emitBinaryT(int idx, const Expr& e);
+            TVal emitCompareT(int idx, const Expr& e);
+            bool storeNativeIndexWrite(const Expr& e, const TVal& val, int valExpr);
+            TVal emitValueT(int idx);
+            TVal emitValueTCore(int idx);
+            std::string emitValue(int idx);
+            std::string emitBinary(const Expr& e);
+            std::string emitCompare(const Expr& e);
+            std::string emitArrowSeg(int idx);
+            std::string addrOfArg(int idx);
+            std::string emitForeignDefault(int targetFile, int exprIdx);
+            // ---- 调用原生层：单类型签名走原生参数/输出传递，其余回退动态 ABI ----
+            TVal emitForeignDefaultT(int targetFile, int exprIdx);
+            TVal emitCallT(const Expr& e, int eidx, std::vector<std::string>* outPtrs);
+            std::string emitCall(const Expr& e, int eidx, std::vector<std::string>* outPtrs);
+            void emitVarStmtByIndex(int vi);
+            void detachFreshForCellLoad(const std::string& v);
+            void copyInShadows(const Stmt& s);
+            std::vector<char> stmtDone;
+            int litGlobalCtr = 0;
+            void emitStmtRange(int b, int e);
+            void emitStmt(const Stmt& s);
+            void emitDestructure(const Stmt& s);
+            void emitIf(const Stmt& s);
+            void emitWhile(const Stmt& s);
+            void emitSwitch(const Stmt& s);
+        };
+    }  // namespace detail
+}  // namespace rp::cli

@@ -15,11 +15,6 @@ extern char** environ;
 
 namespace rp {
 
-    std::vector<std::string> splitWords(const char* text) {
-        std::istringstream input(text ? text : "");
-        return {std::istream_iterator<std::string>(input), {}};
-    }
-
     // 执行程序，输出写到文件 log。没有这个程序时返回 127
     int runProgram(const std::vector<std::string>& command, const std::string& log) {
         std::vector<char*> arguments;
