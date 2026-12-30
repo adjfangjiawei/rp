@@ -40,330 +40,14 @@ namespace rp::modules {
 
 
 
-        // ---- 调用目标按签名精化（在 resolveFunctions 按名解析之后）：参数个数/具名/方向 ----
-        // 按名函数索引：gatherCands 原对每个调用表达式线性扫全文件函数表，单文件 O(调用数·函数数）。
-        // 索引只建一次，候选集与原扫描完全一致（末尾 sort+unique 不依赖原序）。
-        for (int fid2 = 0; fid2 < (int)filePaths_.size(); ++fid2) {
-            const ParsedFile& pf2 = ectx.pfOf(fid2);
-            auto& idx = ectx.funcsByName[(size_t)fid2];
-            for (int i2 = 0; i2 < (int)pf2.functions.size(); ++i2) idx[pf2.functions[(size_t)i2].name].push_back(i2);
-        }
-        // unique 变量桶（按文件 + enclosingFunc）：调用实参移动判定原每（轮，调用点，实参）扫全文件变量表
-        // 找首个 unique 匹配，单文件 O(轮数·调用·变量）。桶内保持变量表序、谓词不变，首命中与原扫描一致。
-        for (int fid2 = 0; fid2 < (int)filePaths_.size(); ++fid2) {
-            const ParsedFile& pf2 = ectx.pfOf(fid2);
-            auto& byEnc = ectx.uniqVarsByEnc[(size_t)fid2];
-            for (int vi = 0; vi < (int)pf2.variables.size(); ++vi)
-                if (pf2.variables[(size_t)vi].unique) byEnc[pf2.variables[(size_t)vi].enclosingFunc].push_back(vi);
-        }
-        static const std::vector<int> emptyUniqBucket;
-        const auto uniqVarsOf = [&](int fid, int enc) -> const std::vector<int>& {
-            const auto it = ectx.uniqVarsByEnc[(size_t)fid].find(enc);
-            return it == ectx.uniqVarsByEnc[(size_t)fid].end() ? emptyUniqBucket : it->second;
-        };
-        const std::function<std::vector<std::pair<int, int>>(int, const std::string&, int, const std::string&, const CallSite&)> gatherCands =
-            [&](int fid, const std::string& seg, int encFunc, const std::string& name, const CallSite& cs) {
-                std::vector<std::pair<int, int>> cands;
-                const auto addC = [&](int f, int fn) {
-                    if (f >= 0 && fn >= 0) cands.emplace_back(f, fn);
-                };
-                if (cs.targetFunc >= 0) {
-                    addC(cs.targetFile, cs.targetFunc);
-                    const FunctionDecl& tf = ectx.funcOf(cs.targetFile, cs.targetFunc);
-                    const ParsedFile& tpf = ectx.pfOf(cs.targetFile);
-                    if (cs.targetFile >= 0 && cs.targetFile < (int)ectx.funcsByName.size()) {
-                        const auto& bucket = ectx.funcsByName[(size_t)cs.targetFile];
-                        const auto bit = bucket.find(tf.name);
-                        if (bit != bucket.end())
-                            for (const int i2 : bit->second) {
-                                const FunctionDecl& o = tpf.functions[(size_t)i2];
-                                if (o.segment == tf.segment && o.parentFunc == tf.parentFunc &&
-                                    o.exported == tf.exported)
-                                    addC(cs.targetFile, i2);
-                            }
-                    }
-                } else {
-                    ParsedFile& pf = ectx.pfOf(fid);
-                    const auto& bucket = ectx.funcsByName[(size_t)fid];
-                    const auto bit = bucket.find(name);
-                    if (bit != bucket.end()) {
-                        for (const int i2 : bit->second) {
-                            const FunctionDecl& o = pf.functions[(size_t)i2];
-                            if (o.parentFunc < 0 && (o.segment == seg || o.segment.empty()))
-                                addC(fid, i2);
-                        }
-                        for (int anc = encFunc; anc >= 0 && anc < (int)pf.functions.size();) {
-                            for (const int i2 : bit->second) {
-                                const FunctionDecl& o = pf.functions[(size_t)i2];
-                                if (o.parentFunc == anc) addC(fid, i2);
-                            }
-                            anc = pf.functions[(size_t)anc].parentFunc;
-                        }
-                    }
-                    ResolvedFile& file = resolvedFiles.at(filePaths_[(size_t)fid]);
-                    if (const Binding* b = file.bindings.find({seg, name}); b && b->isFunction)
-                        addC(b->fileId, b->funcIndex);
-                    for (int anc = encFunc; anc >= 0 && anc < (int)pf.functions.size();) {
-                        const auto fit = file.funcBindings.find({anc, name});
-                        if (fit != file.funcBindings.end() && fit->second.isFunction)
-                            addC(fit->second.fileId, fit->second.funcIndex);
-                        anc = pf.functions[(size_t)anc].parentFunc;
-                    }
-                }
-                std::sort(cands.begin(), cands.end());
-                cands.erase(std::unique(cands.begin(), cands.end()), cands.end());
-                return cands;
-            };
-        // 预处理：全部表达式调用与裸名候选定目标；旧调用只查必填参数缺失
-        for (int fid = 0; fid < (int)filePaths_.size(); ++fid) {
-            ParsedFile& pf = ectx.pfOf(fid);
-            for (int ei = 0; ei < (int)pf.exprs.size(); ++ei) {
-                Expr& e = pf.exprs[(size_t)ei];
-                if (e.kind != ExprKind::Call || e.callSite < 0 || e.pathStringArg) continue;
-                if (e.parts.size() == 1 && isExprBuiltinName(e.parts[0])) continue;
-                { std::string canon; if (!e.parts.empty() && isConversionCallName(e.parts.back(), canon)) continue; }
-                CallSite& cs = pf.calls[(size_t)e.callSite];
-                const std::vector<std::pair<int, int>> cands =
-                    gatherCands(fid, e.seg, e.encFunc, e.parts.empty() ? std::string{} : e.parts.back(), cs);
-                std::vector<std::pair<int, int>> matches;
-                std::vector<int> winMap;
-                for (const auto& [tf, tfn] : cands) {
-                    std::vector<int> mp;
-                    if (matchSignature(ectx.funcOf(tf, tfn), e.argNames, (int)e.args.size(), mp)) {
-                        matches.emplace_back(tf, tfn);
-                        winMap = std::move(mp);
-                    }
-                }
-                const std::string& nm = e.parts.empty() ? std::string{} : e.parts.back();
-                if (matches.empty()) {
-                    // 函数体内未解析到的调用不判定（第 18 篇第 3 条旧口径）：留未解析，代码生成跳过
-                    if (e.encFunc >= 0) {
-                        cs.targetFile = -1;
-                        cs.targetFunc = -1;
-                        e.callArgParams.assign(e.args.size(), -1);
-                        continue;
-                    }
-                    throw Error(e.location, "没有这个函数 '" + nm + "'");
-                }
-                if (matches.size() > 1)
-                    throw Error(e.location, "函数 '" + nm + "' 有多个匹配的定义");
-                cs.targetFile = matches[0].first;
-                cs.targetFunc = matches[0].second;
-                e.callArgParams = std::move(winMap);
-            }
-            for (CallSite& cs : pf.calls) {
-                if (cs.exprIndex < 0) {   // 旧扫描调用：只查必填输入参数被省缺
-                    if (cs.targetFunc >= 0) {
-                        const FunctionDecl& tf = ectx.funcOf(cs.targetFile, cs.targetFunc);
-                        for (const FuncParam& pm : tf.params)
-                            if (!pm.output && !pm.hasDefault)
-                                throw Error(cs.location, "没有这个函数 '" + (cs.parts.empty() ? std::string{} : cs.parts.back()) + "'");
-                    }
-                    continue;
-                }
-                Expr& e = pf.exprs[(size_t)cs.exprIndex];
-                if (e.kind != ExprKind::Name) continue;   // Call 形已在上处理
-                const bool localVar = e.bindKind == VarBinding::Param || e.bindKind == VarBinding::Local ||
-                                      e.bindKind == VarBinding::LoopLocal || e.bindKind == VarBinding::InitLocal ||
-                                      e.bindKind == VarBinding::PrivateGlobal;
-                if (localVar) { cs.targetFile = -1; cs.targetFunc = -1; continue; }
-                const std::vector<std::pair<int, int>> cands =
-                    gatherCands(fid, e.seg, e.encFunc, e.parts.empty() ? std::string{} : e.parts[0], cs);
-                std::vector<std::pair<int, int>> matches;
-                const std::vector<std::string> noArgs;
-                for (const auto& [tf, tfn] : cands) {
-                    std::vector<int> mp;
-                    if (matchSignature(ectx.funcOf(tf, tfn), noArgs, 0, mp)) matches.emplace_back(tf, tfn);
-                }
-                const std::string& nm = e.parts.empty() ? std::string{} : e.parts[0];
-                if (matches.size() > 1)
-                    throw Error(e.location, "函数 '" + nm + "' 有多个匹配的定义");
-                if (matches.size() == 1) {
-                    cs.targetFile = matches[0].first;
-                    cs.targetFunc = matches[0].second;
-                } else {
-                    cs.targetFile = -1;
-                    cs.targetFunc = -1;   // 不是调用：普通表达式语句
-                }
-            }
-        }
+        ectx.refineCallTargets();
 
-        // ---- 无条件递归形式分析（02 篇）：函数体内无条件自调/互调（回到自己）= 无穷递归，编译期报错。
-        // 无条件 = 不在 if/while/switch 的支体内（头部的初始化与条件表达式在语句到达时必执行，支体不算）。
-        {
-            struct REdge { int tfile; int tfunc; Location at; };
-            std::map<std::pair<int, int>, std::vector<REdge>> rgraph;
-            const auto collectCalls = [&](ParsedFile& pf, int rootIdx, int encFunc, int fid,
-                                          std::vector<REdge>& out) {
-                std::vector<int> stack;
-                if (rootIdx >= 0) stack.push_back(rootIdx);
-                while (!stack.empty()) {
-                    const int ei = stack.back(); stack.pop_back();
-                    if (ei < 0 || ei >= (int)pf.exprs.size()) continue;
-                    const Expr& e = pf.exprs[(size_t)ei];
-                    if (e.kind == ExprKind::Call && e.callSite >= 0 && e.encFunc == encFunc &&
-                        !(e.parts.size() == 1 && isExprBuiltinName(e.parts[0]))) {
-                        std::string canon;
-                        const bool isConv = e.parts.size() == 1 && isConversionCallName(e.parts[0], canon);
-                        const CallSite& cs = pf.calls[(size_t)e.callSite];
-                        if (!isConv && cs.targetFile >= 0 && cs.targetFunc >= 0)
-                            out.push_back(REdge{cs.targetFile, cs.targetFunc, e.location});
-                    }
-                    if (e.a >= 0) stack.push_back(e.a);
-                    if (e.b >= 0) stack.push_back(e.b);
-                    for (const int ai : e.args) stack.push_back(ai);
-                }
-            };
-            const std::function<void(ParsedFile&, int, int, int, int, bool)> walkR =
-                [&](ParsedFile& pf, int b, int e2, int encFunc, int fid, bool conditional) {
-                    for (int si = b; si < e2; ++si) {
-                        if (si < 0 || si >= (int)pf.stmts.size()) continue;
-                        const Stmt& st = pf.stmts[(size_t)si];
-                        if (st.enclosingFunc != encFunc) continue;   // 嵌套函数体另行分析
-                        auto& edges = rgraph[{fid, encFunc}];
-                        const auto scan = [&](int rootIdx) {
-                            if (!conditional && rootIdx >= 0) collectCalls(pf, rootIdx, encFunc, fid, edges);
-                        };
-                        switch (st.kind) {
-                            case StmtKind::IfStmt:
-                                if (st.initBegin >= 0) walkR(pf, st.initBegin, st.initEnd, encFunc, fid, conditional);
-                                scan(st.cond);
-                                if (st.thenBegin >= 0) walkR(pf, st.thenBegin, st.thenEnd, encFunc, fid, true);
-                                if (st.elseBegin >= 0) walkR(pf, st.elseBegin, st.elseEnd, encFunc, fid, true);
-                                break;
-                            case StmtKind::WhileStmt:
-                                if (st.initBegin >= 0) walkR(pf, st.initBegin, st.initEnd, encFunc, fid, conditional);
-                                scan(st.cond);
-                                for (const int ri : st.rangeEnds) scan(ri);
-                                if (st.thenBegin >= 0) walkR(pf, st.thenBegin, st.thenEnd, encFunc, fid, true);
-                                break;
-                            case StmtKind::SwitchStmt: {
-                                scan(st.expr);
-                                for (const auto& c : st.cases) {
-                                    for (const int ei2 : c.exprs) scan(ei2);
-                                    if (c.begin >= 0) walkR(pf, c.begin, c.end, encFunc, fid, true);
-                                }
-                                break;
-                            }
-                            case StmtKind::VarDeclStmt:
-                            case StmtKind::UniqueStmt:
-                                if (st.varIndex >= 0 && st.varIndex < (int)pf.variables.size())
-                                    scan(pf.variables[(size_t)st.varIndex].exprIndex);
-                                break;
-                            default:
-                                scan(st.expr);
-                                break;
-                        }
-                        si = stmtSpanEnd(pf.stmts, si) - 1;   // 扁平池：支体已递归走过，跳过整条跨度防重复访问（stmtSpanEnd 含 init 区间与 else-if 整链）
-                    }
-                };
-            for (int fid2 = 0; fid2 < (int)filePaths_.size(); ++fid2) {
-                ParsedFile& pf = ectx.pfOf(fid2);
-                for (int fi = 0; fi < (int)pf.functions.size(); ++fi) {
-                    const FunctionDecl& fn = pf.functions[(size_t)fi];
-                    if (fn.bodyBegin < 0) continue;   // 旧扫描形态不判定
-                    walkR(pf, fn.bodyBegin, fn.bodyEnd, fi, fid2, false);
-                }
-            }
-            // DFS 找无条件调用环（自调/互调）
-            std::map<std::pair<int, int>, int> color;   // 0 白 1 灰 2 黑
-            const std::function<void(int, int)> dfs =
-                [&](int ffile, int ffunc) {
-                    color[{ffile, ffunc}] = 1;
-                    for (const REdge& e : rgraph[{ffile, ffunc}]) {
-                        const auto key = std::make_pair(e.tfile, e.tfunc);
-                        if (color[key] == 1)
-                            throw Error(e.at, "无穷递归（编译期形式分析可判定）");
-                        if (color[key] == 0) dfs(e.tfile, e.tfunc);
-                    }
-                    color[{ffile, ffunc}] = 2;
-                };
-            for (const auto& kv : rgraph)
-                if (color[kv.first] == 0) dfs(kv.first.first, kv.first.second);
-        }
+        ectx.checkRecursionForm();
 
-        // ---- 成员对错误文案（「a 可能是 X」仅当出错侧确是并集变量时用）----
-        const std::function<TypeSet(BinOpX, const TypeSet&, const TypeSet&, const Expr*, const Expr*, const Location&)> checkPairs =
-            [&](BinOpX op, const TypeSet& la, const TypeSet& rb, const Expr* L, const Expr* R, const Location& loc) -> TypeSet {
-                TypeSet result;
-                if (la.empty() || rb.empty()) return result;
-                for (const std::string& ta : la)
-                    for (const std::string& tb : rb) {
-                        const PairRes pr = validatePair(op, ta, tb);
-                        if (!pr.ok) failPair(pr.fail, L, R, ta, tb, la.size(), rb.size(), loc);
-                        result.push_back(pr.result);
-                    }
-                setNormalize(result);
-                return result;
-            };
 
-        // 字面量运算溢出（编译期可决定）：两边皆字面量且结果超定宽整数界 → 编译报错
-        const auto checkLitOverflow = [&](const Expr& e, BinOpX op, const Expr* le, const Expr* re,
-                                          const TypeSet& result) {
-            if (result.size() != 1) return;
-            __int128 mn = 0, mx = 0;
-            if (!intRangeOf(parseTypeName(result[0]), mn, mx)) return;
-            const auto bad = [&]() { throw Error(e.location, "整数超出 " + result[0] + " 范围"); };
-            __int128 a = 0;
-            if (!le || !parseLitI128(*le, a)) return;
-            if (op == BinOpX::ShL) {
-                long long cnt = 1;
-                if (re) {
-                    __int128 c = 0;
-                    if (!parseLitI128(*re, c) || c < 0) return;
-                    if (c > 4096) { if (a != 0) bad(); return; }
-                    cnt = (long long)c;
-                }
-                __int128 f = 0;
-                if (checkedPowI128(radixOf(parseTypeName(result[0])), cnt, f)) bad();
-                __int128 r = 0;
-                if (__builtin_mul_overflow(a, f, &r)) bad();
-                if (r < mn || r > mx) bad();
-                return;
-            }
-            __int128 b = 0;
-            if (!re || !parseLitI128(*re, b)) return;
-            __int128 r = 0;
-            switch (op) {
-                case BinOpX::Add: r = a + b; break;
-                case BinOpX::Sub: r = a - b; break;
-                case BinOpX::Mul: if (__builtin_mul_overflow(a, b, &r)) bad(); break;
-                case BinOpX::DivI: if (b == 0) return; r = a / b; break;
-                case BinOpX::Mod: if (b == 0) return; r = a % b; break;
-                case BinOpX::Pow:
-                    if (b < 0 || b > 4096) { if (b >= 0 && a != 0 && a != 1 && a != -1) bad(); return; }
-                    if (checkedPowI128(a, (long long)b, r)) bad();
-                    break;
-                default: return;
-            }
-            if (r < mn || r > mx) bad();
-        };
 
         std::function<TypeSet(ParsedFile&, int, TypeEnv&, int, bool)> checkExpr;
         std::function<void(ParsedFile&, int, TypeEnv&, int, const TypeSet&, int, int)> checkTarget;
-        const auto callOutputSets = [&](ParsedFile& pf, const Expr& e) -> std::vector<TypeSet> {
-            std::vector<TypeSet> out;
-            if (e.callSite < 0) return out;
-            const CallSite& cs = pf.calls[(size_t)e.callSite];
-            if (cs.targetFunc < 0) return out;
-            const FunctionDecl& fn = ectx.funcOf(cs.targetFile, cs.targetFunc);
-            for (int pi = 0; pi < (int)fn.params.size(); ++pi)
-                if (fn.params[(size_t)pi].output)
-                    out.push_back(ectx.parTypes[(size_t)cs.targetFile][(size_t)cs.targetFunc][(size_t)pi]);
-            return out;
-        };
-        const std::function<std::vector<TypeSet>(ParsedFile&, int)> valueElemSets =
-            [&](ParsedFile& pf, int vIdx) -> std::vector<TypeSet> {
-                if (vIdx < 0 || vIdx >= (int)pf.exprs.size()) return {};
-                const Expr& v = pf.exprs[(size_t)vIdx];
-                if (v.kind == ExprKind::Tuple) {
-                    std::vector<TypeSet> r;
-                    for (const int ai : v.args) r.push_back(pf.exprs[(size_t)ai].typeSet);
-                    return r;
-                }
-                if (v.kind == ExprKind::Call) return callOutputSets(pf, v);
-                return {};
-            };
 
         // ---- 赋值目标校验与环境更新（写入一律坍缩为值类型集）----
         checkTarget = [&](ParsedFile& pf, int idx, TypeEnv& env, int fid, const TypeSet& valueSet, int valueExprIdx, int elemIndex) {
@@ -629,7 +313,7 @@ namespace rp::modules {
             if (tIdx < 0 || tIdx >= (int)pf.exprs.size()) return;
             Expr& t = pf.exprs[(size_t)tIdx];
             if (t.kind == ExprKind::Tuple) {
-                const std::vector<TypeSet> elems = valueElemSets(pf, vExprIdx);
+                const std::vector<TypeSet> elems = ectx.valueElemSets(pf, vExprIdx);
                 for (size_t i = 0; i < t.args.size(); ++i) {
                     const int evIdx = (vExprIdx >= 0 && vExprIdx < (int)pf.exprs.size() &&
                                        pf.exprs[(size_t)vExprIdx].kind == ExprKind::Tuple &&
@@ -771,7 +455,7 @@ namespace rp::modules {
                         case BinOp::And: op = BinOpX::And; break;
                         default: op = BinOpX::Or; break;
                     }
-                    if (e.b < 0) { result = la; checkLitOverflow(e, op, le, nullptr, result); break; }   // 无右操作数：移位/移除末尾，结果类型即左类型
+                    if (e.b < 0) { result = la; ectx.checkLitOverflow(e, op, le, nullptr, result); break; }   // 无右操作数：移位/移除末尾，结果类型即左类型
                     const TypeSet rb = checkExpr(pf, e.b, env, fid, true);
                     if (op == BinOpX::Append && le && isStackNameVar(*le) &&
                         nameUsedAfterLoc(pf, *le, e.location) &&
@@ -787,8 +471,8 @@ namespace rp::modules {
                     if ((op == BinOpX::ShL || op == BinOpX::ShR) && re && re->kind == ExprKind::Literal &&
                         re->basicKind == BasicKind::Int && !re->intText.empty() && re->intText[0] == '-')
                         throw Error(re->location, "位数必须是非负整数");
-                    result = checkPairs(op, la, rb, le, re, e.location);
-                    checkLitOverflow(e, op, le, re, result);
+                    result = ectx.checkPairs(op, la, rb, le, re, e.location);
+                    ectx.checkLitOverflow(e, op, le, re, result);
                     if (op == BinOpX::Add || op == BinOpX::Append) {
                         ectx.requireNameStrLen(pf, e.a, env, fid, "拼接");
                         if (e.b >= 0) ectx.requireNameStrLen(pf, e.b, env, fid, "拼接");
@@ -812,7 +496,7 @@ namespace rp::modules {
                         }
                         const Expr* le = &pf.exprs[(size_t)e.args[i]];
                         const Expr* re = &pf.exprs[(size_t)e.args[i + 1]];
-                        (void)checkPairs(op, sets[i], sets[i + 1], le, re, e.location);
+                        (void)ectx.checkPairs(op, sets[i], sets[i + 1], le, re, e.location);
                         ectx.requireNameStrLen(pf, e.args[i], env, fid, "比较");
                         ectx.requireNameStrLen(pf, e.args[i + 1], env, fid, "比较");
                     }
@@ -920,7 +604,7 @@ namespace rp::modules {
                             setNormalize(out);
                             now = std::move(out);
                         } else {
-                            now = checkPairs(op, now, right, leftE, rightE, e.location);
+                            now = ectx.checkPairs(op, now, right, leftE, rightE, e.location);
                         }
                     }
                     result = now;
@@ -1207,7 +891,7 @@ namespace rp::modules {
                                  ae.bindKind == VarBinding::InitLocal || ae.bindKind == VarBinding::Param ||
                                  ae.bindKind == VarBinding::BlockGlobal || ae.bindKind == VarBinding::TrueGlobal ||
                                  ae.bindKind == VarBinding::PrivateGlobal)) {
-                                for (const int vi : uniqVarsOf(fid, e.encFunc)) {
+                                for (const int vi : ectx.uniqVarsOf(fid, e.encFunc)) {
                                     const VarStmt& vs = pf.variables[(size_t)vi];
                                     const bool localMatch = vs.slot == ae.bindParam &&
                                         (vs.binding == VarBinding::Local || vs.binding == VarBinding::LoopLocal ||
@@ -1227,7 +911,7 @@ namespace rp::modules {
                                 }
                             }
                         }
-                        const std::vector<TypeSet> outs = callOutputSets(pf, e);
+                        const std::vector<TypeSet> outs = ectx.callOutputSets(pf, e);
                         {
                             int oi3 = 0;
                             for (size_t pi2 = 0; pi2 < fn.params.size(); ++pi2) {
@@ -1541,11 +1225,11 @@ namespace rp::modules {
                         std::vector<TypeSet> elems;
                         if (s.expr >= 0 && s.expr < (int)pf.exprs.size() &&
                             pf.exprs[(size_t)s.expr].kind == ExprKind::Call) {
-                            elems = callOutputSets(pf, pf.exprs[(size_t)s.expr]);
+                            elems = ectx.callOutputSets(pf, pf.exprs[(size_t)s.expr]);
                             if (!elems.empty() && elems.size() != s.destructureNames.size())
                                 throw Error(s.location, "解构目标个数与输出个数不一致");
                         } else {
-                            elems = valueElemSets(pf, s.expr);
+                            elems = ectx.valueElemSets(pf, s.expr);
                         }
                         for (size_t i = 0; i < s.destructureNames.size(); ++i)
                             checkTarget(pf, s.destructureNames[i], env, ctx.fid,
@@ -1701,7 +1385,7 @@ namespace rp::modules {
                                     std::all_of(csSet.begin(), csSet.end(), [](const std::string& m) { return m == "bool"; });
                                 if (!truthy) {
                                     const Expr* oe = s.expr >= 0 && s.expr < (int)pf.exprs.size() ? &pf.exprs[(size_t)s.expr] : nullptr;
-                                    (void)checkPairs(BinOpX::Eq, opSet, csSet, oe, &pf.exprs[(size_t)ei],
+                                    (void)ectx.checkPairs(BinOpX::Eq, opSet, csSet, oe, &pf.exprs[(size_t)ei],
                                                      pf.exprs[(size_t)ei].location);
                                 }
                             }

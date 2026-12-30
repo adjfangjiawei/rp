@@ -57,6 +57,13 @@ namespace rp::modules {
             long long seqLenOfExpr(ParsedFile& pf, int idx, const TypeEnv& env, int fid);
             bool isNativeBoundName(ParsedFile& pf, int idx, int fid);
             void requireNameStrLen(ParsedFile& pf, int idx, const TypeEnv& env, int fid, const char* what);
+            void refineCallTargets();
+            void checkRecursionForm();
+            TypeSet checkPairs(BinOpX op, const TypeSet& la, const TypeSet& rb, const Expr* L, const Expr* R, const Location& loc);
+            void checkLitOverflow(const Expr& e, BinOpX op, const Expr* le, const Expr* re, const TypeSet& result);
+            std::vector<TypeSet> callOutputSets(ParsedFile& pf, const Expr& e);
+            std::vector<TypeSet> valueElemSets(ParsedFile& pf, int vIdx);
+            const std::vector<int>& uniqVarsOf(int fid, int enc);
 
         private:
             const std::vector<std::filesystem::path>& filePaths_;
