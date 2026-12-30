@@ -400,6 +400,8 @@ namespace rp::cli {
             // 内容已知格直写：发常量存储 + 登记格事实，返回 %rp.Str 形态值（指针指向本格内容）
             TVal storeInlineText(const std::string& ptr, const CellInfo& info, const std::string& text);
             TVal storeTyped(const std::string& ptr, const TVal& val, const CellInfo& target, int valExpr = -1, bool borrow = false);
+            TVal storeUnionCompact(const std::string& ptr, const TVal& val, const CellInfo& target, int valExpr, bool borrow);
+            TVal storeStrTyped(const std::string& ptr, TVal sv, const TVal& val, const CellInfo& target, int valExpr);
             // ---- 静态种类计算（02 篇：每程序点只有编译期可能类型集）----
             // 汇总全程序对每格/每槽的全部赋值来源（变量语句、赋值表达式、调用实参、
             // 缺省值、输出参数回填、名字引用边、影子拷贝、删除置 none 等）与全部读取点
