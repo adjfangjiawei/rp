@@ -60,6 +60,13 @@ namespace rp::modules {
             void resolveArrowLeft(const std::string& name, Expr& e, BindCtx& ctx);
             void bindExpr(ParsedFile& pf, int idx, BindCtx& ctx);
             void bindTarget(ParsedFile& pf, int idx, BindCtx& ctx);
+            // 函数体递归解析（须在含快照的上下文中调用；定义点快照已由块顶层处理时存入 snaps）
+            std::unordered_map<long long, FuncSnap> snaps;
+            // 按文件预分桶（变量语句按所在函数、嵌套函数按外层）：逐函数全量扫变量表在万级函数程序上是平方项
+            struct FuncBuckets { std::vector<std::vector<int>> varsByFunc; std::vector<std::vector<int>> childrenByParent; };
+            std::unordered_map<int, FuncBuckets> bucketsByFile;
+            const FuncBuckets& bucketsOf(int fid);
+            void resolveFuncBody(int fid, int fi, const FuncSnap& snap);
         };
 
     }  // namespace variables
