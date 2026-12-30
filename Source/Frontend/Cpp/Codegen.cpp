@@ -2721,7 +2721,7 @@ apply:
         // 静态单类型格/参数按原生类型声明与传递，不带运行期类型信息；并集值只在 overhead
         // 允许的那一步（print/type()/模板选份/守卫求值/转出容器读出等）才物化 %rp.Value。
         // %rp.Value 仅是并集流经中间步时的载体，不是单类型值的表示。
-        enum class CellKind : int { Dyn = 0, I64 = 1, F64 = 2, Bool = 3, Str = 4, None = 5, I32 = 6, I128 = 7, F32 = 8, Bytes = 9, Tuple = 10 };
+        enum class CellKind : int { Dyn = 0, I64 = 1, F64 = 2, Bool = 3, Str = 4, None = 5, I32 = 6, I128 = 7, F32 = 8, Bytes = 9, Tuple = 10, UnionCompact = 11 };
 
         struct TypeParseInfo {
             std::string cat = "other";  // none/bool/string/bytes/tuple/int/float/other
@@ -2753,6 +2753,7 @@ apply:
                 long long inlineLen = -1;  // kind==Str 且 >=0：内容编译期已知，按内容字节数内联 [N x i8] 存放（无指针/伴随格、无终止符）
                 bool nulTerm = false;      // kind==Str 且 inlineLen<0：长度编译期不可决定且读取点之前声明过别的变量，自有存储末尾带 \0
                 TupleShape shape;       // kind==Tuple 时有效
+                std::string unionTypes; // kind==UnionCompact 时有效：逗号分隔的成员规范类型名（payload 定长、tag 与 %rp.Value 同码：0 none/3 int/4 float/5 string）
                 bool native() const { return kind != CellKind::Dyn; }
             };
             std::unordered_map<std::string, CellInfo> cellInfoBySym;   // 全局格符号（去 $k 份后缀）-> 存储信息
@@ -2991,6 +2992,8 @@ apply:
                 if (info.kind == CellKind::Tuple) return info.shape.llvmTy;
                 if (info.kind == CellKind::Str && info.inlineLen >= 0)
                     return "[" + std::to_string(info.inlineLen) + " x i8]";
+                if (info.kind == CellKind::UnionCompact)
+                    return "[" + std::to_string(info.inlineLen + 1) + " x i8]";  // payload + 尾随 1B tag
                 return llvmTyForType(info.typeName, TupleShape{});
             }
             std::string zeroTextForInfo(const CellInfo& info) {
@@ -3500,7 +3503,7 @@ apply:
                 line("br label %" + Lscan);
                 block(Lscan);
                 const std::string i = fresh(), inext = fresh();
-                line(i + " = phi i64 [ 0, %" + pred0 + " ], [ %" + inext + ", %" + Lbody + " ]");
+                line(i + " = phi i64 [ 0, %" + pred0 + " ], [ " + inext + ", %" + Lbody + " ]");
                 const std::string bp = fresh();
                 line(bp + " = getelementptr inbounds i8, ptr " + base + ", i64 " + i);
                 const std::string b = fresh();
@@ -3523,7 +3526,7 @@ apply:
             TVal loadTyped(const std::string& ptr, const CellInfo& info) {
                 const std::string ty = tyForInfo(info);
                 const std::string t = fresh();
-                if (!(info.kind == CellKind::Str && info.inlineLen >= 0))
+                if (!(info.kind == CellKind::Str && info.inlineLen >= 0) && info.kind != CellKind::UnionCompact)
                     line(t + " = load " + ty + ", ptr " + ptr);
                 if (info.kind == CellKind::Str && info.inlineLen >= 0) {
                     const std::string nn = std::to_string(info.inlineLen);
@@ -3536,6 +3539,86 @@ apply:
                     const auto lit2 = cellLen.find(ptr);
                     r.lenVal = lit2 != cellLen.end() ? std::to_string(lit2->second) : inlineScanLen(gp, info.inlineLen);
                     return r;
+                }
+                if (info.kind == CellKind::UnionCompact) {
+                    // 紧凑并集格读：tag 尾随于 payload 之后，按成员码拼 %rp.Value（存储只有 payload+1B）
+                    const long long payload = info.inlineLen;
+                    bool hasInt = false, hasFloat = false, hasStr = false;
+                    { std::string rest = info.unionTypes;
+                      while (!rest.empty()) {
+                          const size_t cp = rest.find(',');
+                          const std::string m = cp == std::string::npos ? rest : rest.substr(0, cp);
+                          if (m == "string") hasStr = true;
+                          else if (m == "none") {}
+                          else { const TypeParseInfo tp = parseTypeLite(m); if (tp.cat == "int") hasInt = true; else if (tp.cat == "float") hasFloat = true; }
+                          if (cp == std::string::npos) break;
+                          rest = rest.substr(cp + 1);
+                      } }
+                    const std::string tgp = fresh();
+                    line(tgp + " = getelementptr inbounds i8, ptr " + ptr + ", i64 " + std::to_string(payload));
+                    const std::string tagb = fresh();
+                    line(tagb + " = load i8, ptr " + tgp);
+                    const std::string tag = fresh();
+                    line(tag + " = zext i8 " + tagb + " to i64");
+                    const std::string pay = fresh();
+                    line(pay + " = load i64, ptr " + ptr);
+                    const auto isCode = [&](int code) {
+                        const std::string c = fresh();
+                        line(c + " = icmp eq i64 " + tag + ", " + std::to_string(code));
+                        return c;
+                    };
+                    std::string kindVal = "0";
+                    std::string f1 = "0", f2 = "0", f3 = "0.000000e+00", f4 = "null", f5 = "0";
+                    if (hasInt) {
+                        const std::string ci = isCode(3);
+                        const std::string kk = fresh();
+                        line(kk + " = select i1 " + ci + ", i64 3, i64 " + kindVal);
+                        kindVal = kk;
+                        const std::string s1 = fresh();
+                        line(s1 + " = select i1 " + ci + ", i64 " + pay + ", i64 0");
+                        f1 = s1;
+                        const std::string hi = fresh();
+                        line(hi + " = ashr i64 " + pay + ", 63");
+                        const std::string s2 = fresh();
+                        line(s2 + " = select i1 " + ci + ", i64 " + hi + ", i64 0");
+                        f2 = s2;
+                    }
+                    if (hasFloat) {
+                        const std::string cf = isCode(4);
+                        const std::string kk = fresh();
+                        line(kk + " = select i1 " + cf + ", i64 4, i64 " + kindVal);
+                        kindVal = kk;
+                        const std::string db = fresh();
+                        line(db + " = bitcast i64 " + pay + " to double");
+                        const std::string s3 = fresh();
+                        line(s3 + " = select i1 " + cf + ", double " + db + ", double 0.000000e+00");
+                        f3 = s3;
+                    }
+                    if (hasStr) {
+                        const std::string cs = isCode(5);
+                        const std::string kk = fresh();
+                        line(kk + " = select i1 " + cs + ", i64 5, i64 " + kindVal);
+                        kindVal = kk;
+                        const std::string gp = fresh();
+                        line(gp + " = getelementptr inbounds i8, ptr " + ptr + ", i64 0");
+                        const auto lit3 = cellLen.find(ptr);
+                        const std::string slen = lit3 != cellLen.end() ? std::to_string(lit3->second) : inlineScanLen(gp, payload);
+                        const std::string s4 = fresh();
+                        line(s4 + " = select i1 " + cs + ", ptr " + gp + ", ptr null");
+                        f4 = s4;
+                        const std::string s5 = fresh();
+                        line(s5 + " = select i1 " + cs + ", i64 " + slen + ", i64 0");
+                        f5 = s5;
+                    }
+                    std::string v = "zeroinitializer";
+                    const std::pair<int, std::string> fields[6] = {{0, "i64 " + kindVal}, {1, "i64 " + f1}, {2, "i64 " + f2}, {3, "double " + f3}, {4, "ptr " + f4}, {5, "i64 " + f5}};
+                    for (const auto& fd : fields) {
+                        const std::string ins = fresh();
+                        line(ins + " = insertvalue %rp.Value " + v + ", " + fd.second + ", " + std::to_string(fd.first));
+                        v = ins;
+                    }
+                    if (hasInt) intPairOf[v] = {f1, f2};
+                    return makeDynT(v);
                 }
                 if (info.kind == CellKind::Str) {
                     TVal r = makeNativeT(info, t, provOf(ptr));
@@ -3616,12 +3699,163 @@ apply:
                     storeTo(ptr, dv, false, valExpr);
                     return makeDynT(dv);
                 }
+                if (target.kind == CellKind::UnionCompact) {
+                    // 紧凑并集格写：payload 按成员形态写、尾随 tag 写成员码；字符串内容零填充至 payload（读端扫描定长依赖此约定）
+                    const long long payload = target.inlineLen;
+                    const std::string payS = std::to_string(payload);
+                    const std::string tagp = fresh();
+                    line(tagp + " = getelementptr inbounds i8, ptr " + ptr + ", i64 " + payS);
+                    cellLen.erase(ptr);
+                    if (val.isDyn()) {
+                        const std::string kd = dynField(val.v, 0);
+                        const std::string isS = fresh();
+                        line(isS + " = icmp eq i64 " + kd + ", 5");
+                        const std::string tag8 = fresh();
+                        line(tag8 + " = trunc i64 " + kd + " to i8");
+                        const std::string Lstr = freshLabel(), Lnum = freshLabel(), Ljoin = freshLabel();
+                        brIf(isS, Lstr, Lnum);
+                        block(Lstr);
+                        { const std::string sp = dynField(val.v, 4);
+                          const std::string ln0 = dynField(val.v, 5);
+                          const std::string over = fresh();
+                          line(over + " = icmp ugt i64 " + ln0 + ", " + payS);
+                          const std::string ln = fresh();
+                          line(ln + " = select i1 " + over + ", i64 " + payS + ", i64 " + ln0);
+                          const std::string dc = fresh();
+                          line(dc + " = call ptr @memcpy(ptr " + ptr + ", ptr " + sp + ", i64 " + ln + ")");
+                          const std::string rem = fresh();
+                          line(rem + " = sub i64 " + payS + ", " + ln);
+                          const std::string zp = fresh();
+                          line(zp + " = getelementptr inbounds i8, ptr " + ptr + ", i64 " + ln);
+                          const std::string mc = fresh();
+                          line(mc + " = call ptr @memset(ptr " + zp + ", i32 0, i64 " + rem + ")"); }
+                        line("store i8 " + tag8 + ", ptr " + tagp);
+                        br(Ljoin);
+                        block(Lnum);
+                        { const std::string f1 = dynField(val.v, 1);
+                          const std::string f3d = dynField(val.v, 3);
+                          const std::string isF = fresh();
+                          line(isF + " = icmp eq i64 " + kd + ", 4");
+                          const std::string fbits = fresh();
+                          line(fbits + " = bitcast double " + f3d + " to i64");
+                          const std::string payv = fresh();
+                          line(payv + " = select i1 " + isF + ", i64 " + fbits + ", i64 " + f1);
+                          line("store i64 " + payv + ", ptr " + ptr); }
+                        line("store i8 " + tag8 + ", ptr " + tagp);
+                        br(Ljoin);
+                        block(Ljoin);
+                        cellProv.erase(ptr);
+                        return val;
+                    }
+                    if (val.kind == CellKind::Str) {
+                        std::string text;
+                        std::string alen;
+                        TVal rv; rv.kind = CellKind::Str; rv.typeName = "string"; rv.ty = "%rp.Str"; rv.aux = 2;
+                        if (valExpr >= 0 && constStringOfExpr(valExpr, text) && (long long)text.size() <= payload) {
+                            std::string padded = text;
+                            if ((long long)padded.size() < payload) padded.append((size_t)(payload - (long long)padded.size()), '\0');
+                            line("store " + llvmBytesConstant(padded) + ", ptr " + ptr);
+                            alen = std::to_string(text.size());
+                            setCellLen(ptr, alen, -1);
+                        } else {
+                            std::string sp = extractField("%rp.Str", val.v, 0);
+                            alen = val.lenVal;
+                            if (alen.empty() && valExpr >= 0) {
+                                const long long L0 = exprStrLen(valExpr);
+                                if (L0 >= 0) alen = std::to_string(L0);
+                            }
+                            if (alen.empty()) alen = payS;
+                            long long cl = -1;
+                            if (parseConstLen(alen, cl) && cl > payload) alen = payS;
+                            { const std::string isNull = fresh();
+                              line(isNull + " = icmp eq ptr " + sp + ", null");
+                              const std::string spG = fresh();
+                              line(spG + " = select i1 " + isNull + ", ptr " + ptr + ", ptr " + sp);
+                              sp = spG;
+                              const std::string lenG = fresh();
+                              line(lenG + " = select i1 " + isNull + ", i64 0, i64 " + alen);
+                              const std::string over = fresh();
+                              line(over + " = icmp ugt i64 " + lenG + ", " + payS);
+                              const std::string lenC = fresh();
+                              line(lenC + " = select i1 " + over + ", i64 " + payS + ", i64 " + lenG);
+                              alen = lenC; }
+                            const std::string dc = fresh();
+                            line(dc + " = call ptr @memcpy(ptr " + ptr + ", ptr " + sp + ", i64 " + alen + ")");
+                            if (parseConstLen(alen, cl)) {
+                                if (cl < payload) {
+                                    const std::string zp = fresh();
+                                    line(zp + " = getelementptr inbounds i8, ptr " + ptr + ", i64 " + alen);
+                                    const std::string mc = fresh();
+                                    line(mc + " = call ptr @memset(ptr " + zp + ", i32 0, i64 " + std::to_string(payload - cl) + ")");
+                                }
+                                setCellLen(ptr, alen, valExpr);
+                            } else {
+                                const std::string rem = fresh();
+                                line(rem + " = sub i64 " + payS + ", " + alen);
+                                const std::string zp = fresh();
+                                line(zp + " = getelementptr inbounds i8, ptr " + ptr + ", i64 " + alen);
+                                const std::string mc = fresh();
+                                line(mc + " = call ptr @memset(ptr " + zp + ", i32 0, i64 " + rem + ")");
+                            }
+                        }
+                        line("store i8 5, ptr " + tagp);
+                        cellProv[ptr] = 2;
+                        const std::string gp = fresh();
+                        line(gp + " = getelementptr inbounds i8, ptr " + ptr + ", i64 0");
+                        const std::string ins = fresh();
+                        line(ins + " = insertvalue %rp.Str zeroinitializer, ptr " + gp + ", 0");
+                        rv.v = ins; rv.lenVal = alen;
+                        return rv;
+                    }
+                    if (val.kind == CellKind::None) {
+                        const std::string mc = fresh();
+                        line(mc + " = call ptr @memset(ptr " + ptr + ", i32 0, i64 " + payS + ")");
+                        line("store i8 0, ptr " + tagp);
+                        cellProv.erase(ptr);
+                        return val;
+                    }
+                    if (val.kind == CellKind::F64 || val.kind == CellKind::F32) {
+                        std::string d = val.v;
+                        if (val.ty == "float") {
+                            d = fresh();
+                            line(d + " = fpext float " + val.v + " to double");
+                        }
+                        const std::string bits = fresh();
+                        line(bits + " = bitcast double " + d + " to i64");
+                        line("store i64 " + bits + ", ptr " + ptr);
+                        line("store i8 4, ptr " + tagp);
+                        cellProv.erase(ptr);
+                        return val;
+                    }
+                    if (val.kind == CellKind::I64 || val.kind == CellKind::I32 || val.kind == CellKind::I128) {
+                        const std::string x = castIntTo(val.v, val.ty, "i64");
+                        line("store i64 " + x + ", ptr " + ptr);
+                        line("store i8 3, ptr " + tagp);
+                        cellProv.erase(ptr);
+                        return val;
+                    }
+                    // 其它成员形态兜底：装箱后走动态分派通道
+                    return storeTyped(ptr, makeDynT(packToDyn(val, false)), target, valExpr, borrow);
+                }
                 TVal sv = convertNativeToInfo(val, target);
                 if (target.kind == CellKind::Str) {
                     if (target.inlineLen >= 0) {
                         // 内容恒定已知格：按字节数直接写内容（分类器保证每次写入都是同长已知内容；
                         // 求值失败兜底按已知长度 memcpy，语义不变）
                         const std::string nn = std::to_string(target.inlineLen);
+                        if (val.kind == CellKind::None || (val.isDyn() && val.v == "zeroinitializer")) {
+                            const std::string mc = fresh();
+                            line(mc + " = call ptr @memset(ptr " + ptr + ", i32 0, i64 " + nn + ")");
+                            cellProv[ptr] = 2;
+                            setCellLen(ptr, "0", -1);
+                            const std::string gp = fresh();
+                            line(gp + " = getelementptr inbounds [" + nn + " x i8], ptr " + ptr + ", i64 0, i64 0");
+                            const std::string ins = fresh();
+                            line(ins + " = insertvalue %rp.Str zeroinitializer, ptr " + gp + ", 0");
+                            TVal rv; rv.kind = CellKind::Str; rv.typeName = "string"; rv.ty = "%rp.Str";
+                            rv.v = ins; rv.aux = 2; rv.lenVal = "0";
+                            return rv;
+                        }
                         std::string text;
                         std::string alen;
                         if (valExpr >= 0 && constStringOfExpr(valExpr, text) && (long long)text.size() <= target.inlineLen) {
@@ -3640,19 +3874,28 @@ apply:
                                 if (L0 >= 0) alen = std::to_string(L0);
                             }
                             if (alen.empty()) alen = nn;
+                            const std::string alenOrig = alen;
+                            const std::string isNull = fresh();
+                            line(isNull + " = icmp eq ptr " + sp + ", null");
+                            const std::string lenG = fresh();
+                            line(lenG + " = select i1 " + isNull + ", i64 0, i64 " + alen);
+                            const std::string over = fresh();
+                            line(over + " = icmp ugt i64 " + lenG + ", " + nn);
+                            const std::string lenC = fresh();
+                            line(lenC + " = select i1 " + over + ", i64 " + nn + ", i64 " + lenG);
+                            const std::string spG = fresh();
+                            line(spG + " = select i1 " + isNull + ", ptr " + ptr + ", ptr " + sp);
                             const std::string dc = fresh();
-                            line(dc + " = call ptr @memcpy(ptr " + ptr + ", ptr " + sp + ", i64 " + alen + ")");
-                            long long cl = -1;
-                            if (parseConstLen(alen, cl) && cl < target.inlineLen) {
-                                const std::string zp2 = fresh();
-                                line(zp2 + " = getelementptr inbounds i8, ptr " + ptr + ", i64 " + alen);
-                                const std::string mc = fresh();
-                                line(mc + " = call ptr @memset(ptr " + zp2 + ", i32 0, i64 " + std::to_string(target.inlineLen - cl) + ")");
-                            } else if (cl < 0) {
-                                const std::string zp = fresh();
-                                line(zp + " = getelementptr inbounds i8, ptr " + ptr + ", i64 " + alen);
-                                line("store i8 0, ptr " + zp);
-                            }
+                            line(dc + " = call ptr @memcpy(ptr " + ptr + ", ptr " + spG + ", i64 " + lenC + ")");
+                            { const std::string rem = fresh();
+                              line(rem + " = sub i64 " + nn + ", " + lenC);
+                              const std::string zp2 = fresh();
+                              line(zp2 + " = getelementptr inbounds i8, ptr " + ptr + ", i64 " + lenC);
+                              const std::string mc = fresh();
+                              line(mc + " = call ptr @memset(ptr " + zp2 + ", i32 0, i64 " + rem + ")"); }
+                            alen = alenOrig;
+                            long long clO = -1;
+                            if (parseConstLen(alenOrig, clO) && clO > target.inlineLen) alen = nn;
                         }
                         cellProv[ptr] = 2;
                         setCellLen(ptr, alen, valExpr);
@@ -4128,7 +4371,11 @@ apply:
                                 if (isInParam && vs.valueKind == VarValueKind::ImplicitNone) break;
                                 addTypes(*a, ve.typeSet);
                                 addShapeFrom(*a, pf2, vs.exprIndex);
-                                if (!isInParam) { std::string cs; noteStrAssign(*a, constStrPF(pf2, fid, vs.exprIndex, cs), cs); }
+                                if (!isInParam) {
+                                    bool hasStrT = false;
+                                    for (const std::string& tt : ve.typeSet) if (normalizeTypeName(tt) == "string") hasStrT = true;
+                                    if (hasStrT) { std::string cs; noteStrAssign(*a, constStrPF(pf2, fid, vs.exprIndex, cs), cs); }
+                                }
                                 if (ve.kind == ExprKind::Name) {
                                     const auto src = resolveName(ve, fid);
                                     if (!src.second.empty()) edges.push_back({dst.first, dst.second, src.first, src.second});
@@ -4156,7 +4403,7 @@ apply:
                                 addTypes(*a, {basicTypeOfVar(vs)});
                                 if (vs.valueKind == VarValueKind::BasicLit && vs.basicKind == BasicKind::String)
                                     noteStrAssign(*a, true, vs.textValue);
-                                else a->strInlineBad = true;
+                                else if (basicTypeOfVar(vs) == "string") a->strInlineBad = true;
                                 break;
                         }
                         if (vs.clearValue) addTypes(*a, {"none"});
@@ -4187,7 +4434,9 @@ apply:
                                         const Expr& ve = pf2.exprs[(size_t)e.b];
                                         addTypes(*a, ve.typeSet);
                                         addShapeFrom(*a, pf2, e.b);
-                                        { std::string cs; noteStrAssign(*a, constStrPF(pf2, fid, e.b, cs), cs); }
+                                        { bool hasStrT = false;
+                                          for (const std::string& tt : ve.typeSet) if (normalizeTypeName(tt) == "string") hasStrT = true;
+                                          if (hasStrT) { std::string cs; noteStrAssign(*a, constStrPF(pf2, fid, e.b, cs), cs); } }
                                         if (ve.kind == ExprKind::Name) {
                                             const auto src = resolveName(ve, fid);
                                             if (!src.second.empty()) edges.push_back({dk.first, dk.second, src.first, src.second});
@@ -4397,9 +4646,420 @@ apply:
                     else if (tn == "string") info.nulTerm = true;
                     return info;
                 };
-                for (const auto& kv : cells) cellInfoBySym[kv.first] = promote(kv.second);
+                // ---- 语句顺序扫描（格形态精化）：none 是否被读观察到、并集是否在读取前被无条件覆盖坍缩 ----
+                // 只在槽/格被单一函数（顶层计一处）触碰且无 bind/delete 污点时生效，保守优先：
+                // 漏判至多少用紧凑形态，错判会把并集值当单类型读——故汇合/循环/输出实参一律按“可能被读”处理。
+                struct ScanSlot { bool mayNone = false; int state = 0; std::string singleType; };
+                using ScanEnv = std::map<std::string, ScanSlot>;
+                std::map<std::string, bool> scanNoneObs;
+                std::map<std::string, std::string> scanCollapsedType;
+                std::map<std::string, std::set<long long>> scanTouched;
+                std::set<long long> scanTaintedFuncs;
+                long long scanCurTouch = 0;
+                const auto scanTouch = [&](const std::string& key) {
+                    if (!key.empty()) scanTouched[key].insert(scanCurTouch);
+                };
+                const auto scanRead = [&](ScanEnv& env, const std::string& key) {
+                    if (key.empty()) return;
+                    scanTouch(key);
+                    ScanSlot& sl = env[key];
+                    if (sl.mayNone) scanNoneObs[key] = true;
+                    if (sl.state == 2) sl.state = 3;  // 并集被读到：坍缩作废（此后不再记）
+                };
+                const auto scanAssignTypes = [&](ScanEnv& env, const std::string& key,
+                                                 const std::vector<std::string>& types, bool conditional) {
+                    if (key.empty()) return;
+                    scanTouch(key);
+                    ScanSlot& sl = env[key];
+                    if (types.size() != 1) {
+                        sl.state = 3; sl.mayNone = true; sl.singleType.clear();
+                        scanCollapsedType.erase(key);
+                        return;
+                    }
+                    const std::string& T = types[0];
+                    if (conditional) {
+                        if (sl.state == 1 && sl.singleType != T) {
+                            sl.state = 2;
+                            scanCollapsedType.erase(key);
+                        } else if (sl.state == 0) {
+                            sl.state = 1; sl.singleType = T;
+                        }
+                    } else {
+                        if (sl.state == 2) scanCollapsedType[key] = T;  // 并集尚未被读即被覆盖：坍缩为单类型格
+                        sl.state = 1; sl.singleType = T;
+                    }
+                    sl.mayNone = (T == "none");
+                };
+                const auto scanAssignUnknown = [&](ScanEnv& env, const std::string& key) {
+                    if (key.empty()) return;
+                    scanTouch(key);
+                    ScanSlot& sl = env[key];
+                    sl.state = 3; sl.mayNone = true; sl.singleType.clear();
+                    scanCollapsedType.erase(key);
+                };
+                const auto scanJoin = [](const ScanEnv& a, const ScanEnv& b) {
+                    ScanEnv r = a;
+                    for (const auto& kv : b) {
+                        const auto it = r.find(kv.first);
+                        if (it == r.end()) { r.emplace(kv.first, kv.second); continue; }
+                        ScanSlot& x = it->second;
+                        const ScanSlot& y = kv.second;
+                        x.mayNone = x.mayNone || y.mayNone;
+                        if (x.state == 3 || y.state == 3) { x.state = 3; x.singleType.clear(); }
+                        else if (x.state == y.state && (x.state != 1 || x.singleType == y.singleType)) { /* 同态保持 */ }
+                        else { x.state = 2; x.singleType.clear(); }
+                    }
+                    return r;
+                };
+                const std::function<void(const ParsedFile&, int, int, ScanEnv&, bool, std::set<int>&)> scanWalkExpr =
+                    [&](const ParsedFile& pf2, int fid, int idx, ScanEnv& env, bool conditional, std::set<int>& seen) {
+                    if (idx < 0 || idx >= (int)pf2.exprs.size() || !seen.insert(idx).second) return;
+                    const Expr& e = pf2.exprs[(size_t)idx];
+                    const auto normOf = [&](const Expr& ex) {
+                        std::vector<std::string> ts;
+                        for (const std::string& t : ex.typeSet) {
+                            const std::string nt = normalizeTypeName(t);
+                            if (std::find(ts.begin(), ts.end(), nt) == ts.end()) ts.push_back(nt);
+                        }
+                        return ts;
+                    };
+                    if (e.kind == ExprKind::Assign && e.b >= 0 && e.a >= 0) {
+                        scanWalkExpr(pf2, fid, e.b, env, conditional, seen);
+                        const Expr& tgt = pf2.exprs[(size_t)e.a];
+                        if (tgt.kind == ExprKind::Name) {
+                            const auto dk = resolveName(tgt, fid);
+                            if (!dk.second.empty())
+                                scanAssignTypes(env, dk.second, normOf(pf2.exprs[(size_t)e.b]), conditional);
+                        } else if (tgt.kind == ExprKind::DotIndex) {
+                            scanWalkExpr(pf2, fid, e.a, env, conditional, seen);
+                            const auto dk = resolveName(tgt, fid);
+                            if (!dk.second.empty()) scanAssignUnknown(env, dk.second);
+                        } else {
+                            scanWalkExpr(pf2, fid, e.a, env, conditional, seen);
+                            if (tgt.kind == ExprKind::Index && tgt.a >= 0 &&
+                                pf2.exprs[(size_t)tgt.a].kind == ExprKind::Name) {
+                                const auto dk = resolveName(pf2.exprs[(size_t)tgt.a], fid);
+                                if (!dk.second.empty()) scanAssignUnknown(env, dk.second);
+                            }
+                        }
+                        return;
+                    }
+                    if (e.kind == ExprKind::ArrowSeg) {
+                        if (e.b >= 0) scanWalkExpr(pf2, fid, e.b, env, conditional, seen);
+                        if (e.a >= 0 && pf2.exprs[(size_t)e.a].kind == ExprKind::Name) {
+                            const auto dk = resolveName(pf2.exprs[(size_t)e.a], fid);
+                            if (!dk.second.empty()) scanAssignUnknown(env, dk.second);
+                        } else if (e.a >= 0) scanWalkExpr(pf2, fid, e.a, env, conditional, seen);
+                        for (const int ai : e.args) scanWalkExpr(pf2, fid, ai, env, conditional, seen);
+                        return;
+                    }
+                    if (e.kind == ExprKind::Call) {
+                        for (const int ai : e.args) scanWalkExpr(pf2, fid, ai, env, conditional, seen);
+                        if (e.callSite >= 0 && e.callSite < (int)pf2.calls.size()) {
+                            const CallSite& cs = pf2.calls[(size_t)e.callSite];
+                            if (cs.targetFunc >= 0 && cs.targetFile >= 0) {
+                                const FunctionDecl& fnT = functionAt(*sys, cs.targetFile, cs.targetFunc);
+                                for (size_t j = 0; j < e.args.size(); ++j) {
+                                    const int pi = j < e.callArgParams.size() ? e.callArgParams[j] : -1;
+                                    if (pi >= 0 && pi < (int)fnT.params.size() && fnT.params[(size_t)pi].output &&
+                                        e.args[j] >= 0 && e.args[j] < (int)pf2.exprs.size() &&
+                                        pf2.exprs[(size_t)e.args[j]].kind == ExprKind::Name) {
+                                        const auto dk = resolveName(pf2.exprs[(size_t)e.args[j]], fid);
+                                        if (!dk.second.empty()) scanAssignUnknown(env, dk.second);
+                                    }
+                                }
+                            }
+                        }
+                        return;
+                    }
+                    if ((e.kind == ExprKind::Name || e.kind == ExprKind::DotIndex) && !e.bindModule && !e.bindFuncOnly &&
+                        (isLocalish(e.bindKind) || e.bindKind == VarBinding::BlockGlobal ||
+                         e.bindKind == VarBinding::TrueGlobal || e.bindKind == VarBinding::PrivateGlobal)) {
+                        const auto rk = resolveName(e, fid);
+                        if (!rk.second.empty()) scanRead(env, rk.second);
+                    }
+                    if (e.a >= 0) scanWalkExpr(pf2, fid, e.a, env, conditional, seen);
+                    if (e.b >= 0) scanWalkExpr(pf2, fid, e.b, env, conditional, seen);
+                    for (const int ai : e.args) scanWalkExpr(pf2, fid, ai, env, conditional, seen);
+                };
+                std::function<int(const ParsedFile&, int, int, ScanEnv&, bool)> scanProcessStmt;
+                std::function<void(const ParsedFile&, int, int, int, ScanEnv&, bool,
+                                         const std::vector<std::pair<int, int>>*)> scanWalkRange;
+                const auto scanVarEvent = [&](const ParsedFile& pf2, int fid, const VarStmt& vs,
+                                              ScanEnv& env, bool conditional, std::set<int>& seen) {
+                    const auto dst = dstOfVar(vs, fid);
+                    std::vector<std::string> types;
+                    bool known = true;
+                    if (vs.clearValue) types = {"none"};
+                    else if (vs.valueKind == VarValueKind::Expr && vs.exprIndex >= 0 &&
+                             vs.exprIndex < (int)pf2.exprs.size()) {
+                        scanWalkExpr(pf2, fid, vs.exprIndex, env, conditional, seen);
+                        for (const std::string& t : pf2.exprs[(size_t)vs.exprIndex].typeSet) {
+                            const std::string nt = normalizeTypeName(t);
+                            if (std::find(types.begin(), types.end(), nt) == types.end()) types.push_back(nt);
+                        }
+                    } else if (vs.valueKind == VarValueKind::ImplicitNone) types = {"none"};
+                    else if (vs.valueKind == VarValueKind::BasicLit ||
+                             vs.valueKind == VarValueKind::TrueLit || vs.valueKind == VarValueKind::FalseLit ||
+                             vs.valueKind == VarValueKind::NoneLit)
+                        types = {basicTypeOfVar(vs)};
+                    else known = false;
+                    if (!dst.second.empty()) {
+                        if (known && types.size() == 1)
+                            scanAssignTypes(env, dst.second, types, conditional);
+                        else
+                            scanAssignUnknown(env, dst.second);
+                    }
+                };
+                scanProcessStmt = [&](const ParsedFile& pf2, int fid, int i, ScanEnv& env, bool conditional) -> int {
+                    const Stmt& s = pf2.stmts[(size_t)i];
+                    std::set<int> seen;
+                    const auto walkIdx = [&](int ei) {
+                        if (ei >= 0) scanWalkExpr(pf2, fid, ei, env, conditional, seen);
+                    };
+                    switch (s.kind) {
+                        case StmtKind::IfStmt: {
+                            walkIdx(s.cond);
+                            if (s.initBegin >= 0 && s.initEnd > s.initBegin)
+                                scanWalkRange(pf2, fid, s.initBegin, s.initEnd, env, conditional, nullptr);
+                            ScanEnv envT = env, envE = env;
+                            if (s.thenBegin >= 0 && s.thenEnd > s.thenBegin)
+                                scanWalkRange(pf2, fid, s.thenBegin, s.thenEnd, envT, true, nullptr);
+                            if (s.elseBegin >= 0 && s.elseEnd > s.elseBegin)
+                                scanWalkRange(pf2, fid, s.elseBegin, s.elseEnd, envE, true, nullptr);
+                            env = scanJoin(envT, envE);
+                            return stmtSpanEnd(pf2.stmts, i);
+                        }
+                        case StmtKind::WhileStmt: {
+                            walkIdx(s.cond);
+                            for (const int ri : s.rangeEnds) walkIdx(ri);
+                            if (s.rangeVarExpr >= 0 && s.rangeVarExpr < (int)pf2.exprs.size()) {
+                                const auto dk = resolveName(pf2.exprs[(size_t)s.rangeVarExpr], fid);
+                                if (!dk.second.empty()) scanAssignUnknown(env, dk.second);
+                            }
+                            if (s.initBegin >= 0 && s.initEnd > s.initBegin)
+                                scanWalkRange(pf2, fid, s.initBegin, s.initEnd, env, conditional, nullptr);
+                            if (s.thenBegin >= 0 && s.thenEnd > s.thenBegin) {
+                                ScanEnv envB = env;
+                                scanWalkRange(pf2, fid, s.thenBegin, s.thenEnd, envB, true, nullptr);
+                                ScanEnv joined = scanJoin(env, envB);
+                                ScanEnv envB2 = joined;  // 第二轮：补读“上一轮写入、本轮读到”的污点（none/并集读观察）
+                                scanWalkRange(pf2, fid, s.thenBegin, s.thenEnd, envB2, true, nullptr);
+                                env = joined;
+                            }
+                            return stmtSpanEnd(pf2.stmts, i);
+                        }
+                        case StmtKind::SwitchStmt: {
+                            walkIdx(s.expr);
+                            ScanEnv joined = env;
+                            for (const SwitchCase& cs : s.cases) {
+                                for (const int ei : cs.exprs) walkIdx(ei);
+                                ScanEnv envC = env;
+                                if (cs.begin >= 0 && cs.end > cs.begin)
+                                    scanWalkRange(pf2, fid, cs.begin, cs.end, envC, true, nullptr);
+                                joined = scanJoin(joined, envC);
+                            }
+                            env = joined;
+                            return stmtSpanEnd(pf2.stmts, i);
+                        }
+                        case StmtKind::VarDeclStmt:
+                        case StmtKind::UniqueStmt: {
+                            if (s.varIndex >= 0 && s.varIndex < (int)pf2.variables.size())
+                                scanVarEvent(pf2, fid, pf2.variables[(size_t)s.varIndex], env, conditional, seen);
+                            break;
+                        }
+                        case StmtKind::DestructureStmt: {
+                            walkIdx(s.expr);
+                            for (const int tn : s.destructureNames)
+                                if (tn >= 0 && tn < (int)pf2.exprs.size()) {
+                                    const auto dk = resolveName(pf2.exprs[(size_t)tn], fid);
+                                    if (!dk.second.empty()) scanAssignUnknown(env, dk.second);
+                                }
+                            break;
+                        }
+                        case StmtKind::DeleteStmt:
+                            scanTaintedFuncs.insert(scanCurTouch);
+                            break;
+                        case StmtKind::BindStmt:
+                            walkIdx(s.expr);
+                            scanTaintedFuncs.insert(scanCurTouch);
+                            break;
+                        default:
+                            walkIdx(s.expr);
+                            break;
+                    }
+                    return i + 1;
+                };
+                scanWalkRange = [&](const ParsedFile& pf2, int fid, int begin, int end, ScanEnv& env, bool conditional,
+                                    const std::vector<std::pair<int, int>>* skipRanges) {
+                    for (int i = begin; i < end; ) {
+                        if (skipRanges) {
+                            bool skipped = false;
+                            for (const auto& r : *skipRanges)
+                                if (i >= r.first && i < r.second) { i = r.second; skipped = true; break; }
+                            if (skipped) continue;
+                        }
+                        if (i < 0 || i >= (int)pf2.stmts.size()) break;
+                        i = scanProcessStmt(pf2, fid, i, env, conditional);
+                    }
+                };
+                for (int fid = 0; fid < filePathsSize(); ++fid) {
+                    const ParsedFile& pf2 = sys->file(sys->filePaths()[(size_t)fid]).parsed;
+                    // 顶层执行序与发射一致：语句/未覆盖变量记录/裸调用按 (块优先级, 源码位置) 合并事件走
+                    std::vector<char> coveredStmt(pf2.stmts.size(), 0);
+                    const auto coverRange = [&](int b, int e) {
+                        if (b < 0) return;
+                        for (int i2 = b; i2 < e && i2 < (int)coveredStmt.size(); ++i2) coveredStmt[(size_t)i2] = 1;
+                    };
+                    std::set<int> coveredVars2, coveredCalls2;
+                    for (const Stmt& s : pf2.stmts) {
+                        coverRange(s.initBegin, s.initEnd);
+                        coverRange(s.thenBegin, s.thenEnd);
+                        coverRange(s.elseBegin, s.elseEnd);
+                        for (const SwitchCase& c : s.cases) coverRange(c.begin, c.end);
+                        if ((s.kind == StmtKind::VarDeclStmt || s.kind == StmtKind::UniqueStmt) && s.varIndex >= 0)
+                            coveredVars2.insert(s.varIndex);
+                    }
+                    for (const Expr& e : pf2.exprs)
+                        if (e.callSite >= 0) coveredCalls2.insert(e.callSite);
+                    struct TopEv2 { double prio; int line, col, kind, idx, seq; };
+                    std::vector<TopEv2> events;
+                    int seq = 0;
+                    const auto prioOf = [&](int blockId) {
+                        const auto it = pf2.blockPrios.find(blockId);
+                        return it == pf2.blockPrios.end() ? 1e100 : it->second;
+                    };
+                    for (int ci = 0; ci < (int)pf2.calls.size(); ++ci) {
+                        const CallSite& call = pf2.calls[(size_t)ci];
+                        if (call.enclosingFunc >= 0 || coveredCalls2.count(ci)) continue;
+                        if (call.targetFunc < 0 && call.exprIndex < 0) continue;
+                        events.push_back({prioOf(call.blockId), call.location.line, call.location.col, 1, ci, seq++});
+                    }
+                    for (int vi = 0; vi < (int)pf2.variables.size(); ++vi) {
+                        const VarStmt& vs = pf2.variables[(size_t)vi];
+                        if (vs.enclosingFunc >= 0 || vs.binding == VarBinding::Unresolved) continue;
+                        if (coveredVars2.count(vi)) continue;
+                        if (vs.form == VarForm::ImportBind && vs.binding != VarBinding::TrueGlobal &&
+                            !(vs.valueKind != VarValueKind::NoneLit && vs.binding == VarBinding::BlockGlobal)) continue;
+                        events.push_back({prioOf(vs.blockId), vs.location.line, vs.location.col, 2, vi, seq++});
+                    }
+                    for (int si = 0; si < (int)pf2.stmts.size(); ++si) {
+                        const Stmt& s = pf2.stmts[(size_t)si];
+                        if (s.enclosingFunc >= 0 || coveredStmt[(size_t)si]) continue;
+                        events.push_back({prioOf(s.blockId), s.location.line, s.location.col, 0, si, seq++});
+                    }
+                    std::stable_sort(events.begin(), events.end(), [](const TopEv2& a, const TopEv2& b) {
+                        if (a.prio != b.prio) return a.prio < b.prio;
+                        if (a.line != b.line) return a.line < b.line;
+                        if (a.col != b.col) return a.col < b.col;
+                        return a.seq < b.seq;
+                    });
+                    scanCurTouch = ((long long)fid << 20);
+                    ScanEnv envTop;
+                    for (const TopEv2& ev : events) {
+                        if (ev.kind == 0) {
+                            if (ev.idx >= 0 && ev.idx < (int)pf2.stmts.size())
+                                (void)scanProcessStmt(pf2, fid, ev.idx, envTop, false);
+                        } else if (ev.kind == 1) {
+                            const CallSite& call = pf2.calls[(size_t)ev.idx];
+                            if (call.exprIndex >= 0) {
+                                std::set<int> seen;
+                                scanWalkExpr(pf2, fid, call.exprIndex, envTop, false, seen);
+                            }
+                        } else {
+                            std::set<int> seen;
+                            scanVarEvent(pf2, fid, pf2.variables[(size_t)ev.idx], envTop, false, seen);
+                        }
+                    }
+                    for (int fi = 0; fi < (int)pf2.functions.size(); ++fi) {
+                        const FunctionDecl& fn = pf2.functions[(size_t)fi];
+                        if (fn.bodyBegin < 0 || fn.bodyEnd <= fn.bodyBegin) continue;
+                        scanCurTouch = ((long long)fid << 20) | (unsigned int)(fi + 1);
+                        ScanEnv envFn;
+                        scanWalkRange(pf2, fid, fn.bodyBegin, fn.bodyEnd, envFn, false, nullptr);
+                    }
+                }
+                const auto adjustInfo = [&](const std::string& key, const Acc& a, CellInfo ci, bool isParamSlot) -> CellInfo {
+                    if (isParamSlot) {
+                        if (ci.kind == CellKind::UnionCompact) ci = CellInfo{};
+                        return ci;
+                    }
+                    if (a.bad || !a.hasAssign) return ci;
+                    const auto tit = scanTouched.find(key);
+                    if (tit == scanTouched.end() || tit->second.size() != 1) return ci;
+                    if (scanTaintedFuncs.count(*tit->second.begin())) return ci;
+                    const auto colIt = scanCollapsedType.find(key);
+                    if (colIt != scanCollapsedType.end()) {
+                        const std::string& ft = colIt->second;
+                        if (ft == "string") {
+                            if (!a.strInlineBad && a.inlineLen > 0) {
+                                CellInfo r = infoForType("string");
+                                r.inlineLen = a.inlineLen;
+                                return r;
+                            }
+                            return ci;
+                        }
+                        if (isPlainNativeType(ft)) return infoForType(ft);
+                        return ci;
+                    }
+                    if (ci.kind != CellKind::Dyn) return ci;
+                    {   // 实型只有 string 且 none 从不被读观察：字符串内联格（按最大赋值长度定型）
+                        std::set<std::string> real;
+                        for (const std::string& t : a.types) {
+                            const std::string nt = normalizeTypeName(t);
+                            if (nt != "none") real.insert(nt);
+                        }
+                        if (real.size() == 1 && *real.begin() == "string" && !a.strInlineBad && a.inlineLen > 0 &&
+                            !scanNoneObs[key]) {
+                            CellInfo r = infoForType("string");
+                            r.inlineLen = a.inlineLen;
+                            return r;
+                        }
+                    }
+                    if (a.shapes.empty()) {  // 紧凑并集：最大成员载荷 + 1B tag
+                        long long payload = 0;
+                        std::set<std::string> members;
+                        bool ok = true, hasStr = false;
+                        for (const std::string& t : a.types) {
+                            const std::string nt = normalizeTypeName(t);
+                            members.insert(nt);
+                            if (nt == "none") {}
+                            else if (nt == "string") {
+                                hasStr = true;
+                                if (a.strInlineBad || a.inlineLen < 0) ok = false;
+                                else payload = std::max(payload, a.inlineLen);
+                            } else {
+                                const TypeParseInfo tp = parseTypeLite(nt);
+                                if (tp.cat == "int" && tp.bits == 64 && !tp.big) payload = std::max(payload, 8LL);
+                                else if (tp.cat == "float" && tp.bits == 64) payload = std::max(payload, 8LL);
+                                else ok = false;
+                            }
+                        }
+                        (void)hasStr;
+                        if (ok && members.size() >= 2 && payload > 0) {
+                            CellInfo r;
+                            r.kind = CellKind::UnionCompact;
+                            r.inlineLen = payload;
+                            for (const std::string& m : members) {
+                                if (!r.unionTypes.empty()) r.unionTypes += ",";
+                                r.unionTypes += m;
+                            }
+                            return r;
+                        }
+                    }
+                    return ci;
+                };
+                const auto isParamSlotKey = [&](const std::string& key) {
+                    int f1 = -1, e1 = -1, s1 = -1;
+                    if (std::sscanf(key.c_str(), "%d:%d:%d", &f1, &e1, &s1) != 3) return false;
+                    if (f1 < 0 || f1 >= filePathsSize() || e1 < 0 || s1 < 0) return false;
+                    const ParsedFile& pf2 = sys->file(sys->filePaths()[(size_t)f1]).parsed;
+                    if (e1 >= (int)pf2.functions.size()) return false;
+                    return s1 < (int)pf2.functions[(size_t)e1].params.size();
+                };
+                for (const auto& kv : cells) cellInfoBySym[kv.first] = adjustInfo(kv.first, kv.second, promote(kv.second), false);
                 for (const auto& kv : slots) {
-                    CellInfo ci = promote(kv.second);
+                    CellInfo ci = adjustInfo(kv.first, kv.second, promote(kv.second), isParamSlotKey(kv.first));
                     if (paramIn.count(kv.first)) ci.nulTerm = false;  // 输入参数借入调用方缓冲，不带终止符
                     slotInfoByKey[kv.first] = ci;
                 }
@@ -4420,12 +5080,14 @@ apply:
                             if (fn.params[(size_t)pi].output) {
                                 const auto it = slots.find(slotKeyOf(fid, fi, pi));
                                 CellInfo ci = it == slots.end() ? CellInfo{} : promote(it->second);
+                                if (ci.kind == CellKind::UnionCompact) ci = CellInfo{};
                                 sig.outKinds[(size_t)pi] = ci.kind;
                                 sig.outTypes[(size_t)pi] = ci.typeName;
                                 sig.outShapes[(size_t)pi] = ci.shape;
                             } else {
                                 const auto it = paramIn.find(slotKeyOf(fid, fi, pi));
                                 CellInfo ci = it == paramIn.end() ? CellInfo{} : promote(it->second);
+                                if (ci.kind == CellKind::UnionCompact) ci = CellInfo{};
                                 sig.inKinds[(size_t)pi] = ci.kind;
                                 sig.inTypes[(size_t)pi] = ci.typeName;
                                 sig.inShapes[(size_t)pi] = ci.shape;
