@@ -27,7 +27,8 @@ namespace rp::modules {
             hash = fnvMix(hash, ":");
             number.clear(); appendUint(number, (uint64_t)(uint8_t)stmt.valueKind); hash = fnvMix(hash, number);
             hash = fnvMix(hash, stmt.exported ? ":1:" : ":0:");
-            number.clear(); appendUint(number, (uint64_t)((stmt.colonEq ? 1u : 0u) | (stmt.shared ? 2u : 0u) | (stmt.importGlobal ? 4u : 0u) | (stmt.nameImplicit ? 8u : 0u))); hash = fnvMix(hash, number);
+            number.clear(); appendUint(number, (uint64_t)((stmt.colonEq ? 1u : 0u) | (stmt.shared ? 2u : 0u) | (stmt.importGlobal ? 4u : 0u) | (stmt.nameImplicit ? 8u : 0u) |
+             (stmt.unsafe ? 16u : 0u) | (stmt.unique ? 32u : 0u) | (stmt.heap ? 64u : 0u) | (stmt.weak ? 128u : 0u))); hash = fnvMix(hash, number);
             hash = fnvMix(hash, ":");
             hash = fnvMix(hash, ":");
             for (size_t pi = 0; pi < stmt.lhsParts.size(); ++pi) {  // 逐段混合与 joinParts 整串混合字节流逐字一致，免每语句两次拼串分配
@@ -982,6 +983,33 @@ namespace rp::modules {
                                 }
                                 break;
                             case VarForm::Assign:
+                                if (stmt.weak && stmt.valueKind == VarValueKind::Ref && !stmt.valueParts.empty() &&
+                                    stmt.valueBinding != VarBinding::Unresolved) {
+                                    // weak 弱引用：绑定层直接别名到目标格（同槽/同全局格），读写穿透、删源后读 none。
+                                    const std::string& rname = stmt.valueParts[0];
+                                    const auto rit = st.find(rname);
+                                    if (stmt.valueBinding == VarBinding::BlockGlobal || stmt.valueBinding == VarBinding::TrueGlobal) {
+                                        CellRef tref{stmt.valueBinding, stmt.valueCellFile, stmt.valueCellBlock,
+                                                     stmt.valueScope, stmt.valueCellName};
+                                        setOuterCells(stmt.binding, stmt.cellScope, stmt.cellFile, stmt.cellBlock,
+                                                      stmt.cellName, stmt.importRec, tref, stmt.valueImportRec);
+                                        st[name] = (rit != st.end() && rit->second.kind != VarBinding::Unresolved)
+                                            ? rit->second
+                                            : NameState{stmt.valueBinding, stmt.valueImportRec, tref, -1, -1, false, -1};
+                                    } else {
+                                        stmt.binding = stmt.valueBinding;
+                                        stmt.slot = stmt.valueSlot;
+                                        stmt.ownerFunc = stmt.valueOwnerFunc >= 0 ? stmt.valueOwnerFunc : fi;
+                                        if (stmt.binding == VarBinding::PrivateGlobal) {
+                                            stmt.cellName = !stmt.valueCellName.empty() ? stmt.valueCellName : rname;
+                                            stmt.cellFile = fid;
+                                        }
+                                        st[name] = (rit != st.end() && rit->second.kind != VarBinding::Unresolved)
+                                            ? rit->second
+                                            : NameState{stmt.binding, -1, {}, stmtIdx, stmt.slot, false, stmt.ownerFunc};
+                                    }
+                                    break;
+                                }
                                 if (sit != st.end()) {
                                     if (sit->second.kind == VarBinding::BlockGlobal || sit->second.kind == VarBinding::TrueGlobal)
                                         setOuterCells(stmt.binding, stmt.cellScope, stmt.cellFile, stmt.cellBlock,
@@ -1468,7 +1496,26 @@ namespace rp::modules {
                             }
                             break;
                         case VarForm::Assign:
-                            if (eit != env.end() && eit->second.kind != VarBinding::Unresolved) {
+                            if (stmt.weak && stmt.valueKind == VarValueKind::Ref && !stmt.valueParts.empty() &&
+                                stmt.valueBinding != VarBinding::Unresolved) {
+                                const std::string& rname = stmt.valueParts[0];
+                                const auto rit = env.find(rname);
+                                if (stmt.valueBinding == VarBinding::BlockGlobal || stmt.valueBinding == VarBinding::TrueGlobal) {
+                                    CellRef tref{stmt.valueBinding, stmt.valueCellFile, stmt.valueCellBlock,
+                                                 stmt.valueScope, stmt.valueCellName};
+                                    setOuterCellsTop(stmt.binding, stmt.cellScope, stmt.cellFile, stmt.cellBlock,
+                                                     stmt.cellName, stmt.importRec, tref, stmt.valueImportRec);
+                                    env[name] = (rit != env.end() && rit->second.kind != VarBinding::Unresolved)
+                                        ? rit->second
+                                        : NameState{stmt.valueBinding, stmt.valueImportRec, tref, -1, -1, false, -1};
+                                } else {
+                                    stmt.binding = stmt.valueBinding;
+                                    stmt.slot = stmt.valueSlot;
+                                    env[name] = (rit != env.end() && rit->second.kind != VarBinding::Unresolved)
+                                        ? rit->second
+                                        : NameState{stmt.binding, -1, {}, stmtIdx, stmt.slot, false, -1};
+                                }
+                            } else if (eit != env.end() && eit->second.kind != VarBinding::Unresolved) {
                                 if (eit->second.kind == VarBinding::BlockGlobal || eit->second.kind == VarBinding::TrueGlobal)
                                     setOuterCellsTop(stmt.binding, stmt.cellScope, stmt.cellFile, stmt.cellBlock,
                                                      stmt.cellName, stmt.importRec, eit->second.ref, eit->second.rec);
@@ -1766,6 +1813,20 @@ namespace rp::modules {
                         break;
                     case VarForm::DeclSemi:
                     case VarForm::Assign: {
+                        if (stmt.weak && stmt.form == VarForm::Assign && stmt.valueKind == VarValueKind::Ref &&
+                            (stmt.valueBinding == VarBinding::BlockGlobal || stmt.valueBinding == VarBinding::TrueGlobal)) {
+                            // 弱名不建自己的块格：blockBound 中直接指向目标格，后续读写与目标同格。
+                            stmt.binding = stmt.valueBinding;
+                            stmt.cellScope = stmt.valueScope;
+                            stmt.cellFile = stmt.valueCellFile;
+                            stmt.cellBlock = stmt.valueCellBlock;
+                            stmt.cellName = stmt.valueCellName;
+                            stmt.importRec = stmt.valueImportRec;
+                            blockBound[stmt.blockId][name] =
+                                {{stmt.valueBinding, stmt.valueCellFile, stmt.valueCellBlock, stmt.valueScope, stmt.valueCellName},
+                                 stmt.valueImportRec};
+                            break;
+                        }
                         const auto [ref, lrec] = topLookup(stmt.blockId, scope, name, stmt.exported, stmt.location);
                         stmt.binding = ref.kind;
                         stmt.cellScope = ref.scope;

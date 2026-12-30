@@ -247,8 +247,12 @@ namespace rp::modules {
         void parseForeverStmt();
         void parseSwitchStmt();
         void parseUniqueStmt();
-        // unsafe *名[=值|;]：堆变量手动管理声明（第 8 篇规格登记；堆模型落地前只登记标记与校验）
+        // unsafe *名[=值|;]：堆变量手动管理声明（第 8 篇）
         void parseUnsafeStmt();
+        // weak *名=已有堆变量：弱引用声明（第 8 篇）
+        void parseWeakStmt();
+        // *名[=值|;]：裸 * 默认堆变量声明（是否堆变量只看左侧 *，shared 不参与）
+        void parseStarStmt();
         bool isLvalueExprIdx(int ei) const;
         // 赋值右值：; / } / 换行 / 语句起始词处结束（清空）；否则一般表达式
         int parseAssignRhs();

@@ -189,7 +189,8 @@ namespace {
                 putByte(rpmod, (unsigned char)var.form);
                 putByte(rpmod, (unsigned char)var.valueKind);
                 putByte(rpmod, (unsigned char)((var.exported ? 1 : 0) | (var.colonEq ? 2 : 0) | (var.shared ? 4 : 0) |
-                                                (var.importGlobal ? 8 : 0) | (var.nameImplicit ? 16 : 0) | (var.unsafe ? 32 : 0)));
+                                                (var.importGlobal ? 8 : 0) | (var.nameImplicit ? 16 : 0) | (var.unsafe ? 32 : 0) |
+                                                (var.heap ? 64 : 0) | (var.weak ? 128 : 0)));
                 putUvarint(rpmod, (uint64_t)var.location.line);
                 putUvarint(rpmod, (uint64_t)var.location.col);
                 putStr(rpmod, var.name);
@@ -397,7 +398,7 @@ namespace {
                         const unsigned char form = cur.byte();
                         const unsigned char vkind = cur.byte();
                         const unsigned char flags = cur.byte();
-                        if (form > 7 || vkind > 5 || (flags & ~63u) != 0) cur.ok = false;
+                        if (form > 7 || vkind > 5) cur.ok = false;
                         var.form = static_cast<VarForm>(form);
                         var.valueKind = static_cast<VarValueKind>(vkind);
                         var.exported = (flags & 1) != 0;
@@ -406,6 +407,8 @@ namespace {
                         var.importGlobal = (flags & 8) != 0;
                         var.nameImplicit = (flags & 16) != 0;
                         var.unsafe = (flags & 32) != 0;
+                        var.heap = ((flags & 64) != 0) || var.unsafe;
+                        var.weak = (flags & 128) != 0;
                         var.location = {"", cur.uvarintInt(), cur.uvarintInt()};
                         var.name = cur.str();
                         var.lhsParts = readParts();

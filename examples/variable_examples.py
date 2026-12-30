@@ -1149,4 +1149,16 @@ exe_out_case('fn-arg-readonly-alias-name', {'m.rp': 'global s=0\nadd v ↓{globa
 exe_out_case('fn-arg-readonly-alias-expr', {'m.rp': 'global s=0\nadd v ↓{global extern s\ns↑v}\nn=10\nadd(n%7)\nprint s\n'}, ['m.rp'], '3\n')
 exe_out_case('fn-arg-writeback-noalias', {'m.rp': 'add v ↓{v↑1\nprint v}\nn=5\nadd(n)\nprint n\n'}, ['m.rp'], '6\n5\n')
 
+# 堆变量只看左侧 *（08 篇）：shared 是真全局标记、不表示堆；unsafe/unique/weak 必须带 *；weak 只能引用已有堆变量
+exe_out_case('heap-bare-star', {'m.rp': '*p=1\np=5\nprint p\n'}, ['m.rp'], '5\n')
+exe_out_case('heap-bare-star-bytes', {'m.rp': '*b=bytes(1)\nb←←←100\nprint b\n'}, ['m.rp'], 'bytes([0,100])\n')
+exe_out_case('heap-unique-star', {'m.rp': 'unique *i=1\nprint i\n'}, ['m.rp'], '1\n')
+scan_case('heap-unsafe-no-star-err', {'m.rp': 'unsafe p=1\n'}, ['m.rp'], 1, 'unsafe 必须修饰堆变量')
+scan_case('heap-unique-no-star-err', {'m.rp': 'unique p=1\n'}, ['m.rp'], 1, 'unique 必须修饰堆变量')
+scan_case('heap-weak-no-star-err', {'m.rp': '*q=10\nweak p=q\n'}, ['m.rp'], 1, 'weak 必须修饰堆变量')
+scan_case('heap-weak-literal-err', {'m.rp': 'weak *p=1\n'}, ['m.rp'], 1, 'weak 是弱引用，只能引用已有的堆变量，不能用普通值初始化')
+scan_case('heap-weak-ordinary-err', {'m.rp': 'q=10\nweak *p=q\n'}, ['m.rp'], 1, 'weak 是弱引用，只能引用已有的堆变量')
+exe_out_case('heap-weak-ref-mutate', {'m.rp': '*q=10\nweak *p=q\nq=20\nprint p\n'}, ['m.rp'], '20\n')
+exe_out_case('heap-weak-delete-none', {'m.rp': '*q=10\nweak *p=q\ndelete q\nprint p\n'}, ['m.rp'], 'none\n')
+
 print(f'TOTAL {sum(results)}/{len(results)} ALL_OK={all(results)}')

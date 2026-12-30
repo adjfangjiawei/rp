@@ -93,11 +93,13 @@ namespace rp::modules {
                     parseBareExprStmt(false);
                     continue;
                 }
+                if (isWord("unique")) { parseUniqueStmt(); continue; }
+                if (isWord("unsafe")) { parseUnsafeStmt(); continue; }
+                if (isWord("weak")) { parseWeakStmt(); continue; }
+                if (isSymbol("*")) { parseStarStmt(); continue; }
                 if (parenCallAhead()) { parseBareExprStmt(false); continue; }
                 if (scanParenCall(-1)) continue;
                 if (scanBareCall(-1, false)) continue;
-                if (isWord("unique") && (isSymbol("*", 1) || isWord("unsafe", 1))) { parseUniqueStmt(); continue; }
-                if (isWord("unsafe") && (isSymbol("*", 1) || isWord("unique", 1))) { parseUnsafeStmt(); continue; }
                 if (isWord("delete") && peek(1).kind == Token::Word && peek(1).line == peek().line) { parseOneStmt(StmtCtx{}); continue; }
                 {
                     std::string hint;

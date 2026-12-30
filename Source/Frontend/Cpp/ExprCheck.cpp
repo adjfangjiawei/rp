@@ -690,9 +690,10 @@ namespace rp::modules {
                 f.dead = true; f.v.clear(); changed = true;
             }
         };
-        // 堆变量（unique/unsafe *名）格键集：代码生成中恒 Dyn 格（见 computeKinds bad 标记），
+        // 堆变量（*名，含裸 * 以及 unique/unsafe/weak 修饰形式）格键集：代码生成中恒 Dyn 格（见 computeKinds bad 标记），
         // 长度规则上豁免——运行时长度字段可读。
         std::vector<std::unordered_set<std::string>> heapKeysByFile(filePaths_.size());
+        std::unordered_set<std::string> allHeapKeys;  // 跨文件 weak 目标校验用（键内已含归属文件）
 
         const auto pfOf = [&](int fid) -> ParsedFile& { return resolvedFiles.at(filePaths_[(size_t)fid]).parsed; };
         const auto funcOf = [&](int fid, int fi) -> const FunctionDecl& { return pfOf(fid).functions[(size_t)fi]; };
@@ -2701,6 +2702,12 @@ namespace rp::modules {
             }
             if (vs.form == VarForm::ImportBind || vs.form == VarForm::ExternDecl) return;
             const std::string key = keyOfVarLhs(vs, fid);
+            if (vs.weak && vs.form == VarForm::Assign) {
+                // weak 只能引用已声明的堆变量；普通变量/未声明名都会在这里被拒（字面量已在解析层拒）。
+                const std::string vk = vs.valueKind == VarValueKind::Ref ? keyOfVarValue(vs, fid) : std::string{};
+                if (vk.empty() || !allHeapKeys.count(vk))
+                    throw Error(vs.location, "weak 是弱引用，只能引用已有的堆变量");
+            }
             // 取值事实（序列/整数/元素序列）统一计算：真全局一致保留、其余直写覆盖
             std::optional<KnownSeq> ks;
             std::optional<long long> iv;
@@ -2779,7 +2786,7 @@ namespace rp::modules {
                 if (hasElems) env.elemSeqs[key] = elems; else elemErase(env, key);
             }
             // 存入原生字符串格（单 string 型、非堆变量、非专有全局）须编译期已知长度（第 8 篇）
-            if (!key.empty() && !ks && !vs.clearValue && !vs.unique && !vs.unsafe &&
+            if (!key.empty() && !ks && !vs.clearValue && !vs.heap &&
                 vs.binding != VarBinding::PrivateGlobal &&
                 !heapKeysByFile[(size_t)fid].count(key) &&
                 vset.size() == 1 && vset[0] == "string" &&
@@ -3147,9 +3154,13 @@ namespace rp::modules {
         for (int fid2 = 0; fid2 < (int)filePaths_.size(); ++fid2) {
             const ParsedFile& pf2 = pfOf(fid2);
             for (const VarStmt& vs : pf2.variables)
-                if (vs.unique || vs.unsafe) {
+                // weak 赋值声明只是别名到目标格，不给目标格定义堆属性（目标格自身声明说了算）；weak *p; 空声明仍是自己的堆格。
+                if (vs.heap && !(vs.weak && vs.form == VarForm::Assign)) {
                     const std::string k = keyOfVarLhs(vs, fid2);
-                    if (!k.empty()) heapKeysByFile[(size_t)fid2].insert(k);
+                    if (!k.empty()) {
+                        heapKeysByFile[(size_t)fid2].insert(k);
+                        allHeapKeys.insert(k);
+                    }
                 }
         }
         tP2 = clk::now();

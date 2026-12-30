@@ -277,8 +277,10 @@ namespace rp::modules {
                 return;
             }
             if (importStartAt(0)) { parseImport(stmtFunc_); return; }
-            if (isWord("unique") && (isSymbol("*", 1) || isWord("unsafe", 1))) { parseUniqueStmt(); return; }
-            if (isWord("unsafe") && (isSymbol("*", 1) || isWord("unique", 1))) { parseUnsafeStmt(); return; }
+            if (isWord("unique")) { parseUniqueStmt(); return; }
+            if (isWord("unsafe")) { parseUnsafeStmt(); return; }
+            if (isWord("weak")) { parseWeakStmt(); return; }
+            if (isSymbol("*")) { parseStarStmt(); return; }
             if (isSymbol("{")) {
                 // 裸块语句：块内语句按当前上下文展开（归属同外层）
                 ++pos;
@@ -480,17 +482,23 @@ namespace rp::modules {
         void Parser::parseUniqueStmt() {
             const Location at = locOf(peek());
             if (isWord("unsafe", 1)) fail(at, "unique 不能和 unsafe 一起声明");
-            pos += 2;  // unique *
+            if (isWord("weak", 1)) fail(at, "unique 不能和 weak 一起声明");
+            ++pos;  // unique
+            if (!isSymbol("*")) fail(at, "unique 必须修饰堆变量");
+            ++pos;  // *
+            if (isSymbol("*")) fail(at, "* 只能写一个");
             if (!isNameAt(0)) fail(locOf(peek()), "unique 后应为变量名");
             VarStmt stmt;
             stmt.enclosingFunc = stmtFunc_;
             stmt.segment = ctxSeg();
             stmt.blockId = ctxBlock();
             stmt.location = at;
+            stmt.heap = true;
             stmt.name = std::string(take().text);
             checkNotDoc02Reserved(stmt.name, at, "变量名");
             stmt.lhsParts = {stmt.name};
             stmt.unique = true;
+            if (isSymbol(".") || isSymbol("[")) fail(at, "* 只能修饰变量名");
             if (isSymbol("=")) {
                 ++pos;
                 stmt.form = VarForm::Assign;
@@ -513,17 +521,98 @@ namespace rp::modules {
         void Parser::parseUnsafeStmt() {
             const Location at = locOf(peek());
             if (isWord("unique", 1)) fail(at, "unique 不能和 unsafe 一起声明");
-            pos += 2;  // unsafe *
+            ++pos;  // unsafe
+            if (!isSymbol("*")) fail(at, "unsafe 必须修饰堆变量");
+            ++pos;  // *
+            if (isSymbol("*")) fail(at, "* 只能写一个");
             if (!isNameAt(0)) fail(locOf(peek()), "unsafe 后应为变量名");
             VarStmt stmt;
             stmt.enclosingFunc = stmtFunc_;
             stmt.segment = ctxSeg();
             stmt.blockId = ctxBlock();
             stmt.location = at;
+            stmt.heap = true;
             stmt.name = std::string(take().text);
             checkNotDoc02Reserved(stmt.name, at, "变量名");
             stmt.lhsParts = {stmt.name};
             stmt.unsafe = true;
+            if (isSymbol(".") || isSymbol("[")) fail(at, "* 只能修饰变量名");
+            if (isSymbol("=")) {
+                ++pos;
+                stmt.form = VarForm::Assign;
+                parseVarValue(stmt);
+            } else {
+                stmt.form = VarForm::DeclSemi;
+                if (isSymbol(";")) ++pos;
+            }
+            out.variables.push_back(std::move(stmt));
+            Stmt st;
+            st.kind = StmtKind::VarDeclStmt;
+            st.location = at;
+            st.segment = ctxSeg();
+            st.blockId = ctxBlock();
+            st.enclosingFunc = stmtFunc_;
+            st.varIndex = (int)out.variables.size() - 1;
+            out.stmts.push_back(std::move(st));
+        }
+
+        void Parser::parseWeakStmt() {
+            const Location at = locOf(peek());
+            if (isWord("unique", 1)) fail(at, "unique 不能和 weak 一起声明");
+            ++pos;  // weak
+            if (!isSymbol("*")) fail(at, "weak 必须修饰堆变量");
+            ++pos;  // *
+            if (isSymbol("*")) fail(at, "* 只能写一个");
+            if (!isNameAt(0)) fail(locOf(peek()), "weak 后应为变量名");
+            VarStmt stmt;
+            stmt.enclosingFunc = stmtFunc_;
+            stmt.segment = ctxSeg();
+            stmt.blockId = ctxBlock();
+            stmt.location = at;
+            stmt.heap = true;
+            stmt.name = std::string(take().text);
+            checkNotDoc02Reserved(stmt.name, at, "变量名");
+            stmt.lhsParts = {stmt.name};
+            stmt.weak = true;
+            if (isSymbol(".") || isSymbol("[")) fail(at, "* 只能修饰变量名");
+            if (isSymbol("=")) {
+                ++pos;
+                stmt.form = VarForm::Assign;
+                parseVarValue(stmt);
+                // weak 是弱引用：只能指向已有的堆变量，不能用普通值自己建单元（如 weak *p=1）。
+                if (stmt.valueKind != VarValueKind::Ref || stmt.valueParts.size() != 1)
+                    fail(at, "weak 是弱引用，只能引用已有的堆变量，不能用普通值初始化");
+            } else {
+                stmt.form = VarForm::DeclSemi;
+                if (isSymbol(";")) ++pos;
+            }
+            out.variables.push_back(std::move(stmt));
+            Stmt st;
+            st.kind = StmtKind::VarDeclStmt;
+            st.location = at;
+            st.segment = ctxSeg();
+            st.blockId = ctxBlock();
+            st.enclosingFunc = stmtFunc_;
+            st.varIndex = (int)out.variables.size() - 1;
+            out.stmts.push_back(std::move(st));
+        }
+
+        // 裸 *名[=值|;]：默认（自动管理）堆变量声明。是否堆变量只看左侧 *；shared 是真全局标记，不在此设置。
+        void Parser::parseStarStmt() {
+            const Location at = locOf(peek());
+            ++pos;  // *
+            if (isSymbol("*")) fail(at, "* 只能写一个");
+            if (!isNameAt(0)) fail(locOf(peek()), "* 后应为变量名");
+            VarStmt stmt;
+            stmt.enclosingFunc = stmtFunc_;
+            stmt.segment = ctxSeg();
+            stmt.blockId = ctxBlock();
+            stmt.location = at;
+            stmt.heap = true;
+            stmt.name = std::string(take().text);
+            checkNotDoc02Reserved(stmt.name, at, "变量名");
+            stmt.lhsParts = {stmt.name};
+            if (isSymbol(".") || isSymbol("[")) fail(at, "* 只能修饰变量名");
             if (isSymbol("=")) {
                 ++pos;
                 stmt.form = VarForm::Assign;

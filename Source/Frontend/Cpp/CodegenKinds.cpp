@@ -474,7 +474,7 @@ namespace rp::cli {
                     if (!a) continue;
                     if (!vs.name.empty())
                         nameKeys[std::to_string(fid) + "|" + vs.name].push_back(dst);
-                    if (vs.unique || vs.unsafe) a->bad = true;
+                    if (vs.heap) a->bad = true;  // 是否堆变量只看左侧 *（heap），不看 shared/unique/unsafe
                     if (vs.binding == VarBinding::PrivateGlobal && vs.enclosingFunc >= 0 &&
                         keysFor(fid, vs.enclosingFunc).size() > 1)
                         a->bad = true;
