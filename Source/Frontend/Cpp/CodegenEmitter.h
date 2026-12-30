@@ -205,6 +205,7 @@ namespace rp::cli {
         using rp::modules::parseTypeName;
 
         class ScanState;
+        class KnownState;
 
         struct Emitter {
             const System* sys = nullptr;
@@ -459,6 +460,11 @@ namespace rp::cli {
             void kindsKnownContent(std::map<std::string, Acc>& cells, std::map<std::string, Acc>& slots, std::map<std::string, Acc>& paramIn,
                                      std::map<std::string, std::vector<std::pair<bool, std::string>>>& nameKeys, std::set<std::pair<bool, std::string>>& indexBases,
                                      std::vector<Edge>& edges);
+            void kindsKnownContentFile(KnownState& ks, std::map<std::string, Acc>& cells, std::map<std::string, Acc>& slots,
+                                       std::map<std::string, Acc>& paramIn,
+                                       std::map<std::string, std::vector<std::pair<bool, std::string>>>& nameKeys,
+                                       std::set<std::pair<bool, std::string>>& indexBases,
+                                       std::vector<Edge>& edges, int fid);
             void kindsScanAndStamp(std::map<std::string, Acc>& cells, std::map<std::string, Acc>& slots, std::map<std::string, Acc>& paramIn);
             void kindsScanRunAll(ScanState& st);
             CellInfo kindsAdjustInfo(ScanState& st, const std::string& key, const Acc& a, CellInfo ci, bool isParamSlot);
