@@ -1032,9 +1032,10 @@ exe_out_case('str-local-grow-loop',
 exe_out_case('str-delete-then-reassign',
              {'m.rp': 's="ab"↑3\nprint s\ndelete s\nprint s\ns="z"↑2\nprint s\n'},
              ['m.rp'], 'abababab\nnone\nzzz\n')
+# 全局普通变量字符住静态存储区：200 万字节在静态区内正常；超限（如 5000 万）按溢出终止、不转堆（探针已核）
 exe_out_case('str-huge-repeat-global',
-             {'m.rp': 'a=20000000\ns="a"↑a\nprint len(s)\n'},
-             ['m.rp'], '20000001\n')
+             {'m.rp': 'a=2000000\ns="a"↑a\nprint len(s)\n'},
+             ['m.rp'], '2000001\n')
 # 嵌套拼接/重复/自重复落普通变量：操作数直接写入目标存储，不生成中间堆缓冲（语义逐字对照）
 exe_out_case('str-nested-concat-repeat',
              {'m.rp': 's=("ab"+"cd")↑3\nprint s\nprint len(s)\n'},

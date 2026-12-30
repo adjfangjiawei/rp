@@ -3073,9 +3073,9 @@ apply:
                 block(Ldone);
             }
             void emitStrDecrefSlot(const std::string& ptr) { emitStrDecrefVal(loadFrom(ptr)); }
-            // 普通变量格的自有字符存储：局部槽在帧内（alloca），全局格在进程级存储（malloc 保留）。
-            // 存于此的字符串值以字段 2==2 标记；容量只增，空间不足时倍增扩容，全局扩容释放旧块，
-            // 局部旧块随帧回收。定位不到存储的格（临时格/select 格/输出形参格）走既有路径原样。
+            // 普通变量格的自有字符存储：局部槽在帧内（alloca），全局格在静态存储区（静态 arena bump，超限终止），与 C++ 内存模型一致（局部栈上、全局静态区、* 堆变量在堆）。
+            // 存于此的字符串值以字段 2==2 标记；容量只增，空间不足时倍增扩容，
+            // 全局旧块留在静态区（bump 不回收）、局部旧块随帧回收。定位不到存储的格（临时格/select 格/输出形参格）走既有路径原样。
             struct Comp { std::string buf, cap; bool local = false; };
             void ensureCompanionFor(const std::string& sym) {
                 const bool owned = ownCellSyms.count(sym) != 0;
@@ -3083,6 +3083,13 @@ apply:
                     pending += "@" + sym + "$sb = " + (owned ? "global ptr null\n" : "external global ptr\n");
                 if (declaredSyms.insert(sym + "$sc").second)
                     pending += "@" + sym + "$sc = " + (owned ? "global i64 0\n" : "external global i64\n");
+                // 普通全局/块变量字符存储的静态存储区：全局变量位置与 C++ 内存模型一致在静态区，
+                // 不走堆。linkonce_odr 使多翻译单元合并为一份 8MiB 静态 arena（与默认栈上限同量级）；
+                // bump 分配超限即写空指针终止（与栈溢出同效果），绝不 malloc 转堆继续跑。
+                if (declaredSyms.insert("rpArena$mem").second)
+                    pending += "@rpArena$mem = linkonce_odr global [8388608 x i8] zeroinitializer, align 16\n";
+                if (declaredSyms.insert("rpArena$off").second)
+                    pending += "@rpArena$off = linkonce_odr global i64 0, align 8\n";
             }
             bool compOf(const std::string& ptr, Comp& c) {
                 if (!ptr.empty() && ptr[0] == '@') {
@@ -3119,13 +3126,25 @@ apply:
                 line(small + " = icmp ult i64 " + nc0 + ", 16");
                 line(ncap + " = select i1 " + small + ", i64 16, i64 " + nc0);
                 const std::string nb = fresh();
+                std::string growPred = Lgrow;
                 if (c.local) {
                     line(nb + " = alloca i8, i64 " + ncap);
                 } else {
-                    line(nb + " = call ptr @malloc(i64 " + ncap + ")");
-                    const std::string old = fresh();
-                    line(old + " = load ptr, ptr " + c.buf);
-                    line("call void @free(ptr " + old + ")");
+                    // 静态存储区 bump 分配（全局普通变量）；原子推进偏移，超限写空终止。
+                    const std::string a1 = fresh(), nal = fresh(), offOld = fresh(), offNew = fresh(), ovf = fresh();
+                    const std::string Lok = freshLabel(), Ltrap = freshLabel();
+                    line(a1 + " = add i64 " + ncap + ", 15");
+                    line(nal + " = and i64 " + a1 + ", -16");
+                    line(offOld + " = atomicrmw add ptr @rpArena$off, i64 " + nal + " seq_cst, align 8");
+                    line(offNew + " = add i64 " + offOld + ", " + nal);
+                    line(ovf + " = icmp ugt i64 " + offNew + ", 8388608");
+                    brIf(ovf, Ltrap, Lok);
+                    block(Ltrap);
+                    line("store volatile i8 0, ptr null");
+                    line("unreachable");
+                    block(Lok);
+                    growPred = Lok;
+                    line(nb + " = getelementptr inbounds [8388608 x i8], ptr @rpArena$mem, i64 0, i64 " + offOld);
                 }
                 line("store i64 " + ncap + ", ptr " + c.cap);
                 line("store ptr " + nb + ", ptr " + c.buf);
@@ -3136,7 +3155,7 @@ apply:
                 br(Ljoin);
                 block(Ljoin);
                 const std::string res = fresh();
-                line(res + " = phi ptr [ " + nb + ", %" + Lgrow + " ], [ " + ob + ", %" + Luse + " ]");
+                line(res + " = phi ptr [ " + nb + ", %" + growPred + " ], [ " + ob + ", %" + Luse + " ]");
                 return res;
             }
             std::string emitStrBufValue(const std::string& buf, const std::string& len) {
