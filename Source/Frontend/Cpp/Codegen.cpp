@@ -2848,9 +2848,10 @@ apply:
                 if (sym.empty() || !declaredSyms.insert(sym).second) return;
                 if (owned && !guard) ownCellSyms.insert(sym);
                 if (guard)
-                    pending += "@" + sym + (owned ? " = global i8 0\n" : " = external global i8\n");
+                    pending += "@" + sym + (owned ? " = global i8 0, align 1\n" : " = external global i8\n");
                 else
-                    pending += "@" + sym + (owned ? " = global %rp.Value zeroinitializer\n" : " = external global %rp.Value\n");
+                    // 显式 align 8 与 C++ 静态存储标量对齐一致（%rp.Value 最宽字段 8 字节）；不写时后端按大小默认给 16。
+                    pending += "@" + sym + (owned ? " = global %rp.Value zeroinitializer, align 8\n" : " = external global %rp.Value\n");
             }
             std::string cellOf(VarBinding kind, const std::string& scope, int cfile, int cblock,
                                const std::string& name, int encFunc) {
@@ -3080,14 +3081,14 @@ apply:
             void ensureCompanionFor(const std::string& sym) {
                 const bool owned = ownCellSyms.count(sym) != 0;
                 if (declaredSyms.insert(sym + "$sb").second)
-                    pending += "@" + sym + "$sb = " + (owned ? "global ptr null\n" : "external global ptr\n");
+                    pending += "@" + sym + "$sb = " + (owned ? "global ptr null, align 8\n" : "external global ptr\n");
                 if (declaredSyms.insert(sym + "$sc").second)
-                    pending += "@" + sym + "$sc = " + (owned ? "global i64 0\n" : "external global i64\n");
+                    pending += "@" + sym + "$sc = " + (owned ? "global i64 0, align 8\n" : "external global i64\n");
                 // 普通全局/块变量字符存储的静态存储区：全局变量位置与 C++ 内存模型一致在静态区，
                 // 不走堆。linkonce_odr 使多翻译单元合并为一份 8MiB 静态 arena（与默认栈上限同量级）；
                 // bump 分配超限即写空指针终止（与栈溢出同效果），绝不 malloc 转堆继续跑。
                 if (declaredSyms.insert("rpArena$mem").second)
-                    pending += "@rpArena$mem = linkonce_odr global [8388608 x i8] zeroinitializer, align 16\n";
+                    pending += "@rpArena$mem = linkonce_odr global [8388608 x i8] zeroinitializer, align 8\n";
                 if (declaredSyms.insert("rpArena$off").second)
                     pending += "@rpArena$off = linkonce_odr global i64 0, align 8\n";
             }
