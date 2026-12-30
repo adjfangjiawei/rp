@@ -978,6 +978,15 @@ namespace rp::modules {
                             if (te.kind == ExprKind::Literal && (te.basicKind == BasicKind::String || te.basicKind == BasicKind::Bytes)) {
                                 litB = te.basicKind == BasicKind::Bytes ? 1 : 0; litIdx = stmt.addrTargetExpr; litText = &te.textValue;
                             }
+                            else if (stmt.addrPoolBind && te.kind == ExprKind::Call && te.parts.size() == 1 &&
+                                        (te.parts[0] == "bytes" || te.parts[0] == "str") && te.args.size() == 1 && te.args[0] >= 0 &&
+                                        te.args[0] < (int)pf.exprs.size()) {
+                                // 只读不改（读后可被整体覆盖）：不逃逸，直绑字面量池格（第 8 篇）
+                                const Expr& ae = pf.exprs[(size_t)te.args[0]];
+                                if (ae.kind == ExprKind::Literal && ae.basicKind == BasicKind::String) {
+                                    litB = te.parts[0] == "bytes" ? 1 : 0; litText = &ae.textValue;
+                                }
+                            }
                             if (litText != nullptr) {
                                 stmt.binding = VarBinding::LiteralGlobal;
                                 stmt.cellScope = "LIT";
@@ -1083,6 +1092,13 @@ namespace rp::modules {
                                         stmt.binding = sit->second.kind;
                                         stmt.slot = sit->second.slot;
                                         stmt.ownerFunc = sit->second.ownerFunc >= 0 ? sit->second.ownerFunc : fi;
+                                        if (stmt.binding == VarBinding::LiteralGlobal) {
+                                            // 池绑定格身份须带过来（cellOf 靠 cellName 拼池符号；缺了会生成空指针）
+                                            stmt.cellScope = sit->second.ref.scope;
+                                            stmt.cellFile = sit->second.ref.fileId;
+                                            stmt.cellBlock = sit->second.ref.block;
+                                            stmt.cellName = sit->second.ref.cellName;
+                                        }
                                     }
                                 } else {
                                     VarBinding ek; int es = -1, eo = -1;
@@ -1366,10 +1382,12 @@ namespace rp::modules {
             }
 
             // ---- 初值死活（第 8 篇逃逸口径）----
-            // 初值在任何观察之前已被无条件整体覆盖的，不触发逃逸拷贝：
-            // 字面量包装与临时目标一律不落逃逸格：拦截点不接管、按普通变量处理，初值不落格、不计格宽。
-            // 观察 = 读（含下标写、箭头写回等读改写）、用户调用（可能读全局/捕获）、delete/bind；
-            // 只认同一函数体（或同一顶层块）内的语句序事件，条件分支内出现覆盖即保守判活。
+            // 逃逸只看临时值有没有被就地改过（下标写/箭头写回）：
+            //   就地改或用户调用出现（决策 3）→ 逃逸成自身格，初值落格计宽；
+            //   只读不改、其后可被整体覆盖（决策 1）→ 不逃逸，字面量包装直绑池格（拦截点按 addrPoolBind）；
+            //   从未被读即被无条件整体覆盖（决策 2）→ 初值判死，不落格不计宽、按普通变量处理；
+            // 只认同一函数体（或同一顶层块）内的语句序事件，条件分支内出现覆盖即保守判活；
+            // 决策 1 之后继续扫描，就地修改/调用会翻成 3。
             {
                 std::vector<std::pair<int, int>> funcBodies;
                 for (const FunctionDecl& fn : pf.functions)
@@ -1415,28 +1433,32 @@ namespace rp::modules {
                         for (int ai : e.args) if (exprReads(ai, seen)) return true;
                         return false;
                     };
-                    // 语句序扫描：返回 0 无事件 / 1 观察（判活）/ 2 无条件整体覆盖（判死）
+                    // 语句序扫描（单表达式）：0 无事件 / 1 只读观察 / 2 无条件整体覆盖（判死）/ 3 就地修改或用户调用（判逃逸）
                     const std::function<int(int, bool, std::set<int>&)> scanExpr =
                         [&](int idx, bool cond, std::set<int>& seen) -> int {
                         if (idx < 0 || idx >= (int)pf.exprs.size() || !seen.insert(idx).second) return 0;
                         const Expr& e = pf.exprs[(size_t)idx];
                         if (e.kind == ExprKind::Assign) {
-                            if (e.b >= 0) { const int d = scanExpr(e.b, cond, seen); if (d) return d; }
                             if (e.a >= 0) {
                                 const Expr& t = pf.exprs[(size_t)e.a];
-                                if (t.kind == ExprKind::Name && t.parts.size() == 1 && t.parts[0] == nm)
-                                    return cond ? 1 : 2;
-                                if (rootNameOf(e.a) == nm) return 1;
+                                const bool plainNm = t.kind == ExprKind::Name && t.parts.size() == 1 && t.parts[0] == nm;
+                                if (!plainNm && rootNameOf(e.a) == nm) return 3;  // 就地改（下标/成员写）：判逃逸
+                                if (plainNm) {
+                                    if (e.b >= 0) { const int d = scanExpr(e.b, cond, seen); if (d == 3) return 3; if (d == 1) return 1; }
+                                    return cond ? 3 : 2;  // 条件整体覆盖：长度不确定，判逃逸走回退口径
+                                }
+                                if (e.b >= 0) { const int d = scanExpr(e.b, cond, seen); if (d) return d; }
                                 return scanExpr(e.a, cond, seen);
                             }
+                            if (e.b >= 0) return scanExpr(e.b, cond, seen);
                             return 0;
                         }
-                        if (e.kind == ExprKind::ArrowSeg && rootNameOf(e.a) == nm) return 1;
+                        if (e.kind == ExprKind::ArrowSeg && rootNameOf(e.a) == nm) return 3;
                         if ((e.kind == ExprKind::Name || e.kind == ExprKind::DotIndex) && rootNameOf(idx) == nm) return 1;
                         if (e.a >= 0) { const int d = scanExpr(e.a, cond, seen); if (d) return d; }
                         if (e.b >= 0) { const int d = scanExpr(e.b, cond, seen); if (d) return d; }
                         for (int ai : e.args) { const int d = scanExpr(ai, cond, seen); if (d) return d; }
-                        if (e.kind == ExprKind::Call && e.callSite >= 0) return 1;
+                        if (e.kind == ExprKind::Call && e.callSite >= 0) return 3;
                         return 0;
                     };
                     bool started = false;
@@ -1444,7 +1466,7 @@ namespace rp::modules {
                     const std::function<void(int, int, bool)> walkRange =
                         [&](int begin, int end, bool cond) {
                         int i = begin;
-                        while (i < end && decision == 0 && i >= 0 && i < (int)pf.stmts.size()) {
+                        while (i < end && decision != 2 && decision != 3 && i >= 0 && i < (int)pf.stmts.size()) {
                             bool jumped = false;
                             for (const auto& fb : funcBodies) {
                                 if (enc >= 0 && pf.functions[(size_t)enc].bodyBegin == fb.first) continue;
@@ -1455,11 +1477,12 @@ namespace rp::modules {
                             if (s.enclosingFunc != enc) { ++i; continue; }
                             const bool sameScope = enc >= 0 || (s.blockId == vs.blockId && s.segment == vs.segment);
                             const auto noteExpr = [&](int eidx) {
-                                if (!started || decision != 0 || eidx < 0) return;
+                                if (!started || decision == 2 || decision == 3 || eidx < 0) return;
                                 std::set<int> seen;
                                 const int d = scanExpr(eidx, cond, seen);
-                                if (d == 1) decision = 1;
+                                if (d == 3) decision = 3;
                                 else if (d == 2) decision = 2;
+                                else if (d == 1 && decision == 0) decision = 1;
                             };
                             switch (s.kind) {
                                 case StmtKind::VarDeclStmt:
@@ -1470,28 +1493,37 @@ namespace rp::modules {
                                                s.varIndex < (int)pf.variables.size()) {
                                         const VarStmt& w = pf.variables[(size_t)s.varIndex];
                                         bool rhsRead = false;
+                                        int rhsD = 0;
                                         if (w.valueKind == VarValueKind::Expr && w.exprIndex >= 0) {
-                                            std::set<int> seen; rhsRead = exprReads(w.exprIndex, seen);
+                                            { std::set<int> seen; rhsD = scanExpr(w.exprIndex, cond, seen); }
+                                            { std::set<int> seen; rhsRead = exprReads(w.exprIndex, seen); }
                                         } else if (w.valueKind == VarValueKind::Ref && !w.valueParts.empty() &&
                                                    w.valueParts[0] == nm) rhsRead = true;
-                                        if (rhsRead) decision = 1;
-                                        else if (s.kind == StmtKind::UniqueStmt && effName(w) == nm) decision = 1;
+                                        const auto applyD = [&](int d) {
+                                            if (decision == 3) return;
+                                            if (d == 3) decision = 3;
+                                            else if (decision == 0) decision = d;
+                                        };
+                                        if (rhsD == 3) applyD(3);
+                                        else if (rhsD == 2) applyD(2);
+                                        else if (rhsRead || rhsD == 1) applyD(1);
+                                        else if (s.kind == StmtKind::UniqueStmt && effName(w) == nm) applyD(3);
                                         else if (effName(w) == nm && w.lhsParts.size() <= 1) {
                                             if (w.form == VarForm::Assign || w.form == VarForm::GlobalAssign ||
                                                 w.form == VarForm::ExternAssign)
-                                                decision = cond ? 1 : 2;
-                                            else decision = 1;
-                                        } else if (w.lhsParts.size() > 1 && w.lhsParts[0] == nm) decision = 1;
+                                                applyD(cond ? 3 : 2);
+                                            else applyD(1);
+                                        } else if (w.lhsParts.size() > 1 && w.lhsParts[0] == nm) applyD(3);
                                     }
                                     ++i;
                                     break;
                                 }
                                 case StmtKind::IfStmt: {
                                     if (sameScope) noteExpr(s.cond);
-                                    if (decision == 0 && started) {
+                                    if (decision != 2 && decision != 3 && started) {
                                         if (s.initBegin >= 0 && s.initEnd > s.initBegin) walkRange(s.initBegin, s.initEnd, cond);
-                                        if (decision == 0 && s.thenBegin >= 0 && s.thenEnd > s.thenBegin) walkRange(s.thenBegin, s.thenEnd, true);
-                                        if (decision == 0 && s.elseBegin >= 0 && s.elseEnd > s.elseBegin) walkRange(s.elseBegin, s.elseEnd, true);
+                                        if (decision != 2 && decision != 3 && s.thenBegin >= 0 && s.thenEnd > s.thenBegin) walkRange(s.thenBegin, s.thenEnd, true);
+                                        if (decision != 2 && decision != 3 && s.elseBegin >= 0 && s.elseEnd > s.elseBegin) walkRange(s.elseBegin, s.elseEnd, true);
                                     }
                                     i = stmtSpanEnd(pf.stmts, i);
                                     break;
@@ -1503,9 +1535,9 @@ namespace rp::modules {
                                         if (started && decision == 0 && s.rangeVarExpr >= 0 &&
                                             rootNameOf(s.rangeVarExpr) == nm) decision = 1;
                                     }
-                                    if (decision == 0 && started) {
+                                    if (decision != 2 && decision != 3 && started) {
                                         if (s.initBegin >= 0 && s.initEnd > s.initBegin) walkRange(s.initBegin, s.initEnd, cond);
-                                        if (decision == 0 && s.thenBegin >= 0 && s.thenEnd > s.thenBegin) walkRange(s.thenBegin, s.thenEnd, true);
+                                        if (decision != 2 && decision != 3 && s.thenBegin >= 0 && s.thenEnd > s.thenBegin) walkRange(s.thenBegin, s.thenEnd, true);
                                     }
                                     i = stmtSpanEnd(pf.stmts, i);
                                     break;
@@ -1515,31 +1547,31 @@ namespace rp::modules {
                                         noteExpr(s.expr);
                                         for (const auto& cs : s.cases) for (int ce : cs.exprs) noteExpr(ce);
                                     }
-                                    if (decision == 0 && started) {
+                                    if (decision != 2 && decision != 3 && started) {
                                         for (const auto& cs : s.cases) {
                                             if (cs.begin >= 0 && cs.end > cs.begin) walkRange(cs.begin, cs.end, true);
-                                            if (decision != 0) break;
+                                            if (decision == 2 || decision == 3) break;
                                         }
                                     }
                                     i = stmtSpanEnd(pf.stmts, i);
                                     break;
                                 }
                                 case StmtKind::DeleteStmt: {
-                                    if (started && sameScope && s.deleteName == nm) decision = 1;
+                                    if (started && sameScope && s.deleteName == nm && decision != 2) decision = 3;
                                     ++i;
                                     break;
                                 }
                                 case StmtKind::BindStmt: {
                                     if (sameScope) noteExpr(s.expr);
-                                    if (started && sameScope && s.bindName == nm) decision = 1;
+                                    if (started && sameScope && s.bindName == nm && decision != 2) decision = 3;
                                     ++i;
                                     break;
                                 }
                                 case StmtKind::DestructureStmt: {
                                     if (sameScope) noteExpr(s.expr);
-                                    if (started && sameScope && decision == 0) {
+                                    if (started && sameScope && decision != 2 && decision != 3) {
                                         for (int ni : s.destructureNames) {
-                                            if (rootNameOf(ni) == nm) { decision = cond ? 1 : 2; break; }
+                                            if (rootNameOf(ni) == nm) { if (decision == 0) decision = cond ? 3 : 2; break; }
                                         }
                                     }
                                     ++i;
@@ -1602,7 +1634,7 @@ namespace rp::modules {
                             return a.ord < b.ord;
                         });
                         for (const TopEv& ev : evs) {
-                            if (decision != 0) break;
+                            if (decision == 2 || decision == 3) break;
                             if (ev.varIdx >= 0) {
                                 const VarStmt& w = pf.variables[(size_t)ev.varIdx];
                                 const int wst = varStmtIdx[(size_t)ev.varIdx];
@@ -1610,29 +1642,41 @@ namespace rp::modules {
                                 if (ev.varIdx == vi) { started = true; continue; }
                                 if (!started) continue;
                                 bool rhsRead = false;
+                                int rhsD = 0;
                                 if (w.valueKind == VarValueKind::Expr && w.exprIndex >= 0) {
-                                    std::set<int> seen; rhsRead = exprReads(w.exprIndex, seen);
+                                    { std::set<int> seen; rhsD = scanExpr(w.exprIndex, cond, seen); }
+                                    { std::set<int> seen; rhsRead = exprReads(w.exprIndex, seen); }
                                 } else if (w.valueKind == VarValueKind::Ref && !w.valueParts.empty() &&
                                            w.valueParts[0] == nm) rhsRead = true;
-                                if (rhsRead) { decision = 1; break; }
+                                const auto applyD = [&](int d) {
+                                    if (decision == 3) return;
+                                    if (d == 3) decision = 3;
+                                    else if (decision == 0) decision = d;
+                                };
+                                if (rhsD == 3) applyD(3);
+                                else if (rhsD == 2) applyD(2);
+                                else if (rhsRead || rhsD == 1) applyD(1);
+                                if (decision == 3) break;
                                 if (effName(w) != nm) continue;
-                                if (w.unique) { decision = 1; break; }
+                                if (w.unique) { applyD(3); break; }
                                 if (w.lhsParts.size() <= 1) {
                                     if (w.form == VarForm::Assign || w.form == VarForm::GlobalAssign ||
                                         w.form == VarForm::ExternAssign)
-                                        decision = cond ? 1 : 2;
-                                    else decision = 1;
-                                } else decision = 1;
+                                        applyD(cond ? 3 : 2);
+                                    else applyD(1);
+                                } else applyD(3);
+                                if (decision == 3) break;
                             } else {
                                 if (!started) continue;
                                 const Stmt& s = pf.stmts[(size_t)ev.stmtIdx];
                                 const bool cond = stmtCond[(size_t)ev.stmtIdx] != 0;
                                 const auto noteExpr2 = [&](int eidx, bool c) {
-                                    if (decision != 0 || eidx < 0) return;
+                                    if (decision == 2 || decision == 3 || eidx < 0) return;
                                     std::set<int> seen;
                                     const int d = scanExpr(eidx, c, seen);
-                                    if (d == 1) decision = 1;
+                                    if (d == 3) decision = 3;
                                     else if (d == 2) decision = 2;
+                                    else if (d == 1 && decision == 0) decision = 1;
                                 };
                                 switch (s.kind) {
                                     case StmtKind::IfStmt: noteExpr2(s.cond, cond); break;
@@ -1648,26 +1692,27 @@ namespace rp::modules {
                                             for (int ce : cs.exprs) noteExpr2(ce, cond);
                                         break;
                                     case StmtKind::DeleteStmt:
-                                        if (s.deleteName == nm) decision = 1;
+                                        if (s.deleteName == nm && decision != 2) decision = 3;
                                         break;
                                     case StmtKind::BindStmt:
                                         noteExpr2(s.expr, cond);
-                                        if (decision == 0 && s.bindName == nm) decision = 1;
+                                        if (decision != 2 && decision != 3 && s.bindName == nm) decision = 3;
                                         break;
                                     case StmtKind::DestructureStmt:
                                         noteExpr2(s.expr, cond);
-                                        if (decision == 0) {
+                                        if (decision != 2 && decision != 3) {
                                             for (int ni : s.destructureNames)
-                                                if (rootNameOf(ni) == nm) { decision = cond ? 1 : 2; break; }
+                                                if (rootNameOf(ni) == nm) { if (decision == 0) decision = cond ? 3 : 2; break; }
                                         }
                                         break;
-                                    case StmtKind::ReturnStmt: decision = 1; break;
+                                    case StmtKind::ReturnStmt: if (decision != 2) decision = 3; break;
                                     default: noteExpr2(s.expr, cond); break;
                                 }
                             }
                         }
                     }
                     vs.addrDeadInit = (decision == 2);
+                    vs.addrPoolBind = (decision == 1);
                 }
             }
         };
@@ -1908,6 +1953,15 @@ namespace rp::modules {
                         int litB = -1; int litIdx = -1; const std::string* litText = nullptr;
                         if (te.kind == ExprKind::Literal && (te.basicKind == BasicKind::String || te.basicKind == BasicKind::Bytes)) {
                             litB = te.basicKind == BasicKind::Bytes ? 1 : 0; litIdx = stmt.addrTargetExpr; litText = &te.textValue;
+                        }
+                        else if (stmt.addrPoolBind && te.kind == ExprKind::Call && te.parts.size() == 1 &&
+                                    (te.parts[0] == "bytes" || te.parts[0] == "str") && te.args.size() == 1 && te.args[0] >= 0 &&
+                                    te.args[0] < (int)pf.exprs.size()) {
+                            // 只读不改（读后可被整体覆盖）：不逃逸，直绑字面量池格（第 8 篇）
+                            const Expr& ae = pf.exprs[(size_t)te.args[0]];
+                            if (ae.kind == ExprKind::Literal && ae.basicKind == BasicKind::String) {
+                                litB = te.parts[0] == "bytes" ? 1 : 0; litText = &ae.textValue;
+                            }
                         }
                         if (litText != nullptr) {
                             stmt.binding = VarBinding::LiteralGlobal;
@@ -2275,6 +2329,15 @@ namespace rp::modules {
                     int litB = -1; int litIdx = -1; const std::string* litText = nullptr;
                     if (te.kind == ExprKind::Literal && (te.basicKind == BasicKind::String || te.basicKind == BasicKind::Bytes)) {
                         litB = te.basicKind == BasicKind::Bytes ? 1 : 0; litIdx = stmt.addrTargetExpr; litText = &te.textValue;
+                    }
+                    else if (stmt.addrPoolBind && te.kind == ExprKind::Call && te.parts.size() == 1 &&
+                                (te.parts[0] == "bytes" || te.parts[0] == "str") && te.args.size() == 1 && te.args[0] >= 0 &&
+                                te.args[0] < (int)pf.exprs.size()) {
+                        // 只读不改（读后可被整体覆盖）：不逃逸，直绑字面量池格（第 8 篇）
+                        const Expr& ae = pf.exprs[(size_t)te.args[0]];
+                        if (ae.kind == ExprKind::Literal && ae.basicKind == BasicKind::String) {
+                            litB = te.parts[0] == "bytes" ? 1 : 0; litText = &ae.textValue;
+                        }
                     }
                     if (litText != nullptr) {
                         stmt.binding = VarBinding::LiteralGlobal;

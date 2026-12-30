@@ -1175,5 +1175,9 @@ exe_out_case('addr-bytes-dead-init', {'m.rp': 'b=address(getaddress(bytes("hello
 exe_out_case('fn-addr-bytes-dead-init', {'m.rp': 'f{b=address(getaddress(bytes("hello")))\nb=bytes("xy")\nprint b}\nf\n'}, ['m.rp'], 'bytes([120,121])\n')
 exe_out_case('addr-bytes-dead-varsrc', {'m.rp': 's="hello"\nb=address(getaddress(bytes(s)))\nb=bytes("xy")\nprint b\n'}, ['m.rp'], 'bytes([120,121])\n')
 exe_out_case('addr-bytes-live-read-first', {'m.rp': 'b=address(getaddress(bytes("hello")))\nprint b\nb=bytes("xy")\nprint b\n'}, ['m.rp'], 'bytes([104,101,108,108,111])\nbytes([120,121])\n')
+exe_out_case('addr-bytes-read-poolbind', {'m.rp': 'b=address(getaddress(bytes("hello")))\nprint b\nb=bytes("xy")\nprint b\nprint bytes("hello")\n'}, ['m.rp'], 'bytes([104,101,108,108,111])\nbytes([120,121])\nbytes([104,101,108,108,111])\n')
+exe_out_case('fn-addr-bytes-read-poolbind', {'m.rp': 'f{b=address(getaddress(bytes("hello")))\nprint b\nb=bytes("xy")\nprint b}\nf\n'}, ['m.rp'], 'bytes([104,101,108,108,111])\nbytes([120,121])\n')
+exe_out_case('addr-direct-fn-assign', {'m.rp': 'f{b=address(getaddress("hello"))\nb="xy"\nprint b}\nf\n'}, ['m.rp'], 'xy\n')
+exe_out_case('addr-bytes-read-modify-pristine', {'m.rp': 'b=address(getaddress(bytes("hello")))\nprint b\nb[0]=72\nprint b\nprint bytes("hello")\n'}, ['m.rp'], 'bytes([104,101,108,108,111])\nbytes([72,101,108,108,111])\nbytes([104,101,108,108,111])\n')
 
 print(f'TOTAL {sum(results)}/{len(results)} ALL_OK={all(results)}')
