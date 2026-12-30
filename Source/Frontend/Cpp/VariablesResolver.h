@@ -109,6 +109,16 @@ namespace rp::modules {
             int internFaceLoc(const Location& loc);
             int srcNodeOf(const std::string& scope);
             CellRef exportedCell(const std::string& scope, const std::string& name, const Location& loc);
+            std::string dottedScope(ResolvedFile& file, const std::string& stmtSegment,
+                                    const std::vector<std::string>& parts, const Location& loc, bool throwOnError,
+                                    int enclosingFunc = -1);
+            const Face& ownFaceOf(const std::string& scope);
+            void ownEntriesOf(const std::string& scope, Face& out);
+            void appendContrib(FaceFrame& fr, Face& contrib, const Location& recLoc);
+            Face evalFace(bool full, const std::string& scope, const std::string& member, bool& taintedOut);
+            Face faceFullCached(const std::string& scope, bool& tainted);
+            Face faceFiltered(const std::string& scope, const std::string& member, bool& tainted);
+            void applyFace(const std::string& dest, const Face& face, const Location& applyVia);
         };
 
     }  // namespace variables
