@@ -58,21 +58,22 @@ CASES = {
         '#include <cstdio>\nlong long GN, GI, GJ, GS;\nint main(){\n GN=2500; GS=0;\n for(GI=0;GI<GN;GI++) for(GJ=0;GJ<GN;GJ++) GS+=GI*GJ;\n std::printf("%lld\\n",GS); return 0;}\n',
         None,
     ),
-    # 无参函数调用循环：每轮 inc() 使全局计数 +1
+    # 无参函数调用循环：每轮 inc() 使全局计数 +1（外层 s 带 global，inc 内 s↑ 直绑外层格；
+    # 不带 global 时 inc 的 s↑ 是 inc 的函数局部、计数不回外层，见 04 篇 4.1）
     "fn_call_loop": (
-        's=0\ninc{s↑}\nn=3000000\nwhile n>0{\nn↓\ninc()\n}\nprint s\n',
+        'global s=0\ninc{s↑}\nn=3000000\nwhile n>0{\nn↓\ninc()\n}\nprint s\n',
         '#include <cstdio>\nlong long GS2, GN;\nvoid inc(){GS2+=1;}\nint main(){\n GN=3000000;\n while(GN>0){ GN-=1; inc(); }\n std::printf("%lld\\n",GS2); return 0;}\n',
         '#include <variant>\n#include <cstdio>\nstruct StrT{const char*p; unsigned long long n;};\nstd::variant<long long,StrT> GI;\nlong long GN;\nvoid inc(){GI=std::get<long long>(GI)+1;}\nint main(){\n GI=0LL; GN=3000000;\n while(GN>0){ GN-=1; inc(); }\n std::printf("%lld\\n",std::get<long long>(GI)); return 0;}\n',
     ),
     # 每轮两次无参调用：inc(); inc()（总量与 fn_call_loop 同为 3000000 次自增）
     "fn_two_calls": (
-        's=0\ninc{s↑}\nn=1500000\nwhile n>0{\nn↓\ninc()\ninc()\n}\nprint s\n',
+        'global s=0\ninc{s↑}\nn=1500000\nwhile n>0{\nn↓\ninc()\ninc()\n}\nprint s\n',
         '#include <cstdio>\nlong long GS2, GN;\nvoid inc(){GS2+=1;}\nint main(){\n GN=1500000;\n while(GN>0){ GN-=1; inc(); inc(); }\n std::printf("%lld\\n",GS2); return 0;}\n',
         '#include <variant>\n#include <cstdio>\nstruct StrT{const char*p; unsigned long long n;};\nstd::variant<long long,StrT> GI;\nlong long GN;\nvoid inc(){GI=std::get<long long>(GI)+1;}\nint main(){\n GI=0LL; GN=1500000;\n while(GN>0){ GN-=1; inc(); inc(); }\n std::printf("%lld\\n",std::get<long long>(GI)); return 0;}\n',
     ),
     # 嵌套调用：wrap() 内调 inc()，循环只调 wrap（与 fn_call_loop 同总量对照内联深度）
     "fn_nested": (
-        's=0\ninc{s↑}\nwrap{inc()}\nn=3000000\nwhile n>0{\nn↓\nwrap()\n}\nprint s\n',
+        'global s=0\ninc{s↑}\nwrap{inc()}\nn=3000000\nwhile n>0{\nn↓\nwrap()\n}\nprint s\n',
         '#include <cstdio>\nlong long GS2, GN;\nvoid inc(){GS2+=1;}\nvoid wrap(){inc();}\nint main(){\n GN=3000000;\n while(GN>0){ GN-=1; wrap(); }\n std::printf("%lld\\n",GS2); return 0;}\n',
         '#include <variant>\n#include <cstdio>\nstruct StrT{const char*p; unsigned long long n;};\nstd::variant<long long,StrT> GI;\nlong long GN;\nvoid inc(){GI=std::get<long long>(GI)+1;}\nvoid wrap(){inc();}\nint main(){\n GI=0LL; GN=3000000;\n while(GN>0){ GN-=1; wrap(); }\n std::printf("%lld\\n",std::get<long long>(GI)); return 0;}\n',
     ),

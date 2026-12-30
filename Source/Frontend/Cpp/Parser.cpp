@@ -440,7 +440,8 @@ namespace rp::modules {
             if (isSymbol("↑", i)) { arrow = true; ++i; }
             // ↑ 与名字不在同一行时不是变量声明（↑ 单独一行是段落导出开关，见主循环），不劫持
             if (arrow && peek(i).line > peek(off).line) return false;
-            if (peek(i).kind == Token::Word && peek(i).text == "global") return isNameAt(i + 1);
+            if (peek(i).kind == Token::Word && peek(i).text == "global")
+                return isNameAt(i + 1) || (peek(i + 1).kind == Token::Word && peek(i + 1).text == "extern" && isNameAt(i + 2));
             if (peek(i).kind == Token::Word && peek(i).text == "extern") return isNameAt(i + 1);
             if (!isNameAt(i)) return false;
             size_t j = i + 1;
@@ -1764,23 +1765,50 @@ namespace rp::modules {
                     stmt.shared = true;
                     if (!atTop) fail(stmt.location, "shared 只能在段落顶层写");
                 }
-                if (!isNameAt(0)) fail(locOf(peek()), "global 后应为变量名");
-                stmt.name = std::string(take().text);
-                checkNotDoc02Reserved(stmt.name, stmt.location, "变量名");
-                stmt.lhsParts.push_back(stmt.name);
-                if (isSymbol(":")) {
+                if (isWord("extern")) {
+                    // global extern 名：带 global 前缀的 extern 声明（函数体内直绑外层格）；
+                    // 外层变量带 global 时函数内直接使用即可绑，extern 在此仅作显式声明
+                    const Location at = locOf(peek());
                     ++pos;
-                    expectSymbol("=");
-                    stmt.form = VarForm::GlobalAssign;
-                    stmt.colonEq = true;
-                    parseVarValue(stmt);
-                } else if (isSymbol("=")) {
-                    ++pos;
-                    stmt.form = VarForm::GlobalAssign;
-                    parseVarValue(stmt);
+                    if (!isNameAt(0)) fail(locOf(peek()), "extern 后应为变量名");
+                    if (atTop) fail(at, "extern 只能在函数体内声明");
+                    stmt.name = std::string(take().text);
+                    checkNotDoc02Reserved(stmt.name, stmt.location, "变量名");
+                    stmt.lhsParts.push_back(stmt.name);
+                    if (isSymbol(".")) fail(stmt.location, "extern 只能写简单变量名");
+                    if (isSymbol(":")) {
+                        ++pos;
+                        expectSymbol("=");
+                        stmt.form = VarForm::ExternAssign;
+                        stmt.colonEq = true;
+                        parseVarValue(stmt);
+                    } else if (isSymbol("=")) {
+                        ++pos;
+                        stmt.form = VarForm::ExternAssign;
+                        parseVarValue(stmt);
+                    } else {
+                        stmt.form = VarForm::ExternDecl;
+                        if (isSymbol(";")) ++pos;
+                    }
                 } else {
-                    stmt.form = VarForm::GlobalSemi;
-                    if (isSymbol(";")) ++pos;
+                    if (!isNameAt(0)) fail(locOf(peek()), "global 后应为变量名");
+                    stmt.name = std::string(take().text);
+                    checkNotDoc02Reserved(stmt.name, stmt.location, "变量名");
+                    stmt.lhsParts.push_back(stmt.name);
+                    if (isSymbol(":")) {
+                        ++pos;
+                        expectSymbol("=");
+                        stmt.form = VarForm::GlobalAssign;
+                        stmt.colonEq = true;
+                        parseVarValue(stmt);
+                    } else if (isSymbol("=")) {
+                        ++pos;
+                        stmt.form = VarForm::GlobalAssign;
+                        parseVarValue(stmt);
+                    } else {
+                        stmt.form = VarForm::GlobalSemi;
+                        if (isSymbol(";")) ++pos;
+                    }
                 }
             } else if (isWord("extern")) {
                 const Location at = locOf(peek());

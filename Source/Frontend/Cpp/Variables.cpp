@@ -125,8 +125,9 @@ namespace rp::modules {
 
         // 定义点可见的外层归属：真全局声明、本块块变量创建与本块 import 绑入均在定义序号之前者，
         // 更晚成立者胜（块变量先建、真全局后声明时，定义在声明后的函数绑真全局，先于声明的绑块变量）。
-        // 函数内普通读与 extern 共用此判定：外层同名格按声明序回退（global 修饰只决定建真全局单元，不再决定可见性）
-        const auto visibleBinding = [&](const FuncSnap& snap, const std::string& name) -> VisRef {
+        // 普通读/extern 按创建序号可见（先读后写状态随读绑定外层）；箭头左目标（arrowStrict）按写解析：
+        // 块变量须带 global 标记（globalSeq）或 ↑ 导出才直绑外层，否则在函数内新建局部（04 篇 4.1）。
+        const auto visibleBinding = [&](const FuncSnap& snap, const std::string& name, bool arrowStrict) -> VisRef {
             VisRef best;
             long long bestSeq = -1;
             const auto tit = trueCells.find(trueKey(snap.scope, name));
@@ -135,10 +136,14 @@ namespace rp::modules {
                 bestSeq = tit->second.declSeq;
             }
             const auto bit = blockCells.find(blockKey(snap.fid, snap.blockId, name));
-            if (bit != blockCells.end() && bit->second.createSeq < snap.seq && bit->second.createSeq > bestSeq) {
+            const long long visSeq = bit != blockCells.end()
+                ? (arrowStrict ? (bit->second.globalSeq >= 0 ? bit->second.globalSeq
+                                                              : (bit->second.exported ? bit->second.createSeq : -1))
+                               : bit->second.createSeq) : -1;
+            if (bit != blockCells.end() && visSeq >= 0 && visSeq < snap.seq && visSeq > bestSeq) {
                 best.ref = {VarBinding::BlockGlobal, snap.fid, snap.blockId, snap.scope, name};
                 best.rec = -1;
-                bestSeq = bit->second.createSeq;
+                bestSeq = visSeq;
             }
             const auto iit = impByBlock.find(blockKey(snap.fid, snap.blockId, ""));
             if (iit != impByBlock.end()) {
@@ -464,6 +469,53 @@ namespace rp::modules {
             e.bindParam = slot;
             e.bindScope = "F";
         };
+        // 箭头左目标（s↑/s↓ 的左名）按写解析：已有状态（先读/extern/先声明/形参）照状态（外层名记入状态
+        // 后写回随状态走）；外层块变量仅 global 标记或 ↑ 导出（定义点快照内）时直绑外层；其余在函数内
+        // 新建隐式局部（如 s=0 在外层、inc 里只有 s↑ 时 inc 的 s 是本次调用的局部，04 篇 4.1）。
+        const auto resolveArrowLeft = [&](const std::string& name, Expr& e, BindCtx& ctx) {
+            if (ctx.state) {
+                const auto it = ctx.state->find(name);
+                if (it != ctx.state->end() && it->second.kind != VarBinding::Unresolved) {
+                    fillFromState(e, it->second, name, ctx);
+                    return;
+                }
+            }
+            if (ctx.snap) {
+                const VisRef vis = visibleBinding(*ctx.snap, name, true);
+                if (vis.ref.kind != VarBinding::Unresolved) {
+                    e.bindKind = vis.ref.kind;
+                    e.bindScope = vis.ref.scope;
+                    e.bindFile = vis.ref.fileId;
+                    e.bindBlock = vis.ref.block;
+                    e.bindCellName = vis.ref.cellName;
+                    e.bindRec = vis.rec;
+                    if (ctx.state) (*ctx.state)[name] = {vis.ref.kind, vis.rec, vis.ref, -1, -1, false};
+                    return;
+                }
+                // 纯 import M 不建 VarStmt、快照里看不见：回退 Resolve 绑定表（如读路径 outer 的模块回退）
+                const Binding* bnd = resolvedFiles.at(filePaths_[(size_t)ctx.fid]).bindings.find({ctx.seg, name});
+                if (bnd != nullptr && !bnd->isFunction) {
+                    const CellRef ref{VarBinding::BlockGlobal, ctx.fid, ctx.blockId, scopeKeyOf(ctx.fid, ctx.seg), name};
+                    e.bindKind = ref.kind;
+                    e.bindScope = ref.scope;
+                    e.bindFile = ref.fileId;
+                    e.bindBlock = ref.block;
+                    e.bindCellName = ref.cellName;
+                    e.bindModule = true;
+                    if (ctx.state) (*ctx.state)[name] = {ref.kind, -1, ref, -1, -1, true};
+                    return;
+                }
+                if (scopeFuncMember(ctx.snap->scope, name, false).first >= 0) {
+                    e.bindFuncOnly = true;
+                    return;
+                }
+            }
+            const int slot = ctx.nextSlot ? (*ctx.nextSlot)++ : -1;
+            if (ctx.state) (*ctx.state)[name] = {VarBinding::Local, -1, {}, -1, slot, false};
+            e.bindKind = VarBinding::Local;
+            e.bindParam = slot;
+            e.bindScope = "F";
+        };
         const auto flattenDotted = [](const ParsedFile& pf, int idx, std::vector<std::string>& out) -> bool {
             std::vector<std::string> dots;
             int cur = idx;
@@ -519,10 +571,19 @@ namespace rp::modules {
                 case ExprKind::Tuple:
                     for (const int ai : e.args) bindExpr(pf, ai, ctx);
                     break;
-                case ExprKind::ArrowSeg:
-                    bindExpr(pf, e.a, ctx);
+                case ExprKind::ArrowSeg: {
+                    bool leftDone = false;
+                    if (!ctx.topLevel && e.a >= 0 && e.a < (int)pf.exprs.size()) {
+                        Expr& le = pf.exprs[(size_t)e.a];
+                        if (le.kind == ExprKind::Name && le.parts.size() == 1) {
+                            resolveArrowLeft(le.parts[0], le, ctx);
+                            leftDone = true;
+                        }
+                    }
+                    if (!leftDone && e.a >= 0) bindExpr(pf, e.a, ctx);
                     if (e.b >= 0) bindExpr(pf, e.b, ctx);
                     break;
+                }
                 case ExprKind::Call:
                     for (const int ai : e.args) bindExpr(pf, ai, ctx);
                     break;
@@ -624,7 +685,7 @@ namespace rp::modules {
                     state[fn.params[(size_t)pi].name] = {VarBinding::Param, -1, {}, -1, pi, false};
                 const std::function<bool(const std::string&, const Location&, CellRef&, int&, bool&)> outer =
                     [&](const std::string& name, const Location&, CellRef& refOut, int& recOut, bool& modOut) {
-                        const VisRef vis = visibleBinding(snap, name);
+                        const VisRef vis = visibleBinding(snap, name, false);
                         // 纯 import M 不建 VarStmt、快照里看不见：回退 Resolve 绑定表（非函数绑定即整模块名）
                         const Binding* bnd = resolvedFiles.at(filePaths_[(size_t)fid]).bindings.find({fn.segment, name});
                         const bool isMod = bnd != nullptr && !bnd->isFunction;
@@ -680,7 +741,7 @@ namespace rp::modules {
                                         stmt.valueBinding = sit->second.kind;
                                         stmt.valueSlot = sit->second.slot;
                                     }
-                                } else if (const VisRef vis = visibleBinding(snap, rname); vis.ref.kind != VarBinding::Unresolved) {
+                                } else if (const VisRef vis = visibleBinding(snap, rname, false); vis.ref.kind != VarBinding::Unresolved) {
                                     st[rname] = {vis.ref.kind, vis.rec, vis.ref};
                                     setOuterCells(stmt.valueBinding, stmt.valueScope, stmt.valueCellFile, stmt.valueCellBlock,
                                                   stmt.valueCellName, stmt.valueImportRec, vis.ref, vis.rec);
@@ -779,7 +840,7 @@ namespace rp::modules {
                                 break;
                             case VarForm::ExternDecl:
                             case VarForm::ExternAssign: {
-                                const VisRef vis = visibleBinding(snap, name);
+                                const VisRef vis = visibleBinding(snap, name, false);
                                 if (vis.ref.kind == VarBinding::Unresolved)
                                     throw Error(stmt.location, "extern 的对象不存在：'" + name + "'（外层没有可访问的同名变量）");
                                 st[name] = {vis.ref.kind, vis.rec, vis.ref};

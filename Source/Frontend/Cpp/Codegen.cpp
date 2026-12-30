@@ -2804,6 +2804,7 @@ apply:
             std::unordered_map<std::string, std::string> floatDblOf;
             std::unordered_set<std::string> ownSyms;
             std::unordered_set<std::string> declaredSyms;
+            std::unordered_map<std::string, std::string> litByText;  // 字面量按文本去重（同文一份全局）
             std::unordered_set<std::string> ownCellSyms;  // 本模块拥有的全局格符号（ companion 存储据此定 external/定义）
             std::vector<std::string> compBufPtr, compCapPtr;  // 槽号 -> 自有字符存储指针格/容量格 SSA 名（空=无）
             std::string curBlock = "entry";  // 当前基本块名（phi 前驱用）  // pending 里已输出的名字（单元/字面量/函数声明共用命名空间无冲突规则：字面量 rpS$、单元 rpG$/rpB$/rpP$、函数同形）
@@ -3054,7 +3055,12 @@ apply:
             // 表达式编译期已知字符串长度（ExprCheck 注解），-1 = 未知
             long long exprStrLen(int idx) const {
                 if (!pf || idx < 0 || idx >= (int)pf->exprs.size()) return -1;
-                return pf->exprs[(size_t)idx].strLen;
+                const long long L = pf->exprs[(size_t)idx].strLen;
+                if (L >= 0) return L;
+                const Expr& e = pf->exprs[(size_t)idx];
+                if (e.kind == ExprKind::Literal && e.basicKind == BasicKind::Bytes)
+                    return (long long)e.textValue.size();
+                return -1;
             }
             // lenVal 文本是否为非负整数常量（编译期长度）
             static bool parseConstLen(const std::string& t, long long& out) {
@@ -3671,9 +3677,24 @@ apply:
             // 内容已知格直写：发常量存储 + 登记格事实，返回 %rp.Str 形态值（指针指向本格内容）
             TVal storeInlineText(const std::string& ptr, const CellInfo& info, const std::string& text) {
                 const std::string nn = std::to_string(info.inlineLen);
-                std::string padded = text;
-                if ((long long)padded.size() < info.inlineLen) padded.append((size_t)(info.inlineLen - (long long)padded.size()), '\0');
-                line("store " + llvmBytesConstant(padded) + ", ptr " + ptr);
+                // 已知文本写入内联格：字面量去重存一份全局，memcpy 实际内容、其余补零到格宽
+                if (text.empty()) {
+                    const std::string mc = fresh();
+                    line(mc + " = call ptr @memset(ptr " + ptr + ", i32 0, i64 " + nn + ")");
+                } else {
+                    const std::string sym = litSymFor(fileId, 't', litGlobalCtr++, text, false);
+                    const std::string mc = fresh();
+                    line(mc + " = call ptr @memcpy(ptr " + ptr + ", ptr @" + sym + ", i64 " +
+                         std::to_string(text.size()) + ")");
+                    if ((long long)text.size() < info.inlineLen) {
+                        const std::string gp0 = fresh();
+                        line(gp0 + " = getelementptr inbounds i8, ptr " + ptr + ", i64 " +
+                             std::to_string(text.size()));
+                        const std::string ms = fresh();
+                        line(ms + " = call ptr @memset(ptr " + gp0 + ", i32 0, i64 " +
+                             std::to_string(info.inlineLen - (long long)text.size()) + ")");
+                    }
+                }
                 cellProv[ptr] = 2;
                 setCellLen(ptr, std::to_string(text.size()), -1);
                 const std::string gp = fresh();
@@ -4148,6 +4169,9 @@ apply:
                     std::set<std::string> readTypes;
                     bool hasRead = false, bad = false, hasAssign = false;
                     bool strInlineBad = false; long long inlineLen = -1;  // 内容已知字符串内联候选（见 promote）
+                    bool arrowWrite = false;  // 有箭头写回（s↑ 等）：目标按结果类型原生计数
+                    bool arrowBareInt = false;  // 有裸单箭头写回（s↑/s↓ 无右操作数）
+                    bool arrowSameCell = false;  // 箭头右操作数与左目标同格（逐步重读，须动态格）
                     std::vector<TupleShape> shapes;
                 };
                 std::map<std::string, Acc> cells, slots, paramIn;
@@ -4372,9 +4396,18 @@ apply:
                                 addTypes(*a, ve.typeSet);
                                 addShapeFrom(*a, pf2, vs.exprIndex);
                                 if (!isInParam) {
-                                    bool hasStrT = false;
-                                    for (const std::string& tt : ve.typeSet) if (normalizeTypeName(tt) == "string") hasStrT = true;
+                                    bool hasStrT = false, hasBytesT = false;
+                                    for (const std::string& tt : ve.typeSet) {
+                                        const std::string nt2 = normalizeTypeName(tt);
+                                        if (nt2 == "string") hasStrT = true;
+                                        if (nt2 == "bytes") hasBytesT = true;
+                                    }
                                     if (hasStrT) { std::string cs; noteStrAssign(*a, constStrPF(pf2, fid, vs.exprIndex, cs), cs); }
+                                    if (hasBytesT) {
+                                        if (ve.kind == ExprKind::Literal && ve.basicKind == BasicKind::Bytes)
+                                            noteStrAssign(*a, true, ve.textValue);
+                                        else a->strInlineBad = true;
+                                    }
                                 }
                                 if (ve.kind == ExprKind::Name) {
                                     const auto src = resolveName(ve, fid);
@@ -4401,7 +4434,8 @@ apply:
                                 break;
                             default:
                                 addTypes(*a, {basicTypeOfVar(vs)});
-                                if (vs.valueKind == VarValueKind::BasicLit && vs.basicKind == BasicKind::String)
+                                if (vs.valueKind == VarValueKind::BasicLit &&
+                                    (vs.basicKind == BasicKind::String || vs.basicKind == BasicKind::Bytes))
                                     noteStrAssign(*a, true, vs.textValue);
                                 else if (basicTypeOfVar(vs) == "string") a->strInlineBad = true;
                                 break;
@@ -4434,9 +4468,18 @@ apply:
                                         const Expr& ve = pf2.exprs[(size_t)e.b];
                                         addTypes(*a, ve.typeSet);
                                         addShapeFrom(*a, pf2, e.b);
-                                        { bool hasStrT = false;
-                                          for (const std::string& tt : ve.typeSet) if (normalizeTypeName(tt) == "string") hasStrT = true;
-                                          if (hasStrT) { std::string cs; noteStrAssign(*a, constStrPF(pf2, fid, e.b, cs), cs); } }
+                                        { bool hasStrT = false, hasBytesT = false;
+                                          for (const std::string& tt : ve.typeSet) {
+                                              const std::string nt2 = normalizeTypeName(tt);
+                                              if (nt2 == "string") hasStrT = true;
+                                              if (nt2 == "bytes") hasBytesT = true;
+                                          }
+                                          if (hasStrT) { std::string cs; noteStrAssign(*a, constStrPF(pf2, fid, e.b, cs), cs); }
+                                          if (hasBytesT) {
+                                              if (ve.kind == ExprKind::Literal && ve.basicKind == BasicKind::Bytes)
+                                                  noteStrAssign(*a, true, ve.textValue);
+                                              else a->strInlineBad = true;
+                                          } }
                                         if (ve.kind == ExprKind::Name) {
                                             const auto src = resolveName(ve, fid);
                                             if (!src.second.empty()) edges.push_back({dk.first, dk.second, src.first, src.second});
@@ -4461,7 +4504,13 @@ apply:
                                     leftWriteback = !leftKey.second.empty();
                                     if (leftWriteback) {
                                         Acc* la = accFor(leftKey.first, leftKey.second);
-                                        if (la) la->strInlineBad = true;
+                                        if (la) {
+                                            la->strInlineBad = true; la->arrowWrite = true;
+                                            if (!e.typeSet.empty()) addTypes(*la, e.typeSet);
+                                            if (!le.typeSet.empty()) addTypes(*la, le.typeSet);
+                                            if (e.b < 0 && (e.arrowRun == "\xE2\x86\x91" || e.arrowRun == "\xE2\x86\x93"))
+                                                la->arrowBareInt = true;
+                                        }
                                     }
                                 }
                             }
@@ -4470,7 +4519,7 @@ apply:
                                 const auto dk = resolveName(pf2.exprs[(size_t)e.b], fid);
                                 if (dk == leftKey) {
                                     Acc* a = accFor(dk.first, dk.second);
-                                    if (a) a->bad = true;
+                                    if (a) { a->bad = true; a->arrowSameCell = true; }
                                 }
                             }
                         }
@@ -4980,6 +5029,22 @@ apply:
                     }
                 }
                 const auto adjustInfo = [&](const std::string& key, const Acc& a, CellInfo ci, bool isParamSlot) -> CellInfo {
+                    // 箭头写回格：只被本函数触碰、结果类型为单一原生数值时按原生格定型；
+                    // 类型集为空但只有裸单箭头写回（隐式局部 s↑/s↓）时按检查期规则（none 裸箭头得 int-64）定型 8B。
+                    // 右操作数与左目标同格须逐步重读，不在此提升。
+                    if (!isParamSlot && a.arrowWrite && !a.arrowSameCell && a.shapes.empty()) {
+                        const auto tit0 = scanTouched.find(key);
+                        if (tit0 != scanTouched.end() && tit0->second.size() == 1 &&
+                            !scanTaintedFuncs.count(*tit0->second.begin())) {
+                            if (a.types.size() == 1 && !a.bad) {
+                                const std::string tn0 = normalizeTypeName(*a.types.begin());
+                                if (tn0 == "int-64" || tn0 == "float-64" || tn0 == "bool")
+                                    return infoForType(tn0);
+                            } else if (a.types.empty() && a.arrowBareInt) {
+                                return infoForType("int-64");
+                            }
+                        }
+                    }
                     if (isParamSlot) {
                         if (ci.kind == CellKind::UnionCompact) ci = CellInfo{};
                         return ci;
@@ -5003,13 +5068,19 @@ apply:
                         return ci;
                     }
                     if (ci.kind != CellKind::Dyn) return ci;
-                    {   // 实型只有 string 且 none 从不被读观察：字符串内联格（按最大赋值长度定型）
+                    {   // 实型只有 string（或 string/bytes 混合，赋值内容全部编译期已知）且 none 从不被读观察：
+                        // 内容字节格按最大赋值内容长度一次定型（string 与 bytes 同为字节序列载荷，格宽不带 tag）
                         std::set<std::string> real;
                         for (const std::string& t : a.types) {
                             const std::string nt = normalizeTypeName(t);
                             if (nt != "none") real.insert(nt);
                         }
-                        if (real.size() == 1 && *real.begin() == "string" && !a.strInlineBad && a.inlineLen > 0 &&
+                        bool onlySB = !real.empty(), hasStrR = false;
+                        for (const std::string& nt : real) {
+                            if (nt == "string") hasStrR = true;
+                            else if (nt != "bytes") onlySB = false;
+                        }
+                        if (onlySB && hasStrR && !a.strInlineBad && a.inlineLen > 0 &&
                             !scanNoneObs[key]) {
                             CellInfo r = infoForType("string");
                             r.inlineLen = a.inlineLen;
@@ -5192,11 +5263,16 @@ apply:
             static const char* noneVal() { return "zeroinitializer"; }
             // 字符串/字节字面量全局（登记一次）；file 为归属文件号，tagLetter 'e' 表达式 / 'v' 变量
             std::string litSymFor(int file, char tagLetter, int idx, const std::string& text, bool isBytes) {
+                // 字面量池按内容去重：同文本/同形态只存一份全局（tag/编号只是命名来路）
+                const std::string key = std::to_string(file) + (isBytes ? ":b:" : ":s:") + text;
+                const auto dit = litByText.find(key);
+                if (dit != litByText.end()) return dit->second;
                 const std::string sym = "rpS$f" + std::to_string(file) + "$" + std::string(1, tagLetter) + std::to_string(idx);
                 if (declaredSyms.insert(sym).second) {
                     pending += "@" + sym + (isBytes ? " = private global " : " = private unnamed_addr constant ") +
                                llvmBytesConstant(text) + "\n";
                 }
+                litByText[key] = sym;
                 return sym;
             }
             std::string litConst(BasicKind bk, const std::string& intText, double fv, bool bv,
@@ -8791,7 +8867,8 @@ apply:
                             std::string text;
                             bool ok = false;
                             if (st.valueKind == VarValueKind::Expr && st.exprIndex >= 0 && constStringOfExpr(st.exprIndex, text)) ok = true;
-                            else if (st.valueKind == VarValueKind::BasicLit && st.basicKind == BasicKind::String) { text = st.textValue; ok = true; }
+                            else if (st.valueKind == VarValueKind::BasicLit &&
+                                     (st.basicKind == BasicKind::String || st.basicKind == BasicKind::Bytes)) { text = st.textValue; ok = true; }
                             if (ok && (long long)text.size() <= inf.inlineLen) {
                                 storeInlineText(ptr, inf, text);
                                 return;
@@ -9248,9 +9325,23 @@ apply:
             // %scr 仅在确有回退引用时补（slotAt 置位、finishScr 回填入口块），未用则零占用
             em.scrUsed = false;
             em.scrPos = em.ir.size();
+            std::vector<char> ownedSlot((size_t)maxSlot, 0);
+            if (fn) for (int i = 0; i < maxSlot && i < (int)fn->params.size(); ++i) ownedSlot[(size_t)i] = 1;
+            if (em.pf) {
+                for (const VarStmt& vs : em.pf->variables)
+                    if (vs.enclosingFunc == encFunc && vs.slot >= 0 && vs.slot < maxSlot) ownedSlot[(size_t)vs.slot] = 1;
+                for (const Expr& e : em.pf->exprs)
+                    if (e.encFunc == encFunc && isLocalish(e.bindKind) && e.bindParam >= 0 && e.bindParam < maxSlot)
+                        ownedSlot[(size_t)e.bindParam] = 1;
+            }
             for (int i = 0; i < maxSlot; ++i) {
                 if (fn && i < (int)fn->params.size() && fn->params[(size_t)i].output) {
                     em.slotPtr[(size_t)i] = "%a" + std::to_string(i);
+                    continue;
+                }
+                if (fn && em.pf && !ownedSlot[(size_t)i]) {
+                    // 未被任何变量/表达式引用的编号空洞（如 extern 声明占号但直绑外层格）：不分配帧槽
+                    em.slotPtr[(size_t)i] = "";
                     continue;
                 }
                 const std::string s = "%s" + std::to_string(i);
