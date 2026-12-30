@@ -87,6 +87,15 @@ namespace rp::modules {
             int internFaceLoc(const Location& loc);
             std::string destDisplay(const std::string& dest);
             int srcNodeOf(const std::string& scope);
+            const Face& ownFaceOf(const std::string& scope);
+            void ownEntriesOf(const std::string& scope, Face& out);
+            FaceKey faceKeyOf(const FaceEntry& e);
+            void appendContrib(FaceFrame& fr, Face& contrib, const Location& recLoc);
+            Face evalFace(bool full, const std::string& scope, const std::string& member, bool& taintedOut);
+            Face faceFullCached(const std::string& scope, bool& tainted);
+            Face faceFiltered(const std::string& scope, const std::string& member, bool& tainted);
+            void applyFace(const std::string& dest, const Face& face, const Location& applyVia);
+            bool findInModule(const std::string& segmentKey, bool fileModule, int fileId, const std::string& name, int& outFile, int& outFunc);
         };
 
     }  // namespace functions
