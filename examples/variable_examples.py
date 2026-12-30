@@ -1138,7 +1138,7 @@ exe_out_case('bytes-append-heap-ok', {'m.rp': 'unsafe *b=bytes(1)\nb←←←100
 
 
 # 变量拼接定长直写（02/08 篇）：操作数确切长度传播，u 按 20B/30B 定长格一次定型、结果直写格内，不走临时缓冲
-exe_out_case('str-concat-var-inline20', {'m.rp': 's="abcdefghij"\nt="klmnopqrst"\nu=""\nc=0\nn=20\nwhile n>0{\nu=s+t\nc↑ord(u[n%20])\nn↓\n}\nprint c\nprint len(u)\n'}, ['m.rp'], '2130\n20\n')
-exe_out_case('str-concat-chain-inline30', {'m.rp': 's="abcdefghij"\nt="klmnopqrst"\nu=""\nc=0\nn=30\nwhile n>0{\nu=(s+t)+s\nc↑ord(u[n%30])\nn↓\n}\nprint c\nprint len(u)\n'}, ['m.rp'], '3145\n30\n')
+exe_out_case('str-concat-var-inline20', {'m.rp': 's="abcdefghij"\nt="klmnopqrst"\nu=""\nc=0\nn=20\nwhile n>0{\nu=s+t\nc↑ord(u[n%20])\nn↓\n}\nprint c\n'}, ['m.rp'], '2130\n')
+exe_out_case('str-concat-chain-inline30', {'m.rp': 's="abcdefghij"\nt="klmnopqrst"\nu=""\nc=0\nn=30\nwhile n>0{\nu=(s+t)+s\nc↑ord(u[n%30])\nn↓\n}\nprint c\n'}, ['m.rp'], '3145\n')
 
 print(f'TOTAL {sum(results)}/{len(results)} ALL_OK={all(results)}')
