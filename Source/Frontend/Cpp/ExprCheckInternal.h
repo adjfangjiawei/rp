@@ -17,24 +17,24 @@ namespace rp::modules {
         using TypeSet = std::vector<std::string>;   // 排序去重后的类型名集
 
 
-        bool isIntType(const std::string& t) { return parseTypeName(t).kind == TKind::Int; }
+        inline bool isIntType(const std::string& t) { return parseTypeName(t).kind == TKind::Int; }
 
-        void setNormalize(TypeSet& s) {
+        inline void setNormalize(TypeSet& s) {
             std::sort(s.begin(), s.end());
             s.erase(std::unique(s.begin(), s.end()), s.end());
         }
-        TypeSet setOf1(const std::string& one) { return {one}; }
-        bool setUnionInto(TypeSet& dst, const TypeSet& src) {
+        inline TypeSet setOf1(const std::string& one) { return {one}; }
+        inline bool setUnionInto(TypeSet& dst, const TypeSet& src) {
             const size_t before = dst.size();
             dst.insert(dst.end(), src.begin(), src.end());
             setNormalize(dst);
             return dst.size() != before;
         }
-        bool setContains(const TypeSet& s, const std::string& t) {
+        inline bool setContains(const TypeSet& s, const std::string& t) {
             return std::binary_search(s.begin(), s.end(), t);
         }
 
-        bool validUtf8(const std::string& s) {
+        inline bool validUtf8(const std::string& s) {
             const auto* p = reinterpret_cast<const unsigned char*>(s.data());
             const size_t n = s.size();
             size_t i = 0;
@@ -69,7 +69,7 @@ namespace rp::modules {
         enum class PairFail { None, Generic, BoolArith, BoolOrder, NoneOrder, Logical, StringDown, ShiftCount };
         struct PairRes { bool ok = false; std::string result; PairFail fail = PairFail::Generic; };
 
-        PairRes arithPair(BinOpX op, const std::string& ta, const std::string& tb) {
+        inline PairRes arithPair(BinOpX op, const std::string& ta, const std::string& tb) {
             const TInfo A = parseTypeName(ta);
             const TInfo B = parseTypeName(tb);
             const bool same = ta == tb;
@@ -128,7 +128,7 @@ namespace rp::modules {
             }
         }
 
-        PairRes validatePair(BinOpX op, const std::string& ta, const std::string& tb) {
+        inline PairRes validatePair(BinOpX op, const std::string& ta, const std::string& tb) {
             const TInfo A = parseTypeName(ta);
             const TInfo B = parseTypeName(tb);
             const auto ok = [](const std::string& r) { return PairRes{true, r, PairFail::None}; };
@@ -166,7 +166,7 @@ namespace rp::modules {
 
         // 单名变量是否栈上绑定（第 8 篇栈纪律）：局部/参数/循环与初始化局部、块变量单元。
         // 模块真全局/专有全局单元与导入别名（bindRec>=0，落源全局格）不算栈上。
-        bool isStackNameVar(const Expr& e) {
+        inline bool isStackNameVar(const Expr& e) {
             if (e.kind != ExprKind::Name || e.parts.size() != 1 || e.bindModule || e.bindFuncOnly || e.bindRec >= 0)
                 return false;
             switch (e.bindKind) {
@@ -179,7 +179,7 @@ namespace rp::modules {
 
         // 变量在某位置之后是否还有使用（同格引用/用户调用/同名变量记录/delete/bind）：
         // 变长箭头写回若目标此后不再被使用则不可观察，不算违规（第 8 篇死后变长放行）。
-        bool nameUsedAfterLoc(const ParsedFile& pf, const Expr& self, const Location& afterLoc) {
+        inline bool nameUsedAfterLoc(const ParsedFile& pf, const Expr& self, const Location& afterLoc) {
             if (self.parts.empty()) return true;
             const std::string& nm = self.parts[0];
             const auto after = [&](const Location& l) {
@@ -284,11 +284,11 @@ namespace rp::modules {
             std::vector<std::optional<KnownSeq>> v;
         };
 
-        long long msOf(std::chrono::steady_clock::time_point a, std::chrono::steady_clock::time_point b) {
+        inline long long msOf(std::chrono::steady_clock::time_point a, std::chrono::steady_clock::time_point b) {
             return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(b - a).count();
         }
 
-        std::string keyOfCells(VarBinding kind, const std::string& scope, int file, int block,
+        inline std::string keyOfCells(VarBinding kind, const std::string& scope, int file, int block,
                                    const std::string& cellName, int slot, int encFunc, int fid) {
             switch (kind) {
                 case VarBinding::Param:
@@ -312,7 +312,7 @@ namespace rp::modules {
             }
         }
 
-        TypeSet envGet(const TypeEnv& env, const std::string& key) {
+        inline TypeSet envGet(const TypeEnv& env, const std::string& key) {
             if (key.empty()) return {};
             const TypeEnv* e = &env;
             while (e) {
@@ -323,13 +323,13 @@ namespace rp::modules {
             return {};
         }
 
-        size_t envMemberTotal(const TypeEnv& env) {
+        inline size_t envMemberTotal(const TypeEnv& env) {
             size_t n = 0;
             for (const auto& kv : env.types) n += kv.second.size();
             return n;
         }
 
-        std::optional<std::string> chainTypeOf(const TypeEnv& env, const std::string& key) {
+        inline std::optional<std::string> chainTypeOf(const TypeEnv& env, const std::string& key) {
             const TypeEnv* e = &env;
             while (e) {
                 const auto it = e->typeOf.find(key);
@@ -340,7 +340,7 @@ namespace rp::modules {
             return std::nullopt;
         }
 
-        std::optional<KnownSeq> chainSeq(const TypeEnv& env, const std::string& key) {
+        inline std::optional<KnownSeq> chainSeq(const TypeEnv& env, const std::string& key) {
             if (key.empty()) return std::nullopt;
             const TypeEnv* e = &env;
             while (e) {
@@ -352,12 +352,12 @@ namespace rp::modules {
             return std::nullopt;
         }
 
-        void seqErase(TypeEnv& env, const std::string& key) {
+        inline void seqErase(TypeEnv& env, const std::string& key) {
             env.seqs.erase(key);
             if (env.base) env.deadSeqs.insert(key);
         }
 
-        std::optional<long long> chainInt(const TypeEnv& env, const std::string& key) {
+        inline std::optional<long long> chainInt(const TypeEnv& env, const std::string& key) {
             if (key.empty()) return std::nullopt;
             const TypeEnv* e = &env;
             while (e) {
@@ -369,7 +369,7 @@ namespace rp::modules {
             return std::nullopt;
         }
 
-        std::optional<std::vector<std::optional<KnownSeq>>> chainElems(const TypeEnv& env, const std::string& key) {
+        inline std::optional<std::vector<std::optional<KnownSeq>>> chainElems(const TypeEnv& env, const std::string& key) {
             if (key.empty()) return std::nullopt;
             const TypeEnv* e = &env;
             while (e) {
@@ -381,17 +381,17 @@ namespace rp::modules {
             return std::nullopt;
         }
 
-        void intErase(TypeEnv& env, const std::string& key) {
+        inline void intErase(TypeEnv& env, const std::string& key) {
             env.ints.erase(key);
             if (env.base) env.deadInts.insert(key);
         }
 
-        void elemErase(TypeEnv& env, const std::string& key) {
+        inline void elemErase(TypeEnv& env, const std::string& key) {
             env.elemSeqs.erase(key);
             if (env.base) env.deadElemSeqs.insert(key);
         }
 
-        void typeOfRevEraseKey(TypeEnv& env, const std::string& key) {
+        inline void typeOfRevEraseKey(TypeEnv& env, const std::string& key) {
             const auto it = env.typeOf.find(key);
             if (it == env.typeOf.end()) return;
             const auto rit = env.typeOfRev.find(it->second);
@@ -402,7 +402,7 @@ namespace rp::modules {
             env.typeOf.erase(it);
         }
 
-        void typeOfEraseValue(TypeEnv& env, const std::string& val) {
+        inline void typeOfEraseValue(TypeEnv& env, const std::string& val) {
             const auto rit = env.typeOfRev.find(val);
             if (rit != env.typeOfRev.end()) {
                 for (const std::string& k : rit->second) env.typeOf.erase(k);
@@ -417,7 +417,7 @@ namespace rp::modules {
             }
         }
 
-        void flattenTypeEnvInto(TypeEnv& dst, const TypeEnv& src, const TypeEnv* stopAt) {
+        inline void flattenTypeEnvInto(TypeEnv& dst, const TypeEnv& src, const TypeEnv* stopAt) {
             std::vector<const TypeEnv*> layers;
             for (const TypeEnv* e = &src; e; e = e->base) {
                 layers.push_back(e);
@@ -454,7 +454,7 @@ namespace rp::modules {
             dst.base = stopAt ? stopAt->base : nullptr;
         }
 
-        TypeSet literalTypeOf(const Expr& e) {
+        inline TypeSet literalTypeOf(const Expr& e) {
             if (!e.basicType.empty()) return setOf1(normalizeTypeName(e.basicType));
             switch (e.basicKind) {
                 case BasicKind::Bool: return setOf1("bool");
@@ -466,13 +466,13 @@ namespace rp::modules {
             }
         }
 
-        bool isLiteralZero(const Expr& e) {
+        inline bool isLiteralZero(const Expr& e) {
             return e.kind == ExprKind::Literal &&
                    ((e.basicKind == BasicKind::Int && e.intText == "0") ||
                     (e.basicKind == BasicKind::Float && e.floatValue == 0.0));
         }
 
-        bool literalIntInRange(const Expr& e, long long lo, long long hi) {
+        inline bool literalIntInRange(const Expr& e, long long lo, long long hi) {
             // intText 为规范十进制串；超出 i64 直接判界外
             if (e.kind != ExprKind::Literal || e.basicKind != BasicKind::Int) return true;
             const std::string& t = e.intText;
@@ -488,7 +488,7 @@ namespace rp::modules {
             return sv >= lo && sv <= hi;
         }
 
-        bool parseLitInt(const Expr& e, long long& out) {
+        inline bool parseLitInt(const Expr& e, long long& out) {
             if (e.kind != ExprKind::Literal || e.basicKind != BasicKind::Int) return false;
             const std::string& t = e.intText;
             if (t.empty()) return false;
@@ -505,7 +505,7 @@ namespace rp::modules {
             return true;
         }
 
-        bool parseLitI128(const Expr& e, __int128& out) {
+        inline bool parseLitI128(const Expr& e, __int128& out) {
             if (e.kind != ExprKind::Literal || e.basicKind != BasicKind::Int) return false;
             const std::string& t = e.intText;
             if (t.empty()) return false;
@@ -521,14 +521,14 @@ namespace rp::modules {
             return true;
         }
 
-        bool intRangeOf(const TInfo& ti, __int128& mn, __int128& mx) {
+        inline bool intRangeOf(const TInfo& ti, __int128& mn, __int128& mx) {
             if (ti.kind != TKind::Int || ti.big || ti.bits < 1 || ti.bits >= 128) return false;
             mn = -((__int128)1 << (ti.bits - 1));
             mx = ((__int128)1 << (ti.bits - 1)) - 1;
             return true;
         }
 
-        long long radixOf(const TInfo& ti) {
+        inline long long radixOf(const TInfo& ti) {
             if (ti.prefix == "hex-") return 16;
             if (ti.prefix == "binary-") return 2;
             if (ti.prefix.rfind("base-", 0) == 0 && ti.prefix.size() > 6) {
@@ -538,7 +538,7 @@ namespace rp::modules {
             return 10;
         }
 
-        bool checkedPowI128(__int128 base, long long exp, __int128& out) {
+        inline bool checkedPowI128(__int128 base, long long exp, __int128& out) {
             __int128 r = 1;
             while (exp > 0) {
                 if (exp & 1LL) { if (__builtin_mul_overflow(r, base, &r)) return true; }
@@ -549,7 +549,7 @@ namespace rp::modules {
             return false;
         }
 
-        std::optional<KnownSeq> fromBytes(const std::string& t) {
+        inline std::optional<KnownSeq> fromBytes(const std::string& t) {
                     if (t.size() > (size_t)(1 << 20)) return std::nullopt;
                     KnownSeq ks;
                     ks.lo = 0;
@@ -559,10 +559,10 @@ namespace rp::modules {
                     return ks;
                 }
 
-        long long seqLenOf(const KnownSeq& ks) {
+        inline long long seqLenOf(const KnownSeq& ks) {
             return ks.hi - ks.lo + 1; }
 
-        std::string floatRepr(double v) {
+        inline std::string floatRepr(double v) {
                     char buf[64];
                     std::snprintf(buf, sizeof(buf), "%.15g", v);
                     std::string out = buf;
@@ -574,12 +574,12 @@ namespace rp::modules {
                     return out + ".0";
                 }
 
-        std::optional<long long> fitLL(__int128 v) {
+        inline std::optional<long long> fitLL(__int128 v) {
                 if (v > (__int128)4e18 || v < -(__int128)4e18) return std::nullopt;
                 return (long long)v;
             }
 
-        bool matchSignature(const FunctionDecl& fn, const std::vector<std::string>& argNames,
+        inline bool matchSignature(const FunctionDecl& fn, const std::vector<std::string>& argNames,
                                        int argCount, std::vector<int>& mapping) {
             // 调用只写输入参数（第 4 篇）：位置与具名实参只填输入参数，输出参数由左边落格。
             mapping.assign((size_t)argCount, -1);
@@ -608,7 +608,7 @@ namespace rp::modules {
             return true;
         }
 
-        void failPair(PairFail f, const Expr* L, const Expr* R, const std::string& ta, const std::string& tb,
+        inline void failPair(PairFail f, const Expr* L, const Expr* R, const std::string& ta, const std::string& tb,
                                  size_t laSize, size_t rbSize, const Location& loc) {
             switch (f) {
                 case PairFail::BoolArith: throw Error(loc, "布尔不能参与算术");
@@ -629,11 +629,11 @@ namespace rp::modules {
             throw Error(loc, "类型不同");
         }
 
-        std::string nameOf(const Expr* e) {
+        inline std::string nameOf(const Expr* e) {
                 return (e && e->kind == ExprKind::Name && e->parts.size() == 1) ? e->parts[0] : std::string{};
             }
 
-        void requireBool(ParsedFile& pf, int condIdx, const TypeSet& s, const Location& loc) {
+        inline void requireBool(ParsedFile& pf, int condIdx, const TypeSet& s, const Location& loc) {
             for (const std::string& m : s)
                 if (m != "bool") throw Error(loc, "条件必须是布尔值");
             if (s.empty() && condIdx >= 0 && condIdx < (int)pf.exprs.size() &&
@@ -641,7 +641,7 @@ namespace rp::modules {
                 throw Error(loc, "条件必须是布尔值");
         }
 
-        int clsOf(int enc) {
+        inline int clsOf(int enc) {
             return enc < 0 ? -1 : enc; }
 
     }  // namespace exprcheck
