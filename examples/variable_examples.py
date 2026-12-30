@@ -1143,4 +1143,10 @@ exe_out_case('bytes-append-heap-ok', {'m.rp': 'unsafe *b=bytes(1)\nb←←←100
 exe_out_case('str-concat-var-inline20', {'m.rp': 's="abcdefghij"\nt="klmnopqrst"\nu=""\nc=0\nn=20\nwhile n>0{\nu=s+t\nc↑ord(u[n%20])\nn↓\n}\nprint c\n'}, ['m.rp'], '2130\n')
 exe_out_case('str-concat-chain-inline30', {'m.rp': 's="abcdefghij"\nt="klmnopqrst"\nu=""\nc=0\nn=30\nwhile n>0{\nu=(s+t)+s\nc↑ord(u[n%30])\nn↓\n}\nprint c\n'}, ['m.rp'], '3145\n')
 
+
+# 只读输入参数别名（04 篇签名）：add 的 v 体内只读，签名变 ptr 直指调用方格（名字实参零拷贝），参数矛盾形态不别名
+exe_out_case('fn-arg-readonly-alias-name', {'m.rp': 'global s=0\nadd v ↓{global extern s\ns↑v}\nn=7\nadd(n)\nprint s\nprint n\n'}, ['m.rp'], '7\n7\n')
+exe_out_case('fn-arg-readonly-alias-expr', {'m.rp': 'global s=0\nadd v ↓{global extern s\ns↑v}\nn=10\nadd(n%7)\nprint s\n'}, ['m.rp'], '3\n')
+exe_out_case('fn-arg-writeback-noalias', {'m.rp': 'add v ↓{v↑1\nprint v}\nn=5\nadd(n)\nprint n\n'}, ['m.rp'], '6\n5\n')
+
 print(f'TOTAL {sum(results)}/{len(results)} ALL_OK={all(results)}')

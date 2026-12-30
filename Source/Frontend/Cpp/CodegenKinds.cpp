@@ -1224,6 +1224,62 @@ namespace rp::cli {
                 if (paramIn.count(kv.first)) ci.nulTerm = false;  // 输入参数借入调用方缓冲，不带终止符
                 slotInfoByKey[kv.first] = ci;
             }
+
+            // 只读输入参数别名（04 篇）：收集一切写目标槽键，一趟全扫；
+            // 输入参数未被任何写形态命中、签名种类原生时，调用方以指针直传原格（无拷贝槽）。
+            std::set<std::string> writtenSlotKeys;
+            {
+                const auto rootIdxOf = [](const ParsedFile& p2, int idx) {
+                    int guard = 0;
+                    while (idx >= 0 && idx < (int)p2.exprs.size() && ++guard <= 64) {
+                        const Expr& e = p2.exprs[(size_t)idx];
+                        if (e.kind == ExprKind::Index || e.kind == ExprKind::DotIndex) { idx = e.a; continue; }
+                        break;
+                    }
+                    return idx;
+                };
+                const auto noteWrittenExpr = [&](const ParsedFile& p2, int fid, int idx) {
+                    const int r = rootIdxOf(p2, idx);
+                    if (r < 0 || r >= (int)p2.exprs.size()) return;
+                    const auto dk = resolveName(p2.exprs[(size_t)r], fid);
+                    if (!dk.first && !dk.second.empty()) writtenSlotKeys.insert(dk.second);
+                };
+                for (int fid = 0; fid < filePathsSize(); ++fid) {
+                    const ParsedFile& pf2 = sys->file(sys->filePaths()[(size_t)fid]).parsed;
+                    for (const VarStmt& vs : pf2.variables) {
+                        if (isLocalish(vs.binding) && vs.slot >= 0) {
+                            const int ow = vs.ownerFunc >= 0 ? vs.ownerFunc : vs.enclosingFunc;
+                            if (ow >= 0) writtenSlotKeys.insert(slotKeyOf(fid, ow, vs.slot));
+                        }
+                    }
+                    for (const Expr& e : pf2.exprs) {
+                        if (e.kind == ExprKind::Assign && e.a >= 0) noteWrittenExpr(pf2, fid, e.a);
+                        else if (e.kind == ExprKind::ArrowSeg && e.a >= 0) noteWrittenExpr(pf2, fid, e.a);
+                    }
+                    for (const CallSite& cs : pf2.calls) {
+                        if (cs.targetFunc < 0 || cs.targetFile < 0) continue;
+                        if (cs.targetFile >= filePathsSize()) continue;
+                        const ParsedFile& tf = sys->file(sys->filePaths()[(size_t)cs.targetFile]).parsed;
+                        if (cs.targetFunc >= (int)tf.functions.size()) continue;
+                        const FunctionDecl& fnT2 = tf.functions[(size_t)cs.targetFunc];
+                        // 出参写：调用点实参解析（exprIndex 形态在 exprs 中另行覆盖）
+                        if (cs.exprIndex >= 0 && cs.exprIndex < (int)pf2.exprs.size()) {
+                            const Expr& ce = pf2.exprs[(size_t)cs.exprIndex];
+                            for (size_t j = 0; j < ce.args.size(); ++j) {
+                                const int pi = j < ce.callArgParams.size() ? ce.callArgParams[j] : -1;
+                                if (pi >= 0 && pi < (int)fnT2.params.size() && fnT2.params[(size_t)pi].output)
+                                    noteWrittenExpr(pf2, fid, ce.args[j]);
+                            }
+                        }
+                    }
+                    for (const Stmt& st : pf2.stmts) {
+                        if (st.kind == StmtKind::DestructureStmt)
+                            for (const int ni : st.destructureNames) noteWrittenExpr(pf2, fid, ni);
+                        else if (st.kind == StmtKind::DeleteStmt || st.kind == StmtKind::BindStmt)
+                            noteWrittenExpr(pf2, fid, st.expr);
+                    }
+                }
+            }
             // 函数签名：输入取实参并集，输出取体内赋值并集
             for (int fid = 0; fid < filePathsSize(); ++fid) {
                 const ParsedFile& pf2 = sys->file(sys->filePaths()[(size_t)fid]).parsed;
@@ -1232,6 +1288,18 @@ namespace rp::cli {
                     FnSig sig;
                     const int np = (int)fn.params.size();
                     sig.inKinds.assign((size_t)np, CellKind::Dyn);
+                    sig.inAlias.assign((size_t)np, 0);
+                    for (int pi = 0; pi < np; ++pi) {
+                        if (fn.params[(size_t)pi].output) continue;
+                        const auto it2 = paramIn.find(slotKeyOf(fid, fi, pi));
+                        const CellInfo ci2 = it2 == paramIn.end() ? CellInfo{} : promote(it2->second);
+                        // 字符串/字节参数格内无长度元数据时借入读需内联定长信息，暂不别名（见 beginFunc 信息叠加面）
+                        if (ci2.kind != CellKind::I64 && ci2.kind != CellKind::F64 && ci2.kind != CellKind::Bool &&
+                            ci2.kind != CellKind::I32 && ci2.kind != CellKind::I128 && ci2.kind != CellKind::F32 &&
+                            ci2.kind != CellKind::Tuple) continue;
+                        if (writtenSlotKeys.count(slotKeyOf(fid, fi, pi))) continue;
+                        sig.inAlias[(size_t)pi] = 1;
+                    }
                     sig.outKinds.assign((size_t)np, CellKind::Dyn);
                     sig.inTypes.assign((size_t)np, "");
                     sig.outTypes.assign((size_t)np, "");

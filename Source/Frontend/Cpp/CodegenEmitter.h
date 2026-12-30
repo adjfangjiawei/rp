@@ -225,6 +225,7 @@ namespace rp::cli {
                 std::vector<CellKind> inKinds;
                 std::vector<std::string> inTypes;
                 std::vector<TupleShape> inShapes;
+                std::vector<char> inAlias;   // 输入参数只读别名（ptr 形参直指调用方格，无拷贝槽）
                 std::vector<CellKind> outKinds;
                 std::vector<std::string> outTypes;
                 std::vector<TupleShape> outShapes;

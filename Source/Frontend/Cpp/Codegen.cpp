@@ -51,6 +51,11 @@ namespace rp::cli {
             em.computeKinds();
             const long long sigKey = ((long long)em.fileId << 32) | (unsigned int)encFunc;
             const bool nativeAbi = fn && encFunc >= 0 && em.sigIsNativeAbi(sigKey, *fn);
+            const auto isAliasParam = [&](int i) {
+                if (!fn || i < 0 || i >= (int)fn->params.size() || fn->params[(size_t)i].output) return false;
+                const auto itA = em.fnSigByKey.find(sigKey);
+                return itA != em.fnSigByKey.end() && i < (int)itA->second.inAlias.size() && itA->second.inAlias[(size_t)i];
+            };
             em.curSlotInfo.assign((size_t)maxSlot, Emitter::CellInfo{});
             em.cellProv.clear();
             em.cellLen.clear();
@@ -71,7 +76,7 @@ namespace rp::cli {
                     if (sit != em.slotInfoByKey.end()) ci = sit->second;
                     if (fn && i < (int)fn->params.size() && fn->params[(size_t)i].output) { ci.inlineLen = -1; ci.nulTerm = false; }  // 输出形参写回调用方格，不内联
                     else if (fn && i < (int)fn->params.size()) ci.nulTerm = false;  // 输入形参借入缓冲，不带终止符
-                    if (fn && i < (int)fn->params.size() && !fn->params[(size_t)i].output && ci.kind == CellKind::Dyn && nativeAbi)
+                    if (fn && i < (int)fn->params.size() && !fn->params[(size_t)i].output && ci.kind == CellKind::Dyn && (nativeAbi || isAliasParam(i)))
                         ci = em.sigInfoOf(sigKey, false, i);
                 }
                 em.curSlotInfo[(size_t)i] = ci;
@@ -92,7 +97,7 @@ namespace rp::cli {
                         ownedSlot[(size_t)e.bindParam] = 1;
             }
             for (int i = 0; i < maxSlot; ++i) {
-                if (fn && i < (int)fn->params.size() && fn->params[(size_t)i].output) {
+                if (fn && i < (int)fn->params.size() && (fn->params[(size_t)i].output || isAliasParam(i))) {
                     em.slotPtr[(size_t)i] = "%a" + std::to_string(i);
                     continue;
                 }
@@ -125,7 +130,7 @@ namespace rp::cli {
             }
             if (fn) {
                 for (int i = 0; i < (int)fn->params.size(); ++i) {
-                    if (fn->params[(size_t)i].output) continue;
+                    if (fn->params[(size_t)i].output || isAliasParam(i)) continue;
                     if (nativeAbi) {
                         Emitter::TVal av = em.makeNativeT(em.sigInfoOf(sigKey, false, i), "%a" + std::to_string(i), 3);
                         em.storeTyped(em.slotPtr[(size_t)i], av, em.curSlotInfo[(size_t)i], -1, false);
@@ -247,10 +252,14 @@ namespace rp::cli {
             const char* linkage = fn.parentFunc >= 0 ? "define internal void @" : (fn.exported ? "define void @" : "define hidden void @");
             const long long fsigKey = ((long long)pf.fileId << 32) | (unsigned int)fi;
             const bool nativeAbi = em.sigIsNativeAbi(fsigKey, fn);
+            const auto fsigIt = em.fnSigByKey.find(fsigKey);
             std::string sig;
             for (size_t pi = 0; pi < fn.params.size(); ++pi) {
                 if (pi) sig += ", ";
-                if (nativeAbi) {
+                if (!fn.params[pi].output && fsigIt != em.fnSigByKey.end() &&
+                    pi < fsigIt->second.inAlias.size() && fsigIt->second.inAlias[pi])
+                    sig += "ptr %a" + std::to_string(pi);
+                else if (nativeAbi) {
                     const Emitter::CellInfo ci = em.sigInfoOf(fsigKey, fn.params[pi].output, (int)pi);
                     const std::string ty = em.tyForInfo(ci);
                     sig += fn.params[pi].output ? ty + "* %a" + std::to_string(pi) : ty + " %a" + std::to_string(pi);

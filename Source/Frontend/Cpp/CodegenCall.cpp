@@ -9,11 +9,12 @@ namespace rp::cli {
             if (ownSyms.count(sym) || !declaredSyms.insert(sym).second) return;
             computeKinds();
             const bool nativeAbi = sigNativeAbiFor(sym, fn);
-            const FnSig* sg = nativeAbi ? &fnSigBySym[sym] : nullptr;
+            const FnSig* sg = fnSigBySym.count(sym) ? &fnSigBySym[sym] : nullptr;
             std::string types;
             for (size_t i = 0; i < fn.params.size(); ++i) {
                 if (i) types += ", ";
-                if (nativeAbi && fn.params[i].output) {
+                if (!fn.params[i].output && sg && i < sg->inAlias.size() && sg->inAlias[i]) types += "ptr";
+                else if (nativeAbi && fn.params[i].output) {
                     CellInfo ci; ci.kind = sg->outKinds[i]; ci.typeName = sg->outTypes[i]; ci.shape = sg->outShapes[i];
                     types += tyForInfo(ci);
                 } else if (nativeAbi) {
@@ -517,6 +518,7 @@ namespace rp::cli {
             const bool nativeAbi = sigNativeAbiFor(sym, fn);
             const int np = (int)fn.params.size();
             std::vector<TVal> paramArgT((size_t)np);
+            std::vector<int> argExprOfParam((size_t)np, -1);
             std::vector<char> hasArgT((size_t)np, 0);
             std::vector<std::string> paramPtr((size_t)np);
             std::vector<char> argUsed(e.args.size(), 0);
@@ -577,6 +579,7 @@ namespace rp::cli {
                     else {
                         paramArgT[(size_t)pi] = emitValueT(e.args[j]);
                         hasArgT[(size_t)pi] = 1;
+                        argExprOfParam[(size_t)pi] = e.args[j];
                     }
                 }
             }
@@ -614,10 +617,34 @@ namespace rp::cli {
                     hasArgT[(size_t)i] = 1;
                 }
             }
+            const auto fsigItC = fnSigByKey.find(sigKey);
             std::string sig;
             for (int i = 0; i < np; ++i) {
                 if (i) sig += ", ";
                 if (fn.params[(size_t)i].output) sig += "ptr " + paramPtr[(size_t)i];
+                else if (fsigItC != fnSigByKey.end() && i < (int)fsigItC->second.inAlias.size() && fsigItC->second.inAlias[(size_t)i]) {
+                    // 只读参数别名：名字实参直传原格指针（同种类同内联长才可）；其余落临时格
+                    const CellInfo ii = sigInfoOf(sigKey, false, i);
+                    std::string pp;
+                    const int aei = argExprOfParam[(size_t)i];
+                    if (aei >= 0 && aei < (int)pf->exprs.size()) {
+                        const Expr& ae = pf->exprs[(size_t)aei];
+                        if (ae.kind == ExprKind::Name || ae.kind == ExprKind::DotIndex) pp = addrOfName(ae);
+                    }
+                    if (!pp.empty()) {
+                        const CellInfo pi2 = infoForPtr(pp);
+                        if (pi2.kind != ii.kind ||
+                            (ii.kind == CellKind::Str && ii.inlineLen > 0 && pi2.inlineLen != ii.inlineLen)) pp.clear();
+                    }
+                    if (pp.empty()) {
+                        pp = fresh();
+                        const std::string ty = tyForInfo(ii);
+                        line(pp + " = alloca " + ty);
+                        line("store " + ty + " " + zeroTextForInfo(ii) + ", ptr " + pp);
+                        storeTyped(pp, paramArgT[(size_t)i], ii, aei);
+                    }
+                    sig += "ptr " + pp;
+                }
                 else if (nativeAbi) {
                     const CellInfo ii = sigInfoOf(sigKey, false, i);
                     TVal cv = convertNativeToInfo(paramArgT[(size_t)i], ii);
