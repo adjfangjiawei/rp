@@ -54,6 +54,222 @@ namespace rp::modules {
         return hash;
     }
 
+        // ---- 检查助手（自由函数，原为 resolveVariables 内的无捕获 lambda；类型同上移） ----
+        struct CellRef { VarBinding kind = VarBinding::Unresolved; int fileId = -1; int block = -1; std::string scope; std::string cellName;
+};
+
+        // 函数可见性快照：定义点序号（处理序 event 计数）。外层可见性按序号惰性判定
+        // （真全局声明序号/块变量创建序号 < 定义序号且取较晚者），免逐函数拷贝可见名表
+        // （单段落万级真全局 × 万级函数时拷贝是平方项，实测 varglobal3000 scan 8.3s）。
+        struct FuncSnap { std::string scope; int fid = -1; int blockId = -1; long long seq = 0; };
+
+        // ---- 表达式层绑定（第 1、2、4、6 篇）：名字归属回填到 Expr.bind* 组 ----
+        // 函数内语句走 resolveFuncBody 的状态行走；段落顶层语句走主遍的行走，
+        // 两者共用此处的 bindExpr/bindTarget，差异由 BindCtx 的 state/outer 表达。
+        struct NameState {
+            VarBinding kind = VarBinding::Unresolved;
+            int rec = -1;                 // 导入绑定记录下标（Block/True 且经 import 时）
+            CellRef ref;
+            int varStmt = -1;             // 声明它的 VarStmt 下标（本地类）
+            int slot = -1;                // Param=参数下标；Local 系=槽号
+            bool module = false;          // 整模块导入占位（点分读走 dottedScope）
+        };
+
+        // 名字状态表（覆盖层）：parent 非空时读回退外层、写只进本层（switch 各 case 子 env 用，开销 O(1)，
+        // 原整表拷贝使多 case×多局部为平方）；拷贝恒摊平深拷贝，分支副本的快照语义与原普通 map 一致
+        struct NameStateMap {
+            const NameStateMap* parent = nullptr;
+            std::unordered_map<std::string, NameState> own;
+            NameStateMap() = default;
+            NameStateMap(const NameStateMap& o) { flattenFrom(o); }
+            NameStateMap& operator=(const NameStateMap& o) {
+                if (this == &o) return *this;
+                NameStateMap tmp;   // 先在临时表摊平完再落本层：源链可能含本层（chain=s2 切换），先清空会毁层
+                tmp.flattenFrom(o);
+                own = std::move(tmp.own);
+                parent = nullptr;
+                return *this;
+            }
+            void flattenFrom(const NameStateMap& o) {
+                if (o.parent) flattenFrom(*o.parent);
+                for (const auto& [k, v] : o.own) own[k] = v;
+            }
+            const NameState* findChain(const std::string& k) const {
+                for (const NameStateMap* e = this; e; e = e->parent) {
+                    const auto it = e->own.find(k);
+                    if (it != e->own.end()) return &it->second;
+                }
+                return nullptr;
+            }
+            using iterator = std::unordered_map<std::string, NameState>::iterator;
+            iterator find(const std::string& k) {   // 命中链上键则种入本层返本层迭代器（原地改写语义不变），未命中返 end()
+                auto it = own.find(k);
+                if (it != own.end()) return it;
+                if (parent) if (const NameState* v = parent->findChain(k)) return own.emplace(k, *v).first;
+                return own.end();
+            }
+            iterator end() { return own.end(); }
+            NameState& operator[](const std::string& k) {
+                auto it = own.find(k);
+                if (it != own.end()) return it->second;
+                if (parent) if (const NameState* v = parent->findChain(k)) return own.emplace(k, *v).first->second;
+                return own[k];
+            }
+        };
+
+        struct BindCtx {
+            int fid = -1;
+            int funcIdx = -1;
+            int blockId = 0;
+            std::string seg;
+            const FuncSnap* snap = nullptr;   // 函数内：定义点快照（outer 按此查）
+            NameStateMap* state = nullptr;    // 当前作用域状态（调用方持有副本行走）
+            int* nextSlot = nullptr;
+            int mode = 0;                     // 0 普通（函数体顶层）/ 1 循环体 / 2 语句内（init 与分支体）
+            bool topLevel = false;
+            std::function<bool(const std::string&)> varExistsHere;  // 仅顶层：本块/真全局已存在变量格时为真（不创建）
+            // 外层名字解析：找到可见外层格返回 true 并填 ref/rec/moduleOut
+            std::function<bool(const std::string& name, const Location& loc, CellRef& refOut, int& recOut, bool& moduleOut)> outer;
+        };
+
+                // ---- 作用域面备忘（旧逐 dest 全链展开为 entries × 链深；结构与 Functions 面同）----
+                // face(S)：S 导出变量面摊平为相对名条目表，只按源作用域计算一次并缓存；
+                // 单成员过滤面条目非空 ⇔ 旧 expandVars 的 found（归纳于 rec 结构）。
+                // Own 条目 via 取应用 rec 位置；Via 条目携带引入层 rec 位置（报错定位与旧展开一致）。
+                // 环路径构建结果不入缓存、按 demand 重算；同源重复条目建面期去重（appendContrib），
+                // 异源同名保留、应用时按旧规则报错。
+                struct FaceEntry {
+                    std::string rel;        // 相对源作用域的点分名（子段摊平带子段名前缀）
+                    CellRef ref;            // 源单元
+                    int viaIdx = -1;        // Via 条目引入层 rec 位置下标（faceLocs；Own 条目不用）           // Via 条目引入层 rec 位置（Own 条目不用）
+                    bool own = false;
+                };
+
+                // 建面期去重：同一 (相对名, 源格) 重复条目保留只放大菱形路径数（面大小随路径数
+                // 翻倍，深菱形即指数爆炸/OOM）；applyFace 对同源重复条目本就跳过，保留首见
+                // （via 随首条）与旧逐条应用逐项等价。判等字段与 applyFace 同源判定一致。
+                // 去重键 = 相对名 + 源格（判等字段与 applyFace 同源判定一致）；按帧增量维护累计 seen，
+                // 免每次 append 从 out 全表重建并逐条拼字符串键（旧实现 O(条目数) 拼串/次 append）
+                struct FaceKey {
+                    std::string rel;
+                    std::string cellName;
+                    int kind = 0, fileId = 0, block = 0;
+                    bool operator==(const FaceKey& o) const {
+                        return kind == o.kind && fileId == o.fileId && block == o.block &&
+                               rel == o.rel && cellName == o.cellName;
+                    }
+                };
+
+                struct FaceKeyHash {
+                    size_t operator()(const FaceKey& k) const {
+                        size_t h = std::hash<std::string>{}(k.rel);
+                        h ^= std::hash<std::string>{}(k.cellName) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+                        h ^= (size_t)(unsigned)(k.kind * 1315423911u) + (size_t)(unsigned)(k.fileId * 2654435761u) +
+                             (size_t)(unsigned)(k.block * 40503u) + (h << 6) + (h >> 2);
+                        return h;
+                    }
+                };
+
+        std::string scopeKeyOf(int fid, const std::string& segment) {
+            return segment.empty() ? "@f" + std::to_string(fid) : segment;
+        }
+
+        std::string trueKey(const std::string& scope, const std::string& name) {
+            return scope + '\x1f' + name; }
+
+        std::string blockKey(int fid, int block, const std::string& name) {
+            return std::to_string(fid) + '\x1f' + std::to_string(block) + '\x1f' + name;
+        }
+
+        void fillFromState(Expr& e, const NameState& ns, const std::string& name, const BindCtx& ctx) {
+            e.bindKind = ns.kind;
+            e.bindRec = ns.rec;
+            e.bindModule = ns.module;
+            switch (ns.kind) {
+                case VarBinding::Param:
+                case VarBinding::Local:
+                case VarBinding::LoopLocal:
+                case VarBinding::InitLocal:
+                    e.bindParam = ns.slot;
+                    e.bindScope = ctx.topLevel ? "T" : "F";
+                    break;
+                case VarBinding::PrivateGlobal:
+                    e.bindFile = ctx.fid;
+                    e.bindCellName = name;
+                    break;
+                case VarBinding::BlockGlobal:
+                case VarBinding::TrueGlobal:
+                    e.bindScope = ns.ref.scope;
+                    e.bindFile = ns.ref.fileId;
+                    e.bindBlock = ns.ref.block;
+                    e.bindCellName = ns.ref.cellName;
+                    break;
+                default:
+                    break;
+            }
+        }
+
+        bool flattenDotted(const ParsedFile& pf, int idx, std::vector<std::string>& out) {
+            std::vector<std::string> dots;
+            int cur = idx;
+            while (cur >= 0 && cur < (int)pf.exprs.size() && pf.exprs[(size_t)cur].kind == ExprKind::DotIndex) {
+                const Expr& de = pf.exprs[(size_t)cur];
+                dots.push_back(de.parts.empty() ? std::string() : de.parts[0]);
+                cur = de.a;
+            }
+            if (cur < 0 || cur >= (int)pf.exprs.size() || pf.exprs[(size_t)cur].kind != ExprKind::Name) return false;
+            out = pf.exprs[(size_t)cur].parts;
+            out.insert(out.end(), dots.rbegin(), dots.rend());
+            return true;
+        }
+
+        void recordInitShadows(ParsedFile& pf, Stmt& owner, int b, int e2,
+                                          const NameStateMap& outerState, const std::string& prefix) {
+            if (b < 0) return;
+            for (int i = b; i < e2 && i < (int)pf.stmts.size(); ++i) {
+                const Stmt& s = pf.stmts[(size_t)i];
+                if ((s.kind != StmtKind::VarDeclStmt && s.kind != StmtKind::UniqueStmt) || s.varIndex < 0) continue;
+                const VarStmt& vs = pf.variables[(size_t)s.varIndex];
+                if (vs.binding != VarBinding::InitLocal) continue;
+                const NameState* ov = outerState.findChain(vs.name);
+                if (!ov || ov->kind == VarBinding::Unresolved) continue;
+                InitShadowInfo info;
+                info.name = vs.name;
+                info.outerKind = ov->kind;
+                if (ov->kind == VarBinding::BlockGlobal || ov->kind == VarBinding::TrueGlobal) {
+                    info.outerScope = ov->ref.scope;
+                    info.outerFile = ov->ref.fileId;
+                    info.outerBlock = ov->ref.block;
+                    info.outerCellName = ov->ref.cellName;
+                    info.outerRec = ov->rec;
+                } else {
+                    info.outerCellName = vs.name;
+                    info.outerRec = ov->slot;   // 本地类外层：outerRec 记来源槽号
+                }
+                info.shadowCellName = prefix + "$" + vs.name;
+                info.shadowRec = s.varIndex;
+                owner.initShadows.push_back(std::move(info));
+            }
+        }
+
+        VarBinding localKindOf(int mode) {
+                    return mode == 1 ? VarBinding::LoopLocal : mode == 2 ? VarBinding::InitLocal : VarBinding::Local;
+                }
+
+        void setOuterCellsTop(VarBinding& bindOut, std::string& scopeOut, int& fileOut, int& blockOut,
+                                             std::string& cellNameOut, int& recOut, const CellRef& ref, int rec) {
+                bindOut = ref.kind;
+                scopeOut = ref.scope;
+                fileOut = ref.fileId;
+                blockOut = ref.block;
+                cellNameOut = ref.cellName;
+                recOut = rec;
+            }
+
+        FaceKey faceKeyOf(const FaceEntry& e) {
+                    return FaceKey{e.rel, e.ref.cellName, (int)e.ref.kind, e.ref.fileId, e.ref.block};
+                }
+
     void System::resolveVariables() {
         size_t totalVars = 0;
         bool anyExprLayer = false;
@@ -66,8 +282,6 @@ namespace rp::modules {
 
         struct TrueCell { int fileId; bool exported = false; long long declSeq = 0; std::string importFrom; long long globalSeq = -1; };
         struct BlockCell { std::string scope; bool exported = false; Location exportLoc; bool hasExportLoc = false; long long createSeq = 0; long long globalSeq = -1; };
-        struct CellRef { VarBinding kind = VarBinding::Unresolved; int fileId = -1; int block = -1; std::string scope; std::string cellName;
-};
         struct VisRef { CellRef ref; int rec = -1; };  // rec>=0：导入绑定，ref 为预置值（file/block/cellName 第二遍回填）
         struct BlockBoundEntry { CellRef ref; int rec = -1; };
         // import 变量成员绑定记录：主遍登记（顺序与快照序号在此确定），第二遍出口表齐全后落到源单元。
@@ -85,23 +299,12 @@ namespace rp::modules {
         };
         std::vector<ImportBindRec> importBinds;
         std::unordered_map<std::string, std::vector<int>> impByBlock;  // blockKey(fid,block,"") -> 记录下标（快照可见性）
-        // 函数可见性快照：定义点序号（处理序 event 计数）。外层可见性按序号惰性判定
-        // （真全局声明序号/块变量创建序号 < 定义序号且取较晚者），免逐函数拷贝可见名表
-        // （单段落万级真全局 × 万级函数时拷贝是平方项，实测 varglobal3000 scan 8.3s）。
-        struct FuncSnap { std::string scope; int fid = -1; int blockId = -1; long long seq = 0; };
         long long curSeq = 0;  // 处理序 event 序号（主遍每事件递增）
 
         std::unordered_map<std::string, TrueCell> trueCells;    // scope\x1fname -> 真全局单元
         std::unordered_map<std::string, BlockCell> blockCells;  // fid\x1fblock\x1fname -> 块变量单元
         std::vector<std::pair<VarStmt*, int>> deferred;         // 点分路径语句第二遍处理（出口表齐全后）
 
-        const auto scopeKeyOf = [](int fid, const std::string& segment) {
-            return segment.empty() ? "@f" + std::to_string(fid) : segment;
-        };
-        const auto trueKey = [](const std::string& scope, const std::string& name) { return scope + '\x1f' + name; };
-        const auto blockKey = [](int fid, int block, const std::string& name) {
-            return std::to_string(fid) + '\x1f' + std::to_string(block) + '\x1f' + name;
-        };
         const auto markExported = [&](VarBinding kind, const std::string& scope, int fid, int block,
                                       const std::string& name, const Location& loc) {
             if (kind == VarBinding::TrueGlobal) {
@@ -292,101 +495,8 @@ namespace rp::modules {
         };
 
 
-        // ---- 表达式层绑定（第 1、2、4、6 篇）：名字归属回填到 Expr.bind* 组 ----
-        // 函数内语句走 resolveFuncBody 的状态行走；段落顶层语句走主遍的行走，
-        // 两者共用此处的 bindExpr/bindTarget，差异由 BindCtx 的 state/outer 表达。
-        struct NameState {
-            VarBinding kind = VarBinding::Unresolved;
-            int rec = -1;                 // 导入绑定记录下标（Block/True 且经 import 时）
-            CellRef ref;
-            int varStmt = -1;             // 声明它的 VarStmt 下标（本地类）
-            int slot = -1;                // Param=参数下标；Local 系=槽号
-            bool module = false;          // 整模块导入占位（点分读走 dottedScope）
-        };
-        // 名字状态表（覆盖层）：parent 非空时读回退外层、写只进本层（switch 各 case 子 env 用，开销 O(1)，
-        // 原整表拷贝使多 case×多局部为平方）；拷贝恒摊平深拷贝，分支副本的快照语义与原普通 map 一致
-        struct NameStateMap {
-            const NameStateMap* parent = nullptr;
-            std::unordered_map<std::string, NameState> own;
-            NameStateMap() = default;
-            NameStateMap(const NameStateMap& o) { flattenFrom(o); }
-            NameStateMap& operator=(const NameStateMap& o) {
-                if (this == &o) return *this;
-                NameStateMap tmp;   // 先在临时表摊平完再落本层：源链可能含本层（chain=s2 切换），先清空会毁层
-                tmp.flattenFrom(o);
-                own = std::move(tmp.own);
-                parent = nullptr;
-                return *this;
-            }
-            void flattenFrom(const NameStateMap& o) {
-                if (o.parent) flattenFrom(*o.parent);
-                for (const auto& [k, v] : o.own) own[k] = v;
-            }
-            const NameState* findChain(const std::string& k) const {
-                for (const NameStateMap* e = this; e; e = e->parent) {
-                    const auto it = e->own.find(k);
-                    if (it != e->own.end()) return &it->second;
-                }
-                return nullptr;
-            }
-            using iterator = std::unordered_map<std::string, NameState>::iterator;
-            iterator find(const std::string& k) {   // 命中链上键则种入本层返本层迭代器（原地改写语义不变），未命中返 end()
-                auto it = own.find(k);
-                if (it != own.end()) return it;
-                if (parent) if (const NameState* v = parent->findChain(k)) return own.emplace(k, *v).first;
-                return own.end();
-            }
-            iterator end() { return own.end(); }
-            NameState& operator[](const std::string& k) {
-                auto it = own.find(k);
-                if (it != own.end()) return it->second;
-                if (parent) if (const NameState* v = parent->findChain(k)) return own.emplace(k, *v).first->second;
-                return own[k];
-            }
-        };
-        struct BindCtx {
-            int fid = -1;
-            int funcIdx = -1;
-            int blockId = 0;
-            std::string seg;
-            const FuncSnap* snap = nullptr;   // 函数内：定义点快照（outer 按此查）
-            NameStateMap* state = nullptr;    // 当前作用域状态（调用方持有副本行走）
-            int* nextSlot = nullptr;
-            int mode = 0;                     // 0 普通（函数体顶层）/ 1 循环体 / 2 语句内（init 与分支体）
-            bool topLevel = false;
-            std::function<bool(const std::string&)> varExistsHere;  // 仅顶层：本块/真全局已存在变量格时为真（不创建）
-            // 外层名字解析：找到可见外层格返回 true 并填 ref/rec/moduleOut
-            std::function<bool(const std::string& name, const Location& loc, CellRef& refOut, int& recOut, bool& moduleOut)> outer;
-        };
         struct DeferredDotted { int exprIdx; int fid; int encFunc; std::vector<std::string> parts; };
         std::vector<DeferredDotted> deferredDotted;   // 点分路径表达式第二遍落格（出口表齐全后）
-        const auto fillFromState = [](Expr& e, const NameState& ns, const std::string& name, const BindCtx& ctx) {
-            e.bindKind = ns.kind;
-            e.bindRec = ns.rec;
-            e.bindModule = ns.module;
-            switch (ns.kind) {
-                case VarBinding::Param:
-                case VarBinding::Local:
-                case VarBinding::LoopLocal:
-                case VarBinding::InitLocal:
-                    e.bindParam = ns.slot;
-                    e.bindScope = ctx.topLevel ? "T" : "F";
-                    break;
-                case VarBinding::PrivateGlobal:
-                    e.bindFile = ctx.fid;
-                    e.bindCellName = name;
-                    break;
-                case VarBinding::BlockGlobal:
-                case VarBinding::TrueGlobal:
-                    e.bindScope = ns.ref.scope;
-                    e.bindFile = ns.ref.fileId;
-                    e.bindBlock = ns.ref.block;
-                    e.bindCellName = ns.ref.cellName;
-                    break;
-                default:
-                    break;
-            }
-        };
         const auto resolveReadSingle = [&](const std::string& name, Expr& e, BindCtx& ctx) {
             if (ctx.state) {
                 const auto it = ctx.state->find(name);
@@ -509,19 +619,6 @@ namespace rp::modules {
             e.bindParam = slot;
             e.bindScope = "F";
         };
-        const auto flattenDotted = [](const ParsedFile& pf, int idx, std::vector<std::string>& out) -> bool {
-            std::vector<std::string> dots;
-            int cur = idx;
-            while (cur >= 0 && cur < (int)pf.exprs.size() && pf.exprs[(size_t)cur].kind == ExprKind::DotIndex) {
-                const Expr& de = pf.exprs[(size_t)cur];
-                dots.push_back(de.parts.empty() ? std::string() : de.parts[0]);
-                cur = de.a;
-            }
-            if (cur < 0 || cur >= (int)pf.exprs.size() || pf.exprs[(size_t)cur].kind != ExprKind::Name) return false;
-            out = pf.exprs[(size_t)cur].parts;
-            out.insert(out.end(), dots.rbegin(), dots.rend());
-            return true;
-        };
         std::function<void(ParsedFile&, int, BindCtx&)> bindExpr;
         std::function<void(ParsedFile&, int, BindCtx&)> bindTarget;
         bindExpr = [&](ParsedFile& pf, int idx, BindCtx& ctx) {
@@ -617,34 +714,6 @@ namespace rp::modules {
             }
         };
         // if/while 初始化影子清单：init 里新建的 InitLocal 若外层同名已绑，记拷贝入来源（第 6 篇）
-        const auto recordInitShadows = [](ParsedFile& pf, Stmt& owner, int b, int e2,
-                                          const NameStateMap& outerState, const std::string& prefix) {
-            if (b < 0) return;
-            for (int i = b; i < e2 && i < (int)pf.stmts.size(); ++i) {
-                const Stmt& s = pf.stmts[(size_t)i];
-                if ((s.kind != StmtKind::VarDeclStmt && s.kind != StmtKind::UniqueStmt) || s.varIndex < 0) continue;
-                const VarStmt& vs = pf.variables[(size_t)s.varIndex];
-                if (vs.binding != VarBinding::InitLocal) continue;
-                const NameState* ov = outerState.findChain(vs.name);
-                if (!ov || ov->kind == VarBinding::Unresolved) continue;
-                InitShadowInfo info;
-                info.name = vs.name;
-                info.outerKind = ov->kind;
-                if (ov->kind == VarBinding::BlockGlobal || ov->kind == VarBinding::TrueGlobal) {
-                    info.outerScope = ov->ref.scope;
-                    info.outerFile = ov->ref.fileId;
-                    info.outerBlock = ov->ref.block;
-                    info.outerCellName = ov->ref.cellName;
-                    info.outerRec = ov->rec;
-                } else {
-                    info.outerCellName = vs.name;
-                    info.outerRec = ov->slot;   // 本地类外层：outerRec 记来源槽号
-                }
-                info.shadowCellName = prefix + "$" + vs.name;
-                info.shadowRec = s.varIndex;
-                owner.initShadows.push_back(std::move(info));
-            }
-        };
 
         // 函数体递归解析（须在含快照的上下文中调用；定义点快照已由块顶层处理时存入 snaps）
         std::unordered_map<long long, FuncSnap> snaps;
@@ -714,9 +783,6 @@ namespace rp::modules {
                     c.seg = seg;
                     c.outer = outer;
                     return c;
-                };
-                const auto localKindOf = [](int mode) {
-                    return mode == 1 ? VarBinding::LoopLocal : mode == 2 ? VarBinding::InitLocal : VarBinding::Local;
                 };
                 // 单条函数内变量记录绑定（右值先读、左值后绑；mode：0 普通 / 1 循环体 / 2 语句内）
                 const std::function<void(VarStmt&, int, NameStateMap&, int)> bindOneVar =
@@ -1163,15 +1229,6 @@ namespace rp::modules {
                     return blockBound[blockId].count(n) > 0 || trueCells.count(trueKey(sc, n)) > 0;
                 };
                 return c;
-            };
-            const auto setOuterCellsTop = [](VarBinding& bindOut, std::string& scopeOut, int& fileOut, int& blockOut,
-                                             std::string& cellNameOut, int& recOut, const CellRef& ref, int rec) {
-                bindOut = ref.kind;
-                scopeOut = ref.scope;
-                fileOut = ref.fileId;
-                blockOut = ref.block;
-                cellNameOut = ref.cellName;
-                recOut = rec;
             };
             // 单条顶层语句内变量记录绑定（env 为当前语句作用域；mode 1 循环体 / 2 语句内）
             const std::function<void(VarStmt&, int, NameStateMap&, int, bool)> bindOneTopVar =
@@ -1769,18 +1826,6 @@ namespace rp::modules {
                     srcNodeCache.emplace(scope, node);
                     return node;
                 };
-                // ---- 作用域面备忘（旧逐 dest 全链展开为 entries × 链深；结构与 Functions 面同）----
-                // face(S)：S 导出变量面摊平为相对名条目表，只按源作用域计算一次并缓存；
-                // 单成员过滤面条目非空 ⇔ 旧 expandVars 的 found（归纳于 rec 结构）。
-                // Own 条目 via 取应用 rec 位置；Via 条目携带引入层 rec 位置（报错定位与旧展开一致）。
-                // 环路径构建结果不入缓存、按 demand 重算；同源重复条目建面期去重（appendContrib），
-                // 异源同名保留、应用时按旧规则报错。
-                struct FaceEntry {
-                    std::string rel;        // 相对源作用域的点分名（子段摊平带子段名前缀）
-                    CellRef ref;            // 源单元
-                    int viaIdx = -1;        // Via 条目引入层 rec 位置下标（faceLocs；Own 条目不用）           // Via 条目引入层 rec 位置（Own 条目不用）
-                    bool own = false;
-                };
                 using Face = std::vector<FaceEntry>;
                 std::unordered_map<std::string, Face> faceCache;
                 faceCache.reserve(allRecs.size() * 2 + 16);
@@ -1806,32 +1851,6 @@ namespace rp::modules {
                 };
                 const auto ownEntriesOf = [&](const std::string& scope, Face& out) {
                     for (const FaceEntry& e : ownFaceOf(scope)) out.push_back(e);
-                };
-                // 建面期去重：同一 (相对名, 源格) 重复条目保留只放大菱形路径数（面大小随路径数
-                // 翻倍，深菱形即指数爆炸/OOM）；applyFace 对同源重复条目本就跳过，保留首见
-                // （via 随首条）与旧逐条应用逐项等价。判等字段与 applyFace 同源判定一致。
-                // 去重键 = 相对名 + 源格（判等字段与 applyFace 同源判定一致）；按帧增量维护累计 seen，
-                // 免每次 append 从 out 全表重建并逐条拼字符串键（旧实现 O(条目数) 拼串/次 append）
-                struct FaceKey {
-                    std::string rel;
-                    std::string cellName;
-                    int kind = 0, fileId = 0, block = 0;
-                    bool operator==(const FaceKey& o) const {
-                        return kind == o.kind && fileId == o.fileId && block == o.block &&
-                               rel == o.rel && cellName == o.cellName;
-                    }
-                };
-                struct FaceKeyHash {
-                    size_t operator()(const FaceKey& k) const {
-                        size_t h = std::hash<std::string>{}(k.rel);
-                        h ^= std::hash<std::string>{}(k.cellName) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
-                        h ^= (size_t)(unsigned)(k.kind * 1315423911u) + (size_t)(unsigned)(k.fileId * 2654435761u) +
-                             (size_t)(unsigned)(k.block * 40503u) + (h << 6) + (h >> 2);
-                        return h;
-                    }
-                };
-                const auto faceKeyOf = [](const FaceEntry& e) {
-                    return FaceKey{e.rel, e.ref.cellName, (int)e.ref.kind, e.ref.fileId, e.ref.block};
                 };
                 // appendContrib 定义于 FaceFrame 之后：接受帧引用增量维护 seen
                 // 面求值迭代化（显式栈）：与旧递归版 faceFull/faceFiltered 逐项等价——条目顺序

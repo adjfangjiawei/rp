@@ -183,20 +183,7 @@ namespace rp::modules {
 
     }  // namespace
 
-    void System::checkExpressions() {
-        bool anyExpr = false;
-        for (const auto& path : filePaths_)
-            if (resolvedFiles.at(path).parsed.hasExprLayer()) anyExpr = true;
-        if (!anyExpr) return;
-        // RP_TIMING=1: 本检查分段计时（pre/roots/rounds/warn），热点分析用
-        static const bool timing = std::getenv("RP_TIMING") != nullptr;
-        using clk = std::chrono::steady_clock;
-        const auto msOf = [](clk::time_point a, clk::time_point b) {
-            return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(b - a).count();
-        };
-        const auto tP0 = clk::now();
-        auto tP1 = tP0, tP2 = tP0, tP3 = tP0;
-
+        // ---- 检查助手（自由函数，原为 checkExpressions 内的无捕获 lambda；类型同上移） ----
         // 编译期可决定的已知序列（字节内容/长度范围）：下标越界读与 str() 非 UTF-8 的编译期判定用。
         // lo=最小逻辑下标（≤0，向左补齐后为负），hi=最大逻辑下标；hasBytes 时 bytes 与 [lo,hi] 对齐。
         struct KnownSeq {
@@ -208,6 +195,7 @@ namespace rp::modules {
                 return lo == o.lo && hi == o.hi && hasBytes == o.hasBytes && bytes == o.bytes;
             }
         };
+
         struct TypeEnv {
             std::unordered_map<std::string, TypeSet> types;
             std::unordered_map<std::string, KnownSeq> seqs;
@@ -237,6 +225,393 @@ namespace rp::modules {
                 return types[k];
             }
         };
+
+        // 编译期长度/整数事实（与 parTypes 同轮迭代）：参数事实 = 全部调用点一致才保留；
+        // 返回事实 = 函数全部返回点（ReturnStmt 与体尾汇合）输出格事实一致才保留。
+        struct ParSeqFact {
+            bool seen = false, dead = false;
+            std::optional<KnownSeq> v;
+        };
+
+        struct ParIntFact {
+            bool seen = false, dead = false;
+            std::optional<long long> v;
+        };
+
+        struct ParElemFact {
+            bool seen = false, dead = false;
+            std::vector<std::optional<KnownSeq>> v;
+        };
+
+        long long msOf(std::chrono::steady_clock::time_point a, std::chrono::steady_clock::time_point b) {
+            return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(b - a).count();
+        }
+
+        std::string keyOfCells(VarBinding kind, const std::string& scope, int file, int block,
+                                   const std::string& cellName, int slot, int encFunc, int fid) {
+            switch (kind) {
+                case VarBinding::Param:
+                case VarBinding::Local:
+                case VarBinding::LoopLocal:
+                case VarBinding::InitLocal:
+                    return "L" + std::to_string(fid) + ":" + std::to_string(encFunc) + ":" + std::to_string(slot);
+                case VarBinding::PrivateGlobal:
+                    return "P" + std::to_string(fid) + ":" + std::to_string(encFunc) + ":" + cellName;
+                case VarBinding::BlockGlobal:
+                    return "G" + std::to_string((int)kind) + ":" + scope + ":" + std::to_string(file) + ":" +
+                           std::to_string(block) + ":" + cellName;
+                case VarBinding::TrueGlobal:
+                    // 真全局只有一个（按作用域+文件+名唯一），块号不得入键：函数体内写、模块顶层读必须同键
+                    return "G" + std::to_string((int)kind) + ":" + scope + ":" + std::to_string(file) + ":" +
+                           cellName;
+                default:
+                    return {};
+            }
+        }
+
+        TypeSet envGet(const TypeEnv& env, const std::string& key) {
+            if (key.empty()) return {};
+            const TypeEnv* e = &env;
+            while (e) {
+                const auto it = e->types.find(key);
+                if (it != e->types.end()) return it->second;
+                e = e->base;
+            }
+            return {};
+        }
+
+        size_t envMemberTotal(const TypeEnv& env) {
+            size_t n = 0;
+            for (const auto& kv : env.types) n += kv.second.size();
+            return n;
+        }
+
+        std::optional<std::string> chainTypeOf(const TypeEnv& env, const std::string& key) {
+            const TypeEnv* e = &env;
+            while (e) {
+                const auto it = e->typeOf.find(key);
+                if (it != e->typeOf.end()) return it->second;
+                if (e->deadTypeOf.count(key)) return std::nullopt;
+                e = e->base;
+            }
+            return std::nullopt;
+        }
+
+        std::optional<KnownSeq> chainSeq(const TypeEnv& env, const std::string& key) {
+            if (key.empty()) return std::nullopt;
+            const TypeEnv* e = &env;
+            while (e) {
+                const auto it = e->seqs.find(key);
+                if (it != e->seqs.end()) return std::optional<KnownSeq>(it->second);
+                if (e->deadSeqs.count(key)) return std::nullopt;
+                e = e->base;
+            }
+            return std::nullopt;
+        }
+
+        void seqErase(TypeEnv& env, const std::string& key) {
+            env.seqs.erase(key);
+            if (env.base) env.deadSeqs.insert(key);
+        }
+
+        std::optional<long long> chainInt(const TypeEnv& env, const std::string& key) {
+            if (key.empty()) return std::nullopt;
+            const TypeEnv* e = &env;
+            while (e) {
+                const auto it = e->ints.find(key);
+                if (it != e->ints.end()) return it->second;
+                if (e->deadInts.count(key)) return std::nullopt;
+                e = e->base;
+            }
+            return std::nullopt;
+        }
+
+        std::optional<std::vector<std::optional<KnownSeq>>> chainElems(const TypeEnv& env, const std::string& key) {
+            if (key.empty()) return std::nullopt;
+            const TypeEnv* e = &env;
+            while (e) {
+                const auto it = e->elemSeqs.find(key);
+                if (it != e->elemSeqs.end()) return it->second;
+                if (e->deadElemSeqs.count(key)) return std::nullopt;
+                e = e->base;
+            }
+            return std::nullopt;
+        }
+
+        void intErase(TypeEnv& env, const std::string& key) {
+            env.ints.erase(key);
+            if (env.base) env.deadInts.insert(key);
+        }
+
+        void elemErase(TypeEnv& env, const std::string& key) {
+            env.elemSeqs.erase(key);
+            if (env.base) env.deadElemSeqs.insert(key);
+        }
+
+        void typeOfRevEraseKey(TypeEnv& env, const std::string& key) {
+            const auto it = env.typeOf.find(key);
+            if (it == env.typeOf.end()) return;
+            const auto rit = env.typeOfRev.find(it->second);
+            if (rit != env.typeOfRev.end()) {
+                rit->second.erase(key);
+                if (rit->second.empty()) env.typeOfRev.erase(rit);
+            }
+            env.typeOf.erase(it);
+        }
+
+        void typeOfEraseValue(TypeEnv& env, const std::string& val) {
+            const auto rit = env.typeOfRev.find(val);
+            if (rit != env.typeOfRev.end()) {
+                for (const std::string& k : rit->second) env.typeOf.erase(k);
+                env.typeOfRev.erase(rit);
+            }
+            const TypeEnv* e = env.base;
+            while (e) {
+                const auto bit = e->typeOfRev.find(val);
+                if (bit != e->typeOfRev.end())
+                    for (const std::string& k : bit->second) env.deadTypeOf.insert(k);
+                e = e->base;
+            }
+        }
+
+        void flattenTypeEnvInto(TypeEnv& dst, const TypeEnv& src, const TypeEnv* stopAt) {
+            std::vector<const TypeEnv*> layers;
+            for (const TypeEnv* e = &src; e; e = e->base) {
+                layers.push_back(e);
+                if (e == stopAt) break;
+            }
+            TypeEnv tmp;
+            for (auto it = layers.rbegin(); it != layers.rend(); ++it) {
+                const TypeEnv& L = **it;
+                for (const auto& [k, v] : L.types) tmp.types[k] = v;
+                for (const std::string& k : L.deadSeqs)
+                    if (!L.seqs.count(k)) { tmp.seqs.erase(k); tmp.deadSeqs.insert(k); }
+                for (const auto& [k, v] : L.seqs) { tmp.seqs[k] = v; tmp.deadSeqs.erase(k); }
+                for (const std::string& k : L.deadInts)
+                    if (!L.ints.count(k)) { tmp.ints.erase(k); tmp.deadInts.insert(k); }
+                for (const auto& [k, v] : L.ints) { tmp.ints[k] = v; tmp.deadInts.erase(k); }
+                for (const std::string& k : L.deadElemSeqs)
+                    if (!L.elemSeqs.count(k)) { tmp.elemSeqs.erase(k); tmp.deadElemSeqs.insert(k); }
+                for (const auto& [k, v] : L.elemSeqs) { tmp.elemSeqs[k] = v; tmp.deadElemSeqs.erase(k); }
+                for (const std::string& k : L.deadTypeOf)
+                    if (!L.typeOf.count(k)) { tmp.typeOf.erase(k); tmp.deadTypeOf.insert(k); }
+                for (const auto& [k, v] : L.typeOf) { tmp.typeOf[k] = v; tmp.deadTypeOf.erase(k); }
+            }
+            dst.types = std::move(tmp.types);
+            dst.seqs = std::move(tmp.seqs);
+            dst.ints = std::move(tmp.ints);
+            dst.elemSeqs = std::move(tmp.elemSeqs);
+            dst.deadInts = std::move(tmp.deadInts);
+            dst.deadElemSeqs = std::move(tmp.deadElemSeqs);
+            dst.typeOf = std::move(tmp.typeOf);
+            dst.deadSeqs = std::move(tmp.deadSeqs);
+            dst.deadTypeOf = std::move(tmp.deadTypeOf);
+            dst.typeOfRev.clear();
+            for (const auto& [k, v] : dst.typeOf) dst.typeOfRev[v].insert(k);
+            dst.base = stopAt ? stopAt->base : nullptr;
+        }
+
+        TypeSet literalTypeOf(const Expr& e) {
+            if (!e.basicType.empty()) return setOf1(normalizeTypeName(e.basicType));
+            switch (e.basicKind) {
+                case BasicKind::Bool: return setOf1("bool");
+                case BasicKind::Int: return setOf1("int-64");
+                case BasicKind::Float: return setOf1("float-64");
+                case BasicKind::String: return setOf1("string");
+                case BasicKind::Bytes: return setOf1("bytes");
+                default: return setOf1("none");
+            }
+        }
+
+        bool isLiteralZero(const Expr& e) {
+            return e.kind == ExprKind::Literal &&
+                   ((e.basicKind == BasicKind::Int && e.intText == "0") ||
+                    (e.basicKind == BasicKind::Float && e.floatValue == 0.0));
+        }
+
+        bool literalIntInRange(const Expr& e, long long lo, long long hi) {
+            // intText 为规范十进制串；超出 i64 直接判界外
+            if (e.kind != ExprKind::Literal || e.basicKind != BasicKind::Int) return true;
+            const std::string& t = e.intText;
+            size_t i = 0;
+            bool neg = false;
+            if (!t.empty() && t[0] == '-') { neg = true; i = 1; }
+            __int128 v = 0;
+            for (; i < t.size(); ++i) {
+                v = v * 10 + (t[i] - '0');
+                if (v > (__int128)4e18) return false;
+            }
+            const long long sv = neg ? -(long long)v : (long long)v;
+            return sv >= lo && sv <= hi;
+        }
+
+        bool parseLitInt(const Expr& e, long long& out) {
+            if (e.kind != ExprKind::Literal || e.basicKind != BasicKind::Int) return false;
+            const std::string& t = e.intText;
+            if (t.empty()) return false;
+            size_t i = 0;
+            bool neg = false;
+            if (t[0] == '-') { neg = true; i = 1; if (t.size() == 1) return false; }
+            unsigned long long v = 0;
+            for (; i < t.size(); ++i) {
+                if (t[i] < '0' || t[i] > '9') return false;
+                v = v * 10 + (unsigned long long)(t[i] - '0');
+                if (v > 4000000000000000000ULL) return false;
+            }
+            out = neg ? -(long long)v : (long long)v;
+            return true;
+        }
+
+        bool parseLitI128(const Expr& e, __int128& out) {
+            if (e.kind != ExprKind::Literal || e.basicKind != BasicKind::Int) return false;
+            const std::string& t = e.intText;
+            if (t.empty()) return false;
+            size_t i = 0;
+            bool neg = false;
+            if (t[0] == '-') { neg = true; i = 1; if (t.size() == 1) return false; }
+            __int128 v = 0;
+            for (; i < t.size(); ++i) {
+                if (t[i] < '0' || t[i] > '9') return false;
+                v = v * 10 + (t[i] - '0');
+            }
+            out = neg ? -v : v;
+            return true;
+        }
+
+        bool intRangeOf(const TInfo& ti, __int128& mn, __int128& mx) {
+            if (ti.kind != TKind::Int || ti.big || ti.bits < 1 || ti.bits >= 128) return false;
+            mn = -((__int128)1 << (ti.bits - 1));
+            mx = ((__int128)1 << (ti.bits - 1)) - 1;
+            return true;
+        }
+
+        long long radixOf(const TInfo& ti) {
+            if (ti.prefix == "hex-") return 16;
+            if (ti.prefix == "binary-") return 2;
+            if (ti.prefix.rfind("base-", 0) == 0 && ti.prefix.size() > 6) {
+                const long long b = std::atoll(ti.prefix.substr(5, ti.prefix.size() - 6).c_str());
+                return b >= 2 ? b : 10;
+            }
+            return 10;
+        }
+
+        bool checkedPowI128(__int128 base, long long exp, __int128& out) {
+            __int128 r = 1;
+            while (exp > 0) {
+                if (exp & 1LL) { if (__builtin_mul_overflow(r, base, &r)) return true; }
+                exp >>= 1;
+                if (exp && __builtin_mul_overflow(base, base, &base)) return true;
+            }
+            out = r;
+            return false;
+        }
+
+        std::optional<KnownSeq> fromBytes(const std::string& t) {
+                    if (t.size() > (size_t)(1 << 20)) return std::nullopt;
+                    KnownSeq ks;
+                    ks.lo = 0;
+                    ks.hi = (long long)t.size() - 1;
+                    ks.hasBytes = true;
+                    ks.bytes.assign(t.begin(), t.end());
+                    return ks;
+                }
+
+        long long seqLenOf(const KnownSeq& ks) {
+            return ks.hi - ks.lo + 1; }
+
+        std::string floatRepr(double v) {
+                    char buf[64];
+                    std::snprintf(buf, sizeof(buf), "%.15g", v);
+                    std::string out = buf;
+                    if (std::strtod(buf, nullptr) != v) {
+                        std::snprintf(buf, sizeof(buf), "%.17g", v);
+                        out = buf;
+                    }
+                    if (out.find_first_of(".eEin") != std::string::npos) return out;
+                    return out + ".0";
+                }
+
+        std::optional<long long> fitLL(__int128 v) {
+                if (v > (__int128)4e18 || v < -(__int128)4e18) return std::nullopt;
+                return (long long)v;
+            }
+
+        bool matchSignature(const FunctionDecl& fn, const std::vector<std::string>& argNames,
+                                       int argCount, std::vector<int>& mapping) {
+            // 调用只写输入参数（第 4 篇）：位置与具名实参只填输入参数，输出参数由左边落格。
+            mapping.assign((size_t)argCount, -1);
+            std::vector<char> taken(fn.params.size(), 0);
+            int posNext = 0;
+            static const std::string emptyStr;
+            for (int ai = 0; ai < argCount; ++ai) {
+                const std::string& an = ai < (int)argNames.size() ? argNames[(size_t)ai] : emptyStr;
+                if (!an.empty()) {
+                    int found = -1;
+                    for (int pi = 0; pi < (int)fn.params.size(); ++pi)
+                        if (fn.params[(size_t)pi].name == an && !taken[(size_t)pi] && !fn.params[(size_t)pi].output) { found = pi; break; }
+                    if (found < 0) return false;
+                    mapping[(size_t)ai] = found;
+                    taken[(size_t)found] = 1;
+                } else {
+                    while (posNext < (int)fn.params.size() && (taken[(size_t)posNext] || fn.params[(size_t)posNext].output)) ++posNext;
+                    if (posNext >= (int)fn.params.size()) return false;
+                    const int pi = posNext++;
+                    mapping[(size_t)ai] = pi;
+                    taken[(size_t)pi] = 1;
+                }
+            }
+            for (int pi = 0; pi < (int)fn.params.size(); ++pi)
+                if (!taken[(size_t)pi] && !fn.params[(size_t)pi].output && !fn.params[(size_t)pi].hasDefault) return false;
+            return true;
+        }
+
+        void failPair(PairFail f, const Expr* L, const Expr* R, const std::string& ta, const std::string& tb,
+                                 size_t laSize, size_t rbSize, const Location& loc) {
+            switch (f) {
+                case PairFail::BoolArith: throw Error(loc, "布尔不能参与算术");
+                case PairFail::BoolOrder: throw Error(loc, "布尔不能比大小");
+                case PairFail::NoneOrder: throw Error(loc, "none 不能比大小");
+                case PairFail::Logical: throw Error(loc, "逻辑运算两侧必须是布尔值");
+                case PairFail::StringDown: throw Error(loc, "字符串没有 ↓ 运算");
+                case PairFail::ShiftCount: throw Error(loc, "位数必须是非负整数");
+                case PairFail::Generic:
+                case PairFail::None: break;
+            }
+            const auto nameOf = [](const Expr* e) -> std::string {
+                return (e && e->kind == ExprKind::Name && e->parts.size() == 1) ? e->parts[0] : std::string{};
+            };
+            const std::string ln = nameOf(L), rn = nameOf(R);
+            if (!ln.empty() && laSize > 1) throw Error(loc, ln + " 可能是 " + ta);
+            if (!rn.empty() && rbSize > 1) throw Error(loc, rn + " 可能是 " + tb);
+            throw Error(loc, "类型不同");
+        }
+
+        std::string nameOf(const Expr* e) {
+                return (e && e->kind == ExprKind::Name && e->parts.size() == 1) ? e->parts[0] : std::string{};
+            }
+
+        void requireBool(ParsedFile& pf, int condIdx, const TypeSet& s, const Location& loc) {
+            for (const std::string& m : s)
+                if (m != "bool") throw Error(loc, "条件必须是布尔值");
+            if (s.empty() && condIdx >= 0 && condIdx < (int)pf.exprs.size() &&
+                pf.exprs[(size_t)condIdx].kind == ExprKind::Name)
+                throw Error(loc, "条件必须是布尔值");
+        }
+
+        int clsOf(int enc) {
+            return enc < 0 ? -1 : enc; }
+
+    void System::checkExpressions() {
+        bool anyExpr = false;
+        for (const auto& path : filePaths_)
+            if (resolvedFiles.at(path).parsed.hasExprLayer()) anyExpr = true;
+        if (!anyExpr) return;
+        // RP_TIMING=1: 本检查分段计时（pre/roots/rounds/warn），热点分析用
+        static const bool timing = std::getenv("RP_TIMING") != nullptr;
+        using clk = std::chrono::steady_clock;
+        const auto tP0 = clk::now();
+        auto tP1 = tP0, tP2 = tP0, tP3 = tP0;
+
         std::vector<std::vector<std::vector<TypeSet>>> parTypes(filePaths_.size());
         for (int fid = 0; fid < (int)filePaths_.size(); ++fid) {
             const ParsedFile& pf = resolvedFiles.at(filePaths_[(size_t)fid]).parsed;
@@ -246,20 +621,6 @@ namespace rp::modules {
         }
         TypeEnv gEnv;          // 跨文件全局格类型集（键含文件/块/作用域，天然隔离）
         bool changed = false;  // 参数类型集本轮是否增长（迭代收敛判定）
-        // 编译期长度/整数事实（与 parTypes 同轮迭代）：参数事实 = 全部调用点一致才保留；
-        // 返回事实 = 函数全部返回点（ReturnStmt 与体尾汇合）输出格事实一致才保留。
-        struct ParSeqFact {
-            bool seen = false, dead = false;
-            std::optional<KnownSeq> v;
-        };
-        struct ParIntFact {
-            bool seen = false, dead = false;
-            std::optional<long long> v;
-        };
-        struct ParElemFact {
-            bool seen = false, dead = false;
-            std::vector<std::optional<KnownSeq>> v;
-        };
         std::vector<std::vector<std::vector<ParSeqFact>>> parSeqs(filePaths_.size());
         std::vector<std::vector<std::vector<ParIntFact>>> parInts(filePaths_.size());
         std::vector<std::vector<std::vector<ParElemFact>>> parElems(filePaths_.size());
@@ -335,27 +696,6 @@ namespace rp::modules {
 
         const auto pfOf = [&](int fid) -> ParsedFile& { return resolvedFiles.at(filePaths_[(size_t)fid]).parsed; };
         const auto funcOf = [&](int fid, int fi) -> const FunctionDecl& { return pfOf(fid).functions[(size_t)fi]; };
-        const auto keyOfCells = [](VarBinding kind, const std::string& scope, int file, int block,
-                                   const std::string& cellName, int slot, int encFunc, int fid) -> std::string {
-            switch (kind) {
-                case VarBinding::Param:
-                case VarBinding::Local:
-                case VarBinding::LoopLocal:
-                case VarBinding::InitLocal:
-                    return "L" + std::to_string(fid) + ":" + std::to_string(encFunc) + ":" + std::to_string(slot);
-                case VarBinding::PrivateGlobal:
-                    return "P" + std::to_string(fid) + ":" + std::to_string(encFunc) + ":" + cellName;
-                case VarBinding::BlockGlobal:
-                    return "G" + std::to_string((int)kind) + ":" + scope + ":" + std::to_string(file) + ":" +
-                           std::to_string(block) + ":" + cellName;
-                case VarBinding::TrueGlobal:
-                    // 真全局只有一个（按作用域+文件+名唯一），块号不得入键：函数体内写、模块顶层读必须同键
-                    return "G" + std::to_string((int)kind) + ":" + scope + ":" + std::to_string(file) + ":" +
-                           cellName;
-                default:
-                    return {};
-            }
-        };
         const auto keyOfExpr = [&](const Expr& e, int fid) -> std::string {
             return keyOfCells(e.bindKind, e.bindScope, e.bindFile, e.bindBlock, e.bindCellName, e.bindParam, e.encFunc, fid);
         };
@@ -369,90 +709,9 @@ namespace rp::modules {
             return keyOfCells(vs.binding, vs.cellScope, vs.cellFile, vs.cellBlock,
                               vs.cellName.empty() ? vs.name : vs.cellName, vs.slot, vs.enclosingFunc, fid);
         };
-        const auto envGet = [](const TypeEnv& env, const std::string& key) -> TypeSet {
-            if (key.empty()) return {};
-            const TypeEnv* e = &env;
-            while (e) {
-                const auto it = e->types.find(key);
-                if (it != e->types.end()) return it->second;
-                e = e->base;
-            }
-            return {};
-        };
-        const auto envMemberTotal = [](const TypeEnv& env) {
-            size_t n = 0;
-            for (const auto& kv : env.types) n += kv.second.size();
-            return n;
-        };
         // skipLocals=true 时只合并 G/P 全局键入 dst（迭代驱动收尾用）：L 参数/局部键每轮在函数 walk 内重算，
         // 不入全局格——否则全局格涨到 O(全程序变量数)，每函数“拷贝+合并”使总成本 O(轮数·F·V)（缩放二次项）。
         // 回退链有效值：本层 own 优先，dead 标记挡住下层，其余顺链而下
-        const auto chainTypeOf = [](const TypeEnv& env, const std::string& key) -> std::optional<std::string> {
-            const TypeEnv* e = &env;
-            while (e) {
-                const auto it = e->typeOf.find(key);
-                if (it != e->typeOf.end()) return it->second;
-                if (e->deadTypeOf.count(key)) return std::nullopt;
-                e = e->base;
-            }
-            return std::nullopt;
-        };
-        const auto chainSeq = [](const TypeEnv& env, const std::string& key) -> std::optional<KnownSeq> {
-            if (key.empty()) return std::nullopt;
-            const TypeEnv* e = &env;
-            while (e) {
-                const auto it = e->seqs.find(key);
-                if (it != e->seqs.end()) return std::optional<KnownSeq>(it->second);
-                if (e->deadSeqs.count(key)) return std::nullopt;
-                e = e->base;
-            }
-            return std::nullopt;
-        };
-        const auto seqErase = [](TypeEnv& env, const std::string& key) {
-            env.seqs.erase(key);
-            if (env.base) env.deadSeqs.insert(key);
-        };
-        const auto chainInt = [](const TypeEnv& env, const std::string& key) -> std::optional<long long> {
-            if (key.empty()) return std::nullopt;
-            const TypeEnv* e = &env;
-            while (e) {
-                const auto it = e->ints.find(key);
-                if (it != e->ints.end()) return it->second;
-                if (e->deadInts.count(key)) return std::nullopt;
-                e = e->base;
-            }
-            return std::nullopt;
-        };
-        const auto chainElems = [](const TypeEnv& env, const std::string& key)
-            -> std::optional<std::vector<std::optional<KnownSeq>>> {
-            if (key.empty()) return std::nullopt;
-            const TypeEnv* e = &env;
-            while (e) {
-                const auto it = e->elemSeqs.find(key);
-                if (it != e->elemSeqs.end()) return it->second;
-                if (e->deadElemSeqs.count(key)) return std::nullopt;
-                e = e->base;
-            }
-            return std::nullopt;
-        };
-        const auto intErase = [](TypeEnv& env, const std::string& key) {
-            env.ints.erase(key);
-            if (env.base) env.deadInts.insert(key);
-        };
-        const auto elemErase = [](TypeEnv& env, const std::string& key) {
-            env.elemSeqs.erase(key);
-            if (env.base) env.deadElemSeqs.insert(key);
-        };
-        const auto typeOfRevEraseKey = [](TypeEnv& env, const std::string& key) {
-            const auto it = env.typeOf.find(key);
-            if (it == env.typeOf.end()) return;
-            const auto rit = env.typeOfRev.find(it->second);
-            if (rit != env.typeOfRev.end()) {
-                rit->second.erase(key);
-                if (rit->second.empty()) env.typeOfRev.erase(rit);
-            }
-            env.typeOf.erase(it);
-        };
         const auto typeOfSet = [&]( TypeEnv& env, const std::string& key, const std::string& val) {
             typeOfRevEraseKey(env, key);
             env.typeOf.emplace(key, val);
@@ -463,20 +722,6 @@ namespace rp::modules {
             if (env.base) env.deadTypeOf.insert(key);
         };
         // 清除“出处为 val 的全部记录”：本层删，回退层以 dead 标记挡住（原整表拷贝下回退层与本层同表）
-        const auto typeOfEraseValue = [](TypeEnv& env, const std::string& val) {
-            const auto rit = env.typeOfRev.find(val);
-            if (rit != env.typeOfRev.end()) {
-                for (const std::string& k : rit->second) env.typeOf.erase(k);
-                env.typeOfRev.erase(rit);
-            }
-            const TypeEnv* e = env.base;
-            while (e) {
-                const auto bit = e->typeOfRev.find(val);
-                if (bit != e->typeOfRev.end())
-                    for (const std::string& k : bit->second) env.deadTypeOf.insert(k);
-                e = e->base;
-            }
-        };
         const auto mergeEnvInto = [&](TypeEnv& dst, const TypeEnv& src, bool skipLocals = false) {
             bool changed = false;  // 本次合并是否真修改 dst（while 回边第二遍跳过判据）
             for (const auto& [k, v] : src.types) {
@@ -620,132 +865,9 @@ namespace rp::modules {
         };
         // 把 src 在 stopAt（含）以上的有效值摊平进 dst 本层（dst.base 置 stopAt 的 base）；先在临时表算完再落 dst，
         // 防 dst 本身在 src 链上时先清空毁层。供 else-if 链切换累积 env 用（原整表拷贝随链长×env 大小放大）
-        const auto flattenTypeEnvInto = [](TypeEnv& dst, const TypeEnv& src, const TypeEnv* stopAt) {
-            std::vector<const TypeEnv*> layers;
-            for (const TypeEnv* e = &src; e; e = e->base) {
-                layers.push_back(e);
-                if (e == stopAt) break;
-            }
-            TypeEnv tmp;
-            for (auto it = layers.rbegin(); it != layers.rend(); ++it) {
-                const TypeEnv& L = **it;
-                for (const auto& [k, v] : L.types) tmp.types[k] = v;
-                for (const std::string& k : L.deadSeqs)
-                    if (!L.seqs.count(k)) { tmp.seqs.erase(k); tmp.deadSeqs.insert(k); }
-                for (const auto& [k, v] : L.seqs) { tmp.seqs[k] = v; tmp.deadSeqs.erase(k); }
-                for (const std::string& k : L.deadInts)
-                    if (!L.ints.count(k)) { tmp.ints.erase(k); tmp.deadInts.insert(k); }
-                for (const auto& [k, v] : L.ints) { tmp.ints[k] = v; tmp.deadInts.erase(k); }
-                for (const std::string& k : L.deadElemSeqs)
-                    if (!L.elemSeqs.count(k)) { tmp.elemSeqs.erase(k); tmp.deadElemSeqs.insert(k); }
-                for (const auto& [k, v] : L.elemSeqs) { tmp.elemSeqs[k] = v; tmp.deadElemSeqs.erase(k); }
-                for (const std::string& k : L.deadTypeOf)
-                    if (!L.typeOf.count(k)) { tmp.typeOf.erase(k); tmp.deadTypeOf.insert(k); }
-                for (const auto& [k, v] : L.typeOf) { tmp.typeOf[k] = v; tmp.deadTypeOf.erase(k); }
-            }
-            dst.types = std::move(tmp.types);
-            dst.seqs = std::move(tmp.seqs);
-            dst.ints = std::move(tmp.ints);
-            dst.elemSeqs = std::move(tmp.elemSeqs);
-            dst.deadInts = std::move(tmp.deadInts);
-            dst.deadElemSeqs = std::move(tmp.deadElemSeqs);
-            dst.typeOf = std::move(tmp.typeOf);
-            dst.deadSeqs = std::move(tmp.deadSeqs);
-            dst.deadTypeOf = std::move(tmp.deadTypeOf);
-            dst.typeOfRev.clear();
-            for (const auto& [k, v] : dst.typeOf) dst.typeOfRev[v].insert(k);
-            dst.base = stopAt ? stopAt->base : nullptr;
-        };
-        const auto literalTypeOf = [](const Expr& e) -> TypeSet {
-            if (!e.basicType.empty()) return setOf1(normalizeTypeName(e.basicType));
-            switch (e.basicKind) {
-                case BasicKind::Bool: return setOf1("bool");
-                case BasicKind::Int: return setOf1("int-64");
-                case BasicKind::Float: return setOf1("float-64");
-                case BasicKind::String: return setOf1("string");
-                case BasicKind::Bytes: return setOf1("bytes");
-                default: return setOf1("none");
-            }
-        };
-        const auto isLiteralZero = [](const Expr& e) {
-            return e.kind == ExprKind::Literal &&
-                   ((e.basicKind == BasicKind::Int && e.intText == "0") ||
-                    (e.basicKind == BasicKind::Float && e.floatValue == 0.0));
-        };
-        const auto literalIntInRange = [](const Expr& e, long long lo, long long hi) -> bool {
-            // intText 为规范十进制串；超出 i64 直接判界外
-            if (e.kind != ExprKind::Literal || e.basicKind != BasicKind::Int) return true;
-            const std::string& t = e.intText;
-            size_t i = 0;
-            bool neg = false;
-            if (!t.empty() && t[0] == '-') { neg = true; i = 1; }
-            __int128 v = 0;
-            for (; i < t.size(); ++i) {
-                v = v * 10 + (t[i] - '0');
-                if (v > (__int128)4e18) return false;
-            }
-            const long long sv = neg ? -(long long)v : (long long)v;
-            return sv >= lo && sv <= hi;
-        };
-        const auto parseLitInt = [](const Expr& e, long long& out) -> bool {
-            if (e.kind != ExprKind::Literal || e.basicKind != BasicKind::Int) return false;
-            const std::string& t = e.intText;
-            if (t.empty()) return false;
-            size_t i = 0;
-            bool neg = false;
-            if (t[0] == '-') { neg = true; i = 1; if (t.size() == 1) return false; }
-            unsigned long long v = 0;
-            for (; i < t.size(); ++i) {
-                if (t[i] < '0' || t[i] > '9') return false;
-                v = v * 10 + (unsigned long long)(t[i] - '0');
-                if (v > 4000000000000000000ULL) return false;
-            }
-            out = neg ? -(long long)v : (long long)v;
-            return true;
-        };
         // 全范围字面量解析（intText 规范十进制串，含 int-64 下限）
-        const auto parseLitI128 = [](const Expr& e, __int128& out) -> bool {
-            if (e.kind != ExprKind::Literal || e.basicKind != BasicKind::Int) return false;
-            const std::string& t = e.intText;
-            if (t.empty()) return false;
-            size_t i = 0;
-            bool neg = false;
-            if (t[0] == '-') { neg = true; i = 1; if (t.size() == 1) return false; }
-            __int128 v = 0;
-            for (; i < t.size(); ++i) {
-                if (t[i] < '0' || t[i] > '9') return false;
-                v = v * 10 + (t[i] - '0');
-            }
-            out = neg ? -v : v;
-            return true;
-        };
         // 定宽整数类型的取值区间（bigint/>=128 位不查：i128 存储恒在界内或运行期另判）
-        const auto intRangeOf = [](const TInfo& ti, __int128& mn, __int128& mx) -> bool {
-            if (ti.kind != TKind::Int || ti.big || ti.bits < 1 || ti.bits >= 128) return false;
-            mn = -((__int128)1 << (ti.bits - 1));
-            mx = ((__int128)1 << (ti.bits - 1)) - 1;
-            return true;
-        };
-        const auto radixOf = [](const TInfo& ti) -> long long {
-            if (ti.prefix == "hex-") return 16;
-            if (ti.prefix == "binary-") return 2;
-            if (ti.prefix.rfind("base-", 0) == 0 && ti.prefix.size() > 6) {
-                const long long b = std::atoll(ti.prefix.substr(5, ti.prefix.size() - 6).c_str());
-                return b >= 2 ? b : 10;
-            }
-            return 10;
-        };
         // base^exp（exp>=0）：溢出 i128 返回 true
-        const auto checkedPowI128 = [](__int128 base, long long exp, __int128& out) -> bool {
-            __int128 r = 1;
-            while (exp > 0) {
-                if (exp & 1LL) { if (__builtin_mul_overflow(r, base, &r)) return true; }
-                exp >>= 1;
-                if (exp && __builtin_mul_overflow(base, base, &base)) return true;
-            }
-            out = r;
-            return false;
-        };
         // 表达式的已知序列（字面量/名字拷贝/bytes·str 转换/元组长度）；其余不可决定
         // 编译期已知整数/序列的相互引用须先声明（定义在下方按序赋值，实际调用都在轮次驱动时）
         std::function<std::optional<long long>(ParsedFile&, int, const TypeEnv&, int)> knownIntOfExpr;
@@ -754,16 +876,6 @@ namespace rp::modules {
             [&](ParsedFile& pf, int idx, const TypeEnv& env, int fid) -> std::optional<KnownSeq> {
                 if (idx < 0 || idx >= (int)pf.exprs.size()) return std::nullopt;
                 const Expr& e = pf.exprs[(size_t)idx];
-                const auto fromBytes = [](const std::string& t) -> std::optional<KnownSeq> {
-                    if (t.size() > (size_t)(1 << 20)) return std::nullopt;
-                    KnownSeq ks;
-                    ks.lo = 0;
-                    ks.hi = (long long)t.size() - 1;
-                    ks.hasBytes = true;
-                    ks.bytes.assign(t.begin(), t.end());
-                    return ks;
-                };
-                const auto seqLenOf = [](const KnownSeq& ks) -> long long { return ks.hi - ks.lo + 1; };
                 // 拼接（含 ←←← 追加的运行时值）：两边皆知才知；内容皆知则内容相接，否则仅长度
                 const auto concatSeqs = [&](const std::optional<KnownSeq>& a, const std::optional<KnownSeq>& b)
                     -> std::optional<KnownSeq> {
@@ -812,17 +924,6 @@ namespace rp::modules {
                     return ks;
                 };
                 // runtime str() 的浮点印出须与编译期镜像逐字一致（%.15g 往返不符才 %.17g；无 .eEin 则 +".0"）
-                const auto floatRepr = [](double v) -> std::string {
-                    char buf[64];
-                    std::snprintf(buf, sizeof(buf), "%.15g", v);
-                    std::string out = buf;
-                    if (std::strtod(buf, nullptr) != v) {
-                        std::snprintf(buf, sizeof(buf), "%.17g", v);
-                        out = buf;
-                    }
-                    if (out.find_first_of(".eEin") != std::string::npos) return out;
-                    return out + ".0";
-                };
                 switch (e.kind) {
                     case ExprKind::Literal:
                         if (e.basicKind == BasicKind::String || e.basicKind == BasicKind::Bytes) return fromBytes(e.textValue);
@@ -1094,10 +1195,6 @@ namespace rp::modules {
         knownIntOfExpr = [&](ParsedFile& pf, int idx, const TypeEnv& env, int fid) -> std::optional<long long> {
             if (idx < 0 || idx >= (int)pf.exprs.size()) return std::nullopt;
             const Expr& e = pf.exprs[(size_t)idx];
-            const auto fitLL = [](__int128 v) -> std::optional<long long> {
-                if (v > (__int128)4e18 || v < -(__int128)4e18) return std::nullopt;
-                return (long long)v;
-            };
             switch (e.kind) {
                 case ExprKind::Literal: {
                     long long n = 0;
@@ -1246,34 +1343,6 @@ namespace rp::modules {
         };
 
         // ---- 调用目标按签名精化（在 resolveFunctions 按名解析之后）：参数个数/具名/方向 ----
-        const auto matchSignature = [](const FunctionDecl& fn, const std::vector<std::string>& argNames,
-                                       int argCount, std::vector<int>& mapping) -> bool {
-            // 调用只写输入参数（第 4 篇）：位置与具名实参只填输入参数，输出参数由左边落格。
-            mapping.assign((size_t)argCount, -1);
-            std::vector<char> taken(fn.params.size(), 0);
-            int posNext = 0;
-            static const std::string emptyStr;
-            for (int ai = 0; ai < argCount; ++ai) {
-                const std::string& an = ai < (int)argNames.size() ? argNames[(size_t)ai] : emptyStr;
-                if (!an.empty()) {
-                    int found = -1;
-                    for (int pi = 0; pi < (int)fn.params.size(); ++pi)
-                        if (fn.params[(size_t)pi].name == an && !taken[(size_t)pi] && !fn.params[(size_t)pi].output) { found = pi; break; }
-                    if (found < 0) return false;
-                    mapping[(size_t)ai] = found;
-                    taken[(size_t)found] = 1;
-                } else {
-                    while (posNext < (int)fn.params.size() && (taken[(size_t)posNext] || fn.params[(size_t)posNext].output)) ++posNext;
-                    if (posNext >= (int)fn.params.size()) return false;
-                    const int pi = posNext++;
-                    mapping[(size_t)ai] = pi;
-                    taken[(size_t)pi] = 1;
-                }
-            }
-            for (int pi = 0; pi < (int)fn.params.size(); ++pi)
-                if (!taken[(size_t)pi] && !fn.params[(size_t)pi].output && !fn.params[(size_t)pi].hasDefault) return false;
-            return true;
-        };
         // 按名函数索引：gatherCands 原对每个调用表达式线性扫全文件函数表，单文件 O(调用数·函数数）。
         // 索引只建一次，候选集与原扫描完全一致（末尾 sort+unique 不依赖原序）。
         std::vector<std::unordered_map<std::string, std::vector<int>>> funcsByName(filePaths_.size());
@@ -1518,26 +1587,6 @@ namespace rp::modules {
         }
 
         // ---- 成员对错误文案（「a 可能是 X」仅当出错侧确是并集变量时用）----
-        const auto failPair = [](PairFail f, const Expr* L, const Expr* R, const std::string& ta, const std::string& tb,
-                                 size_t laSize, size_t rbSize, const Location& loc) {
-            switch (f) {
-                case PairFail::BoolArith: throw Error(loc, "布尔不能参与算术");
-                case PairFail::BoolOrder: throw Error(loc, "布尔不能比大小");
-                case PairFail::NoneOrder: throw Error(loc, "none 不能比大小");
-                case PairFail::Logical: throw Error(loc, "逻辑运算两侧必须是布尔值");
-                case PairFail::StringDown: throw Error(loc, "字符串没有 ↓ 运算");
-                case PairFail::ShiftCount: throw Error(loc, "位数必须是非负整数");
-                case PairFail::Generic:
-                case PairFail::None: break;
-            }
-            const auto nameOf = [](const Expr* e) -> std::string {
-                return (e && e->kind == ExprKind::Name && e->parts.size() == 1) ? e->parts[0] : std::string{};
-            };
-            const std::string ln = nameOf(L), rn = nameOf(R);
-            if (!ln.empty() && laSize > 1) throw Error(loc, ln + " 可能是 " + ta);
-            if (!rn.empty() && rbSize > 1) throw Error(loc, rn + " 可能是 " + tb);
-            throw Error(loc, "类型不同");
-        };
         const std::function<TypeSet(BinOpX, const TypeSet&, const TypeSet&, const Expr*, const Expr*, const Location&)> checkPairs =
             [&](BinOpX op, const TypeSet& la, const TypeSet& rb, const Expr* L, const Expr* R, const Location& loc) -> TypeSet {
                 TypeSet result;
@@ -2631,13 +2680,6 @@ namespace rp::modules {
                 cur.erase(std::remove(cur.begin(), cur.end(), g.typeName), cur.end());
             }
         };
-        const auto requireBool = [](ParsedFile& pf, int condIdx, const TypeSet& s, const Location& loc) {
-            for (const std::string& m : s)
-                if (m != "bool") throw Error(loc, "条件必须是布尔值");
-            if (s.empty() && condIdx >= 0 && condIdx < (int)pf.exprs.size() &&
-                pf.exprs[(size_t)condIdx].kind == ExprKind::Name)
-                throw Error(loc, "条件必须是布尔值");
-        };
         const auto decidableBool = [&](ParsedFile& pf, int condIdx) -> int {
             // -1 不定 / 0 假 / 1 真（字面量布尔条件，分支不汇合）
             if (condIdx < 0 || condIdx >= (int)pf.exprs.size()) return -1;
@@ -2876,7 +2918,6 @@ namespace rp::modules {
             const int nf2 = (int)pf2.functions.size();
             rootEvents[(size_t)fid2].resize((size_t)nf2 + 1);  // 下标 0=顶层，fi+1=函数 fi
             const int ns2 = (int)pf2.stmts.size();
-            const auto clsOf = [](int enc) { return enc < 0 ? -1 : enc; };
             std::vector<int> coveredBy((size_t)ns2, -2);
             const auto markRange2 = [&](int enc, int b, int e2) {
                 if (b < 0) return;
