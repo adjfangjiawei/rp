@@ -21,6 +21,15 @@ namespace rp::cli {
                     types += tyForInfo(ci);
                 } else types += fn.params[i].output ? "ptr" : "%rp.Value";
             }
+            {
+                const auto cit = capturesBySym.find(sym);
+                if (cit != capturesBySym.end())
+                    for (const auto& ci : cit->second) {
+                        if (!types.empty()) types += ", ";
+                        types += "ptr";
+                        if (ci.withComp) types += ", ptr, ptr";
+                    }
+            }
             pending += std::string(fn.exported ? "declare void @" : "declare hidden void @") + sym + "(" + types + ")\n";
         }
 
@@ -69,16 +78,38 @@ namespace rp::cli {
             }
         }
 
+        std::string Emitter::ptrOfLocalish(int owner, int slot) {
+            if (owner >= 0 && owner != curEnc)
+                return "%c" + std::to_string(owner) + "_" + std::to_string(slot);
+            return slotAt(slot);
+        }
+
+        std::string Emitter::captureArgOf(const CaptureInfo& ci, int which) {
+            if (ci.owner == curEnc) {
+                if (which == 0) return slotAt(ci.slot);
+                if (ci.slot >= 0 && ci.slot < (int)compBufPtr.size()) {
+                    if (which == 1 && !compBufPtr[(size_t)ci.slot].empty()) return compBufPtr[(size_t)ci.slot];
+                    if (which == 2 && !compCapPtr[(size_t)ci.slot].empty()) return compCapPtr[(size_t)ci.slot];
+                }
+                return "null";
+            }
+            std::string base = "%c" + std::to_string(ci.owner) + "_" + std::to_string(ci.slot);
+            if (which == 1) base += "b";
+            else if (which == 2) base += "c";
+            return base;
+        }
+
         std::string Emitter::addrOfName(const Expr& e) {
             if (e.bindModule || e.bindFuncOnly) return {};
-            if (isLocalish(e.bindKind)) return slotAt(e.bindParam);
+            if (isLocalish(e.bindKind)) return ptrOfLocalish(e.bindOwnerFunc, e.bindParam);
             if (e.bindKind == VarBinding::BlockGlobal || e.bindKind == VarBinding::TrueGlobal ||
                 e.bindKind == VarBinding::PrivateGlobal) {
                 const std::string& nm = !e.bindCellName.empty() ? e.bindCellName
                     : (e.parts.empty() ? std::string() : e.parts.back());
                 const int cf = e.bindKind == VarBinding::PrivateGlobal
                     ? (e.bindFile >= 0 ? e.bindFile : fileId) : e.bindFile;
-                return cellOf(e.bindKind, e.bindScope, cf, e.bindBlock, nm, e.encFunc);
+                return cellOf(e.bindKind, e.bindScope, cf, e.bindBlock, nm,
+                            e.bindKind == VarBinding::PrivateGlobal && e.bindOwnerFunc >= 0 ? e.bindOwnerFunc : e.encFunc);
             }
             return {};
         }
@@ -593,6 +624,15 @@ namespace rp::cli {
                     sig += tyForInfo(ii) + " " + cv.v;
                 } else sig += "%rp.Value " + packToDyn(paramArgT[(size_t)i], false);
             }
+            {
+                const auto cit = capturesByKey.find(sigKey);
+                if (cit != capturesByKey.end())
+                    for (const auto& ci : cit->second) {
+                        if (!sig.empty()) sig += ", ";
+                        sig += "ptr " + captureArgOf(ci, 0);
+                        if (ci.withComp) sig += ", ptr " + captureArgOf(ci, 1) + ", ptr " + captureArgOf(ci, 2);
+                    }
+            }
             line("call void @" + sym + "(" + sig + ")");
             for (size_t j = 0; j < e.args.size(); ++j) {
                 const Expr& ae = pf->exprs[(size_t)e.args[j]];
@@ -668,7 +708,7 @@ namespace rp::cli {
                 if (info.shadowRec < 0 || info.shadowRec >= (int)pf->variables.size()) continue;
                 const std::string dst = slotAt(pf->variables[(size_t)info.shadowRec].slot);
                 std::string v = noneVal();
-                if (isLocalish(info.outerKind)) v = loadFrom(slotAt(info.outerRec));
+                if (isLocalish(info.outerKind)) v = loadFrom(ptrOfLocalish(info.outerOwnerFunc, info.outerRec));
                 else if (info.outerKind == VarBinding::BlockGlobal || info.outerKind == VarBinding::TrueGlobal)
                     v = loadFrom(cellOf(info.outerKind, info.outerScope, info.outerFile, info.outerBlock,
                                         info.outerCellName, s.enclosingFunc));

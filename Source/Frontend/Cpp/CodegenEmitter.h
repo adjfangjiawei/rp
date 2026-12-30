@@ -231,6 +231,16 @@ namespace rp::cli {
             };
             std::unordered_map<long long, FnSig> fnSigByKey;           // (fid<<32)|fi -> 签名
             std::unordered_map<std::string, FnSig> fnSigBySym;         // 函数符号 -> 签名
+            // 内层函数捕获（04 篇 4.3）：静态判定的最小捕获集，签名尾部以 ptr 参数传入
+            struct CaptureInfo {
+                int owner = -1;        // 属主函数下标（同文件）
+                int slot = -1;         // 属主槽号
+                bool withComp = false; // 动态/非内联字符串格：另传 companion 缓冲指针（buf/cap 参数）
+            };
+            std::unordered_map<long long, std::vector<CaptureInfo>> capturesByKey;   // (fid<<32)|fi -> 捕获集
+            std::unordered_map<std::string, std::vector<CaptureInfo>> capturesBySym; // 函数符号 -> 捕获集
+            std::string ptrOfLocalish(int owner, int slot);  // 属主层走 slotAt、捕获层走 %c<owner>_<slot>
+            std::string captureArgOf(const CaptureInfo& ci, int which);  // which：0=格 1=buf 2=cap
             // 表达式值：静态单类型时为原生 LLVM 值（无 tag），并集/动态边界时才是 %rp.Value。
             // aux：string 所有权（0=字面量/共享 1=堆引用计数 2=变量自有存储 3=参数借入）/ bytes own
             // （0=借入 1=堆自有）；未知 -1。%rp.Str 只存指针（第 8 篇）：长度不入格，
@@ -299,15 +309,16 @@ namespace rp::cli {
                     for (int vi = 0; vi < (int)pf->variables.size(); ++vi) {
                         const VarStmt& vs = pf->variables[(size_t)vi];
                         if (vs.binding == VarBinding::PrivateGlobal) {
-                            addName(vs.enclosingFunc, vs.name);
-                            addName(vs.enclosingFunc, vs.cellName);
+                            const int ow = vs.ownerFunc >= 0 ? vs.ownerFunc : vs.enclosingFunc;
+                            addName(ow, vs.name);
+                            addName(ow, vs.cellName);
                         }
                         if (vs.slot >= 0 && isLocalish(vs.binding))
                             idx.introLocalByKey.emplace(std::make_pair(vs.enclosingFunc, vs.name), vi);
                     }
                     for (const Expr& e : pf->exprs)
                         if (e.bindKind == VarBinding::PrivateGlobal) {
-                            addName(e.encFunc, e.bindCellName);
+                            addName(e.bindOwnerFunc >= 0 ? e.bindOwnerFunc : e.encFunc, e.bindCellName);
                             if (!e.parts.empty()) addName(e.encFunc, e.parts.back());
                         }
                 }

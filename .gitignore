@@ -39,3 +39,6 @@ deprecate
 node_modules
 examples/_out/
 benchmark/_bench/
+
+build/
+__pycache__/

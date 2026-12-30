@@ -538,9 +538,11 @@ so_case('fbind-private-rhs-own-name',
         {'m.rp': 'module M{↑f{global own=own}}\n', 'main.rp': 'import M\nM.f()\n'},
         ['main.rp', 'm.rp'], verify_private_rhs_own)
 
-so_case('fbind-nested-reads-segment-outer',
-        {'m.rp': 'module M{global shared a=false\n↑f{a=true\ng()\ng{b=a\na=true}}}\n', 'main.rp': 'import M\nM.f()\n'},
-        ['main.rp', 'm.rp'], with_calls(['f'], [(true_sym('M', 'a'), TRUE)]))
+# 捕获语义（04 篇 4.3）：内层读 enclosing 函数（f）定义点前声明的同名局部，直达该槽——
+# f 里 a=true 建的是 f 的本地槽，g 的 b=a 应捕获读到 true（旧口径绑段格读 false 已废）
+exe_out_case('fbind-nested-capture-read-enclosing',
+        {'m.rp': 'module M{global shared a=false\n↑f{a=true\ng()\ng{b=a\nprint b\na=false}}}\n', 'main.rp': 'import M\nM.f()\n'},
+        ['main.rp'], 'true\n')
 scan_case('fbind-nested-deep',
           {'m.rp': 'module M{↑f{g{h{x=true\ny=x}}}}\n', 'main.rp': 'import M\n'},
           ['main.rp', 'm.rp'], 0)
@@ -780,7 +782,7 @@ so_case('fbind-assign-before-global',
         {'m.rp': 'module M{global shared a=true\n↑f{a=false\nglobal a=true}}\n', 'main.rp': 'import M\nM.f()\n'},
         ['main.rp', 'm.rp'], verify_assign_before_global)
 
-def verify_nested_cant_read_private(lib, syms):
+def verify_nested_cant_read_private(lib, syms):  # 捕获语义（04 篇 4.3）：内层可直读 enclosing 函数的专有格（旧"读不到"口径已废）
     call_func(lib, syms, 'f')
     priv = [s for s in syms if s.startswith('rpP$') and s.endswith('$own') and not s.endswith('$init')]
     return len(priv) == 1 and cell(lib, priv[0]) == TRUE, f'priv={[cell(lib, x) for x in priv]}'

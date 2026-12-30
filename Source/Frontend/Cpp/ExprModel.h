@@ -73,6 +73,7 @@ namespace rp::modules {
         std::string bindCellName;
         int bindRec = -1;            // 导入绑定记录（第二遍回填 bindFile/bindBlock/bindCellName）
         int bindParam = -1;          // Param 时的参数下标
+        int bindOwnerFunc = -1;      // Local 系：槽的属主函数下标（-1 = 按 encFunc 同层兜底；捕获时为外层函数）
         bool bindModule = false;     // 绑到模块值占位格（如 type(M) 的 M、多段路径的首段模块）
         bool bindFuncOnly = false;   // 只有函数没有同名变量（值位置读报错 函数不能作值）
         // ---- 检查回填（ExprCheck.cpp，只在内存）----
@@ -122,6 +123,7 @@ namespace rp::modules {
         int outerBlock = -1;
         std::string outerCellName;
         int outerRec = -1;
+        int outerOwnerFunc = -1;    // 本地类外层来源的属主函数下标（-1 = 同层兜底，捕获时为外层函数）
         std::string shadowCellName;  // 影子格符号名（本语句私有）
         int shadowRec = -1;
     };

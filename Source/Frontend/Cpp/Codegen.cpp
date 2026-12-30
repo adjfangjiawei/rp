@@ -84,9 +84,11 @@ namespace rp::cli {
             if (fn) for (int i = 0; i < maxSlot && i < (int)fn->params.size(); ++i) ownedSlot[(size_t)i] = 1;
             if (em.pf) {
                 for (const VarStmt& vs : em.pf->variables)
-                    if (vs.enclosingFunc == encFunc && vs.slot >= 0 && vs.slot < maxSlot) ownedSlot[(size_t)vs.slot] = 1;
+                    if (vs.enclosingFunc == encFunc && vs.slot >= 0 && vs.slot < maxSlot &&
+                        (vs.ownerFunc < 0 || vs.ownerFunc == encFunc)) ownedSlot[(size_t)vs.slot] = 1;
                 for (const Expr& e : em.pf->exprs)
-                    if (e.encFunc == encFunc && isLocalish(e.bindKind) && e.bindParam >= 0 && e.bindParam < maxSlot)
+                    if (e.encFunc == encFunc && isLocalish(e.bindKind) && e.bindParam >= 0 && e.bindParam < maxSlot &&
+                        (e.bindOwnerFunc < 0 || e.bindOwnerFunc == encFunc))
                         ownedSlot[(size_t)e.bindParam] = 1;
             }
             for (int i = 0; i < maxSlot; ++i) {
@@ -188,9 +190,10 @@ namespace rp::cli {
             int& m = em.slotMaxByEnc[enc + 1];
             if (slot + 1 > m) m = slot + 1;
         };
-        for (const VarStmt& vs : pf.variables) noteSlot(vs.enclosingFunc, vs.slot);
+        for (const VarStmt& vs : pf.variables)
+            if (vs.ownerFunc < 0 || vs.ownerFunc == vs.enclosingFunc) noteSlot(vs.enclosingFunc, vs.slot);
         for (const Expr& e : pf.exprs)
-            if (isLocalish(e.bindKind)) noteSlot(e.encFunc, e.bindParam);
+            if (isLocalish(e.bindKind) && (e.bindOwnerFunc < 0 || e.bindOwnerFunc == e.encFunc)) noteSlot(e.encFunc, e.bindParam);
         for (int fi = 0; fi < (int)pf.functions.size(); ++fi)
             noteSlot(fi, (int)pf.functions[(size_t)fi].params.size() - 1);
 
@@ -208,7 +211,16 @@ namespace rp::cli {
             if (call.targetFunc < 0 || call.targetFile < 0) return;
             const std::string sym = em.symOf(call.targetFile, call.targetFunc);
             em.ensureFnDeclare(sym, functionAt(system, call.targetFile, call.targetFunc));
-            em.line("call void @" + sym + "()");
+            std::string args;
+            const long long tkey = ((long long)call.targetFile << 32) | (unsigned int)call.targetFunc;
+            const auto cit = em.capturesByKey.find(tkey);
+            if (cit != em.capturesByKey.end())
+                for (const auto& ci : cit->second) {
+                    if (!args.empty()) args += ", ";
+                    args += "ptr " + em.captureArgOf(ci, 0);
+                    if (ci.withComp) args += ", ptr " + em.captureArgOf(ci, 1) + ", ptr " + em.captureArgOf(ci, 2);
+                }
+            em.line("call void @" + sym + "(" + args + ")");
         };
         const auto emitLegacyBody = [&](int fi) {
             struct Ev { int line; int col; bool isCall; int idx; };
@@ -243,6 +255,13 @@ namespace rp::cli {
                     const std::string ty = em.tyForInfo(ci);
                     sig += fn.params[pi].output ? ty + "* %a" + std::to_string(pi) : ty + " %a" + std::to_string(pi);
                 } else sig += fn.params[pi].output ? "ptr %a" + std::to_string(pi) : "%rp.Value %a" + std::to_string(pi);
+            }
+            for (const auto& ci : em.capturesByKey[fsigKey]) {
+                if (!sig.empty()) sig += ", ";
+                sig += "ptr %c" + std::to_string(ci.owner) + "_" + std::to_string(ci.slot);
+                if (ci.withComp)
+                    sig += ", ptr %c" + std::to_string(ci.owner) + "_" + std::to_string(ci.slot) + "b" +
+                           ", ptr %c" + std::to_string(ci.owner) + "_" + std::to_string(ci.slot) + "c";
             }
             em.ir += linkage;
             em.ir += em.symOf(pf.fileId, fi);

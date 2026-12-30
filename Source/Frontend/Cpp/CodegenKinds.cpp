@@ -201,14 +201,15 @@ namespace rp::cli {
         std::pair<bool, std::string> resolveName(const Expr& e, int fid) {
                 if (e.bindModule || e.bindFuncOnly) return {true, ""};
                 if (isLocalish(e.bindKind) && e.bindParam >= 0)
-                    return {false, slotKeyOf(fid, e.encFunc, e.bindParam)};
+                    return {false, slotKeyOf(fid, e.bindOwnerFunc >= 0 ? e.bindOwnerFunc : e.encFunc, e.bindParam)};
                 if (e.bindKind == VarBinding::BlockGlobal || e.bindKind == VarBinding::TrueGlobal ||
                     e.bindKind == VarBinding::PrivateGlobal) {
                     const std::string nm = !e.bindCellName.empty() ? e.bindCellName
                         : (e.parts.empty() ? std::string() : e.parts.back());
                     const int cf = e.bindKind == VarBinding::PrivateGlobal
                         ? (e.bindFile >= 0 ? e.bindFile : fid) : e.bindFile;
-                    const std::string sym = cellSymbol(e.bindKind, e.bindScope, cf, e.bindBlock, nm, fid, e.encFunc);
+                    const std::string sym = cellSymbol(e.bindKind, e.bindScope, cf, e.bindBlock, nm, fid,
+                                                     e.bindKind == VarBinding::PrivateGlobal && e.bindOwnerFunc >= 0 ? e.bindOwnerFunc : e.encFunc);
                     return {true, sym};
                 }
                 return {true, ""};
@@ -221,12 +222,13 @@ namespace rp::cli {
 
         std::pair<bool, std::string> dstOfVar(const VarStmt& vs, int fid) {
                 if (isLocalish(vs.binding) && vs.slot >= 0)
-                    return {false, slotKeyOf(fid, vs.enclosingFunc, vs.slot)};
+                    return {false, slotKeyOf(fid, vs.ownerFunc >= 0 ? vs.ownerFunc : vs.enclosingFunc, vs.slot)};
                 if (vs.binding == VarBinding::BlockGlobal || vs.binding == VarBinding::TrueGlobal ||
                     vs.binding == VarBinding::PrivateGlobal) {
                     const std::string nm = !vs.cellName.empty() ? vs.cellName : vs.name;
                     const int cf = vs.binding == VarBinding::PrivateGlobal ? fid : vs.cellFile;
-                    return {true, cellSymbol(vs.binding, vs.cellScope, cf, vs.cellBlock, nm, fid, vs.enclosingFunc)};
+                    return {true, cellSymbol(vs.binding, vs.cellScope, cf, vs.cellBlock, nm, fid,
+                                            vs.binding == VarBinding::PrivateGlobal && vs.ownerFunc >= 0 ? vs.ownerFunc : vs.enclosingFunc)};
                 }
                 return {true, ""};
             }
@@ -516,7 +518,7 @@ namespace rp::cli {
                         case VarValueKind::Ref: {
                             a->strInlineBad = true;
                             if (isLocalish(vs.valueBinding) && vs.valueSlot >= 0)
-                                edges.push_back({dst.first, dst.second, false, slotKeyOf(fid, vs.enclosingFunc, vs.valueSlot)});
+                                edges.push_back({dst.first, dst.second, false, slotKeyOf(fid, vs.valueOwnerFunc >= 0 ? vs.valueOwnerFunc : vs.enclosingFunc, vs.valueSlot)});
                             else if (vs.valueBinding == VarBinding::BlockGlobal || vs.valueBinding == VarBinding::TrueGlobal ||
                                      vs.valueBinding == VarBinding::PrivateGlobal) {
                                 const std::string nm = !vs.valueCellName.empty() ? vs.valueCellName
@@ -1312,6 +1314,76 @@ namespace rp::cli {
                 }
                 if (!changed) break;
             }
+            // 捕获集（04 篇 4.3）：内层函数实际引用到的外层槽（属主 != 自身）为直接捕获；
+            // 调用边固定点上传：F 调 G 时，G 的捕获中属主位于 F 的 enclosing 链上的槽并入 F（转发）。
+            {
+                std::map<long long, std::set<std::pair<int, int>>> capSets;
+                const auto keyOf2 = [](int fid, int fi) { return ((long long)fid << 32) | (unsigned int)fi; };
+                for (int fid = 0; fid < filePathsSize(); ++fid) {
+                    const ParsedFile& pf2 = sys->file(sys->filePaths()[(size_t)fid]).parsed;
+                    for (int fi = 0; fi < (int)pf2.functions.size(); ++fi) {
+                        auto& set = capSets[keyOf2(fid, fi)];
+                        for (const Expr& e : pf2.exprs) {
+                            if (e.encFunc != fi || e.bindParam < 0 || !isLocalish(e.bindKind)) continue;
+                            const int ow = e.bindOwnerFunc >= 0 ? e.bindOwnerFunc : e.encFunc;
+                            if (ow >= 0 && ow != fi) set.insert({ow, e.bindParam});
+                        }
+                        for (const VarStmt& vs : pf2.variables) {
+                            if (vs.enclosingFunc != fi) continue;
+                            if (isLocalish(vs.binding) && vs.slot >= 0) {
+                                const int ow = vs.ownerFunc >= 0 ? vs.ownerFunc : vs.enclosingFunc;
+                                if (ow >= 0 && ow != fi) set.insert({ow, vs.slot});
+                            }
+                            if (isLocalish(vs.valueBinding) && vs.valueSlot >= 0) {
+                                const int vo = vs.valueOwnerFunc >= 0 ? vs.valueOwnerFunc : vs.enclosingFunc;
+                                if (vo >= 0 && vo != fi) set.insert({vo, vs.valueSlot});
+                            }
+                        }
+                    }
+                }
+                bool grew = true;
+                while (grew) {
+                    grew = false;
+                    for (int fid = 0; fid < filePathsSize(); ++fid) {
+                        const ParsedFile& pf2 = sys->file(sys->filePaths()[(size_t)fid]).parsed;
+                        for (const CallSite& cs : pf2.calls) {
+                            if (cs.targetFile != fid || cs.targetFunc < 0 || cs.enclosingFunc < 0) continue;
+                            if (cs.targetFunc >= (int)pf2.functions.size() || cs.enclosingFunc >= (int)pf2.functions.size()) continue;
+                            const int F = cs.enclosingFunc;
+                            auto& dst = capSets[keyOf2(fid, F)];
+                            for (const auto& pr : capSets[keyOf2(fid, cs.targetFunc)]) {
+                                const int A = pr.first;
+                                if (A == F) continue;
+                                bool onChain = false;
+                                for (int x = pf2.functions[(size_t)F].parentFunc; x >= 0 && x < (int)pf2.functions.size();
+                                     x = pf2.functions[(size_t)x].parentFunc)
+                                    if (x == A) { onChain = true; break; }
+                                if (onChain && dst.insert(pr).second) grew = true;
+                            }
+                        }
+                    }
+                }
+                for (int fid = 0; fid < filePathsSize(); ++fid) {
+                    const ParsedFile& pf2 = sys->file(sys->filePaths()[(size_t)fid]).parsed;
+                    for (int fi = 0; fi < (int)pf2.functions.size(); ++fi) {
+                        std::vector<CaptureInfo> v;
+                        for (const auto& pr : capSets[keyOf2(fid, fi)]) {
+                            CaptureInfo ci;
+                            ci.owner = pr.first;
+                            ci.slot = pr.second;
+                            const auto it = slotInfoByKey.find(slotKeyOf(fid, pr.first, pr.second));
+                            const CellInfo inf = it == slotInfoByKey.end() ? CellInfo{} : it->second;
+                            ci.withComp = inf.kind == CellKind::Dyn || (inf.kind == CellKind::Str && inf.inlineLen < 0);
+                            v.push_back(ci);
+                        }
+                        if (!v.empty()) {
+                            capturesByKey[keyOf2(fid, fi)] = v;
+                            capturesBySym[functionSymbol(*sys, fid, fi)] = v;
+                        }
+                    }
+                }
+            }
+
         }
 
         Emitter::CellInfo Emitter::promote(const Acc& a) {

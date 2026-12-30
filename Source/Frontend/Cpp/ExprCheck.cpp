@@ -697,17 +697,29 @@ namespace rp::modules {
         const auto pfOf = [&](int fid) -> ParsedFile& { return resolvedFiles.at(filePaths_[(size_t)fid]).parsed; };
         const auto funcOf = [&](int fid, int fi) -> const FunctionDecl& { return pfOf(fid).functions[(size_t)fi]; };
         const auto keyOfExpr = [&](const Expr& e, int fid) -> std::string {
-            return keyOfCells(e.bindKind, e.bindScope, e.bindFile, e.bindBlock, e.bindCellName, e.bindParam, e.encFunc, fid);
+            return keyOfCells(e.bindKind, e.bindScope, e.bindFile, e.bindBlock, e.bindCellName, e.bindParam,
+                              (e.bindKind == VarBinding::Param || e.bindKind == VarBinding::Local ||
+                               e.bindKind == VarBinding::LoopLocal || e.bindKind == VarBinding::InitLocal ||
+                               e.bindKind == VarBinding::PrivateGlobal) &&
+                              e.bindOwnerFunc >= 0 ? e.bindOwnerFunc : e.encFunc, fid);
         };
         const auto keyOfVarValue = [&](const VarStmt& vs, int fid) -> std::string {
             const std::string nm = !vs.valueCellName.empty() ? vs.valueCellName
                                    : (vs.valueParts.empty() ? std::string{} : vs.valueParts.back());
             return keyOfCells(vs.valueBinding, vs.valueScope, vs.valueCellFile, vs.valueCellBlock, nm,
-                              vs.valueSlot, vs.enclosingFunc, fid);
+                              vs.valueSlot,
+                              (vs.valueBinding == VarBinding::Param || vs.valueBinding == VarBinding::Local ||
+                               vs.valueBinding == VarBinding::LoopLocal || vs.valueBinding == VarBinding::InitLocal ||
+                               vs.valueBinding == VarBinding::PrivateGlobal) &&
+                              vs.valueOwnerFunc >= 0 ? vs.valueOwnerFunc : vs.enclosingFunc, fid);
         };
         const auto keyOfVarLhs = [&](const VarStmt& vs, int fid) -> std::string {
             return keyOfCells(vs.binding, vs.cellScope, vs.cellFile, vs.cellBlock,
-                              vs.cellName.empty() ? vs.name : vs.cellName, vs.slot, vs.enclosingFunc, fid);
+                              vs.cellName.empty() ? vs.name : vs.cellName, vs.slot,
+                              (vs.binding == VarBinding::Param || vs.binding == VarBinding::Local ||
+                               vs.binding == VarBinding::LoopLocal || vs.binding == VarBinding::InitLocal ||
+                               vs.binding == VarBinding::PrivateGlobal) &&
+                              vs.ownerFunc >= 0 ? vs.ownerFunc : vs.enclosingFunc, fid);
         };
         // skipLocals=true 时只合并 G/P 全局键入 dst（迭代驱动收尾用）：L 参数/局部键每轮在函数 walk 内重算，
         // 不入全局格——否则全局格涨到 O(全程序变量数)，每函数“拷贝+合并”使总成本 O(轮数·F·V)（缩放二次项）。

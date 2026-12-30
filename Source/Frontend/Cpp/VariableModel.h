@@ -70,7 +70,9 @@ namespace rp::modules {
         int valueImportRec = -1;
         long long knownStrLen = -1;          // Ref/BasicLit 取值编译期已知长度（-1 = 未知；代码生成原生落格用，ExprCheck 回填）
         int slot = -1;                       // Local/Param/LoopLocal/InitLocal 时语句格槽号（绑定期分配，Codegen 用）
+        int ownerFunc = -1;                  // Local 系：槽的属主函数下标（-1 = enclosingFunc 同层兜底；捕获写外层时为属主）
         int valueSlot = -1;                  // valueBinding 为 Local 系时的来源槽号
+        int valueOwnerFunc = -1;             // valueBinding 为 Local 系时的来源槽属主函数下标（-1 = 同层兜底）
     };
 
 }  // namespace rp::modules

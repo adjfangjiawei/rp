@@ -81,14 +81,15 @@ namespace rp::cli {
                         return st.exprIndex >= 0 ? emitValue(st.exprIndex) : std::string(noneVal());
                     case VarValueKind::Ref: {
                         if (isLocalish(st.valueBinding)) {
-                            return loadFrom(slotAt(st.valueSlot));
+                            return loadFrom(ptrOfLocalish(st.valueOwnerFunc, st.valueSlot));
                         } else if (st.valueBinding == VarBinding::BlockGlobal ||
                                    st.valueBinding == VarBinding::TrueGlobal ||
                                    st.valueBinding == VarBinding::PrivateGlobal) {
                             const std::string nm = !st.valueCellName.empty() ? st.valueCellName
                                 : (st.valueParts.empty() ? std::string() : st.valueParts.back());
                             const int cf = st.valueBinding == VarBinding::PrivateGlobal ? fileId : st.valueCellFile;
-                            return loadFrom(cellOf(st.valueBinding, st.valueScope, cf, st.valueCellBlock, nm, st.enclosingFunc));
+                            return loadFrom(cellOf(st.valueBinding, st.valueScope, cf, st.valueCellBlock, nm,
+                                                  st.valueBinding == VarBinding::PrivateGlobal && st.valueOwnerFunc >= 0 ? st.valueOwnerFunc : st.enclosingFunc));
                         }
                         return noneVal();
                     }
@@ -140,12 +141,12 @@ namespace rp::cli {
                     const std::string nm = !st.cellName.empty() ? st.cellName : st.name;
                     storeInit(cellOf(st.binding, st.cellScope, st.cellFile, st.cellBlock, nm, st.enclosingFunc));
                 } else if (hasValue && isLocalish(st.binding)) {
-                    storeInit(slotAt(st.slot));
+                    storeInit(ptrOfLocalish(st.ownerFunc, st.slot));
                 }
                 return;
             }
             if (st.form == VarForm::ExternDecl) return;
-            if (isLocalish(st.binding)) { storeInit(slotAt(st.slot)); return; }
+            if (isLocalish(st.binding)) { storeInit(ptrOfLocalish(st.ownerFunc, st.slot)); return; }
             if (st.binding == VarBinding::PrivateGlobal) {
                 const std::string cellSym = privateCellSymbol(fileId, st.enclosingFunc, st.name);
                 const auto pit2 = privPtrByBase.find(cellSym);

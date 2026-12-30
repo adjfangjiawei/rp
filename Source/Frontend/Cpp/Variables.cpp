@@ -73,6 +73,7 @@ namespace rp::modules {
             int varStmt = -1;             // 声明它的 VarStmt 下标（本地类）
             int slot = -1;                // Param=参数下标；Local 系=槽号
             bool module = false;          // 整模块导入占位（点分读走 dottedScope）
+            int ownerFunc = -1;           // Local 系槽的属主函数下标（-1 = 条目所在层同层兜底）
         };
 
         // 名字状态表（覆盖层）：parent 非空时读回退外层、写只进本层（switch 各 case 子 env 用，开销 O(1)，
@@ -191,6 +192,7 @@ namespace rp::modules {
                 case VarBinding::LoopLocal:
                 case VarBinding::InitLocal:
                     e.bindParam = ns.slot;
+                    e.bindOwnerFunc = ns.ownerFunc >= 0 ? ns.ownerFunc : ctx.funcIdx;
                     e.bindScope = ctx.topLevel ? "T" : "F";
                     break;
                 case VarBinding::PrivateGlobal:
@@ -245,6 +247,7 @@ namespace rp::modules {
                 } else {
                     info.outerCellName = vs.name;
                     info.outerRec = ov->slot;   // 本地类外层：outerRec 记来源槽号
+                    info.outerOwnerFunc = ov->ownerFunc;
                 }
                 info.shadowCellName = prefix + "$" + vs.name;
                 info.shadowRec = s.varIndex;
@@ -497,11 +500,33 @@ namespace rp::modules {
 
         struct DeferredDotted { int exprIdx; int fid; int encFunc; std::vector<std::string> parts; };
         std::vector<DeferredDotted> deferredDotted;   // 点分路径表达式第二遍落格（出口表齐全后）
+        // enclosing 函数局部捕获查找（实现在 bucketsOf 之后赋值；签名：fid,内层函数,名,定义点位置 → kind/槽/属主）
+        std::function<bool(int, int, const std::string&, const Location&, VarBinding&, int&, int&)> findEnclosingLocal;
+        const auto bindEnclosingHit = [&](const std::string& name, Expr& e, BindCtx& ctx, VarBinding k, int slot, int owner) {
+            e.bindKind = k;
+            e.bindParam = slot;
+            e.bindOwnerFunc = owner;
+            if (k == VarBinding::PrivateGlobal) {
+                e.bindFile = ctx.fid;
+                e.bindCellName = name;
+            }
+            e.bindScope = "F";
+            if (ctx.state) (*ctx.state)[name] = {k, -1, {}, -1, slot, false, owner};
+        };
         const auto resolveReadSingle = [&](const std::string& name, Expr& e, BindCtx& ctx) {
             if (ctx.state) {
                 const auto it = ctx.state->find(name);
                 if (it != ctx.state->end() && it->second.kind != VarBinding::Unresolved) {
                     fillFromState(e, it->second, name, ctx);
+                    return;
+                }
+            }
+            if (!ctx.topLevel && ctx.funcIdx >= 0 && findEnclosingLocal) {
+                VarBinding ek; int es = -1, eo = -1;
+                const ParsedFile& pfX = resolvedFiles.at(filePaths_[(size_t)ctx.fid]).parsed;
+                if (ctx.funcIdx < (int)pfX.functions.size() &&
+                    findEnclosingLocal(ctx.fid, ctx.funcIdx, name, pfX.functions[(size_t)ctx.funcIdx].location, ek, es, eo)) {
+                    bindEnclosingHit(name, e, ctx, ek, es, eo);
                     return;
                 }
             }
@@ -535,9 +560,10 @@ namespace rp::modules {
                 return;
             }
             const int slot = ctx.nextSlot ? (*ctx.nextSlot)++ : -1;
-            if (ctx.state) (*ctx.state)[name] = {VarBinding::Local, -1, {}, -1, slot, false};
+            if (ctx.state) (*ctx.state)[name] = {VarBinding::Local, -1, {}, -1, slot, false, ctx.funcIdx};
             e.bindKind = VarBinding::Local;
             e.bindParam = slot;
+            e.bindOwnerFunc = ctx.funcIdx;
             e.bindScope = "F";
         };
         const auto resolveWriteSingle = [&](const std::string& name, Expr& e, BindCtx& ctx) {
@@ -563,13 +589,24 @@ namespace rp::modules {
                 }
                 return;
             }
-            // 函数内先写未读 = 按 mode 新建局部（外层可见也不绑，第 17 篇判据同 Assign 形态）
+            // 函数内先写未读：enclosing 函数的同名局部/参数按捕获绑外层槽（04 篇 4.3）；
+            // 其余（外层块格可见也不绑）按 mode 新建本层局部（第 17 篇判据同 Assign 形态）
+            if (ctx.funcIdx >= 0 && findEnclosingLocal) {
+                VarBinding ek; int es = -1, eo = -1;
+                const ParsedFile& pfX = resolvedFiles.at(filePaths_[(size_t)ctx.fid]).parsed;
+                if (ctx.funcIdx < (int)pfX.functions.size() &&
+                    findEnclosingLocal(ctx.fid, ctx.funcIdx, name, pfX.functions[(size_t)ctx.funcIdx].location, ek, es, eo)) {
+                    bindEnclosingHit(name, e, ctx, ek, es, eo);
+                    return;
+                }
+            }
             const VarBinding kind = ctx.mode == 1 ? VarBinding::LoopLocal
                                     : ctx.mode == 2 ? VarBinding::InitLocal : VarBinding::Local;
             const int slot = ctx.nextSlot ? (*ctx.nextSlot)++ : -1;
-            if (ctx.state) (*ctx.state)[name] = {kind, -1, {}, -1, slot, false};
+            if (ctx.state) (*ctx.state)[name] = {kind, -1, {}, -1, slot, false, ctx.funcIdx};
             e.bindKind = kind;
             e.bindParam = slot;
+            e.bindOwnerFunc = ctx.funcIdx;
             e.bindScope = "F";
         };
         // 箭头左目标（s↑/s↓ 的左名）按写解析：已有状态（先读/extern/先声明/形参）照状态（外层名记入状态
@@ -595,6 +632,16 @@ namespace rp::modules {
                     if (ctx.state) (*ctx.state)[name] = {vis.ref.kind, vis.rec, vis.ref, -1, -1, false};
                     return;
                 }
+                // enclosing 函数同名局部/参数捕获（箭头穿透直达外层槽，04 篇 4.3）
+                if (ctx.funcIdx >= 0 && findEnclosingLocal) {
+                    VarBinding ek; int es = -1, eo = -1;
+                    const ParsedFile& pfX = resolvedFiles.at(filePaths_[(size_t)ctx.fid]).parsed;
+                    if (ctx.funcIdx < (int)pfX.functions.size() &&
+                        findEnclosingLocal(ctx.fid, ctx.funcIdx, name, pfX.functions[(size_t)ctx.funcIdx].location, ek, es, eo)) {
+                        bindEnclosingHit(name, e, ctx, ek, es, eo);
+                        return;
+                    }
+                }
                 // 纯 import M 不建 VarStmt、快照里看不见：回退 Resolve 绑定表（如读路径 outer 的模块回退）
                 const Binding* bnd = resolvedFiles.at(filePaths_[(size_t)ctx.fid]).bindings.find({ctx.seg, name});
                 if (bnd != nullptr && !bnd->isFunction) {
@@ -614,9 +661,10 @@ namespace rp::modules {
                 }
             }
             const int slot = ctx.nextSlot ? (*ctx.nextSlot)++ : -1;
-            if (ctx.state) (*ctx.state)[name] = {VarBinding::Local, -1, {}, -1, slot, false};
+            if (ctx.state) (*ctx.state)[name] = {VarBinding::Local, -1, {}, -1, slot, false, ctx.funcIdx};
             e.bindKind = VarBinding::Local;
             e.bindParam = slot;
+            e.bindOwnerFunc = ctx.funcIdx;
             e.bindScope = "F";
         };
         std::function<void(ParsedFile&, int, BindCtx&)> bindExpr;
@@ -737,6 +785,47 @@ namespace rp::modules {
             }
             return bucketsByFile.emplace(fid, std::move(buckets)).first->second;
         };
+        // enclosing 链上同名声明查找：沿 parentFunc 链逐层——先本层位置序在定义点前的最晚声明（VarStmt），
+        // 再参数；命中层即属主。写外层复用的 VarStmt 条目（ownerFunc 指向别层）不作本层声明。
+        findEnclosingLocal = [&](int fid, int fromFunc, const std::string& name, const Location& defLoc,
+                                 VarBinding& kindOut, int& slotOut, int& ownerOut) -> bool {
+            const ParsedFile& pf = resolvedFiles.at(filePaths_[(size_t)fid]).parsed;
+            if (fromFunc < 0 || fromFunc >= (int)pf.functions.size()) return false;
+            const FuncBuckets& bk = bucketsOf(fid);
+            const auto locLess = [](const Location& a, const Location& b) {
+                return a.line != b.line ? a.line < b.line : a.col < b.col;
+            };
+            int f = pf.functions[(size_t)fromFunc].parentFunc;
+            while (f >= 0 && f < (int)pf.functions.size()) {
+                const VarStmt* best = nullptr;
+                const VarStmt* bestPriv = nullptr;
+                for (const int vi : bk.varsByFunc[(size_t)f]) {
+                    const VarStmt& vs = pf.variables[(size_t)vi];
+                    if (vs.name != name) continue;
+                    if (!locLess(vs.location, defLoc)) continue;
+                    if (vs.binding == VarBinding::PrivateGlobal) {
+                        if (!bestPriv || locLess(bestPriv->location, vs.location)) bestPriv = &vs;
+                        continue;
+                    }
+                    const VarBinding bk2 = vs.binding;
+                    if (vs.slot < 0 ||
+                        !(bk2 == VarBinding::Local || bk2 == VarBinding::LoopLocal ||
+                          bk2 == VarBinding::InitLocal || bk2 == VarBinding::Param)) continue;
+                    if (vs.ownerFunc >= 0 && vs.ownerFunc != f) continue;
+                    if (!best || locLess(best->location, vs.location)) best = &vs;
+                }
+                if (best) { kindOut = best->binding; slotOut = best->slot; ownerOut = f; return true; }
+                if (bestPriv) { kindOut = VarBinding::PrivateGlobal; slotOut = -1; ownerOut = f; return true; }
+                const FunctionDecl& fn = pf.functions[(size_t)f];
+                for (int pi = 0; pi < (int)fn.params.size(); ++pi)
+                    if (fn.params[(size_t)pi].name == name) {
+                        kindOut = VarBinding::Param; slotOut = pi; ownerOut = f; return true;
+                    }
+                f = fn.parentFunc;
+            }
+            return false;
+        };
+
         const std::function<void(int, int, const FuncSnap&)> resolveFuncBody =
             [&](int fid, int fi, const FuncSnap& snap) {
                 ParsedFile& pf = resolvedFiles.at(filePaths_[(size_t)fid]).parsed;
@@ -799,7 +888,20 @@ namespace rp::modules {
                                     else {
                                         stmt.valueBinding = sit->second.kind;
                                         stmt.valueSlot = sit->second.slot;
+                                        stmt.valueOwnerFunc = sit->second.ownerFunc >= 0 ? sit->second.ownerFunc : fi;
                                     }
+                                } else if ([&]{ int es = -1, eo = -1; VarBinding ek2;
+                                        if (fi >= 0 && fi < (int)pf.functions.size() && findEnclosingLocal &&
+                                            findEnclosingLocal(fid, fi, rname, pf.functions[(size_t)fi].location, ek2, es, eo)) {
+                                            st[rname] = {ek2, -1, {}, -1, es, false, eo};
+                                            stmt.valueBinding = ek2; stmt.valueSlot = es; stmt.valueOwnerFunc = eo;
+                                            if (ek2 == VarBinding::PrivateGlobal) {
+                                                stmt.valueCellName = rname; stmt.valueCellFile = fid;
+                                            }
+                                            return true;
+                                        }
+                                        return false; }()) {
+                                    // 捕获命中已回填（右值来源属主见 valueOwnerFunc）
                                 } else if (const VisRef vis = visibleBinding(snap, rname, false); vis.ref.kind != VarBinding::Unresolved) {
                                     st[rname] = {vis.ref.kind, vis.rec, vis.ref};
                                     setOuterCells(stmt.valueBinding, stmt.valueScope, stmt.valueCellFile, stmt.valueCellBlock,
@@ -808,9 +910,10 @@ namespace rp::modules {
                                     throw Error(stmt.location, "函数 '" + rname + "' 不能作值");
                                 } else {
                                     const int sl = nextSlot++;
-                                    st[rname] = {VarBinding::Local, -1, {}, -1, sl, false};
+                                    st[rname] = {VarBinding::Local, -1, {}, -1, sl, false, fi};
                                     stmt.valueBinding = VarBinding::Local;
                                     stmt.valueSlot = sl;
+                                    stmt.valueOwnerFunc = fi;
                                 }
                             } else {
                                 deferred.emplace_back(&stmt, fid);
@@ -874,7 +977,8 @@ namespace rp::modules {
                                 } else {
                                     stmt.binding = localKindOf(mode);
                                     stmt.slot = nextSlot++;
-                                    st[name] = {stmt.binding, -1, {}, stmtIdx, stmt.slot, false};
+                                    stmt.ownerFunc = fi;
+                                    st[name] = {stmt.binding, -1, {}, stmtIdx, stmt.slot, false, fi};
                                 }
                                 break;
                             case VarForm::Assign:
@@ -885,11 +989,26 @@ namespace rp::modules {
                                     else {
                                         stmt.binding = sit->second.kind;
                                         stmt.slot = sit->second.slot;
+                                        stmt.ownerFunc = sit->second.ownerFunc >= 0 ? sit->second.ownerFunc : fi;
                                     }
-                                } else {  // 先写未读 = 初始化，用本次调用局部变量（外层可见也不绑）
-                                    stmt.binding = localKindOf(mode);
-                                    stmt.slot = nextSlot++;
-                                    st[name] = {stmt.binding, -1, {}, stmtIdx, stmt.slot, false};
+                                } else {
+                                    VarBinding ek; int es = -1, eo = -1;
+                                    bool capHit = fi >= 0 && fi < (int)pf.functions.size() && findEnclosingLocal &&
+                                        findEnclosingLocal(fid, fi, name, pf.functions[(size_t)fi].location, ek, es, eo);
+                                    if (capHit) {  // enclosing 函数同名局部/参数：捕获直绑外层槽（04 篇 4.3）
+                                        stmt.binding = ek;
+                                        stmt.slot = es;
+                                        stmt.ownerFunc = eo;
+                                        st[name] = {ek, -1, {}, -1, es, false, eo};
+                                        if (ek == VarBinding::PrivateGlobal) {
+                                            stmt.cellName = name; stmt.cellFile = fid;
+                                        }
+                                    } else {  // 先写未读 = 初始化，用本次调用局部变量（外层块格可见也不绑）
+                                        stmt.binding = localKindOf(mode);
+                                        stmt.slot = nextSlot++;
+                                        stmt.ownerFunc = fi;
+                                        st[name] = {stmt.binding, -1, {}, stmtIdx, stmt.slot, false, fi};
+                                    }
                                 }
                                 break;
                             case VarForm::GlobalSemi:
@@ -1009,6 +1128,7 @@ namespace rp::modules {
                                     Expr& re = pf.exprs[(size_t)s.rangeVarExpr];
                                     re.bindKind = VarBinding::LoopLocal;
                                     re.bindParam = slot;
+                                    re.bindOwnerFunc = fi;
                                     re.bindScope = "F";
                                 }
                             } else {

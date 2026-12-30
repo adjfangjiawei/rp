@@ -259,6 +259,30 @@ namespace rp::cli {
 
         Emitter::CellInfo Emitter::infoForPtr(const std::string& ptr) {
             CellInfo info;
+            if (ptr.size() >= 5 && ptr[0] == '%' && ptr[1] == 'c') {
+                // 捕获参数 %c<owner>_<slot>[b|c]：归属主槽分类（slotInfoByKey）
+                const size_t us = ptr.find('_', 2);
+                bool ok = us != std::string::npos && us > 2;
+                int ow = -1, sl = -1;
+                if (ok) {
+                    const std::string tail = ptr.substr(us + 1, ptr.size() - us - 1);
+                    const std::string digits = (!tail.empty() && (tail.back() == 'b' || tail.back() == 'c'))
+                        ? tail.substr(0, tail.size() - 1) : tail;
+                    const auto allDig = [](const std::string& t) {
+                        return !t.empty() && t.find_first_not_of("0123456789") == std::string::npos;
+                    };
+                    const std::string head = ptr.substr(2, us - 2);
+                    if (allDig(head) && allDig(digits)) {
+                        ow = std::stoi(head);
+                        sl = std::stoi(digits);
+                    } else ok = false;
+                }
+                if (ok && ow >= 0 && sl >= 0) {
+                    const auto it = slotInfoByKey.find(std::to_string(fileId) + ":" + std::to_string(ow) + ":" + std::to_string(sl));
+                    if (it != slotInfoByKey.end()) return it->second;
+                }
+                return info;
+            }
             if (ptr.size() >= 3 && ptr[0] == '%' && (ptr[1] == 's' || ptr[1] == 'a')) {
                 bool digits = true;
                 for (size_t i = 2; i < ptr.size(); ++i) if (ptr[i] < '0' || ptr[i] > '9') digits = false;
@@ -879,6 +903,22 @@ namespace rp::cli {
         }
 
         bool Emitter::compOf(const std::string& ptr, Comp& c) {
+            if (ptr.size() >= 5 && ptr[0] == '%' && ptr[1] == 'c' && ptr.find('_') != std::string::npos) {
+                // 捕获格的伴随缓冲经额外参数传入：buf/cap 格指针同式命名
+                const size_t us = ptr.find('_', 2);
+                const std::string tail = ptr.substr(us + 1);
+                const std::string digits = (!tail.empty() && (tail.back() == 'b' || tail.back() == 'c'))
+                    ? tail.substr(0, tail.size() - 1) : tail;
+                const std::string head = ptr.substr(2, us - 2);
+                const auto allDig = [](const std::string& t) {
+                    return !t.empty() && t.find_first_not_of("0123456789") == std::string::npos;
+                };
+                if (allDig(head) && allDig(digits)) {
+                    c = Comp{ptr + "b", ptr + "c", false};
+                    if (!digits.empty() && (digits.back() == 'b' || digits.back() == 'c')) {}
+                    return true;
+                }
+            }
             if (!ptr.empty() && ptr[0] == '@') {
                 const std::string sym = ptr.substr(1);
                 ensureCompanionFor(sym);
