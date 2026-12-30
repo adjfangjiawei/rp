@@ -150,6 +150,7 @@ namespace rp::cli {
         void Emitter::writebackT(const Expr& e, const TVal& v) {
             if (e.a < 0 || e.a >= (int)pf->exprs.size()) return;
             const Expr& le = pf->exprs[(size_t)e.a];
+            if (le.bindKind == VarBinding::LiteralGlobal) return;  // 池格不写回：↑/←←← 结果只作临时值（其后用该变量由检查器报错）
             if (le.kind == ExprKind::Name || le.kind == ExprKind::DotIndex) {
                 const std::string ptr = addrOfName(le);
                 if (!ptr.empty()) {
@@ -246,7 +247,7 @@ namespace rp::cli {
                     else if (g.k == 3) { cur = callRt("logt", "%rp.Value " + cur + ", %rp.Value " + right); curInt = curFloat = false; }
                     else { cur = callRt("invtetr", "%rp.Value " + cur + ", %rp.Value " + right); curInt = curFloat = false; }
                 }
-                if (leftWriteable) storeToExpr(e.a, cur);
+                if (leftWriteable && pf->exprs[(size_t)e.a].bindKind != VarBinding::LiteralGlobal) storeToExpr(e.a, cur);
             }
             return cur;
         }

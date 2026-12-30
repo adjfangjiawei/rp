@@ -686,7 +686,8 @@ namespace rp::cli {
                                 leftWriteback = !leftKey.second.empty();
                                 if (leftWriteback) {
                                     Acc* la = accFor(cells, slots, leftKey.first, leftKey.second);
-                                    if (la) {
+                                    // 池格写回已跳过（死写消除）：不取消池格内容内联资格、不按写回记账
+                                    if (la && le.bindKind != VarBinding::LiteralGlobal) {
                                         la->strInlineBad = true; la->arrowWrite = true;
                                         if (!e.typeSet.empty()) addTypes(*la, e.typeSet);
                                         if (!le.typeSet.empty()) addTypes(*la, le.typeSet);
@@ -978,7 +979,11 @@ namespace rp::cli {
                     if (e.b >= 0) scanWalkExpr(pf2, fid, e.b, env, conditional, seen);
                     if (e.a >= 0 && pf2.exprs[(size_t)e.a].kind == ExprKind::Name) {
                         const auto dk = resolveName(pf2.exprs[(size_t)e.a], fid);
-                        if (!dk.second.empty()) scanAssignUnknown(env, dk.second);
+                        if (!dk.second.empty()) {
+                            // 池格写回消除：按读观察（写回结果不可达，语义写但无观察者）
+                            if (pf2.exprs[(size_t)e.a].bindKind == VarBinding::LiteralGlobal) scanRead(env, dk.second);
+                            else scanAssignUnknown(env, dk.second);
+                        }
                     } else if (e.a >= 0) scanWalkExpr(pf2, fid, e.a, env, conditional, seen);
                     for (const int ai : e.args) scanWalkExpr(pf2, fid, ai, env, conditional, seen);
                     return;

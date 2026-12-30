@@ -1919,6 +1919,14 @@ namespace rp::modules {
             // 存入原生字符串格须编译期已知长度（第 8 篇）：目标单 string 型、非堆、非专有全局、 own 格
             const auto noteStoreLen = [&](const std::string& key, const std::optional<KnownSeq>& ks,
                                           const std::optional<KnownSeq>& oldKs) {
+                // ↑/←←← 写回池格在代码生成跳过（结果只作临时值）：不按存入池格执法格宽/已知长度
+                if (e.bindKind == VarBinding::LiteralGlobal && valueExprIdx >= 0 &&
+                    valueExprIdx < (int)pf.exprs.size()) {
+                    const Expr& ve3 = pf.exprs[(size_t)valueExprIdx];
+                    if (ve3.kind == ExprKind::ArrowSeg ||
+                        (ve3.kind == ExprKind::Binary && (BinOp)ve3.op == BinOp::Append))
+                        return;
+                }
                 // 字面量绑定格定宽：编译期已知长度超过格宽即报错（写入会越过池格边界，第 8 篇）
                 if (valueExprIdx >= 0 && e.bindKind == VarBinding::LiteralGlobal && ks && oldKs &&
                     seqLenOf(*ks) > seqLenOf(*oldKs)) {

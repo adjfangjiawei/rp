@@ -1495,7 +1495,9 @@ namespace rp::modules {
                             if (e.b >= 0) return scanExpr(e.b, cond, seen);
                             return 0;
                         }
-                        if (e.kind == ExprKind::ArrowSeg && rootNameOf(e.a) == nm) return 3;
+                        // ↑ 语义是写回：字面量目标写回在代码生成作死写消除（用后由检查器报错、结果不可观察），可不逃逸；
+                        // 名称目标写回照常落目标格，仍判逃逸
+                        if (e.kind == ExprKind::ArrowSeg && rootNameOf(e.a) == nm) return knownLitValid ? 1 : 3;
                         if ((e.kind == ExprKind::Name || e.kind == ExprKind::DotIndex) && rootNameOf(idx) == nm) return 1;
                         if (e.a >= 0) { const int d = scanExpr(e.a, cond, seen); if (d) return d; }
                         if (e.b >= 0) { const int d = scanExpr(e.b, cond, seen); if (d) return d; }
