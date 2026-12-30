@@ -37,616 +37,8 @@ namespace rp::modules {
         // 事实汇合：首见存入，后续不一致即死（dead 后恒死）。任一变化置 ectx.changed 驱动下一轮传播。
 
         // 把 src 在 stopAt（含）以上的有效值摊平进 dst 本层（dst.base 置 stopAt 的 base）；先在临时表算完再落 dst，
-        // 防 dst 本身在 src 链上时先清空毁层。供 else-if 链切换累积 env 用（原整表拷贝随链长×env 大小放大）
-        // 全范围字面量解析（intText 规范十进制串，含 int-64 下限）
-        // 定宽整数类型的取值区间（bigint/>=128 位不查：i128 存储恒在界内或运行期另判）
-        // base^exp（exp>=0）：溢出 i128 返回 true
-        // 表达式的已知序列（字面量/名字拷贝/bytes·str 转换/元组长度）；其余不可决定
-        // 编译期已知整数/序列的相互引用须先声明（定义在下方按序赋值，实际调用都在轮次驱动时）
-        std::function<std::optional<long long>(ParsedFile&, int, const TypeEnv&, int)> knownIntOfExpr;
-        std::function<std::vector<std::optional<KnownSeq>>(ParsedFile&, int, const TypeEnv&, int)> elemSeqsOfExpr;
-        const std::function<std::optional<KnownSeq>(ParsedFile&, int, const TypeEnv&, int)> knownSeqOfExpr =
-            [&](ParsedFile& pf, int idx, const TypeEnv& env, int fid) -> std::optional<KnownSeq> {
-                if (idx < 0 || idx >= (int)pf.exprs.size()) return std::nullopt;
-                const Expr& e = pf.exprs[(size_t)idx];
-                // 拼接（含 ←←← 追加的运行时值）：两边皆知才知；内容皆知则内容相接，否则仅长度
-                const auto concatSeqs = [&](const std::optional<KnownSeq>& a, const std::optional<KnownSeq>& b)
-                    -> std::optional<KnownSeq> {
-                    if (!a || !b) return std::nullopt;
-                    const long long tot = seqLenOf(*a) + seqLenOf(*b);
-                    if (tot < 0 || tot > (1LL << 40)) return std::nullopt;
-                    if (a->hasBytes && b->hasBytes && tot <= (1 << 20)) {
-                        KnownSeq ks;
-                        ks.lo = 0;
-                        ks.hi = tot - 1;
-                        ks.hasBytes = true;
-                        ks.bytes = a->bytes;
-                        ks.bytes.insert(ks.bytes.end(), b->bytes.begin(), b->bytes.end());
-                        return ks;
-                    }
-                    KnownSeq ks;
-                    ks.lo = 0;
-                    ks.hi = tot - 1;
-                    return ks;
-                };
-                // 重复 c 份（↑ 语第 8 篇裁定：cnt+1 份在调用处折算，此处 c 为实际份数；c<=0 得空串）
-                const auto repeatSeq = [&](const KnownSeq& a, long long c) -> std::optional<KnownSeq> {
-                    if (c <= 0) {
-                        KnownSeq ks;
-                        ks.lo = 0;
-                        ks.hi = -1;
-                        ks.hasBytes = true;
-                        return ks;
-                    }
-                    const long long la = seqLenOf(a);
-                    if (la < 0 || (la > 0 && c > (1LL << 40) / la)) return std::nullopt;
-                    const long long tot = la * c;
-                    if (a.hasBytes && tot <= (1 << 20) && la == (long long)a.bytes.size()) {
-                        KnownSeq ks;
-                        ks.lo = a.lo;
-                        ks.hi = a.lo + tot - 1;
-                        ks.hasBytes = true;
-                        ks.bytes.reserve((size_t)tot);
-                        for (long long i2 = 0; i2 < c; ++i2)
-                            ks.bytes.insert(ks.bytes.end(), a.bytes.begin(), a.bytes.end());
-                        return ks;
-                    }
-                    KnownSeq ks;
-                    ks.lo = 0;
-                    ks.hi = tot - 1;
-                    return ks;
-                };
-                // runtime str() 的浮点印出须与编译期镜像逐字一致（%.15g 往返不符才 %.17g；无 .eEin 则 +".0"）
-                switch (e.kind) {
-                    case ExprKind::Literal:
-                        if (e.basicKind == BasicKind::String || e.basicKind == BasicKind::Bytes) return fromBytes(e.textValue);
-                        return std::nullopt;
-                    case ExprKind::Name:
-                    case ExprKind::DotIndex: {
-                        // 元组数值点取（.0/.1…）：元素序列优先于整格序列
-                        if (e.kind == ExprKind::DotIndex && e.a >= 0 && e.parts.size() == 1 &&
-                            !e.parts[0].empty() && e.parts[0].find_first_not_of("0123456789-") == std::string::npos) {
-                            const std::vector<std::optional<KnownSeq>> elems = elemSeqsOfExpr(pf, e.a, env, fid);
-                            if (!elems.empty()) {
-                                long long k = 0;
-                                try { k = std::stoll(e.parts[0]); } catch (...) { k = -1; }
-                                const long long n = (long long)elems.size();
-                                const long long adj = k < 0 ? k + n : k;
-                                if (adj >= 0 && adj < n) return elems[(size_t)adj];
-                                return std::nullopt;
-                            }
-                        }
-                        const std::string key = ectx.keyOfExpr(e, fid);
-                        if (key.empty()) return std::nullopt;
-                        return chainSeq(env, key);
-                    }
-                    case ExprKind::Tuple: {
-                        KnownSeq ks;
-                        ks.lo = 0;
-                        ks.hi = (long long)e.args.size() - 1;
-                        return ks;
-                    }
-                    case ExprKind::Binary: {
-                        if ((BinOp)e.op == BinOp::Add || (BinOp)e.op == BinOp::Append) {
-                            if (e.b < 0) return std::nullopt;
-                            return concatSeqs(knownSeqOfExpr(pf, e.a, env, fid),
-                                              knownSeqOfExpr(pf, e.b, env, fid));
-                        }
-                        return std::nullopt;
-                    }
-                    case ExprKind::ArrowSeg: {
-                        std::optional<KnownSeq> cur = e.a >= 0 ? knownSeqOfExpr(pf, e.a, env, fid) : std::nullopt;
-                        if (!cur) return std::nullopt;
-                        std::vector<std::pair<char, int>> groups;
-                        for (size_t i = 0; i + 3 <= e.arrowRun.size(); i += 3) {
-                            const unsigned char b2 = (unsigned char)e.arrowRun[i + 1];
-                            const unsigned char b3 = (unsigned char)e.arrowRun[i + 2];
-                            const char ch = (b2 == 0x86 && b3 == 0x91) ? 'u' : 'd';
-                            if (!groups.empty() && groups.back().first == ch) groups.back().second++;
-                            else groups.emplace_back(ch, 1);
-                        }
-                        for (const auto& [ch, k] : groups) {
-                            if (ch != 'u' || k != 1) return std::nullopt;  // 字符串只有单 ↑ 合法（检查期已保证）
-                            if (e.b < 0) {
-                                if (seqLenOf(*cur) == 0) {
-                                    // 自重复空串成一个空格（emitArrowSeg/fastStringSelfRepeat 定版语义）
-                                    KnownSeq ks;
-                                    ks.lo = 0;
-                                    ks.hi = 0;
-                                    ks.hasBytes = true;
-                                    ks.bytes = {' '};
-                                    cur = ks;
-                                } else {
-                                    cur = repeatSeq(*cur, 2);  // 自重复：再加一份自有拷贝
-                                }
-                            } else if (const std::optional<long long> c = knownIntOfExpr(pf, e.b, env, fid)) {
-                                cur = repeatSeq(*cur, *c < 0 ? 0 : *c + 1);
-                            } else {
-                                cur = concatSeqs(cur, knownSeqOfExpr(pf, e.b, env, fid));
-                            }
-                            if (!cur) return std::nullopt;
-                        }
-                        return cur;
-                    }
-                    case ExprKind::Index: {
-                        const Expr* baseE = e.a >= 0 && e.a < (int)pf.exprs.size() ? &pf.exprs[(size_t)e.a] : nullptr;
-                        bool baseIsTuple = false, baseIsString = false;
-                        if (baseE) for (const std::string& m : baseE->typeSet) {
-                            if (m == "tuple") baseIsTuple = true;
-                            if (m == "string") baseIsString = true;
-                        }
-                        const std::optional<long long> ci = e.b >= 0 ? knownIntOfExpr(pf, e.b, env, fid) : std::nullopt;
-                        if (baseIsTuple && !baseIsString) {
-                            const std::vector<std::optional<KnownSeq>> elems = elemSeqsOfExpr(pf, e.a, env, fid);
-                            if (elems.empty() || !ci) return std::nullopt;
-                            const long long n = (long long)elems.size();
-                            const long long adj = *ci < 0 ? *ci + n : *ci;
-                            if (adj < 0 || adj >= n) return std::nullopt;
-                            return elems[(size_t)adj];
-                        }
-                        const std::optional<KnownSeq> bs = e.a >= 0 ? knownSeqOfExpr(pf, e.a, env, fid) : std::nullopt;
-                        if (!bs) {
-                            // 长度恒 1（在界时取一字符）：单 string 型基即可
-                            if (baseIsString) {
-                                KnownSeq ks;
-                                ks.lo = 0;
-                                ks.hi = 0;
-                                return ks;
-                            }
-                            return std::nullopt;
-                        }
-                        if (!ci) {
-                            KnownSeq ks;
-                            ks.lo = 0;
-                            ks.hi = 0;
-                            return ks;
-                        }
-                        if (*ci < bs->lo || *ci > bs->hi) return std::nullopt;
-                        if (bs->hasBytes && *ci - bs->lo < (long long)bs->bytes.size()) {
-                            KnownSeq ks;
-                            ks.lo = 0;
-                            ks.hi = 0;
-                            ks.hasBytes = true;
-                            ks.bytes = {bs->bytes[(size_t)(*ci - bs->lo)]};
-                            return ks;
-                        }
-                        KnownSeq ks;
-                        ks.lo = 0;
-                        ks.hi = 0;
-                        return ks;
-                    }
-                    case ExprKind::Call: {
-                        // address(getaddress(目标)) 绑定表达式：内容即目标内容（绑定变量与目标同格，第 8 篇）
-                        if (e.parts.size() == 1 && e.parts[0] == "address" && e.args.size() == 1) {
-                            for (const VarStmt& vs : pf.variables)
-                                if (vs.addrBind && vs.exprIndex == idx && vs.addrTargetExpr >= 0 &&
-                                    vs.addrTargetExpr < (int)pf.exprs.size())
-                                    return knownSeqOfExpr(pf, vs.addrTargetExpr, env, fid);
-                        }
-                        if (e.parts.size() == 1 && !e.args.empty()) {
-                            const std::string& fn = e.parts[0];
-                            if (fn == "str") {
-                                if (const std::optional<KnownSeq> ks = knownSeqOfExpr(pf, e.args[0], env, fid)) return ks;
-                                const Expr& ae = pf.exprs[(size_t)e.args[0]];
-                                if (ae.kind == ExprKind::Literal && ae.basicKind == BasicKind::Float)
-                                    return fromBytes(floatRepr(ae.floatValue));
-                                if (const std::optional<long long> iv = knownIntOfExpr(pf, e.args[0], env, fid))
-                                    return fromBytes(std::to_string(*iv));
-                                return std::nullopt;
-                            }
-                            if (fn == "chr") {
-                                const std::optional<long long> iv = knownIntOfExpr(pf, e.args[0], env, fid);
-                                if (!iv || *iv < 0 || *iv > 0x10FFFF || (*iv >= 0xD800 && *iv <= 0xDFFF)) return std::nullopt;
-                                const unsigned long long cp = (unsigned long long)*iv;
-                                std::string t;
-                                if (cp < 0x80) t.push_back((char)cp);
-                                else if (cp < 0x800) {
-                                    t.push_back((char)(0xC0 | (cp >> 6)));
-                                    t.push_back((char)(0x80 | (cp & 0x3F)));
-                                } else if (cp < 0x10000) {
-                                    t.push_back((char)(0xE0 | (cp >> 12)));
-                                    t.push_back((char)(0x80 | ((cp >> 6) & 0x3F)));
-                                    t.push_back((char)(0x80 | (cp & 0x3F)));
-                                } else {
-                                    t.push_back((char)(0xF0 | (cp >> 18)));
-                                    t.push_back((char)(0x80 | ((cp >> 12) & 0x3F)));
-                                    t.push_back((char)(0x80 | ((cp >> 6) & 0x3F)));
-                                    t.push_back((char)(0x80 | (cp & 0x3F)));
-                                }
-                                return fromBytes(t);
-                            }
-                            if (fn == "type") {
-                                const Expr& ae = pf.exprs[(size_t)e.args[0]];
-                                if (ae.bindModule) return fromBytes("module");
-                                if (ae.typeSet.size() == 1) return fromBytes(ae.typeSet[0]);
-                                return std::nullopt;
-                            }
-                            if (fn == "hex" || fn == "bin" || fn == "tobase") {
-                                const std::optional<long long> iv = knownIntOfExpr(pf, e.args[0], env, fid);
-                                long long base = fn == "hex" ? 16 : fn == "bin" ? 2 : 0;
-                                if (fn == "tobase") {
-                                    if (e.args.size() < 2) return std::nullopt;
-                                    const std::optional<long long> bv = knownIntOfExpr(pf, e.args[1], env, fid);
-                                    if (!bv) return std::nullopt;
-                                    base = *bv;
-                                }
-                                if (!iv || *iv < 0 || base < 2 || base > 36) return std::nullopt;
-                                unsigned long long u = (unsigned long long)*iv;
-                                std::string t;
-                                if (u == 0) t = "0";
-                                while (u) {
-                                    const unsigned dgt = (unsigned)(u % (unsigned long long)base);
-                                    t.push_back(dgt < 10 ? (char)('0' + dgt) : (char)('a' + dgt - 10));
-                                    u /= (unsigned long long)base;
-                                }
-                                std::reverse(t.begin(), t.end());
-                                return fromBytes(t);
-                            }
-                            if (fn != "bytes") {
-                                // 用户函数调用：返回事实（单输出=输出格序列，多输出=元组长度）
-                                if (e.callSite >= 0 && e.callSite < (int)pf.calls.size()) {
-                                    const CallSite& cs = pf.calls[(size_t)e.callSite];
-                                    if (cs.targetFunc >= 0 && cs.targetFile >= 0 &&
-                                        cs.targetFile < (int)ectx.retSeqs.size() &&
-                                        cs.targetFunc < (int)ectx.retSeqs[(size_t)cs.targetFile].size()) {
-                                        const FunctionDecl& tfn = ectx.funcOf(cs.targetFile, cs.targetFunc);
-                                        size_t nout = 0;
-                                        for (const auto& pm : tfn.params) if (pm.output) ++nout;
-                                        if (nout == 1) {
-                                            const ParSeqFact& f = ectx.retSeqs[(size_t)cs.targetFile][(size_t)cs.targetFunc];
-                                            if (f.seen && !f.dead) return f.v;
-                                            return std::nullopt;
-                                        }
-                                        if (nout > 1) {
-                                            KnownSeq ks;
-                                            ks.lo = 0;
-                                            ks.hi = (long long)nout - 1;
-                                            return ks;
-                                        }
-                                    }
-                                }
-                                return std::nullopt;
-                            }
-                        }
-                        if (e.parts.size() != 1 || e.args.empty()) return std::nullopt;
-                        {
-                            const std::string& fn = e.parts[0];
-                            if (fn != "bytes") return std::nullopt;
-                            const Expr& ae = pf.exprs[(size_t)e.args[0]];
-                            if (ae.kind == ExprKind::Literal && ae.basicKind == BasicKind::String) return fromBytes(ae.textValue);
-                            long long n = 0;
-                            if (parseLitInt(ae, n) && n >= 0 && n <= (1 << 20)) {
-                                KnownSeq ks;
-                                ks.lo = 0;
-                                ks.hi = n - 1;
-                                ks.hasBytes = true;
-                                ks.bytes.assign((size_t)n, 0);
-                                return ks;
-                            }
-                            return knownSeqOfExpr(pf, e.args[0], env, fid);
-                        }
-                    }
-                    default:
-                        return std::nullopt;
-                }
-            };
-        elemSeqsOfExpr = [&](ParsedFile& pf, int idx, const TypeEnv& env, int fid)
-            -> std::vector<std::optional<KnownSeq>> {
-            if (idx < 0 || idx >= (int)pf.exprs.size()) return {};
-            const Expr& e = pf.exprs[(size_t)idx];
-            switch (e.kind) {
-                case ExprKind::Tuple: {
-                    std::vector<std::optional<KnownSeq>> r;
-                    for (const int ai : e.args) r.push_back(knownSeqOfExpr(pf, ai, env, fid));
-                    return r;
-                }
-                case ExprKind::Name:
-                case ExprKind::DotIndex: {
-                    const std::string key = ectx.keyOfExpr(e, fid);
-                    if (key.empty()) return {};
-                    const std::optional<std::vector<std::optional<KnownSeq>>> v = chainElems(env, key);
-                    return v ? *v : std::vector<std::optional<KnownSeq>>{};
-                }
-                case ExprKind::Call: {
-                    if (e.callSite < 0 || e.callSite >= (int)pf.calls.size()) return {};
-                    const CallSite& cs = pf.calls[(size_t)e.callSite];
-                    if (cs.targetFunc < 0 || cs.targetFile < 0 || cs.targetFile >= (int)ectx.retSeqs.size()) return {};
-                    const FunctionDecl& tfn = ectx.funcOf(cs.targetFile, cs.targetFunc);
-                    std::vector<int> outs;
-                    for (size_t pi = 0; pi < tfn.params.size(); ++pi)
-                        if (tfn.params[pi].output) outs.push_back((int)pi);
-                    std::vector<std::optional<KnownSeq>> r;
-                    if (outs.size() == 1) {
-                        const ParSeqFact& f = ectx.retSeqs[(size_t)cs.targetFile][(size_t)cs.targetFunc];
-                        r.push_back((f.seen && !f.dead) ? f.v : std::nullopt);
-                        return r;
-                    }
-                    const std::vector<ParSeqFact>& rf = ectx.retElems[(size_t)cs.targetFile][(size_t)cs.targetFunc];
-                    for (size_t i = 0; i < outs.size(); ++i) {
-                        if (i < rf.size() && rf[i].seen && !rf[i].dead) r.push_back(rf[i].v);
-                        else r.push_back(std::nullopt);
-                    }
-                    return r;
-                }
-                default:
-                    return {};
-            }
-        };
-        knownIntOfExpr = [&](ParsedFile& pf, int idx, const TypeEnv& env, int fid) -> std::optional<long long> {
-            if (idx < 0 || idx >= (int)pf.exprs.size()) return std::nullopt;
-            const Expr& e = pf.exprs[(size_t)idx];
-            switch (e.kind) {
-                case ExprKind::Literal: {
-                    long long n = 0;
-                    if (parseLitInt(e, n)) return n;
-                    return std::nullopt;
-                }
-                case ExprKind::Name:
-                case ExprKind::DotIndex: {
-                    const std::string key = ectx.keyOfExpr(e, fid);
-                    if (key.empty()) return std::nullopt;
-                    return chainInt(env, key);
-                }
-                case ExprKind::Unary: {
-                    if (e.op != (uint8_t)UnOp::Neg || e.a < 0) return std::nullopt;
-                    const std::optional<long long> v = knownIntOfExpr(pf, e.a, env, fid);
-                    if (!v || *v == (-9223372036854775807LL - 1)) return std::nullopt;
-                    return -*v;
-                }
-                case ExprKind::Binary: {
-                    if (e.b < 0) return std::nullopt;
-                    const std::optional<long long> a = knownIntOfExpr(pf, e.a, env, fid);
-                    const std::optional<long long> b = knownIntOfExpr(pf, e.b, env, fid);
-                    if (!a || !b) return std::nullopt;
-                    switch ((BinOp)e.op) {
-                        case BinOp::Add: return fitLL((__int128)*a + *b);
-                        case BinOp::Sub: return fitLL((__int128)*a - *b);
-                        case BinOp::Mul: return fitLL((__int128)*a * *b);
-                        case BinOp::DivInt: if (*b == 0) return std::nullopt; return *a / *b;
-                        case BinOp::Mod: if (*b == 0) return std::nullopt; return *a % *b;
-                        case BinOp::Pow: {
-                            if (*b < 0 || *b > 31) return std::nullopt;
-                            __int128 r = 1;
-                            for (long long i2 = 0; i2 < *b; ++i2) r *= *a;
-                            return fitLL(r);
-                        }
-                        case BinOp::ShiftL: if (*b < 0 || *b > 62) return std::nullopt; return fitLL((__int128)*a << *b);
-                        case BinOp::ShiftR: if (*b < 0 || *b > 62) return std::nullopt; return fitLL((__int128)*a >> *b);
-                        default: return std::nullopt;
-                    }
-                }
-                case ExprKind::ArrowSeg: {
-                    std::optional<long long> x = e.a >= 0 ? knownIntOfExpr(pf, e.a, env, fid) : std::nullopt;
-                    if (!x) return std::nullopt;
-                    std::vector<std::pair<char, int>> groups;
-                    for (size_t i = 0; i + 3 <= e.arrowRun.size(); i += 3) {
-                        const unsigned char b2 = (unsigned char)e.arrowRun[i + 1];
-                        const unsigned char b3 = (unsigned char)e.arrowRun[i + 2];
-                        const char ch = (b2 == 0x86 && b3 == 0x91) ? 'u' : 'd';
-                        if (!groups.empty() && groups.back().first == ch) groups.back().second++;
-                        else groups.emplace_back(ch, 1);
-                    }
-                    for (const auto& [ch, k] : groups) {
-                        if (e.b >= 0) {
-                            const std::optional<long long> c = knownIntOfExpr(pf, e.b, env, fid);
-                            if (!c) return std::nullopt;
-                            if (ch == 'u' && k == 1) x = fitLL((__int128)*x + *c);
-                            else if (ch == 'u' && k == 2) x = fitLL((__int128)*x * *c);
-                            else if (ch == 'd' && k == 1) x = fitLL((__int128)*x - *c);
-                            else return std::nullopt;
-                        } else {
-                            if (ch == 'u' && k == 1) x = fitLL((__int128)*x + 1);
-                            else if (ch == 'd' && k == 1) x = fitLL((__int128)*x - 1);
-                            else return std::nullopt;
-                        }
-                        if (!x) return std::nullopt;
-                    }
-                    return x;
-                }
-                case ExprKind::Call: {
-                    if (e.parts.size() != 1 || e.args.empty()) return std::nullopt;
-                    const std::string& fn = e.parts[0];
-                    if (fn == "len") {
-                        const std::optional<KnownSeq> ks = knownSeqOfExpr(pf, e.args[0], env, fid);
-                        if (!ks) return std::nullopt;
-                        return ks->hi - ks->lo + 1;
-                    }
-                    std::string canon;
-                    const bool isConv = isConversionCallName(fn, canon);
-                    if (isConv && parseTypeName(canon).kind == TKind::Int) {
-                        if (const std::optional<long long> v = knownIntOfExpr(pf, e.args[0], env, fid)) return v;
-                        const Expr& ae = pf.exprs[(size_t)e.args[0]];
-                        if (ae.kind == ExprKind::Literal && ae.basicKind == BasicKind::String) {
-                            const std::string& t = ae.textValue;
-                            if (!t.empty() && t.find_first_not_of("-0123456789") == std::string::npos) {
-                                try { return std::stoll(t); } catch (...) { return std::nullopt; }
-                            }
-                            return std::nullopt;
-                        }
-                        if (ae.kind == ExprKind::Literal && ae.basicKind == BasicKind::Float &&
-                            ae.floatValue >= -4e18 && ae.floatValue <= 4e18)
-                            return (long long)ae.floatValue;
-                        return std::nullopt;
-                    }
-                    if (fn == "number") {
-                        if (const std::optional<long long> v = knownIntOfExpr(pf, e.args[0], env, fid)) return v;
-                        const Expr& ae = pf.exprs[(size_t)e.args[0]];
-                        if (ae.kind == ExprKind::Literal && ae.basicKind == BasicKind::String) {
-                            const std::string& t = ae.textValue;
-                            if (!t.empty() && t.find_first_not_of("-0123456789") == std::string::npos) {
-                                try { return std::stoll(t); } catch (...) { return std::nullopt; }
-                            }
-                        }
-                        return std::nullopt;
-                    }
-                    return std::nullopt;
-                }
-                default:
-                    return std::nullopt;
-            }
-        };
 
-        // 编译期整数范围事实（02 篇字节写入）：已知值/已知运算/random() 的结果范围；算不出返回 nullopt（不报错）。
-        // 值写 bytes 元素时范围须落在 0..255（random(1000) 的 0..999 编译期报错）；下标写时范围与长度的关系判可判定越界（见 checkTarget Index）。
-        std::function<std::optional<std::pair<long long, long long>>(ParsedFile&, int, const TypeEnv&, int)> intRangeOfExpr;
-        intRangeOfExpr = [&](ParsedFile& pf, int idx, const TypeEnv& env, int fid)
-            -> std::optional<std::pair<long long, long long>> {
-            if (idx < 0 || idx >= (int)pf.exprs.size()) return std::nullopt;
-            if (const std::optional<long long> v = knownIntOfExpr(pf, idx, env, fid))
-                return std::pair<long long, long long>{*v, *v};
-            const Expr& e = pf.exprs[(size_t)idx];
-            const auto fit = [](__int128 lo, __int128 hi) -> std::optional<std::pair<long long, long long>> {
-                const __int128 lim = (__int128)4000000000000000000ULL;
-                if (lo < -lim || hi > lim || lo > hi) return std::nullopt;
-                return std::pair<long long, long long>{(long long)lo, (long long)hi};
-            };
-            const auto mulR = [&](const std::pair<long long, long long>& a,
-                                  const std::pair<long long, long long>& b) -> std::optional<std::pair<long long, long long>> {
-                __int128 c[4] = {(__int128)a.first * b.first, (__int128)a.first * b.second,
-                                 (__int128)a.second * b.first, (__int128)a.second * b.second};
-                __int128 lo = c[0], hi = c[0];
-                for (int i = 1; i < 4; ++i) { lo = c[i] < lo ? c[i] : lo; hi = c[i] > hi ? c[i] : hi; }
-                return fit(lo, hi);
-            };
-            switch (e.kind) {
-                case ExprKind::Unary: {
-                    if ((UnOp)e.op != UnOp::Neg || e.a < 0) return std::nullopt;
-                    const auto r = intRangeOfExpr(pf, e.a, env, fid);
-                    if (!r) return std::nullopt;
-                    return fit(-(__int128)r->second, -(__int128)r->first);
-                }
-                case ExprKind::Binary: {
-                    if (e.b < 0) return std::nullopt;
-                    const auto ra = intRangeOfExpr(pf, e.a, env, fid);
-                    const auto rb = intRangeOfExpr(pf, e.b, env, fid);
-                    if (!ra || !rb) return std::nullopt;
-                    switch ((BinOp)e.op) {
-                        case BinOp::Add: return fit((__int128)ra->first + rb->first, (__int128)ra->second + rb->second);
-                        case BinOp::Sub: return fit((__int128)ra->first - rb->second, (__int128)ra->second - rb->first);
-                        case BinOp::Mul: return mulR(*ra, *rb);
-                        case BinOp::Mod: {
-                            // rp 取模向零截断（符号随被除数，套件 (0-7)%2=-1）：结果幅值 < |除数|、符号随被除数
-                            __int128 mag = -1;  // 结果幅值上界 |除数|-1
-                            if (rb->first == rb->second && rb->first != 0)
-                                mag = rb->first > 0 ? (__int128)rb->first - 1 : -(__int128)rb->first - 1;
-                            else if (rb->first > 0) mag = (__int128)rb->second - 1;
-                            else if (rb->second < 0) mag = -(__int128)rb->first - 1;
-                            else return std::nullopt;
-                            if (ra->second <= 0) return fit(-mag, 0);
-                            if (ra->first >= 0) return fit(0, mag);
-                            return fit(-mag, mag);
-                        }
-                        case BinOp::ShiftL: case BinOp::ShiftR: {
-                            if (rb->first != rb->second || rb->first < 0 || rb->first > 62) return std::nullopt;
-                            const int c = (int)rb->first;
-                            if ((BinOp)e.op == BinOp::ShiftL)
-                                return fit((__int128)ra->first << c, (__int128)ra->second << c);
-                            const auto fdiv = [](long long v, int c) -> __int128 {
-                                __int128 d = (__int128)1 << c;
-                                __int128 q = (__int128)v / d;
-                                if ((__int128)v % d != 0 && v < 0) --q;
-                                return q;
-                            };
-                            return fit(fdiv(ra->first, c), fdiv(ra->second, c));
-                        }
-                        default: return std::nullopt;
-                    }
-                }
-                case ExprKind::ArrowSeg: {
-                    auto cur = intRangeOfExpr(pf, e.a, env, fid);
-                    if (!cur) return std::nullopt;
-                    std::optional<std::pair<long long, long long>> cr;
-                    if (e.b >= 0) { cr = intRangeOfExpr(pf, e.b, env, fid); if (!cr) return std::nullopt; }
-                    std::vector<std::pair<char, int>> groups;
-                    for (size_t i = 0; i + 3 <= e.arrowRun.size(); i += 3) {
-                        const unsigned char b2 = (unsigned char)e.arrowRun[i + 1];
-                        const unsigned char b3 = (unsigned char)e.arrowRun[i + 2];
-                        const char ch = (b2 == 0x86 && b3 == 0x91) ? 'u' : 'd';
-                        if (!groups.empty() && groups.back().first == ch) groups.back().second++;
-                        else groups.emplace_back(ch, 1);
-                    }
-                    for (const auto& [ch, k] : groups) {
-                        if (cr) {
-                            if (ch == 'u' && k == 1) { auto r = fit((__int128)cur->first + cr->first, (__int128)cur->second + cr->second); if (!r) return std::nullopt; cur = r; }
-                            else if (ch == 'u' && k == 2) { auto r = mulR(*cur, *cr); if (!r) return std::nullopt; cur = r; }
-                            else if (ch == 'd' && k == 1) { auto r = fit((__int128)cur->first - cr->second, (__int128)cur->second - cr->first); if (!r) return std::nullopt; cur = r; }
-                            else return std::nullopt;
-                        } else {
-                            if (ch == 'u' && k == 1) { auto r = fit((__int128)cur->first + 1, (__int128)cur->second + 1); if (!r) return std::nullopt; cur = r; }
-                            else if (ch == 'd' && k == 1) { auto r = fit((__int128)cur->first - 1, (__int128)cur->second - 1); if (!r) return std::nullopt; cur = r; }
-                            else return std::nullopt;
-                        }
-                    }
-                    return cur;
-                }
-                case ExprKind::Call: {
-                    if (e.parts.size() != 1 || e.parts[0] != "random") return std::nullopt;
-                    const auto pt = [&](int ai) -> std::optional<long long> {
-                        if (ai < 0 || ai >= (int)e.args.size()) return std::nullopt;
-                        const auto r = intRangeOfExpr(pf, e.args[(size_t)ai], env, fid);
-                        if (!r || r->first != r->second) return std::nullopt;
-                        return r->first;
-                    };
-                    if (e.args.size() == 1) {
-                        const auto n = pt(0);
-                        if (!n || *n <= 0) return std::nullopt;
-                        return fit(0, (__int128)*n - 1);
-                    }
-                    if (e.args.size() == 2) {
-                        const auto a = pt(0), b = pt(1);
-                        if (!a || !b || *a >= *b) return std::nullopt;
-                        return fit(*a, (__int128)*b - 1);
-                    }
-                    return std::nullopt;
-                }
-                case ExprKind::Index: {
-                    // bytes 元素读出恒在 0..255（基类型全为 bytes 时）
-                    if (e.a < 0 || e.a >= (int)pf.exprs.size()) return std::nullopt;
-                    const Expr& be = pf.exprs[(size_t)e.a];
-                    if (be.typeSet.empty()) return std::nullopt;
-                    for (const std::string& m : be.typeSet)
-                        if (parseTypeName(m).kind != TKind::Bytes) return std::nullopt;
-                    return fit(0, 255);
-                }
-                default: return std::nullopt;
-            }
-        };
 
-        // ---- 长度元数据纪律（第 8 篇「长度元数据不得绑定」）----
-        // 普通字符串格（函数局部/参数与静态存储区全局同规）只存指针、绝无长度元数据：一切须读长度的使用点（拼接/比较/取 len/打印/存入原生格/
-        // 传参/下标写入/负索引）要求该值编译期长度已知。违例不立即抛（类型集在迭代轮次间增长，
-        // 中间轮判定不可靠）——记入 pendingLenErr，每轮开始清零，收敛后统一抛。
-        std::optional<Error> pendingLenErr;
-        const auto noteLenErr = [&](const Location& loc, const std::string& msg) {
-            if (!pendingLenErr) pendingLenErr.emplace(loc, msg);
-        };
-        const auto seqLenOfExpr = [&](ParsedFile& pf, int idx, const TypeEnv& env, int fid) -> long long {
-            if (idx < 0) return -1;
-            const std::optional<KnownSeq> ks = knownSeqOfExpr(pf, idx, env, fid);
-            if (!ks) return -1;
-            const long long L = ks->hi - ks->lo + 1;
-            return L < 0 ? -1 : L;
-        };
-        // 单名值是否绑原生字符串格（栈上/静态、非堆变量、非导入别名、非专有全局）
-        const auto isNativeBoundName = [&](ParsedFile& pf, int idx, int fid) -> bool {
-            if (idx < 0 || idx >= (int)pf.exprs.size()) return false;
-            const Expr& e = pf.exprs[(size_t)idx];
-            if (e.kind != ExprKind::Name && e.kind != ExprKind::DotIndex) return false;
-            if (e.bindModule || e.bindRec >= 0 || e.bindKind == VarBinding::PrivateGlobal ||
-                e.bindKind == VarBinding::Unresolved) return false;
-            if (e.typeSet.size() != 1 || e.typeSet[0] != "string") return false;
-            const std::string key = ectx.keyOfExpr(e, fid);
-            if (key.empty() || ectx.heapKeysByFile[(size_t)fid].count(key)) return false;
-            return true;
-        };
-        const auto requireNameStrLen = [&](ParsedFile& pf, int idx, const TypeEnv& env, int fid, const char* what) {
-            if (!isNativeBoundName(pf, idx, fid)) return;
-            if (seqLenOfExpr(pf, idx, env, fid) >= 0) return;
-            const Expr& e = pf.exprs[(size_t)idx];
-            const std::string nm = e.parts.empty() ? std::string{} : e.parts.back();
-            noteLenErr(e.location, std::string(what) + "需要编译期已知长度: '" + nm +
-                       "'（普通字符串变量不存运行时长度，栈上与静态存储区同规，第 8 篇）");
-        };
 
         // ---- 调用目标按签名精化（在 resolveFunctions 按名解析之后）：参数个数/具名/方向 ----
         // 按名函数索引：gatherCands 原对每个调用表达式线性扫全文件函数表，单文件 O(调用数·函数数）。
@@ -985,18 +377,18 @@ namespace rp::modules {
                 std::vector<std::optional<KnownSeq>> elems;
                 bool hasElems = false;
                 if (elemIndex >= 0 && valueExprIdx >= 0 && valueExprIdx < (int)pf.exprs.size()) {
-                    const std::vector<std::optional<KnownSeq>> es = elemSeqsOfExpr(pf, valueExprIdx, env, fid);
+                    const std::vector<std::optional<KnownSeq>> es = ectx.elemSeqsOfExpr(pf, valueExprIdx, env, fid);
                     if (!es.empty() && elemIndex < (int)es.size()) ks = es[(size_t)elemIndex];
                     else {
-                        ks = knownSeqOfExpr(pf, valueExprIdx, env, fid);
-                        iv = knownIntOfExpr(pf, valueExprIdx, env, fid);
-                        elems = elemSeqsOfExpr(pf, valueExprIdx, env, fid);
+                        ks = ectx.knownSeqOfExpr(pf, valueExprIdx, env, fid);
+                        iv = ectx.knownIntOfExpr(pf, valueExprIdx, env, fid);
+                        elems = ectx.elemSeqsOfExpr(pf, valueExprIdx, env, fid);
                         hasElems = true;
                     }
                 } else if (valueExprIdx >= 0) {
-                    ks = knownSeqOfExpr(pf, valueExprIdx, env, fid);
-                    iv = knownIntOfExpr(pf, valueExprIdx, env, fid);
-                    elems = elemSeqsOfExpr(pf, valueExprIdx, env, fid);
+                    ks = ectx.knownSeqOfExpr(pf, valueExprIdx, env, fid);
+                    iv = ectx.knownIntOfExpr(pf, valueExprIdx, env, fid);
+                    elems = ectx.elemSeqsOfExpr(pf, valueExprIdx, env, fid);
                     hasElems = true;
                 }
                 if (trueGlobal) {
@@ -1041,7 +433,7 @@ namespace rp::modules {
                     seqLenOf(*ks) > seqLenOf(*oldKs)) {
                     const std::string nm2 = !e.bindCellName.empty() ? e.bindCellName
                                          : (e.parts.empty() ? std::string{} : e.parts.back());
-                    noteLenErr(pf.exprs[(size_t)valueExprIdx].location,
+                    ectx.noteLenErr(pf.exprs[(size_t)valueExprIdx].location,
                                "赋值长度超过字面量格宽度，无法存入变量 '" + nm2 + "'（第 8 篇）");
                     return;
                 }
@@ -1051,7 +443,7 @@ namespace rp::modules {
                 if (!key.empty() && ectx.heapKeysByFile[(size_t)fid].count(key)) return;
                 const std::string nm = !e.bindCellName.empty() ? e.bindCellName
                                      : (e.parts.empty() ? std::string{} : e.parts.back());
-                noteLenErr(pf.exprs[(size_t)valueExprIdx].location,
+                ectx.noteLenErr(pf.exprs[(size_t)valueExprIdx].location,
                            "字符串长度编译期未知，不能存入变量 '" + nm + "'（栈上/静态字符串格不存运行时长度，第 8 篇）");
             };
             switch (e.kind) {
@@ -1094,11 +486,11 @@ namespace rp::modules {
                     const TypeSet is = checkExpr(pf, e.b, env, fid, true);
                     for (const std::string& m : is)
                         if (!isIntType(m)) throw Error(e.location, "类型不同");
-                    if (e.a >= 0 && isNativeBoundName(pf, e.a, fid)) {
-                        const std::optional<long long> ci = e.b >= 0 ? knownIntOfExpr(pf, e.b, env, fid) : std::nullopt;
-                        if ((ci && *ci < 0) || seqLenOfExpr(pf, e.a, env, fid) < 0) {
+                    if (e.a >= 0 && ectx.isNativeBoundName(pf, e.a, fid)) {
+                        const std::optional<long long> ci = e.b >= 0 ? ectx.knownIntOfExpr(pf, e.b, env, fid) : std::nullopt;
+                        if ((ci && *ci < 0) || ectx.seqLenOfExpr(pf, e.a, env, fid) < 0) {
                             const Expr& be = pf.exprs[(size_t)e.a];
-                            noteLenErr(e.location, "字符串下标写入需要编译期已知长度且索引非负: '" +
+                            ectx.noteLenErr(e.location, "字符串下标写入需要编译期已知长度且索引非负: '" +
                                        (be.parts.empty() ? std::string{} : be.parts.back()) + "'（第 8 篇）");
                         }
                     }
@@ -1114,7 +506,7 @@ namespace rp::modules {
                                   pf.exprs[(size_t)valueExprIdx].a == idx)) {
                                 // 箭头写回（b[i]↑）不入值域检查：自增/自减在字节宽内回绕（存 i8 截断），恒在 0..255
                                 bool badVal = false;
-                                const auto vr = intRangeOfExpr(pf, valueExprIdx, env, fid);
+                                const auto vr = ectx.intRangeOfExpr(pf, valueExprIdx, env, fid);
                                 if (vr) badVal = vr->first < 0 || vr->second > 255;
                                 else badVal = !literalIntInRange(pf.exprs[(size_t)valueExprIdx], 0, 255);
                                 if (badVal)
@@ -1123,8 +515,8 @@ namespace rp::modules {
                             // 写下标（02 篇）：长度与下标范围都可判定、且范围全在界外时报错。范围与界外重叠
                             // （如 random(1000)）判定不了实际是否越界：不报错、不处理（未定义行为）。
                             if (e.a >= 0 && e.b >= 0) {
-                                const std::optional<KnownSeq> ks = knownSeqOfExpr(pf, e.a, env, fid);
-                                const auto ir = intRangeOfExpr(pf, e.b, env, fid);
+                                const std::optional<KnownSeq> ks = ectx.knownSeqOfExpr(pf, e.a, env, fid);
+                                const auto ir = ectx.intRangeOfExpr(pf, e.b, env, fid);
                                 if (ks && ir && (ir->second < ks->lo || ir->first > ks->hi))
                                     throw Error(pf.exprs[(size_t)e.b].location, "下标超出范围");
                             }
@@ -1133,7 +525,7 @@ namespace rp::modules {
                             if (e.b >= 0 && e.b < (int)pf.exprs.size()) {
                                 long long lit = 0;
                                 if (parseLitInt(pf.exprs[(size_t)e.b], lit)) {
-                                    const std::optional<KnownSeq> ks = e.a >= 0 ? knownSeqOfExpr(pf, e.a, env, fid) : std::nullopt;
+                                    const std::optional<KnownSeq> ks = e.a >= 0 ? ectx.knownSeqOfExpr(pf, e.a, env, fid) : std::nullopt;
                                     if (ks && (lit < ks->lo || lit > ks->hi))
                                         throw Error(pf.exprs[(size_t)e.b].location, "下标超出范围");
                                 }
@@ -1149,7 +541,7 @@ namespace rp::modules {
                             }
                             if (hasStrW && hasIntW) throw Error(e.location, "类型不同");
                             if (hasStrW && valueExprIdx >= 0 && valueExprIdx < (int)pf.exprs.size()) {
-                                const auto ks2 = knownSeqOfExpr(pf, valueExprIdx, env, fid);
+                                const auto ks2 = ectx.knownSeqOfExpr(pf, valueExprIdx, env, fid);
                                 if (ks2 && !(ks2->lo == 0 && ks2->hi == 0))
                                     throw Error(pf.exprs[(size_t)valueExprIdx].location, "字符串下标写入的值长度须为 1");
                             }
@@ -1157,15 +549,15 @@ namespace rp::modules {
                                 !(pf.exprs[(size_t)valueExprIdx].kind == ExprKind::ArrowSeg &&
                                   pf.exprs[(size_t)valueExprIdx].a == idx)) {
                                 bool badVal = false;
-                                const auto vr = intRangeOfExpr(pf, valueExprIdx, env, fid);
+                                const auto vr = ectx.intRangeOfExpr(pf, valueExprIdx, env, fid);
                                 if (vr) badVal = vr->first < 0 || vr->second > 255;
                                 else badVal = !literalIntInRange(pf.exprs[(size_t)valueExprIdx], 0, 255);
                                 if (badVal)
                                     throw Error(pf.exprs[(size_t)valueExprIdx].location, "写入超出 0 到 255");
                             }
                             if (e.a >= 0 && e.b >= 0) {
-                                const std::optional<KnownSeq> ks = knownSeqOfExpr(pf, e.a, env, fid);
-                                const auto ir = intRangeOfExpr(pf, e.b, env, fid);
+                                const std::optional<KnownSeq> ks = ectx.knownSeqOfExpr(pf, e.a, env, fid);
+                                const auto ir = ectx.intRangeOfExpr(pf, e.b, env, fid);
                                 if (ks && ir && (ir->second < ks->lo || ir->first > ks->hi))
                                     throw Error(pf.exprs[(size_t)e.b].location, "下标超出范围");
                             }
@@ -1290,16 +682,16 @@ namespace rp::modules {
                     {
                         long long lit = 0;
                         if (e.b >= 0 && e.b < (int)pf.exprs.size() && parseLitInt(pf.exprs[(size_t)e.b], lit)) {
-                            const std::optional<KnownSeq> ks = e.a >= 0 ? knownSeqOfExpr(pf, e.a, env, fid) : std::nullopt;
+                            const std::optional<KnownSeq> ks = e.a >= 0 ? ectx.knownSeqOfExpr(pf, e.a, env, fid) : std::nullopt;
                             if (ks && (lit < ks->lo || lit > ks->hi))
                                 throw Error(pf.exprs[(size_t)e.b].location, "下标超出范围");
                         }
                     }
-                    if (e.a >= 0 && isNativeBoundName(pf, e.a, fid) && e.b >= 0) {
-                        const std::optional<long long> ci = knownIntOfExpr(pf, e.b, env, fid);
+                    if (e.a >= 0 && ectx.isNativeBoundName(pf, e.a, fid) && e.b >= 0) {
+                        const std::optional<long long> ci = ectx.knownIntOfExpr(pf, e.b, env, fid);
                         if (ci && *ci < 0) {
                             const Expr& be = pf.exprs[(size_t)e.a];
-                            noteLenErr(pf.exprs[(size_t)e.b].location,
+                            ectx.noteLenErr(pf.exprs[(size_t)e.b].location,
                                        "栈字符串不能使用负索引: '" + (be.parts.empty() ? std::string{} : be.parts.back()) + "'（第 8 篇）");
                         }
                     }
@@ -1398,8 +790,8 @@ namespace rp::modules {
                     result = checkPairs(op, la, rb, le, re, e.location);
                     checkLitOverflow(e, op, le, re, result);
                     if (op == BinOpX::Add || op == BinOpX::Append) {
-                        requireNameStrLen(pf, e.a, env, fid, "拼接");
-                        if (e.b >= 0) requireNameStrLen(pf, e.b, env, fid, "拼接");
+                        ectx.requireNameStrLen(pf, e.a, env, fid, "拼接");
+                        if (e.b >= 0) ectx.requireNameStrLen(pf, e.b, env, fid, "拼接");
                     }
                     break;
                 }
@@ -1421,8 +813,8 @@ namespace rp::modules {
                         const Expr* le = &pf.exprs[(size_t)e.args[i]];
                         const Expr* re = &pf.exprs[(size_t)e.args[i + 1]];
                         (void)checkPairs(op, sets[i], sets[i + 1], le, re, e.location);
-                        requireNameStrLen(pf, e.args[i], env, fid, "比较");
-                        requireNameStrLen(pf, e.args[i + 1], env, fid, "比较");
+                        ectx.requireNameStrLen(pf, e.args[i], env, fid, "比较");
+                        ectx.requireNameStrLen(pf, e.args[i + 1], env, fid, "比较");
                     }
                     if (allKnown) result = setOf1("bool");
                     break;
@@ -1532,8 +924,8 @@ namespace rp::modules {
                         }
                     }
                     result = now;
-                    if (e.a >= 0) requireNameStrLen(pf, e.a, env, fid, "重复/拼接");
-                    if (e.b >= 0) requireNameStrLen(pf, e.b, env, fid, "重复/拼接");
+                    if (e.a >= 0) ectx.requireNameStrLen(pf, e.a, env, fid, "重复/拼接");
+                    if (e.b >= 0) ectx.requireNameStrLen(pf, e.b, env, fid, "重复/拼接");
                     // 左操作数是左值时写回环境（箭头改变量）
                     if (e.a >= 0 && e.a < (int)pf.exprs.size()) {
                         const Expr& le = pf.exprs[(size_t)e.a];
@@ -1574,7 +966,7 @@ namespace rp::modules {
                 case ExprKind::Tuple: {
                     for (const int ai : e.args) {
                         (void)checkExpr(pf, ai, env, fid, true);
-                        requireNameStrLen(pf, ai, env, fid, "存入元组");
+                        ectx.requireNameStrLen(pf, ai, env, fid, "存入元组");
                     }
                     result = setOf1("tuple");
                     break;
@@ -1625,7 +1017,7 @@ namespace rp::modules {
                                         (pf.exprs[(size_t)ai].kind == ExprKind::Name ||
                                          pf.exprs[(size_t)ai].kind == ExprKind::DotIndex))
                                         (void)checkExpr(pf, ai, env, fid, true);
-                                    requireNameStrLen(pf, ai, env, fid, "使用");
+                                    ectx.requireNameStrLen(pf, ai, env, fid, "使用");
                                 }
                             const auto argSet = [&](size_t i) -> TypeSet {
                                 return i < e.args.size() ? checkExpr(pf, e.args[i], env, fid, true) : TypeSet{};
@@ -1641,9 +1033,9 @@ namespace rp::modules {
                                 const TypeSet as = argSet(0);
                                 // 取 len 只认编译期长度：栈上变量与静态存储区变量完全同规、不作区分。
                                 // 长度可编译期算出时合法（编译期折叠为常量，len 本身没有任何运行期
-                                // 计算，格内也绝无长度元数据）；算不出由 requireNameStrLen 统一判错
+                                // 计算，格内也绝无长度元数据）；算不出由 ectx.requireNameStrLen 统一判错
                                 // （第 8 篇长度元数据不得绑定）。
-                                if (!e.args.empty()) requireNameStrLen(pf, e.args[0], env, fid, "取 len");
+                                if (!e.args.empty()) ectx.requireNameStrLen(pf, e.args[0], env, fid, "取 len");
                                 for (const std::string& m : as)
                                     if (parseTypeName(m).kind != TKind::String && parseTypeName(m).kind != TKind::Bytes)
                                         throw Error(e.location, "类型不同");
@@ -1656,7 +1048,7 @@ namespace rp::modules {
                                 if (ae.kind == ExprKind::Literal && ae.basicKind == BasicKind::Bytes && !validUtf8(ae.textValue))
                                     throw Error(e.location, "不是 UTF-8");
                                 {
-                                    const std::optional<KnownSeq> ks = knownSeqOfExpr(pf, e.args[0], env, fid);
+                                    const std::optional<KnownSeq> ks = ectx.knownSeqOfExpr(pf, e.args[0], env, fid);
                                     if (ks && ks->hasBytes && !as.empty() &&
                                         std::find(as.begin(), as.end(), "bytes") != as.end() &&
                                         !validUtf8(std::string(ks->bytes.begin(), ks->bytes.end())))
@@ -1797,16 +1189,16 @@ namespace rp::modules {
                             const int pi = ai < e.callArgParams.size() ? e.callArgParams[ai] : -1;
                             if (pi >= 0 && setUnionInto(ectx.parTypes[(size_t)cs->targetFile][(size_t)cs->targetFunc][(size_t)pi], argSets[ai]))
                                 ectx.changed = true;
-                            requireNameStrLen(pf, e.args[ai], env, fid, "传参");
+                            ectx.requireNameStrLen(pf, e.args[ai], env, fid, "传参");
                             if (pi >= 0 && cs->targetFile >= 0 && cs->targetFile < (int)ectx.parSeqs.size() &&
                                 cs->targetFunc >= 0 && cs->targetFunc < (int)ectx.parSeqs[(size_t)cs->targetFile].size() &&
                                 pi < (int)ectx.parSeqs[(size_t)cs->targetFile][(size_t)cs->targetFunc].size()) {
                                 ectx.joinSeqFact(ectx.parSeqs[(size_t)cs->targetFile][(size_t)cs->targetFunc][(size_t)pi],
-                                            knownSeqOfExpr(pf, e.args[ai], env, fid));
+                                            ectx.knownSeqOfExpr(pf, e.args[ai], env, fid));
                                 ectx.joinIntFact(ectx.parInts[(size_t)cs->targetFile][(size_t)cs->targetFunc][(size_t)pi],
-                                            knownIntOfExpr(pf, e.args[ai], env, fid));
+                                            ectx.knownIntOfExpr(pf, e.args[ai], env, fid));
                                 ectx.joinElemFact(ectx.parElems[(size_t)cs->targetFile][(size_t)cs->targetFunc][(size_t)pi],
-                                             elemSeqsOfExpr(pf, e.args[ai], env, fid));
+                                             ectx.elemSeqsOfExpr(pf, e.args[ai], env, fid));
                             }
                             // unique 实参：移动后源格为 none
                             Expr& ae = pf.exprs[(size_t)e.args[ai]];
@@ -1862,9 +1254,9 @@ namespace rp::modules {
                 }
             }
             e.typeSet = result;
-            e.strLen = seqLenOfExpr(pf, idx, env, fid);
+            e.strLen = ectx.seqLenOfExpr(pf, idx, env, fid);
             {
-                const std::vector<std::optional<KnownSeq>> es = elemSeqsOfExpr(pf, idx, env, fid);
+                const std::vector<std::optional<KnownSeq>> es = ectx.elemSeqsOfExpr(pf, idx, env, fid);
                 e.strElemLens.assign(es.size(), -1);
                 for (size_t i2 = 0; i2 < es.size(); ++i2)
                     if (es[i2]) e.strElemLens[i2] = es[i2]->hi - es[i2]->lo + 1;
@@ -1973,9 +1365,9 @@ namespace rp::modules {
                         if (const auto ev = chainElems(env, vk)) { elems = *ev; hasElems = true; }
                     }
                 } else if (vs.valueKind == VarValueKind::Expr && vs.exprIndex >= 0) {
-                    ks = knownSeqOfExpr(pf, vs.exprIndex, env, fid);
-                    iv = knownIntOfExpr(pf, vs.exprIndex, env, fid);
-                    elems = elemSeqsOfExpr(pf, vs.exprIndex, env, fid);
+                    ks = ectx.knownSeqOfExpr(pf, vs.exprIndex, env, fid);
+                    iv = ectx.knownIntOfExpr(pf, vs.exprIndex, env, fid);
+                    elems = ectx.elemSeqsOfExpr(pf, vs.exprIndex, env, fid);
                     hasElems = true;
                 }
             }
@@ -2037,7 +1429,7 @@ namespace rp::modules {
                         if (te2.kind == ExprKind::Literal) width = (long long)te2.textValue.size();
                     }
                 if (width >= 0 && seqLenOf(*ks) > width)
-                    noteLenErr(vs.location,
+                    ectx.noteLenErr(vs.location,
                                "赋值长度超过字面量格宽度，无法存入变量 '" + vs.name + "'（第 8 篇）");
             }
             // 存入原生字符串格（单 string 型、非堆变量、非专有全局）须编译期已知长度（第 8 篇）
@@ -2047,7 +1439,7 @@ namespace rp::modules {
                 vset.size() == 1 && vset[0] == "string" &&
                 (vs.valueKind == VarValueKind::Expr || vs.valueKind == VarValueKind::Ref ||
                  vs.valueKind == VarValueKind::BasicLit))
-                noteLenErr(vs.location,
+                ectx.noteLenErr(vs.location,
                            "字符串长度编译期未知，不能存入变量 '" + vs.name + "'（栈上/静态字符串格不存运行时长度，第 8 篇）");
         };
 
@@ -2139,7 +1531,7 @@ namespace rp::modules {
                     }
                     case StmtKind::PrintStmt:
                         (void)checkExpr(pf, s.expr, env, ctx.fid, true);
-                        if (s.expr >= 0) requireNameStrLen(pf, s.expr, env, ctx.fid, "打印");
+                        if (s.expr >= 0) ectx.requireNameStrLen(pf, s.expr, env, ctx.fid, "打印");
                         break;
                     case StmtKind::BindStmt:
                         (void)checkExpr(pf, s.expr, env, ctx.fid, true);
@@ -2197,7 +1589,7 @@ namespace rp::modules {
                             s2.base = &chain;
                             if (cs.initBegin >= 0) checkStmtList(pf, cs.initBegin, cs.initEnd, s2, ctx);
                             const TypeSet condSet = checkExpr(pf, cs.cond, s2, ctx.fid, true);
-                            if (cs.cond >= 0) requireNameStrLen(pf, cs.cond, s2, ctx.fid, "判断");
+                            if (cs.cond >= 0) ectx.requireNameStrLen(pf, cs.cond, s2, ctx.fid, "判断");
                             requireBool(pf, cs.cond, condSet, cs.cond >= 0 && cs.cond < (int)pf.exprs.size()
                                                      ? pf.exprs[(size_t)cs.cond].location : cs.location);
                             const int dec = decidableBool(pf, cs.cond);
@@ -2260,7 +1652,7 @@ namespace rp::modules {
                             requireBool(pf, s.cond, checkExpr(pf, s.cond, s2, ctx.fid, true),
                                         s.cond >= 0 && s.cond < (int)pf.exprs.size()
                                             ? pf.exprs[(size_t)s.cond].location : s.location);
-                            if (s.cond >= 0) requireNameStrLen(pf, s.cond, s2, ctx.fid, "判断");
+                            if (s.cond >= 0) ectx.requireNameStrLen(pf, s.cond, s2, ctx.fid, "判断");
                         }
                         TypeEnv cur;
                         cur.base = &s2;
@@ -2296,7 +1688,7 @@ namespace rp::modules {
                     }
                     case StmtKind::SwitchStmt: {
                         const TypeSet opSet = checkExpr(pf, s.expr, env, ctx.fid, true);
-                        if (s.expr >= 0) requireNameStrLen(pf, s.expr, env, ctx.fid, "分支");
+                        if (s.expr >= 0) ectx.requireNameStrLen(pf, s.expr, env, ctx.fid, "分支");
                         TypeEnv merged;   // 各 case 以覆盖层子 env 独立检查、只合并子层改动键（原整表拷贝+全量合并在多 case×多局部时为平方）
                         merged.base = &env;
                         for (auto& cs2 : s.cases) {
@@ -2422,7 +1814,7 @@ namespace rp::modules {
         // ---- 驱动：整体迭代到参数类型集不动点（错误在任一迭代触发）----
         // 全局格类型集也参与收敛：函数体后写的格可能在下一轮才被别处读到并报错（02 篇真全局并集）。
         for (int iter = 0; iter < 10; ++iter) {
-            pendingLenErr.reset();
+            ectx.pendingLenErr.reset();
             ectx.changed = false;
             const size_t membersBefore = envMemberTotal(ectx.gEnv);
             for (int fid = 0; fid < (int)filePaths_.size(); ++fid) {
@@ -2452,11 +1844,11 @@ namespace rp::modules {
                             const TypeSet ds = checkExpr(pf, pm.defaultExpr, env, fid, true);
                             if (setUnionInto(ectx.parTypes[(size_t)fid][(size_t)fi][(size_t)pi], ds)) ectx.changed = true;
                             ectx.joinSeqFact(ectx.parSeqs[(size_t)fid][(size_t)fi][(size_t)pi],
-                                        knownSeqOfExpr(pf, pm.defaultExpr, env, fid));
+                                        ectx.knownSeqOfExpr(pf, pm.defaultExpr, env, fid));
                             ectx.joinIntFact(ectx.parInts[(size_t)fid][(size_t)fi][(size_t)pi],
-                                        knownIntOfExpr(pf, pm.defaultExpr, env, fid));
+                                        ectx.knownIntOfExpr(pf, pm.defaultExpr, env, fid));
                             ectx.joinElemFact(ectx.parElems[(size_t)fid][(size_t)fi][(size_t)pi],
-                                         elemSeqsOfExpr(pf, pm.defaultExpr, env, fid));
+                                         ectx.elemSeqsOfExpr(pf, pm.defaultExpr, env, fid));
                             const std::string key = "L" + std::to_string(fid) + ":" + std::to_string(fi) + ":" + std::to_string(pi);
                             env[key] = ectx.parTypes[(size_t)fid][(size_t)fi][(size_t)pi];
                         }
@@ -2487,7 +1879,7 @@ namespace rp::modules {
             if (envMemberTotal(ectx.gEnv) > membersBefore) ectx.changed = true;
             if (!ectx.changed) break;
         }
-        if (pendingLenErr) throw *pendingLenErr;
+        if (ectx.pendingLenErr) throw *ectx.pendingLenErr;
 
         tP3 = clk::now();
         // ---- unsafe 警告扫描（第 8 / 34 篇）：不动点后只跑一次，警告上 stderr 不中断编译 ----

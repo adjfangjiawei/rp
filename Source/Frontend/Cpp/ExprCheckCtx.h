@@ -29,6 +29,11 @@ namespace rp::modules {
             std::vector<std::unordered_map<int, std::vector<int>>> uniqVarsByEnc;
             TypeEnv gEnv;          // 跨文件全局格类型集（键含文件/块/作用域，天然隔离）
             bool changed = false;  // 参数类型集本轮是否增长（迭代收敛判定）
+            // ---- 长度元数据纪律（第 8 篇「长度元数据不得绑定」）----
+            // 普通字符串格（函数局部/参数与静态存储区全局同规）只存指针、绝无长度元数据：一切须读长度的使用点（拼接/比较/取 len/打印/存入原生格/
+            // 传参/下标写入/负索引）要求该值编译期长度已知。违例不立即抛（类型集在迭代轮次间增长，
+            // 中间轮判定不可靠）——记入 pendingLenErr，每轮开始清零，收敛后统一抛。
+            std::optional<Error> pendingLenErr;
 
             ParsedFile& pfOf(int fid);
             const FunctionDecl& funcOf(int fid, int fi);
@@ -42,6 +47,16 @@ namespace rp::modules {
             void typeOfSet(TypeEnv& env, const std::string& key, const std::string& val);
             void typeOfErase(TypeEnv& env, const std::string& key);
             bool mergeEnvInto(TypeEnv& dst, const TypeEnv& src, bool skipLocals = false);
+
+            // 编译期已知内容评估（相互递归，全程宽容：不可决定返回 nullopt）
+            std::optional<KnownSeq> knownSeqOfExpr(ParsedFile& pf, int idx, const TypeEnv& env, int fid);
+            std::vector<std::optional<KnownSeq>> elemSeqsOfExpr(ParsedFile& pf, int idx, const TypeEnv& env, int fid);
+            std::optional<long long> knownIntOfExpr(ParsedFile& pf, int idx, const TypeEnv& env, int fid);
+            std::optional<std::pair<long long, long long>> intRangeOfExpr(ParsedFile& pf, int idx, const TypeEnv& env, int fid);
+            void noteLenErr(const Location& loc, const std::string& msg);
+            long long seqLenOfExpr(ParsedFile& pf, int idx, const TypeEnv& env, int fid);
+            bool isNativeBoundName(ParsedFile& pf, int idx, int fid);
+            void requireNameStrLen(ParsedFile& pf, int idx, const TypeEnv& env, int fid, const char* what);
 
         private:
             const std::vector<std::filesystem::path>& filePaths_;
