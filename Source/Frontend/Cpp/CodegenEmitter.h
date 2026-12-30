@@ -104,9 +104,12 @@ namespace rp::cli {
             return "rpP$f" + std::to_string(fileId) + "$" + std::to_string(funcIdx) + "$" + escapeSymbol(name);
         }
         // 字面量全局确定性命名（分类器自由函数与发射器共用同一公式）：
-        // 共享池按文本哈希，address 私有副本按目标表达式下标。
+        // 共享池按文本哈希去重——同文本只存一份，string 与 bytes 视图共用同一池格
+        // （isBytes 不进键；格的类型视图由分类器按绑定形态分别记在 cellName 编码里）；
+        // address 私有副本按目标表达式下标。
         inline std::string litPooledSymbol(int file, const std::string& text, bool isBytes) {
-            return "rpS$f" + std::to_string(file) + (isBytes ? "$b" : "$s") +
+            (void)isBytes;
+            return "rpS$f" + std::to_string(file) + "$s" +
                    rp::modules::fnvHex(rp::modules::fnvMix(14695981039346656037ULL, std::string_view(text)));
         }
         inline std::string litPrivateSymbol(int file, int idx) {

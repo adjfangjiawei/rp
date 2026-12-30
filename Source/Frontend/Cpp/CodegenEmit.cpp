@@ -355,6 +355,24 @@ namespace rp::cli {
         Emitter::TVal Emitter::emitValueTCore(int idx) {
             if (idx < 0 || idx >= (int)pf->exprs.size()) return makeDynT(noneVal());
             const Expr& e = pf->exprs[(size_t)idx];
+            // 同文本池格一份存储、string/bytes 双视图：通用读按绑定编码（LITMS/LITMB）取视图，格宽取池格宽
+            const auto loadPoolView = [&](const Expr& ex, const std::string& ptr) -> TVal {
+                if (ex.bindKind == VarBinding::LiteralGlobal &&
+                    ex.bindCellName.size() >= 5 && ex.bindCellName.rfind("LITM", 0) == 0 &&
+                    (ex.bindCellName[4] == 'B' || ex.bindCellName[4] == 'S')) {
+                    CellInfo info = infoForPtr(ptr);
+                    if (info.kind == CellKind::Str || info.kind == CellKind::Bytes) {
+                        const bool wantBytes = ex.bindCellName[4] == 'B';
+                        const CellKind want = wantBytes ? CellKind::Bytes : CellKind::Str;
+                        if (info.kind != want) {
+                            CellInfo v = infoForType(wantBytes ? "bytes" : "string");
+                            v.inlineLen = info.inlineLen;
+                            return loadTyped(ptr, v);
+                        }
+                    }
+                }
+                return loadNameTyped(ptr);
+            };
             switch (e.kind) {
                 case ExprKind::Literal: {
                     std::string sym;
@@ -365,12 +383,12 @@ namespace rp::cli {
                 case ExprKind::Name: {
                     if (e.bindModule) return makeDynT(noneVal());
                     const std::string ptr = addrOfName(e);
-                    if (!ptr.empty()) return loadNameTyped(ptr);
+                    if (!ptr.empty()) return loadPoolView(e, ptr);
                     return makeDynT(noneVal());
                 }
                 case ExprKind::DotIndex: {
                     const std::string ptr = addrOfName(e);
-                    if (!ptr.empty()) return loadNameTyped(ptr);
+                    if (!ptr.empty()) return loadPoolView(e, ptr);
                     const std::string& mem = e.parts.empty() ? std::string() : e.parts[0];
                     const bool digits = !mem.empty() && mem.find_first_not_of("0123456789") == std::string::npos;
                     if (digits && e.a >= 0 && singleTypeOf(e.a) == "tuple") {

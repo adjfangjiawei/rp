@@ -45,7 +45,7 @@ namespace rp::cli {
 
         std::string Emitter::litSymFor(int file, char tagLetter, int idx, const std::string& text, bool isBytes) {
             // 字面量池按内容去重：同文本/同形态只存一份全局（tag/编号只是命名来路）
-            const std::string key = std::to_string(file) + (isBytes ? ":b:" : ":s:") + text;
+            const std::string key = std::to_string(file) + ":" + text;  // 同文本只存一份，不分 string/bytes 视图
             const auto dit = litByText.find(key);
             if (dit != litByText.end()) return dit->second;
             (void)tagLetter; (void)idx;  // 符号按文本确定性命名（与分类器自由函数同公式），tag/idx 仅来路
