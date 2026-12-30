@@ -28,7 +28,7 @@ namespace rp::modules {
 
     // 绑定归属（Variables.cpp 解析后回填）：BlockGlobal 模块代码块全局变量、
     // TrueGlobal 真全局变量、Local 函数局部变量、PrivateGlobal 函数专有变量（global）。
-    enum class VarBinding : uint8_t { Unresolved = 0, BlockGlobal = 1, TrueGlobal = 2, Local = 3, PrivateGlobal = 4, Param = 5, LoopLocal = 6, InitLocal = 7 };
+    enum class VarBinding : uint8_t { Unresolved = 0, BlockGlobal = 1, TrueGlobal = 2, Local = 3, PrivateGlobal = 4, Param = 5, LoopLocal = 6, InitLocal = 7, LiteralGlobal = 8 };  // LiteralGlobal: address(getaddress(字面量)) 绑定的字面量格（静态池格直绑，永不逃逸）
 
     struct VarStmt {
         int enclosingFunc = -1;              // 直接所在函数下标（-1 = 块顶层）
@@ -42,6 +42,9 @@ namespace rp::modules {
         bool shared = false;                 // global shared（仅 global 后、段落顶层）；:= 只提供 shared 语义不自带 global
         bool importGlobal = false;           // ImportBind 的 global 前缀（shared 时同为 true）
         bool heap = false;                   // 左侧 * 声明的堆变量（裸 *、unique *、unsafe *、weak * 共用；shared 不表示堆）
+        bool addrBind = false;               // address(...) 绑定声明（Variables 分析回填）
+        int addrTargetExpr = -1;             // getaddress 目标表达式下标（同文件 exprs；addrBind 时有效）
+        bool addrAliased = false;          // 别名绑定命中：格直指目标格，初始化不写（Variables 拦截置位）
         bool unique = false;                 // unique *名 声明（第 4 篇移动语义标记）
         bool unsafe = false;                 // unsafe *名 声明（第 8 篇手动管理标记）
         bool weak = false;                   // weak *名 弱引用声明（第 8 篇）

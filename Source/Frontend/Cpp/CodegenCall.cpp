@@ -103,6 +103,11 @@ namespace rp::cli {
         std::string Emitter::addrOfName(const Expr& e) {
             if (e.bindModule || e.bindFuncOnly) return {};
             if (isLocalish(e.bindKind)) return ptrOfLocalish(e.bindOwnerFunc, e.bindParam);
+            if (e.bindKind == VarBinding::LiteralGlobal) {
+                const std::string& nm = !e.bindCellName.empty() ? e.bindCellName
+                    : (e.parts.empty() ? std::string() : e.parts.back());
+                return cellOf(e.bindKind, e.bindScope, e.bindFile, -1, nm, e.encFunc);
+            }
             if (e.bindKind == VarBinding::BlockGlobal || e.bindKind == VarBinding::TrueGlobal ||
                 e.bindKind == VarBinding::PrivateGlobal) {
                 const std::string& nm = !e.bindCellName.empty() ? e.bindCellName
@@ -502,6 +507,32 @@ namespace rp::cli {
                     if (av.empty()) return makeDynT(callRt("rand", "i64 0"));
                     const std::string r = callRt("rand", "i64 1");
                     return makeDynT(binopCall(5, r, Adyn(0)));
+                }
+                if (last == "getaddress") {
+                    // 取单元地址：只是普通地址值（i64 记号），不穿透；穿透只经 address(...) 绑定（第 8 篇）。
+                    // 操作数为临时表达式（转换结果等）时无单元可指，取其已求值的值——
+                    // address(getaddress(临时)) 按普通变量格处理（临时值逃逸到绑定变量自身存储）
+                    std::string ptr;
+                    if (ai0 >= 0 && ai0 < (int)pf->exprs.size()) {
+                        const Expr& ae = pf->exprs[(size_t)ai0];
+                        if (ae.kind == ExprKind::Name || ae.kind == ExprKind::DotIndex) ptr = addrOfName(ae);
+                        else if (ae.kind == ExprKind::Literal && ae.basicKind == BasicKind::String)
+                            ptr = "@" + litSymFor(fileId, 'a', litGlobalCtr++, ae.textValue, false);
+                        else if (ae.kind == ExprKind::Literal && ae.basicKind == BasicKind::Bytes)
+                            ptr = "@" + litSymFor(fileId, 'a', litGlobalCtr++, ae.textValue, true);
+                    }
+                    if (!ptr.empty()) {
+                        const std::string tok = fresh();
+                        line(tok + " = ptrtoint ptr " + ptr + " to i64");
+                        return makeNativeT(infoForType("int-64"), tok);
+                    }
+                    if (!av.empty()) return A(0);
+                    return makeNoneT();
+                }
+                if (last == "address") {
+                    // 地址值原样返回；绑定穿透在变量绑定层完成（address(getaddress(目标)) 与目标同格）
+                    if (!av.empty()) return A(0);
+                    return makeNoneT();
                 }
                 return makeNoneT();
             }

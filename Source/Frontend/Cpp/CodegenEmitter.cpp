@@ -48,13 +48,44 @@ namespace rp::cli {
             const std::string key = std::to_string(file) + (isBytes ? ":b:" : ":s:") + text;
             const auto dit = litByText.find(key);
             if (dit != litByText.end()) return dit->second;
-            const std::string sym = "rpS$f" + std::to_string(file) + "$" + std::string(1, tagLetter) + std::to_string(idx);
+            (void)tagLetter; (void)idx;  // 符号按文本确定性命名（与分类器自由函数同公式），tag/idx 仅来路
+            const std::string sym = litPooledSymbol(file, text, isBytes);
             if (declaredSyms.insert(sym).second) {
-                pending += "@" + sym + (isBytes ? " = private global " : " = private unnamed_addr constant ") +
+                pending += "@" + sym + (isBytes ? " = private global " : " = private global ") +
                            llvmBytesConstant(text) + "\n";
             }
             litByText[key] = sym;
             return sym;
+        }
+
+        std::string Emitter::litSymPrivateFor(int file, int idx, const std::string& text, bool isBytes) {
+            // address 绑定的字面量判不可合并时的一份私有副本：符号按目标表达式唯一（同表达式复用同一副本）
+            const std::string key = std::to_string(file) + "#" + std::to_string(idx) + (isBytes ? ":b:" : ":s:") + text;
+            const auto dit = litPrivByKey.find(key);
+            if (dit != litPrivByKey.end()) return dit->second;
+            const std::string sym = litPrivateSymbol(file, idx);
+            if (declaredSyms.insert(sym).second) {
+                pending += "@" + sym + (isBytes ? " = private global " : " = private global ") +
+                           llvmBytesConstant(text) + "\n";
+            }
+            litPrivByKey[key] = sym;
+            return sym;
+        }
+
+        std::string Emitter::litSymForEncoded(int file, const std::string& encName) {
+            // 编码：LITM<b|s><文本>（共享池）/ LITP<目标表达式下标><b|s><文本>（私有副本）
+            if (encName.rfind("LITP", 0) == 0) {
+                size_t i = 4;
+                long long idx = 0;
+                bool any = false;
+                while (i < encName.size() && encName[i] >= '0' && encName[i] <= '9') { idx = idx * 10 + (encName[i] - '0'); ++i; any = true; }
+                if (any && i < encName.size() && (encName[i] == 'B' || encName[i] == 'S'))
+                    return litSymPrivateFor(file, (int)idx, encName.substr(i + 1), encName[i] == 'B');
+                return {};
+            }
+            if (encName.rfind("LITM", 0) == 0 && encName.size() >= 5 && (encName[4] == 'B' || encName[4] == 'S'))
+                return litSymFor(file, 'e', 0, encName.substr(5), encName[4] == 'B');
+            return {};
         }
 
         std::string Emitter::litConst(BasicKind bk, const std::string& intText, double fv, bool bv, const std::string& text, const std::string& sym, const std::string& typeName) {
@@ -106,12 +137,19 @@ namespace rp::cli {
                 pending += "@" + sym + (owned ? " = global %rp.Value zeroinitializer, align 8\n" : " = external global %rp.Value\n");
         }
 
+        std::string Emitter::cellSymOf(VarBinding kind, const std::string& scope, int cfile, int cblock,
+                                       const std::string& name, int encFunc) {
+            if (kind == VarBinding::LiteralGlobal) return litSymForEncoded(cfile, name);
+            return cellSymbol(kind, scope, cfile, cblock, name, fileId, encFunc);
+        }
+
         std::string Emitter::cellOf(VarBinding kind, const std::string& scope, int cfile, int cblock, const std::string& name, int encFunc) {
+            if (kind == VarBinding::LiteralGlobal) return "@" + cellSymOf(kind, scope, cfile, cblock, name, encFunc);
             if (kind == VarBinding::PrivateGlobal) {
                 const auto pit = privPtrByBase.find(privateCellSymbol(fileId, encFunc, name));
                 if (pit != privPtrByBase.end()) return pit->second;
             }
-            const std::string sym = "@" + cellSymbol(kind, scope, cfile, cblock, name, fileId, encFunc);
+            const std::string sym = "@" + cellSymOf(kind, scope, cfile, cblock, name, encFunc);
             const bool owned = cfile < 0 || cfile == fileId;
             ensureCell(sym.substr(1), owned);
             return sym;

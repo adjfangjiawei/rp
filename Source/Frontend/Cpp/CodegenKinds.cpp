@@ -203,7 +203,7 @@ namespace rp::cli {
                 if (isLocalish(e.bindKind) && e.bindParam >= 0)
                     return {false, slotKeyOf(fid, e.bindOwnerFunc >= 0 ? e.bindOwnerFunc : e.encFunc, e.bindParam)};
                 if (e.bindKind == VarBinding::BlockGlobal || e.bindKind == VarBinding::TrueGlobal ||
-                    e.bindKind == VarBinding::PrivateGlobal) {
+                    e.bindKind == VarBinding::PrivateGlobal || e.bindKind == VarBinding::LiteralGlobal) {
                     const std::string nm = !e.bindCellName.empty() ? e.bindCellName
                         : (e.parts.empty() ? std::string() : e.parts.back());
                     const int cf = e.bindKind == VarBinding::PrivateGlobal
@@ -224,7 +224,7 @@ namespace rp::cli {
                 if (isLocalish(vs.binding) && vs.slot >= 0)
                     return {false, slotKeyOf(fid, vs.ownerFunc >= 0 ? vs.ownerFunc : vs.enclosingFunc, vs.slot)};
                 if (vs.binding == VarBinding::BlockGlobal || vs.binding == VarBinding::TrueGlobal ||
-                    vs.binding == VarBinding::PrivateGlobal) {
+                    vs.binding == VarBinding::PrivateGlobal || vs.binding == VarBinding::LiteralGlobal) {
                     const std::string nm = !vs.cellName.empty() ? vs.cellName : vs.name;
                     const int cf = vs.binding == VarBinding::PrivateGlobal ? fid : vs.cellFile;
                     return {true, cellSymbol(vs.binding, vs.cellScope, cf, vs.cellBlock, nm, fid,
@@ -488,6 +488,38 @@ namespace rp::cli {
                         case VarValueKind::Expr: {
                             if (vs.clearValue || vs.exprIndex < 0) { addTypes(*a, {"none"}); break; }
                             const Expr& ve = pf2.exprs[(size_t)vs.exprIndex];
+                            if (vs.addrBind && vs.addrTargetExpr >= 0 && vs.addrTargetExpr < (int)pf2.exprs.size()) {
+                                // address(getaddress(目标))：直接字面量/变量名目标时格即目标格（RHS 地址记号不进格）；
+                                // 字面量包装的临时目标（bytes("…")/str("…")）逃逸成普通格但内容编译期已知，事实照记；
+                                // 其余临时目标（bytes(s) 等）不拦截，按常规取值类型处理
+                                const Expr& te = pf2.exprs[(size_t)vs.addrTargetExpr];
+                                int litB = -1; std::string litT;
+                                if (te.kind == ExprKind::Literal && te.basicKind == BasicKind::String) { litB = 0; litT = te.textValue; }
+                                else if (te.kind == ExprKind::Literal && te.basicKind == BasicKind::Bytes) { litB = 1; litT = te.textValue; }
+                                else if (te.kind == ExprKind::Call && te.parts.size() == 1 &&
+                                         (te.parts[0] == "bytes" || te.parts[0] == "str") && te.args.size() == 1 &&
+                                         te.args[0] >= 0 && te.args[0] < (int)pf2.exprs.size()) {
+                                    const Expr& ae = pf2.exprs[(size_t)te.args[0]];
+                                    if (ae.kind == ExprKind::Literal && ae.basicKind == BasicKind::String) {
+                                        litB = te.parts[0] == "bytes" ? 1 : 0; litT = ae.textValue;
+                                    }
+                                }
+                                if (vs.addrAliased || litB >= 0) {
+                                    if (litB == 0) {
+                                        addTypes(*a, {"string"});
+                                        noteStrAssign(*a, true, litT);
+                                        noteExactStrLen(dst, (long long)litT.size());
+                                    } else if (litB == 1) {
+                                        addTypes(*a, {"bytes"});
+                                        noteBytesAssign(*a, true, litT);
+                                    } else if (te.kind == ExprKind::Name) {
+                                        const auto src = resolveName(te, fid);
+                                        if (!src.second.empty()) edges.push_back({dst.first, dst.second, src.first, src.second});
+                                        else addTypes(*a, {"none"});
+                                    } else addTypes(*a, {"none"});
+                                    break;
+                                }
+                            }
                             if (isInParam && vs.valueKind == VarValueKind::ImplicitNone) break;
                             addTypes(*a, ve.typeSet);
                             addShapeFrom(*a, pf2, vs.exprIndex);
@@ -520,11 +552,11 @@ namespace rp::cli {
                             if (isLocalish(vs.valueBinding) && vs.valueSlot >= 0)
                                 edges.push_back({dst.first, dst.second, false, slotKeyOf(fid, vs.valueOwnerFunc >= 0 ? vs.valueOwnerFunc : vs.enclosingFunc, vs.valueSlot)});
                             else if (vs.valueBinding == VarBinding::BlockGlobal || vs.valueBinding == VarBinding::TrueGlobal ||
-                                     vs.valueBinding == VarBinding::PrivateGlobal) {
+                                     vs.valueBinding == VarBinding::PrivateGlobal || vs.valueBinding == VarBinding::LiteralGlobal) {
                                 const std::string nm = !vs.valueCellName.empty() ? vs.valueCellName
                                     : (vs.valueParts.empty() ? std::string() : vs.valueParts.back());
                                 const int cf = vs.valueBinding == VarBinding::PrivateGlobal ? fid : vs.valueCellFile;
-                                const std::string sym = cellSymbol(vs.valueBinding, vs.valueScope, cf, vs.valueCellBlock, nm, fid, vs.enclosingFunc);
+                                const std::string sym = cellSymOf(vs.valueBinding, vs.valueScope, cf, vs.valueCellBlock, nm, vs.enclosingFunc);
                                 if (!sym.empty()) edges.push_back({dst.first, dst.second, true, sym});
                             } else addTypes(*a, {"none"});
                             break;
@@ -550,7 +582,8 @@ namespace rp::cli {
                     if ((e.kind == ExprKind::Name || e.kind == ExprKind::DotIndex) &&
                         !e.bindModule && !e.bindFuncOnly &&
                         (isLocalish(e.bindKind) || e.bindKind == VarBinding::BlockGlobal ||
-                         e.bindKind == VarBinding::TrueGlobal || e.bindKind == VarBinding::PrivateGlobal)) {
+                         e.bindKind == VarBinding::TrueGlobal || e.bindKind == VarBinding::PrivateGlobal ||
+                         e.bindKind == VarBinding::LiteralGlobal)) {
                         const auto rk = resolveName(e, fid);
                         Acc* ra = accFor(cells, slots, rk.first, rk.second);
                         if (ra) {
@@ -708,8 +741,8 @@ namespace rp::cli {
                                 edges.push_back({dk.first, dk.second, false, slotKeyOf(fid, ov.enclosingFunc, ov.slot)});
                         } else if (info.outerKind == VarBinding::BlockGlobal ||
                                    info.outerKind == VarBinding::TrueGlobal) {
-                            const std::string sym = cellSymbol(info.outerKind, info.outerScope, info.outerFile,
-                                                               info.outerBlock, info.outerCellName, fid, st.enclosingFunc);
+                            const std::string sym = cellSymOf(info.outerKind, info.outerScope, info.outerFile,
+                                                               info.outerBlock, info.outerCellName, st.enclosingFunc);
                             if (!sym.empty()) edges.push_back({dk.first, dk.second, true, sym});
                         } else {
                             Acc* a = accFor(cells, slots, dk.first, dk.second);
@@ -908,7 +941,8 @@ namespace rp::cli {
                 }
                 if ((e.kind == ExprKind::Name || e.kind == ExprKind::DotIndex) && !e.bindModule && !e.bindFuncOnly &&
                     (isLocalish(e.bindKind) || e.bindKind == VarBinding::BlockGlobal ||
-                     e.bindKind == VarBinding::TrueGlobal || e.bindKind == VarBinding::PrivateGlobal)) {
+                     e.bindKind == VarBinding::TrueGlobal || e.bindKind == VarBinding::PrivateGlobal ||
+                     e.bindKind == VarBinding::LiteralGlobal)) {
                     const auto rk = resolveName(e, fid);
                     if (!rk.second.empty()) scanRead(env, rk.second);
                 }

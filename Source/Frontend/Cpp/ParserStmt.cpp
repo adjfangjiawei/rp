@@ -616,6 +616,7 @@ namespace rp::modules {
             if (isSymbol("=")) {
                 ++pos;
                 stmt.form = VarForm::Assign;
+                if (isWord("new")) ++pos;  // *p=new V 与 *p=V 等价：先建单元再声明（第 8 篇）
                 parseVarValue(stmt);
             } else {
                 stmt.form = VarForm::DeclSemi;

@@ -1160,5 +1160,12 @@ scan_case('heap-weak-literal-err', {'m.rp': 'weak *p=1\n'}, ['m.rp'], 1, 'weak �
 scan_case('heap-weak-ordinary-err', {'m.rp': 'q=10\nweak *p=q\n'}, ['m.rp'], 1, 'weak 是弱引用，只能引用已有的堆变量')
 exe_out_case('heap-weak-ref-mutate', {'m.rp': '*q=10\nweak *p=q\nq=20\nprint p\n'}, ['m.rp'], '20\n')
 exe_out_case('heap-weak-delete-none', {'m.rp': '*q=10\nweak *p=q\ndelete q\nprint p\n'}, ['m.rp'], 'none\n')
+exe_out_case('heap-new-star', {'m.rp': '*p=new 10\np=11\nprint p\n'}, ['m.rp'], '11\n')
+exe_out_case('addr-getaddress-eq', {'m.rp': 'q=5\nprint getaddress(q)==getaddress(q)\n'}, ['m.rp'], 'true\n')
+exe_out_case('addr-plain-store', {'m.rp': 'q=5\na=getaddress(q)\na=0\nprint q\n'}, ['m.rp'], '5\n')
+exe_out_case('addr-bind-write', {'m.rp': 'q=5\na=address(getaddress(q))\na=7\nprint q\n'}, ['m.rp'], '7\n')
+exe_out_case('addr-var-operand', {'m.rp': 'q=5\np=getaddress(q)\nr=address(p)\nr=7\nprint q\n'}, ['m.rp'], '7\n')
+exe_out_case('addr-literal-pool', {'m.rp': 'b=address(getaddress("hello"))\nprint b\n'}, ['m.rp'], 'hello\n')
+exe_out_case('addr-bytes-wrap', {'m.rp': 'b=address(getaddress(bytes("hello")))\nb[0]=72\nprint b\n'}, ['m.rp'], 'bytes([72,101,108,108,111])\n')
 
 print(f'TOTAL {sum(results)}/{len(results)} ALL_OK={all(results)}')

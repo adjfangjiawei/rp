@@ -193,6 +193,7 @@ namespace rp::modules {
         if (name == "len" || name == "str" || name == "type" || name == "number" || name == "bytes" ||
             name == "frombase" || name == "tobase" || name == "hex" || name == "bin" || name == "chr" ||
             name == "ord" || name == "random" || name == "print" || name == "double" || name == "bool" ||
+            name == "getaddress" || name == "address" ||
             name == "variable") {
             return true;
         }
@@ -223,6 +224,7 @@ namespace rp::modules {
         return name == "str" || name == "type" || name == "number" || name == "bytes" ||
                name == "len" || name == "chr" || name == "ord" || name == "hex" || name == "bin" ||
                name == "frombase" || name == "tobase" || name == "random" || name == "bool" ||
+               name == "getaddress" || name == "address" ||
                name == "double";
     }
     // 可作转换目标的类型名调用（int-32(x) 等形态，含 double）

@@ -176,7 +176,8 @@ namespace rp::modules {
                 return false;
             switch (e.bindKind) {
                 case VarBinding::Local: case VarBinding::Param: case VarBinding::LoopLocal:
-                case VarBinding::InitLocal: case VarBinding::BlockGlobal: return true;
+                case VarBinding::InitLocal: case VarBinding::BlockGlobal:
+                case VarBinding::LiteralGlobal: return true;  // 字面量池格同为静态存储，变长操作同禁
                 default: return false;
             }
         }
@@ -257,6 +258,8 @@ namespace rp::modules {
                     return "L" + std::to_string(fid) + ":" + std::to_string(encFunc) + ":" + std::to_string(slot);
                 case VarBinding::PrivateGlobal:
                     return "P" + std::to_string(fid) + ":" + std::to_string(encFunc) + ":" + cellName;
+                case VarBinding::LiteralGlobal:
+                    return "G" + std::to_string((int)kind) + ":" + scope + ":" + std::to_string(file) + ":" + cellName;
                 case VarBinding::BlockGlobal:
                     return "G" + std::to_string((int)kind) + ":" + scope + ":" + std::to_string(file) + ":" +
                            std::to_string(block) + ":" + cellName;
@@ -1056,6 +1059,13 @@ namespace rp::modules {
                         return ks;
                     }
                     case ExprKind::Call: {
+                        // address(getaddress(目标)) 绑定表达式：内容即目标内容（绑定变量与目标同格，第 8 篇）
+                        if (e.parts.size() == 1 && e.parts[0] == "address" && e.args.size() == 1) {
+                            for (const VarStmt& vs : pf.variables)
+                                if (vs.addrBind && vs.exprIndex == idx && vs.addrTargetExpr >= 0 &&
+                                    vs.addrTargetExpr < (int)pf.exprs.size())
+                                    return knownSeqOfExpr(pf, vs.addrTargetExpr, env, fid);
+                        }
                         if (e.parts.size() == 1 && !e.args.empty()) {
                             const std::string& fn = e.parts[0];
                             if (fn == "str") {
@@ -1861,7 +1871,17 @@ namespace rp::modules {
                 return ks;
             };
             // 存入原生字符串格须编译期已知长度（第 8 篇）：目标单 string 型、非堆、非专有全局、 own 格
-            const auto noteStoreLen = [&](const std::string& key, const std::optional<KnownSeq>& ks) {
+            const auto noteStoreLen = [&](const std::string& key, const std::optional<KnownSeq>& ks,
+                                          const std::optional<KnownSeq>& oldKs) {
+                // 字面量绑定格定宽：编译期已知长度超过格宽即报错（写入会越过池格边界，第 8 篇）
+                if (valueExprIdx >= 0 && e.bindKind == VarBinding::LiteralGlobal && ks && oldKs &&
+                    seqLenOf(*ks) > seqLenOf(*oldKs)) {
+                    const std::string nm2 = !e.bindCellName.empty() ? e.bindCellName
+                                         : (e.parts.empty() ? std::string{} : e.parts.back());
+                    noteLenErr(pf.exprs[(size_t)valueExprIdx].location,
+                               "赋值长度超过字面量格宽度，无法存入变量 '" + nm2 + "'（第 8 篇）");
+                    return;
+                }
                 if (valueExprIdx < 0 || ks) return;
                 if (valueSet.size() != 1 || valueSet[0] != "string") return;
                 if (e.bindModule || e.bindRec >= 0 || e.bindKind == VarBinding::PrivateGlobal) return;
@@ -1877,12 +1897,14 @@ namespace rp::modules {
                     if (!key.empty() && e.bindKind == VarBinding::TrueGlobal) {
                         // 真全局类型 = 全程序一切写入的并集（声明回放不得覆盖已累积的并集）
                         setUnionInto(env[key], valueSet);
+                        const std::optional<KnownSeq> oldKs = chainSeq(env, key);
                         const std::optional<KnownSeq> ks = applyTargetFacts(key, true);
-                        noteStoreLen(key, ks);
+                        noteStoreLen(key, ks, oldKs);
                     } else if (!key.empty()) {
                         env[key] = valueSet;
+                        const std::optional<KnownSeq> oldKs = chainSeq(env, key);
                         const std::optional<KnownSeq> ks = applyTargetFacts(key, false);
-                        noteStoreLen(key, ks);
+                        noteStoreLen(key, ks, oldKs);
                     }
                     break;
                 }
@@ -1891,12 +1913,14 @@ namespace rp::modules {
                         const std::string key = keyOfExpr(e, fid);
                         if (!key.empty() && e.bindKind == VarBinding::TrueGlobal) {
                             setUnionInto(env[key], valueSet);
+                            const std::optional<KnownSeq> oldKs = chainSeq(env, key);
                             const std::optional<KnownSeq> ks = applyTargetFacts(key, true);
-                            noteStoreLen(key, ks);
+                            noteStoreLen(key, ks, oldKs);
                         } else if (!key.empty()) {
                             env[key] = valueSet;
+                            const std::optional<KnownSeq> oldKs = chainSeq(env, key);
                             const std::optional<KnownSeq> ks = applyTargetFacts(key, false);
-                            noteStoreLen(key, ks);
+                            noteStoreLen(key, ks, oldKs);
                         }
                     } else {
                         (void)checkExpr(pf, idx, env, fid, true);
@@ -2399,7 +2423,7 @@ namespace rp::modules {
                             return as.empty() ? TypeSet{} : setOf1(canon);
                         }
                         if (single && isExprBuiltinName(last)) {
-                            if (last != "str" && last != "type" && last != "len")
+                            if (last != "str" && last != "type" && last != "len" && last != "getaddress" && last != "address")
                                 for (const int ai : e.args) {
                                     if (ai >= 0 && ai < (int)pf.exprs.size() &&
                                         (pf.exprs[(size_t)ai].kind == ExprKind::Name ||
@@ -2448,6 +2472,26 @@ namespace rp::modules {
                                 needArgs(1);
                                 (void)argSet(0);
                                 return setOf1("string");
+                            }
+                            if (last == "getaddress") {
+                                needArgs(1);
+                                const TypeSet as = checkExpr(pf, e.args[0], env, fid, true);
+                                const Expr& ae = pf.exprs[(size_t)e.args[0]];
+                                if (ae.kind == ExprKind::Name || ae.kind == ExprKind::DotIndex ||
+                                    ae.kind == ExprKind::Literal)
+                                    return setOf1("int-64");  // 单元地址只是普通值（第 8 篇）
+                                return as;  // 临时操作数（转换结果等）：取操作数的值本身（绑定层逃逸成普通格）
+                            }
+                            if (last == "address") {
+                                needArgs(1);
+                                (void)checkExpr(pf, e.args[0], env, fid, true);
+                                // 绑定声明（Variables 已回填 addrBind）：表达式类型即目标类型，
+                                // 绑定变量与目标同格读写（第 8 篇）
+                                for (const VarStmt& vs : pf.variables)
+                                    if (vs.addrBind && vs.exprIndex == idx && vs.addrTargetExpr >= 0 &&
+                                        vs.addrTargetExpr < (int)pf.exprs.size())
+                                        return checkExpr(pf, vs.addrTargetExpr, env, fid, true);
+                                return setOf1("int-64");
                             }
                             if (last == "number") {
                                 needArgs(1);
@@ -2785,8 +2829,23 @@ namespace rp::modules {
                 if (iv) env.ints[key] = *iv; else intErase(env, key);
                 if (hasElems) env.elemSeqs[key] = elems; else elemErase(env, key);
             }
+            // 字面量绑定格定宽：编译期已知长度超过格宽即报错（写入会越过池格边界，第 8 篇）
+            if (!key.empty() && ks && vs.binding == VarBinding::LiteralGlobal &&
+                vset.size() == 1 && (vset[0] == "string" || vset[0] == "bytes")) {
+                long long width = -1;
+                for (const VarStmt& w : pf.variables)
+                    if (w.addrAliased && w.binding == VarBinding::LiteralGlobal &&
+                        w.cellName == vs.cellName && w.cellFile == vs.cellFile &&
+                        w.addrTargetExpr >= 0 && w.addrTargetExpr < (int)pf.exprs.size()) {
+                        const Expr& te2 = pf.exprs[(size_t)w.addrTargetExpr];
+                        if (te2.kind == ExprKind::Literal) width = (long long)te2.textValue.size();
+                    }
+                if (width >= 0 && seqLenOf(*ks) > width)
+                    noteLenErr(vs.location,
+                               "赋值长度超过字面量格宽度，无法存入变量 '" + vs.name + "'（第 8 篇）");
+            }
             // 存入原生字符串格（单 string 型、非堆变量、非专有全局）须编译期已知长度（第 8 篇）
-            if (!key.empty() && !ks && !vs.clearValue && !vs.heap &&
+            if (!key.empty() && !ks && !vs.clearValue && !vs.heap && !vs.addrBind &&
                 vs.binding != VarBinding::PrivateGlobal &&
                 !heapKeysByFile[(size_t)fid].count(key) &&
                 vset.size() == 1 && vset[0] == "string" &&

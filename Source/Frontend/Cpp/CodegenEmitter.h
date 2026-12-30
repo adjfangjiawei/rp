@@ -103,8 +103,33 @@ namespace rp::cli {
         inline std::string privateCellSymbol(int fileId, int funcIdx, const std::string& name) {
             return "rpP$f" + std::to_string(fileId) + "$" + std::to_string(funcIdx) + "$" + escapeSymbol(name);
         }
+        // 字面量全局确定性命名（分类器自由函数与发射器共用同一公式）：
+        // 共享池按文本哈希，address 私有副本按目标表达式下标。
+        inline std::string litPooledSymbol(int file, const std::string& text, bool isBytes) {
+            return "rpS$f" + std::to_string(file) + (isBytes ? "$b" : "$s") +
+                   rp::modules::fnvHex(rp::modules::fnvMix(14695981039346656037ULL, std::string_view(text)));
+        }
+        inline std::string litPrivateSymbol(int file, int idx) {
+            return "rpS$f" + std::to_string(file) + "$a" + std::to_string(idx);
+        }
+        // LiteralGlobal 格名编码 -> 字面量符号：LITM<b|s><文本> / LITP<下标><b|s><文本>
+        inline std::string litEncodedSymbol(int file, const std::string& encName) {
+            if (encName.rfind("LITP", 0) == 0) {
+                size_t i = 4;
+                long long idx = 0;
+                bool any = false;
+                while (i < encName.size() && encName[i] >= '0' && encName[i] <= '9') { idx = idx * 10 + (encName[i] - '0'); ++i; any = true; }
+                if (any) return litPrivateSymbol(file, (int)idx);
+                return {};
+            }
+            if (encName.rfind("LITM", 0) == 0 && encName.size() >= 5)
+                return litPooledSymbol(file, encName.substr(5), encName[4] == 'B');
+            return {};
+        }
+
         inline std::string cellSymbol(rp::modules::VarBinding kind, const std::string& scope, int cellFile, int cellBlock,
                                const std::string& name, int fileId, int encFunc) {
+            if (kind == rp::modules::VarBinding::LiteralGlobal) return litEncodedSymbol(cellFile, name);
             switch (kind) {
                 case rp::modules::VarBinding::TrueGlobal: return trueCellSymbol(scope, name);
                 case rp::modules::VarBinding::BlockGlobal: return blockCellSymbol(cellFile, cellBlock, name);
@@ -278,6 +303,7 @@ namespace rp::cli {
             std::unordered_set<std::string> ownSyms;
             std::unordered_set<std::string> declaredSyms;
             std::unordered_map<std::string, std::string> litByText;  // 字面量按文本去重（同文一份全局）
+            std::unordered_map<std::string, std::string> litPrivByKey;  // address 字面量私有副本（文件:目标表达式 -> 符号）
             std::unordered_set<std::string> ownCellSyms;  // 本模块拥有的全局格符号（ companion 存储据此定 external/定义）
             std::vector<std::string> compBufPtr, compCapPtr;  // 槽号 -> 自有字符存储指针格/容量格 SSA 名（空=无）
             std::string curBlock = "entry";  // 当前基本块名（phi 前驱用）  // pending 里已输出的名字（单元/字面量/函数声明共用命名空间无冲突规则：字面量 rpS$、单元 rpG$/rpB$/rpP$、函数同形）
@@ -440,11 +466,17 @@ namespace rp::cli {
             static const char* noneVal() { return "zeroinitializer"; }
             // 字符串/字节字面量全局（登记一次）；file 为归属文件号，tagLetter 'e' 表达式 / 'v' 变量
             std::string litSymFor(int file, char tagLetter, int idx, const std::string& text, bool isBytes);
+            // address(getaddress(字面量)) 的私有副本全局（逃逸分析判不可合并时用：不与池共享）
+            std::string litSymPrivateFor(int file, int idx, const std::string& text, bool isBytes);
+            // LiteralGlobal 格名编码解析 -> 字面量全局符号（共享走池去重、私有走副本）
+            std::string litSymForEncoded(int file, const std::string& encName);
             std::string litConst(BasicKind bk, const std::string& intText, double fv, bool bv,
                                  const std::string& text, const std::string& sym,
                                  const std::string& typeName = "");
             // ---- 单元登记 ----
             void ensureCell(const std::string& sym, bool owned, bool guard = false);
+            std::string cellSymOf(VarBinding kind, const std::string& scope, int cfile, int cblock,
+                                  const std::string& name, int encFunc);
             std::string cellOf(VarBinding kind, const std::string& scope, int cfile, int cblock,
                                const std::string& name, int encFunc);
             // 本函数全部调用点的实参类型 -> 份键枚举（跨文件扫描，缓存）

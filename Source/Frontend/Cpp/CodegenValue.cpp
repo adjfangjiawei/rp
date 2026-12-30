@@ -548,12 +548,12 @@ namespace rp::cli {
                 if (isLocalish(e.bindKind) && e.bindParam >= 0)
                     key = std::to_string(fileId) + ":" + std::to_string(e.encFunc) + ":" + std::to_string(e.bindParam);
                 else if (e.bindKind == VarBinding::BlockGlobal || e.bindKind == VarBinding::TrueGlobal ||
-                         e.bindKind == VarBinding::PrivateGlobal) {
+                         e.bindKind == VarBinding::PrivateGlobal || e.bindKind == VarBinding::LiteralGlobal) {
                     const std::string nm = !e.bindCellName.empty() ? e.bindCellName
                         : (e.parts.empty() ? std::string() : e.parts.back());
                     const int cf = e.bindKind == VarBinding::PrivateGlobal
                         ? (e.bindFile >= 0 ? e.bindFile : fileId) : e.bindFile;
-                    key = cellSymbol(e.bindKind, e.bindScope, cf, e.bindBlock, nm, fileId, e.encFunc);
+                    key = cellSymOf(e.bindKind, e.bindScope, cf, e.bindBlock, nm, e.encFunc);
                 }
                 if (key.empty()) return false;
                 const auto it = constIntByKey.find(key);

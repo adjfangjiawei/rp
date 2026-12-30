@@ -74,6 +74,7 @@ namespace rp::cli {
 
         void Emitter::emitVarStmtByIndex(int vi) {
             const VarStmt& st = pf->variables[(size_t)vi];
+            if (st.addrAliased) return;  // address(...) 别名绑定不写初值：与目标同格，写入地址记号会覆盖目标当前值
             const auto stmtValue = [&]() -> std::string {
                 if (st.clearValue) return noneVal();
                 switch (st.valueKind) {
@@ -195,6 +196,10 @@ namespace rp::cli {
             if (st.binding == VarBinding::BlockGlobal || st.binding == VarBinding::TrueGlobal) {
                 const std::string nm = !st.cellName.empty() ? st.cellName : st.name;
                 storeInit(cellOf(st.binding, st.cellScope, st.cellFile, st.cellBlock, nm, st.enclosingFunc));
+            }
+            if (st.binding == VarBinding::LiteralGlobal) {
+                // 字面量绑定变量的整体赋值写入池格（别名声明已在上方 addrAliased 返回，不到此处）
+                storeInit(cellOf(st.binding, st.cellScope, st.cellFile, st.cellBlock, st.cellName, st.enclosingFunc));
             }
         }
 
