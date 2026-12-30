@@ -209,6 +209,7 @@ namespace rp::cli {
                 std::set<std::string> readTypes;
                 bool hasRead = false, bad = false, hasAssign = false;
                 bool strInlineBad = false; long long inlineLen = -1;  // 内容已知字符串内联候选（见 promote）
+                long long bytesInlineLen = -1;  // 纯 bytes 格内联宽（全部 bytes 赋值同长，见 noteBytesAssign）
                 bool arrowWrite = false;  // 有箭头写回（s↑ 等）：目标按结果类型原生计数
                 bool arrowBareInt = false;  // 有裸单箭头写回（s↑/s↓ 无右操作数）
                 bool arrowSameCell = false;  // 箭头右操作数与左目标同格（逐步重读，须动态格）
@@ -594,6 +595,7 @@ namespace rp::cli {
             // 结果落有自有存储的普通变量且为拼接/重复/自重复（含嵌套）时递归直写其存储；
             // 左右量字面量可折叠或表达式读到目标变量本身时返回 false 走通用路径（语义不变）。
             bool tryDestStringProd(int rhs, const std::string& dst, std::string& out);
+            bool tryDestStringInline(int rhs, const std::string& dst, const CellInfo& info);
             void storeToExpr(int idx, const std::string& val, int valExpr = -1);
             std::string emitValueOld(int idx);
             // ---- 原生求值层：静态单类型表达式走原生 SSA（只有值本身），其余回退动态路径 ----

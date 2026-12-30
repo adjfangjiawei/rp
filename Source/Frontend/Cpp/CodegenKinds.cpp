@@ -382,6 +382,20 @@ namespace rp::cli {
                 }
                 return false;
             };
+            // 确切字符串长度事实（拼接操作数长度传播）：全部赋值同长才保留，赋值长度不一记坏
+            std::map<std::string, long long> exactStrLen;
+            std::set<std::string> exactStrLenBad;
+            const auto dstKeyOf = [](const std::pair<bool, std::string>& dk) {
+                return std::string(dk.first ? "C|" : "S|") + dk.second;
+            };
+            const auto noteExactStrLen = [&](const std::pair<bool, std::string>& dk, long long L) {
+                if (dk.second.empty() || L < 0) return;
+                const std::string k = dstKeyOf(dk);
+                if (exactStrLenBad.count(k)) return;
+                const auto it = exactStrLen.find(k);
+                if (it == exactStrLen.end()) exactStrLen[k] = L;
+                else if (it->second != L) { exactStrLen.erase(it); exactStrLenBad.insert(k); }
+            };
             for (int fid = 0; fid < filePathsSize(); ++fid) {
                 const ParsedFile& pf2 = sys->file(sys->filePaths()[(size_t)fid]).parsed;
                 const auto noteStrAssign = [&](Acc& a, bool haveConst, const std::string& text) {
@@ -392,11 +406,64 @@ namespace rp::cli {
                     if (L > a.inlineLen) a.inlineLen = L;
                 };
                 const auto noteBytesAssign = [&](Acc& a, bool haveConst, const std::string& text) {
-                    // bytes 内联格宽即逻辑长度（格内无长度元数据、内容可含 0 不能扫描定长）：全部赋值必须与格宽同长，不同长即取消内联资格
+                    // bytes 同长只约束纯 bytes 格的格宽（格内无长度元数据、内容可含 0 不能扫描定长）：
+                    // bytesInlineLen 记全部 bytes 赋值长度，不一致即取消内联资格；
+                    // inlineLen 仍按最大长度更新，供混合 string/bytes 格走 string 最大长度口径（见 promote）
                     if (!haveConst) { a.strInlineBad = true; return; }
                     const long long L = (long long)text.size();
-                    if (a.inlineLen < 0) a.inlineLen = L;
-                    else if (a.inlineLen != L) a.strInlineBad = true;
+                    if (L > a.inlineLen) a.inlineLen = L;
+                    if (a.bytesInlineLen < 0) a.bytesInlineLen = L;
+                    else if (a.bytesInlineLen != L) a.strInlineBad = true;
+                };
+                // 表达式的确切字符串长度（-1 = 编译期决定不了）：字面量、确切长度的名字、拼接/重复组合
+                const std::function<long long(int, int)> lenOfPF = [&](int idx, int depth) -> long long {
+                    if (idx < 0 || depth > 32 || idx >= (int)pf2.exprs.size()) return -1;
+                    const Expr& e = pf2.exprs[(size_t)idx];
+                    if (e.kind == ExprKind::Literal && e.basicKind == BasicKind::String)
+                        return (long long)e.textValue.size();
+                    if (e.kind == ExprKind::Name || e.kind == ExprKind::DotIndex) {
+                        if (e.bindModule || e.bindFuncOnly) return -1;
+                        const auto rk = resolveName(e, fid);
+                        if (rk.second.empty() || exactStrLenBad.count(dstKeyOf(rk))) return -1;
+                        const auto it = exactStrLen.find(dstKeyOf(rk));
+                        return it == exactStrLen.end() ? -1 : it->second;
+                    }
+                    if (e.kind == ExprKind::Binary && (BinOp)e.op == BinOp::Add && e.a >= 0 && e.b >= 0) {
+                        const long long la = lenOfPF(e.a, depth + 1), lb = lenOfPF(e.b, depth + 1);
+                        if (la < 0 || lb < 0 || la > (1LL << 40) - lb) return -1;
+                        return la + lb;
+                    }
+                    if (e.kind == ExprKind::ArrowSeg && e.arrowRun == "\xE2\x86\x91" && e.a >= 0) {
+                        const long long base = lenOfPF(e.a, depth + 1);
+                        if (base < 0) return -1;
+                        if (e.b < 0) { const long long r = base == 0 ? 1 : base * 2; return r > (1LL << 40) ? -1 : r; }
+                        if (e.b >= (int)pf2.exprs.size()) return -1;
+                        const Expr& re = pf2.exprs[(size_t)e.b];
+                        long long n = 0;
+                        bool haveN = false;
+                        if (re.kind == ExprKind::Literal && re.basicKind == BasicKind::Int) {
+                            uint64_t lo = 0, hi = 0;
+                            if (splitI128Text(re.intText.empty() ? "0" : re.intText, lo, hi)) {
+                                const unsigned long long se = (long long)lo < 0 ? ~0ULL : 0ULL;
+                                if (hi == se) { n = (long long)lo; haveN = true; }
+                            }
+                        } else if (re.kind == ExprKind::Name && !re.bindModule && !re.bindFuncOnly) {
+                            const auto rk = resolveName(re, fid);
+                            if (!rk.second.empty()) {
+                                const auto it = constIntByKey.find(rk.second);
+                                if (it != constIntByKey.end()) { n = it->second; haveN = true; }
+                            }
+                        }
+                        if (haveN) {
+                            if (n < 0) return -1;
+                            const __int128 tot = (__int128)base * (n + 1);
+                            return tot > (__int128)(1LL << 40) ? -1 : (long long)tot;
+                        }
+                        const long long lb = lenOfPF(e.b, depth + 1);
+                        if (lb >= 0) { if (base > (1LL << 40) - lb) return -1; return base + lb; }
+                        return -1;
+                    }
+                    return -1;
                 };
                 // ---- 变量记录：声明/赋值的取值类型进目标格 ----
                 for (const VarStmt& vs : pf2.variables) {
@@ -429,7 +496,11 @@ namespace rp::cli {
                                     if (nt2 == "string") hasStrT = true;
                                     if (nt2 == "bytes") hasBytesT = true;
                                 }
-                                if (hasStrT) { std::string cs; noteStrAssign(*a, constStrPF(pf2, fid, vs.exprIndex, cs), cs); }
+                                if (hasStrT) { std::string cs;
+                                    if (constStrPF(pf2, fid, vs.exprIndex, cs)) { noteStrAssign(*a, true, cs); noteExactStrLen(dst, (long long)cs.size()); }
+                                    else { const long long L = lenOfPF(vs.exprIndex, 0);
+                                           if (L >= 0) { if (L > a->inlineLen) a->inlineLen = L; noteExactStrLen(dst, L); }
+                                           else a->strInlineBad = true; } }
                                 if (hasBytesT) {
                                     if (ve.kind == ExprKind::Literal && ve.basicKind == BasicKind::Bytes)
                                         noteBytesAssign(*a, true, ve.textValue);
@@ -463,8 +534,10 @@ namespace rp::cli {
                             addTypes(*a, {basicTypeOfVar(vs)});
                             if (vs.valueKind == VarValueKind::BasicLit && vs.basicKind == BasicKind::Bytes)
                                 noteBytesAssign(*a, true, vs.textValue);
-                            else if (vs.valueKind == VarValueKind::BasicLit && vs.basicKind == BasicKind::String)
+                            else if (vs.valueKind == VarValueKind::BasicLit && vs.basicKind == BasicKind::String) {
                                 noteStrAssign(*a, true, vs.textValue);
+                                noteExactStrLen(dst, (long long)vs.textValue.size());
+                            }
                             else if (basicTypeOfVar(vs) == "string") a->strInlineBad = true;
                             break;
                     }
@@ -502,7 +575,11 @@ namespace rp::cli {
                                           if (nt2 == "string") hasStrT = true;
                                           if (nt2 == "bytes") hasBytesT = true;
                                       }
-                                      if (hasStrT) { std::string cs; noteStrAssign(*a, constStrPF(pf2, fid, e.b, cs), cs); }
+                                      if (hasStrT) { std::string cs;
+                                          if (constStrPF(pf2, fid, e.b, cs)) { noteStrAssign(*a, true, cs); noteExactStrLen(dk, (long long)cs.size()); }
+                                          else { const long long L = lenOfPF(e.b, 0);
+                                                 if (L >= 0) { if (L > a->inlineLen) a->inlineLen = L; noteExactStrLen(dk, L); }
+                                                 else a->strInlineBad = true; } }
                                       if (hasBytesT) {
                                           if (ve.kind == ExprKind::Literal && ve.basicKind == BasicKind::Bytes)
                                               noteBytesAssign(*a, true, ve.textValue);
@@ -1070,6 +1147,11 @@ namespace rp::cli {
                         }
                         return ci;
                     }
+                    if (ft == "bytes" && !a.strInlineBad && a.bytesInlineLen > 0) {
+                        CellInfo r = infoForType("bytes");
+                        r.inlineLen = a.bytesInlineLen;
+                        return r;
+                    }
                     if (isPlainNativeType(ft)) return infoForType(ft);
                     return ci;
                 }
@@ -1254,7 +1336,8 @@ namespace rp::cli {
                 // 内容恒定已知字符串按字节数内联存放、末尾无 \0（08 篇：编译期已知字面量长度
                 // 非运行时元数据）；长度编译期不可决定者末尾必带 \0——包括末尾变量，
                 // 不得靠栈底/RSP 位置定长（后端优化与寄存器溢出会破坏位置假设）
-                if ((tn == "string" || tn == "bytes") && !a.strInlineBad && a.inlineLen > 0) info.inlineLen = a.inlineLen;
+                if (tn == "string" && !a.strInlineBad && a.inlineLen > 0) info.inlineLen = a.inlineLen;
+                else if (tn == "bytes" && !a.strInlineBad && a.bytesInlineLen > 0) info.inlineLen = a.bytesInlineLen;
                 else if (tn == "string") info.nulTerm = true;
                 return info;
             }

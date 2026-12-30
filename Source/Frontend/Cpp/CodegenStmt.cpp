@@ -118,6 +118,10 @@ namespace rp::cli {
                         }
                     }
                 }
+                if (st.valueKind == VarValueKind::Expr && st.exprIndex >= 0) {
+                    const CellInfo inf2 = infoForPtr(ptr);
+                    if (inf2.kind == CellKind::Str && inf2.inlineLen > 0 && tryDestStringInline(st.exprIndex, ptr, inf2)) return;
+                }
                 if (st.valueKind == VarValueKind::Expr && st.exprIndex >= 0 && infoForPtr(ptr).kind == CellKind::Dyn) {
                     std::string out;
                     if (tryDestStringProd(st.exprIndex, ptr, out)) return;

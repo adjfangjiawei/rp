@@ -875,13 +875,7 @@ namespace rp::cli {
                 pending += "@" + sym + "$sb = " + (owned ? "global ptr null, align 8\n" : "external global ptr\n");
             if (declaredSyms.insert(sym + "$sc").second)
                 pending += "@" + sym + "$sc = " + (owned ? "global i64 0, align 8\n" : "external global i64\n");
-            // 普通全局/块变量字符存储的静态存储区：全局变量位置与 C++ 内存模型一致在静态区，
-            // 不走堆。linkonce_odr 使多翻译单元合并为一份 8MiB 静态 arena（与默认栈上限同量级）；
-            // bump 分配超限即写空指针终止（与栈溢出同效果），绝不 malloc 转堆继续跑。
-            if (declaredSyms.insert("rpArena$mem").second)
-                pending += "@rpArena$mem = linkonce_odr global [8388608 x i8] zeroinitializer, align 8\n";
-            if (declaredSyms.insert("rpArena$off").second)
-                pending += "@rpArena$off = linkonce_odr global i64 0, align 8\n";
+            // 不再有静态 arena：全局 companion 缓冲的取得见 emitAcquireBuf（malloc）。
         }
 
         bool Emitter::compOf(const std::string& ptr, Comp& c) {
@@ -923,21 +917,9 @@ namespace rp::cli {
             if (c.local) {
                 line(nb + " = alloca i8, i64 " + ncap);
             } else {
-                // 静态存储区 bump 分配（全局普通变量）；原子推进偏移，超限写空终止。
-                const std::string a1 = fresh(), nal = fresh(), offOld = fresh(), offNew = fresh(), ovf = fresh();
-                const std::string Lok = freshLabel(), Ltrap = freshLabel();
-                line(a1 + " = add i64 " + ncap + ", 15");
-                line(nal + " = and i64 " + a1 + ", -16");
-                line(offOld + " = atomicrmw add ptr @rpArena$off, i64 " + nal + " seq_cst, align 8");
-                line(offNew + " = add i64 " + offOld + ", " + nal);
-                line(ovf + " = icmp ugt i64 " + offNew + ", 8388608");
-                brIf(ovf, Ltrap, Lok);
-                block(Ltrap);
-                line("store volatile i8 0, ptr null");
-                line("unreachable");
-                block(Lok);
-                growPred = Lok;
-                line(nb + " = getelementptr inbounds [8388608 x i8], ptr @rpArena$mem, i64 0, i64 " + offOld);
+                // 全局普通变量的 companion 缓冲：长度编译期不可决定的全局字符串没有定长格可用，
+                // 缓冲以 malloc 取得（旧缓冲不回收，与此前 arena 行为同：增长时旧块泄漏至程序结束）
+                line(nb + " = call ptr @malloc(i64 " + ncap + ")");
             }
             line("store i64 " + ncap + ", ptr " + c.cap);
             line("store ptr " + nb + ", ptr " + c.buf);
@@ -1307,6 +1289,40 @@ namespace rp::cli {
                 line("store ptr " + buf + ", ptr " + g4);
                 line("store i64 " + tot + ", ptr " + g5);
             }
+            return true;
+        }
+
+        // 定长内联格的拼接/重复直写：结果直接写进格内存储，不生成临时堆/arena 缓冲
+        bool Emitter::tryDestStringInline(int rhs, const std::string& dst, const CellInfo& info) {
+            if (rhs < 0 || rhs >= (int)pf->exprs.size()) return false;
+            if (!(isStrAdd(rhs) || isStrArrow(rhs))) return false;
+            const Expr& e = pf->exprs[(size_t)rhs];
+            if (exprReadsPtr(e.a, dst) || (e.b >= 0 && exprReadsPtr(e.b, dst))) return false;
+            const std::string nn = std::to_string(info.inlineLen);
+            leafValOf.clear(); lenOfCache.clear(); repCntOf.clear();
+            const std::string tot = measureStrLen(rhs);
+            const std::string buf = fresh();
+            line(buf + " = getelementptr inbounds [" + nn + " x i8], ptr " + dst + ", i64 0, i64 0");
+            const std::string cLe = fresh(), cNz = fresh(), Lok = freshLabel(), Lwr = freshLabel(), Lzero = freshLabel(), Lend = freshLabel();
+            line(cLe + " = icmp ule i64 " + tot + ", " + nn);
+            line(cNz + " = icmp ne i64 " + tot + ", 0");
+            brIf(cLe, Lok, Lend);
+            block(Lok);
+            brIf(cNz, Lwr, Lzero);
+            block(Lwr);
+            writeStrInto(rhs, buf, "0");
+            br(Lzero);
+            block(Lzero);
+            { const std::string rem = fresh(), zp = fresh(), mc = fresh();
+              line(rem + " = sub i64 " + nn + ", " + tot);
+              line(zp + " = getelementptr inbounds i8, ptr " + buf + ", i64 " + tot);
+              line(mc + " = call ptr @memset(ptr " + zp + ", i32 0, i64 " + rem + ")"); }
+            br(Lend);
+            block(Lend);
+            for (const auto& kv : leafValOf)
+                if (freshStr.count(kv.second)) emitStrDecrefVal(kv.second);
+            cellProv[dst] = 2;
+            setCellLen(dst, tot, rhs);
             return true;
         }
 

@@ -1136,4 +1136,9 @@ scan_case('bytes-write-index-random-ok', {'m.rp': 'b=bytes("hé")\nb[random(1000
 scan_case('bytes-append-stack-err', {'m.rp': 'b=bytes(1)\nb←←←100\n'}, ['m.rp'], 1, '栈上变量不能进行变长操作')
 exe_out_case('bytes-append-heap-ok', {'m.rp': 'unsafe *b=bytes(1)\nb←←←100\nprint b\ndelete b\n'}, ['m.rp'], 'bytes([0,100])\n')
 
+
+# 变量拼接定长直写（02/08 篇）：操作数确切长度传播，u 按 20B/30B 定长格一次定型、结果直写格内，不走临时缓冲
+exe_out_case('str-concat-var-inline20', {'m.rp': 's="abcdefghij"\nt="klmnopqrst"\nu=""\nc=0\nn=20\nwhile n>0{\nu=s+t\nc↑ord(u[n%20])\nn↓\n}\nprint c\nprint len(u)\n'}, ['m.rp'], '2130\n20\n')
+exe_out_case('str-concat-chain-inline30', {'m.rp': 's="abcdefghij"\nt="klmnopqrst"\nu=""\nc=0\nn=30\nwhile n>0{\nu=(s+t)+s\nc↑ord(u[n%30])\nn↓\n}\nprint c\nprint len(u)\n'}, ['m.rp'], '3145\n30\n')
+
 print(f'TOTAL {sum(results)}/{len(results)} ALL_OK={all(results)}')
