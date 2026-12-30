@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <map>
+#include <set>
 #include <optional>
 #include <unordered_map>
 #include <unordered_set>
@@ -202,6 +203,19 @@ namespace rp::cli {
                 std::string unionTypes; // kind==UnionCompact 时有效：逗号分隔的成员规范类型名（payload 定长、tag 与 %rp.Value 同码：0 none/3 int/4 float/5 string）
                 bool native() const { return kind != CellKind::Dyn; }
             };
+            struct Acc {
+                std::set<std::string> types;
+                std::set<std::string> readTypes;
+                bool hasRead = false, bad = false, hasAssign = false;
+                bool strInlineBad = false; long long inlineLen = -1;  // 内容已知字符串内联候选（见 promote）
+                bool arrowWrite = false;  // 有箭头写回（s↑ 等）：目标按结果类型原生计数
+                bool arrowBareInt = false;  // 有裸单箭头写回（s↑/s↓ 无右操作数）
+                bool arrowSameCell = false;  // 箭头右操作数与左目标同格（逐步重读，须动态格）
+                std::vector<TupleShape> shapes;
+            };
+
+            struct Edge { bool dstCell; std::string dst; bool srcCell; std::string src; };
+
             std::unordered_map<std::string, CellInfo> cellInfoBySym;   // 全局格符号（去 $k 份后缀）-> 存储信息
             std::unordered_map<std::string, CellInfo> slotInfoByKey;   // file:enc:slot -> 存储信息
             std::vector<CellInfo> curSlotInfo;                         // 当前函数槽号 -> 存储信息（beginFunc 定）
@@ -395,6 +409,12 @@ namespace rp::cli {
             static std::string stripCopySuffix(std::string sym);
             static std::string shapeSigOf(const TupleShape& sh);
             void computeKinds();
+            void kindsConstTable();
+            void kindsKnownContent(std::map<std::string, Acc>& cells, std::map<std::string, Acc>& slots, std::map<std::string, Acc>& paramIn,
+                                     std::map<std::string, std::vector<std::pair<bool, std::string>>>& nameKeys, std::set<std::pair<bool, std::string>>& indexBases,
+                                     std::vector<Edge>& edges);
+            void kindsScanAndStamp(std::map<std::string, Acc>& cells, std::map<std::string, Acc>& slots, std::map<std::string, Acc>& paramIn);
+            CellInfo promote(const Acc& a);
             CellInfo sigInfoOf(const long long key, bool output, int pi);
             bool sigIsNativeAbi(const long long key, const FunctionDecl& fn);
             // ---- 字面量常量文本 ----

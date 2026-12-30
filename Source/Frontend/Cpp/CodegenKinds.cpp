@@ -172,33 +172,17 @@ namespace rp::cli {
             return k;
         }
 
-        void Emitter::computeKinds() {
-            if (kindsComputed || !sys || !pf) return;
-            kindsComputed = true;
-            struct Acc {
-                std::set<std::string> types;
-                std::set<std::string> readTypes;
-                bool hasRead = false, bad = false, hasAssign = false;
-                bool strInlineBad = false; long long inlineLen = -1;  // 内容已知字符串内联候选（见 promote）
-                bool arrowWrite = false;  // 有箭头写回（s↑ 等）：目标按结果类型原生计数
-                bool arrowBareInt = false;  // 有裸单箭头写回（s↑/s↓ 无右操作数）
-                bool arrowSameCell = false;  // 箭头右操作数与左目标同格（逐步重读，须动态格）
-                std::vector<TupleShape> shapes;
-            };
-            std::map<std::string, Acc> cells, slots, paramIn;
-            std::map<std::string, std::vector<std::pair<bool, std::string>>> nameKeys;
-            std::set<std::pair<bool, std::string>> indexBases;
-            struct Edge { bool dstCell; std::string dst; bool srcCell; std::string src; };
-            std::vector<Edge> edges;
-            const auto slotKeyOf = [](int fid, int enc, int slot) {
+        std::string slotKeyOf(int fid, int enc, int slot) {
                 return std::to_string(fid) + ":" + std::to_string(enc) + ":" + std::to_string(slot);
-            };
-            const auto addTypes = [](Acc& a, const std::vector<std::string>& ts) {
+            }
+
+        void addTypes(Emitter::Acc& a, const std::vector<std::string>& ts) {
                 a.hasAssign = true;
                 if (ts.empty()) { a.bad = true; return; }
                 for (const std::string& t : ts) a.types.insert(t);
-            };
-            const auto addShapeFrom = [&](Acc& a, const ParsedFile& pf2, int exprIdx) {
+            }
+
+        void addShapeFrom(Emitter::Acc& a, const ParsedFile& pf2, int exprIdx) {
                 if (exprIdx < 0 || exprIdx >= (int)pf2.exprs.size()) return;
                 const Expr& te = pf2.exprs[(size_t)exprIdx];
                 if (te.kind != ExprKind::Tuple) return;
@@ -210,10 +194,11 @@ namespace rp::cli {
                     ets.push_back(normalizeTypeName(ats[0]));
                 }
                 bool ok = false;
-                TupleShape sh = shapeFromElemTypes(ets, ok);
+                Emitter::TupleShape sh = Emitter::shapeFromElemTypes(ets, ok);
                 if (ok) a.shapes.push_back(sh);
-            };
-            const auto resolveName = [&](const Expr& e, int fid) -> std::pair<bool, std::string> {
+            }
+
+        std::pair<bool, std::string> resolveName(const Expr& e, int fid) {
                 if (e.bindModule || e.bindFuncOnly) return {true, ""};
                 if (isLocalish(e.bindKind) && e.bindParam >= 0)
                     return {false, slotKeyOf(fid, e.encFunc, e.bindParam)};
@@ -227,12 +212,14 @@ namespace rp::cli {
                     return {true, sym};
                 }
                 return {true, ""};
-            };
-            const auto accFor = [&](bool isCell, const std::string& key) -> Acc* {
+            }
+
+        Emitter::Acc* accFor(std::map<std::string, Emitter::Acc>& cells, std::map<std::string, Emitter::Acc>& slots, bool isCell, const std::string& key) {
                 if (key.empty()) return nullptr;
                 return isCell ? &cells[key] : &slots[key];
-            };
-            const auto dstOfVar = [&](const VarStmt& vs, int fid) -> std::pair<bool, std::string> {
+            }
+
+        std::pair<bool, std::string> dstOfVar(const VarStmt& vs, int fid) {
                 if (isLocalish(vs.binding) && vs.slot >= 0)
                     return {false, slotKeyOf(fid, vs.enclosingFunc, vs.slot)};
                 if (vs.binding == VarBinding::BlockGlobal || vs.binding == VarBinding::TrueGlobal ||
@@ -242,8 +229,9 @@ namespace rp::cli {
                     return {true, cellSymbol(vs.binding, vs.cellScope, cf, vs.cellBlock, nm, fid, vs.enclosingFunc)};
                 }
                 return {true, ""};
-            };
-            const auto basicTypeOfVar = [](const VarStmt& vs) -> std::string {
+            }
+
+        std::string basicTypeOfVar(const VarStmt& vs) {
                 switch (vs.valueKind) {
                     case VarValueKind::TrueLit: case VarValueKind::FalseLit: return "bool";
                     case VarValueKind::BasicLit:
@@ -256,7 +244,22 @@ namespace rp::cli {
                         }
                     default: return "none";
                 }
-            };
+            }
+
+        void Emitter::computeKinds() {
+            if (kindsComputed || !sys || !pf) return;
+            kindsComputed = true;
+            std::map<std::string, Acc> cells, slots, paramIn;
+            std::map<std::string, std::vector<std::pair<bool, std::string>>> nameKeys;
+            std::set<std::pair<bool, std::string>> indexBases;
+            std::vector<Edge> edges;
+            kindsConstTable();
+            kindsKnownContent(cells, slots, paramIn, nameKeys, indexBases, edges);
+            kindsScanAndStamp(cells, slots, paramIn);
+        }
+
+        // 阶段二：编译期常量整数表（原 computeKinds 内联段）
+        void Emitter::kindsConstTable() {
             // ---- 编译期常量整数表：唯一字面量赋值且全程无写回的格/槽 -> 常量值（内容折叠计数用） ----
             {
                 std::unordered_map<std::string, int> assignCnt;
@@ -316,6 +319,12 @@ namespace rp::cli {
                     if (assignCnt[kv.first] == 1 && !written.count(kv.first))
                         constIntByKey[kv.first] = kv.second;
             }
+        }
+
+        // 阶段三：编译期已知内容求值与参数事实传播（原 computeKinds 内联段）
+        void Emitter::kindsKnownContent(std::map<std::string, Acc>& cells, std::map<std::string, Acc>& slots, std::map<std::string, Acc>& paramIn,
+                                        std::map<std::string, std::vector<std::pair<bool, std::string>>>& nameKeys, std::set<std::pair<bool, std::string>>& indexBases,
+                                        std::vector<Edge>& edges) {
             // ---- 编译期已知内容求值（任意文件）：字面量/拼接/单 ↑ 重复、自重复，与 constStringOfExpr 同口径 ----
             const std::function<bool(const ParsedFile&, int, int, std::string&)> constStrPF =
                 [&](const ParsedFile& pf2, int fid, int idx, std::string& out) -> bool {
@@ -385,7 +394,7 @@ namespace rp::cli {
                 // ---- 变量记录：声明/赋值的取值类型进目标格 ----
                 for (const VarStmt& vs : pf2.variables) {
                     const auto dst = dstOfVar(vs, fid);
-                    Acc* a = accFor(dst.first, dst.second);
+                    Acc* a = accFor(cells, slots, dst.first, dst.second);
                     if (!a) continue;
                     if (!vs.name.empty())
                         nameKeys[std::to_string(fid) + "|" + vs.name].push_back(dst);
@@ -460,7 +469,7 @@ namespace rp::cli {
                         (isLocalish(e.bindKind) || e.bindKind == VarBinding::BlockGlobal ||
                          e.bindKind == VarBinding::TrueGlobal || e.bindKind == VarBinding::PrivateGlobal)) {
                         const auto rk = resolveName(e, fid);
-                        Acc* ra = accFor(rk.first, rk.second);
+                        Acc* ra = accFor(cells, slots, rk.first, rk.second);
                         if (ra) {
                             ra->hasRead = true;
                             if (e.typeSet.empty()) ra->bad = true;
@@ -472,7 +481,7 @@ namespace rp::cli {
                         const Expr& tgt = pf2.exprs[(size_t)e.a];
                         if (tgt.kind == ExprKind::Name || tgt.kind == ExprKind::DotIndex) {
                             const auto dk = resolveName(tgt, fid);
-                            Acc* a = accFor(dk.first, dk.second);
+                            Acc* a = accFor(cells, slots, dk.first, dk.second);
                             if (a) {
                                 if (e.b < 0) addTypes(*a, {"none"});
                                 else {
@@ -514,7 +523,7 @@ namespace rp::cli {
                                 leftKey = resolveName(le, fid);
                                 leftWriteback = !leftKey.second.empty();
                                 if (leftWriteback) {
-                                    Acc* la = accFor(leftKey.first, leftKey.second);
+                                    Acc* la = accFor(cells, slots, leftKey.first, leftKey.second);
                                     if (la) {
                                         la->strInlineBad = true; la->arrowWrite = true;
                                         if (!e.typeSet.empty()) addTypes(*la, e.typeSet);
@@ -529,7 +538,7 @@ namespace rp::cli {
                             pf2.exprs[(size_t)e.b].kind == ExprKind::Name) {
                             const auto dk = resolveName(pf2.exprs[(size_t)e.b], fid);
                             if (dk == leftKey) {
-                                Acc* a = accFor(dk.first, dk.second);
+                                Acc* a = accFor(cells, slots, dk.first, dk.second);
                                 if (a) { a->bad = true; a->arrowSameCell = true; }
                             }
                         }
@@ -548,7 +557,7 @@ namespace rp::cli {
                                 if (ae.kind == ExprKind::Name) {
                                     const auto dk = resolveName(ae, fid);
                                     if (!dk.second.empty()) {
-                                        Acc* oa = accFor(dk.first, dk.second);
+                                        Acc* oa = accFor(cells, slots, dk.first, dk.second);
                                         if (oa) oa->strInlineBad = true;
                                         edges.push_back({dk.first, dk.second, false,
                                                          slotKeyOf(cs.targetFile, cs.targetFunc, pi)});
@@ -575,7 +584,7 @@ namespace rp::cli {
                         for (const int ni : st.destructureNames) {
                             if (ni < 0 || ni >= (int)pf2.exprs.size()) continue;
                             const auto dk = resolveName(pf2.exprs[(size_t)ni], fid);
-                            Acc* a = accFor(dk.first, dk.second);
+                            Acc* a = accFor(cells, slots, dk.first, dk.second);
                             if (a) a->bad = true;
                         }
                     }
@@ -583,7 +592,7 @@ namespace rp::cli {
                         const auto it = nameKeys.find(std::to_string(fid) + "|" + st.deleteName);
                         if (it != nameKeys.end())
                             for (const auto& dk : it->second) {
-                                Acc* a = accFor(dk.first, dk.second);
+                                Acc* a = accFor(cells, slots, dk.first, dk.second);
                                 if (a) addTypes(*a, {"none"});
                             }
                     }
@@ -591,13 +600,13 @@ namespace rp::cli {
                         !st.rangeEnds.empty() && st.rangeEnds[0] >= 0 &&
                         st.rangeEnds[0] < (int)pf2.exprs.size()) {
                         const auto dk = resolveName(pf2.exprs[(size_t)st.rangeVarExpr], fid);
-                        Acc* a = accFor(dk.first, dk.second);
+                        Acc* a = accFor(cells, slots, dk.first, dk.second);
                         if (a) addTypes(*a, pf2.exprs[(size_t)st.rangeEnds[0]].typeSet);
                     }
                     if (st.kind == StmtKind::UniqueStmt && st.varIndex >= 0 &&
                         st.varIndex < (int)pf2.variables.size()) {
                         const auto dk = dstOfVar(pf2.variables[(size_t)st.varIndex], fid);
-                        Acc* a = accFor(dk.first, dk.second);
+                        Acc* a = accFor(cells, slots, dk.first, dk.second);
                         if (a) a->bad = true;
                     }
                     for (const InitShadowInfo& info : st.initShadows) {
@@ -616,7 +625,7 @@ namespace rp::cli {
                                                                info.outerBlock, info.outerCellName, fid, st.enclosingFunc);
                             if (!sym.empty()) edges.push_back({dk.first, dk.second, true, sym});
                         } else {
-                            Acc* a = accFor(dk.first, dk.second);
+                            Acc* a = accFor(cells, slots, dk.first, dk.second);
                             if (a) addTypes(*a, {"none"});
                         }
                     }
@@ -645,8 +654,8 @@ namespace rp::cli {
             for (int iter = 0; iter < 64; ++iter) {
                 bool changed = false;
                 for (const Edge& ed : edges) {
-                    Acc* dst = accFor(ed.dstCell, ed.dst);
-                    Acc* src = accFor(ed.srcCell, ed.src);
+                    Acc* dst = accFor(cells, slots, ed.dstCell, ed.dst);
+                    Acc* src = accFor(cells, slots, ed.srcCell, ed.src);
                     if (!dst || !src || dst == src) continue;
                     for (const std::string& t : src->types)
                         if (dst->types.insert(t).second) changed = true;
@@ -661,7 +670,7 @@ namespace rp::cli {
                 if (!changed) break;
             }
             for (const auto& bk : indexBases) {
-                Acc* a = accFor(bk.first, bk.second);
+                Acc* a = accFor(cells, slots, bk.first, bk.second);
                 if (a && a->types.size() == 1 && *a->types.begin() == "tuple") a->bad = true;
             }
             // 输入参数类型并入槽累积（槽内重赋值与实参同格）
@@ -680,32 +689,10 @@ namespace rp::cli {
                 // 入口按参数定长从实参缓冲拷入：实参长必须与格宽相等（不等回退指针槽+伴随）
                 if (sa.inlineLen != kv.second.inlineLen) sa.strInlineBad = true;
             }
-            const auto promote = [this](const Acc& a) -> CellInfo {
-                CellInfo info;
-                if (a.bad || !a.hasAssign || a.types.size() != 1) return info;
-                const std::string tn = normalizeTypeName(*a.types.begin());
-                for (const std::string& rt : a.readTypes)
-                    if (normalizeTypeName(rt) != tn) return info;
-                if (tn == "tuple") {
-                    std::set<std::string> sigs;
-                    TupleShape one;
-                    for (const TupleShape& sh : a.shapes) {
-                        if (sigs.insert(shapeSigOf(sh)).second) one = sh;
-                    }
-                    if (sigs.size() != 1) return info;
-                    for (const std::string& et : one.elemTypes)
-                        if (!isPlainNativeType(et) || et == "tuple") return info;
-                    return tupleInfo(one);
-                }
-                if (!isPlainNativeType(tn)) return info;
-                info = infoForType(tn);
-                // 内容恒定已知字符串按字节数内联存放、末尾无 \0（08 篇：编译期已知字面量长度
-                // 非运行时元数据）；长度编译期不可决定者末尾必带 \0——包括末尾变量，
-                // 不得靠栈底/RSP 位置定长（后端优化与寄存器溢出会破坏位置假设）
-                if (tn == "string" && !a.strInlineBad && a.inlineLen > 0) info.inlineLen = a.inlineLen;
-                else if (tn == "string") info.nulTerm = true;
-                return info;
-            };
+        }
+
+        // 阶段四：语句顺序扫描与格形态落实（原 computeKinds 内联段）
+        void Emitter::kindsScanAndStamp(std::map<std::string, Acc>& cells, std::map<std::string, Acc>& slots, std::map<std::string, Acc>& paramIn) {
             // ---- 语句顺序扫描（格形态精化）：none 是否被读观察到、并集是否在读取前被无条件覆盖坍缩 ----
             // 只在槽/格被单一函数（顶层计一处）触碰且无 bind/delete 污点时生效，保守优先：
             // 漏判至多少用紧凑形态，错判会把并集值当单类型读——故汇合/循环/输出实参一律按“可能被读”处理。
@@ -1236,6 +1223,34 @@ namespace rp::cli {
                 if (!changed) break;
             }
         }
+
+        Emitter::CellInfo Emitter::promote(const Acc& a) {
+                CellInfo info;
+                if (a.bad || !a.hasAssign || a.types.size() != 1) return info;
+                const std::string tn = normalizeTypeName(*a.types.begin());
+                for (const std::string& rt : a.readTypes)
+                    if (normalizeTypeName(rt) != tn) return info;
+                if (tn == "tuple") {
+                    std::set<std::string> sigs;
+                    TupleShape one;
+                    for (const TupleShape& sh : a.shapes) {
+                        if (sigs.insert(shapeSigOf(sh)).second) one = sh;
+                    }
+                    if (sigs.size() != 1) return info;
+                    for (const std::string& et : one.elemTypes)
+                        if (!isPlainNativeType(et) || et == "tuple") return info;
+                    return tupleInfo(one);
+                }
+                if (!isPlainNativeType(tn)) return info;
+                info = infoForType(tn);
+                // 内容恒定已知字符串按字节数内联存放、末尾无 \0（08 篇：编译期已知字面量长度
+                // 非运行时元数据）；长度编译期不可决定者末尾必带 \0——包括末尾变量，
+                // 不得靠栈底/RSP 位置定长（后端优化与寄存器溢出会破坏位置假设）
+                if (tn == "string" && !a.strInlineBad && a.inlineLen > 0) info.inlineLen = a.inlineLen;
+                else if (tn == "string") info.nulTerm = true;
+                return info;
+            }
+
 
         Emitter::CellInfo Emitter::sigInfoOf(const long long key, bool output, int pi) {
             CellInfo info;
