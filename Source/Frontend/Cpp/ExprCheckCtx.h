@@ -64,6 +64,9 @@ namespace rp::modules {
             std::vector<TypeSet> callOutputSets(ParsedFile& pf, const Expr& e);
             std::vector<TypeSet> valueElemSets(ParsedFile& pf, int vIdx);
             const std::vector<int>& uniqVarsOf(int fid, int enc);
+            void checkTarget(ParsedFile& pf, int idx, TypeEnv& env, int fid, const TypeSet& valueSet, int valueExprIdx, int elemIndex);
+            void distributeTarget(ParsedFile& pf, int tIdx, TypeEnv& env, int fid, const TypeSet& vset, int vExprIdx);
+            TypeSet checkExpr(ParsedFile& pf, int idx, TypeEnv& env, int fid, bool valuePos);
 
         private:
             const std::vector<std::filesystem::path>& filePaths_;
