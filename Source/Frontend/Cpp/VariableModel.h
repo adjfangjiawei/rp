@@ -45,6 +45,7 @@ namespace rp::modules {
         bool addrBind = false;               // address(...) 绑定声明（Variables 分析回填）
         int addrTargetExpr = -1;             // getaddress 目标表达式下标（同文件 exprs；addrBind 时有效）
         bool addrAliased = false;          // 别名绑定命中：格直指目标格，初始化不写（Variables 拦截置位）
+        bool addrDeadInit = false;         // 初值从未被观察即被整体覆盖：不触发逃逸拷贝（Variables 死活分析回填）
         bool unique = false;                 // unique *名 声明（第 4 篇移动语义标记）
         bool unsafe = false;                 // unsafe *名 声明（第 8 篇手动管理标记）
         bool weak = false;                   // weak *名 弱引用声明（第 8 篇）

@@ -74,7 +74,7 @@ namespace rp::cli {
 
         void Emitter::emitVarStmtByIndex(int vi) {
             const VarStmt& st = pf->variables[(size_t)vi];
-            if (st.addrAliased) return;  // address(...) 别名绑定不写初值：与目标同格，写入地址记号会覆盖目标当前值
+            if (st.addrAliased || st.addrDeadInit) return;  // 别名绑定不写初值（与目标同格）；死初值从未被观察，不落格
             const auto stmtValue = [&]() -> std::string {
                 if (st.clearValue) return noneVal();
                 switch (st.valueKind) {

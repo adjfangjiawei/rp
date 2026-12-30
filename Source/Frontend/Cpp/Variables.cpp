@@ -1364,6 +1364,312 @@ namespace rp::modules {
                 const int t = addrTargetOf(vs.exprIndex);
                 if (t >= 0) { vs.addrBind = true; vs.addrTargetExpr = t; }
             }
+
+            // ---- 初值死活（第 8 篇逃逸口径）----
+            // 初值在任何观察之前已被无条件整体覆盖的，不触发逃逸拷贝：
+            // 字面量包装与临时目标一律不落逃逸格：拦截点不接管、按普通变量处理，初值不落格、不计格宽。
+            // 观察 = 读（含下标写、箭头写回等读改写）、用户调用（可能读全局/捕获）、delete/bind；
+            // 只认同一函数体（或同一顶层块）内的语句序事件，条件分支内出现覆盖即保守判活。
+            {
+                std::vector<std::pair<int, int>> funcBodies;
+                for (const FunctionDecl& fn : pf.functions)
+                    if (fn.bodyBegin >= 0 && fn.bodyEnd > fn.bodyBegin) funcBodies.emplace_back(fn.bodyBegin, fn.bodyEnd);
+                for (int vi = 0; vi < (int)pf.variables.size(); ++vi) {
+                    VarStmt& vs = pf.variables[(size_t)vi];
+                    if (!vs.addrBind || vs.lhsParts.size() != 1) continue;
+                    const std::string nm = effName(vs);
+                    const int enc = vs.enclosingFunc;
+                    if (nm.empty()) continue;
+                    if (enc < 0) {
+                        bool crossTouch = false;
+                        for (int vj = 0; vj < (int)pf.variables.size() && !crossTouch; ++vj) {
+                            if (vj == vi) continue;
+                            const VarStmt& w = pf.variables[(size_t)vj];
+                            if (effName(w) != nm) continue;
+                            if (w.enclosingFunc >= 0) {
+                                if (w.form == VarForm::Assign || w.form == VarForm::GlobalAssign ||
+                                    w.form == VarForm::ExternAssign) crossTouch = true;
+                            } else if (w.blockId != vs.blockId || w.segment != vs.segment) crossTouch = true;
+                        }
+                        if (crossTouch) continue;
+                    }
+                    const std::function<bool(int, std::set<int>&)> exprReads =
+                        [&](int idx, std::set<int>& seen) -> bool {
+                        if (idx < 0 || idx >= (int)pf.exprs.size() || !seen.insert(idx).second) return false;
+                        const Expr& e = pf.exprs[(size_t)idx];
+                        if (e.kind == ExprKind::Assign) {
+                            if (e.b >= 0 && exprReads(e.b, seen)) return true;
+                            if (e.a >= 0) {
+                                const Expr& t = pf.exprs[(size_t)e.a];
+                                if (t.kind == ExprKind::Name && t.parts.size() == 1 && t.parts[0] == nm) return false;
+                                if (rootNameOf(e.a) == nm) return true;
+                                return exprReads(e.a, seen);
+                            }
+                            return false;
+                        }
+                        if (e.kind == ExprKind::ArrowSeg && rootNameOf(e.a) == nm) return true;
+                        if (e.kind == ExprKind::Call && e.callSite >= 0) return true;
+                        if ((e.kind == ExprKind::Name || e.kind == ExprKind::DotIndex) && rootNameOf(idx) == nm) return true;
+                        if (e.a >= 0 && exprReads(e.a, seen)) return true;
+                        if (e.b >= 0 && exprReads(e.b, seen)) return true;
+                        for (int ai : e.args) if (exprReads(ai, seen)) return true;
+                        return false;
+                    };
+                    // 语句序扫描：返回 0 无事件 / 1 观察（判活）/ 2 无条件整体覆盖（判死）
+                    const std::function<int(int, bool, std::set<int>&)> scanExpr =
+                        [&](int idx, bool cond, std::set<int>& seen) -> int {
+                        if (idx < 0 || idx >= (int)pf.exprs.size() || !seen.insert(idx).second) return 0;
+                        const Expr& e = pf.exprs[(size_t)idx];
+                        if (e.kind == ExprKind::Assign) {
+                            if (e.b >= 0) { const int d = scanExpr(e.b, cond, seen); if (d) return d; }
+                            if (e.a >= 0) {
+                                const Expr& t = pf.exprs[(size_t)e.a];
+                                if (t.kind == ExprKind::Name && t.parts.size() == 1 && t.parts[0] == nm)
+                                    return cond ? 1 : 2;
+                                if (rootNameOf(e.a) == nm) return 1;
+                                return scanExpr(e.a, cond, seen);
+                            }
+                            return 0;
+                        }
+                        if (e.kind == ExprKind::ArrowSeg && rootNameOf(e.a) == nm) return 1;
+                        if ((e.kind == ExprKind::Name || e.kind == ExprKind::DotIndex) && rootNameOf(idx) == nm) return 1;
+                        if (e.a >= 0) { const int d = scanExpr(e.a, cond, seen); if (d) return d; }
+                        if (e.b >= 0) { const int d = scanExpr(e.b, cond, seen); if (d) return d; }
+                        for (int ai : e.args) { const int d = scanExpr(ai, cond, seen); if (d) return d; }
+                        if (e.kind == ExprKind::Call && e.callSite >= 0) return 1;
+                        return 0;
+                    };
+                    bool started = false;
+                    int decision = 0;
+                    const std::function<void(int, int, bool)> walkRange =
+                        [&](int begin, int end, bool cond) {
+                        int i = begin;
+                        while (i < end && decision == 0 && i >= 0 && i < (int)pf.stmts.size()) {
+                            bool jumped = false;
+                            for (const auto& fb : funcBodies) {
+                                if (enc >= 0 && pf.functions[(size_t)enc].bodyBegin == fb.first) continue;
+                                if (i >= fb.first && i < fb.second) { i = fb.second; jumped = true; break; }
+                            }
+                            if (jumped) continue;
+                            const Stmt& s = pf.stmts[(size_t)i];
+                            if (s.enclosingFunc != enc) { ++i; continue; }
+                            const bool sameScope = enc >= 0 || (s.blockId == vs.blockId && s.segment == vs.segment);
+                            const auto noteExpr = [&](int eidx) {
+                                if (!started || decision != 0 || eidx < 0) return;
+                                std::set<int> seen;
+                                const int d = scanExpr(eidx, cond, seen);
+                                if (d == 1) decision = 1;
+                                else if (d == 2) decision = 2;
+                            };
+                            switch (s.kind) {
+                                case StmtKind::VarDeclStmt:
+                                case StmtKind::UniqueStmt: {
+                                    if (sameScope && s.varIndex == vi) {
+                                        started = true;
+                                    } else if (started && sameScope && s.varIndex >= 0 &&
+                                               s.varIndex < (int)pf.variables.size()) {
+                                        const VarStmt& w = pf.variables[(size_t)s.varIndex];
+                                        bool rhsRead = false;
+                                        if (w.valueKind == VarValueKind::Expr && w.exprIndex >= 0) {
+                                            std::set<int> seen; rhsRead = exprReads(w.exprIndex, seen);
+                                        } else if (w.valueKind == VarValueKind::Ref && !w.valueParts.empty() &&
+                                                   w.valueParts[0] == nm) rhsRead = true;
+                                        if (rhsRead) decision = 1;
+                                        else if (s.kind == StmtKind::UniqueStmt && effName(w) == nm) decision = 1;
+                                        else if (effName(w) == nm && w.lhsParts.size() <= 1) {
+                                            if (w.form == VarForm::Assign || w.form == VarForm::GlobalAssign ||
+                                                w.form == VarForm::ExternAssign)
+                                                decision = cond ? 1 : 2;
+                                            else decision = 1;
+                                        } else if (w.lhsParts.size() > 1 && w.lhsParts[0] == nm) decision = 1;
+                                    }
+                                    ++i;
+                                    break;
+                                }
+                                case StmtKind::IfStmt: {
+                                    if (sameScope) noteExpr(s.cond);
+                                    if (decision == 0 && started) {
+                                        if (s.initBegin >= 0 && s.initEnd > s.initBegin) walkRange(s.initBegin, s.initEnd, cond);
+                                        if (decision == 0 && s.thenBegin >= 0 && s.thenEnd > s.thenBegin) walkRange(s.thenBegin, s.thenEnd, true);
+                                        if (decision == 0 && s.elseBegin >= 0 && s.elseEnd > s.elseBegin) walkRange(s.elseBegin, s.elseEnd, true);
+                                    }
+                                    i = stmtSpanEnd(pf.stmts, i);
+                                    break;
+                                }
+                                case StmtKind::WhileStmt: {
+                                    if (sameScope) {
+                                        noteExpr(s.cond);
+                                        for (int re : s.rangeEnds) noteExpr(re);
+                                        if (started && decision == 0 && s.rangeVarExpr >= 0 &&
+                                            rootNameOf(s.rangeVarExpr) == nm) decision = 1;
+                                    }
+                                    if (decision == 0 && started) {
+                                        if (s.initBegin >= 0 && s.initEnd > s.initBegin) walkRange(s.initBegin, s.initEnd, cond);
+                                        if (decision == 0 && s.thenBegin >= 0 && s.thenEnd > s.thenBegin) walkRange(s.thenBegin, s.thenEnd, true);
+                                    }
+                                    i = stmtSpanEnd(pf.stmts, i);
+                                    break;
+                                }
+                                case StmtKind::SwitchStmt: {
+                                    if (sameScope) {
+                                        noteExpr(s.expr);
+                                        for (const auto& cs : s.cases) for (int ce : cs.exprs) noteExpr(ce);
+                                    }
+                                    if (decision == 0 && started) {
+                                        for (const auto& cs : s.cases) {
+                                            if (cs.begin >= 0 && cs.end > cs.begin) walkRange(cs.begin, cs.end, true);
+                                            if (decision != 0) break;
+                                        }
+                                    }
+                                    i = stmtSpanEnd(pf.stmts, i);
+                                    break;
+                                }
+                                case StmtKind::DeleteStmt: {
+                                    if (started && sameScope && s.deleteName == nm) decision = 1;
+                                    ++i;
+                                    break;
+                                }
+                                case StmtKind::BindStmt: {
+                                    if (sameScope) noteExpr(s.expr);
+                                    if (started && sameScope && s.bindName == nm) decision = 1;
+                                    ++i;
+                                    break;
+                                }
+                                case StmtKind::DestructureStmt: {
+                                    if (sameScope) noteExpr(s.expr);
+                                    if (started && sameScope && decision == 0) {
+                                        for (int ni : s.destructureNames) {
+                                            if (rootNameOf(ni) == nm) { decision = cond ? 1 : 2; break; }
+                                        }
+                                    }
+                                    ++i;
+                                    break;
+                                }
+                                default: {
+                                    if (sameScope) noteExpr(s.expr);
+                                    ++i;
+                                    break;
+                                }
+                            }
+                        }
+                    };
+                    if (enc >= 0) {
+                        const FunctionDecl& fn = pf.functions[(size_t)enc];
+                        if (fn.bodyBegin >= 0 && fn.bodyEnd > fn.bodyBegin)
+                            walkRange(fn.bodyBegin, fn.bodyEnd, false);
+                    } else {
+                        // 顶层（文件顶层不生成 VarDeclStmt）：变量记录与语句按源码位置合并成事件序；
+                        // 分支体内的事件按条件事件处理（覆盖只记观察，保守判活）
+                        std::vector<char> stmtCond(pf.stmts.size(), 0);
+                        const auto markRange = [&](int b, int e) {
+                            for (int i = b; i < e && i >= 0 && i < (int)pf.stmts.size(); ++i) stmtCond[(size_t)i] = 1;
+                        };
+                        for (int i = 0; i < (int)pf.stmts.size(); ++i) {
+                            const Stmt& s = pf.stmts[(size_t)i];
+                            if (s.enclosingFunc >= 0) continue;
+                            if (s.kind == StmtKind::IfStmt) {
+                                if (s.thenBegin >= 0) markRange(s.thenBegin, s.thenEnd);
+                                if (s.elseBegin >= 0) markRange(s.elseBegin, stmtSpanEnd(pf.stmts, s.elseBegin));
+                            } else if (s.kind == StmtKind::WhileStmt) {
+                                if (s.thenBegin >= 0) markRange(s.thenBegin, s.thenEnd);
+                            } else if (s.kind == StmtKind::SwitchStmt) {
+                                for (const auto& cs : s.cases) markRange(cs.begin, cs.end);
+                            }
+                        }
+                        std::vector<int> varStmtIdx(pf.variables.size(), -1);
+                        for (int i = 0; i < (int)pf.stmts.size(); ++i) {
+                            const Stmt& s = pf.stmts[(size_t)i];
+                            if ((s.kind == StmtKind::VarDeclStmt || s.kind == StmtKind::UniqueStmt) &&
+                                s.varIndex >= 0 && s.varIndex < (int)varStmtIdx.size())
+                                varStmtIdx[(size_t)s.varIndex] = i;
+                        }
+                        struct TopEv { int line, col, ord, varIdx, stmtIdx; };
+                        std::vector<TopEv> evs;
+                        for (int wi = 0; wi < (int)pf.variables.size(); ++wi) {
+                            const VarStmt& w = pf.variables[(size_t)wi];
+                            if (w.enclosingFunc >= 0 || w.blockId != vs.blockId || w.segment != vs.segment) continue;
+                            evs.push_back({w.location.line, w.location.col, wi, wi, -1});
+                        }
+                        for (int i = 0; i < (int)pf.stmts.size(); ++i) {
+                            const Stmt& s = pf.stmts[(size_t)i];
+                            if (s.enclosingFunc >= 0 || s.blockId != vs.blockId || s.segment != vs.segment) continue;
+                            if (s.kind == StmtKind::VarDeclStmt || s.kind == StmtKind::UniqueStmt) continue;
+                            evs.push_back({s.location.line, s.location.col, 1000000 + i, -1, i});
+                        }
+                        std::stable_sort(evs.begin(), evs.end(), [](const TopEv& a, const TopEv& b) {
+                            if (a.line != b.line) return a.line < b.line;
+                            if (a.col != b.col) return a.col < b.col;
+                            return a.ord < b.ord;
+                        });
+                        for (const TopEv& ev : evs) {
+                            if (decision != 0) break;
+                            if (ev.varIdx >= 0) {
+                                const VarStmt& w = pf.variables[(size_t)ev.varIdx];
+                                const int wst = varStmtIdx[(size_t)ev.varIdx];
+                                const bool cond = wst >= 0 && stmtCond[(size_t)wst] != 0;
+                                if (ev.varIdx == vi) { started = true; continue; }
+                                if (!started) continue;
+                                bool rhsRead = false;
+                                if (w.valueKind == VarValueKind::Expr && w.exprIndex >= 0) {
+                                    std::set<int> seen; rhsRead = exprReads(w.exprIndex, seen);
+                                } else if (w.valueKind == VarValueKind::Ref && !w.valueParts.empty() &&
+                                           w.valueParts[0] == nm) rhsRead = true;
+                                if (rhsRead) { decision = 1; break; }
+                                if (effName(w) != nm) continue;
+                                if (w.unique) { decision = 1; break; }
+                                if (w.lhsParts.size() <= 1) {
+                                    if (w.form == VarForm::Assign || w.form == VarForm::GlobalAssign ||
+                                        w.form == VarForm::ExternAssign)
+                                        decision = cond ? 1 : 2;
+                                    else decision = 1;
+                                } else decision = 1;
+                            } else {
+                                if (!started) continue;
+                                const Stmt& s = pf.stmts[(size_t)ev.stmtIdx];
+                                const bool cond = stmtCond[(size_t)ev.stmtIdx] != 0;
+                                const auto noteExpr2 = [&](int eidx, bool c) {
+                                    if (decision != 0 || eidx < 0) return;
+                                    std::set<int> seen;
+                                    const int d = scanExpr(eidx, c, seen);
+                                    if (d == 1) decision = 1;
+                                    else if (d == 2) decision = 2;
+                                };
+                                switch (s.kind) {
+                                    case StmtKind::IfStmt: noteExpr2(s.cond, cond); break;
+                                    case StmtKind::WhileStmt:
+                                        noteExpr2(s.cond, cond);
+                                        for (int re : s.rangeEnds) noteExpr2(re, cond);
+                                        if (decision == 0 && s.rangeVarExpr >= 0 && rootNameOf(s.rangeVarExpr) == nm)
+                                            decision = 1;
+                                        break;
+                                    case StmtKind::SwitchStmt:
+                                        noteExpr2(s.expr, cond);
+                                        for (const auto& cs : s.cases)
+                                            for (int ce : cs.exprs) noteExpr2(ce, cond);
+                                        break;
+                                    case StmtKind::DeleteStmt:
+                                        if (s.deleteName == nm) decision = 1;
+                                        break;
+                                    case StmtKind::BindStmt:
+                                        noteExpr2(s.expr, cond);
+                                        if (decision == 0 && s.bindName == nm) decision = 1;
+                                        break;
+                                    case StmtKind::DestructureStmt:
+                                        noteExpr2(s.expr, cond);
+                                        if (decision == 0) {
+                                            for (int ni : s.destructureNames)
+                                                if (rootNameOf(ni) == nm) { decision = cond ? 1 : 2; break; }
+                                        }
+                                        break;
+                                    case StmtKind::ReturnStmt: decision = 1; break;
+                                    default: noteExpr2(s.expr, cond); break;
+                                }
+                            }
+                        }
+                    }
+                    vs.addrDeadInit = (decision == 2);
+                }
+            }
         };
 
         // ---- 主遍：按执行处理序逐文件、逐块处理块顶层语句与函数定义点快照 ----

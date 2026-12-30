@@ -517,6 +517,9 @@ namespace rp::cli {
                                         litB = te.parts[0] == "bytes" ? 1 : 0; litT = ae.textValue;
                                     }
                                 }
+                                // 初值已死（包装/临时目标）：不记格、不计格宽，只看其后活下来的赋值；
+                                // 直接字面量/变量目标仍按原口径登记（池格/源格事实）
+                                if (vs.addrDeadInit && te.kind != ExprKind::Literal) break;
                                 if (litB < 0 && !vs.addrAliased && te.kind == ExprKind::Call && te.parts.size() == 1 &&
                                     (te.parts[0] == "bytes" || te.parts[0] == "str") && te.args.size() == 1) {
                                     // 包装临时目标的实参长度编译期已知（bytes(s)/str(s)）：逃逸成自身格，格宽按已知长度定型
@@ -1238,7 +1241,8 @@ namespace rp::cli {
                 const auto tit = scanTouched.find(key);
                 if (tit == scanTouched.end() || tit->second.size() != 1) return ci;
                 if (scanTaintedFuncs.count(*tit->second.begin())) return ci;
-                if (a.bytesLenVaries && ci.kind == CellKind::Bytes && scanLenUncertainRead.count(key)) {
+                if (a.bytesLenVaries && ci.kind == CellKind::Bytes && scanLenUncertainRead.count(key) &&
+                    key.find("rpS$") == std::string::npos) {  // 池格（rpS$）恒内联：字面量存储单元不回退描述符
                     // 变长 bytes 且有读点长度不定：内联格无长度元数据，回退描述符格带运行时长度
                     return infoForType("bytes");
                 }
