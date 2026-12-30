@@ -674,6 +674,9 @@ namespace rp::cli {
             // ---- 调用原生层：单类型签名走原生参数/输出传递，其余回退动态 ABI ----
             TVal emitForeignDefaultT(int targetFile, int exprIdx);
             TVal emitCallT(const Expr& e, int eidx, std::vector<std::string>* outPtrs);
+            TVal emitConversionCallT(const Expr& e, const std::string& canon);
+            TVal emitBuiltinCallT(const Expr& e, const std::string& last);
+            TVal emitUserCallT(const Expr& e, int eidx, std::vector<std::string>* outPtrs);
             std::string emitCall(const Expr& e, int eidx, std::vector<std::string>* outPtrs);
             void emitVarStmtByIndex(int vi);
             void detachFreshForCellLoad(const std::string& v);
