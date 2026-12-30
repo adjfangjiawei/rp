@@ -180,6 +180,7 @@ namespace rp::cli {
             const System* sys = nullptr;
             const ParsedFile* pf = nullptr;   // 当前表达式归属文件（默认值切换用）
             int fileId = -1;
+            int curEnc = -1;   // 当前发射的函数下标（-1=顶层帧）；emitStmtRange 跳过异函数语句（嵌套函数体不内联执行）
             std::string ir;                   // 函数定义正文
             std::string pending;              // 字面量全局/单元/跨文件声明（模块级，发射中增补）
             int counter = 0;

@@ -25,6 +25,7 @@ namespace rp::cli {
             // 直接子节点迭代：嵌套语句由父语句发射负责，扁平逐个访问随深度指数重复（stmtDone 守卫仍保留）
             for (int i = b; i < e && i < (int)pf->stmts.size();) {
                 const int nx = rp::modules::stmtSpanEnd(pf->stmts, i);
+                if (pf->stmts[(size_t)i].enclosingFunc != curEnc) { i = nx > i ? nx : i + 1; continue; }  // 嵌套函数体语句：只在本函数被调时发射
                 if (!(i < (int)stmtDone.size() && stmtDone[(size_t)i])) {
                     if (i < (int)stmtDone.size()) stmtDone[(size_t)i] = 1;
                     emitStmt(pf->stmts[(size_t)i]);
@@ -36,6 +37,7 @@ namespace rp::cli {
         // 函数入口布格：输出参数格直接用入参 ptr，输入参数与局部一律新建格并清零
         void beginFunc(Emitter& em, int encFunc, const FunctionDecl* fn) {
             if (em.pf) em.stmtDone.assign(em.pf->stmts.size(), 0);
+            em.curEnc = encFunc;
             em.counter = 0;
             em.labelCtr = 0;
             em.retLabel = fn ? em.freshLabel() + "R" : std::string();
