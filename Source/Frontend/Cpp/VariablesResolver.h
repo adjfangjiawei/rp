@@ -120,6 +120,24 @@ namespace rp::modules {
             Face faceFiltered(const std::string& scope, const std::string& member, bool& tainted);
             void applyFace(const std::string& dest, const Face& face, const Location& applyVia);
             void checkFuncVarDeps();
+            using BlockBoundMap = std::unordered_map<int, std::unordered_map<std::string, BlockBoundEntry>>;
+            struct TopFileCtx {
+                ParsedFile& pf;
+                ResolvedFile& file;
+                int fid;
+                BlockBoundMap& blockBound;
+                std::unordered_set<std::string>& topModuleNames;
+                int& topNextSlot;
+            };
+            std::pair<CellRef, int> topLookup(TopFileCtx& tc, int blockId, const std::string& scope, const std::string& name, bool exported, const Location& loc);
+            void declareTrueGlobal(TopFileCtx& tc, VarStmt& stmt, const std::string& scope, const std::string& importFrom, bool byGlobalKeyword);
+            std::function<bool(const std::string&, const Location&, CellRef&, int&, bool&)> makeTopOuter(TopFileCtx& tc, const std::string& seg, int blockId);
+            BindCtx makeTopCtx(TopFileCtx& tc, NameStateMap& env, const std::string& seg, int blockId, int mode);
+            void bindOneTopVar(TopFileCtx& tc, VarStmt& stmt, int stmtIdx, NameStateMap& env, int mode, bool initCtx);
+            void recordTopShadows(TopFileCtx& tc, Stmt& owner, int b, int e2, const std::string& seg, int blockId, const std::string& prefix);
+            void walkTopOne(TopFileCtx& tc, int sidx, NameStateMap& env, int mode, bool initCtx);
+            void walkTopList(TopFileCtx& tc, int b, int e2, NameStateMap& env, int mode, bool initCtx);
+            bool findEnclosingLocalImpl(int fid, int fromFunc, const std::string& name, const Location& defLoc, VarBinding& kindOut, int& slotOut, int& ownerOut);
         };
 
     }  // namespace variables
