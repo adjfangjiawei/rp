@@ -624,30 +624,7 @@ namespace rp::cli {
             if (len.empty()) len = "0";  // 末路兜底：len 执法已保证读出点编译期可知
             sv.lenVal = len;
             if (sv.aux == 2) {
-                Comp comp;
-                if (compOf(ptr, comp)) {
-                    nativeStrDecrefOld(ptr);
-                    std::string need = len;
-                    if (target.nulTerm) { need = fresh(); line(need + " = add i64 " + len + ", 1"); }
-                    const std::string buf = emitAcquireBuf(comp, need);
-                    const std::string nz = fresh(), Lmv = freshLabel(), Lend = freshLabel();
-                    line(nz + " = icmp ne i64 " + len + ", 0");
-                    brIf(nz, Lmv, Lend);
-                    block(Lmv);
-                    line("call ptr @memmove(ptr " + buf + ", ptr " + p + ", i64 " + len + ")");
-                    br(Lend);
-                    block(Lend);
-                    if (target.nulTerm) {
-                        const std::string zp = fresh();
-                        line(zp + " = getelementptr inbounds i8, ptr " + buf + ", i64 " + len);
-                        line("store i8 0, ptr " + zp);
-                    }
-                    TVal nv = makeStrFromParts(buf, len, 2);
-                    line("store %rp.Str " + nv.v + ", ptr " + ptr);
-                    cellProv[ptr] = 2;
-                    setCellLen(ptr, len, valExpr);
-                    return nv;
-                }
+                // 自有存储源按堆副本落格（伴随缓冲已删）
                 TVal copiedAux2 = heapCopyStringNative(sv);
                 nativeStrDecrefOld(ptr);
                 line("store %rp.Str " + copiedAux2.v + ", ptr " + ptr);
@@ -686,30 +663,6 @@ namespace rp::cli {
             if ((sv.aux == -1 && !sv.isDyn()) || (sv.aux == 0 && target.nulTerm)) {
                 // 借入源：目标有 companion 时拷入自有存储，否则按堆副本存（逃逸）；
                 // 目标需要末尾 \0 时字面量借入无尾随空间（只读字面量区会越界），同样走拷贝
-                Comp comp;
-                if (compOf(ptr, comp)) {
-                    nativeStrDecrefOld(ptr);
-                    std::string need = len;
-                    if (target.nulTerm) { need = fresh(); line(need + " = add i64 " + len + ", 1"); }
-                    const std::string buf = emitAcquireBuf(comp, need);
-                    const std::string nz = fresh(), Lmv = freshLabel(), LmvEnd = freshLabel();
-                    line(nz + " = icmp ne i64 " + len + ", 0");
-                    brIf(nz, Lmv, LmvEnd);
-                    block(Lmv);
-                    line("call ptr @memmove(ptr " + buf + ", ptr " + p + ", i64 " + len + ")");
-                    br(LmvEnd);
-                    block(LmvEnd);
-                    if (target.nulTerm) {
-                        const std::string zp = fresh();
-                        line(zp + " = getelementptr inbounds i8, ptr " + buf + ", i64 " + len);
-                        line("store i8 0, ptr " + zp);
-                    }
-                    TVal nv = makeStrFromParts(buf, len, 2);
-                    line("store %rp.Str " + nv.v + ", ptr " + ptr);
-                    cellProv[ptr] = 2;
-                    setCellLen(ptr, len, valExpr);
-                    return nv;
-                }
                 TVal copiedB = heapCopyStringNative(sv);
                 nativeStrDecrefOld(ptr);
                 line("store %rp.Str " + copiedB.v + ", ptr " + ptr);
@@ -717,36 +670,18 @@ namespace rp::cli {
                 setCellLen(ptr, len, valExpr);
                 return copiedB;
             }
-            // Dyn 运行期 kind 分派（字段2：1 堆 / 2 自有存储 / 其它静态）：2 拷贝入缓冲或转堆，
-            // 1 增引用直存，其余直存；汇合后格事实失效
+            // Dyn 运行期 kind 分派（字段2：1 堆引用 / 2 自有存储 / 其它）：2 转堆副本，1 增引用直存，其余直存
             const std::string k = dynField(sv.v, 2);
-            Comp comp;
-            const bool hasComp = compOf(ptr, comp);
             std::string res;
-            int resAux = -1;
-            if (hasComp) {
+            int resAux = 1;
+            {
                 const std::string c2 = fresh();
                 line(c2 + " = icmp eq i64 " + k + ", 2");
                 const std::string Lcp = freshLabel(), Lplain = freshLabel(), Ldone = freshLabel();
                 brIf(c2, Lcp, Lplain);
                 block(Lcp);
+                TVal copiedK2 = heapCopyStringNative(sv);
                 nativeStrDecrefOld(ptr);
-                std::string need = len;
-                if (target.nulTerm) { need = fresh(); line(need + " = add i64 " + len + ", 1"); }
-                const std::string buf = emitAcquireBuf(comp, need);
-                const std::string nz = fresh(), Lmv = freshLabel(), LmvEnd = freshLabel();
-                line(nz + " = icmp ne i64 " + len + ", 0");
-                brIf(nz, Lmv, LmvEnd);
-                block(Lmv);
-                line("call ptr @memmove(ptr " + buf + ", ptr " + p + ", i64 " + len + ")");
-                br(LmvEnd);
-                block(LmvEnd);
-                if (target.nulTerm) {
-                    const std::string zp = fresh();
-                    line(zp + " = getelementptr inbounds i8, ptr " + buf + ", i64 " + len);
-                    line("store i8 0, ptr " + zp);
-                }
-                TVal nv = makeStrFromParts(buf, len, 2);
                 const std::string predCp = curBlock;
                 br(Ldone);
                 block(Lplain);
@@ -763,20 +698,7 @@ namespace rp::cli {
                 br(Ldone);
                 block(Ldone);
                 res = fresh();
-                line(res + " = phi %rp.Str [ " + nv.v + ", %" + predCp + " ], [ " + sv.v + ", %" + predPlain + " ]");
-                resAux = -1;
-            } else {
-                const std::string c1 = fresh();
-                line(c1 + " = icmp eq i64 " + k + ", 1");
-                const std::string Linc = freshLabel(), LincDone = freshLabel();
-                brIf(c1, Linc, LincDone);
-                block(Linc);
-                nativeStrIncrefPtr(p);
-                br(LincDone);
-                block(LincDone);
-                nativeStrDecrefOld(ptr);
-                res = sv.v;
-                resAux = 1;
+                line(res + " = phi %rp.Str [ " + copiedK2.v + ", %" + predCp + " ], [ " + sv.v + ", %" + predPlain + " ]");
             }
             line("store %rp.Str " + res + ", ptr " + ptr);
             cellProv.erase(ptr);
@@ -894,96 +816,6 @@ namespace rp::cli {
 
         void Emitter::emitStrDecrefSlot(const std::string& ptr) { emitStrDecrefVal(loadFrom(ptr)); }
 
-        void Emitter::ensureCompanionFor(const std::string& sym) {
-            const bool owned = ownCellSyms.count(sym) != 0;
-            if (declaredSyms.insert(sym + "$sb").second)
-                pending += "@" + sym + "$sb = " + (owned ? "global ptr null, align 8\n" : "external global ptr\n");
-            if (declaredSyms.insert(sym + "$sc").second)
-                pending += "@" + sym + "$sc = " + (owned ? "global i64 0, align 8\n" : "external global i64\n");
-            // 不再有静态 arena：全局 companion 缓冲的取得见 emitAcquireBuf（malloc）。
-        }
-
-        bool Emitter::compOf(const std::string& ptr, Comp& c) {
-            if (ptr.size() >= 5 && ptr[0] == '%' && ptr[1] == 'c' && ptr.find('_') != std::string::npos) {
-                // 捕获格的伴随缓冲经额外参数传入：buf/cap 格指针同式命名
-                const size_t us = ptr.find('_', 2);
-                const std::string tail = ptr.substr(us + 1);
-                const std::string digits = (!tail.empty() && (tail.back() == 'b' || tail.back() == 'c'))
-                    ? tail.substr(0, tail.size() - 1) : tail;
-                const std::string head = ptr.substr(2, us - 2);
-                const auto allDig = [](const std::string& t) {
-                    return !t.empty() && t.find_first_not_of("0123456789") == std::string::npos;
-                };
-                if (allDig(head) && allDig(digits)) {
-                    c = Comp{ptr + "b", ptr + "c", false};
-                    if (!digits.empty() && (digits.back() == 'b' || digits.back() == 'c')) {}
-                    return true;
-                }
-            }
-            if (!ptr.empty() && ptr[0] == '@') {
-                const std::string sym = ptr.substr(1);
-                ensureCompanionFor(sym);
-                c = Comp{"@" + sym + "$sb", "@" + sym + "$sc", false};
-                return true;
-            }
-            if (ptr.size() >= 3 && ptr[0] == '%' && ptr[1] == 's') {
-                bool digits = true;
-                for (size_t i = 2; i < ptr.size(); ++i) if (ptr[i] < '0' || ptr[i] > '9') digits = false;
-                if (digits) {
-                    const int idx = std::stoi(ptr.substr(2));
-                    if (idx >= 0 && idx < (int)compBufPtr.size() && !compBufPtr[(size_t)idx].empty()) {
-                        c = Comp{compBufPtr[(size_t)idx], compCapPtr[(size_t)idx], true};
-                        return true;
-                    }
-                }
-            }
-            return false;
-        }
-
-        std::string Emitter::emitAcquireBuf(const Comp& c, const std::string& need) {
-            const std::string cap = fresh(), tight = fresh();
-            const std::string Lgrow = freshLabel(), Luse = freshLabel(), Ljoin = freshLabel();
-            line(cap + " = load i64, ptr " + c.cap);
-            line(tight + " = icmp ugt i64 " + need + ", " + cap);
-            brIf(tight, Lgrow, Luse);
-            block(Lgrow);
-            const std::string cap2 = fresh(), gt = fresh(), nc0 = fresh(), small = fresh(), ncap = fresh();
-            line(cap2 + " = mul i64 " + cap + ", 2");
-            line(gt + " = icmp ugt i64 " + need + ", " + cap2);
-            line(nc0 + " = select i1 " + gt + ", i64 " + need + ", i64 " + cap2);
-            line(small + " = icmp ult i64 " + nc0 + ", 16");
-            line(ncap + " = select i1 " + small + ", i64 16, i64 " + nc0);
-            const std::string nb = fresh();
-            std::string growPred = Lgrow;
-            if (c.local) {
-                line(nb + " = alloca i8, i64 " + ncap);
-            } else {
-                // 全局普通变量的 companion 缓冲：长度编译期不可决定的全局字符串没有定长格可用，
-                // 缓冲以 malloc 取得（旧缓冲不回收，与此前 arena 行为同：增长时旧块泄漏至程序结束）
-                line(nb + " = call ptr @malloc(i64 " + ncap + ")");
-            }
-            line("store i64 " + ncap + ", ptr " + c.cap);
-            line("store ptr " + nb + ", ptr " + c.buf);
-            br(Ljoin);
-            block(Luse);
-            const std::string ob = fresh();
-            line(ob + " = load ptr, ptr " + c.buf);
-            br(Ljoin);
-            block(Ljoin);
-            const std::string res = fresh();
-            line(res + " = phi ptr [ " + nb + ", %" + growPred + " ], [ " + ob + ", %" + Luse + " ]");
-            return res;
-        }
-
-        std::string Emitter::emitStrBufValue(const std::string& buf, const std::string& len) {
-            const std::string t0 = fresh(), t1 = fresh(), t2 = fresh(), t3 = fresh();
-            line(t0 + " = insertvalue %rp.Value zeroinitializer, i64 5, 0");
-            line(t1 + " = insertvalue %rp.Value " + t0 + ", i64 2, 2");
-            line(t2 + " = insertvalue %rp.Value " + t1 + ", ptr " + buf + ", 4");
-            line(t3 + " = insertvalue %rp.Value " + t2 + ", i64 " + len + ", 5");
-            return t3;
-        }
-
         std::string Emitter::emitStrEscapeCopy(const std::string& v) {
             const std::string tg = fresh(), f2 = fresh(), c5 = fresh(), c2 = fresh(), cor = fresh();
             const std::string Ldo = freshLabel(), Ldone = freshLabel();
@@ -1004,7 +836,7 @@ namespace rp::cli {
             return res;
         }
 
-        void Emitter::storeTo(const std::string& ptr, const std::string& val, bool needCopy, int valExpr, bool noStrRef, bool compOk) {
+        void Emitter::storeTo(const std::string& ptr, const std::string& val, bool needCopy, int valExpr, bool noStrRef) {
             // 原生格（静态单类型）：动态值转换后按原生类型存储（值语义副本规则同动态格）
             {
                 CellInfo tinfo = infoForPtr(ptr);
@@ -1091,48 +923,8 @@ namespace rp::cli {
                     v = callRt("deepcopy", "%rp.Value " + val);
                     copied = true;
                 }
-                // 带自有存储的字符串值（字段 2==2）落有存储的普通格：字符写入目标自己的
-                // 存储区（扩容感知），结果仍标记字段 2==2；其余值走既有增减引用路径。
-                // 增引用（仅普通路径）先于减旧值，别名自赋值安全。
-                Comp comp;
-                const bool compTried = compOk && !noStrRef && !copied && mayStr(valExpr) && compOf(ptr, comp);
-                if (compTried) {
-                    const std::string tg = fresh(), f2 = fresh(), srcp = fresh(), len = fresh();
-                    const std::string c5 = fresh(), c2 = fresh(), cor = fresh();
-                    const std::string Lcp = freshLabel(), Lplain = freshLabel(), Ldone = freshLabel();
-                    line(tg + " = extractvalue %rp.Value " + v + ", 0");
-                    line(f2 + " = extractvalue %rp.Value " + v + ", 2");
-                    line(srcp + " = extractvalue %rp.Value " + v + ", 4");
-                    line(len + " = extractvalue %rp.Value " + v + ", 5");
-                    line(c5 + " = icmp eq i64 " + tg + ", 5");
-                    line(c2 + " = icmp eq i64 " + f2 + ", 2");
-                    line(cor + " = and i1 " + c5 + ", " + c2);
-                    brIf(cor, Lcp, Lplain);
-                    block(Lplain);
-                    if (strRef) {
-                        if (!copied && !freshTmp && !neverOwn) emitStrIncref(val);
-                        if (!neverOwn) emitStrDecrefSlot(ptr);
-                    }
-                    const std::string predPlain = curBlock;
-                    br(Ldone);
-                    block(Lcp);
-                    if (!neverOwn) emitStrDecrefSlot(ptr);
-                    const std::string buf = emitAcquireBuf(comp, len);
-                    const std::string nz = fresh(), Lmv = freshLabel(), LmvEnd = freshLabel();
-                    line(nz + " = icmp ne i64 " + len + ", 0");
-                    brIf(nz, Lmv, LmvEnd);
-                    block(Lmv);
-                    line("call ptr @memmove(ptr " + buf + ", ptr " + srcp + ", i64 " + len + ")");
-                    br(LmvEnd);
-                    block(LmvEnd);
-                    const std::string nv = emitStrBufValue(buf, len);
-                    const std::string predCp = curBlock;
-                    br(Ldone);
-                    block(Ldone);
-                    const std::string res = fresh();
-                    line(res + " = phi %rp.Value [ " + nv + ", %" + predCp + " ], [ " + v + ", %" + predPlain + " ]");
-                    v = res;
-                } else if (strRef) {
+                // 增引用先于减旧值，别名自赋值安全。
+                if (strRef) {
                     if (!copied && !freshTmp && !neverOwn) emitStrIncref(val);
                     if (!neverOwn) emitStrDecrefSlot(ptr);
                 }
@@ -1279,58 +1071,6 @@ namespace rp::cli {
             line("call ptr @memcpy(ptr " + dstp + ", ptr " + pa + ", i64 " + lenOfCache[idx] + ")");
             br(LmvEnd);
             block(LmvEnd);
-        }
-
-        bool Emitter::tryDestStringProd(int rhs, const std::string& dst, std::string& out) {
-            if (rhs < 0 || rhs >= (int)pf->exprs.size()) return false;
-            Comp comp;
-            if (!compOf(dst, comp)) return false;
-            if (!(isStrAdd(rhs) || isStrArrow(rhs))) return false;
-            const Expr& e = pf->exprs[(size_t)rhs];
-            if (isStrAdd(rhs)) {
-                if (exprReadsPtr(e.a, dst) || exprReadsPtr(e.b, dst)) return false;
-                std::string la, lb;
-                if (literalStringOf(e.a, la) && literalStringOf(e.b, lb)) return false;
-            } else {
-                if (e.a < 0 || !isStringTypeSet(e.a)) return false;
-                if (e.b >= 0 && !isStringTypeSet(e.b) && !isInt64TypeSet(e.b)) return false;
-                const Expr& le = pf->exprs[(size_t)e.a];
-                if (le.kind == ExprKind::Name || le.kind == ExprKind::DotIndex || le.kind == ExprKind::Index) return false;
-                if (exprReadsPtr(e.a, dst) || (e.b >= 0 && exprReadsPtr(e.b, dst))) return false;
-                std::string lb;
-                if (e.b >= 0 && isStringTypeSet(e.b) && literalStringOf(e.a, lb) && literalStringOf(e.b, lb)) return false;
-                long long n = 0;
-                if (e.b >= 0 && isInt64TypeSet(e.b) && literalStringOf(e.a, lb) && literalInt64Of(e.b, n)) return false;
-                if (e.b < 0 && literalStringOf(e.a, lb)) return false;
-            }
-            leafValOf.clear(); lenOfCache.clear(); repCntOf.clear();
-            const std::string tot = measureStrLen(rhs);
-            emitStrDecrefSlot(dst);
-            const std::string buf = emitAcquireBuf(comp, tot);
-            const std::string isz = fresh();
-            line(isz + " = icmp ne i64 " + tot + ", 0");
-            const std::string Lwr = freshLabel(), Lend = freshLabel();
-            brIf(isz, Lwr, Lend);
-            block(Lwr);
-            writeStrInto(rhs, buf, "0");
-            br(Lend);
-            block(Lend);
-            for (const auto& kv : leafValOf)
-                if (freshStr.count(kv.second)) emitStrDecrefVal(kv.second);
-            out = emitStrBufValue(buf, tot);
-            {   // tag5 值窄存储：只写 tag/字段2/ptr/len（字段1/3 不经 tag 分派不读），
-                // 免每轮整格存储拆出的恒零字段写；语义与整格存零一致（同 int/float 窄存储口径）。
-                const std::string g0 = fresh(), g2 = fresh(), g4 = fresh(), g5 = fresh();
-                line(g0 + " = getelementptr inbounds %rp.Value, ptr " + dst + ", i64 0, i32 0");
-                line(g2 + " = getelementptr inbounds %rp.Value, ptr " + dst + ", i64 0, i32 2");
-                line(g4 + " = getelementptr inbounds %rp.Value, ptr " + dst + ", i64 0, i32 4");
-                line(g5 + " = getelementptr inbounds %rp.Value, ptr " + dst + ", i64 0, i32 5");
-                line("store i64 5, ptr " + g0);
-                line("store i64 2, ptr " + g2);
-                line("store ptr " + buf + ", ptr " + g4);
-                line("store i64 " + tot + ", ptr " + g5);
-            }
-            return true;
         }
 
         // 定长内联格的拼接/重复直写：结果直接写进格内存储，不生成临时堆/arena 缓冲

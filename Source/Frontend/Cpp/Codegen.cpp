@@ -46,8 +46,6 @@ namespace rp::cli {
             if (it != em.slotMaxByEnc.end()) maxSlot = it->second;
             if (fn) maxSlot = std::max(maxSlot, (int)fn->params.size());
             em.slotPtr.assign((size_t)maxSlot, "");
-            em.compBufPtr.assign((size_t)maxSlot, "");
-            em.compCapPtr.assign((size_t)maxSlot, "");
             em.computeKinds();
             const long long sigKey = ((long long)em.fileId << 32) | (unsigned int)encFunc;
             const bool nativeAbi = fn && encFunc >= 0 && em.sigIsNativeAbi(sigKey, *fn);
@@ -116,16 +114,6 @@ namespace rp::cli {
                 } else {
                     em.line(s + " = alloca %rp.Value");
                     em.storeTo(s, "zeroinitializer", true, -1, true);
-                }
-                if (ci.kind == CellKind::Dyn || (ci.kind == CellKind::Str && ci.inlineLen < 0)) {
-                    const std::string sb = "%sb" + std::to_string(i);
-                    const std::string sc = "%sc" + std::to_string(i);
-                    em.line(sb + " = alloca ptr");
-                    em.line("store ptr null, ptr " + sb);
-                    em.line(sc + " = alloca i64");
-                    em.line("store i64 0, ptr " + sc);
-                    em.compBufPtr[(size_t)i] = sb;
-                    em.compCapPtr[(size_t)i] = sc;
                 }
             }
             if (fn) {
@@ -223,7 +211,6 @@ namespace rp::cli {
                 for (const auto& ci : cit->second) {
                     if (!args.empty()) args += ", ";
                     args += "ptr " + em.captureArgOf(ci, 0);
-                    if (ci.withComp) args += ", ptr " + em.captureArgOf(ci, 1) + ", ptr " + em.captureArgOf(ci, 2);
                 }
             em.line("call void @" + sym + "(" + args + ")");
         };
@@ -268,9 +255,6 @@ namespace rp::cli {
             for (const auto& ci : em.capturesByKey[fsigKey]) {
                 if (!sig.empty()) sig += ", ";
                 sig += "ptr %c" + std::to_string(ci.owner) + "_" + std::to_string(ci.slot);
-                if (ci.withComp)
-                    sig += ", ptr %c" + std::to_string(ci.owner) + "_" + std::to_string(ci.slot) + "b" +
-                           ", ptr %c" + std::to_string(ci.owner) + "_" + std::to_string(ci.slot) + "c";
             }
             em.ir += linkage;
             em.ir += em.symOf(pf.fileId, fi);

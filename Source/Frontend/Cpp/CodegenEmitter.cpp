@@ -112,7 +112,6 @@ namespace rp::cli {
 
         void Emitter::ensureCell(const std::string& sym, bool owned, bool guard) {
             if (sym.empty() || !declaredSyms.insert(sym).second) return;
-            if (owned && !guard) ownCellSyms.insert(sym);
             if (guard) {
                 pending += "@" + sym + (owned ? " = global i8 0, align 1\n" : " = external global i8\n");
                 return;

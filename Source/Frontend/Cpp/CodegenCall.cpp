@@ -28,7 +28,6 @@ namespace rp::cli {
                     for (const auto& ci : cit->second) {
                         if (!types.empty()) types += ", ";
                         types += "ptr";
-                        if (ci.withComp) types += ", ptr, ptr";
                     }
             }
             pending += std::string(fn.exported ? "declare void @" : "declare hidden void @") + sym + "(" + types + ")\n";
@@ -53,7 +52,7 @@ namespace rp::cli {
                     return;
                 }
             }
-            if (!pf || !pf->hasExprLayer() || val == "zeroinitializer") { storeTo(ptr, val, false, -1, false, false); return; }
+            if (!pf || !pf->hasExprLayer() || val == "zeroinitializer") { storeTo(ptr, val, false, -1, false); return; }
             const std::string tg = fresh(), c6 = fresh(), c7 = fresh(), cor = fresh();
             const std::string Lcopy = freshLabel(), Lstore = freshLabel(), Ljoin = freshLabel();
             line(tg + " = extractvalue %rp.Value " + val + ", 0");
@@ -66,7 +65,7 @@ namespace rp::cli {
             line("store %rp.Value " + v + ", ptr " + ptr);
             br(Ljoin);
             block(Lstore);
-            storeTo(ptr, val, false, -1, false, false);
+            storeTo(ptr, val, false, -1, false);
             br(Ljoin);
             block(Ljoin);
         }
@@ -86,18 +85,9 @@ namespace rp::cli {
         }
 
         std::string Emitter::captureArgOf(const CaptureInfo& ci, int which) {
-            if (ci.owner == curEnc) {
-                if (which == 0) return slotAt(ci.slot);
-                if (ci.slot >= 0 && ci.slot < (int)compBufPtr.size()) {
-                    if (which == 1 && !compBufPtr[(size_t)ci.slot].empty()) return compBufPtr[(size_t)ci.slot];
-                    if (which == 2 && !compCapPtr[(size_t)ci.slot].empty()) return compCapPtr[(size_t)ci.slot];
-                }
-                return "null";
-            }
-            std::string base = "%c" + std::to_string(ci.owner) + "_" + std::to_string(ci.slot);
-            if (which == 1) base += "b";
-            else if (which == 2) base += "c";
-            return base;
+            (void)which;  // 伴随缓冲已删：捕获只传格指针
+            if (ci.owner == curEnc) return slotAt(ci.slot);
+            return "%c" + std::to_string(ci.owner) + "_" + std::to_string(ci.slot);
         }
 
         std::string Emitter::addrOfName(const Expr& e) {
@@ -689,7 +679,6 @@ namespace rp::cli {
                     for (const auto& ci : cit->second) {
                         if (!sig.empty()) sig += ", ";
                         sig += "ptr " + captureArgOf(ci, 0);
-                        if (ci.withComp) sig += ", ptr " + captureArgOf(ci, 1) + ", ptr " + captureArgOf(ci, 2);
                     }
             }
             line("call void @" + sym + "(" + sig + ")");

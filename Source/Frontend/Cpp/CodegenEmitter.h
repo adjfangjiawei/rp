@@ -265,12 +265,11 @@ namespace rp::cli {
             struct CaptureInfo {
                 int owner = -1;        // 属主函数下标（同文件）
                 int slot = -1;         // 属主槽号
-                bool withComp = false; // 动态/非内联字符串格：另传 companion 缓冲指针（buf/cap 参数）
             };
             std::unordered_map<long long, std::vector<CaptureInfo>> capturesByKey;   // (fid<<32)|fi -> 捕获集
             std::unordered_map<std::string, std::vector<CaptureInfo>> capturesBySym; // 函数符号 -> 捕获集
             std::string ptrOfLocalish(int owner, int slot);  // 属主层走 slotAt、捕获层走 %c<owner>_<slot>
-            std::string captureArgOf(const CaptureInfo& ci, int which);  // which：0=格 1=buf 2=cap
+            std::string captureArgOf(const CaptureInfo& ci, int which);  // which 恒 0=格
             // 表达式值：静态单类型时为原生 LLVM 值（无 tag），并集/动态边界时才是 %rp.Value。
             // aux：string 所有权（0=字面量/共享 1=堆引用计数 2=变量自有存储 3=参数借入）/ bytes own
             // （0=借入 1=堆自有）；未知 -1。%rp.Str 只存指针（第 8 篇）：长度不入格，
@@ -308,8 +307,6 @@ namespace rp::cli {
             std::unordered_set<std::string> declaredSyms;
             std::unordered_map<std::string, std::string> litByText;  // 字面量按文本去重（同文一份全局）
             std::unordered_map<std::string, std::string> litPrivByKey;  // address 字面量私有副本（文件:目标表达式 -> 符号）
-            std::unordered_set<std::string> ownCellSyms;  // 本模块拥有的全局格符号（ companion 存储据此定 external/定义）
-            std::vector<std::string> compBufPtr, compCapPtr;  // 槽号 -> 自有字符存储指针格/容量格 SSA 名（空=无）
             std::string curBlock = "entry";  // 当前基本块名（phi 前驱用）  // pending 里已输出的名字（单元/字面量/函数声明共用命名空间无冲突规则：字面量 rpS$、单元 rpG$/rpB$/rpP$、函数同形）
             std::unordered_map<int, int> slotMaxByEnc;     // encFunc+1 -> 最大槽号+1（本文件）
             // 模板份专有格（02 篇）：异类型实参各一份，专有变量每份独立。
@@ -548,19 +545,10 @@ namespace rp::cli {
             void emitStrIncref(const std::string& v);
             void emitStrDecrefVal(const std::string& v);
             void emitStrDecrefSlot(const std::string& ptr);
-            // 普通变量格的自有字符存储：局部槽在帧内（alloca），全局格在静态存储区（静态 arena bump，超限终止），与 C++ 内存模型一致（局部栈上、全局静态区、* 堆变量在堆）。
-            // 存于此的字符串值以字段 2==2 标记；容量只增，空间不足时倍增扩容，
-            // 全局旧块留在静态区（bump 不回收）、局部旧块随帧回收。定位不到存储的格（临时格/select 格/输出形参格）走既有路径原样。
-            struct Comp { std::string buf, cap; bool local = false; };
-            void ensureCompanionFor(const std::string& sym);
-            bool compOf(const std::string& ptr, Comp& c);
-            // 按需扩容并返回自有字符存储（当前块停在汇合块，可直接续写）
-            std::string emitAcquireBuf(const Comp& c, const std::string& need);
-            std::string emitStrBufValue(const std::string& buf, const std::string& len);
             // 字段 2==2 的值离开普通变量格（进堆上结构）前转成堆副本；其余值经 deepcopy
             // 原样返回（字段 2==1 时 deepcopy 已增引用），结果登记为新产值，调用方不再增减。
             std::string emitStrEscapeCopy(const std::string& v);
-            void storeTo(const std::string& ptr, const std::string& val, bool needCopy = true, int valExpr = -1, bool noStrRef = false, bool compOk = true);
+            void storeTo(const std::string& ptr, const std::string& val, bool needCopy = true, int valExpr = -1, bool noStrRef = false);
             // 输入参数落格：只有 bytes/tuple 需要自有副本（值语义），其余标签直存。
             // rt.deepcopy 是递归运行时函数，后端不内联，逐调用无条件调用会留在循环里；
             // 这里按实际标签只在 6/7 时调用，调用点不再预拷贝（副本只做一份）。
@@ -640,9 +628,6 @@ namespace rp::cli {
             // 叶子值已在量长阶段缓存为 SSA，二次直写不重复求值（调用与变量读只在量长阶段发生一次）。
             bool writeInlineOnly(int idx) const;
             void writeStrInto(int idx, const std::string& buf, const std::string& off);
-            // 结果落有自有存储的普通变量且为拼接/重复/自重复（含嵌套）时递归直写其存储；
-            // 左右量字面量可折叠或表达式读到目标变量本身时返回 false 走通用路径（语义不变）。
-            bool tryDestStringProd(int rhs, const std::string& dst, std::string& out);
             bool tryDestStringInline(int rhs, const std::string& dst, const CellInfo& info);
             void storeToExpr(int idx, const std::string& val, int valExpr = -1);
             std::string emitValueOld(int idx);

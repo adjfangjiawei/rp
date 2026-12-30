@@ -63,11 +63,6 @@ namespace rp::cli {
                     return v;
                 }
                 case ExprKind::Assign: {
-                    if (e.a >= 0 && e.b >= 0 && pf->exprs[(size_t)e.a].kind == ExprKind::Name) {
-                        const std::string dst = addrOfName(pf->exprs[(size_t)e.a]);
-                        std::string out;
-                        if (!dst.empty() && infoForPtr(dst).kind == CellKind::Dyn && tryDestStringProd(e.b, dst, out)) return out;
-                    }
                     const std::string v = e.b >= 0 ? emitValue(e.b) : std::string(noneVal());
                     if (e.a >= 0) storeToExpr(e.a, v, e.b);
                     return v;

@@ -1569,7 +1569,6 @@ namespace rp::cli {
                             ci.slot = pr.second;
                             const auto it = slotInfoByKey.find(slotKeyOf(fid, pr.first, pr.second));
                             const CellInfo inf = it == slotInfoByKey.end() ? CellInfo{} : it->second;
-                            ci.withComp = inf.kind == CellKind::Dyn || (inf.kind == CellKind::Str && inf.inlineLen < 0);
                             v.push_back(ci);
                         }
                         if (!v.empty()) {
