@@ -184,6 +184,8 @@ namespace rp::modules {
         bool output = false;       // ↑ 输出（false = ↓ 输入）
         bool hasDefault = false;
         int defaultExpr = -1;      // 表达式池下标（定义文件内）
+        bool paramBorrowTerminated = false;  // ExprCheck PerfEval 回填：输入字符串参数可借终止符缓冲（只读打印类）
+        long long paramBorrowMaxLen = -1;    // 借用统一最大内容长度（全部调用点实参最大）
         Location location;
     };
 

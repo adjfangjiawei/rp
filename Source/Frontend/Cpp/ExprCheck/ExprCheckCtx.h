@@ -2,8 +2,12 @@
 // 表达式检查上下文：可变状态（参数/返回事实向量、跨文件全局环境、堆键集、候选索引）与求值成员。
 // 原为 checkExpressions 内的局部状态与捕获 lambda 群，现抽为本类；checkExpressions 只剩编排与主循环。
 #include "ExprCheckInternal.h"
+#include "PerfEval.h"
 
 #include <filesystem>
+#include <map>
+#include <set>
+#include <tuple>
 #include <unordered_map>
 
 namespace rp::modules {
@@ -44,6 +48,10 @@ namespace rp::modules {
             // 传参/下标写入/负索引）要求该值编译期长度已知。违例不立即抛（类型集在迭代轮次间增长，
             // 中间轮判定不可靠）——记入 pendingLenErr，每轮开始清零，收敛后统一抛。
             std::optional<Error> pendingLenErr;
+            // 参数表示决策（前端 PerfEval）：计划按轮缓存（迭代开始清）， busy 防再传环。
+            PerfEvaluator perfEval;
+            std::map<std::tuple<int, int, int>, PerfDecision> paramPlanCache;
+            std::set<std::tuple<int, int, int>> paramPlanBusy;
 
             ParsedFile& pfOf(int fid);
             const FunctionDecl& funcOf(int fid, int fi);
@@ -70,6 +78,13 @@ namespace rp::modules {
             long long seqLenOfExpr(ParsedFile& pf, int idx, const TypeEnv& env, int fid);
             bool isNativeBoundName(ParsedFile& pf, int idx, int fid);
             void requireNameStrLen(ParsedFile& pf, int idx, const TypeEnv& env, int fid, const char* what);
+            void requirePassStrLen(ParsedFile& pf, int idx, const TypeEnv& env, int fid, int targetFile, int targetFunc, int pi);
+            PerfDecision paramPlan(int targetFile, int targetFunc, int pi);
+            bool paramBorrowFeasible(ParsedFile& pf, const Expr& e, int fid);
+            long long maxKnownStrLenOfExpr(ParsedFile& pf, int idx, int fid, int depth);
+            long long maxKnownStrLenOfKey(ParsedFile& pf, const std::string& key, int fid, int depth);
+            PerfParamFacts collectParamFacts(int targetFile, int targetFunc, int pi);
+            void noteParamBorrowHint(int targetFile, int targetFunc, int pi, long long maxLen);
             void refineCallTargets();
             void checkRecursionForm();
             TypeSet checkPairs(BinOpX op, const TypeSet& la, const TypeSet& rb, const Expr* L, const Expr* R, const Location& loc);

@@ -99,6 +99,8 @@ namespace rp::modules {
         // 全局格类型集也参与收敛：函数体后写的格可能在下一轮才被别处读到并报错（02 篇真全局并集）。
         for (int iter = 0; iter < 10; ++iter) {
             pendingLenErr.reset();
+            paramPlanCache.clear();
+            paramPlanBusy.clear();
             changed = false;
             const size_t membersBefore = envMemberTotal(gEnv);
             for (int fid = 0; fid < (int)filePaths_.size(); ++fid) {

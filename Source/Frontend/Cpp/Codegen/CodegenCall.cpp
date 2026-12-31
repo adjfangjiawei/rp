@@ -1008,8 +1008,16 @@ namespace rp::cli {
                     }
                     if (!pp.empty()) {
                         const CellInfo pi2 = infoForPtr(pp);
-                        if (pi2.kind != ii.kind ||
-                            (ii.kind == CellKind::Str && ii.inlineLen > 0 && pi2.inlineLen != ii.inlineLen)) pp.clear();
+                        bool aliasOk = pi2.kind == ii.kind;
+                        if (aliasOk && ii.kind == CellKind::Str && ii.inlineTerm) {
+                            // 终止符借用：实参格须同宽，或自带 \0 槽且内容宽不超统一宽
+                            // （扫描在其实参格终止符处停、界为统一宽）；其余落下方临时格补零。
+                            aliasOk = pi2.inlineLen == ii.inlineLen ||
+                                      (pi2.inlineTerm && pi2.inlineLen >= 0 && pi2.inlineLen <= ii.inlineLen);
+                        } else if (aliasOk && ii.kind == CellKind::Str && ii.inlineLen > 0) {
+                            aliasOk = pi2.inlineLen == ii.inlineLen;
+                        }
+                        if (!aliasOk) pp.clear();
                     }
                     if (pp.empty()) {
                         pp = fresh();

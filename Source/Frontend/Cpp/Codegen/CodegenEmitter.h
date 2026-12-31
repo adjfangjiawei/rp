@@ -266,6 +266,8 @@ namespace rp::cli {
                 std::vector<std::string> inTypes;
                 std::vector<TupleShape> inShapes;
                 std::vector<char> inAlias;   // 输入参数只读别名（ptr 形参直指调用方格，无拷贝槽）
+                std::vector<long long> inInlineLens;  // 输入字符串内联内容宽（-1 无；签名只带种类时靠此定格宽）
+                std::vector<char> inInlineTerms;      // 输入字符串借终止符格（格宽 = 内容宽 + 1B \0 槽，读点扫描）
                 std::vector<CellKind> outKinds;
                 std::vector<std::string> outTypes;
                 std::vector<TupleShape> outShapes;

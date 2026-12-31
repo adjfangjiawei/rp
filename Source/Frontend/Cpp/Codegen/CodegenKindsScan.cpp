@@ -42,6 +42,25 @@ namespace rp::cli {
                 if (paramIn.count(kv.first)) ci.nulTerm = false;  // 输入参数借入调用方缓冲，不带终止符
                 slotInfoByKey[kv.first] = ci;
             }
+            // 前端 PerfEval 决策：只读打印类字符串参数借调用方终止符格——槽定型为
+            // 内联内容宽（全部调用点最大）+ \0 槽，beginFunc 以别名指针形参直指实参格。
+            for (int fid = 0; fid < filePathsSize(); ++fid) {
+                const ParsedFile& pf2 = sys->file(sys->filePaths()[(size_t)fid]).parsed;
+                for (int fi = 0; fi < (int)pf2.functions.size(); ++fi) {
+                    const FunctionDecl& fn2 = pf2.functions[(size_t)fi];
+                    for (int pi = 0; pi < (int)fn2.params.size(); ++pi) {
+                        const FuncParam& pm = fn2.params[(size_t)pi];
+                        if (!pm.paramBorrowTerminated || pm.output) continue;
+                        CellInfo ci;
+                        ci.kind = CellKind::Str;
+                        ci.typeName = "string";
+                        ci.inlineLen = pm.paramBorrowMaxLen;
+                        ci.inlineTerm = true;
+                        ci.nulTerm = false;
+                        slotInfoByKey[slotKeyOf(fid, fi, pi)] = ci;
+                    }
+                }
+            }
             for (const auto& kv : cellInfoBySym)
                 if (kv.second.kind == CellKind::Str && kv.second.inlineTerm &&
                     kv.first.find("rpS$") != std::string::npos)
@@ -113,11 +132,28 @@ namespace rp::cli {
                     const int np = (int)fn.params.size();
                     sig.inKinds.assign((size_t)np, CellKind::Dyn);
                     sig.inAlias.assign((size_t)np, 0);
+                    sig.inInlineLens.assign((size_t)np, -1);
+                    sig.inInlineTerms.assign((size_t)np, 0);
                     for (int pi = 0; pi < np; ++pi) {
                         if (fn.params[(size_t)pi].output) continue;
                         const auto it2 = paramIn.find(slotKeyOf(fid, fi, pi));
                         const CellInfo ci2 = it2 == paramIn.end() ? CellInfo{} : promote(it2->second);
-                        // 字符串/字节参数格内无长度元数据时借入读需内联定长信息，暂不别名（见 beginFunc 信息叠加面）
+                        // 前端 PerfEval 决策（只读打印类、全部实参最大长度已知）：字符串参数
+                        // 借调用方终止符格，以别名指针形参传入，内容宽取全部调用点最大值。
+                        {
+                            const FuncParam& pm = fn.params[(size_t)pi];
+                            const bool borrowTerm = pm.paramBorrowTerminated;
+                            const long long borrowMax = pm.paramBorrowMaxLen;
+                            const bool strParam = it2 != paramIn.end() && it2->second.types.size() == 1 &&
+                                normalizeTypeName(*it2->second.types.begin()) == "string";
+                            if (borrowTerm && strParam && !writtenSlotKeys.count(slotKeyOf(fid, fi, pi))) {
+                                sig.inAlias[(size_t)pi] = 1;
+                                sig.inInlineLens[(size_t)pi] = borrowMax;
+                                sig.inInlineTerms[(size_t)pi] = 1;
+                                continue;
+                            }
+                        }
+                        // 字符串/字节参数格内无唯一长度时借入读需内联定长信息，暂不别名（见 beginFunc 信息叠加面）
                         if (ci2.kind != CellKind::I64 && ci2.kind != CellKind::F64 && ci2.kind != CellKind::Bool &&
                             ci2.kind != CellKind::I32 && ci2.kind != CellKind::I128 && ci2.kind != CellKind::F32 &&
                             ci2.kind != CellKind::Tuple) continue;
@@ -144,6 +180,10 @@ namespace rp::cli {
                             sig.inKinds[(size_t)pi] = ci.kind;
                             sig.inTypes[(size_t)pi] = ci.typeName;
                             sig.inShapes[(size_t)pi] = ci.shape;
+                            if (pi < (int)sig.inInlineTerms.size() && sig.inInlineTerms[(size_t)pi]) {
+                                sig.inKinds[(size_t)pi] = CellKind::Str;
+                                sig.inTypes[(size_t)pi] = "string";
+                            }
                         }
                     }
                     const long long key = ((long long)fid << 32) | (unsigned int)fi;
@@ -511,6 +551,11 @@ namespace rp::cli {
             } else {
                 if (pi < 0 || pi >= (int)s.inKinds.size()) return info;
                 info.kind = s.inKinds[(size_t)pi]; info.typeName = s.inTypes[(size_t)pi]; info.shape = s.inShapes[(size_t)pi];
+                if (pi < (int)s.inInlineLens.size()) info.inlineLen = s.inInlineLens[(size_t)pi];
+                if (pi < (int)s.inInlineTerms.size() && s.inInlineTerms[(size_t)pi]) {
+                    info.inlineTerm = true;
+                    info.nulTerm = false;
+                }
             }
             return info;
         }

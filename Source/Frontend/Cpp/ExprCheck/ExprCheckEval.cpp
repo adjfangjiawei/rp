@@ -1,5 +1,8 @@
 #include "ExprCheckCtx.h"
 
+#include <algorithm>
+#include <unordered_set>
+
 namespace rp::modules {
     namespace exprcheck {
 
@@ -437,23 +440,305 @@ namespace rp::modules {
             if (seqLenOfExpr(pf, idx, env, fid) >= 0) return;
             const Expr& e = pf.exprs[(size_t)idx];
             // 第 8 篇逐例判定：打印类读点长度不唯一但各赋值长度皆编译期已知时不报错，
-            // 标记该格末尾带 \0（格宽 = 最大内容 + 1B），读时扫 \0；len/传参/存入等取法不适用扫读，仍报错；
-            // 参数借入调用方缓冲，其读点长度由调用方格决定，本函数内不标记、仍报错。
+            // 标记该格末尾带 \0（格宽 = 最大内容 + 1B），读时扫 \0；len/存入等取法不适用扫读，仍报错。
+            // 参数本身：只读打印类参数可借调用方终止符格（PerfEval 前端决策，见 requirePassStrLen），
+            // 由全部调用点实参的最大长度定宽；写参/len/索引/再传/逃逸读点仍报错。
             {
                 const std::string w(what);
                 if ((w == "打印" || w == "拼接" || w == "比较" || w == "判断" || w == "分支") &&
-                    e.kind == ExprKind::Name && e.bindKind != VarBinding::Param) {
-                    const std::string key = keyOfExpr(e, fid);
-                    if (!key.empty()) {
-                        for (VarStmt& vs : pf.variables)
-                            if (keyOfVarLhs(vs, fid) == key) vs.cellTerminator = true;
-                        return;
+                    e.kind == ExprKind::Name) {
+                    if (e.bindKind == VarBinding::Param) {
+                        if (paramBorrowFeasible(pf, e, fid)) return;
+                    } else {
+                        const std::string key = keyOfExpr(e, fid);
+                        if (!key.empty()) {
+                            for (VarStmt& vs : pf.variables)
+                                if (keyOfVarLhs(vs, fid) == key) vs.cellTerminator = true;
+                            return;
+                        }
                     }
                 }
             }
             const std::string nm = e.parts.empty() ? std::string{} : e.parts.back();
             noteLenErr(e.location, std::string(what) + "需要编译期已知长度: '" + nm +
                        "'（普通字符串变量不存运行时长度，栈上与静态存储区同规，第 8 篇）");
+        }
+
+        // ---- PerfEval 参数计划（前端事实收集 + 形态代价决策）----
+
+        void ExprCheckCtx::noteParamBorrowHint(int targetFile, int targetFunc, int pi, long long maxLen) {
+            if (targetFile < 0 || targetFile >= (int)filePaths_.size() || pi < 0) return;
+            ParsedFile& pf = pfOf(targetFile);
+            if (targetFunc < 0 || targetFunc >= (int)pf.functions.size()) return;
+            FunctionDecl& fn = pf.functions[(size_t)targetFunc];
+            if (pi >= (int)fn.params.size()) return;
+            FuncParam& pm = fn.params[(size_t)pi];
+            pm.paramBorrowTerminated = true;
+            pm.paramBorrowMaxLen = std::max(pm.paramBorrowMaxLen, maxLen);
+        }
+
+        long long ExprCheckCtx::maxKnownStrLenOfKey(ParsedFile& pf, const std::string& key, int fid, int depth) {
+            if (key.empty() || depth > 8) return -1;
+            bool any = false;
+            long long mx = -1;
+            for (const VarStmt& vs : pf.variables) {
+                if (keyOfVarLhs(vs, fid) != key) continue;
+                if (vs.binding == VarBinding::Param) continue;  // 参数声明不定义内容，单列处理
+                if (vs.form == VarForm::ExternDecl) continue;
+                if (vs.clearValue) continue;  // none 清空不定义字符串内容
+                long long L = -1;
+                if (vs.valueKind == VarValueKind::BasicLit && vs.basicKind == BasicKind::String) {
+                    L = (long long)vs.textValue.size();
+                } else if (vs.valueKind == VarValueKind::Ref) {
+                    L = maxKnownStrLenOfKey(pf, keyOfVarValue(vs, fid), fid, depth + 1);
+                } else if (vs.valueKind == VarValueKind::Expr && vs.exprIndex >= 0) {
+                    L = maxKnownStrLenOfExpr(pf, vs.exprIndex, fid, depth + 1);
+                } else {
+                    continue;  // 无内容记录（隐式 none 等）不算赋值
+                }
+                if (L < 0) return -1;  // 任一赋值长度不可知，最大长度定不了
+                any = true;
+                mx = std::max(mx, L);
+            }
+            return any ? mx : -1;
+        }
+
+        long long ExprCheckCtx::maxKnownStrLenOfExpr(ParsedFile& pf, int idx, int fid, int depth) {
+            if (idx < 0 || idx >= (int)pf.exprs.size() || depth > 8) return -1;
+            const Expr& e = pf.exprs[(size_t)idx];
+            switch (e.kind) {
+                case ExprKind::Literal:
+                    return e.basicKind == BasicKind::String ? (long long)e.textValue.size() : -1;
+                case ExprKind::Name:
+                case ExprKind::DotIndex: {
+                    if (e.bindKind == VarBinding::Param) {
+                        const int tf = e.bindOwnerFunc >= 0 ? e.bindOwnerFunc : e.encFunc;
+                        if (tf < 0 || e.bindParam < 0) return -1;
+                        const PerfDecision plan = paramPlan(fid, tf, e.bindParam);
+                        return plan.kind == ReprKind::BorrowTerminated ? plan.maxLen : -1;
+                    }
+                    return maxKnownStrLenOfKey(pf, keyOfExpr(e, fid), fid, depth + 1);
+                }
+                case ExprKind::Binary: {
+                    if ((BinOp)e.op != BinOp::Add && (BinOp)e.op != BinOp::Append) return -1;
+                    const long long a = maxKnownStrLenOfExpr(pf, e.a, fid, depth + 1);
+                    const long long b = e.b >= 0 ? maxKnownStrLenOfExpr(pf, e.b, fid, depth + 1) : 0;
+                    return (a >= 0 && b >= 0) ? a + b : -1;
+                }
+                case ExprKind::ArrowSeg: {
+                    if (e.arrowRun != "\xE2\x86\x91") return -1;  // 仅单 ↑ 的重复/拼接上界
+                    const long long base = maxKnownStrLenOfExpr(pf, e.a, fid, depth + 1);
+                    if (base < 0) return -1;
+                    if (e.b < 0) return std::max(1LL, 2 * base);
+                    const Expr& r = pf.exprs[(size_t)e.b];
+                    if (r.kind == ExprKind::Literal && r.basicKind == BasicKind::Int) {
+                        long long c = -1;
+                        try { c = std::stoll(r.intText); } catch (...) { return -1; }
+                        return c < 0 ? 0 : (c + 1) * base;
+                    }
+                    const long long rv = maxKnownStrLenOfExpr(pf, e.b, fid, depth + 1);
+                    return rv >= 0 ? base + rv : -1;
+                }
+                case ExprKind::Call: {
+                    if (e.parts.size() == 1 && e.parts[0] == "str" && e.args.size() == 1)
+                        return maxKnownStrLenOfExpr(pf, e.args[0], fid, depth + 1);
+                    return -1;
+                }
+                default:
+                    return -1;
+            }
+        }
+
+        PerfParamFacts ExprCheckCtx::collectParamFacts(int targetFile, int targetFunc, int pi) {
+            PerfParamFacts f;
+            if (targetFile < 0 || targetFile >= (int)filePaths_.size()) return f;
+            ParsedFile& pf = pfOf(targetFile);
+            if (targetFunc < 0 || targetFunc >= (int)pf.functions.size()) return f;
+            const FunctionDecl& fn = pf.functions[(size_t)targetFunc];
+            if (pi < 0 || pi >= (int)fn.params.size() || fn.params[(size_t)pi].output) return f;
+            // 循环深度（粗略量级）：体内 While 区间最大嵌套重数。
+            {
+                std::vector<std::pair<int, int>> whiles;
+                for (int si = fn.bodyBegin; si >= 0 && si < fn.bodyEnd && si < (int)pf.stmts.size(); ++si) {
+                    const Stmt& s = pf.stmts[(size_t)si];
+                    if (s.kind == StmtKind::WhileStmt && s.thenBegin >= 0)
+                        whiles.emplace_back(s.thenBegin, s.thenEnd);
+                }
+                for (const auto& w : whiles) {
+                    int depth = 1;
+                    for (const auto& w2 : whiles)
+                        if (w2.first <= w.first && w.first < w2.second && &w2 != &w) ++depth;
+                    f.loopDepth = std::max(f.loopDepth, depth);
+                }
+            }
+            // 调用点：实参最大已知长度、个数、调用方格是否已带终止符。
+            f.callerTerminated = true;
+            bool argBad = false;
+            for (int fid2 = 0; fid2 < (int)filePaths_.size(); ++fid2) {
+                ParsedFile& pf2 = pfOf(fid2);
+                for (const Expr& ce : pf2.exprs) {
+                    if (ce.kind != ExprKind::Call || ce.callSite < 0 ||
+                        ce.callSite >= (int)pf2.calls.size()) continue;
+                    const CallSite& cs = pf2.calls[(size_t)ce.callSite];
+                    if (cs.targetFile != targetFile || cs.targetFunc != targetFunc) continue;
+                    int found = -1;
+                    for (size_t j = 0; j < ce.args.size(); ++j) {
+                        const int pj = j < ce.callArgParams.size() ? ce.callArgParams[j] : -1;
+                        if (pj == pi) { found = (int)j; break; }
+                    }
+                    if (found < 0) continue;
+                    ++f.callSites;
+                    const int ai = ce.args[(size_t)found];
+                    const long long am = maxKnownStrLenOfExpr(pf2, ai, fid2, 0);
+                    if (am < 0) argBad = true;
+                    else f.argMaxLen = std::max(f.argMaxLen, am);
+                    if (ai >= 0 && ai < (int)pf2.exprs.size()) {
+                        const Expr& ae = pf2.exprs[(size_t)ai];
+                        if (ae.kind == ExprKind::Name && ae.bindKind != VarBinding::Param) {
+                            const std::string key = keyOfExpr(ae, fid2);
+                            bool any = false, term = false;
+                            for (const VarStmt& vs : pf2.variables)
+                                if (keyOfVarLhs(vs, fid2) == key) {
+                                    any = true;
+                                    if (vs.cellTerminator) term = true;
+                                }
+                            if (!any || !term) f.callerTerminated = false;
+                        } else {
+                            f.callerTerminated = false;
+                        }
+                    }
+                }
+            }
+            if (argBad) f.argMaxLen = -1;
+            if (f.callSites == 0) f.callerTerminated = false;
+            // 体内使用分类：写参 / 需求读点（len、索引、再传、存入、返回、箭头）/ 打印类读点。
+            const auto isParamName = [&](int idx) {
+                if (idx < 0 || idx >= (int)pf.exprs.size()) return false;
+                const Expr& x = pf.exprs[(size_t)idx];
+                return x.bindKind == VarBinding::Param && x.bindParam == pi &&
+                       (x.bindOwnerFunc == targetFunc || (x.bindOwnerFunc < 0 && x.encFunc == targetFunc));
+            };
+            const std::function<int(int)> rootOf = [&](int idx) {
+                int guard = 0;
+                while (idx >= 0 && idx < (int)pf.exprs.size() && ++guard <= 64) {
+                    const Expr& x = pf.exprs[(size_t)idx];
+                    if (x.kind == ExprKind::Index || x.kind == ExprKind::DotIndex) { idx = x.a; continue; }
+                    break;
+                }
+                return idx;
+            };
+            const std::function<bool(int)> subtreeHasParam = [&](int idx) {
+                std::vector<int> stack{idx};
+                int guard = 0;
+                while (!stack.empty()) {
+                    const int cur = stack.back();
+                    stack.pop_back();
+                    if (cur < 0 || cur >= (int)pf.exprs.size() || ++guard > 4096) continue;
+                    if (isParamName(cur)) return true;
+                    const Expr& x = pf.exprs[(size_t)cur];
+                    if (x.a >= 0) stack.push_back(x.a);
+                    if (x.b >= 0) stack.push_back(x.b);
+                    for (const int a2 : x.args) stack.push_back(a2);
+                }
+                return false;
+            };
+            std::unordered_set<int> targetRoots;
+            for (int ei = 0; ei < (int)pf.exprs.size(); ++ei) {
+                const Expr& x = pf.exprs[(size_t)ei];
+                if (x.kind == ExprKind::Assign && x.a >= 0) {
+                    const int r = rootOf(x.a);
+                    if (r >= 0) targetRoots.insert(r);
+                    if (isParamName(r)) f.written = true;
+                    if (x.a != r && isParamName(r)) f.demanding = true;  // 下标写经参数基
+                    if (!isParamName(r) && x.b >= 0 && subtreeHasParam(x.b)) f.demanding = true;  // 存入他格
+                } else if (x.kind == ExprKind::ArrowSeg) {
+                    if (x.a >= 0 && isParamName(rootOf(x.a))) f.written = true;
+                    else if (subtreeHasParam(ei)) f.demanding = true;
+                } else if (x.kind == ExprKind::Index) {
+                    if (x.a >= 0 && subtreeHasParam(x.a)) f.demanding = true;
+                } else if (x.kind == ExprKind::Call) {
+                    for (const int a2 : x.args)
+                        if (subtreeHasParam(a2)) { f.demanding = true; break; }
+                } else if (x.kind == ExprKind::Tuple) {
+                    if (subtreeHasParam(ei)) f.demanding = true;
+                }
+            }
+            for (const VarStmt& vs : pf.variables) {
+                if (vs.enclosingFunc != targetFunc && vs.ownerFunc != targetFunc) continue;
+                if (vs.binding == VarBinding::Param && vs.slot == pi) {
+                    if (vs.form == VarForm::Assign) f.written = true;  // 体内赋值记录（声明记录不算写）
+                    continue;
+                }
+                if (vs.exprIndex >= 0 && subtreeHasParam(vs.exprIndex))
+                    f.demanding = true;  // 存入变量（逃逸出借用视图）
+            }
+            for (int si = fn.bodyBegin; si >= 0 && si < fn.bodyEnd && si < (int)pf.stmts.size(); ++si) {
+                const Stmt& s = pf.stmts[(size_t)si];
+                if (s.kind == StmtKind::ReturnStmt) {
+                    if (s.expr >= 0 && subtreeHasParam(s.expr)) f.demanding = true;
+                } else if (s.kind == StmtKind::DeleteStmt) {
+                    if (s.deleteName == fn.params[(size_t)pi].name) f.written = true;
+                } else if (s.kind == StmtKind::BindStmt || s.kind == StmtKind::DestructureStmt) {
+                    if (s.expr >= 0 && subtreeHasParam(s.expr)) f.demanding = true;
+                }
+            }
+            for (int ei = 0; ei < (int)pf.exprs.size(); ++ei) {
+                if (!isParamName(ei)) continue;
+                f.anyRead = true;
+                if (!targetRoots.count(ei)) ++f.scanReads;
+            }
+            if (f.scanReads == 0 && !f.written && !f.demanding) f.scanReads = f.anyRead ? 1 : 0;
+            return f;
+        }
+
+        PerfDecision ExprCheckCtx::paramPlan(int targetFile, int targetFunc, int pi) {
+            const auto key = std::make_tuple(targetFile, targetFunc, pi);
+            const auto it = paramPlanCache.find(key);
+            if (it != paramPlanCache.end()) return it->second;
+            if (paramPlanBusy.count(key)) return PerfDecision{};
+            paramPlanBusy.insert(key);
+            const PerfParamFacts facts = collectParamFacts(targetFile, targetFunc, pi);
+            const PerfDecision dec = perfEval.decideParam(facts);
+            paramPlanBusy.erase(key);
+            paramPlanCache[key] = dec;
+            if (dec.kind == ReprKind::BorrowTerminated)
+                noteParamBorrowHint(targetFile, targetFunc, pi, dec.maxLen);
+            return dec;
+        }
+
+        bool ExprCheckCtx::paramBorrowFeasible(ParsedFile& pf, const Expr& e, int fid) {
+            (void)pf;
+            if (e.bindKind != VarBinding::Param || e.bindParam < 0) return false;
+            const int tf = e.bindOwnerFunc >= 0 ? e.bindOwnerFunc : e.encFunc;
+            if (tf < 0) return false;
+            return paramPlan(fid, tf, e.bindParam).kind == ReprKind::BorrowTerminated;
+        }
+
+        void ExprCheckCtx::requirePassStrLen(ParsedFile& pf, int idx, const TypeEnv& env, int fid,
+                                             int targetFile, int targetFunc, int pi) {
+            if (!isNativeBoundName(pf, idx, fid)) return;
+            if (seqLenOfExpr(pf, idx, env, fid) >= 0) return;
+            const Expr& e = pf.exprs[(size_t)idx];
+            const std::string nm = e.parts.empty() ? std::string{} : e.parts.back();
+            const auto fail = [&]() {
+                noteLenErr(e.location, std::string("传参") + "需要编译期已知长度: '" + nm +
+                           "'（普通字符串变量不存运行时长度，栈上与静态存储区同规，第 8 篇）");
+            };
+            if (pi < 0) { fail(); return; }
+            const PerfDecision plan = paramPlan(targetFile, targetFunc, pi);
+            const long long amax = maxKnownStrLenOfExpr(pf, idx, fid, 0);
+            if (plan.kind != ReprKind::BorrowTerminated || amax < 0 || amax > plan.maxLen) {
+                // 决策为物化/不可行（写参、len/索引/再传/逃逸读点，或最大长度不可知）：维持既有报错。
+                fail();
+                return;
+            }
+            if (e.kind == ExprKind::Name && e.bindKind != VarBinding::Param) {
+                const std::string key = keyOfExpr(e, fid);
+                if (!key.empty())
+                    for (VarStmt& vs : pf.variables)
+                        if (keyOfVarLhs(vs, fid) == key) vs.cellTerminator = true;
+            }
+            noteParamBorrowHint(targetFile, targetFunc, pi, plan.maxLen);
         }
 
         // 编译期整数范围事实（02 篇字节写入）：已知值/已知运算/random() 的结果范围；算不出返回 nullopt（不报错）。

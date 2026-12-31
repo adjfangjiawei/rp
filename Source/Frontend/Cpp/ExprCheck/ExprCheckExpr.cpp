@@ -607,7 +607,7 @@ namespace rp::modules {
             const int pi = ai < e.callArgParams.size() ? e.callArgParams[ai] : -1;
             if (pi >= 0 && setUnionInto(parTypes[(size_t)cs->targetFile][(size_t)cs->targetFunc][(size_t)pi], argSets[ai]))
                 changed = true;
-            requireNameStrLen(pf, e.args[ai], env, fid, "传参");
+            requirePassStrLen(pf, e.args[ai], env, fid, cs->targetFile, cs->targetFunc, pi);
             if (pi >= 0 && cs->targetFile >= 0 && cs->targetFile < (int)parSeqs.size() &&
                 cs->targetFunc >= 0 && cs->targetFunc < (int)parSeqs[(size_t)cs->targetFile].size() &&
                 pi < (int)parSeqs[(size_t)cs->targetFile][(size_t)cs->targetFunc].size()) {

@@ -66,8 +66,11 @@ namespace rp::cli {
                     ci = em.sigInfoOf(sigKey, false, i);
                     // 签名只带种类/类型名：内容已知内联定长从槽分类叠加（实参同长已由分类器保证）
                     const auto sit2 = em.slotInfoByKey.find(std::to_string(em.fileId) + ":" + std::to_string(encFunc) + ":" + std::to_string(i));
-                    if (sit2 != em.slotInfoByKey.end() && ci.kind == CellKind::Str && sit2->second.inlineLen >= 0)
+                    if (sit2 != em.slotInfoByKey.end() && ci.kind == CellKind::Str && sit2->second.inlineLen >= 0) {
                         ci.inlineLen = sit2->second.inlineLen;
+                        ci.inlineTerm = sit2->second.inlineTerm;
+                        if (ci.inlineTerm) ci.nulTerm = false;
+                    }
                 }
                 else {
                     const auto sit = em.slotInfoByKey.find(std::to_string(em.fileId) + ":" + std::to_string(encFunc) + ":" + std::to_string(i));
