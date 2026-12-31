@@ -486,7 +486,6 @@ namespace rp::cli {
             // 内联格无长度事实时的有界扫描：自字节 0 起至多 max 字节找 \0（内容较短时其后均为零填充；
             // 内容 == 格宽时以格宽为界停），结果即实际内容长度。合法读取点通常有编译期长度事实，
             // 扫描只是事实缺失时的兜底（len() 本身在未知长度点已被编译层拒绝，不走到这里）。
-            std::string inlineScanLen(const std::string& base, long long maxv);
             TVal loadTyped(const std::string& ptr, const CellInfo& info);
             CellInfo infoForPtr(const std::string& ptr);
             TVal copyForStoreNative(const TVal& t, const CellInfo& info);

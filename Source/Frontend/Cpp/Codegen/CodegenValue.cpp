@@ -208,33 +208,6 @@ namespace rp::cli {
             return false;
         }
 
-        std::string Emitter::inlineScanLen(const std::string& base, long long maxv) {
-            const std::string pred0 = curBlock;
-            const std::string Lscan = freshLabel(), Lbody = freshLabel(), Ldone = freshLabel();
-            line("br label %" + Lscan);
-            block(Lscan);
-            const std::string i = fresh(), inext = fresh();
-            line(i + " = phi i64 [ 0, %" + pred0 + " ], [ " + inext + ", %" + Lbody + " ]");
-            const std::string bp = fresh();
-            line(bp + " = getelementptr inbounds i8, ptr " + base + ", i64 " + i);
-            const std::string b = fresh();
-            line(b + " = load i8, ptr " + bp);
-            const std::string isz = fresh();
-            line(isz + " = icmp eq i8 " + b + ", 0");
-            const std::string atmax = fresh();
-            line(atmax + " = icmp uge i64 " + i + ", " + std::to_string(maxv));
-            const std::string either = fresh();
-            line(either + " = or i1 " + isz + ", " + atmax);
-            brIf(either, Ldone, Lbody);
-            block(Lbody);
-            line(inext + " = add nsw i64 " + i + ", 1");
-            line("br label %" + Lscan);
-            block(Ldone);
-            const std::string r = fresh();
-            line(r + " = phi i64 [ " + i + ", %" + Lscan + " ]");
-            return r;
-        }
-
         std::string Emitter::truthy(const std::string& v) {
             const std::string t = dynGone<std::string>("callRt");
             const std::string tg = fresh();
