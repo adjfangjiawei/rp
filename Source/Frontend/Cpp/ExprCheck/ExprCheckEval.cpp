@@ -561,8 +561,21 @@ namespace rp::modules {
                     return rv >= 0 ? base + rv : -1;
                 }
                 case ExprKind::Call: {
-                    if (e.parts.size() == 1 && e.parts[0] == "str" && e.args.size() == 1)
+                    if (e.parts.size() == 1 && e.parts[0] == "str" && e.args.size() == 1) {
+                        // str(整数)：十进制位数由整数值域上界定（精确值优先，否则取上界位数当最大长度）；
+                        // 整数上界不可知时回退旧口径（`str(字符串)` 恒等取实参长度）。
+                        long long v = -1;
+                        if (env) {
+                            if (const auto kv = knownIntOfExpr(pf, e.args[0], *env, fid)) v = *kv;
+                        }
+                        if (v < 0) v = maxKnownIntOfExpr(pf, e.args[0], fid, depth + 1);
+                        if (v >= 0) {
+                            long long digits = 1;
+                            for (long long t = v; t >= 10; t /= 10) ++digits;
+                            return digits;
+                        }
                         return maxKnownStrLenOfExpr(pf, e.args[0], fid, depth + 1);
+                    }
                     return -1;
                 }
                 default:
@@ -580,7 +593,18 @@ namespace rp::modules {
                 }
                 case ExprKind::Name:
                 case ExprKind::DotIndex: {
-                    if (e.bindKind == VarBinding::Param) return -1;
+                    if (e.bindKind == VarBinding::Param) {
+                        // 整型参数上界 = 全部调用点实参上界的最大值（同字符串参数计划口径）：
+                        // 使 `"a"↑n`/`str(n)` 在多调用点下可定宽。转发环（递归自传）守卫：撞环回不可知。
+                        const int tf = e.bindOwnerFunc >= 0 ? e.bindOwnerFunc : e.encFunc;
+                        if (tf < 0 || e.bindParam < 0) return -1;
+                        const auto key = std::make_tuple(fid, tf, e.bindParam);
+                        if (paramIntFactsBusy.count(key)) return -1;
+                        paramIntFactsBusy.insert(key);
+                        const PerfParamFacts f = collectParamFacts(fid, tf, e.bindParam);
+                        paramIntFactsBusy.erase(key);
+                        return f.argIntMax;
+                    }
                     const std::string key = keyOfExpr(e, fid);
                     if (key.empty()) return -1;
                     bool any = false;
@@ -750,6 +774,7 @@ namespace rp::modules {
             f.argTaggedAll = true;
             bool haveTagAlts = false;
             bool argBad = false;
+            bool argIntBad = false;
             for (int fid2 = 0; fid2 < (int)filePaths_.size(); ++fid2) {
                 ParsedFile& pf2 = pfOf(fid2);
                 for (const Expr& ce : pf2.exprs) {
@@ -768,6 +793,9 @@ namespace rp::modules {
                     const long long am = maxKnownStrLenOfExpr(pf2, ai, fid2, 0);
                     if (am < 0) argBad = true;
                     else f.argMaxLen = std::max(f.argMaxLen, am);
+                    const long long iv = maxKnownIntOfExpr(pf2, ai, fid2, 0);
+                    if (iv < 0) argIntBad = true;
+                    else f.argIntMax = std::max(f.argIntMax, iv);
                     {
                         std::vector<std::string> argAlts;
                         const bool argTagged = literalAltsOfExpr(pf2, ai, fid2, 0, argAlts) && argAlts.size() >= 2;
@@ -793,6 +821,7 @@ namespace rp::modules {
                 }
             }
             if (argBad) f.argMaxLen = -1;
+            if (argIntBad) f.argIntMax = -1;
             if (f.callSites == 0) f.callerTerminated = false;
             // 体内使用分类：写参 / 需求读点（len、索引、再传、存入、返回、箭头）/ 打印类读点。
             const auto isParamName = [&](int idx) {

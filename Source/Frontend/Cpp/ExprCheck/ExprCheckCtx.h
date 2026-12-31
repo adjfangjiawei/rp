@@ -52,6 +52,7 @@ namespace rp::modules {
             PerfEvaluator perfEval;
             std::map<std::tuple<int, int, int>, PerfDecision> paramPlanCache;
             std::set<std::tuple<int, int, int>> paramPlanBusy;
+            std::set<std::tuple<int, int, int>> paramIntFactsBusy;  // 整型参数上界收集防转发环（递归函数参数自传）
 
             ParsedFile& pfOf(int fid);
             const FunctionDecl& funcOf(int fid, int fi);

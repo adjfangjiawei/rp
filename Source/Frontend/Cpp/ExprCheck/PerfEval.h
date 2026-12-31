@@ -30,6 +30,8 @@ namespace rp::modules::exprcheck {
         bool anyRead = false;
         int scanReads = 0;
         long long argMaxLen = -1;
+        long long argIntMax = -1;             // 全部调用点实参的整数上界（maxKnownIntOfExpr 非负口径；任一调用点不可知则 -1）：
+                                              // 重复计数 `"a"↑n` 与 `str(n)` 位数上界由此定（多调用点取最大值，与字符串参数同理）
         int callSites = 0;
         int loopDepth = 0;
         bool callerTerminated = false;
