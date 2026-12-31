@@ -696,7 +696,19 @@ namespace rp::cli {
                     }
                     if (ae.typeSet.size() == 1) {
                         const std::string& tn = ae.typeSet[0];
-                        const std::string sym = litSymFor(fileId, 't', litGlobalCtr++, tn, false);
+                        // 系统常量区已有整串类型名时直用系统符号（零新增池字节，禁止再池一份同名重复字面量）；
+                        // 其余类型名（int-32/bigint-N 等）仍按既有口径入用户池
+                        std::string sym;
+                        if (tn == "none") sym = ".rp.s.none";
+                        else if (tn == "bool") sym = ".rp.s.tn.bool";
+                        else if (tn == "int-64") sym = ".rp.s.tn.int";
+                        else if (tn == "float-64") sym = ".rp.s.tn.float";
+                        else if (tn == "string") sym = ".rp.s.tn.string";
+                        else if (tn == "bytes") sym = ".rp.s.tn.bytes";
+                        else if (tn == "tuple") sym = ".rp.s.tn.tuple";
+                        else if (tn == "bigint") sym = ".rp.s.tn.bigint";
+                        else if (tn == "bigfloat") sym = ".rp.s.tn.bigfloat";
+                        else sym = litSymFor(fileId, 't', litGlobalCtr++, tn, false);
                         return makeLiteralT(BasicKind::String, "", 0.0, false, tn, sym, "string");
                     }
                 }

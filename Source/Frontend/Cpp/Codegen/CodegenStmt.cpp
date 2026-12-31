@@ -392,6 +392,57 @@ namespace rp::cli {
                     if (s.expr >= 0) (void)emitValueT(s.expr);
                     return;
                 case StmtKind::PrintStmt: {
+                    // typed print(type(寄存器 tag 变量)): tag 寄存器(选项码)直入 switch 分派打印类型名——
+                    // 类型名直用系统常量(零新增池字节)，值内容不物化：字符串选项不建池、整数选项不存立即数，全程无拷贝
+                    if (s.expr >= 0) {
+                        const Expr& tpe = pf->exprs[(size_t)s.expr];
+                        if (tpe.kind == ExprKind::Call && tpe.parts.size() == 1 && tpe.parts[0] == "type" &&
+                            tpe.args.size() == 1 && tpe.args[0] >= 0 && tpe.args[0] < (int)pf->exprs.size()) {
+                            const Expr& tae = pf->exprs[(size_t)tpe.args[0]];
+                            if (tae.kind == ExprKind::Name) {
+                                const std::string tptr = addrOfName(tae);
+                                if (!tptr.empty() && tptr[0] == '@') {
+                                    computeKinds();
+                                    const std::string tkey = stripCopySuffix(tptr.substr(1));
+                                    const auto toit = regTagOptions.find(tkey);
+                                    if (toit != regTagOptions.end() && regTagBySym.count(tkey)) {
+                                        const auto& opts = toit->second;
+                                        const std::string tagv = regTagBySym[tkey];
+                                        const std::string Ljoin = freshLabel(), Ldef = freshLabel();
+                                        std::vector<std::string> optL(opts.size());
+                                        for (auto& x : optL) x = freshLabel();
+                                        line("switch i64 " + tagv + ", label %" + Ldef + " [");
+                                        for (size_t oi = 0; oi < opts.size(); ++oi)
+                                            line("i64 " + std::to_string(oi) + ", label %" + optL[oi]);
+                                        line("]");
+                                        for (size_t oi = 0; oi < opts.size(); ++oi) {
+                                            block(optL[oi]);
+                                            const auto& op = opts[oi];
+                                            const char* tsym = ".rp.s.none";
+                                            long long tlen = 4;
+                                            if (op.kind == 1) { tsym = ".rp.s.tn.string"; tlen = 6; }
+                                            else if (op.kind == 2) { tsym = ".rp.s.tn.int"; tlen = 6; }
+                                            const std::string gp = fresh();
+                                            line(gp + " = getelementptr inbounds [" + std::to_string(tlen) +
+                                                 " x i8], ptr @" + tsym + ", i64 0, i64 0");
+                                            line(fresh() + " = call i64 @write(i32 1, ptr " + gp + ", i64 " +
+                                                 std::to_string(tlen) + ")");
+                                            br(Ljoin);
+                                        }
+                                        block(Ldef);
+                                        { const std::string gp = fresh();
+                                          line(gp + " = getelementptr inbounds [4 x i8], ptr @.rp.s.none, i64 0, i64 0");
+                                          line(fresh() + " = call i64 @write(i32 1, ptr " + gp + ", i64 4)"); }
+                                        br(Ljoin);
+                                        block(Ljoin);
+                                        line(fresh() + " = call i32 @putchar(i32 10)");
+                                        line(fresh() + " = call i32 @fflush(ptr null)");  // write 直发与 putchar 缓冲保序（零存储）
+                                        return;
+                                    }
+                                }
+                            }
+                        }
+                    }
                     // 字符串拼接打印分段直打：不物化拼接结果、不占额外存储（段序即求值序）
                     std::vector<int> segs;
                     const std::function<bool(int)> collect = [&](int ei) -> bool {
@@ -676,25 +727,53 @@ namespace rp::cli {
             std::string c = "true";
             if (s.cond >= 0) { TVal cvT = emitValueT(s.cond); c = truthyT(cvT, s.cond); }
             const CellFacts snapPre = snapFacts();
+            const auto savedTagPre = regTagBySym;
+            const std::string LpreBlock = curBlock;
             const std::string Lt = freshLabel(), Le = freshLabel(), Lend = freshLabel();
             const bool hasElse = s.elseBegin >= 0 && s.elseEnd > s.elseBegin;
             brIf(c, Lt, hasElse ? Le : Lend);
             block(Lt);
             emitStmtRange(s.thenBegin, s.thenEnd);
             const CellFacts snapT = snapFacts();
+            const auto thenTag = regTagBySym;
+            const std::string LtEndBlock = curBlock;
             br(Lend);
             CellFacts merged;
+            std::unordered_map<std::string, std::string> elseTag;
+            std::string LeEndBlock;
             if (hasElse) {
                 restoreFacts(snapPre);
+                regTagBySym = savedTagPre;
                 block(Le);
                 emitStmtRange(s.elseBegin, s.elseEnd);
                 const CellFacts snapE = snapFacts();
+                elseTag = regTagBySym;
+                LeEndBlock = curBlock;
                 br(Lend);
                 merged = mergeFacts(snapT, snapE);
             } else {
                 merged = mergeFacts(snapT, snapPre);
             }
             block(Lend);
+            {
+                // 寄存器 tag 汇合：tag 码全程活在寄存器，汇合块 phi（前驱 = 条件前块/then 末块[/else 末块]），无静态格、无拷贝
+                std::set<std::string> allKeys;
+                for (const auto& kv : savedTagPre) allKeys.insert(kv.first);
+                for (const auto& kv : thenTag) allKeys.insert(kv.first);
+                for (const auto& kv : elseTag) allKeys.insert(kv.first);
+                for (const std::string& k : allKeys) {
+                    const std::string preV = savedTagPre.count(k) ? savedTagPre.at(k) : "0";
+                    const std::string thenV = thenTag.count(k) ? thenTag.at(k) : preV;
+                    const std::string elseV = elseTag.count(k) ? elseTag.at(k) : preV;
+                    if (thenV == preV && (!hasElse || elseV == preV)) { regTagBySym[k] = preV; continue; }
+                    const std::string ph = fresh();
+                    std::string inc;
+                    if (hasElse) inc = "[ " + thenV + ", %" + LtEndBlock + " ], [ " + elseV + ", %" + LeEndBlock + " ]";
+                    else inc = "[ " + preV + ", %" + LpreBlock + " ], [ " + thenV + ", %" + LtEndBlock + " ]";
+                    line(ph + " = phi i64 " + inc);
+                    regTagBySym[k] = ph;
+                }
+            }
             restoreFacts(merged);
         }
 

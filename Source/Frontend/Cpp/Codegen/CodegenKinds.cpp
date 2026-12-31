@@ -636,9 +636,11 @@ namespace rp::cli {
                 ssaForwardKeys.insert(stripCopySuffix(k));
             }
             // 寄存器 tag 准入：全局变量初值与全部写均为编译期已知值（none/字符串字面量/i64 整数字面量）、
-            // 写仅在单个无穿透 switch 的 case 直属体内（switch 本身不在 if/while 跨度内）、读仅出现在顶层 print、
-            // 去重选项 ≤4（2bit tag 码）时入集：该变量零存储——写点把选项码直入寄存器、switch 汇合处 phi、
-            // print 按 tag 寄存器分派直打字面量池/立即数（整数立即数不存）。switch 穷举操作数全域时初值不可达可舍。
+            // 写仅在单个无穿透 switch 的 case 直属体内（switch 本身不在 if/while 跨度内），或单个顶层 if/else 的
+            // 直属分支内（if 本身不嵌套于 if/while/switch 跨度、初始化段无同键写）、读仅出现在顶层 print
+            // （含 print type(a) 只读选项类型、值内容不物化）、去重选项 ≤4（2bit tag 码）时入集：该变量零存储——
+            // tag 码全程活在寄存器（写点直写码、汇合处 phi、无静态格无拷贝）、print 按 tag 寄存器分派。
+            // switch 穷举操作数全域、或 if/else 两分支皆写时初值不可达可舍。
             {
                 const auto knownFromParts = [](BasicKind bk, const std::string& text, const std::string& itext, RegTagOption& out) -> bool {
                     if (bk == BasicKind::None) { out = {0, ""}; return true; }
@@ -691,6 +693,7 @@ namespace rp::cli {
                     };
                     const auto readsBadRoot = [&](int root, const std::string& key) -> bool {
                         bool bad = false;
+                        const bool rootIsPrint = printExprs.count(root) > 0;  // print 根内读（含 type(a) 实参）为允许读点
                         std::function<void(int, bool)> rec = [&](int idx, bool isTarget) {
                             if (idx < 0 || idx >= (int)pf2.exprs.size() || bad) return;
                             const Expr& e = pf2.exprs[(size_t)idx];
@@ -701,7 +704,7 @@ namespace rp::cli {
                             }
                             if (e.kind == ExprKind::Name && !isTarget) {
                                 const auto dk = resolveName(e, fid);
-                                if (dk.first && dk.second == key && !printExprs.count(idx)) bad = true;
+                                if (dk.first && dk.second == key && !printExprs.count(idx) && !rootIsPrint) bad = true;
                             }
                             rec(e.a, isTarget); rec(e.b, isTarget);
                             for (int ai : e.args) rec(ai, isTarget);
@@ -761,13 +764,92 @@ namespace rp::cli {
                         else ok = false;
                         if (!ok) continue;
                         int switchSi = -1;
+                        int ifSi = -1, ifSpanEnd = -1;
+                        bool ifExhaustive = false;
+                        int thenWrites = 0, elseWrites = 0;
                         bool bad = false;
                         std::vector<RegTagOption> armOpts;
                         std::vector<long long> caseVals;
                         bool caseNonlit = false;
+                        const std::function<void(int, int, int&)> scanIfBranch = [&](int b0, int b1, int& wcnt) {
+                            for (int sj = b0; sj < b1 && sj >= 0 && sj < (int)pf2.stmts.size() && !bad; ++sj) {
+                                const Stmt& bs = pf2.stmts[(size_t)sj];
+                                if ((bs.kind == StmtKind::VarDeclStmt || bs.kind == StmtKind::UniqueStmt) && bs.varIndex >= 0 &&
+                                    bs.varIndex < (int)pf2.variables.size()) {
+                                    const auto dk2 = dstOfVar(pf2.variables[(size_t)bs.varIndex], fid);
+                                    if (dk2.first && dk2.second == key) {
+                                        const VarStmt& wv = pf2.variables[(size_t)bs.varIndex];
+                                        RegTagOption o;
+                                        bool wok = true;
+                                        if (wv.valueKind == VarValueKind::BasicLit) wok = knownFromParts(wv.basicKind, wv.textValue, wv.intText, o);
+                                        else if (wv.valueKind == VarValueKind::Expr && wv.exprIndex >= 0 && wv.exprIndex < (int)pf2.exprs.size())
+                                            wok = knownLit(pf2.exprs[(size_t)wv.exprIndex], o);
+                                        else if (wv.valueKind == VarValueKind::NoneLit) o = {0, ""};
+                                        else wok = false;
+                                        if (!wok) bad = true;
+                                        else { armOpts.push_back(o); ++wcnt; }
+                                        continue;
+                                    }
+                                }
+                                if (bs.kind == StmtKind::IfStmt || bs.kind == StmtKind::WhileStmt || bs.kind == StmtKind::SwitchStmt) {
+                                    const int send2 = stmtSpanEnd(pf2.stmts, sj);
+                                    for (int sk = sj; sk < send2 && sk < (int)pf2.stmts.size() && !bad; ++sk) {
+                                        const Stmt& ns = pf2.stmts[(size_t)sk];
+                                        if ((ns.kind == StmtKind::VarDeclStmt || ns.kind == StmtKind::UniqueStmt) && ns.varIndex >= 0 &&
+                                            ns.varIndex < (int)pf2.variables.size()) {
+                                            const auto dk3 = dstOfVar(pf2.variables[(size_t)ns.varIndex], fid);
+                                            if (dk3.first && dk3.second == key) bad = true;
+                                        }
+                                        std::vector<int> tmp;
+                                        stmtAssigns(ns, tmp);
+                                        for (int ai : tmp)
+                                            if (targetKeyOf(pf2.exprs[(size_t)ai]) == key) bad = true;
+                                    }
+                                    continue;
+                                }
+                                std::vector<int> assigns;
+                                stmtAssigns(bs, assigns);
+                                for (int ai : assigns) {
+                                    const Expr& ae = pf2.exprs[(size_t)ai];
+                                    if (targetKeyOf(ae) != key) continue;
+                                    RegTagOption o;
+                                    if (ae.b < 0 || ae.b >= (int)pf2.exprs.size() || !knownLit(pf2.exprs[(size_t)ae.b], o)) bad = true;
+                                    else { armOpts.push_back(o); ++wcnt; }
+                                }
+                            }
+                        };
                         for (int si = 0; si < (int)pf2.stmts.size() && !bad; ++si) {
                             const Stmt& st = pf2.stmts[(size_t)si];
                             if (st.enclosingFunc >= 0) continue;
+                            if (ifSi >= 0 && si > ifSi && si < ifSpanEnd) continue;  // 指定 if 体内语句已在分支扫描收集
+                            if (st.kind == StmtKind::IfStmt) {
+                                if (inSwitchSpan.count(si) || inCondSpan.count(si)) { bad = true; break; }
+                                const int prevIfSi = ifSi;
+                                ifSi = si;
+                                ifSpanEnd = stmtSpanEnd(pf2.stmts, si);
+                                for (int sj = st.initBegin; sj < st.initEnd && sj >= 0 && sj < (int)pf2.stmts.size() && !bad; ++sj) {
+                                    const Stmt& is2 = pf2.stmts[(size_t)sj];
+                                    if ((is2.kind == StmtKind::VarDeclStmt || is2.kind == StmtKind::UniqueStmt) && is2.varIndex >= 0 &&
+                                        is2.varIndex < (int)pf2.variables.size()) {
+                                        const auto dk4 = dstOfVar(pf2.variables[(size_t)is2.varIndex], fid);
+                                        if (dk4.first && dk4.second == key) bad = true;
+                                    }
+                                    std::vector<int> ia;
+                                    stmtAssigns(is2, ia);
+                                    for (int ai : ia)
+                                        if (targetKeyOf(pf2.exprs[(size_t)ai]) == key) bad = true;
+                                }
+                                const int tw0 = thenWrites, ew0 = elseWrites;
+                                scanIfBranch(st.thenBegin, st.thenEnd, thenWrites);
+                                const bool hasElse2 = st.elseBegin >= 0 && st.elseEnd > st.elseBegin;
+                                if (hasElse2) scanIfBranch(st.elseBegin, st.elseEnd, elseWrites);
+                                if (!bad && thenWrites == tw0 && elseWrites == ew0) {
+                                    ifSi = prevIfSi;  // 本 if 无同键写：不指定，不拦截后续 switch 准入
+                                    ifSpanEnd = prevIfSi >= 0 ? stmtSpanEnd(pf2.stmts, prevIfSi) : -1;
+                                } else if (!bad && (prevIfSi >= 0 || switchSi >= 0)) bad = true;
+                                else if (!bad) ifExhaustive = hasElse2 && thenWrites > tw0 && elseWrites > ew0;
+                                continue;
+                            }
                             if (st.kind == StmtKind::SwitchStmt) {
                                 for (const auto& sc : st.cases) {
                                     if (sc.fallthrough) bad = true;
@@ -836,9 +918,11 @@ namespace rp::cli {
                             for (int ai : assigns)
                                 if (targetKeyOf(pf2.exprs[(size_t)ai]) == key) bad = true;
                         }
-                        if (bad || switchSi < 0 || armOpts.empty()) continue;
-                        if (inCondSpan.count(switchSi)) continue;  // switch 嵌在 if/while 跨度内：tag 状态无汇合点，不准入
-                        {
+                        if (bad || armOpts.empty()) continue;
+                        if (switchSi >= 0 && ifSi >= 0) continue;  // 写点横跨 switch 与 if 两种汇合结构：不准入
+                        if (switchSi < 0 && ifSi < 0) continue;
+                        if (switchSi >= 0 && inCondSpan.count(switchSi)) continue;  // switch 嵌在 if/while 跨度内：tag 状态无汇合点，不准入
+                        if (switchSi >= 0) {
                             const Stmt& sws = pf2.stmts[(size_t)switchSi];
                             const auto isI64ts = [&](int ei) -> bool {
                                 if (ei < 0 || ei >= (int)pf2.exprs.size()) return false;
@@ -867,7 +951,7 @@ namespace rp::cli {
                         bool exhaustive = false;
                         {
                             long long rn = -1;
-                            if (!caseNonlit && scrutRange(pf2.stmts[(size_t)switchSi].expr, rn)) {
+                            if (switchSi >= 0 && !caseNonlit && scrutRange(pf2.stmts[(size_t)switchSi].expr, rn)) {
                                 std::set<long long> cs(caseVals.begin(), caseVals.end());
                                 exhaustive = (long long)cs.size() == rn && (long long)caseVals.size() == rn;
                                 if (exhaustive)
@@ -875,6 +959,7 @@ namespace rp::cli {
                                         if (v < 0 || v >= rn) exhaustive = false;
                             }
                         }
+                        if (ifSi >= 0 && ifExhaustive) exhaustive = true;  // if/else 两分支皆写：初值不可达
                         std::vector<RegTagOption> opts;
                         const auto addOpt = [&](const RegTagOption& o) {
                             for (const auto& x : opts)
