@@ -557,6 +557,65 @@ namespace rp::cli {
             std::vector<char> hasArgT((size_t)np, 0);
             std::vector<std::string> paramPtr((size_t)np);
             std::vector<char> argUsed(e.args.size(), 0);
+            bindUserCallArgs(e, fn, cs, sigKey, nativeAbi, paramArgT, argExprOfParam, hasArgT, paramPtr, argUsed);
+            const std::string sig = buildUserCallSig(e, fn, sigKey, nativeAbi, paramArgT, argExprOfParam, paramPtr);
+            line("call void @" + sym + "(" + sig + ")");
+            return finishUserCall(e, fn, sigKey, nativeAbi, paramPtr, outPtrs);
+        }
+
+        std::string Emitter::resolveUserOutPtr(int aidx, const CellInfo& oi, bool nativeAbi) {
+            const Expr& ae = pf->exprs[(size_t)aidx];
+            if (ae.kind == ExprKind::Name || ae.kind == ExprKind::DotIndex) {
+                const std::string pp = addrOfName(ae);
+                if (!pp.empty()) return pp;
+            }
+            if (nativeAbi && ae.kind == ExprKind::Index && ae.a >= 0 && ae.b >= 0) {
+                const Expr& base = pf->exprs[(size_t)ae.a];
+                if (base.kind == ExprKind::Name || base.kind == ExprKind::DotIndex) {
+                    const std::string bp = addrOfName(base);
+                    if (!bp.empty()) {
+                        CellInfo binfo = infoForPtr(bp);
+                        if (binfo.kind == CellKind::Tuple) {
+                            TVal it = emitValueT(ae.b);
+                            const std::string iraw = int64OfT(it, ae.b);
+                            if (!iraw.empty()) {
+                                const int n = (int)binfo.shape.elemTypes.size();
+                                const std::string adj = fresh(), neg = fresh(), nn = fresh();
+                                line(neg + " = icmp slt i64 " + iraw + ", 0");
+                                line(nn + " = add i64 " + iraw + ", " + std::to_string(n));
+                                line(adj + " = select i1 " + neg + ", i64 " + nn + ", i64 " + iraw);
+                                std::string sel;
+                                for (int i = 0; i < n; ++i) {
+                                    const std::string ep = fresh();
+                                    line(ep + " = getelementptr inbounds " + binfo.shape.llvmTy + ", ptr " + bp + ", i64 0, i32 " + std::to_string(i));
+                                    if (sel.empty()) { sel = ep; continue; }
+                                    const std::string c = fresh(), s2 = fresh();
+                                    line(c + " = icmp eq i64 " + adj + ", " + std::to_string(i));
+                                    line(s2 + " = select i1 " + c + ", ptr " + ep + ", ptr " + sel);
+                                    sel = s2;
+                                }
+                                if (!sel.empty()) return sel;
+                            }
+                        }
+                    }
+                }
+            }
+            if (nativeAbi || oi.native()) {
+                TVal v = emitValueT(aidx);
+                const std::string tmp = fresh();
+                const std::string ty = tyForInfo(oi);
+                line(tmp + " = alloca " + ty);
+                line("store " + ty + " " + zeroTextForInfo(oi) + ", ptr " + tmp);
+                storeTyped(tmp, v, oi, aidx);
+                return tmp;
+            }
+            return addrOfArg(aidx);
+        }
+
+        void Emitter::bindUserCallArgs(const Expr& e, const FunctionDecl& fn, const CallSite* cs, long long sigKey, bool nativeAbi,
+                                       std::vector<TVal>& paramArgT, std::vector<int>& argExprOfParam, std::vector<char>& hasArgT,
+                                       std::vector<std::string>& paramPtr, std::vector<char>& argUsed) {
+            const int np = (int)fn.params.size();
             const auto resolveOut = [&](int aidx, const CellInfo& oi) -> std::string {
                 const Expr& ae = pf->exprs[(size_t)aidx];
                 if (ae.kind == ExprKind::Name || ae.kind == ExprKind::DotIndex) {
@@ -610,7 +669,7 @@ namespace rp::cli {
                 if (pi >= 0 && pi < np) {
                     argUsed[j] = 1;
                     if (fn.params[(size_t)pi].output)
-                        paramPtr[(size_t)pi] = resolveOut(e.args[j], sigInfoOf(sigKey, true, pi));
+                        paramPtr[(size_t)pi] = resolveUserOutPtr(e.args[j], sigInfoOf(sigKey, true, pi), nativeAbi);
                     else {
                         paramArgT[(size_t)pi] = emitValueT(e.args[j]);
                         hasArgT[(size_t)pi] = 1;
@@ -652,6 +711,12 @@ namespace rp::cli {
                     hasArgT[(size_t)i] = 1;
                 }
             }
+        }
+
+        std::string Emitter::buildUserCallSig(const Expr& e, const FunctionDecl& fn, long long sigKey, bool nativeAbi,
+                                              const std::vector<TVal>& paramArgT, const std::vector<int>& argExprOfParam,
+                                              const std::vector<std::string>& paramPtr) {
+            const int np = (int)fn.params.size();
             const auto fsigItC = fnSigByKey.find(sigKey);
             std::string sig;
             for (int i = 0; i < np; ++i) {
@@ -694,7 +759,12 @@ namespace rp::cli {
                         sig += "ptr " + captureArgOf(ci, 0);
                     }
             }
-            line("call void @" + sym + "(" + sig + ")");
+            return sig;
+        }
+
+        Emitter::TVal Emitter::finishUserCall(const Expr& e, const FunctionDecl& fn, long long sigKey, bool nativeAbi,
+                                              const std::vector<std::string>& paramPtr, std::vector<std::string>* outPtrs) {
+            const int np = (int)fn.params.size();
             for (size_t j = 0; j < e.args.size(); ++j) {
                 const Expr& ae = pf->exprs[(size_t)e.args[j]];
                 if (ae.movedFrom) {

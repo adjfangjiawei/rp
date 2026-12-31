@@ -707,6 +707,10 @@ namespace rp::cli {
             TVal emitConversionCallT(const Expr& e, const std::string& canon);
             TVal emitBuiltinCallT(const Expr& e, const std::string& last);
             TVal emitUserCallT(const Expr& e, int eidx, std::vector<std::string>* outPtrs);
+            std::string resolveUserOutPtr(int aidx, const CellInfo& oi, bool nativeAbi);
+            void bindUserCallArgs(const Expr& e, const FunctionDecl& fn, const CallSite* cs, long long sigKey, bool nativeAbi, std::vector<TVal>& paramArgT, std::vector<int>& argExprOfParam, std::vector<char>& hasArgT, std::vector<std::string>& paramPtr, std::vector<char>& argUsed);
+            std::string buildUserCallSig(const Expr& e, const FunctionDecl& fn, long long sigKey, bool nativeAbi, const std::vector<TVal>& paramArgT, const std::vector<int>& argExprOfParam, const std::vector<std::string>& paramPtr);
+            TVal finishUserCall(const Expr& e, const FunctionDecl& fn, long long sigKey, bool nativeAbi, const std::vector<std::string>& paramPtr, std::vector<std::string>* outPtrs);
             std::string emitCall(const Expr& e, int eidx, std::vector<std::string>* outPtrs);
             void emitVarStmtByIndex(int vi);
             void detachFreshForCellLoad(const std::string& v);
