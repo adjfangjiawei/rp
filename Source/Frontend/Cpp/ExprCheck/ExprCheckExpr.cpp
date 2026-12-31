@@ -12,10 +12,19 @@ namespace rp::modules {
                     result = literalTypeOf(e);
                     break;
                 case ExprKind::Name: {
-                    if (e.bindFuncOnly)
-                        throw Error(e.location, "函数 '" + (e.parts.empty() ? std::string{} : e.parts[0]) + "' 不能作值");
+                    if (e.bindFuncOnly) {
+                        if (!e.funcValue)
+                            throw Error(e.location, "函数 '" + (e.parts.empty() ? std::string{} : e.parts[0]) + "' 不能作值");
+                        result = setOf1("func");
+                        break;
+                    }
+                    if (e.funcValue) { result = setOf1("func"); break; }
                     if (e.bindModule) { e.typeSet = {}; return {}; }
                     result = envGet(env, keyOfExpr(e, fid));
+                    // 函数值槽位的普通值读不合法（只能作调用头或在合法位置转发；合法位置已置 funcValue）
+                    for (const std::string& mt : result)
+                        if (mt == "func")
+                            throw Error(e.location, "函数 '" + (e.parts.empty() ? std::string{} : e.parts[0]) + "' 不能作值");
                     break;
                 }
                 case ExprKind::DotIndex: {
@@ -426,6 +435,10 @@ namespace rp::modules {
                 for (const int ai : e.args) (void)checkExpr(pf, ai, env, fid, true);
                 return {};
             }
+            // 经函数值槽位的存储形态调用（FuncAddrAnalyzer 定案）：目标在运行期由格内地址决定，
+            // 实参事实对每个候选目标汇合，输出类型取并集；常量化形态已改写为直达调用走 checkUserCall。
+            if (single && e.callSite >= 0 && e.callSite < (int)pf.calls.size() && pf.calls[(size_t)e.callSite].viaFuncStored)
+                return checkViaFuncCall(pf, e, idx, env, fid, valuePos);
             return checkUserCall(pf, e, idx, env, fid, valuePos);
         }
 
@@ -651,6 +664,72 @@ namespace rp::modules {
             int oi3 = 0;
             for (size_t pi2 = 0; pi2 < fn.params.size(); ++pi2) {
                 if (!fn.params[pi2].output) continue;
+                for (size_t ai = 0; ai < e.args.size(); ++ai) {
+                    const int pj = ai < e.callArgParams.size() ? e.callArgParams[ai] : -1;
+                    if (pj != (int)pi2) continue;
+                    const Expr& ae2 = pf.exprs[(size_t)e.args[ai]];
+                    if (ae2.kind == ExprKind::Name || ae2.kind == ExprKind::DotIndex)
+                        checkTarget(pf, e.args[ai], env, fid,
+                                    oi3 < (int)outs.size() ? outs[(size_t)oi3] : TypeSet{}, idx, oi3);
+                }
+                ++oi3;
+            }
+        }
+        if (outs.empty()) {
+            if (valuePos) throw Error(e.location, "没有输出参数的函数不能作为值");
+            return setOf1("none");
+        }
+        if (outs.size() == 1) return outs[0];
+        return setOf1("tuple");
+        }
+
+
+        // 经函数值槽位的存储形态调用：运行期目标由格内跳转地址决定，编译期对每个候选汇合事实
+        // （与直达调用同一口径），输出类型取候选并集；签名一致性已由 FuncAddrAnalyzer 定案时校验。
+        TypeSet ExprCheckCtx::checkViaFuncCall(ParsedFile& pf, Expr& e, int idx, TypeEnv& env, int fid, bool valuePos) {
+        (void)idx;
+        const CallSite& cs = pf.calls[(size_t)e.callSite];
+        std::vector<TypeSet> argSets;
+        for (const int ai : e.args) argSets.push_back(checkExpr(pf, ai, env, fid, true));
+        for (const auto& cand : cs.viaFuncCands) {
+            const FunctionDecl& fn = funcOf(cand.first, cand.second);
+            std::vector<int> mp;
+            if (!matchSignature(fn, e.argNames, (int)e.args.size(), mp))
+                throw Error(e.location, "没有这个函数 '" + (e.parts.empty() ? std::string{} : e.parts[0]) + "'");
+            for (size_t ai = 0; ai < argSets.size(); ++ai) {
+                const int pi = ai < e.callArgParams.size() ? e.callArgParams[ai] : -1;
+                if (pi < 0 || pi >= (int)fn.params.size()) continue;
+                if (setUnionInto(parTypes[(size_t)cand.first][(size_t)cand.second][(size_t)pi], argSets[ai]))
+                    changed = true;
+                requirePassStrLen(pf, e.args[ai], env, fid, cand.first, cand.second, pi);
+                if (cand.first >= 0 && cand.first < (int)parSeqs.size() &&
+                    cand.second >= 0 && cand.second < (int)parSeqs[(size_t)cand.first].size() &&
+                    pi < (int)parSeqs[(size_t)cand.first][(size_t)cand.second].size()) {
+                    joinSeqFact(parSeqs[(size_t)cand.first][(size_t)cand.second][(size_t)pi],
+                                knownSeqOfExpr(pf, e.args[ai], env, fid));
+                    joinIntFact(parInts[(size_t)cand.first][(size_t)cand.second][(size_t)pi],
+                                knownIntOfExpr(pf, e.args[ai], env, fid));
+                    joinElemFact(parElems[(size_t)cand.first][(size_t)cand.second][(size_t)pi],
+                                 elemSeqsOfExpr(pf, e.args[ai], env, fid));
+                }
+            }
+        }
+        std::vector<TypeSet> outs;
+        for (const auto& cand : cs.viaFuncCands) {
+            const FunctionDecl& fn = funcOf(cand.first, cand.second);
+            size_t oi = 0;
+            for (int pi = 0; pi < (int)fn.params.size(); ++pi) {
+                if (!fn.params[(size_t)pi].output) continue;
+                if (oi >= outs.size()) outs.emplace_back();
+                setUnionInto(outs[oi], parTypes[(size_t)cand.first][(size_t)cand.second][(size_t)pi]);
+                ++oi;
+            }
+        }
+        if (!cs.viaFuncCands.empty()) {
+            const FunctionDecl& refFn = funcOf(cs.viaFuncCands[0].first, cs.viaFuncCands[0].second);
+            int oi3 = 0;
+            for (size_t pi2 = 0; pi2 < refFn.params.size(); ++pi2) {
+                if (!refFn.params[pi2].output) continue;
                 for (size_t ai = 0; ai < e.args.size(); ++ai) {
                     const int pj = ai < e.callArgParams.size() ? e.callArgParams[ai] : -1;
                     if (pj != (int)pi2) continue;

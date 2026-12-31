@@ -63,6 +63,18 @@ namespace rp::cli {
                     return v;
                 }
                 case ExprKind::Assign: {
+                    if (e.b >= 0 && e.b < (int)pf->exprs.size()) {
+                        const Expr& rv = pf->exprs[(size_t)e.b];
+                        if (rv.funcValue) {
+                            if (e.funcSlotConstFile >= 0) return noneVal();  // 目标常量化：不落格
+                            std::string v;
+                            if (rv.funcRefFile >= 0) v = funcPtrConstT(rv.funcRefFile, rv.funcRefFunc).v;
+                            else if (rv.funcSlotStored) v = emitValue(e.b);
+                            else v = funcPtrConstT(rv.funcSlotConstFile, rv.funcSlotConstFunc).v;
+                            if (e.a >= 0) storeToExpr(e.a, v, e.b);
+                            return v;
+                        }
+                    }
                     const std::string v = e.b >= 0 ? emitValue(e.b) : std::string(noneVal());
                     if (e.a >= 0) storeToExpr(e.a, v, e.b);
                     return v;
@@ -403,6 +415,17 @@ namespace rp::cli {
                 case ExprKind::Binary: return emitBinaryT(idx, e);
                 case ExprKind::Compare: return emitCompareT(idx, e);
                 case ExprKind::Assign: {
+                    if (e.b >= 0 && e.b < (int)pf->exprs.size()) {
+                        const Expr& rv = pf->exprs[(size_t)e.b];
+                        if (rv.funcValue) {
+                            if (e.funcSlotConstFile >= 0) return makeNoneT();  // 目标常量化：不落格
+                            TVal v = rv.funcRefFile >= 0 ? funcPtrConstT(rv.funcRefFile, rv.funcRefFunc)
+                                     : rv.funcSlotStored ? makeDynT(loadName(rv))
+                                                         : funcPtrConstT(rv.funcSlotConstFile, rv.funcSlotConstFunc);
+                            if (e.a >= 0) storeToExpr(e.a, v.v, e.b);
+                            return v;
+                        }
+                    }
                     if (e.b >= 0 && e.a >= 0) {
                         const Expr& tgt0 = pf->exprs[(size_t)e.a];
                         if (tgt0.kind == ExprKind::Name) {

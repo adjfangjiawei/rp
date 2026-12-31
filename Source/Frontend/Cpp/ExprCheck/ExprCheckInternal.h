@@ -656,6 +656,41 @@ namespace rp::modules {
             return true;
         }
 
+        // 调用头是参数名（沿 encFunc 链）：参数遮蔽同名函数，该调用是经函数值槽位的调用
+        // （FuncAddrAnalyzer 按绑定处理；此处只作 refine 阶段的不判定标记共用）。
+        inline bool callHeadIsParamName(const ParsedFile& pf, const Expr& e) {
+            if (e.parts.size() != 1) return false;
+            const std::string& nm = e.parts[0];
+            for (int anc = e.encFunc; anc >= 0 && anc < (int)pf.functions.size();) {
+                for (const FuncParam& pm : pf.functions[(size_t)anc].params)
+                    if (pm.name == nm) return true;
+                anc = pf.functions[(size_t)anc].parentFunc;
+            }
+            return false;
+        }
+
+        // 调用头名宽松地可能是函数值槽位（参数链命中，或同文件有右值 Ref 形态的同名变量记录）：
+        // refineCallTargets 据此把顶层无函数匹配的调用留待 FuncAddrAnalyzer 判定（函数解析已同口径放行）。
+        inline bool callHeadMayBeFuncSlot(const ParsedFile& pf, const Expr& e) {
+            if (callHeadIsParamName(pf, e)) return true;
+            if (e.parts.size() != 1) return false;
+            const std::string& nm = e.parts[0];
+            const auto inChain = [&](int anc) {
+                for (int a = e.encFunc; a >= 0 && a < (int)pf.functions.size(); a = pf.functions[(size_t)a].parentFunc)
+                    if (a == anc) return true;
+                return false;
+            };
+            for (const VarStmt& vs : pf.variables) {
+                if (vs.lhsParts.size() != 1 || vs.name != nm || vs.valueKind != VarValueKind::Ref) continue;
+                if (vs.enclosingFunc < 0) {
+                    if (vs.segment == e.seg) return true;
+                } else if (inChain(vs.enclosingFunc)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         inline void failPair(PairFail f, const Expr* L, const Expr* R, const std::string& ta, const std::string& tb,
                                  size_t laSize, size_t rbSize, const Location& loc) {
             switch (f) {

@@ -278,6 +278,31 @@ namespace rp::modules {
             }
         }
 
+        // 调用头名可能是函数值槽位（参数或被赋过函数值的变量）：函数解析不判定，留待 FuncAddrAnalyzer 按精确绑定解析。
+        // 只做宽松 presence 扫描：参数链命中，或存在变量记录（右值 Ref 形态、作用域链可见）。
+        static bool headNameMayBeFuncSlot(const ParsedFile& pf, const CallSite& call) {
+            const std::string& fname = call.parts.back();
+            for (int anc = call.enclosingFunc; anc >= 0 && anc < (int)pf.functions.size();) {
+                for (const FuncParam& pm : pf.functions[(size_t)anc].params)
+                    if (pm.name == fname) return true;
+                anc = pf.functions[(size_t)anc].parentFunc;
+            }
+            const auto inChain = [&](int anc) {
+                for (int a = call.enclosingFunc; a >= 0 && a < (int)pf.functions.size(); a = pf.functions[(size_t)a].parentFunc)
+                    if (a == anc) return true;
+                return false;
+            };
+            for (const VarStmt& vs : pf.variables) {
+                if (vs.lhsParts.size() != 1 || vs.name != fname || vs.valueKind != VarValueKind::Ref) continue;
+                if (vs.enclosingFunc < 0) {
+                    if (vs.segment == call.segment) return true;
+                } else if (inChain(vs.enclosingFunc)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         bool FuncResolver::resolveBareCall(int fid, ResolvedFile& file, const ParsedFile& callerParsed,
                                            CallSite& call, int& outFile, int& outFunc, bool& viaLocal) {
             const std::string& fname = call.parts.back();
@@ -325,6 +350,8 @@ namespace rp::modules {
                 }
             }
             if (!found) {
+                if (headNameMayBeFuncSlot(callerParsed, call))
+                    return false;  // 调用头是参数/变量槽位：不判定，留待 FuncAddrAnalyzer 按绑定精确定位
                 if (call.enclosingFunc < 0) {
                     // 顶层/段落顶层只认得出的形态：无登记函数的裸名仍按骨架口径拒绝
                     throw Error(call.location, "裸名 '" + fname + "' 未定义为函数、也未导入（文件里只能有 import、unimport、module、函数定义和无参函数调用）");

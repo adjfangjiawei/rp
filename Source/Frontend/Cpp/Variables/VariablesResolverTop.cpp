@@ -185,14 +185,19 @@ namespace rp::modules {
                             }
                         } else {
                             const Binding* mb = tc.file.bindings.find({seg, rname});
+                            const auto fm = sys_.scopeFuncMember(scope, rname, false);
                             if (!(mb != nullptr && !mb->isFunction) &&
                                 tc.blockBound[stmt.blockId].count(rname) == 0 &&
                                 trueCells.count(trueKey(scope, rname)) == 0 &&
-                                sys_.scopeFuncMember(scope, rname, false).first >= 0)
-                                throw Error(stmt.location, "函数 '" + rname + "' 不能作值");
-                            const auto [ref, vrec] = topLookup(tc, stmt.blockId, scope, rname, false, stmt.location);
-                            setOuterCellsTop(stmt.valueBinding, stmt.valueScope, stmt.valueCellFile, stmt.valueCellBlock,
-                                             stmt.valueCellName, stmt.valueImportRec, ref, vrec);
+                                fm.first >= 0) {
+                                // 右值是同作用域函数名：函数值赋值（槽位形态由 FuncAddrAnalyzer 判定）
+                                stmt.funcValueFile = fm.first;
+                                stmt.funcValueFunc = fm.second;
+                            } else {
+                                const auto [ref, vrec] = topLookup(tc, stmt.blockId, scope, rname, false, stmt.location);
+                                setOuterCellsTop(stmt.valueBinding, stmt.valueScope, stmt.valueCellFile, stmt.valueCellBlock,
+                                                 stmt.valueCellName, stmt.valueImportRec, ref, vrec);
+                            }
                         }
                     } else {
                         deferred.emplace_back(&stmt, tc.fid);

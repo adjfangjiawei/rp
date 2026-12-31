@@ -12,6 +12,23 @@
 namespace rp::modules {
     namespace variables {
 
+        // 嵌套函数名查找（函数值绑定回退）：沿 encFunc 祖先链找 parentFunc 命中的嵌套定义，
+        // 与检查期 refineCallTargets 的 gatherCands 嵌套口径一致。scopeFuncMember 只覆盖
+        // 文件/模块作用域的顶层函数，嵌套函数不在其中——函数内读未见名时须另行在此命中，
+        // 否则嵌套函数名被误建为隐式局部变量。
+        std::pair<int, int> nestedFuncMember(const ParsedFile& pf, int fid, int encFunc,
+                                             const std::string& name) {
+            for (int anc = encFunc; anc >= 0 && anc < (int)pf.functions.size();) {
+                for (int fi = 0; fi < (int)pf.functions.size(); ++fi) {
+                    const FunctionDecl& fn = pf.functions[(size_t)fi];
+                    if (fn.parentFunc == anc && fn.name == name)
+                        return {fid, fi};
+                }
+                anc = pf.functions[(size_t)anc].parentFunc;
+            }
+            return {-1, -1};
+        }
+
         void VarResolver::markExported(VarBinding kind, const std::string& scope, int fid, int block,
                               const std::string& name, const Location& loc) {
             if (kind == VarBinding::TrueGlobal) {
@@ -233,8 +250,11 @@ namespace rp::modules {
             // 顶层读未见名：本块/真全局无变量格、但同作用域有同名函数 → 只作函数绑定（检查期报「函数不能作值」），不建块变量
             if (ctx.topLevel && ctx.varExistsHere && !ctx.varExistsHere(name)) {
                 const std::string scope = scopeKeyOf(ctx.fid, ctx.seg);
-                if (sys_.scopeFuncMember(scope, name, false).first >= 0) {
+                const auto fm = sys_.scopeFuncMember(scope, name, false);
+                if (fm.first >= 0) {
                     e.bindFuncOnly = true;
+                    e.funcRefFile = fm.first;
+                    e.funcRefFunc = fm.second;
                     return;
                 }
             }
@@ -255,9 +275,24 @@ namespace rp::modules {
             }
             if (ctx.topLevel) return;   // 顶层 outer 必成（topLookup 建块变量）
             // 函数内读未见名：只有同名函数时标 funcOnly（检查期报「函数不能作值」），否则隐式局部
-            if (ctx.snap && sys_.scopeFuncMember(ctx.snap->scope, name, false).first >= 0) {
-                e.bindFuncOnly = true;
-                return;
+            if (ctx.snap) {
+                const auto fm = sys_.scopeFuncMember(ctx.snap->scope, name, false);
+                if (fm.first >= 0) {
+                    e.bindFuncOnly = true;
+                    e.funcRefFile = fm.first;
+                    e.funcRefFunc = fm.second;
+                    return;
+                }
+            }
+            if (ctx.funcIdx >= 0) {
+                const ParsedFile& pfN = sys_.resolvedFiles.at(sys_.filePaths_[(size_t)ctx.fid]).parsed;
+                const auto nm2 = nestedFuncMember(pfN, ctx.fid, ctx.funcIdx, name);
+                if (nm2.first >= 0) {
+                    e.bindFuncOnly = true;
+                    e.funcRefFile = nm2.first;
+                    e.funcRefFunc = nm2.second;
+                    return;
+                }
             }
             const int slot = ctx.nextSlot ? (*ctx.nextSlot)++ : -1;
             if (ctx.state) (*ctx.state)[name] = {VarBinding::Local, -1, {}, -1, slot, false, ctx.funcIdx};
@@ -357,9 +392,24 @@ namespace rp::modules {
                     if (ctx.state) (*ctx.state)[name] = {ref.kind, -1, ref, -1, -1, true};
                     return;
                 }
-                if (sys_.scopeFuncMember(ctx.snap->scope, name, false).first >= 0) {
-                    e.bindFuncOnly = true;
-                    return;
+                {
+                    const auto fm = sys_.scopeFuncMember(ctx.snap->scope, name, false);
+                    if (fm.first >= 0) {
+                        e.bindFuncOnly = true;
+                        e.funcRefFile = fm.first;
+                        e.funcRefFunc = fm.second;
+                        return;
+                    }
+                    if (ctx.funcIdx >= 0) {
+                        const ParsedFile& pfN = sys_.resolvedFiles.at(sys_.filePaths_[(size_t)ctx.fid]).parsed;
+                        const auto nm2 = nestedFuncMember(pfN, ctx.fid, ctx.funcIdx, name);
+                        if (nm2.first >= 0) {
+                            e.bindFuncOnly = true;
+                            e.funcRefFile = nm2.first;
+                            e.funcRefFunc = nm2.second;
+                            return;
+                        }
+                    }
                 }
             }
             const int slot = ctx.nextSlot ? (*ctx.nextSlot)++ : -1;

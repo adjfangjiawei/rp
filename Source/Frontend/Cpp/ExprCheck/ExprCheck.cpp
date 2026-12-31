@@ -6,6 +6,7 @@
 #include "ModuleInternal.h"
 #include "ExprCheckInternal.h"
 #include "ExprCheckCtx.h"
+#include "FuncAddrAnalyzer.h"
 
 #include <algorithm>
 #include <chrono>
@@ -35,6 +36,10 @@ namespace rp::modules {
 
         ExprCheckCtx ectx(filePaths_, resolvedFiles);
         ectx.refineCallTargets();
+        {   // 函数值槽位分析（专用分析器）：决定跳转地址存与不存并改写经槽位调用
+            FuncAddrAnalyzer funcAddrAnalyzer(ectx);
+            funcAddrAnalyzer.analyze();
+        }
         ectx.checkRecursionForm();
 
         tP1 = clk::now();

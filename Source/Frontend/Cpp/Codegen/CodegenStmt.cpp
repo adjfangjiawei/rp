@@ -77,9 +77,24 @@ namespace rp::cli {
             if (st.addrAliased || st.addrDeadInit) return;  // 别名绑定不写初值（与目标同格）；死初值从未被观察，不落格
             const auto stmtValue = [&]() -> std::string {
                 if (st.clearValue) return noneVal();
+                // 函数值赋值（FuncAddrAnalyzer 定案）：常量化槽不写跳转地址；存储形态写 tag+地址
+                if (st.funcValueFile >= 0) {
+                    if (st.funcSlotConstFile >= 0) return noneVal();
+                    return funcPtrConstT(st.funcValueFile, st.funcValueFunc).v;
+                }
                 switch (st.valueKind) {
-                    case VarValueKind::Expr:
+                    case VarValueKind::Expr: {
+                        if (st.exprIndex >= 0 && st.exprIndex < (int)pf->exprs.size()) {
+                            const Expr& re = pf->exprs[(size_t)st.exprIndex];
+                            if (re.funcValue) {
+                                if (st.funcSlotConstFile >= 0) return noneVal();
+                                if (re.funcRefFile >= 0) return funcPtrConstT(re.funcRefFile, re.funcRefFunc).v;
+                                if (re.funcSlotStored) return emitValue(st.exprIndex);
+                                return funcPtrConstT(re.funcSlotConstFile, re.funcSlotConstFunc).v;
+                            }
+                        }
                         return st.exprIndex >= 0 ? emitValue(st.exprIndex) : std::string(noneVal());
+                    }
                     case VarValueKind::Ref: {
                         if (isLocalish(st.valueBinding)) {
                             return loadFrom(ptrOfLocalish(st.valueOwnerFunc, st.valueSlot));

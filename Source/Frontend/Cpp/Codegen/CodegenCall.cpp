@@ -345,6 +345,8 @@ namespace rp::cli {
             const int np = (int)fn.params.size();
             for (const FuncParam& pm : fn.params)
                 if (pm.output) return done();
+            for (const FuncParam& pm : fn.params)
+                if (pm.paramFuncValue) return done();  // 函数值参数不走参数代入内联（地址/常量化均由普通调用路径处理）
             for (const FunctionDecl& f2 : pf->functions)
                 if (f2.parentFunc == fi) return done();
             {
@@ -439,6 +441,9 @@ namespace rp::cli {
                     if (ex.callSite >= 0 && ex.callSite < (int)pf->calls.size() &&
                         pf->calls[(size_t)ex.callSite].targetFunc >= 0)
                         return done();
+                    if (ex.callSite >= 0 && ex.callSite < (int)pf->calls.size() &&
+                        pf->calls[(size_t)ex.callSite].viaFuncStored)
+                        return done();  // 存储形态槽位调用依赖本帧槽位，不内联
                     for (const int ai : ex.args)
                         if (subtreeHasParamName(ai)) return done();
                 }
@@ -818,9 +823,68 @@ namespace rp::cli {
         }
 
         // 用户函数调用：出参指针解析、实参绑定、原生 ABI/别名传参、返回值物化
+        Emitter::TVal Emitter::funcPtrConstT(int targetFile, int targetFunc) {
+            const FunctionDecl& fn = functionAt(*sys, targetFile, targetFunc);
+            ensureFnDeclare(symOf(targetFile, targetFunc), fn);
+            const std::string t0 = fresh(), t1 = fresh();
+            line(t0 + " = insertvalue %rp.Value zeroinitializer, i64 " + std::to_string(kFuncValueTag) + ", 0");
+            line(t1 + " = insertvalue %rp.Value " + t0 + ", ptr @" + symOf(targetFile, targetFunc) + ", 4");
+            return makeDynT(t1);
+        }
+
+        Emitter::TVal Emitter::funcArgValueT(const Expr& ae, const FuncParam& pm) {
+            if (pm.paramFuncConstFile >= 0) return makeDynT("zeroinitializer");  // 常量化参数：不传跳转地址
+            if (ae.funcRefFile >= 0) return funcPtrConstT(ae.funcRefFile, ae.funcRefFunc);
+            if (ae.funcSlotStored) return makeDynT(loadName(ae));  // 来源槽存储形态：地址已在格内
+            return funcPtrConstT(ae.funcSlotConstFile, ae.funcSlotConstFunc);
+        }
+
+        Emitter::TVal Emitter::emitViaFuncStoredCall(const Expr& e, const CallSite& cs, std::vector<std::string>* outPtrs) {
+            const auto& cand0 = cs.viaFuncCands[0];
+            const FunctionDecl& fn = functionAt(*sys, cand0.first, cand0.second);
+            const std::string sym = symOf(cand0.first, cand0.second);
+            ensureFnDeclare(sym, fn);
+            const long long sigKey = ((long long)cand0.first << 32) | (unsigned int)cand0.second;
+            const int np = (int)fn.params.size();
+            std::vector<TVal> paramArgT((size_t)np);
+            std::vector<int> argExprOfParam((size_t)np, -1);
+            std::vector<char> hasArgT((size_t)np, 0);
+            std::vector<std::string> paramPtr((size_t)np);
+            std::vector<char> argUsed(e.args.size(), 0);
+            bindUserCallArgs(e, fn, &cs, sigKey, false, paramArgT, argExprOfParam, hasArgT, paramPtr, argUsed);
+            const std::string sig = buildUserCallSig(e, fn, sigKey, false, paramArgT, argExprOfParam, paramPtr);
+            // 间接调用：从槽位格读出跳转地址，类型串为候选统一签名（分析器已验形态一致、无缺省、无捕获）
+            std::string cellPtr;
+            if (cs.viaFuncParamIdx >= 0) {
+                cellPtr = ptrOfLocalish(cs.viaFuncParamFunc, cs.viaFuncParamIdx);
+            } else {
+                const ParsedFile& vpf = sys->file(sys->filePaths()[(size_t)cs.viaFuncVarFile]).parsed;
+                const VarStmt& vs = vpf.variables[(size_t)cs.viaFuncVarIdx];
+                if (isLocalish(vs.binding)) {
+                    cellPtr = ptrOfLocalish(vs.ownerFunc >= 0 ? vs.ownerFunc : vs.enclosingFunc, vs.slot);
+                } else {
+                    const std::string& nm = !vs.cellName.empty() ? vs.cellName : vs.name;
+                    const int cf = vs.binding == VarBinding::PrivateGlobal ? cs.viaFuncVarFile : vs.cellFile;
+                    cellPtr = cellOf(vs.binding, vs.cellScope, cf, vs.cellBlock, nm,
+                                     vs.binding == VarBinding::PrivateGlobal && vs.ownerFunc >= 0 ? vs.ownerFunc
+                                                                                                   : vs.enclosingFunc);
+                }
+            }
+            const std::string val = loadFrom(cellPtr);
+            const std::string fp = extractField("%rp.Value", val, 4);
+            std::string tys;
+            for (int i = 0; i < np; ++i) {
+                if (i) tys += ", ";
+                tys += fn.params[(size_t)i].output ? "ptr" : "%rp.Value";
+            }
+            line("call void (" + tys + ") " + fp + "(" + sig + ")");
+            return finishUserCall(e, fn, sigKey, false, paramPtr, outPtrs);
+        }
+
         Emitter::TVal Emitter::emitUserCallT(const Expr& e, int /*eidx*/, std::vector<std::string>* outPtrs) {
             const CallSite* cs = (e.callSite >= 0 && e.callSite < (int)pf->calls.size())
                 ? &pf->calls[(size_t)e.callSite] : nullptr;
+            if (cs && cs->viaFuncStored) return emitViaFuncStoredCall(e, *cs, outPtrs);
             if (!cs || cs->targetFunc < 0 || cs->targetFile < 0) {
                 for (const int ai : e.args) (void)emitValueT(ai);
                 return makeNoneT();
@@ -950,7 +1014,10 @@ namespace rp::cli {
                     if (fn.params[(size_t)pi].output)
                         paramPtr[(size_t)pi] = resolveUserOutPtr(e.args[j], sigInfoOf(sigKey, true, pi), nativeAbi);
                     else {
-                        paramArgT[(size_t)pi] = emitValueT(e.args[j]);
+                        const Expr& ae2 = pf->exprs[(size_t)e.args[j]];
+                        // 函数值实参：按目标参数形态传值（常量化参数传零值不存地址；存储形态传 tag+地址）
+                        paramArgT[(size_t)pi] = ae2.funcValue ? funcArgValueT(ae2, fn.params[(size_t)pi])
+                                                             : emitValueT(e.args[j]);
                         hasArgT[(size_t)pi] = 1;
                         argExprOfParam[(size_t)pi] = e.args[j];
                     }

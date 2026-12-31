@@ -162,18 +162,25 @@ namespace rp::modules {
             if (stmt.valueParts.size() == 1) {
                 const std::string& rname = stmt.valueParts[0];
                 const Binding* mb = file.bindings.find({stmt.segment, rname});
+                const auto fm = sys_.scopeFuncMember(scope, rname, false);
+                bool funcOnlyRhs = false;
                 if (!(mb != nullptr && !mb->isFunction) &&
                     blockBound[stmt.blockId].count(rname) == 0 &&
                     trueCells.count(trueKey(scope, rname)) == 0 &&
-                    sys_.scopeFuncMember(scope, rname, false).first >= 0)
-                    throw Error(stmt.location, "函数 '" + rname + "' 不能作值");
-                const auto [ref, vrec] = topLookup(tc, stmt.blockId, scope, rname, false, stmt.location);
-                stmt.valueBinding = ref.kind;
-                stmt.valueScope = ref.scope;
-                stmt.valueCellFile = ref.fileId;
-                stmt.valueCellBlock = ref.block;
-                stmt.valueCellName = ref.cellName;
-                stmt.valueImportRec = vrec;
+                    fm.first >= 0)
+                    funcOnlyRhs = true;  // 右值是同作用域函数名：函数值赋值（合法形态由 FuncAddrAnalyzer 判定槽位形态）
+                if (funcOnlyRhs) {
+                    stmt.funcValueFile = fm.first;
+                    stmt.funcValueFunc = fm.second;
+                } else {
+                    const auto [ref, vrec] = topLookup(tc, stmt.blockId, scope, rname, false, stmt.location);
+                    stmt.valueBinding = ref.kind;
+                    stmt.valueScope = ref.scope;
+                    stmt.valueCellFile = ref.fileId;
+                    stmt.valueCellBlock = ref.block;
+                    stmt.valueCellName = ref.cellName;
+                    stmt.valueImportRec = vrec;
+                }
             } else {
                 deferred.emplace_back(&stmt, tc.fid);
             }
@@ -703,8 +710,10 @@ for (const auto& dd : deferredDotted) {
                             st[rname] = {vis.ref.kind, vis.rec, vis.ref};
                             setOuterCells(stmt.valueBinding, stmt.valueScope, stmt.valueCellFile, stmt.valueCellBlock,
                                           stmt.valueCellName, stmt.valueImportRec, vis.ref, vis.rec);
-                        } else if (sys_.scopeFuncMember(ctx.snap->scope, rname, false).first >= 0) {
-                            throw Error(stmt.location, "函数 '" + rname + "' 不能作值");
+                        } else if (const auto fm = sys_.scopeFuncMember(ctx.snap->scope, rname, false); fm.first >= 0) {
+                            // 右值是同作用域函数名：函数值赋值（槽位形态由 FuncAddrAnalyzer 判定）
+                            stmt.funcValueFile = fm.first;
+                            stmt.funcValueFunc = fm.second;
                         } else {
                             const int sl = ctx.nextSlot++;
                             st[rname] = {VarBinding::Local, -1, {}, -1, sl, false, ctx.fi};

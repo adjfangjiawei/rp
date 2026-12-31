@@ -104,13 +104,13 @@ namespace rp::cli {
                         const FunctionDecl& fn2 = pf2.functions[(size_t)fi];
                         for (int pi = 0; pi < (int)fn2.params.size(); ++pi) {
                             const FuncParam& pm = fn2.params[(size_t)pi];
-                            if (!pm.paramTagged || pm.output || pm.paramTagAlts.size() < 2) continue;
+                            if (!pm.paramTagged || pm.output || pm.paramTagAlts.size() < 2 || pm.paramFuncStored) continue;
                             slotInfoByKey[slotKeyOf(fid, fi, pi)] = taggedInfo(pm.paramTagAlts);
                             allAltTexts.insert(pm.paramTagAlts.begin(), pm.paramTagAlts.end());
                         }
                     }
                     for (const VarStmt& vs : pf2.variables) {
-                        if (vs.binding == VarBinding::Param || vs.taggedAlts.size() < 2) continue;
+                        if (vs.binding == VarBinding::Param || vs.taggedAlts.size() < 2 || vs.funcSlotStored) continue;
                         const CellInfo ci = taggedInfo(vs.taggedAlts);
                         if (isLocalish(vs.binding) && vs.slot >= 0) {
                             const int ow = vs.ownerFunc >= 0 ? vs.ownerFunc : vs.enclosingFunc;
@@ -133,6 +133,38 @@ namespace rp::cli {
                 if (kv.second.kind == CellKind::Str && kv.second.inlineTerm &&
                     kv.first.find("rpS$") != std::string::npos)
                     termPoolSyms.insert(kv.first);  // litSymFor 发射带 \0 槽的池格常量
+            // 函数值存储槽（FuncAddrAnalyzer 多候选定案）：格/槽恒按 %rp.Value 动态形存放
+            // （tag 8 + 跳转地址字段 4），不得被类型扫描收窄为 none/tagged 等标量形——
+            // 写入侧函数值构造与经槽位间接调用都按动态形读写。
+            for (int fid = 0; fid < filePathsSize(); ++fid) {
+                const ParsedFile& pf2 = sys->file(sys->filePaths()[(size_t)fid]).parsed;
+                for (int fi = 0; fi < (int)pf2.functions.size(); ++fi) {
+                    const FunctionDecl& fn2 = pf2.functions[(size_t)fi];
+                    for (int pi = 0; pi < (int)fn2.params.size(); ++pi) {
+                        // 存储形态参数槽，或存储目标函数的全部参数槽（统一 %rp.Value 签名）
+                        if (!fn2.params[(size_t)pi].paramFuncStored && !fn2.funcAddrStoredTarget) continue;
+                        const std::string sk = slotKeyOf(fid, fi, pi);
+                        if (slotInfoByKey.count(sk)) slotInfoByKey[sk] = CellInfo{};
+                    }
+                }
+                for (const VarStmt& vs : pf2.variables) {
+                    if (!vs.funcSlotStored) continue;
+                    if (isLocalish(vs.binding) && vs.slot >= 0) {
+                        const int ow = vs.ownerFunc >= 0 ? vs.ownerFunc : vs.enclosingFunc;
+                        const std::string sk = slotKeyOf(fid, ow, vs.slot);
+                        if (slotInfoByKey.count(sk)) slotInfoByKey[sk] = CellInfo{};
+                    } else {
+                        std::string sym = cellSymOf(vs.binding, vs.cellScope, vs.cellFile, vs.cellBlock,
+                                                    vs.cellName, vs.enclosingFunc);
+                        if (!sym.empty() && sym[0] == '@') sym = sym.substr(1);
+                        if (!sym.empty()) {
+                            cellInfoBySym.erase(sym);
+                            cellInfoBySym.erase("@" + sym);
+                            cellInfoBySym[sym] = CellInfo{};
+                        }
+                    }
+                }
+            }
         }
 
         std::set<std::string> Emitter::kindsCollectWrittenSlots() {
@@ -282,6 +314,20 @@ namespace rp::cli {
                                 sig.inTypes[(size_t)pi] = "string";
                             }
                         }
+                    }
+                    // 函数值存储目标（多候选，FuncAddrAnalyzer 定案）：签名恒统一 %rp.Value 形——
+                    // 调用方按此分配输出格/输入格，被调帧槽位同用动态形，禁止按声明类型收窄
+                    // （否则输出格按 Str 描述符写、调用方按 %rp.Value 读，布局不一致）。
+                    if (fn.funcAddrStoredTarget) {
+                        sig.inKinds.assign((size_t)np, CellKind::Dyn);
+                        sig.outKinds.assign((size_t)np, CellKind::Dyn);
+                        sig.inTypes.assign((size_t)np, "");
+                        sig.outTypes.assign((size_t)np, "");
+                        sig.inShapes.assign((size_t)np, TupleShape{});
+                        sig.outShapes.assign((size_t)np, TupleShape{});
+                        sig.inAlias.assign((size_t)np, 0);
+                        sig.inInlineTerms.assign((size_t)np, 0);
+                        sig.inTagAlts.assign((size_t)np, {});
                     }
                     const long long key = ((long long)fid << 32) | (unsigned int)fi;
                     fnSigByKey[key] = sig;
@@ -659,6 +705,7 @@ namespace rp::cli {
         }
 
         bool Emitter::sigIsNativeAbi(const long long key, const FunctionDecl& fn) {
+            if (fn.funcAddrStoredTarget) return false;  // 存储形态槽位的可能目标：统一 %rp.Value 签名供间接调用
             if (fn.params.empty()) return false;
             const auto it = fnSigByKey.find(key);
             if (it == fnSigByKey.end()) return false;
@@ -671,6 +718,7 @@ namespace rp::cli {
         }
 
         bool Emitter::sigNativeAbiFor(const std::string& sym, const FunctionDecl& fn) {
+            if (fn.funcAddrStoredTarget) return false;  // 存储形态槽位的可能目标：统一 %rp.Value 签名供间接调用
             if (fn.params.empty()) return false;
             const auto it = fnSigBySym.find(sym);
             if (it == fnSigBySym.end()) return false;

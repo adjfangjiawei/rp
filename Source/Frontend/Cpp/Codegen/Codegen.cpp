@@ -87,7 +87,11 @@ namespace rp::cli {
             em.scrUsed = false;
             em.scrPos = em.ir.size();
             std::vector<char> ownedSlot((size_t)maxSlot, 0);
-            if (fn) for (int i = 0; i < maxSlot && i < (int)fn->params.size(); ++i) ownedSlot[(size_t)i] = 1;
+            if (fn) for (int i = 0; i < maxSlot && i < (int)fn->params.size(); ++i) {
+                // 函数值常量化参数不落格：槽位仅在被值读引用时才分配（合法程序中只有调用头引用，不成槽）
+                if (fn->params[(size_t)i].paramFuncValue && fn->params[(size_t)i].paramFuncConstFile >= 0) continue;
+                ownedSlot[(size_t)i] = 1;
+            }
             if (em.pf) {
                 for (const VarStmt& vs : em.pf->variables)
                     if (vs.enclosingFunc == encFunc && vs.slot >= 0 && vs.slot < maxSlot &&
@@ -122,6 +126,7 @@ namespace rp::cli {
             if (fn) {
                 for (int i = 0; i < (int)fn->params.size(); ++i) {
                     if (fn->params[(size_t)i].output || isAliasParam(i)) continue;
+                    if (em.slotPtr[(size_t)i].empty()) continue;  // 常量化函数值参数等未分配槽位：入参不落格
                     if (nativeAbi) {
                         Emitter::TVal av = em.makeNativeT(em.sigInfoOf(sigKey, false, i), "%a" + std::to_string(i), 3);
                         em.storeTyped(em.slotPtr[(size_t)i], av, em.curSlotInfo[(size_t)i], -1, false);

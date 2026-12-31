@@ -86,6 +86,15 @@ namespace rp::modules {
         int ownerFunc = -1;                  // Local 系：槽的属主函数下标（-1 = enclosingFunc 同层兜底；捕获写外层时为属主）
         int valueSlot = -1;                  // valueBinding 为 Local 系时的来源槽号
         int valueOwnerFunc = -1;             // valueBinding 为 Local 系时的来源槽属主函数下标（-1 = 同层兜底）
+        // 函数值赋值（VariablesResolver 回填右值直指函数时成立；FuncAddrAnalyzer 据此收集槽位候选）：
+        int funcValueFile = -1;              // 右值函数名解析到的函数（文件号）
+        int funcValueFunc = -1;              // 右值函数下标
+        // 函数值槽位形态（FuncAddrAnalyzer 按格回填到该格全部记录）：常量化目标或存储形态（同 FuncParam 口径）
+        bool funcSlotValue = false;
+        int funcSlotConstFile = -1;
+        int funcSlotConstFunc = -1;
+        bool funcSlotStored = false;
+        std::vector<std::pair<int, int>> funcSlotCands;
     };
 
 }  // namespace rp::modules

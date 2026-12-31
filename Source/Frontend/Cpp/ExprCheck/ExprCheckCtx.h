@@ -58,6 +58,25 @@ namespace rp::modules {
             struct ParamIntFact { long long maxPart = -1; bool allKnown = false; };
             std::map<std::tuple<int, int, int>, ParamIntFact> paramIntCache;
             bool paramIntFrozen = false;
+            // 整型事实重算顺序：调用图拓扑序（入口→叶）参数键列，链式传播一扫到底；
+            // 递归环靠多扫收敛，扫数有界（发散判 ⊤，见 updateParamIntFacts）。
+            std::vector<std::tuple<int, int, int>> paramIntOrder;
+            bool paramIntOrderBuilt = false;
+            void buildParamIntOrder();
+            // 守卫区间（值集分析的截断界）：if/while 条件对参数给出的简单区间界
+            // （n<5 → hi=4 等），按调用点支配关系预计算到 guardByExpr；
+            // collectParamFacts 评估实参时把支配界装入 intClamp，maxKnownIntOfExpr 参数分支
+            // 与 clamp 取交——递归参数上界由此在守卫处截断收敛（如 q(n+1) 在 n<5 内 ≤5），
+            // 无守卫的发散链（q(n+1) 裸递归）仍逐轮增长、末轮冻结不可知（预算封顶判 ⊤）。
+            // 块内对参数的写（赋值/箭头/输出实参）使该参数的界失效（后续语句不再带界）。
+            struct GuardBound {
+                int file = -1, func = -1, idx = -1;  // 参数键 (file, func, 参数下标)
+                bool hasLo = false, hasHi = false;
+                long long lo = -(1LL << 60), hi = (1LL << 60);  // 缺侧取全区间哨兵（求交安全）
+            };
+            std::map<std::pair<int, int>, std::vector<GuardBound>> guardByExpr;  // (file, 表达式下标) -> 支配界
+            std::map<std::tuple<int, int, int>, std::pair<long long, long long>> intClamp;  // 评估中的临时界 [lo,hi]
+            void collectGuardClamps();
             // 存活函数集（模板实例化可达性）：顶层语句调用与导出函数为根，传递闭包；
             // 死函数（从未被实例化）的调用点不参与参数事实、其函数体内长度错误不报（泛型体未被单态化）。
             std::set<std::pair<int, int>> liveFuncs;
@@ -84,6 +103,10 @@ namespace rp::modules {
             std::optional<KnownSeq> knownSeqArrow(ParsedFile& pf, int idx, const TypeEnv& env, int fid);
             std::optional<KnownSeq> knownSeqIndex(ParsedFile& pf, int idx, const TypeEnv& env, int fid);
             std::optional<KnownSeq> knownSeqCall(ParsedFile& pf, int idx, const TypeEnv& env, int fid);
+            // 经函数值存储调用的结果序列：候选集（FuncAddrAnalyzer 定案）各目标的
+            // 返回事实并集——全候选单输出且返回事实已知可达时取长度区间并集（内容不合取，
+            // 只给 [0, maxHi] 区间序列），任一候选不可达/多输出不一致则无结果。
+            std::optional<KnownSeq> viaCallResultSeq(const CallSite& cs);
             std::vector<std::optional<KnownSeq>> elemSeqsOfExpr(ParsedFile& pf, int idx, const TypeEnv& env, int fid);
             std::optional<long long> knownIntOfExpr(ParsedFile& pf, int idx, const TypeEnv& env, int fid);
             std::optional<std::pair<long long, long long>> intRangeOfExpr(ParsedFile& pf, int idx, const TypeEnv& env, int fid);
@@ -124,6 +147,8 @@ namespace rp::modules {
             TypeSet checkExprCall(ParsedFile& pf, Expr& e, int idx, TypeEnv& env, int fid, bool valuePos);
             TypeSet checkBuiltinCall(ParsedFile& pf, Expr& e, int idx, TypeEnv& env, int fid, const std::string& last);
             TypeSet checkUserCall(ParsedFile& pf, Expr& e, int idx, TypeEnv& env, int fid, bool valuePos);
+            TypeSet checkViaFuncCall(ParsedFile& pf, Expr& e, int idx, TypeEnv& env, int fid, bool valuePos);
+            size_t fileCount() const { return filePaths_.size(); }
 
             void checkVarStmt(ParsedFile& pf, VarStmt& vs, TypeEnv& env, int fid);
             void checkStmtOne(ParsedFile& pf, int idx, TypeEnv& env, const WalkCtx& ctx);

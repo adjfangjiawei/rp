@@ -300,7 +300,8 @@ namespace rp::modules {
                     break;
                 }
                 case VarValueKind::Ref:
-                    vset = envGet(env, keyOfVarValue(vs, fid));
+                    // 右值直指函数名：函数值赋值（槽位形态已由 FuncAddrAnalyzer 定案）
+                    vset = vs.funcValueFile >= 0 ? setOf1("func") : envGet(env, keyOfVarValue(vs, fid));
                     break;
                 case VarValueKind::Expr:
                     vset = vs.exprIndex >= 0 ? checkExpr(pf, vs.exprIndex, env, fid, true) : TypeSet{};

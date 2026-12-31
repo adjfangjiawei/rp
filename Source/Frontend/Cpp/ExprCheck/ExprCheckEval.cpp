@@ -232,6 +232,7 @@ namespace rp::modules {
                                 return ks;
                             }
                         }
+                        if (cs.viaFuncStored) return viaCallResultSeq(cs);
                     }
                     return std::nullopt;
                 }
@@ -253,6 +254,38 @@ namespace rp::modules {
                 }
                 return knownSeqOfExpr(pf, e.args[0], env, fid);
             }
+        }
+
+        std::optional<KnownSeq> ExprCheckCtx::viaCallResultSeq(const CallSite& cs) {
+            // 只在各候选返回事实同形（同唯一长度区间）时返回序列——区间序列不能冒充唯一
+            // 长度喂下游（strLen 盖章/格宽执法按唯一长度消费）；长度各异的情形由
+            // maxKnownStrLenOfExpr 的最大长口径放行存入，运行时长度事实不冒充。
+            if (cs.viaFuncCands.empty()) return std::nullopt;
+            size_t noutRef = 0;
+            bool first = true;
+            bool haveSeq = false;
+            KnownSeq refSeq;
+            for (const auto& cand : cs.viaFuncCands) {
+                if (cand.first < 0 || cand.first >= (int)retSeqs.size() ||
+                    cand.second < 0 || cand.second >= (int)retSeqs[(size_t)cand.first].size())
+                    return std::nullopt;
+                const FunctionDecl& tfn = funcOf(cand.first, cand.second);
+                size_t nout = 0;
+                for (const auto& pm : tfn.params) if (pm.output) ++nout;
+                if (first) { noutRef = nout; first = false; }
+                else if (nout != noutRef) return std::nullopt;
+                if (nout == 1) {
+                    const ParSeqFact& f = retSeqs[(size_t)cand.first][(size_t)cand.second];
+                    if (!f.seen || f.dead || !f.v) return std::nullopt;  // 任一候选结果不可达 → 编译期不可确定
+                    if (!haveSeq) { refSeq = *f.v; haveSeq = true; }
+                    else if (f.v->lo != refSeq.lo || f.v->hi != refSeq.hi) return std::nullopt;
+                }
+            }
+            KnownSeq ks;
+            ks.lo = 0;
+            if (noutRef > 1) ks.hi = (long long)noutRef - 1;       // 多输出与直达口径一致（元组长度）
+            else { ks.lo = refSeq.lo; ks.hi = refSeq.hi; }        // 单输出同形返回（内容不合取，只给长度区间）
+            return ks;
         }
 
         std::vector<std::optional<KnownSeq>> ExprCheckCtx::elemSeqsOfExpr(ParsedFile& pf, int idx, const TypeEnv& env, int fid) {
@@ -434,6 +467,8 @@ namespace rp::modules {
                     if (ce.encFunc >= 0) continue;  // 函数体内调用点随所在函数存活与否在 BFS 中处理
                     const CallSite& cs = pf.calls[(size_t)ce.callSite];
                     seed(cs.targetFile, cs.targetFunc);
+                    // 经函数值槽位的候选边（FuncAddrAnalyzer 预收集写入）：目标函数随调用点存活
+                    for (const auto& cand : cs.viaFuncCands) seed(cand.first, cand.second);
                 }
             }
             while (!stack.empty()) {
@@ -446,6 +481,7 @@ namespace rp::modules {
                     if (ce.encFunc != fi) continue;
                     const CallSite& cs = pf.calls[(size_t)ce.callSite];
                     seed(cs.targetFile, cs.targetFunc);
+                    for (const auto& cand : cs.viaFuncCands) seed(cand.first, cand.second);
                 }
             }
             return liveFuncs;
@@ -648,6 +684,27 @@ namespace rp::modules {
                         }
                         return maxKnownStrLenOfExpr(pf, e.args[0], fid, depth + 1);
                     }
+                    // 经函数值存储调用：结果最大长度 = 各候选目标返回事实长度的最大值（全已知时；
+                    // 与 viaCallResultSeq 的同形序列口径分离——长度各异时只给最大长，不冒充唯一长）
+                    if (e.callSite >= 0 && e.callSite < (int)pf.calls.size()) {
+                        const CallSite& cs = pf.calls[(size_t)e.callSite];
+                        if (cs.viaFuncStored && !cs.viaFuncCands.empty()) {
+                            long long mx = -1;
+                            bool okAll = true;
+                            for (const auto& cand : cs.viaFuncCands) {
+                                if (cand.first < 0 || cand.first >= (int)retSeqs.size() ||
+                                    cand.second < 0 || cand.second >= (int)retSeqs[(size_t)cand.first].size()) { okAll = false; break; }
+                                const FunctionDecl& tfn = funcOf(cand.first, cand.second);
+                                size_t nout = 0;
+                                for (const auto& pm : tfn.params) if (pm.output) ++nout;
+                                if (nout != 1) { okAll = false; break; }
+                                const ParSeqFact& f = retSeqs[(size_t)cand.first][(size_t)cand.second];
+                                if (!f.seen || f.dead || !f.v) { okAll = false; break; }
+                                mx = std::max(mx, seqLenOf(*f.v));
+                            }
+                            if (okAll) return mx;
+                        }
+                    }
                     return -1;
                 }
                 default:
@@ -668,12 +725,22 @@ namespace rp::modules {
                     if (e.bindKind == VarBinding::Param) {
                         // 整型参数上界查跨轮不动点缓存（driver 每轮末按存活调用点更新，见 updateParamIntFacts）：
                         // 迭代中用部分最大值作候选（使递归字面量 q(3)→q(n-1) 逐轮算出），冻结后仅全已知者可用。
+                        // 调用点守卫界（intClamp，collectParamFacts 评估期装入）：与缓存上界取交，
+                        // 使守卫内递归贡献在界处截断收敛；缓存尚不可知而守卫界已知时上界即守卫界。
                         const int tf = e.bindOwnerFunc >= 0 ? e.bindOwnerFunc : e.encFunc;
                         if (tf < 0 || e.bindParam < 0) return -1;
-                        const auto it = paramIntCache.find(std::make_tuple(fid, tf, e.bindParam));
-                        if (it == paramIntCache.end()) return -1;
-                        if (paramIntFrozen && !it->second.allKnown) return -1;
-                        return it->second.maxPart;
+                        const auto ckey = std::make_tuple(fid, tf, e.bindParam);
+                        const auto cit = intClamp.find(ckey);
+                        const auto it = paramIntCache.find(ckey);
+                        if (paramIntFrozen) {
+                            if (it != paramIntCache.end() && !it->second.allKnown && cit == intClamp.end())
+                                return -1;
+                            if (it == paramIntCache.end() && cit == intClamp.end()) return -1;
+                        } else if (it == paramIntCache.end() && cit == intClamp.end()) return -1;
+                        long long base = it != paramIntCache.end() ? it->second.maxPart : -1;
+                        if (cit != intClamp.end())
+                            base = base < 0 ? cit->second.second : std::min(base, cit->second.second);
+                        return base;
                     }
                     const std::string key = keyOfExpr(e, fid);
                     if (key.empty()) return -1;
@@ -684,6 +751,7 @@ namespace rp::modules {
                     for (const VarStmt& vs : pf.variables) {
                         if (keyOfVarLhs(vs, fid) != key) continue;
                         if (vs.binding == VarBinding::Param || vs.form == VarForm::ExternDecl || vs.clearValue) continue;
+                        if (vs.funcValueFile >= 0) return -1;  // 函数值赋值不定义整数内容
                         long long v = -1;
                         if (vs.valueKind == VarValueKind::BasicLit && vs.basicKind == BasicKind::Int) {
                             try { v = std::stoll(vs.intText); } catch (...) { return -1; }
@@ -908,11 +976,18 @@ namespace rp::modules {
             bool argIntBad = false;
             for (int fid2 = 0; fid2 < (int)filePaths_.size(); ++fid2) {
                 ParsedFile& pf2 = pfOf(fid2);
-                for (const Expr& ce : pf2.exprs) {
+                for (int cei = 0; cei < (int)pf2.exprs.size(); ++cei) {
+                    const Expr& ce = pf2.exprs[(size_t)cei];
                     if (ce.kind != ExprKind::Call || ce.callSite < 0 ||
                         ce.callSite >= (int)pf2.calls.size()) continue;
                     const CallSite& cs = pf2.calls[(size_t)ce.callSite];
-                    if (cs.targetFile != targetFile || cs.targetFunc != targetFunc) continue;
+                    const bool directHit = cs.targetFile == targetFile && cs.targetFunc == targetFunc;
+                    bool viaHit = false;
+                    if (!directHit && cs.viaFuncStored) {
+                        for (const auto& cand : cs.viaFuncCands)
+                            if (cand.first == targetFile && cand.second == targetFunc) viaHit = true;
+                    }
+                    if (!directHit && !viaHit) continue;
                     int found = -1;
                     for (size_t j = 0; j < ce.args.size(); ++j) {
                         const int pj = j < ce.callArgParams.size() ? ce.callArgParams[j] : -1;
@@ -923,10 +998,29 @@ namespace rp::modules {
                     if (ce.encFunc >= 0 && !liveFunctions().count({fid2, ce.encFunc})) continue;
                     ++f.callSites;
                     const int ai = ce.args[(size_t)found];
+                    // 调用点守卫界装入 clamp 后评估实参（守卫内递归贡献在界处截断）；
+                    // 界只对这一次求值有效，评估完恢复（外层无临时界，保存仅防嵌套调用重入）。
+                    const auto clampSaved = intClamp;
+                    {
+                        const auto git = guardByExpr.find({fid2, cei});
+                        if (git != guardByExpr.end()) {
+                            intClamp.clear();
+                            for (const GuardBound& gb : git->second) {
+                                const auto kk = std::make_tuple(gb.file, gb.func, gb.idx);
+                                const auto itc = intClamp.find(kk);
+                                if (itc == intClamp.end()) intClamp[kk] = {gb.lo, gb.hi};
+                                else {
+                                    if (gb.hasLo) itc->second.first = std::max(itc->second.first, gb.lo);
+                                    if (gb.hasHi) itc->second.second = std::min(itc->second.second, gb.hi);
+                                }
+                            }
+                        }
+                    }
                     const long long am = maxKnownStrLenOfExpr(pf2, ai, fid2, 0);
                     if (am < 0) argBad = true;
                     else f.argMaxLen = std::max(f.argMaxLen, am);
                     const long long iv = maxKnownIntOfExpr(pf2, ai, fid2, 0);
+                    intClamp = clampSaved;
                     if (iv < 0) argIntBad = true;
                     else {
                         f.argIntMax = std::max(f.argIntMax, iv);
@@ -1224,7 +1318,9 @@ namespace rp::modules {
                     bool bad = false;
                     for (const int vi : kv.second) {
                         const VarStmt& vs = pf.variables[(size_t)vi];
-                        if (vs.heap || vs.addrBind || vs.addrAliased || vs.litPoolBind) bad = true;
+                        // 函数值存储格（多候选，FuncAddrAnalyzer 定案）：形态为 %rp.Value 函数值，
+                        // 不得按字符串来源 tag 决策盖章
+                        if (vs.heap || vs.addrBind || vs.addrAliased || vs.litPoolBind || vs.funcSlotStored) bad = true;
                     }
                     if (!bad) {
                         for (int fid2 = 0; fid2 < (int)filePaths_.size() && !bad; ++fid2) {
@@ -1494,6 +1590,13 @@ namespace rp::modules {
                     if (e.parts.size() == 1 && isExprBuiltinName(e.parts[0])) continue;
                     { std::string canon; if (!e.parts.empty() && isConversionCallName(e.parts.back(), canon)) continue; }
                     CallSite& cs = pf.calls[(size_t)e.callSite];
+                    // 调用头是参数名：经函数值槽位的调用（参数遮蔽同名函数），留待 FuncAddrAnalyzer 判定
+                    if (callHeadIsParamName(pf, e)) {
+                        cs.targetFile = -1;
+                        cs.targetFunc = -1;
+                        e.callArgParams.assign(e.args.size(), -1);
+                        continue;
+                    }
                     const std::vector<std::pair<int, int>> cands =
                         gatherCands(fid, e.seg, e.encFunc, e.parts.empty() ? std::string{} : e.parts.back(), cs);
                     std::vector<std::pair<int, int>> matches;
@@ -1509,6 +1612,13 @@ namespace rp::modules {
                     if (matches.empty()) {
                         // 函数体内未解析到的调用不判定（第 18 篇第 3 条旧口径）：留未解析，代码生成跳过
                         if (e.encFunc >= 0) {
+                            cs.targetFile = -1;
+                            cs.targetFunc = -1;
+                            e.callArgParams.assign(e.args.size(), -1);
+                            continue;
+                        }
+                        // 调用头可能是函数值变量槽位：留待 FuncAddrAnalyzer 按绑定判定（不确定时它按旧文案报错）
+                        if (callHeadMayBeFuncSlot(pf, e)) {
                             cs.targetFile = -1;
                             cs.targetFunc = -1;
                             e.callArgParams.assign(e.args.size(), -1);

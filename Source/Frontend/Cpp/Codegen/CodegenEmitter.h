@@ -204,6 +204,9 @@ namespace rp::cli {
         // %rp.Value 仅是并集流经中间步时的载体，不是单类型值的表示。
         enum class CellKind : int { Dyn = 0, I64 = 1, F64 = 2, Bool = 3, Str = 4, None = 5, I32 = 6, I128 = 7, F32 = 8, Bytes = 9, Tuple = 10, UnionCompact = 11, Tagged = 12 };
 
+        // %rp.Value 的函数值标签（tag 布局：0 none/1 false/2 true/3 int/4 float/5 string/6 bytes/7 tuple；8 = 函数，ptr 字段存跳转地址）
+        inline constexpr long long kFuncValueTag = 8;
+
 
         using rp::modules::TInfo;
         using rp::modules::TKind;
@@ -731,6 +734,11 @@ namespace rp::cli {
             TVal emitConversionCallT(const Expr& e, const std::string& canon);
             TVal emitBuiltinCallT(const Expr& e, const std::string& last);
             TVal emitUserCallT(const Expr& e, int eidx, std::vector<std::string>* outPtrs);
+            TVal emitViaFuncStoredCall(const Expr& e, const CallSite& cs, std::vector<std::string>* outPtrs);
+            // 函数值实参求值（FuncAddrAnalyzer 定案后）：目标参数常量化时不传地址（零值）；
+            // 存储形态时构造 tag+跳转地址的 %rp.Value（直指函数用其地址，来源槽存储形态读格、常量形态用其目标）。
+            TVal funcArgValueT(const Expr& ae, const FuncParam& pm);
+            TVal funcPtrConstT(int targetFile, int targetFunc);
             std::string resolveUserOutPtr(int aidx, const CellInfo& oi, bool nativeAbi);
             void bindUserCallArgs(const Expr& e, const FunctionDecl& fn, const CallSite* cs, long long sigKey, bool nativeAbi, std::vector<TVal>& paramArgT, std::vector<int>& argExprOfParam, std::vector<char>& hasArgT, std::vector<std::string>& paramPtr, std::vector<char>& argUsed);
             std::string buildUserCallSig(const Expr& e, const FunctionDecl& fn, long long sigKey, bool nativeAbi, const std::vector<TVal>& paramArgT, const std::vector<int>& argExprOfParam, const std::vector<std::string>& paramPtr);

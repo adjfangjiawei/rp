@@ -76,6 +76,12 @@ namespace rp::modules {
         int bindOwnerFunc = -1;      // Local 系：槽的属主函数下标（-1 = 按 encFunc 同层兜底；捕获时为外层函数）
         bool bindModule = false;     // 绑到模块值占位格（如 type(M) 的 M、多段路径的首段模块）
         bool bindFuncOnly = false;   // 只有函数没有同名变量（值位置读报错 函数不能作值）
+        int funcRefFile = -1;        // bindFuncOnly 时解析到的函数（文件号，VariablesResolver 回填）
+        int funcRefFunc = -1;        // bindFuncOnly 时解析到的函数下标
+        bool funcValue = false;      // FuncAddrAnalyzer 标：该名字读是合法函数值位置（传参/赋函数值变量）
+        int funcSlotConstFile = -1;  // funcValue 且来源为槽位（参数/变量）时该槽的常量化目标（FuncAddrAnalyzer 回填）
+        int funcSlotConstFunc = -1;
+        bool funcSlotStored = false; // funcValue 来源槽位走存储形态（值在格内是跳转地址）
         // ---- 检查回填（ExprCheck.cpp，只在内存）----
         std::vector<std::string> typeSet;  // 静态类型集（排序去重后的类型名）
         long long strLen = -1;             // 编译期已知字符串长度（-1 = 未知；栈上/静态字符串格不存运行时长度，读出长度须由此算出，第 8 篇）
@@ -190,6 +196,15 @@ namespace rp::modules {
         long long paramOwnMaxLen = -1;       // ExprCheck PerfEval 回填：物化参数自有格最大内容宽（写参/存入等，全部调用点实参最大）
         bool paramTagged = false;              // ExprCheck PerfEval 回填：参数走来源 tag 表示（只读、实参同组字面量来源）
         std::vector<std::string> paramTagAlts;  // Tagged 字面量序（按 tag 下标）
+        // 函数值形态（FuncAddrAnalyzer 回填）：该参数只接收函数值时二选一——
+        // 全部存活调用点传入同一确定函数 → 常量化（paramFuncConstFile/Func，全局不存跳转地址，
+        // 体内经该参数的调用直达目标）；多个可能目标 → 真实存储（paramFuncStored + paramFuncCands，
+        // 调用方把跳转地址写入该参数格，体内间接调用）。
+        bool paramFuncValue = false;
+        int paramFuncConstFile = -1;
+        int paramFuncConstFunc = -1;
+        bool paramFuncStored = false;
+        std::vector<std::pair<int, int>> paramFuncCands;
         Location location;
     };
 
