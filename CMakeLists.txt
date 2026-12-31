@@ -17,6 +17,35 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 
+# rpc 构建指纹：编译器自身源码（Source 下全部 .cpp/.h/.cmake 与本文件）的内容哈希（前 16 位十六进制），
+# 生成 RpBuildFingerprint.h 供 Resolve/Util.cpp 把它混入模块缓存配置键（configHashHexImpl）：
+# 键含源文件内容与配置（opt/target/接口版本）但不含编译器版本时，重建 rpc 未清 RP_MODULE_CACHE
+# 会复用旧编译器编出的模块对象与接口（实测踩过：新旧 rpc 产物混用出错误运行结果）。
+# CMAKE_CONFIGURE_DEPENDS 让任一编译器源文件变更时下次构建先自动重配置重算指纹；指纹未变不重写头文件，
+# 故无源码变更的增量构建不会因重配置多付 Util.cpp 重编。编译器 ID/版本一并入哈希：同源码换编译器二进制亦异。
+file(GLOB_RECURSE RP_COMPILER_SOURCES CONFIGURE_DEPENDS
+    ${CMAKE_SOURCE_DIR}/Source/*.cpp ${CMAKE_SOURCE_DIR}/Source/*.h ${CMAKE_SOURCE_DIR}/Source/*.cmake)
+list(APPEND RP_COMPILER_SOURCES ${CMAKE_SOURCE_DIR}/CMakeLists.txt)
+list(SORT RP_COMPILER_SOURCES)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${RP_COMPILER_SOURCES})
+set(_rp_fp_in "${CMAKE_CXX_COMPILER_ID}-${CMAKE_CXX_VERSION}\n")
+foreach(_rp_src IN LISTS RP_COMPILER_SOURCES)
+    file(SHA256 ${_rp_src} _rp_h)
+    file(RELATIVE_PATH _rp_rel ${CMAKE_SOURCE_DIR} ${_rp_src})
+    string(APPEND _rp_fp_in "${_rp_rel}=${_rp_h}\n")
+endforeach()
+string(SHA256 RP_BUILD_FINGERPRINT "${_rp_fp_in}")
+string(SUBSTRING "${RP_BUILD_FINGERPRINT}" 0 16 RP_BUILD_FINGERPRINT)
+set(_rp_fp_header "${CMAKE_BINARY_DIR}/RpBuildFingerprint.h")
+set(_rp_fp_content "#pragma once\n// CMakeLists.txt 按编译器源码内容生成的构建指纹，进模块缓存配置键（Util.cpp configHashHexImpl）。\ninline constexpr const char* kRpBuildFingerprint = \"${RP_BUILD_FINGERPRINT}\";\n")
+set(_rp_fp_existing "")
+if(EXISTS ${_rp_fp_header})
+    file(READ ${_rp_fp_header} _rp_fp_existing)
+endif()
+if(NOT _rp_fp_existing STREQUAL _rp_fp_content)
+    file(WRITE ${_rp_fp_header} "${_rp_fp_content}")
+endif()
+
 # 重构骨架：旧前端（已删除）与 Library 的目标与测试，默认跳过
 option(RP_REFACTOR_SKELETON "重构骨架：跳过已删除的旧前端目标与测试" ON)
 
@@ -251,7 +280,7 @@ add_executable(rpc Source/Frontend/Cpp/App/Main.cpp Source/Frontend/Cpp/App/Pipe
     Source/Frontend/Cpp/Resolve/DirectoryStore.cpp Source/Frontend/Cpp/Resolve/Registry.cpp Source/Frontend/Cpp/Resolve/ModuleSystem.cpp
     Source/Frontend/Cpp/Resolve/Discovery.cpp Source/Frontend/Cpp/Resolve/Resolve.cpp Source/Frontend/Cpp/Variables/Functions.cpp Source/Frontend/Cpp/Variables/FunctionsResolver.cpp Source/Frontend/Cpp/Variables/Variables.cpp Source/Frontend/Cpp/Variables/VariablesResolver.cpp Source/Frontend/Cpp/Variables/VariablesResolverBind.cpp Source/Frontend/Cpp/Variables/VariablesResolverAddr.cpp Source/Frontend/Cpp/Variables/VariablesResolverFace.cpp Source/Frontend/Cpp/Variables/VariablesResolverTop.cpp Source/Frontend/Cpp/ExprCheck/ExprCheck.cpp Source/Frontend/Cpp/ExprCheck/ExprCheckCtx.cpp Source/Frontend/Cpp/ExprCheck/ExprCheckDrive.cpp Source/Frontend/Cpp/ExprCheck/ExprCheckEval.cpp Source/Frontend/Cpp/ExprCheck/ExprCheckTarget.cpp Source/Frontend/Cpp/ExprCheck/ExprCheckExpr.cpp Source/Frontend/Cpp/ExprCheck/PerfEval.cpp Source/Frontend/Cpp/Resolve/ModuleGraph.cpp
     Source/Frontend/Cpp/Resolve/CacheKey.cpp Source/Frontend/Cpp/Resolve/NameOnlyScan.cpp Source/Frontend/Cpp/Resolve/ModuleIndex.cpp)
-target_include_directories(rpc PRIVATE Source/Frontend/Cpp/Common Source/Frontend/Cpp/Model Source/Frontend/Cpp/Parse Source/Frontend/Cpp/Resolve Source/Frontend/Cpp/Variables Source/Frontend/Cpp/ExprCheck Source/Frontend/Cpp/Codegen Source/Frontend/Cpp/Runtime Source/Frontend/Cpp/App Source/Frontend/Cpp)
+target_include_directories(rpc PRIVATE ${CMAKE_BINARY_DIR} Source/Frontend/Cpp/Common Source/Frontend/Cpp/Model Source/Frontend/Cpp/Parse Source/Frontend/Cpp/Resolve Source/Frontend/Cpp/Variables Source/Frontend/Cpp/ExprCheck Source/Frontend/Cpp/Codegen Source/Frontend/Cpp/Runtime Source/Frontend/Cpp/App Source/Frontend/Cpp)
 target_link_libraries(rpc PRIVATE rpbackend)
 
 # 种子翻译单元共用一份 -O0 预编译头（项目头与常用标准头只解析一次，每个单元约省 0.3~0.6s，

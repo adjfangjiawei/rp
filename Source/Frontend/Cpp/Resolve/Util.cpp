@@ -1,6 +1,13 @@
 // 模块系统小工具：点分名拆合、FNV 哈希与配置摘要（M6 键维度）、接口缓存文件名、数字格式化。
 // 声明见 ModuleInternal.h；纯函数无状态（键维度经 keyOptLevel/keyTarget 进程内静态注入）。
 #include "ModuleInternal.h"
+// 构建指纹头由 CMake 按编译器源码内容生成（配置目录 RpBuildFingerprint.h，只给 rpc 加了包含路径）；
+// 无指纹头的构建（其他目标若编入本文件）回退常量——键退化为源码内容+配置键，行为与指纹引入前一致。
+#if defined(__has_include) && __has_include("RpBuildFingerprint.h")
+#include "RpBuildFingerprint.h"
+#else
+inline constexpr const char* kRpBuildFingerprint = "nofingerprint";
+#endif
 
 namespace rp::modules {
 
@@ -76,15 +83,17 @@ namespace rp::modules {
             return n;
         }
 
-        // M6 键维度（优化级、目标三元组）：配置哈希的输入，决定接口缓存目录、接口头校验与 cacheKey，
-        // 从而决定对象命名。空目标只在未注入时出现（Main 注入前已解析为后端默认三元组）。
+        // M6 键维度（优化级、目标三元组）与构建指纹：配置哈希的输入，决定接口缓存目录、接口头校验与
+        // cacheKey，从而决定对象命名。指纹随编译器源码变更而变（CMakeLists.txt 生成），使重建的 rpc
+        // 不会复用旧二进制编出的模块对象/接口。空目标只在未注入时出现（Main 注入前已解析为后端默认三元组）。
 
         int& keyOptLevel() { static int level = 0; return level; }  // 未注入回退须与 CLI 默认 -O0 同口径
         std::string& keyTarget() { static std::string target; return target; }
 
         std::string configHashHexImpl() {
             return fnvHex(fnvMix(14695981039346656037ULL,
-                                 "rp-module-interface-v22|rpc-3|opt=" + std::to_string(keyOptLevel()) + "|target=" + keyTarget()));
+                                 "rp-module-interface-v22|rpc-3|build=" + std::string(kRpBuildFingerprint) +
+                                 "|opt=" + std::to_string(keyOptLevel()) + "|target=" + keyTarget()));
         }
 
         // 接口缓存文件名: 内容哈希与文件 stem 的配对哈希(见 loadParsed 调用点说明)。
