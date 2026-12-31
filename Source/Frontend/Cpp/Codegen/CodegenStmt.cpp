@@ -644,7 +644,7 @@ namespace rp::cli {
                                         const std::string gp = fresh();
                                         line(gp + " = getelementptr inbounds i8, ptr " + uptr + ", i64 0");
                                         const auto cl = cellLen.find(uptr);
-                                        const std::string slen = cl != cellLen.end() ? std::to_string(cl->second) : dynGone<std::string>("len-scan");
+                                        const std::string slen = cl != cellLen.end() ? std::to_string(cl->second) : lenUndecidable();
                                         emitOutBytes(gp, slen);
                                         br(Ljoin);
                                         if (hasI) {

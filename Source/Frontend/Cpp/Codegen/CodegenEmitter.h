@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <map>
 #include <set>
+#include <stdexcept>
 #include <optional>
 #include <unordered_map>
 #include <unordered_set>
@@ -430,6 +431,10 @@ namespace rp::cli {
             template<typename T = void> [[noreturn]] static T dynGone(const char* what) {
                 std::fprintf(stderr, "internal error: deleted generic-value path reached: %s\n", what);
                 std::abort();
+            }
+            // 栈上字符串长度严格 O(0)、必须编译期可判定：不可决定即正式编译错误（main 打印并返回 1，非崩溃桩）
+            [[noreturn]] static std::string lenUndecidable() {
+                throw std::runtime_error("字符串长度编译期不可决定");
             }
             // 已删通用值路径的唯一保留声明：原生直转、动态即崩溃（重写 typed 路径时删除）
             TVal fromDynToInfo(const TVal& t, const CellInfo& info);

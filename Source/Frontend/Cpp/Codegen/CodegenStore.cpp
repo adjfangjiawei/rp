@@ -179,7 +179,7 @@ namespace rp::cli {
                 const auto lit2 = cellLen.find(ptr);
                 // 字面量池格（@rpS$）不可写：内容长度即池宽（inlineLen 已扣   槽），直接常量登记，不扫描
                 r.lenVal = lit2 != cellLen.end() ? std::to_string(lit2->second)
-                    : (ptr.rfind("@rpS$", 0) == 0 ? std::to_string(info.inlineLen) : dynGone<std::string>("len-scan"));
+                    : (ptr.rfind("@rpS$", 0) == 0 ? std::to_string(info.inlineLen) : lenUndecidable());
                 return r;
             }
             if (info.kind == CellKind::Bytes && info.inlineLen >= 0) {
@@ -261,7 +261,7 @@ namespace rp::cli {
                     const std::string gp = fresh();
                     line(gp + " = getelementptr inbounds i8, ptr " + ptr + ", i64 0");
                     const auto lit3 = cellLen.find(ptr);
-                    const std::string slen = lit3 != cellLen.end() ? std::to_string(lit3->second) : dynGone<std::string>("len-scan");
+                    const std::string slen = lit3 != cellLen.end() ? std::to_string(lit3->second) : lenUndecidable();
                     const std::string s4 = fresh();
                     line(s4 + " = select i1 " + cs + ", ptr " + gp + ", ptr null");
                     f4 = s4;
