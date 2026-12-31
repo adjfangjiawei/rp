@@ -835,6 +835,36 @@ namespace rp::modules {
             }
             TypeEnv cur;
             cur.base = &s2;
+            // 回边确定性：循环体内被赋值的键在回边处编译期不可确定（迭代次数由运行期决定），
+            // 精确整数值先行失效（死标记挡 s2 回退链）；体内先赋值后使用仍可由该赋值重新建立精确值。
+            {
+                int blo = 0x7fffffff, bhi = -1;
+                for (int si = s.thenBegin; si >= 0 && si < s.thenEnd && si < (int)pf.stmts.size(); ++si) {
+                    const int ln = pf.stmts[(size_t)si].location.line;
+                    if (ln < blo) blo = ln;
+                    if (ln > bhi) bhi = ln;
+                }
+                if (bhi >= blo) {
+                    std::set<std::string> assigned;
+                    for (const VarStmt& vs : pf.variables) {
+                        if (vs.enclosingFunc != ctx.funcIdx) continue;
+                        if (vs.location.line < blo || vs.location.line > bhi) continue;
+                        const std::string k = keyOfVarLhs(vs, ctx.fid);
+                        if (!k.empty()) assigned.insert(k);
+                    }
+                    for (const Expr& e : pf.exprs) {
+                        if (e.encFunc != ctx.funcIdx || e.kind != ExprKind::ArrowSeg || e.a < 0 ||
+                            e.a >= (int)pf.exprs.size()) continue;
+                        if (e.location.line < blo || e.location.line > bhi) continue;
+                        const Expr& ae = pf.exprs[(size_t)e.a];
+                        if (ae.kind == ExprKind::Name || ae.kind == ExprKind::DotIndex) {
+                            const std::string k = keyOfExpr(ae, ctx.fid);
+                            if (!k.empty()) assigned.insert(k);
+                        }
+                    }
+                    for (const std::string& k : assigned) intErase(cur, k);
+                }
+            }
             // 回边重查两遍仅限最外三层 while（wdepth<=2）：更深层一遍，使嵌套总成本 O(2^3·深度)=线性，
             // 而非「第一遍 recheck=0 全深度下钻」的平方；单层/浅层嵌套的两遍类型汇合语义不变
             const int loopPasses = (ctx.recheck == 0 && ctx.wdepth <= 2) ? 2 : 1;

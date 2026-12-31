@@ -677,8 +677,10 @@ namespace rp::modules {
                     }
                     const std::string key = keyOfExpr(e, fid);
                     if (key.empty()) return -1;
-                    bool any = false;
-                    long long mx = 0;
+                    // 赋值事件按源码序：变量记录（`=`）重置上界，箭头自改（n↑/n↓，语句不在变量记录内）
+                    // 在当前上界上推进；循环体内的自改使值域随运行期迭代次数不可确定（编译期不可确定 → -1）。
+                    struct IntEvent { int line; int col; int exprIdx; long long assignHi; };
+                    std::vector<IntEvent> events;
                     for (const VarStmt& vs : pf.variables) {
                         if (keyOfVarLhs(vs, fid) != key) continue;
                         if (vs.binding == VarBinding::Param || vs.form == VarForm::ExternDecl || vs.clearValue) continue;
@@ -705,7 +707,66 @@ namespace rp::modules {
                             continue;
                         }
                         if (v < 0) return -1;
-                        if (!any || v > mx) mx = v;
+                        events.push_back({vs.location.line, vs.location.col, -1, v});
+                    }
+                    // 本文件非一次性 while 体行区间（自改落入其中 → 编译期不可确定）
+                    std::vector<std::pair<int, int>> loopRanges;
+                    for (const Stmt& st : pf.stmts) {
+                        if (st.kind != StmtKind::WhileStmt || st.thenBegin < 0 || stmtIsOnce(st)) continue;
+                        int lo = 0x7fffffff, hi = -1;
+                        for (int si = st.thenBegin; si < st.thenEnd && si < (int)pf.stmts.size(); ++si) {
+                            lo = std::min(lo, pf.stmts[(size_t)si].location.line);
+                            hi = std::max(hi, pf.stmts[(size_t)si].location.line);
+                        }
+                        if (hi >= lo) loopRanges.emplace_back(lo, hi);
+                    }
+                    for (int ei = 0; ei < (int)pf.exprs.size(); ++ei) {
+                        const Expr& xe = pf.exprs[(size_t)ei];
+                        if (xe.kind != ExprKind::ArrowSeg || xe.a < 0 || xe.a >= (int)pf.exprs.size()) continue;
+                        const Expr& ae = pf.exprs[(size_t)xe.a];
+                        if (ae.kind != ExprKind::Name && ae.kind != ExprKind::DotIndex) continue;
+                        if (keyOfExpr(ae, fid) != key) continue;
+                        for (const auto& rg : loopRanges)
+                            if (xe.location.line >= rg.first && xe.location.line <= rg.second)
+                                return -1;  // 循环体内自改：值域编译期不可确定
+                        events.push_back({xe.location.line, xe.location.col, ei, 0});
+                    }
+                    std::sort(events.begin(), events.end(), [](const IntEvent& a, const IntEvent& b) {
+                        return std::tie(a.line, a.col, a.exprIdx) < std::tie(b.line, b.col, b.exprIdx);
+                    });
+                    bool any = false;
+                    long long mx = 0, curUB = -1;
+                    for (const IntEvent& ev : events) {
+                        if (ev.exprIdx < 0) {
+                            curUB = ev.assignHi;
+                        } else {
+                            if (curUB < 0) return -1;
+                            const Expr& xe = pf.exprs[(size_t)ev.exprIdx];
+                            __int128 cur = curUB;
+                            long long cntVal = 1;
+                            if (xe.b >= 0) {
+                                cntVal = maxKnownIntOfExpr(pf, xe.b, fid, depth + 1);
+                                if (cntVal < 0) return -1;
+                            }
+                            std::vector<std::pair<char, int>> groups;
+                            for (size_t i2 = 0; i2 + 3 <= xe.arrowRun.size(); i2 += 3) {
+                                const unsigned char b2 = (unsigned char)xe.arrowRun[i2 + 1];
+                                const unsigned char b3 = (unsigned char)xe.arrowRun[i2 + 2];
+                                const char ch = (b2 == 0x86 && b3 == 0x91) ? 'u' : 'd';
+                                if (!groups.empty() && groups.back().first == ch) groups.back().second++;
+                                else groups.emplace_back(ch, 1);
+                            }
+                            for (const auto& [ch, k] : groups) {
+                                if (ch == 'u' && k == 1) cur += cntVal;
+                                else if (ch == 'u' && k == 2) cur *= cntVal;
+                                else if (ch == 'd' && k == 1) cur -= cntVal;
+                                else return -1;
+                                if (cur > (__int128)4000000000000000000ULL || cur < -(__int128)4000000000000000000ULL)
+                                    return -1;
+                            }
+                            curUB = (long long)cur;
+                        }
+                        if (!any || curUB > mx) mx = curUB;
                         any = true;
                     }
                     return any ? mx : -1;
