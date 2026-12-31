@@ -179,6 +179,8 @@ namespace rp::modules {
             std::function<bool(const std::string&, const Location&, CellRef&, int&, bool&)> makeTopOuter(TopFileCtx& tc, const std::string& seg, int blockId);
             BindCtx makeTopCtx(TopFileCtx& tc, NameStateMap& env, const std::string& seg, int blockId, int mode);
             void bindOneTopVar(TopFileCtx& tc, VarStmt& stmt, int stmtIdx, NameStateMap& env, int mode, bool initCtx);
+            void bindTopImport(TopFileCtx& tc, VarStmt& stmt, int stmtIdx, NameStateMap& env, int mode);
+            bool bindTopAddr(TopFileCtx& tc, VarStmt& stmt, int stmtIdx, NameStateMap& env);
             void recordTopShadows(TopFileCtx& tc, Stmt& owner, int b, int e2, const std::string& seg, int blockId, const std::string& prefix);
             void walkTopOne(TopFileCtx& tc, int sidx, NameStateMap& env, int mode, bool initCtx);
             void walkTopList(TopFileCtx& tc, int b, int e2, NameStateMap& env, int mode, bool initCtx);
