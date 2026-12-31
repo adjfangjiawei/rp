@@ -411,6 +411,12 @@ namespace rp::cli {
             void br(const std::string& target);
             void brIf(const std::string& cond, const std::string& t, const std::string& f);
             std::string slotAt(int slot) const;
+            void emitOutAppendI8(const std::string& v8);  // 字节（i8 名/字面量文本）寄存器直拷 .bss 输出缓冲槽，光标满 65536 即调 @rp.rt.outflush 写出
+            void emitOutAppendI64(const std::string& v64);  // i64 寄存器截 i8 后直拷输出缓冲槽
+            void emitOutFlush();  // 调 @rp.rt.outflush 写出缓冲尾批并清零光标（空缓冲时函数内自判）
+            void emitOutAppendI32(const std::string& v32);  // i32 寄存器截 i8 后直拷输出缓冲槽
+            void emitOutBytes(const std::string& ptrVal, const std::string& lenVal);  // 字节段入缓冲：>4096B writev 直通，余 memcpy 直入 buf+cursor（满批自动写出）
+            void emitOutWriteBig(const std::string& ptrVal, const std::string& lenVal);  // 超长字符串 writev 直通：缓冲旧数据 + 源串一次发齐
             void finishScr();
 
             // ---- 原生值辅助（静态单类型：只有值本身）----

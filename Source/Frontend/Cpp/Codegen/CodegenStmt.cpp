@@ -400,8 +400,7 @@ namespace rp::cli {
                             const std::string sptr = addrOfName(spe);
                             if (!sptr.empty() && sptr[0] == '@' &&
                                 streamedAppendSyms.count(stripCopySuffix(sptr.substr(1)))) {
-                                line(fresh() + " = call i32 @putchar(i32 10)");
-                                line(fresh() + " = call i32 @fflush(ptr null)");
+                                emitOutAppendI8("10");  // 换行字节直拷缓冲区槽
                                 return;
                             }
                         }
@@ -434,10 +433,8 @@ namespace rp::cli {
                                     line(gp + " = getelementptr inbounds [" + std::to_string(text.size()) +
                                          " x i8], ptr @" + sym + ", i64 0, i64 0");
                                     for (long long ri = 0; ri <= cnt; ++ri)
-                                        line(fresh() + " = call i64 @write(i32 1, ptr " + gp + ", i64 " +
-                                             std::to_string(text.size()) + ")");
-                                    line(fresh() + " = call i32 @putchar(i32 10)");
-                                    line(fresh() + " = call i32 @fflush(ptr null)");  // 与后续可能的 write/putchar 路径保序（零存储）
+                                        emitOutBytes(gp, std::to_string(text.size()));  // 同一池指针寄存器直参 memcpy 入缓冲（短段直拷）
+                                    emitOutAppendI8("10");
                                     return;
                                 }
                             }
@@ -476,18 +473,16 @@ namespace rp::cli {
                                             const std::string gp = fresh();
                                             line(gp + " = getelementptr inbounds [" + std::to_string(tlen) +
                                                  " x i8], ptr @" + tsym + ", i64 0, i64 0");
-                                            line(fresh() + " = call i64 @write(i32 1, ptr " + gp + ", i64 " +
-                                                 std::to_string(tlen) + ")");
+                                            emitOutBytes(gp, std::to_string(tlen));
                                             br(Ljoin);
                                         }
                                         block(Ldef);
                                         { const std::string gp = fresh();
                                           line(gp + " = getelementptr inbounds [4 x i8], ptr @.rp.s.none, i64 0, i64 0");
-                                          line(fresh() + " = call i64 @write(i32 1, ptr " + gp + ", i64 4)"); }
+                                          emitOutBytes(gp, "4"); }
                                         br(Ljoin);
                                         block(Ljoin);
-                                        line(fresh() + " = call i32 @putchar(i32 10)");
-                                        line(fresh() + " = call i32 @fflush(ptr null)");  // write 直发与 putchar 缓冲保序（零存储）
+                                        emitOutAppendI8("10");
                                         return;
                                     }
                                 }
@@ -517,17 +512,18 @@ namespace rp::cli {
                           const std::string nlp = fresh();
                           line(nlp + " = getelementptr inbounds [1 x i8], ptr @" + nls + ", i64 0, i64 0");
                           const std::string nw = fresh();
-                          line(nw + " = call i64 @write(i32 1, ptr " + nlp + ", i64 1)"); }
+                          emitOutBytes(nlp, "1"); }
                         return;
                     }
                     if (s.expr >= 0 && singleTypeOf(s.expr) == "string") {
                         // typed print(单静态 string): 指针取 %rp.Str 字段 0, 长度编译期已知直发（无栈无堆无其它存储）;
+                        // 超 4096B 走 writev 直通（已攒缓冲与源串一次发齐、零硬塞拷贝）, 余走单次 write;
                         // 换行以立即数 10 调 putchar, 不物化换行常量与临时格。
                         const TVal tv = emitValueT(s.expr);
                         if (!tv.lenVal.empty()) {
                             const std::string pp = extractField("%rp.Str", tv.v, 0);
-                            line(fresh() + " = call i64 @write(i32 1, ptr " + pp + ", i64 " + tv.lenVal + ")");
-                            line(fresh() + " = call i32 @putchar(i32 10)");
+                            emitOutBytes(pp, tv.lenVal);  // <=4096B memcpy 入全缓冲、>4096B writev 直通，统一架构
+                            emitOutAppendI8("10");
                             return;
                         }
                     }
@@ -552,8 +548,8 @@ namespace rp::cli {
                                         line(t32 + " = trunc i64 " + fit->second.v + " to i32");
                                         const std::string dc = fresh();
                                         line(dc + " = add nsw i32 " + t32 + ", 48");
-                                        line(fresh() + " = call i32 @putchar(i32 " + dc + ")");
-                                        line(fresh() + " = call i32 @putchar(i32 10)");
+                                        emitOutAppendI32(dc);  // 寄存器字节直拷缓冲槽
+                                        emitOutAppendI8("10");
                                         return;
                                     }
                                 }
@@ -561,8 +557,8 @@ namespace rp::cli {
                         }
                         if (!dec.empty()) {
                             for (const char ch : dec)
-                                line(fresh() + " = call i32 @putchar(i32 " + std::to_string((unsigned char)ch) + ")");
-                            line(fresh() + " = call i32 @putchar(i32 10)");
+                                emitOutAppendI8(std::to_string((unsigned char)ch));
+                            emitOutAppendI8("10");
                             return;
                         }
                     }
@@ -594,27 +590,24 @@ namespace rp::cli {
                                             const std::string gp = fresh();
                                             line(gp + " = getelementptr inbounds [" + std::to_string(op.text.size()) +
                                                  " x i8], ptr @" + sym + ", i64 0, i64 0");
-                                            line(fresh() + " = call i64 @write(i32 1, ptr " + gp + ", i64 " +
-                                                 std::to_string(op.text.size()) + ")");
+                                            emitOutBytes(gp, std::to_string(op.text.size()));
                                         } else if (op.kind == 2) {
                                             for (const char ch : op.text)
-                                                line(fresh() + " = call i32 @putchar(i32 " +
-                                                     std::to_string((unsigned char)ch) + ")");
+                                                emitOutAppendI8(std::to_string((unsigned char)ch));
                                         } else {
                                             const std::string ngp = fresh();
                                             line(ngp + " = getelementptr inbounds [4 x i8], ptr @.rp.s.none, i64 0, i64 0");
-                                            line(fresh() + " = call i64 @write(i32 1, ptr " + ngp + ", i64 4)");
+                                            emitOutBytes(ngp, "4");
                                         }
                                         br(Ljoin);
                                     }
                                     block(Ldef);
                                     { const std::string ngp = fresh();
                                       line(ngp + " = getelementptr inbounds [4 x i8], ptr @.rp.s.none, i64 0, i64 0");
-                                      line(fresh() + " = call i64 @write(i32 1, ptr " + ngp + ", i64 4)"); }
+                                      emitOutBytes(ngp, "4"); }
                                     br(Ljoin);
                                     block(Ljoin);
-                                    line(fresh() + " = call i32 @putchar(i32 10)");
-                                    line(fresh() + " = call i32 @fflush(ptr null)");  // write 直发与 putchar 缓冲保序（零存储）
+                                    emitOutAppendI8("10");
                                     return;
                                 }
                             }
@@ -665,11 +658,11 @@ namespace rp::cli {
                                         line(gp + " = getelementptr inbounds i8, ptr " + uptr + ", i64 0");
                                         const auto cl = cellLen.find(uptr);
                                         const std::string slen = cl != cellLen.end() ? std::to_string(cl->second) : inlineScanLen(gp, payload);
-                                        line(fresh() + " = call i64 @write(i32 1, ptr " + gp + ", i64 " + slen + ")");
+                                        emitOutBytes(gp, slen);
                                         br(Ljoin);
                                         if (hasI) {
                                             block(Lint);
-                                            // 整数成员(tag 3): payload i64 十进制直打——寄存器除数循环(先定最高位十进制倍数再逐位取商), 无栈、无缓冲、无堆; 负数先打 '-'
+                                            // 整数成员(tag 3): payload i64 十进制直打——寄存器除数循环(先定最高位十进制倍数再逐位取商、数字寄存器直拷输出缓冲槽位), 堆 0; 负数先拼 '-'
                                             const std::string iv = fresh();
                                             line(iv + " = load i64, ptr " + uptr);
                                             const std::string nv0 = fresh();
@@ -681,7 +674,7 @@ namespace rp::cli {
                                             const std::string Lminus = freshLabel(), Lpos = freshLabel();
                                             brIf(isNeg, Lminus, Lpos);
                                             block(Lminus);
-                                            line(fresh() + " = call i32 @putchar(i32 45)");
+                                            emitOutAppendI8("45");  // '-' 字节直拷缓冲区槽
                                             br(Lpos);
                                             block(Lpos);
                                             const std::string Lgrow = freshLabel(), LgrowB = freshLabel(), Ldig0 = freshLabel();
@@ -704,11 +697,10 @@ namespace rp::cli {
                                             const std::string duv = fresh(), dcur = fresh();
                                             line(duv + " = phi i64 [ " + uv + ", %" + Ldig0 + " ], [ " + remN + ", %" + LdigB + " ]");
                                             line(dcur + " = phi i64 [ " + d0 + ", %" + Ldig0 + " ], [ " + dnextN + ", %" + LdigB + " ]");
-                                            const std::string qq = fresh(), ch = fresh(), ch32 = fresh();
+                                            const std::string qq = fresh(), ch = fresh();
                                             line(qq + " = udiv i64 " + duv + ", " + dcur);
                                             line(ch + " = add nsw i64 " + qq + ", 48");
-                                            line(ch32 + " = trunc i64 " + ch + " to i32");
-                                            line(fresh() + " = call i32 @putchar(i32 " + ch32 + ")");
+                                            emitOutAppendI64(ch);  // 数字寄存器直拷输出缓冲槽（攒满才一次 write，不再逐字 putchar）
                                             line(remN + " = urem i64 " + duv + ", " + dcur);
                                             line(dnextN + " = udiv i64 " + dcur + ", 10");
                                             const std::string nz = fresh();
@@ -720,10 +712,10 @@ namespace rp::cli {
                                         block(Lnone);
                                         const std::string ngp = fresh();
                                         line(ngp + " = getelementptr inbounds [4 x i8], ptr @.rp.s.none, i64 0, i64 0");
-                                        line(fresh() + " = call i64 @write(i32 1, ptr " + ngp + ", i64 4)");
+                                        emitOutBytes(ngp, "4");
                                         br(Ljoin);
                                         block(Ljoin);
-                                        line(fresh() + " = call i32 @putchar(i32 10)");
+                                        emitOutAppendI8("10");
                                         return;
                                     }
                                 }
@@ -1028,9 +1020,7 @@ namespace rp::cli {
                                     line(rem + " = srem i64 " + nv2 + ", " + std::to_string(modLit));
                                     const std::string chr = fresh();
                                     line(chr + " = add nsw i64 " + rem + ", 48");
-                                    const std::string ch32 = fresh();
-                                    line(ch32 + " = trunc i64 " + chr + " to i32");
-                                    line(fresh() + " = call i32 @putchar(i32 " + ch32 + ")");
+                                    emitOutAppendI64(chr);  // 数字寄存器直拷输出缓冲槽（攒满 65536 才一次 write，不再逐字 putchar）
                                     br(Lhead);
                                     block(Lexit);
                                     restoreFacts(snapPre);
@@ -1323,19 +1313,16 @@ namespace rp::cli {
                     const std::string gp = fresh();
                     line(gp + " = getelementptr inbounds [" + std::to_string(op.text.size()) +
                          " x i8], ptr @" + sym + ", i64 0, i64 0");
-                    line(fresh() + " = call i64 @write(i32 1, ptr " + gp + ", i64 " +
-                         std::to_string(op.text.size()) + ")");
+                    emitOutBytes(gp, std::to_string(op.text.size()));
                 } else if (op.kind == 2) {
                     for (const char ch : op.text)
-                        line(fresh() + " = call i32 @putchar(i32 " +
-                             std::to_string((unsigned char)ch) + ")");
+                        emitOutAppendI8(std::to_string((unsigned char)ch));
                 } else {
                     const std::string ngp = fresh();
                     line(ngp + " = getelementptr inbounds [4 x i8], ptr @.rp.s.none, i64 0, i64 0");
-                    line(fresh() + " = call i64 @write(i32 1, ptr " + ngp + ", i64 4)");
+                    emitOutBytes(ngp, "4");
                 }
-                line(fresh() + " = call i32 @putchar(i32 10)");
-                line(fresh() + " = call i32 @fflush(ptr null)");  // 每遍换行后刷新：write 与 putchar 交错保序
+                emitOutAppendI8("10");
             };
             for (size_t oi = 0; oi < opts.size(); ++oi) {
                 block(optL[oi]);

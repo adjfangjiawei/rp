@@ -26,6 +26,110 @@ namespace rp::cli {
             return "%scr";
         }
 
+        void Emitter::emitOutFlush() {
+            line("call void @rp.rt.outflush()");  // void 调用不得带 SSA 名
+        }
+
+        void Emitter::emitOutAppendI8(const std::string& v8) {
+            // 缓冲区与光标为 .bss 静态（Runtime/CodegenRtPrint.cpp）：字节寄存器直存 buf+cursor 槽位，
+            // 光标增至 65536（全缓冲满）才调 @rp.rt.outflush 一次 write 写出；换行不触发任何刷新
+            const std::string cur = fresh();
+            line(cur + " = load i64, ptr @.rp.outcur, align 8");
+            const std::string slot = fresh();
+            line(slot + " = getelementptr inbounds [65536 x i8], ptr @.rp.outbuf, i64 0, i64 " + cur);
+            line("store i8 " + v8 + ", ptr " + slot);  // 寄存器字节直拷缓冲区槽（无中间格、无二次拷贝）
+            const std::string cur1 = fresh();
+            line(cur1 + " = add nsw i64 " + cur + ", 1");
+            line("store i64 " + cur1 + ", ptr @.rp.outcur, align 8");
+            const std::string full = fresh();
+            line(full + " = icmp eq i64 " + cur1 + ", 65536");
+            const std::string Lf = freshLabel(), Lc = freshLabel();
+            brIf(full, Lf, Lc);
+            block(Lf);
+            emitOutFlush();  // 全缓冲已满：一次 write 发出 65536 字节并清零光标
+            br(Lc);
+            block(Lc);
+        }
+
+        void Emitter::emitOutAppendI64(const std::string& v64) {
+            const std::string v8 = fresh();
+            line(v8 + " = trunc i64 " + v64 + " to i8");
+            emitOutAppendI8(v8);
+        }
+
+        void Emitter::emitOutAppendI32(const std::string& v32) {
+            const std::string v8 = fresh();
+            line(v8 + " = trunc i32 " + v32 + " to i8");
+            emitOutAppendI8(v8);
+        }
+
+        void Emitter::emitOutBytes(const std::string& ptrVal, const std::string& lenVal) {
+            // 字节段统一入全缓冲：>4096B 走 writev 直通（emitOutWriteBig）；cursor+len 超 65536 先整批写出；
+            // 其余 memcpy 直入 buf+cursor（源指针为寄存器直参），光标恰满 65536 时顺势整批写出
+            const std::string big = fresh();
+            line(big + " = icmp ugt i64 " + lenVal + ", 4096");
+            const std::string Lbig = freshLabel(), Lfit = freshLabel(), LflushB = freshLabel(), Lcopy = freshLabel(), Ldone = freshLabel(), Lfull = freshLabel();
+            brIf(big, Lbig, Lfit);
+            block(Lbig);
+            emitOutWriteBig(ptrVal, lenVal);
+            br(Ldone);
+            block(Lfit);
+            const std::string cur = fresh();
+            line(cur + " = load i64, ptr @.rp.outcur, align 8");
+            const std::string sum = fresh();
+            line(sum + " = add nsw i64 " + cur + ", " + lenVal);
+            const std::string over = fresh();
+            line(over + " = icmp ugt i64 " + sum + ", 65536");
+            brIf(over, LflushB, Lcopy);
+            block(LflushB);
+            emitOutFlush();
+            br(Lcopy);
+            block(Lcopy);
+            const std::string cur2 = fresh();
+            line(cur2 + " = load i64, ptr @.rp.outcur, align 8");
+            const std::string dst = fresh();
+            line(dst + " = getelementptr inbounds [65536 x i8], ptr @.rp.outbuf, i64 0, i64 " + cur2);
+            line(fresh() + " = call ptr @memcpy(ptr " + dst + ", ptr " + ptrVal + ", i64 " + lenVal + ")");
+            const std::string cur3 = fresh();
+            line(cur3 + " = add nsw i64 " + cur2 + ", " + lenVal);
+            line("store i64 " + cur3 + ", ptr @.rp.outcur, align 8");
+            const std::string full = fresh();
+            line(full + " = icmp eq i64 " + cur3 + ", 65536");
+            brIf(full, Lfull, Ldone);
+            block(Lfull);
+            emitOutFlush();
+            br(Ldone);
+            block(Ldone);
+        }
+
+        void Emitter::emitOutWriteBig(const std::string& ptrVal, const std::string& lenVal) {
+            // 超长字符串零拷贝直通：iovec[0]=缓冲区已攒字节、iovec[1]=源串原址，一次 writev(1, iov, 2) 发齐
+            const std::string iov = fresh();
+            line(iov + " = alloca [2 x { ptr, i64 }], align 8");
+            const std::string cur = fresh();
+            line(cur + " = load i64, ptr @.rp.outcur, align 8");
+            const std::string buf = fresh();
+            line(buf + " = getelementptr inbounds [65536 x i8], ptr @.rp.outbuf, i64 0, i64 0");
+            const std::string p0 = fresh();
+            line(p0 + " = getelementptr inbounds [2 x { ptr, i64 }], ptr " + iov + ", i64 0, i64 0");
+            const std::string f0 = fresh();
+            line(f0 + " = getelementptr inbounds { ptr, i64 }, ptr " + p0 + ", i32 0, i32 0");
+            line("store ptr " + buf + ", ptr " + f0 + ", align 8");
+            const std::string f1 = fresh();
+            line(f1 + " = getelementptr inbounds { ptr, i64 }, ptr " + p0 + ", i32 0, i32 1");
+            line("store i64 " + cur + ", ptr " + f1 + ", align 8");
+            const std::string p1 = fresh();
+            line(p1 + " = getelementptr inbounds [2 x { ptr, i64 }], ptr " + iov + ", i64 0, i64 1");
+            const std::string f2 = fresh();
+            line(f2 + " = getelementptr inbounds { ptr, i64 }, ptr " + p1 + ", i32 0, i32 0");
+            line("store ptr " + ptrVal + ", ptr " + f2 + ", align 8");
+            const std::string f3 = fresh();
+            line(f3 + " = getelementptr inbounds { ptr, i64 }, ptr " + p1 + ", i32 0, i32 1");
+            line("store i64 " + lenVal + ", ptr " + f3 + ", align 8");
+            line(fresh() + " = call i64 @writev(i32 1, ptr " + iov + ", i32 2)");
+            line("store i64 0, ptr @.rp.outcur, align 8");
+        }
+
         void Emitter::finishScr() {
             // 本函数全部 alloca 统一提升到入口块：循环体/分支内 alloca 每执行一次新占一份栈空间、返回前不释放
             // （例19 调用实参临时格 200 万轮压栈段错误），提升后临时格复用、原执行点的 store 不动
@@ -51,7 +155,6 @@ namespace rp::cli {
             scrUsed = false;
             dynGone<void>("finishScr-scr-slot");  // 极严重(已删路径): 共享临时槽原为通用值盒形态, 已删, 命中即崩溃
         }
-
         std::string Emitter::litSymFor(int file, char tagLetter, int idx, const std::string& text, bool isBytes) {
             // 字面量池按内容去重：同文本/同形态只存一份全局（tag/编号只是命名来路）
             const std::string key = std::to_string(file) + ":" + text;  // 同文本只存一份，不分 string/bytes 视图

@@ -318,6 +318,7 @@ namespace rp::cli {
                     else em.emitVarStmtByIndex(ev.idx);
                 }
                 em.inTopInit = false;
+                em.ir += "  call void @rp.rt.outflush()\n";  // 程序退出前写出全缓冲尾批（全缓冲架构的收尾刷新点）
                 em.finishScr();
                 em.ir += "  ret void\n}\n";
                 em.ir += "@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @";
