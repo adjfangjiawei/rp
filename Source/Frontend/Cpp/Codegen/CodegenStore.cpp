@@ -200,7 +200,7 @@ namespace rp::cli {
                 return r;
             }
             if (info.kind == CellKind::UnionCompact) {
-                // 紧凑并集格读：tag 尾随于 payload 之后，按成员码拼 %rp.Value（存储只有 payload+1B）
+                // 紧凑并集格读：tag 尾随于 payload 之后，按成员码拼 通用值盒（存储只有 payload+1B）
                 const long long payload = info.inlineLen;
                 bool hasInt = false, hasFloat = false, hasStr = false;
                 { std::string rest = info.unionTypes;
@@ -273,11 +273,11 @@ namespace rp::cli {
                 const std::pair<int, std::string> fields[6] = {{0, "i64 " + kindVal}, {1, "i64 " + f1}, {2, "i64 " + f2}, {3, "double " + f3}, {4, "ptr " + f4}, {5, "i64 " + f5}};
                 for (const auto& fd : fields) {
                     const std::string ins = fresh();
-                    line(ins + " = insertvalue %rp.Value " + v + ", " + fd.second + ", " + std::to_string(fd.first));
+                    dynGone<void>("dyn-line-emit");
                     v = ins;
                 }
                 if (hasInt) intPairOf[v] = {f1, f2};
-                return makeDynT(v);
+                return dynGone<TVal>("makeDynT");
             }
             if (info.kind == CellKind::Str) {
                 TVal r = makeNativeT(info, t, provOf(ptr));
@@ -396,9 +396,9 @@ namespace rp::cli {
                 const bool freshB = freshTypedBytes.count(val.v) != 0;
                 if ((val.kind == CellKind::Bytes || val.kind == CellKind::Tuple) && !borrow && !freshB)
                     sv = escapeCopyNative(val);
-                const std::string dv = packToDyn(sv, false);
+                const std::string dv = dynGone<std::string>("packToDyn");
                 storeTo(ptr, dv, false, valExpr);
-                return makeDynT(dv);
+                return dynGone<TVal>("makeDynT");
             }
             if (target.kind == CellKind::UnionCompact) return storeUnionCompact(ptr, val, target, valExpr, borrow);
             if (target.kind == CellKind::Tagged) return storeTagged(ptr, val, target, valExpr);
@@ -438,11 +438,16 @@ namespace rp::cli {
             // 紧凑并集格写：payload 按成员形态写、尾随 tag 写成员码；字符串内容零填充至 payload（读端扫描定长依赖此约定）
             const long long payload = target.inlineLen;
             const std::string payS = std::to_string(payload);
+            if (val.kind == CellKind::None && inTopInit && unionFreshZero.count(ptr)) {
+                cellLen.erase(ptr);
+                return val;  // 格仍零初始化（tag 0 = none）且顶层初始化期从未被写：none 写零指令（空命令）
+            }
+            unionFreshZero.erase(ptr);  // 任何真实写入后该格不再新鲜
             const std::string tagp = fresh();
             line(tagp + " = getelementptr inbounds i8, ptr " + ptr + ", i64 " + payS);
             cellLen.erase(ptr);
             if (val.isDyn()) {
-                const std::string kd = dynField(val.v, 0);
+                const std::string kd = dynGone<std::string>("dynField");
                 const std::string isS = fresh();
                 line(isS + " = icmp eq i64 " + kd + ", 5");
                 const std::string tag8 = fresh();
@@ -450,8 +455,8 @@ namespace rp::cli {
                 const std::string Lstr = freshLabel(), Lnum = freshLabel(), Ljoin = freshLabel();
                 brIf(isS, Lstr, Lnum);
                 block(Lstr);
-                { const std::string sp = dynField(val.v, 4);
-                  const std::string ln0 = dynField(val.v, 5);
+                { const std::string sp = dynGone<std::string>("dynField");
+                  const std::string ln0 = dynGone<std::string>("dynField");
                   const std::string over = fresh();
                   line(over + " = icmp ugt i64 " + ln0 + ", " + payS);
                   const std::string ln = fresh();
@@ -467,8 +472,8 @@ namespace rp::cli {
                 line("store i8 " + tag8 + ", ptr " + tagp);
                 br(Ljoin);
                 block(Lnum);
-                { const std::string f1 = dynField(val.v, 1);
-                  const std::string f3d = dynField(val.v, 3);
+                { const std::string f1 = dynGone<std::string>("dynField");
+                  const std::string f3d = dynGone<std::string>("dynField");
                   const std::string isF = fresh();
                   line(isF + " = icmp eq i64 " + kd + ", 4");
                   const std::string fbits = fresh();
@@ -570,7 +575,7 @@ namespace rp::cli {
                 return val;
             }
             // 其它成员形态兜底：装箱后走动态分派通道
-            return storeTyped(ptr, makeDynT(packToDyn(val, false)), target, valExpr, borrow);
+            return storeTyped(ptr, dynGone<TVal>("makeDynT"), target, valExpr, borrow);
         }
 
         // Tagged 格写：只存 1B 来源下标。值文本编译期已知时直写常量下标；
@@ -608,8 +613,8 @@ namespace rp::cli {
                 return val;
             }
             if (val.isDyn()) {
-                const std::string sp = dynField(val.v, 4);
-                const std::string ln = dynField(val.v, 5);
+                const std::string sp = dynGone<std::string>("dynField");
+                const std::string ln = dynGone<std::string>("dynField");
                 std::string tag = "0";
                 for (size_t i = 1; i < target.tagAlts.size(); ++i) {
                     const std::string sym = litSymFor(fileId, 't', 0, target.tagAlts[i], false);
@@ -760,7 +765,7 @@ namespace rp::cli {
                 return copiedB;
             }
             // Dyn 运行期 kind 分派（字段2：1 堆引用 / 2 自有存储 / 其它）：2 转堆副本，1 增引用直存，其余直存
-            const std::string k = dynField(sv.v, 2);
+            const std::string k = dynGone<std::string>("dynField");
             std::string res;
             int resAux = 1;
             {

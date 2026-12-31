@@ -22,7 +22,7 @@ namespace rp::modules {
         int blockId = 0;  // 定义所在模块代码块实例号（本文件内，变量可见性快照用，#20）
         std::vector<FuncParam> params;  // 第 4 篇带参形态（无参为旧扫描形态、空）
         int bodyBegin = -1, bodyEnd = -1;  // 语句池中函数体语句区间（-1 = 旧扫描形态）
-        bool funcAddrStoredTarget = false;  // FuncAddrAnalyzer 回填：本函数是某存储形态槽位的可能目标，签名走统一 %rp.Value 形态供间接调用
+        bool funcAddrStoredTarget = false;  // FuncAddrAnalyzer 回填：本函数是某存储形态槽位的可能目标，签名走统一 通用值盒 形态供间接调用
         std::string dirKey() const {  // 方向序列键：↓='i'、↑='o'（重载区分用）
             std::string k;
             k.reserve(params.size());

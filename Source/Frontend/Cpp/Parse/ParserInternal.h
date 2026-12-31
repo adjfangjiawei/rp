@@ -143,8 +143,8 @@ namespace rp::modules {
 
         std::optional<NumericType> parseNumericType(std::string_view name) const;
 
-        BasicValue parseBaseNumber(std::string_view digits, int base, const std::string& intType,
-                                   const std::string& floatType, const Location& loc, bool neg, bool checkInt64);
+        BasicValue parseBaseNumber(std::string_view digits, int base, const std::string& intPrefix,
+                                   const std::string& floatType, const Location& loc, bool neg);
 
         BasicValue parseBasicNumberText(std::string_view raw, const Location& loc, bool neg);
 

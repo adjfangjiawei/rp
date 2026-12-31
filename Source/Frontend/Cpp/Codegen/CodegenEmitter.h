@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <map>
 #include <set>
 #include <optional>
@@ -190,8 +191,7 @@ namespace rp::cli {
         }
 
         // ---------- 表达式层发射器（第 2/4/6 篇） ----------
-        // 值一律以 %rp.Value（tag,lo,hi,double,ptr,len）在寄存器/栈格中传递；
-        // 函数签名：↓ 参数 %rp.Value、↑ 参数 ptr（调用方变量格地址，写回直达）。
+        // 值按静态可能性集以原生/最小判别形态传递；函数签名：↓ 参数按签名定形、↑ 参数 ptr（调用方变量格地址，写回直达）。
         using namespace rp::modules;
 
         inline bool isLocalish(VarBinding k) {
@@ -200,11 +200,10 @@ namespace rp::cli {
 
         // 格存储种类（02 篇：每个程序点变量只有编译期可能类型集，运行期只有值本身）：
         // 静态单类型格/参数按原生类型声明与传递，不带运行期类型信息；并集值只在 overhead
-        // 允许的那一步（print/type()/模板选份/守卫求值/转出容器读出等）才物化 %rp.Value。
-        // %rp.Value 仅是并集流经中间步时的载体，不是单类型值的表示。
+        // 允许的那一步（print/type()/模板选份/守卫求值/转出容器读出等）才按最小判别形态物化。
         enum class CellKind : int { Dyn = 0, I64 = 1, F64 = 2, Bool = 3, Str = 4, None = 5, I32 = 6, I128 = 7, F32 = 8, Bytes = 9, Tuple = 10, UnionCompact = 11, Tagged = 12 };
 
-        // %rp.Value 的函数值标签（tag 布局：0 none/1 false/2 true/3 int/4 float/5 string/6 bytes/7 tuple；8 = 函数，ptr 字段存跳转地址）
+        // 函数值标签（8 = 函数，ptr 字段存跳转地址；原通用值布局已整段删除）
         inline constexpr long long kFuncValueTag = 8;
 
 
@@ -229,6 +228,17 @@ namespace rp::cli {
             mutable bool scrUsed = false;     // %scr 临时槽被引用才在入口块补 alloca（未用则零占用）
             size_t scrPos = 0;                // 入口块起始插入点（finishScr 回填）
             std::unordered_map<std::string, long long> constIntByKey;  // 格/槽键 -> 唯一字面量赋值常量（内容折叠用）
+            struct ConstCellVal {  // 编译期常量格的值记录（零存储：不落格、读点代入；字段与 makeLiteralT 入参同口径）
+                BasicKind bk = BasicKind::None;
+                std::string intText;
+                double floatValue = 0.0;
+                bool boolValue = false;
+                std::string text;
+                std::string typeName;
+                int fileId = 0;
+            };
+            std::unordered_map<std::string, ConstCellVal> constCellBySym;  // 格符号（去 $copy 后缀）-> 编译期常量值（全局格）
+            std::unordered_set<std::string> ssaForwardKeys;  // SSA 直传准入键（去 $copy 后缀的格符号，kindsConstCells 判定）
             struct TupleShape {
                 std::string llvmTy;
                 std::vector<std::string> elemTypes;
@@ -242,7 +252,7 @@ namespace rp::cli {
                 bool nulTerm = false;      // kind==Str 且 inlineLen<0：长度编译期不可决定且读取点之前声明过别的变量，自有存储末尾带 \0
                 bool inlineTerm = false;   // kind==Str 且 inlineLen>=0：内联格带尾随 \0 槽（格宽 inlineLen+1；读点长度不唯一时扫 \0，第 8 篇）
                 TupleShape shape;       // kind==Tuple 时有效
-                std::string unionTypes; // kind==UnionCompact 时有效：逗号分隔的成员规范类型名（payload 定长、tag 与 %rp.Value 同码：0 none/3 int/4 float/5 string）
+                std::string unionTypes; // kind==UnionCompact 时有效：逗号分隔的成员规范类型名（payload 定长、tag 为成员码：0 none/3 int/4 float/5 string）
                 std::vector<std::string> tagAlts; // kind==Tagged 时：字面量来源集（格内 1B 下标即序；读点 select 池格）
                 bool native() const { return kind != CellKind::Dyn; }
             };
@@ -288,20 +298,26 @@ namespace rp::cli {
             std::unordered_map<std::string, std::vector<CaptureInfo>> capturesBySym; // 函数符号 -> 捕获集
             std::string ptrOfLocalish(int owner, int slot);  // 属主层走 slotAt、捕获层走 %c<owner>_<slot>
             std::string captureArgOf(const CaptureInfo& ci, int which);  // which 恒 0=格
-            // 表达式值：静态单类型时为原生 LLVM 值（无 tag），并集/动态边界时才是 %rp.Value。
+            // 表达式值：静态单类型时为原生 LLVM 值（无 tag）。
             // aux：string 所有权（0=字面量/共享 1=堆引用计数 2=变量自有存储 3=参数借入）/ bytes own
             // （0=借入 1=堆自有）；未知 -1。%rp.Str 只存指针（第 8 篇）：长度不入格，
             // 由 lenVal 携带（常量文本 = 编译期已知长度，SSA = 动态值字段5），ExprCheck 注解兜底。
             struct TVal {
                 CellKind kind = CellKind::Dyn;
                 std::string typeName;
-                std::string ty = "%rp.Value";
+                std::string ty;
                 std::string v = "zeroinitializer";
                 TupleShape shape;
                 int aux = -1;
                 std::string lenVal;
+                long long modBound = 0;  // 已知 0<=v<modBound（random 界归约事实，供 print 单数字直写判定；0=未知）
                 bool isDyn() const { return kind == CellKind::Dyn; }
             };
+            std::unordered_map<std::string, TVal> ssaForwardBySym;  // 格符号 -> 当前 SSA 值（同函数直传域：写点登记、读点代入，须在 TVal 定义后）
+            struct RegTagOption { int kind = 0; std::string text; };  // 寄存器 tag 选项：kind 0 none / 1 string 字面量文本 / 2 int 字面量文本；码 = 选项下标（≤2bit）
+            std::unordered_set<std::string> regTagKeys;  // 寄存器 tag 变量键（零存储：值选项码直入寄存器，准入见 kindsConstCells 寄存器 tag 准入）
+            std::unordered_map<std::string, std::vector<RegTagOption>> regTagOptions;  // 键 -> 选项表（下标即 tag 码）
+            std::unordered_map<std::string, std::string> regTagBySym;  // 格符号 -> 当前 tag 寄存器值（i64 SSA 名或常量文本）
             std::unordered_set<std::string> freshTypedStr;
             std::unordered_set<std::string> freshTypedBytes;
             // 原生字符串格事实（流敏感，分支/循环汇合时合并不一致即失效）：
@@ -309,6 +325,8 @@ namespace rp::cli {
             // cellLen：格 ptr -> 编译期已知长度。跨函数读全局格无事实（aux=-1，逃逸时按长度转堆副本）。
             std::unordered_map<std::string, int> cellProv;
             std::unordered_map<std::string, long long> cellLen;
+            std::unordered_set<std::string> unionFreshZero;  // UnionCompact 全局格新鲜零集：zeroinitializer 建格后未被存入（并入 CellFacts 流事实，汇合取交、循环回边失效）
+            bool inTopInit = false;  // emitModuleTopInit 事件期（rpInit 发射中）
             // 临时元组 SSA -> 各元素 (aux, lenVal)：buildTupleT 与 Dyn 元组转换时登记
             std::unordered_map<std::string, std::vector<std::pair<int, std::string>>> tupleElemFacts;
             bool kindsComputed = false;
@@ -394,7 +412,7 @@ namespace rp::cli {
             std::string slotAt(int slot) const;
             void finishScr();
 
-            // ---- 原生值辅助（静态单类型：只有值本身；并集才物化 %rp.Value）----
+            // ---- 原生值辅助（静态单类型：只有值本身）----
             static int tyBits(const std::string& ty);
             static std::string llvmTyForType(const std::string& name, const TupleShape& shape);
             static CellKind kindForType(const std::string& name);
@@ -403,13 +421,17 @@ namespace rp::cli {
             CellInfo tupleInfo(const TupleShape& sh);
             std::string tyForInfo(const CellInfo& info);
             std::string zeroTextForInfo(const CellInfo& info);
-            TVal makeDynT(const std::string& v);
+            // 已删除的通用值发射点：到达即编译器内部错误，立即崩溃（极严重：原路径把值塞进已删通用盒）
+            template<typename T = void> [[noreturn]] static T dynGone(const char* what) {
+                std::fprintf(stderr, "internal error: deleted generic-value path reached: %s\n", what);
+                std::abort();
+            }
+            // 已删通用值路径的唯一保留声明：原生直转、动态即崩溃（重写 typed 路径时删除）
+            TVal fromDynToInfo(const TVal& t, const CellInfo& info);
             TVal makeNativeT(const CellInfo& info, const std::string& v, int aux = -1);
             TVal makeNoneT();
             TVal makeBoolT(const std::string& v);
             std::string extractField(const std::string& ty, const std::string& v, int idx);
-            std::string dynField(const std::string& d, int idx);
-            std::string dynI128Of(const std::string& d);
             std::string castIntTo(const std::string& v, const std::string& fromTy, const std::string& toTy);
             std::string castFloatTo(const std::string& v, const std::string& fromTy, const std::string& toTy);
             TVal makeStrFromParts(const std::string& p, const std::string& lenVal, int aux);
@@ -431,6 +453,7 @@ namespace rp::cli {
             struct CellFacts {
                 std::unordered_map<std::string, int> prov;
                 std::unordered_map<std::string, long long> len;
+                std::unordered_set<std::string> freshZero;
             };
             CellFacts snapFacts() const;
             void restoreFacts(const CellFacts& f);
@@ -450,8 +473,6 @@ namespace rp::cli {
             TVal copyBytesNative(const TVal& t);
             TVal heapCopyStringNative(const TVal& t);
             TVal escapeCopyNative(TVal t);
-            std::string packToDyn(const TVal& tIn, bool escape);
-            TVal fromDynToInfo(const TVal& t, const CellInfo& info);
             TVal convertNativeToInfo(const TVal& t, const CellInfo& info);
             std::optional<TVal> nativeView(const TVal& t, int exprIdx);
             std::string typedInt64Val(const TVal& t, int exprIdx);
@@ -481,6 +502,7 @@ namespace rp::cli {
             static std::string shapeSigOf(const TupleShape& sh);
             void computeKinds();
             void kindsConstTable();
+            void kindsConstCells();
             void kindsKnownContent(std::map<std::string, Acc>& cells, std::map<std::string, Acc>& slots, std::map<std::string, Acc>& paramIn,
                                      std::map<std::string, std::vector<std::pair<bool, std::string>>>& nameKeys, std::set<std::pair<bool, std::string>>& indexBases,
                                      std::vector<Edge>& edges);
@@ -524,8 +546,6 @@ namespace rp::cli {
             CellInfo sigInfoOf(const long long key, bool output, int pi);
             bool sigIsNativeAbi(const long long key, const FunctionDecl& fn);
             // ---- 字面量常量文本 ----
-            static std::string tagConst(long long tag);
-            static std::string intConstText(const std::string& text, long long code = 0);
             static const char* noneVal() { return "zeroinitializer"; }
             // 字符串/字节字面量全局（登记一次）；file 为归属文件号，tagLetter 'e' 表达式 / 'v' 变量
             std::string litSymFor(int file, char tagLetter, int idx, const std::string& text, bool isBytes);
@@ -533,9 +553,6 @@ namespace rp::cli {
             std::string litSymPrivateFor(int file, int idx, const std::string& text, bool isBytes);
             // LiteralGlobal 格名编码解析 -> 字面量全局符号（共享走池去重、私有走副本）
             std::string litSymForEncoded(int file, const std::string& encName);
-            std::string litConst(BasicKind bk, const std::string& intText, double fv, bool bv,
-                                 const std::string& text, const std::string& sym,
-                                 const std::string& typeName = "");
             // ---- 单元登记 ----
             void ensureCell(const std::string& sym, bool owned, bool guard = false);
             std::string cellSymOf(VarBinding kind, const std::string& scope, int cfile, int cblock,
@@ -594,13 +611,9 @@ namespace rp::cli {
             bool sigNativeAbiFor(const std::string& sym, const FunctionDecl& fn);
             void ensureFnDeclare(const std::string& sym, const FunctionDecl& fn);
             // ---- 基本构造 ----
-            std::string loadFrom(const std::string& ptr);
-            // 原生格直读（静态单类型：只有值本身，不经 %rp.Value）
+            // 原生格直读（静态单类型：只有值本身）
             TVal loadNameTyped(const std::string& ptr);
-            // 数值字面量常量文本解析（intConstText/litConst 形态）：供落格窄存储识别。
-            // 只认带完整字段的常量结构体，字段 5 的类型码一并写回，避免窄存后 type() 读旧码。
-            static bool literalIntParts(const std::string& v, long long& lo, long long& hi, long long& code);
-            static bool literalFloatParts(const std::string& v, std::string& dbl, long long& code);
+            TVal constCellTVal(const ConstCellVal& rec);  // 常量格记录 -> TVal（读点代入）
             // 表达式静态类型可能含 string（含未知/空类型集）时才发引用计数增减；
             // 自有字符串以字段 2==1 标记、字符指针前 8 字节存引用计数，字面量/静态/共享值恒跳过。
             bool mayStr(int idx) const;
@@ -615,9 +628,6 @@ namespace rp::cli {
             // rt.deepcopy 是递归运行时函数，后端不内联，逐调用无条件调用会留在循环里；
             // 这里按实际标签只在 6/7 时调用，调用点不再预拷贝（副本只做一份）。
             void storeInputParam(const std::string& ptr, const std::string& val);
-            std::string callRt(const std::string& name, const std::string& args);
-            // 新产缓冲的运行时调用（concat/repeat/inc1/append）：结果登记为自有字符串临时值。
-            std::string freshRt(const std::string& name, const std::string& args);
             std::string truthy(const std::string& v);
             std::string boolFromCond(const std::string& c);
             // 静态类型不可能含 bytes/tuple 时 deepcopy 恒直通（见 @rp.rt.deepcopy），落格免调用。
@@ -661,15 +671,10 @@ namespace rp::cli {
             std::string fastStringSelfRepeat(const std::string& av);
             // float-64 单成员内联：字段 3 (double) 直接 fadd/fsub/fmul/fdiv 打包（tag=4）;
             // IEEE 语义与 rt.binop 浮点分支一致（除零得 inf/nan、溢出得 inf、-0.0 保留）。
-            std::string fastFloatBinop(int code, const std::string& av, const std::string& bv);
-            std::string packInt128(const std::string& v128);
-            // i64 结果直接打包（tag=3、hi=符号扩展），免 i128 合并/拆分（fit 路径与整除/模结果域）。
-            std::string packInt64(const std::string& lo64);
             // 静态单成员 int-64 直算（02 篇：溢出静默、类型不升；实现原则三/九：运行期零检查、
             // 静态已知就按静态走）：只取低字段发原生 i64 运算，结果符号扩展回填（packInt64）。
             // 字面量除零已在前端报错；变量除零与 INT64_MIN 除 -1 为静默未定义行为，不加安全除数。
             // code 与 binopCall 同口径（0 加 1 减 2 乘 3 整除 5 模）。
-            std::string fastIntBinop(int code, const std::string& av, const std::string& bv);
             // 移位按左操作数静态类型的进制乘/除（第 2 篇）；多成员同进制取之，混进制按十进制。
             int shiftBase(int exprIdx) const;
             // 名字/点路径的存储地址（已绑定时）；未绑定返回空
@@ -692,17 +697,17 @@ namespace rp::cli {
             void writeStrInto(int idx, const std::string& buf, const std::string& off);
             bool tryDestStringInline(int rhs, const std::string& dst, const CellInfo& info);
             void storeToExpr(int idx, const std::string& val, int valExpr = -1);
-            std::string emitValueOld(int idx);
-            // ---- 原生求值层：静态单类型表达式走原生 SSA（只有值本身），其余回退动态路径 ----
+            // ---- 原生求值层：静态单类型表达式走原生 SSA（只有值本身）----
             std::string singleTypeOf(int ix) const;
             TVal makeLiteralT(BasicKind bk, const std::string& intText, double fv, bool bv,
                               const std::string& text, const std::string& sym, const std::string& typeName);
+            std::string intConstAreaValue(const std::string& intText);  // 超有符号 i128 的整数按有符号位宽分 i64 块存入整数常量区, 返回载入合成的 i128 位模式 SSA
             std::string truthyT(const TVal& t, int exprIdx);
             std::string int64OfT(const TVal& t, int exprIdx);
             std::string i128OfT(const TVal& t);
             std::string f64OfT(const TVal& t);
             // 原生字符串运算消费新产临时值后释放其缓冲：原生临时（kind 恒 1）直减，
-            // 旧路径 %rp.Value 临时（freshStr 登记）按运行时 kind==1 条件递减——
+            // 已删旧路径临时（freshStr 登记）按运行时 kind==1 条件递减——
             // 拷贝完成后所有权不滞留，否则循环内每轮泄漏一份（030 篇值语义即时释放）。
             void decrefFreshStrOperand(const TVal& t, const std::string& p, const std::string& /*knd*/);
             TVal concatStrT(const TVal& a, const TVal& b, int ea, int eb);
@@ -737,7 +742,7 @@ namespace rp::cli {
             TVal emitUserCallT(const Expr& e, int eidx, std::vector<std::string>* outPtrs);
             TVal emitViaFuncStoredCall(const Expr& e, const CallSite& cs, std::vector<std::string>* outPtrs);
             // 函数值实参求值（FuncAddrAnalyzer 定案后）：目标参数常量化时不传地址（零值）；
-            // 存储形态时构造 tag+跳转地址的 %rp.Value（直指函数用其地址，来源槽存储形态读格、常量形态用其目标）。
+            // 存储形态时构造 tag+跳转地址（直指函数用其地址，来源槽存储形态读格、常量形态用其目标）。
             TVal funcArgValueT(const Expr& ae, const FuncParam& pm);
             TVal funcPtrConstT(int targetFile, int targetFunc);
             std::string resolveUserOutPtr(int aidx, const CellInfo& oi, bool nativeAbi);
@@ -751,6 +756,8 @@ namespace rp::cli {
             std::vector<char> stmtDone;
             int litGlobalCtr = 0;
             void emitStmtRange(int b, int e);
+            void emitPrintRegTagRun(const std::string& key, int count);  // 寄存器 tag 连打分派：tag 只判一次，各选项块内连打 count 遍（单次 print 走 PrintStmt 同形分派）
+            int regTagPrintRun(int i, int e, std::string& keyOut);  // 连续 print 同一寄存器 tag 变量的折叠游程（<2 返回 0）
             void emitStmt(const Stmt& s);
             void emitDestructure(const Stmt& s);
             void emitIf(const Stmt& s);

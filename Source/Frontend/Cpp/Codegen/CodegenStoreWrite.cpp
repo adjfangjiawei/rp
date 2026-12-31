@@ -40,23 +40,21 @@ namespace rp::cli {
             return makeBytesFromParts(gp, "0", lenC, "0", 2);
         }
 
-        std::string Emitter::loadFrom(const std::string& ptr) {
-            CellInfo info = infoForPtr(ptr);
-            if (info.native()) {
-                TVal t = loadTyped(ptr, info);
-                return packToDyn(t, false);
-            }
-            const std::string t = fresh();
-            line(t + " = load %rp.Value, ptr " + ptr);
-            return t;
-        }
-
         Emitter::TVal Emitter::loadNameTyped(const std::string& ptr) {
+            if (!ptr.empty() && ptr[0] == '@') {
+                computeKinds();
+                const auto cit = constCellBySym.find(stripCopySuffix(ptr.substr(1)));
+                if (cit != constCellBySym.end()) return constCellTVal(cit->second);
+                const auto fit = ssaForwardBySym.find(stripCopySuffix(ptr.substr(1)));
+                if (fit != ssaForwardBySym.end()) return fit->second;  // SSA 直传：读点取写点寄存器值
+                const auto rit = regTagBySym.find(stripCopySuffix(ptr.substr(1)));
+                if (rit != regTagBySym.end()) { TVal r; r.kind = CellKind::I64; r.typeName = "int-64"; r.ty = "i64"; r.v = rit->second; return r; }  // 寄存器 tag 变量读：取 tag 寄存器（print 按 tag 分派直打）
+            }
             CellInfo info = infoForPtr(ptr);
             if (info.native()) return loadTyped(ptr, info);
             const std::string t = fresh();
-            line(t + " = load %rp.Value, ptr " + ptr);
-            return makeDynT(t);
+            dynGone<void>("dyn-line-emit");
+            return dynGone<TVal>("makeDynT");
         }
 
         bool Emitter::mayStr(int idx) const {
@@ -70,9 +68,9 @@ namespace rp::cli {
         void Emitter::emitStrIncref(const std::string& v) {
             const std::string tg = fresh(), f2 = fresh(), pp = fresh(), c5 = fresh(), c1 = fresh(), cor = fresh();
             const std::string Ldo = freshLabel(), Ldone = freshLabel();
-            line(tg + " = extractvalue %rp.Value " + v + ", 0");
-            line(f2 + " = extractvalue %rp.Value " + v + ", 2");
-            line(pp + " = extractvalue %rp.Value " + v + ", 4");
+            dynGone<void>("dyn-line-emit");
+            dynGone<void>("dyn-line-emit");
+            dynGone<void>("dyn-line-emit");
             line(c5 + " = icmp eq i64 " + tg + ", 5");
             line(c1 + " = icmp eq i64 " + f2 + ", 1");
             line(cor + " = and i1 " + c5 + ", " + c1);
@@ -90,9 +88,9 @@ namespace rp::cli {
         void Emitter::emitStrDecrefVal(const std::string& v) {
             const std::string tg = fresh(), f2 = fresh(), pp = fresh(), c5 = fresh(), c1 = fresh(), cor = fresh();
             const std::string Ldo = freshLabel(), Lfree = freshLabel(), Ldone = freshLabel();
-            line(tg + " = extractvalue %rp.Value " + v + ", 0");
-            line(f2 + " = extractvalue %rp.Value " + v + ", 2");
-            line(pp + " = extractvalue %rp.Value " + v + ", 4");
+            dynGone<void>("dyn-line-emit");
+            dynGone<void>("dyn-line-emit");
+            dynGone<void>("dyn-line-emit");
             line(c5 + " = icmp eq i64 " + tg + ", 5");
             line(c1 + " = icmp eq i64 " + f2 + ", 1");
             line(cor + " = and i1 " + c5 + ", " + c1);
@@ -111,24 +109,24 @@ namespace rp::cli {
             block(Ldone);
         }
 
-        void Emitter::emitStrDecrefSlot(const std::string& ptr) { emitStrDecrefVal(loadFrom(ptr)); }
+        void Emitter::emitStrDecrefSlot(const std::string& ptr) { emitStrDecrefVal(dynGone<std::string>("loadFrom")); }
 
         std::string Emitter::emitStrEscapeCopy(const std::string& v) {
             const std::string tg = fresh(), f2 = fresh(), c5 = fresh(), c2 = fresh(), cor = fresh();
             const std::string Ldo = freshLabel(), Ldone = freshLabel();
             const std::string prev = curBlock;
-            line(tg + " = extractvalue %rp.Value " + v + ", 0");
-            line(f2 + " = extractvalue %rp.Value " + v + ", 2");
+            dynGone<void>("dyn-line-emit");
+            dynGone<void>("dyn-line-emit");
             line(c5 + " = icmp eq i64 " + tg + ", 5");
             line(c2 + " = icmp eq i64 " + f2 + ", 2");
             line(cor + " = and i1 " + c5 + ", " + c2);
             brIf(cor, Ldo, Ldone);
             block(Ldo);
-            const std::string r = callRt("deepcopy", "%rp.Value " + v);
+            const std::string r = dynGone<std::string>("callRt");
             br(Ldone);
             block(Ldone);
             const std::string res = fresh();
-            line(res + " = phi %rp.Value [ " + r + ", %" + Ldo + " ], [ " + v + ", %" + prev + " ]");
+            dynGone<void>("dyn-line-emit");
             freshStr.insert(res);
             return res;
         }
@@ -138,12 +136,12 @@ namespace rp::cli {
             {
                 CellInfo tinfo = infoForPtr(ptr);
                 if (tinfo.native()) {
-                    TVal in = convertNativeToInfo(makeDynT(val), tinfo);
+                    TVal in = convertNativeToInfo(dynGone<TVal>("makeDynT"), tinfo);
                     if (freshStr.count(val)) {
                         // 新产临时值归属权转移（同旧路径 freshTmp 移动语义）：aux=1 时 storeTyped 不增引用
                         if (tinfo.kind == CellKind::Str) { in.aux = 1; freshTypedStr.insert(in.v); }
                         if (tinfo.kind == CellKind::Bytes) {
-                            // %rp.Value 无自有标志：重建 own=1 视图走移动支，覆写时基址才会被释放
+                            // 通用值盒 无自有标志：重建 own=1 视图走移动支，覆写时基址才会被释放
                             const std::string bp = extractField("%rp.Bytes", in.v, 0);
                             const std::string bo = extractField("%rp.Bytes", in.v, 1);
                             const std::string bl = extractField("%rp.Bytes", in.v, 2);
@@ -159,9 +157,9 @@ namespace rp::cli {
             // 避免整结构体存储被后端拆成"逐轮 memset 常量尾部"。数值无深拷贝对象，直通等价。
             if (const auto iit = intPairOf.find(val); iit != intPairOf.end()) {
                 const std::string g0 = fresh(), g1 = fresh(), g2 = fresh();
-                line(g0 + " = getelementptr inbounds %rp.Value, ptr " + ptr + ", i64 0, i32 0");
-                line(g1 + " = getelementptr inbounds %rp.Value, ptr " + ptr + ", i64 0, i32 1");
-                line(g2 + " = getelementptr inbounds %rp.Value, ptr " + ptr + ", i64 0, i32 2");
+                dynGone<void>("dyn-line-emit");
+                dynGone<void>("dyn-line-emit");
+                dynGone<void>("dyn-line-emit");
                 line("store i64 3, ptr " + g0);
                 line("store i64 " + iit->second.first + ", ptr " + g1);
                 line("store i64 " + iit->second.second + ", ptr " + g2);
@@ -169,8 +167,8 @@ namespace rp::cli {
             }
             if (const auto fit = floatDblOf.find(val); fit != floatDblOf.end()) {
                 const std::string g0 = fresh(), g3 = fresh();
-                line(g0 + " = getelementptr inbounds %rp.Value, ptr " + ptr + ", i64 0, i32 0");
-                line(g3 + " = getelementptr inbounds %rp.Value, ptr " + ptr + ", i64 0, i32 3");
+                dynGone<void>("dyn-line-emit");
+                dynGone<void>("dyn-line-emit");
                 line("store i64 4, ptr " + g0);
                 line("store double " + fit->second + ", ptr " + g3);
                 return;
@@ -179,12 +177,12 @@ namespace rp::cli {
             // （var_div_loop 里 d=3 的重置支实测如此）；类型码字段一并写入。
             {
                 long long llo = 0, lhi = 0, lcode = 0;
-                if (literalIntParts(val, llo, lhi, lcode)) {
+                if (dynGone<bool>("literalIntParts")) {
                     const std::string g0 = fresh(), g1 = fresh(), g2 = fresh(), g5 = fresh();
-                    line(g0 + " = getelementptr inbounds %rp.Value, ptr " + ptr + ", i64 0, i32 0");
-                    line(g1 + " = getelementptr inbounds %rp.Value, ptr " + ptr + ", i64 0, i32 1");
-                    line(g2 + " = getelementptr inbounds %rp.Value, ptr " + ptr + ", i64 0, i32 2");
-                    line(g5 + " = getelementptr inbounds %rp.Value, ptr " + ptr + ", i64 0, i32 5");
+                    dynGone<void>("dyn-line-emit");
+                    dynGone<void>("dyn-line-emit");
+                    dynGone<void>("dyn-line-emit");
+                    dynGone<void>("dyn-line-emit");
                     line("store i64 3, ptr " + g0);
                     line("store i64 " + std::to_string(llo) + ", ptr " + g1);
                     line("store i64 " + std::to_string(lhi) + ", ptr " + g2);
@@ -193,11 +191,11 @@ namespace rp::cli {
                 }
                 std::string ldbl;
                 long long lcode2 = 0;
-                if (literalFloatParts(val, ldbl, lcode2)) {
+                if (dynGone<bool>("literalFloatParts")) {
                     const std::string g0 = fresh(), g3 = fresh(), g5 = fresh();
-                    line(g0 + " = getelementptr inbounds %rp.Value, ptr " + ptr + ", i64 0, i32 0");
-                    line(g3 + " = getelementptr inbounds %rp.Value, ptr " + ptr + ", i64 0, i32 3");
-                    line(g5 + " = getelementptr inbounds %rp.Value, ptr " + ptr + ", i64 0, i32 5");
+                    dynGone<void>("dyn-line-emit");
+                    dynGone<void>("dyn-line-emit");
+                    dynGone<void>("dyn-line-emit");
                     line("store i64 4, ptr " + g0);
                     line("store double " + ldbl + ", ptr " + g3);
                     line("store i64 " + std::to_string(lcode2) + ", ptr " + g5);
@@ -217,7 +215,7 @@ namespace rp::cli {
                 std::string v = val;
                 bool copied = false;
                 if (pf->hasExprLayer() && needCopy && val != "zeroinitializer") {
-                    v = callRt("deepcopy", "%rp.Value " + val);
+                    v = dynGone<std::string>("callRt");
                     copied = true;
                 }
                 // 增引用先于减旧值，别名自赋值安全。
@@ -225,7 +223,7 @@ namespace rp::cli {
                     if (!copied && !freshTmp && !neverOwn) emitStrIncref(val);
                     if (!neverOwn) emitStrDecrefSlot(ptr);
                 }
-                line("store %rp.Value " + v + ", ptr " + ptr);
+                dynGone<void>("dyn-line-emit");
             }
         }
 
@@ -357,7 +355,7 @@ namespace rp::cli {
             }
             const std::string v = leafValOf[idx];
             const std::string pa = fresh(), len = fresh();
-            line(pa + " = extractvalue %rp.Value " + v + ", 4");
+            dynGone<void>("dyn-line-emit");
             const std::string dstp = fresh();
             line(dstp + " = getelementptr inbounds i8, ptr " + buf + ", i64 " + off);
             const std::string nz = fresh();
@@ -413,7 +411,7 @@ namespace rp::cli {
                 return;
             }
             if (e.kind == ExprKind::Index && e.a >= 0 && e.b >= 0) {
-                if (storeNativeIndexWrite(e, makeDynT(val), valExpr)) return;
+                if (storeNativeIndexWrite(e, dynGone<TVal>("makeDynT"), valExpr)) return;
                 // 静态 bytes 写下标：已知是 bytes 时不在同一静态场景里留 7/6/5 三分派。
                 // 字段 1 是偏移、字段 5 是总长；越界按 02 篇：可判定越界编译期已报错，判定不了是未定义行为，不补 0 扩展。
                 if (isBytesTypeSet(e.a) && isInt64TypeSet(e.b)) {
@@ -422,9 +420,9 @@ namespace rp::cli {
                         const std::string baseV = emitValue(e.a);
                         const std::string idxV = emitValue(e.b);
                         const std::string pa = fresh(), la = fresh(), off = fresh(), iraw = idxRaw(idxV);
-                        line(pa + " = extractvalue %rp.Value " + baseV + ", 4");
-                        line(la + " = extractvalue %rp.Value " + baseV + ", 5");
-                        line(off + " = extractvalue %rp.Value " + baseV + ", 1");
+                        dynGone<void>("dyn-line-emit");
+                        dynGone<void>("dyn-line-emit");
+                        dynGone<void>("dyn-line-emit");
                         const std::string Ldone = freshLabel(), Lin = freshLabel(), Lext = freshLabel();
                         const std::string negOff = fresh(), llen = fresh();
                         line(negOff + " = sub i64 0, " + off);
@@ -438,7 +436,7 @@ namespace rp::cli {
                         const std::string eff = fresh(), eb = fresh(), lo = fresh(), b8 = fresh();
                         line(eff + " = add i64 " + iraw + ", " + off);
                         line(eb + " = getelementptr inbounds i8, ptr " + pa + ", i64 " + eff);
-                        line(lo + " = extractvalue %rp.Value " + val + ", 1");
+                        dynGone<void>("dyn-line-emit");
                         line(b8 + " = trunc i64 " + lo + " to i8");
                         line("store i8 " + b8 + ", ptr " + eb);
                         br(Ldone);
@@ -475,14 +473,14 @@ namespace rp::cli {
                         const std::string epos = fresh(), eptr = fresh(), elo = fresh(), eb8 = fresh();
                         line(epos + " = add i64 " + iraw + ", " + newOff);
                         line(eptr + " = getelementptr inbounds i8, ptr " + nb + ", i64 " + epos);
-                        line(elo + " = extractvalue %rp.Value " + val + ", 1");
+                        dynGone<void>("dyn-line-emit");
                         line(eb8 + " = trunc i64 " + elo + " to i8");
                         line("store i8 " + eb8 + ", ptr " + eptr);
                         const std::string g0 = fresh(), g1 = fresh(), g4 = fresh(), g5 = fresh();
-                        line(g0 + " = getelementptr inbounds %rp.Value, ptr " + bptr + ", i64 0, i32 0");
-                        line(g1 + " = getelementptr inbounds %rp.Value, ptr " + bptr + ", i64 0, i32 1");
-                        line(g4 + " = getelementptr inbounds %rp.Value, ptr " + bptr + ", i64 0, i32 4");
-                        line(g5 + " = getelementptr inbounds %rp.Value, ptr " + bptr + ", i64 0, i32 5");
+                        dynGone<void>("dyn-line-emit");
+                        dynGone<void>("dyn-line-emit");
+                        dynGone<void>("dyn-line-emit");
+                        dynGone<void>("dyn-line-emit");
                         line("store i64 6, ptr " + g0);
                         line("store i64 " + newOff + ", ptr " + g1);
                         line("store ptr " + nb + ", ptr " + g4);
@@ -495,11 +493,11 @@ namespace rp::cli {
                 const std::string baseV = emitValue(e.a);
                 const std::string idxV = emitValue(e.b);
                 const std::string ta = fresh();
-                line(ta + " = extractvalue %rp.Value " + baseV + ", 0");
+                dynGone<void>("dyn-line-emit");
                 const std::string pa = fresh();
-                line(pa + " = extractvalue %rp.Value " + baseV + ", 4");
+                dynGone<void>("dyn-line-emit");
                 const std::string la = fresh();
-                line(la + " = extractvalue %rp.Value " + baseV + ", 5");
+                dynGone<void>("dyn-line-emit");
                 const std::string iraw = idxRaw(idxV);
                 const std::string Ldone = freshLabel(), Ltub = freshLabel(), Lchk = freshLabel();
                 const std::string Lbyt = freshLabel(), Lin = freshLabel(), Lext = freshLabel();
@@ -509,9 +507,9 @@ namespace rp::cli {
                 brIf(eq7, Ltub, Lchk);
                 block(Ltub);
                 const std::string ep = fresh();
-                line(ep + " = getelementptr inbounds %rp.Value, ptr " + pa + ", i64 " + iraw);
-                const std::string dv = callRt("deepcopy", "%rp.Value " + val);
-                line("store %rp.Value " + dv + ", ptr " + ep);
+                dynGone<void>("dyn-line-emit");
+                const std::string dv = dynGone<std::string>("callRt");
+                dynGone<void>("dyn-line-emit");
                 br(Ldone);
                 block(Lchk);
                 const std::string eq6 = fresh();
@@ -535,7 +533,7 @@ namespace rp::cli {
                     const std::string eb5 = fresh();
                     line(eb5 + " = getelementptr inbounds i8, ptr " + pa + ", i64 " + iraw);
                     const std::string lo5 = fresh();
-                    line(lo5 + " = extractvalue %rp.Value " + val + ", 1");
+                    dynGone<void>("dyn-line-emit");
                     const std::string b85 = fresh();
                     line(b85 + " = trunc i64 " + lo5 + " to i8");
                     line("store i8 " + b85 + ", ptr " + eb5);
@@ -543,7 +541,7 @@ namespace rp::cli {
                 br(Ldone);
                 block(Lbyt);
                 const std::string off = fresh();
-                line(off + " = extractvalue %rp.Value " + baseV + ", 1");
+                dynGone<void>("dyn-line-emit");
                 const std::string negOff = fresh();
                 line(negOff + " = sub i64 0, " + off);
                 const std::string llen = fresh();
@@ -561,7 +559,7 @@ namespace rp::cli {
                 const std::string eb = fresh();
                 line(eb + " = getelementptr inbounds i8, ptr " + pa + ", i64 " + eff);
                 const std::string lo = fresh();
-                line(lo + " = extractvalue %rp.Value " + val + ", 1");
+                dynGone<void>("dyn-line-emit");
                 const std::string b8 = fresh();
                 line(b8 + " = trunc i64 " + lo + " to i8");
                 line("store i8 " + b8 + ", ptr " + eb);
@@ -576,7 +574,7 @@ namespace rp::cli {
         void Emitter::decrefFreshStrOperand(const TVal& t, const std::string& p, const std::string& /*knd*/) {
             if (t.isDyn()) {
                 if (!freshStr.count(t.v)) return;
-                const std::string k = dynField(t.v, 2);
+                const std::string k = dynGone<std::string>("dynField");
                 const std::string c1 = fresh();
                 line(c1 + " = icmp eq i64 " + k + ", 1");
                 const std::string Ldo = freshLabel(), Ldone = freshLabel();
@@ -612,8 +610,8 @@ namespace rp::cli {
                         p = extractField("%rp.Str", v.v, 0);
                         ln = v.lenVal;
                     } else {
-                        p = dynField(v.v, 4);
-                        ln = dynField(v.v, 5);
+                        p = dynGone<std::string>("dynField");
+                        ln = dynGone<std::string>("dynField");
                     }
                     const std::string eb = fresh();
                     line(eb + " = getelementptr inbounds i8, ptr " + p + ", i64 0");
@@ -627,7 +625,7 @@ namespace rp::cli {
                     return bz;
                 }
                 std::string x = int64OfT(v, valExpr);
-                if (x.empty()) x = dynField(packToDyn(v, false), 1);
+                if (x.empty()) x = dynGone<std::string>("dynField");
                 const std::string b8 = fresh();
                 line(b8 + " = trunc i64 " + x + " to i8");
                 return b8;

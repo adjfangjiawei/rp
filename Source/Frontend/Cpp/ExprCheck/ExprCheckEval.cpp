@@ -1318,7 +1318,7 @@ namespace rp::modules {
                     bool bad = false;
                     for (const int vi : kv.second) {
                         const VarStmt& vs = pf.variables[(size_t)vi];
-                        // 函数值存储格（多候选，FuncAddrAnalyzer 定案）：形态为 %rp.Value 函数值，
+                        // 函数值存储格（多候选，FuncAddrAnalyzer 定案）：形态为 通用值盒 函数值，
                         // 不得按字符串来源 tag 决策盖章
                         if (vs.heap || vs.addrBind || vs.addrAliased || vs.litPoolBind || vs.funcSlotStored) bad = true;
                     }

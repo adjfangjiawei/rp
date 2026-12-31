@@ -5,9 +5,14 @@
 namespace rp::cli {
     namespace detail {
 
-        Emitter::TVal Emitter::makeDynT(const std::string& v) {
-            TVal t; t.kind = CellKind::Dyn; t.ty = "%rp.Value"; t.v = v; return t;
+        // 已删通用值路径的唯一保留件：原生参数直转（不依赖已删通用盒），动态参数命中即崩溃。
+        // 极严重（已删路径）：原实现按 tag 从通用盒拆字段再转目标格，通用盒已删后该路径不存在；
+        // 此处仅保留原生直转、不发任何动态盒 IR；重写 typed 路径时删除本函数与全部调用点。
+        Emitter::TVal Emitter::fromDynToInfo(const TVal& t, const CellInfo& info) {
+            if (!t.isDyn()) return convertNativeToInfo(t, info);
+            return dynGone<TVal>("fromDynToInfo");
         }
+
 
         Emitter::TVal Emitter::makeNativeT(const CellInfo& info, const std::string& v, int aux) {
             TVal t; t.kind = info.kind; t.typeName = info.typeName; t.ty = tyForInfo(info); t.v = v; t.shape = info.shape; t.aux = aux; return t;
@@ -21,18 +26,6 @@ namespace rp::cli {
             const std::string t = fresh();
             line(t + " = extractvalue " + ty + " " + v + ", " + std::to_string(idx));
             return t;
-        }
-
-        std::string Emitter::dynField(const std::string& d, int idx) { return extractField("%rp.Value", d, idx); }
-
-        std::string Emitter::dynI128Of(const std::string& d) {
-            const std::string lo = dynField(d, 1), hi = dynField(d, 2);
-            const std::string hx = fresh(), hs = fresh(), lx = fresh(), r = fresh();
-            line(hx + " = zext i64 " + hi + " to i128");
-            line(hs + " = shl i128 " + hx + ", 64");
-            line(lx + " = zext i64 " + lo + " to i128");
-            line(r + " = or i128 " + hs + ", " + lx);
-            return r;
         }
 
         std::string Emitter::castIntTo(const std::string& v, const std::string& fromTy, const std::string& toTy) {
@@ -94,138 +87,9 @@ namespace rp::cli {
             return makeNativeT(tupleInfo(sh), cur);
         }
 
-        std::string Emitter::packToDyn(const TVal& tIn, bool escape) {
-            TVal t = tIn;
-            if (t.isDyn()) return t.v;
-            if (escape) t = escapeCopyNative(t);
-            switch (t.kind) {
-                case CellKind::None: return "zeroinitializer";
-                case CellKind::Bool: {
-                    if (t.v == "true") return tagConst(2);
-                    if (t.v == "false") return tagConst(1);
-                    const std::string tg = fresh(), v1 = fresh();
-                    line(tg + " = select i1 " + t.v + ", i64 2, i64 1");
-                    line(v1 + " = insertvalue %rp.Value zeroinitializer, i64 " + tg + ", 0");
-                    return v1;
-                }
-                case CellKind::I32: {
-                    const std::string x = castIntTo(t.v, "i32", "i64");
-                    return packInt64(x);
-                }
-                case CellKind::I64: return packInt64(t.v);
-                case CellKind::I128: return packInt128(t.v);
-                case CellKind::F32: case CellKind::F64: {
-                    std::string d = t.v;
-                    if (t.ty == "float") {
-                        d = fresh();
-                        line(d + " = fpext float " + t.v + " to double");
-                    }
-                    const std::string t0 = fresh(), t1 = fresh();
-                    line(t0 + " = insertvalue %rp.Value zeroinitializer, i64 4, 0");
-                    line(t1 + " = insertvalue %rp.Value " + t0 + ", double " + d + ", 3");
-                    floatDblOf[t1] = d;
-                    return t1;
-                }
-                case CellKind::Str: {
-                    const std::string p = extractField("%rp.Str", t.v, 0);
-                    const std::string len = t.lenVal.empty() ? "0" : t.lenVal;
-                    const std::string k = t.aux == 1 ? "1" : t.aux == 2 ? "2" : "0";
-                    const std::string t0 = fresh(), t1 = fresh(), t2 = fresh(), t3 = fresh();
-                    line(t0 + " = insertvalue %rp.Value zeroinitializer, i64 5, 0");
-                    line(t1 + " = insertvalue %rp.Value " + t0 + ", i64 " + k + ", 2");
-                    line(t2 + " = insertvalue %rp.Value " + t1 + ", ptr " + p + ", 4");
-                    line(t3 + " = insertvalue %rp.Value " + t2 + ", i64 " + len + ", 5");
-                    if (freshTypedStr.count(t.v)) freshStr.insert(t3);
-                    return t3;
-                }
-                case CellKind::Bytes: {
-                    const std::string p = extractField("%rp.Bytes", t.v, 0);
-                    const std::string off = extractField("%rp.Bytes", t.v, 1);
-                    const std::string len = extractField("%rp.Bytes", t.v, 2);
-                    const std::string t0 = fresh(), t1 = fresh(), t3 = fresh();
-                    std::string t2;
-                    line(t0 + " = insertvalue %rp.Value zeroinitializer, i64 6, 0");
-                    line(t1 + " = insertvalue %rp.Value " + t0 + ", i64 " + off + ", 1");
-                    t2 = fresh();
-                    line(t2 + " = insertvalue %rp.Value " + t1 + ", ptr " + p + ", 4");
-                    line(t3 + " = insertvalue %rp.Value " + t2 + ", i64 " + len + ", 5");
-                    if (freshTypedBytes.count(t.v)) freshStr.insert(t3);
-                    return t3;
-                }
-                case CellKind::Tuple: {
-                    const size_t n = t.shape.elemTypes.size();
-                    const std::string arr = fresh();
-                    line(arr + " = alloca [" + std::to_string(n ? n : 1) + " x %rp.Value]");
-                    for (size_t i = 0; i < n; ++i) {
-                        TVal ev = tupleElemTVal(t, t.shape, i);
-                        const std::string ed = packToDyn(ev, escape);
-                        const std::string ep = fresh();
-                        line(ep + " = getelementptr inbounds %rp.Value, ptr " + arr + ", i64 " + std::to_string(i));
-                        line("store %rp.Value " + ed + ", ptr " + ep);
-                    }
-                    return callRt("pack", "ptr " + arr + ", i64 " + std::to_string(n));
-                }
-                default: return "zeroinitializer";
-            }
-        }
-
-        Emitter::TVal Emitter::fromDynToInfo(const TVal& t, const CellInfo& info) {
-            if (!t.isDyn()) return convertNativeToInfo(t, info);
-            if (info.kind == CellKind::Dyn) return t;
-            const std::string d = t.v;
-            const std::string ty = tyForInfo(info);
-            switch (info.kind) {
-                case CellKind::None: return makeNativeT(info, "0", 0);
-                case CellKind::Bool: {
-                    const std::string tg = dynField(d, 0), c = fresh();
-                    line(c + " = icmp eq i64 " + tg + ", 2");
-                    return makeNativeT(info, c);
-                }
-                case CellKind::I32: case CellKind::I64: case CellKind::I128: {
-                    const std::string v128 = dynI128Of(d);
-                    return makeNativeT(info, castIntTo(v128, "i128", ty));
-                }
-                case CellKind::F32: case CellKind::F64: {
-                    const std::string dv = dynField(d, 3);
-                    if (ty == "float") {
-                        const std::string f = fresh();
-                        line(f + " = fptrunc double " + dv + " to float");
-                        return makeNativeT(info, f);
-                    }
-                    return makeNativeT(info, dv);
-                }
-                case CellKind::Str: {
-                    const std::string p = dynField(d, 4), len = dynField(d, 5);
-                    return makeStrFromParts(p, len, -1);
-                }
-                case CellKind::Bytes: {
-                    const std::string p = dynField(d, 4), off = dynField(d, 1), len = dynField(d, 5);
-                    return makeBytesFromParts(p, off, len, "0", 0);
-                }
-                case CellKind::Tuple: {
-                    const std::string p = dynField(d, 4);
-                    std::string cur = "zeroinitializer";
-                    std::vector<std::pair<int, std::string>> facts;
-                    for (size_t i = 0; i < info.shape.elemTypes.size(); ++i) {
-                        const std::string ep = fresh(), ev = fresh();
-                        line(ep + " = getelementptr inbounds %rp.Value, ptr " + p + ", i64 " + std::to_string(i));
-                        line(ev + " = load %rp.Value, ptr " + ep);
-                        TVal et = fromDynToInfo(makeDynT(ev), infoForType(info.shape.elemTypes[i]));
-                        facts.emplace_back(et.aux, et.lenVal);
-                        const std::string nt = fresh();
-                        line(nt + " = insertvalue " + info.shape.llvmTy + " " + cur + ", " + et.ty + " " + et.v + ", " + std::to_string(i));
-                        cur = nt;
-                    }
-                    if (!facts.empty()) tupleElemFacts[cur] = std::move(facts);
-                    return makeNativeT(info, cur);
-                }
-                default: return t;
-            }
-        }
-
         Emitter::TVal Emitter::convertNativeToInfo(const TVal& t, const CellInfo& info) {
             if (info.kind == CellKind::Tagged) return t;  // tag 写由 storeTagged 按来源识别，值原样透传
-            if (info.kind == CellKind::Dyn) return makeDynT(packToDyn(t, false));
+            if (info.kind == CellKind::Dyn) return dynGone<TVal>("makeDynT");
             if (t.isDyn()) return fromDynToInfo(t, info);
             const std::string ty = tyForInfo(info);
             const TInfo tc = parseTypeName(t.typeName), tg = parseTypeName(info.typeName);
@@ -277,7 +141,7 @@ namespace rp::cli {
                 if (tc.kind == TKind::None) return makeNativeT(info, "false");
             }
             if (tg.kind == TKind::None) return makeNativeT(info, "0", 0);
-            return fromDynToInfo(makeDynT(packToDyn(t, false)), info);
+            return fromDynToInfo(dynGone<TVal>("makeDynT"), info);
         }
 
         std::optional<Emitter::TVal> Emitter::nativeView(const TVal& t, int exprIdx) {
@@ -320,7 +184,7 @@ namespace rp::cli {
             if (t.isDyn() && exprIdx >= 0 && pf && exprIdx < (int)pf->exprs.size()) {
                 const std::vector<std::string>& ts = pf->exprs[(size_t)exprIdx].typeSet;
                 if (ts.size() == 1 && ts[0] == "string") {
-                    p = dynField(t.v, 4); len = dynField(t.v, 5); knd = dynField(t.v, 2);
+                    p = dynGone<std::string>("dynField"); len = dynGone<std::string>("dynField"); knd = dynGone<std::string>("dynField");
                     return true;
                 }
             }
@@ -337,7 +201,7 @@ namespace rp::cli {
             if (t.isDyn() && exprIdx >= 0 && pf && exprIdx < (int)pf->exprs.size()) {
                 const std::vector<std::string>& ts = pf->exprs[(size_t)exprIdx].typeSet;
                 if (ts.size() == 1 && ts[0] == "bytes") {
-                    p = dynField(t.v, 4); off = dynField(t.v, 1); len = dynField(t.v, 5);
+                    p = dynGone<std::string>("dynField"); off = dynGone<std::string>("dynField"); len = dynGone<std::string>("dynField");
                     return true;
                 }
             }
@@ -372,9 +236,9 @@ namespace rp::cli {
         }
 
         std::string Emitter::truthy(const std::string& v) {
-            const std::string t = callRt("tobool", "%rp.Value " + v);
+            const std::string t = dynGone<std::string>("callRt");
             const std::string tg = fresh();
-            line(tg + " = extractvalue %rp.Value " + t + ", 0");
+            dynGone<void>("dyn-line-emit");
             const std::string c = fresh();
             line(c + " = icmp eq i64 " + tg + ", 2");
             return c;
@@ -384,7 +248,7 @@ namespace rp::cli {
             const std::string t = fresh();
             line(t + " = select i1 " + c + ", i64 2, i64 1");
             const std::string v = fresh();
-            line(v + " = insertvalue %rp.Value zeroinitializer, i64 " + t + ", 0");
+            dynGone<void>("dyn-line-emit");
             return v;
         }
 
@@ -393,27 +257,27 @@ namespace rp::cli {
                 const Expr& e = pf->exprs[(size_t)idx];
                 if (e.kind == ExprKind::Compare) {
                     const std::string tg = fresh(), c = fresh();
-                    line(tg + " = extractvalue %rp.Value " + v + ", 0");
+                    dynGone<void>("dyn-line-emit");
                     line(c + " = icmp eq i64 " + tg + ", 2");
                     return c;
                 }
                 if (isBoolTypeSet(idx)) {
                     // bool 值即标签本身（2 真 1 假），真值 = tag==2，与 rt.tobool 逐项一致
                     const std::string tg = fresh(), c = fresh();
-                    line(tg + " = extractvalue %rp.Value " + v + ", 0");
+                    dynGone<void>("dyn-line-emit");
                     line(c + " = icmp eq i64 " + tg + ", 2");
                     return c;
                 }
                 if (isFloat64TypeSet(idx)) {
                     const std::string d = fresh(), c = fresh();
-                    line(d + " = extractvalue %rp.Value " + v + ", 3");
+                    dynGone<void>("dyn-line-emit");
                     line(c + " = fcmp une double " + d + ", 0.000000e+00");
                     return c;
                 }
                 if (isInt64TypeSet(idx)) {
                     const std::string lo = fresh(), hi = fresh(), u = fresh(), c = fresh();
-                    line(lo + " = extractvalue %rp.Value " + v + ", 1");
-                    line(hi + " = extractvalue %rp.Value " + v + ", 2");
+                    dynGone<void>("dyn-line-emit");
+                    dynGone<void>("dyn-line-emit");
                     line(u + " = or i64 " + lo + ", " + hi);
                     line(c + " = icmp ne i64 " + u + ", 0");
                     return c;
@@ -427,39 +291,39 @@ namespace rp::cli {
                 const Expr& e = pf->exprs[(size_t)idx];
                 if (e.kind == ExprKind::Compare) {
                     const std::string tg = fresh();
-                    line(tg + " = extractvalue %rp.Value " + v + ", 0");
+                    dynGone<void>("dyn-line-emit");
                     return tg;
                 }
                 if (isBoolTypeSet(idx)) {
                     const std::string tg = fresh();
-                    line(tg + " = extractvalue %rp.Value " + v + ", 0");
+                    dynGone<void>("dyn-line-emit");
                     return tg;
                 }
                 if (isFloat64TypeSet(idx)) {
                     const std::string d = fresh(), nz = fresh(), tg = fresh();
-                    line(d + " = extractvalue %rp.Value " + v + ", 3");
+                    dynGone<void>("dyn-line-emit");
                     line(nz + " = fcmp une double " + d + ", 0.000000e+00");
                     line(tg + " = select i1 " + nz + ", i64 2, i64 1");
                     return tg;
                 }
                 if (isInt64TypeSet(idx)) {
                     const std::string lo = fresh(), hi = fresh(), u = fresh(), nz = fresh(), tg = fresh();
-                    line(lo + " = extractvalue %rp.Value " + v + ", 1");
-                    line(hi + " = extractvalue %rp.Value " + v + ", 2");
+                    dynGone<void>("dyn-line-emit");
+                    dynGone<void>("dyn-line-emit");
                     line(u + " = or i64 " + lo + ", " + hi);
                     line(nz + " = icmp ne i64 " + u + ", 0");
                     line(tg + " = select i1 " + nz + ", i64 2, i64 1");
                     return tg;
                 }
             }
-            const std::string t = callRt("tobool", "%rp.Value " + v);
+            const std::string t = dynGone<std::string>("callRt");
             const std::string tg = fresh();
-            line(tg + " = extractvalue %rp.Value " + t + ", 0");
+            dynGone<void>("dyn-line-emit");
             return tg;
         }
 
         std::string Emitter::binopCall(int code, const std::string& a, const std::string& b, int mode) {
-            const std::string t = callRt("binop", "i64 " + std::to_string(code) + ", %rp.Value " + a + ", %rp.Value " + b + ", i64 " + std::to_string(mode));
+            const std::string t = dynGone<std::string>("callRt");
             freshStr.insert(t);   // 字符串结果恒新产（concat/repeat）；数值结果登记无副作用
             return t;
         }
@@ -473,10 +337,10 @@ namespace rp::cli {
 
         std::string Emitter::fastStringConcat(const std::string& av, const std::string& bv) {
             const std::string pa = fresh(), la = fresh(), pb = fresh(), lb = fresh(), tot = fresh(), buf = fresh();
-            line(pa + " = extractvalue %rp.Value " + av + ", 4");
-            line(la + " = extractvalue %rp.Value " + av + ", 5");
-            line(pb + " = extractvalue %rp.Value " + bv + ", 4");
-            line(lb + " = extractvalue %rp.Value " + bv + ", 5");
+            dynGone<void>("dyn-line-emit");
+            dynGone<void>("dyn-line-emit");
+            dynGone<void>("dyn-line-emit");
+            dynGone<void>("dyn-line-emit");
             line(tot + " = add i64 " + la + ", " + lb);
             const std::string sz = fresh(), base = fresh(), bufp = fresh();
             line(sz + " = add i64 " + tot + ", 8");
@@ -499,11 +363,11 @@ namespace rp::cli {
             line("br label " + Ljoin);
             block(Ljoin.substr(1));
             const std::string t0 = fresh(), t1 = fresh(), t2 = fresh();
-            line(t0 + " = insertvalue %rp.Value zeroinitializer, i64 5, 0");
-            line(t1 + " = insertvalue %rp.Value " + t0 + ", ptr " + bufp + ", 4");
+            dynGone<void>("dyn-line-emit");
+            dynGone<void>("dyn-line-emit");
             const std::string t1b = fresh();
-            line(t1b + " = insertvalue %rp.Value " + t1 + ", i64 1, 2");
-            line(t2 + " = insertvalue %rp.Value " + t1b + ", i64 " + tot + ", 5");
+            dynGone<void>("dyn-line-emit");
+            dynGone<void>("dyn-line-emit");
             freshStr.insert(t2);
             return t2;
         }
@@ -530,7 +394,7 @@ namespace rp::cli {
 
         std::string Emitter::foldedStringConst(const std::string& text) {
             const std::string sym = litSymFor(fileId, 't', litGlobalCtr++, text, false);
-            return litConst(BasicKind::String, "", 0.0, false, text, sym);
+            return dynGone<std::string>("litConst");
         }
 
         bool Emitter::constIntOfExpr(int idx, long long& out) {

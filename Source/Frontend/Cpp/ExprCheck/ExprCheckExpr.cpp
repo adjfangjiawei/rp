@@ -411,7 +411,8 @@ namespace rp::modules {
             const TInfo tt = parseTypeName(canon);
             for (const std::string& m : as) {
                 const TKind k = parseTypeName(m).kind;
-                const bool okm = k == TKind::Int || k == TKind::Float || k == TKind::String || k == TKind::None;
+                // bool/none 输入放行到发射层: 编译期可确定时直接折叠, 非编译期唯一类型按类型转, 不唯一按 tag 转(运行时 conv_int other 支按 int64 取 0/1)
+                const bool okm = k == TKind::Int || k == TKind::Float || k == TKind::String || k == TKind::Bool || k == TKind::None;
                 if (!okm) throw Error(e.location, "类型不同");
             }
             {

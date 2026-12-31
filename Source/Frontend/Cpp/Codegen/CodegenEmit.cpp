@@ -5,99 +5,6 @@
 namespace rp::cli {
     namespace detail {
 
-        std::string Emitter::emitValueOld(int idx) {
-            if (idx < 0 || idx >= (int)pf->exprs.size()) return noneVal();
-            const Expr& e = pf->exprs[(size_t)idx];
-            switch (e.kind) {
-                case ExprKind::Literal: {
-                    std::string sym;
-                    if (e.basicKind == BasicKind::String || e.basicKind == BasicKind::Bytes)
-                        sym = litSymFor(fileId, 'e', idx, e.textValue, e.basicKind == BasicKind::Bytes);
-                    return litConst(e.basicKind, e.intText, e.floatValue, e.boolValue, e.textValue, sym, e.basicType);
-                }
-                case ExprKind::Name:
-                    return e.bindModule ? std::string(noneVal()) : loadName(e);
-                case ExprKind::DotIndex: {
-                    const std::string ptr = addrOfName(e);
-                    if (!ptr.empty()) return loadFrom(ptr);
-                    const std::string baseV = e.a >= 0 ? emitValue(e.a) : std::string(noneVal());
-                    const std::string& mem = e.parts.empty() ? std::string() : e.parts[0];
-                    const bool digits = !mem.empty() && mem.find_first_not_of("0123456789") == std::string::npos;
-                    if (digits) return callRt("index", "%rp.Value " + baseV + ", %rp.Value " + intConstText(mem));
-                    return noneVal();
-                }
-                case ExprKind::Index: {
-                    const std::string bv = e.a >= 0 ? emitValue(e.a) : std::string(noneVal());
-                    const std::string iv = e.b >= 0 ? emitValue(e.b) : std::string(noneVal());
-                    if (e.a >= 0 && e.b >= 0 && isBytesTypeSet(e.a) && isInt64TypeSet(e.b)) {
-                        // 静态 bytes 下标直算：rt.index 的 bytes 支（偏移相加后直读字节、零扩展成 int），
-                        // 免运行时调用与标签分派；越界不检查，与 rt.index 一致。
-                        const std::string pa = fresh(), offa = fresh(), ia = fresh(), sum = fresh(), ep = fresh(), byte = fresh(), bz = fresh();
-                        line(pa + " = extractvalue %rp.Value " + bv + ", 4");
-                        line(offa + " = extractvalue %rp.Value " + bv + ", 1");
-                        line(ia + " = extractvalue %rp.Value " + iv + ", 1");
-                        line(sum + " = add i64 " + ia + ", " + offa);
-                        line(ep + " = getelementptr inbounds i8, ptr " + pa + ", i64 " + sum);
-                        line(byte + " = load i8, ptr " + ep);
-                        line(bz + " = zext i8 " + byte + " to i64");
-                        return packInt64(bz);
-                    }
-                    return callRt("index", "%rp.Value " + bv + ", %rp.Value " + iv);
-                }
-                case ExprKind::Unary: {
-                    const std::string av = e.a >= 0 ? emitValue(e.a) : std::string(noneVal());
-                    if (e.op == (uint8_t)UnOp::Not) {
-                        const std::string c = truthyExpr(e.a, av);
-                        const std::string nc = fresh();
-                        line(nc + " = xor i1 " + c + ", true");
-                        return boolFromCond(nc);
-                    }
-                    return callRt("neg", "%rp.Value " + av);
-                }
-                case ExprKind::Binary: return emitBinary(e);
-                case ExprKind::Compare: return emitCompare(e);
-                case ExprKind::ArrowSeg: return emitArrowSeg(idx);
-                case ExprKind::ArrowChain: {
-                    std::string v = noneVal();
-                    for (const int si : e.args) v = emitArrowSeg(si);
-                    return v;
-                }
-                case ExprKind::Assign: {
-                    if (e.b >= 0 && e.b < (int)pf->exprs.size()) {
-                        const Expr& rv = pf->exprs[(size_t)e.b];
-                        if (rv.funcValue) {
-                            if (e.funcSlotConstFile >= 0) return noneVal();  // 目标常量化：不落格
-                            std::string v;
-                            if (rv.funcRefFile >= 0) v = funcPtrConstT(rv.funcRefFile, rv.funcRefFunc).v;
-                            else if (rv.funcSlotStored) v = emitValue(e.b);
-                            else v = funcPtrConstT(rv.funcSlotConstFile, rv.funcSlotConstFunc).v;
-                            if (e.a >= 0) storeToExpr(e.a, v, e.b);
-                            return v;
-                        }
-                    }
-                    const std::string v = e.b >= 0 ? emitValue(e.b) : std::string(noneVal());
-                    if (e.a >= 0) storeToExpr(e.a, v, e.b);
-                    return v;
-                }
-                case ExprKind::Tuple: {
-                    const int n = (int)e.args.size();
-                    const std::string arr = fresh();
-                    line(arr + " = alloca [" + std::to_string(n > 0 ? n : 1) + " x %rp.Value]");
-                    for (int i = 0; i < n; ++i) {
-                        const std::string v = emitValue(e.args[(size_t)i]);
-                        const std::string ep = fresh();
-                        line(ep + " = getelementptr inbounds %rp.Value, ptr " + arr + ", i64 " + std::to_string(i));
-                        std::string sv = v;
-                        if (mayStr(e.args[(size_t)i])) sv = emitStrEscapeCopy(v);
-                        line("store %rp.Value " + sv + ", ptr " + ep);
-                    }
-                    return callRt("pack", "ptr " + arr + ", i64 " + std::to_string(n));
-                }
-                case ExprKind::Call: return emitCall(e, idx, nullptr);
-            }
-            return noneVal();
-        }
-
         Emitter::TVal Emitter::emitBinaryT(int idx, const Expr& e) {
             const BinOp op = (BinOp)e.op;
             const std::string ta = singleTypeOf(e.a);
@@ -107,7 +14,7 @@ namespace rp::cli {
             if ((op == BinOp::And || op == BinOp::Or) && ta == "bool" && tb == "bool") {
                 TVal lt = emitValueT(e.a);
                 std::string lc = truthyT(lt, e.a);
-                if (lc.empty()) lc = truthyExpr(e.a, packToDyn(lt, false));
+                if (lc.empty()) lc = truthyExpr(e.a, dynGone<std::string>("packToDyn"));
                 const std::string Lrhs = freshLabel(), Lshort = freshLabel(), Ljoin = freshLabel();
                 if (op == BinOp::And) brIf(lc, Lrhs, Lshort);
                 else brIf(lc, Lshort, Lrhs);
@@ -118,7 +25,7 @@ namespace rp::cli {
                 block(Lrhs);
                 TVal rt2 = emitValueT(e.b);
                 std::string rc = truthyT(rt2, e.b);
-                if (rc.empty()) rc = truthyExpr(e.b, packToDyn(rt2, false));
+                if (rc.empty()) rc = truthyExpr(e.b, dynGone<std::string>("packToDyn"));
                 const CellFacts snapPostRhs = snapFacts();
                 const std::string predRhs = curBlock;
                 br(Ljoin);
@@ -152,12 +59,12 @@ namespace rp::cli {
                                     constIntOf(e.b, constK) && constK >= 0 && constK <= 18;
             if (!intArith && !floatArith && !divRealMixed && !strConcat && !bytesConcat && !strRepeatAdd &&
                 !strRepeatMul && !appendStr && !appendBytes && !intPow && !shiftConst)
-                return makeDynT(emitValueOld(idx));
+                return dynGone<TVal>("makeDynT");
             TVal lt = e.a >= 0 ? emitValueT(e.a) : makeNoneT();
             TVal rt2 = e.b >= 0 ? emitValueT(e.b) : makeNoneT();
             const auto packFallback = [&](int code) -> TVal {
-                const std::string r = binopCall(code, packToDyn(lt, false), packToDyn(rt2, false), op == BinOp::ShiftL || op == BinOp::ShiftR ? shiftBase(e.a) : 0);
-                return makeDynT(r);
+                const std::string r = binopCall(code, dynGone<std::string>("packToDyn"), dynGone<std::string>("packToDyn"), op == BinOp::ShiftL || op == BinOp::ShiftR ? shiftBase(e.a) : 0);
+                return dynGone<TVal>("makeDynT");
             };
             if (intArith || intPow || shiftConst) {
                 if (lt.isDyn() || rt2.isDyn() || parseTypeName(lt.typeName).kind != TKind::Int || parseTypeName(rt2.typeName).kind != TKind::Int)
@@ -233,18 +140,18 @@ namespace rp::cli {
                 if (r.isDyn()) return packFallback(op == BinOp::Add ? 0 : 2);
                 return r;
             }
-            return makeDynT(emitValueOld(idx));
+            return dynGone<TVal>("makeDynT");
         }
 
         Emitter::TVal Emitter::emitCompareT(int idx, const Expr& e) {
-            if (e.args.empty()) return makeDynT(emitValueOld(idx));
-            if (e.typeSet.size() != 1) return makeDynT(emitValueOld(idx));
+            if (e.args.empty()) return dynGone<TVal>("makeDynT");
+            if (e.typeSet.size() != 1) return dynGone<TVal>("makeDynT");
             std::vector<TVal> vals;
             for (const int ai : e.args) {
                 const std::string tn = singleTypeOf(ai);
                 const TKind c = parseTypeName(tn).kind;
                 if (tn.empty() || !(c == TKind::Int || c == TKind::Float || c == TKind::Bool || tn == "string" || tn == "bytes"))
-                    return makeDynT(emitValueOld(idx));
+                    return dynGone<TVal>("makeDynT");
                 vals.push_back(emitValueT(ai));
             }
             std::string acc;
@@ -286,8 +193,7 @@ namespace rp::cli {
                     }
                     if (la.empty() || lb.empty()) {
                         t = fresh();
-                        line(t + " = call i1 @rp.rt.cmp(i64 " + std::to_string(code) + ", %rp.Value " +
-                             packToDyn(a, false) + ", %rp.Value " + packToDyn(b, false) + ")");
+                        dynGone<void>("dyn-line-emit");
                     } else {
                     const std::string lalt = fresh(), minlen = fresh(), m = fresh();
                     const std::string meq = fresh(), leneq = fresh();
@@ -318,8 +224,7 @@ namespace rp::cli {
                     }
                 } else {
                     t = fresh();
-                    line(t + " = call i1 @rp.rt.cmp(i64 " + std::to_string(code) + ", %rp.Value " +
-                         packToDyn(a, false) + ", %rp.Value " + packToDyn(b, false) + ")");
+                    dynGone<void>("dyn-line-emit");
                 }
                 if (acc.empty()) acc = t;
                 else {
@@ -370,7 +275,7 @@ namespace rp::cli {
         }
 
         Emitter::TVal Emitter::emitValueTCore(int idx) {
-            if (idx < 0 || idx >= (int)pf->exprs.size()) return makeDynT(noneVal());
+            if (idx < 0 || idx >= (int)pf->exprs.size()) return dynGone<TVal>("makeDynT");
             const Expr& e = pf->exprs[(size_t)idx];
             switch (e.kind) {
                 case ExprKind::Literal: {
@@ -380,12 +285,12 @@ namespace rp::cli {
                     return makeLiteralT(e.basicKind, e.intText, e.floatValue, e.boolValue, e.textValue, sym, e.basicType);
                 }
                 case ExprKind::Name: {
-                    if (e.bindModule) return makeDynT(noneVal());
+                    if (e.bindModule) return dynGone<TVal>("makeDynT");
                     TVal ov;
                     if (inlineParamOf(e, ov)) return ov;  // 参数代入内联：形参读直取实参值
                     const std::string ptr = addrOfName(e);
                     if (!ptr.empty()) return loadPoolViewT(e, ptr);
-                    return makeDynT(noneVal());
+                    return dynGone<TVal>("makeDynT");
                 }
                 case ExprKind::DotIndex:
                     return emitValueTDotIndex(idx, e);
@@ -397,7 +302,7 @@ namespace rp::cli {
                     if (e.op == (uint8_t)UnOp::Not) {
                         TVal at = e.a >= 0 ? emitValueT(e.a) : makeNoneT();
                         std::string c = truthyT(at, e.a);
-                        if (c.empty()) c = truthyExpr(e.a, packToDyn(at, false));
+                        if (c.empty()) c = truthyExpr(e.a, dynGone<std::string>("packToDyn"));
                         const std::string nc = fresh();
                         line(nc + " = xor i1 " + c + ", true");
                         return makeBoolT(nc);
@@ -418,9 +323,9 @@ namespace rp::cli {
                             line(x + " = fneg " + at.ty + " " + at.v);
                             return makeNativeT(rinfo, castFloatTo(x, at.ty, tyForInfo(rinfo)));
                         }
-                        return makeDynT(callRt("neg", "%rp.Value " + packToDyn(at, false)));
+                        return dynGone<TVal>("makeDynT");
                     }
-                    return makeDynT(emitValueOld(idx));
+                    return dynGone<TVal>("makeDynT");
                 }
                 case ExprKind::Binary: return emitBinaryT(idx, e);
                 case ExprKind::Compare: return emitCompareT(idx, e);
@@ -430,7 +335,7 @@ namespace rp::cli {
                         if (rv.funcValue) {
                             if (e.funcSlotConstFile >= 0) return makeNoneT();  // 目标常量化：不落格
                             TVal v = rv.funcRefFile >= 0 ? funcPtrConstT(rv.funcRefFile, rv.funcRefFunc)
-                                     : rv.funcSlotStored ? makeDynT(loadName(rv))
+                                     : rv.funcSlotStored ? dynGone<TVal>("makeDynT")
                                                          : funcPtrConstT(rv.funcSlotConstFile, rv.funcSlotConstFunc);
                             if (e.a >= 0) storeToExpr(e.a, v.v, e.b);
                             return v;
@@ -440,7 +345,13 @@ namespace rp::cli {
                         const Expr& tgt0 = pf->exprs[(size_t)e.a];
                         if (tgt0.kind == ExprKind::Name) {
                             const std::string ptr0 = addrOfName(tgt0);
-                            if (!ptr0.empty()) {
+                            bool tgt0Const = false;
+                            if (!ptr0.empty() && ptr0[0] == '@') {
+                                computeKinds();
+                                tgt0Const = constCellBySym.count(stripCopySuffix(ptr0.substr(1))) > 0 ||
+                                              ssaForwardKeys.count(stripCopySuffix(ptr0.substr(1))) > 0;
+                            }
+                            if (!ptr0.empty() && !tgt0Const) {
                                 const CellInfo inf0 = infoForPtr(ptr0);
                                 std::string text;
                                 if (inf0.kind == CellKind::Str && inf0.inlineLen > 0 &&
@@ -455,16 +366,41 @@ namespace rp::cli {
                         const Expr& tgt = pf->exprs[(size_t)e.a];
                         if (tgt.kind == ExprKind::Name || tgt.kind == ExprKind::DotIndex) {
                             const std::string ptr = addrOfName(tgt);
+                            if (!ptr.empty() && ptr[0] == '@') {
+                                computeKinds();
+                                const std::string skey = stripCopySuffix(ptr.substr(1));
+                                if (constCellBySym.count(skey)) return v;  // 编译期常量格零存储：赋值不落格（RHS 已发射求值）
+                                if (ssaForwardKeys.count(skey)) { ssaForwardBySym[skey] = v; return v; }  // SSA 直传：赋值登记寄存器值、不落格
+                                if (regTagKeys.count(skey)) {
+                                    // 寄存器 tag 写：右值须为字面量选项（准入保证），选项码直入寄存器、零存储（池格由右值发射建）
+                                    const Expr& rve = pf->exprs[(size_t)e.b];
+                                    RegTagOption io{0, ""};
+                                    bool have = true;
+                                    if (rve.kind == ExprKind::Literal && rve.basicKind == BasicKind::String) io = {1, rve.textValue};
+                                    else if (rve.kind == ExprKind::Literal && rve.basicKind == BasicKind::Int) io = {2, rve.intText};
+                                    else if (rve.kind == ExprKind::Literal && rve.basicKind == BasicKind::None) io = {0, ""};
+                                    else have = false;
+                                    if (have) {
+                                        int code = 0;
+                                        const auto& opts = regTagOptions[skey];
+                                        for (size_t oi2 = 0; oi2 < opts.size(); ++oi2)
+                                            if (opts[oi2].kind == io.kind && opts[oi2].text == io.text) { code = (int)oi2; break; }
+                                        regTagBySym[skey] = std::to_string(code);
+                                        TVal tr; tr.kind = CellKind::I64; tr.typeName = "int-64"; tr.ty = "i64"; tr.v = std::to_string(code);
+                                        return tr;
+                                    }
+                                }
+                            }
                             if (!ptr.empty()) {
                                 CellInfo info = infoForPtr(ptr);
                                 if (info.native()) return storeTyped(ptr, v, info, e.b);
-                                storeTo(ptr, packToDyn(v, false), typeNeedsCopy(e.b), e.b);
+                                storeTo(ptr, dynGone<std::string>("packToDyn"), typeNeedsCopy(e.b), e.b);
                                 return v;
                             }
                         } else if (tgt.kind == ExprKind::Index) {
                             if (storeNativeIndexWrite(tgt, v, e.b)) return v;
                         }
-                        storeToExpr(e.a, packToDyn(v, false), e.b);
+                        storeToExpr(e.a, dynGone<std::string>("packToDyn"), e.b);
                     }
                     return v;
                 }
@@ -561,9 +497,9 @@ namespace rp::cli {
                             }
                         }
                     }
-                    return makeDynT(emitValueOld(idx));
+                    return dynGone<TVal>("makeDynT");
                 }
-                default: return makeDynT(emitValueOld(idx));
+                default: return dynGone<TVal>("makeDynT");
             }
         }
 
@@ -602,9 +538,9 @@ namespace rp::cli {
                     if (adj >= 0 && adj < n) return tupleElemTVal(bt, bt.shape, (size_t)adj);
                     return makeNoneT();
                 }
-                return makeDynT(callRt("index", "%rp.Value " + packToDyn(bt, true) + ", %rp.Value " + intConstText(mem)));
+                return dynGone<TVal>("makeDynT");
             }
-            return makeDynT(emitValueOld(idx));
+            return dynGone<TVal>("makeDynT");
         }
 
         Emitter::TVal Emitter::emitValueTIndex(int idx, const Expr& e) {
@@ -615,7 +551,7 @@ namespace rp::cli {
                 TVal it = emitValueT(e.b);
                 const std::string iraw = int64OfT(it, e.b);
                 auto packIdxFallback = [&]() -> TVal {
-                    return makeDynT(callRt("index", "%rp.Value " + packToDyn(bt, true) + ", %rp.Value " + packToDyn(it, false)));
+                    return dynGone<TVal>("makeDynT");
                 };
                 if (iraw.empty()) return packIdxFallback();
                 if (ta == "string") {
@@ -671,7 +607,7 @@ namespace rp::cli {
                 }
                 return packIdxFallback();
             }
-            return makeDynT(emitValueOld(idx));
+            return dynGone<TVal>("makeDynT");
         }
 
         Emitter::TVal Emitter::emitValueTTuple(int idx, const Expr& e) {
@@ -682,7 +618,7 @@ namespace rp::cli {
                     if (tn.empty() || tn == "tuple" || !isPlainNativeType(tn)) can = false;
                 }
             }
-            if (!can) return makeDynT(emitValueOld(idx));
+            if (!can) return dynGone<TVal>("makeDynT");
             std::vector<TVal> elems;
             bool ok = true;
             for (const int ai : e.args) {
@@ -693,29 +629,29 @@ namespace rp::cli {
             if (!ok) {
                 const int n = (int)elems.size();
                 const std::string arr = fresh();
-                line(arr + " = alloca [" + std::to_string(n > 0 ? n : 1) + " x %rp.Value]");
+                dynGone<void>("dyn-line-emit");
                 for (int i = 0; i < n; ++i) {
                     const std::string ep = fresh();
-                    line(ep + " = getelementptr inbounds %rp.Value, ptr " + arr + ", i64 " + std::to_string(i));
+                    dynGone<void>("dyn-line-emit");
                     std::string dv;
                     if (elems[(size_t)i].isDyn()) dv = emitStrEscapeCopy(elems[(size_t)i].v);
-                    else dv = packToDyn(escapeCopyNative(elems[(size_t)i]), false);
-                    line("store %rp.Value " + dv + ", ptr " + ep);
+                    else dv = dynGone<std::string>("packToDyn");
+                    dynGone<void>("dyn-line-emit");
                 }
-                return makeDynT(callRt("pack", "ptr " + arr + ", i64 " + std::to_string(n)));
+                return dynGone<TVal>("makeDynT");
             }
             std::vector<std::string> ets;
             for (const int ai : e.args) ets.push_back(singleTypeOf(ai));
             bool sok = false;
             TupleShape sh = shapeFromElemTypes(ets, sok);
-            if (!sok) return makeDynT(emitValueOld(idx));
+            if (!sok) return dynGone<TVal>("makeDynT");
             return buildTupleT(elems, sh);
         }
 
         std::string Emitter::emitValue(int idx) {
             TVal t = emitValueT(idx);
-            if (t.kind == CellKind::Tuple) return packToDyn(t, true);
-            return packToDyn(t, false);
+            if (t.kind == CellKind::Tuple) return dynGone<std::string>("packToDyn");
+            return dynGone<std::string>("packToDyn");
         }
 
         std::string Emitter::emitBinary(const Expr& e) {
@@ -742,29 +678,29 @@ namespace rp::cli {
                 const std::string shortTag = op == BinOp::And ? "1" : "2";
                 line(tag + " = phi i64 [ " + shortTag + ", %" + Lshort + " ], [ " + tg + ", %" + Lrhs + " ]");
                 const std::string v = fresh();
-                line(v + " = insertvalue %rp.Value zeroinitializer, i64 " + tag + ", 0");
+                dynGone<void>("dyn-line-emit");
                 return v;
             }
             std::string bv;
             bool hasB = e.b >= 0;
             if (hasB) bv = emitValue(e.b);
-            else if (op == BinOp::ShiftL || op == BinOp::ShiftR) { bv = intConstText("1"); hasB = true; }
-            else if (op == BinOp::RemoveFirst) { bv = intConstText("-1"); hasB = true; }
+            else if (op == BinOp::ShiftL || op == BinOp::ShiftR) { bv = dynGone<std::string>("intConstText"); hasB = true; }
+            else if (op == BinOp::RemoveFirst) { bv = dynGone<std::string>("intConstText"); hasB = true; }
             if (!hasB) return av;
             const bool fastInt = e.b >= 0 && isInt64TypeSet(e.a) && isInt64TypeSet(e.b);
             const bool fastFloat = e.b >= 0 && isFloat64TypeSet(e.a) && isFloat64TypeSet(e.b);
             const bool fastString = e.b >= 0 && isStringTypeSet(e.a) && isStringTypeSet(e.b);
             const bool fastStringInt = e.b >= 0 && isStringTypeSet(e.a) && isInt64TypeSet(e.b);
             switch (op) {
-                case BinOp::Add: return fastInt ? fastIntBinop(0, av, bv) : fastFloat ? fastFloatBinop(0, av, bv) : fastString ? fastStringConcat(av, bv) : fastStringInt ? fastStringRepeat(av, bv, true) : binopCall(0, av, bv);
-                case BinOp::Sub: return fastInt ? fastIntBinop(1, av, bv) : fastFloat ? fastFloatBinop(1, av, bv) : binopCall(1, av, bv);
-                case BinOp::Mul: return fastInt ? fastIntBinop(2, av, bv) : fastFloat ? fastFloatBinop(2, av, bv) : binopCall(2, av, bv);
-                case BinOp::DivInt: return fastInt ? fastIntBinop(3, av, bv) : binopCall(3, av, bv);
-                case BinOp::DivReal: return fastFloat ? fastFloatBinop(4, av, bv) : binopCall(4, av, bv);
-                case BinOp::Mod: return fastInt ? fastIntBinop(5, av, bv) : binopCall(5, av, bv);
+                case BinOp::Add: return fastInt ? dynGone<std::string>("fastIntBinop") : fastFloat ? dynGone<std::string>("fastFloatBinop") : fastString ? fastStringConcat(av, bv) : fastStringInt ? fastStringRepeat(av, bv, true) : binopCall(0, av, bv);
+                case BinOp::Sub: return fastInt ? dynGone<std::string>("fastIntBinop") : fastFloat ? dynGone<std::string>("fastFloatBinop") : binopCall(1, av, bv);
+                case BinOp::Mul: return fastInt ? dynGone<std::string>("fastIntBinop") : fastFloat ? dynGone<std::string>("fastFloatBinop") : binopCall(2, av, bv);
+                case BinOp::DivInt: return fastInt ? dynGone<std::string>("fastIntBinop") : binopCall(3, av, bv);
+                case BinOp::DivReal: return fastFloat ? dynGone<std::string>("fastFloatBinop") : binopCall(4, av, bv);
+                case BinOp::Mod: return fastInt ? dynGone<std::string>("fastIntBinop") : binopCall(5, av, bv);
                 case BinOp::Pow: return binopCall(6, av, bv);
                 case BinOp::Append: {
-                    const std::string r = freshRt("append", "%rp.Value " + av + ", %rp.Value " + bv);
+                    const std::string r = dynGone<std::string>("freshRt");
                     shiftWriteback(e, r);
                     return r;
                 }
@@ -788,7 +724,7 @@ namespace rp::cli {
         }
 
         std::string Emitter::emitCompare(const Expr& e) {
-            if (e.args.empty()) return tagConst(2);
+            if (e.args.empty()) return dynGone<std::string>("tagConst");
             std::vector<std::string> vals;
             for (const int ai : e.args) vals.push_back(emitValue(ai));
             std::string acc;
@@ -800,16 +736,16 @@ namespace rp::cli {
                     // rt.cmp 码口径：0 等 1 不等 2 小于 3 大于 4 小于等于 5 大于等于
                     const char* pred = code == 0 ? "eq" : code == 1 ? "ne" : code == 2 ? "slt" : code == 3 ? "sgt" : code == 4 ? "sle" : "sge";
                     const std::string alo2 = fresh(), blo2 = fresh();
-                    line(alo2 + " = extractvalue %rp.Value " + vals[i] + ", 1");
-                    line(blo2 + " = extractvalue %rp.Value " + vals[i + 1] + ", 1");
+                    dynGone<void>("dyn-line-emit");
+                    dynGone<void>("dyn-line-emit");
                     t = fresh();
                     line(t + " = icmp " + pred + " i64 " + alo2 + ", " + blo2);
                 } else if (isFloat64TypeSet(e.args[i]) && isFloat64TypeSet(e.args[i + 1])) {
                     // float-64 直算：fcmp 出 ord 再落码，与 rt.cmp 浮点路（含 NaN）逐项一致
                     const std::string ad = fresh(), bd = fresh(), flt = fresh(), feq = fresh();
                     const std::string o1 = fresh(), ord = fresh();
-                    line(ad + " = extractvalue %rp.Value " + vals[i] + ", 3");
-                    line(bd + " = extractvalue %rp.Value " + vals[i + 1] + ", 3");
+                    dynGone<void>("dyn-line-emit");
+                    dynGone<void>("dyn-line-emit");
                     line(flt + " = fcmp olt double " + ad + ", " + bd);
                     line(feq + " = fcmp oeq double " + ad + ", " + bd);
                     line(o1 + " = select i1 " + flt + ", i64 -1, i64 1");
@@ -822,10 +758,10 @@ namespace rp::cli {
                     const std::string lalt = fresh(), minlen = fresh(), m = fresh();
                     const std::string meq = fresh(), mneg = fresh(), leneq = fresh();
                     const std::string slt = fresh(), seq = fresh(), o1 = fresh(), ord = fresh();
-                    line(pa + " = extractvalue %rp.Value " + vals[i] + ", 4");
-                    line(pb + " = extractvalue %rp.Value " + vals[i + 1] + ", 4");
-                    line(la + " = extractvalue %rp.Value " + vals[i] + ", 5");
-                    line(lb + " = extractvalue %rp.Value " + vals[i + 1] + ", 5");
+                    dynGone<void>("dyn-line-emit");
+                    dynGone<void>("dyn-line-emit");
+                    dynGone<void>("dyn-line-emit");
+                    dynGone<void>("dyn-line-emit");
                     line(lalt + " = icmp ult i64 " + la + ", " + lb);
                     line(minlen + " = select i1 " + lalt + ", i64 " + la + ", i64 " + lb);
                     line(m + " = call i32 @memcmp(ptr " + pa + ", ptr " + pb + ", i64 " + minlen + ")");
@@ -842,8 +778,7 @@ namespace rp::cli {
                     t = cmpFromOrd(code, ord);
                 } else {
                     t = fresh();
-                    line(t + " = call i1 @rp.rt.cmp(i64 " + std::to_string(code) + ", %rp.Value " + vals[i] +
-                         ", %rp.Value " + vals[i + 1] + ")");
+                    dynGone<void>("dyn-line-emit");
                 }
                 if (acc.empty()) acc = t;
                 else {
@@ -852,7 +787,7 @@ namespace rp::cli {
                     acc = na;
                 }
             }
-            if (acc.empty()) return tagConst(2);
+            if (acc.empty()) return dynGone<std::string>("tagConst");
             return boolFromCond(acc);
         }
 

@@ -1,3 +1,25 @@
-import 几何
-import std.hello
-unimport std
+module hello{↑ dog:=false}
+module big{
+    ↑ global shared dog=false
+    ↑ f{
+        a=9;
+        if random(2)==1{
+            a=1
+        }
+        a↑5
+
+        print a
+    }
+    ↑ show{  dog;print dog}
+}
+import big
+import hello
+big.f()
+big.f()
+big.f()
+big.f()
+// => true（hello.dog）
+// => false（big 的 dog）
+big.show() // => false
+print hello.dog // => true
+print big.dog // => false。第一句 dog=true 是 f 的局部变量，没有写到任何外层。

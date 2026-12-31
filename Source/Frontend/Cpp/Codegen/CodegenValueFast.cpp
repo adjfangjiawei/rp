@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include <cstdlib>
 
 // Emitter 方法定义：快速路径与拼接/重复（类声明在 CodegenEmitter.h）。
 
@@ -7,9 +8,9 @@ namespace rp::cli {
 
         std::string Emitter::fastStringRepeat(const std::string& av, const std::string& cntVal, bool addOne) {
             const std::string pa = fresh(), la = fresh(), cnt0 = fresh();
-            line(pa + " = extractvalue %rp.Value " + av + ", 4");
-            line(la + " = extractvalue %rp.Value " + av + ", 5");
-            line(cnt0 + " = extractvalue %rp.Value " + cntVal + ", 1");
+            dynGone<void>("dyn-line-emit");
+            dynGone<void>("dyn-line-emit");
+            dynGone<void>("dyn-line-emit");
             std::string cnt = cnt0;
             if (addOne) {
                 cnt = fresh();
@@ -23,7 +24,7 @@ namespace rp::cli {
             brIf(neg, Lzero, Lgo);
             block(Lzero);
             const std::string vz = fresh();
-            line(vz + " = insertvalue %rp.Value zeroinitializer, i64 5, 0");
+            dynGone<void>("dyn-line-emit");
             br(Ljoin);
             block(Lgo);
             const std::string tot = fresh(), buf = fresh();
@@ -53,15 +54,15 @@ namespace rp::cli {
             br(Lloop);
             block(Ldone);
             const std::string v0 = fresh(), v1 = fresh(), v2 = fresh();
-            line(v0 + " = insertvalue %rp.Value zeroinitializer, i64 5, 0");
-            line(v1 + " = insertvalue %rp.Value " + v0 + ", ptr " + bufp + ", 4");
+            dynGone<void>("dyn-line-emit");
+            dynGone<void>("dyn-line-emit");
             const std::string v1b = fresh();
-            line(v1b + " = insertvalue %rp.Value " + v1 + ", i64 1, 2");
-            line(v2 + " = insertvalue %rp.Value " + v1b + ", i64 " + tot + ", 5");
+            dynGone<void>("dyn-line-emit");
+            dynGone<void>("dyn-line-emit");
             br(Ljoin);
             block(Ljoin);
             const std::string res = fresh();
-            line(res + " = phi %rp.Value [ " + vz + ", %" + Lzero + " ], [ " + v2 + ", %" + Ldone + " ]");
+            dynGone<void>("dyn-line-emit");
             freshStr.insert(res);
             return res;
         }
@@ -69,16 +70,16 @@ namespace rp::cli {
         std::string Emitter::fastStringSelfRepeat(const std::string& av) {
             const std::string pa = fresh(), len = fresh(), is0 = fresh();
             const std::string Lspace = freshLabel(), Lgo = freshLabel(), Ljoin = freshLabel();
-            line(pa + " = extractvalue %rp.Value " + av + ", 4");
-            line(len + " = extractvalue %rp.Value " + av + ", 5");
+            dynGone<void>("dyn-line-emit");
+            dynGone<void>("dyn-line-emit");
             line(is0 + " = icmp eq i64 " + len + ", 0");
             brIf(is0, Lspace, Lgo);
             block(Lspace);
             const std::string sp = fresh(), s0 = fresh(), s1 = fresh(), s2 = fresh();
-            line(sp + " = getelementptr inbounds [1 x i8], ptr @.rp.s.space, i64 0, i64 0");
-            line(s0 + " = insertvalue %rp.Value zeroinitializer, i64 5, 0");
-            line(s1 + " = insertvalue %rp.Value " + s0 + ", ptr " + sp + ", 4");
-            line(s2 + " = insertvalue %rp.Value " + s1 + ", i64 1, 5");
+            dynGone<void>("dyn-line-emit");  // 空格常量已按用户裁定删除；本函数为已删字符串重复旧径，命中即崩溃
+            dynGone<void>("dyn-line-emit");
+            dynGone<void>("dyn-line-emit");
+            dynGone<void>("dyn-line-emit");
             br(Ljoin);
             block(Lgo);
             const std::string buf = fresh(), tot = fresh(), dst = fresh();
@@ -92,60 +93,17 @@ namespace rp::cli {
             line("call ptr @memcpy(ptr " + bufp + ", ptr " + pa + ", i64 " + len + ")");
             line(dst + " = getelementptr inbounds i8, ptr " + bufp + ", i64 " + len);
             line("call ptr @memcpy(ptr " + dst + ", ptr " + pa + ", i64 " + len + ")");
-            line(v0 + " = insertvalue %rp.Value zeroinitializer, i64 5, 0");
-            line(v1 + " = insertvalue %rp.Value " + v0 + ", ptr " + bufp + ", 4");
+            dynGone<void>("dyn-line-emit");
+            dynGone<void>("dyn-line-emit");
             const std::string v1b = fresh();
-            line(v1b + " = insertvalue %rp.Value " + v1 + ", i64 1, 2");
-            line(v2 + " = insertvalue %rp.Value " + v1b + ", i64 " + tot + ", 5");
+            dynGone<void>("dyn-line-emit");
+            dynGone<void>("dyn-line-emit");
             br(Ljoin);
             block(Ljoin);
             const std::string res = fresh();
-            line(res + " = phi %rp.Value [ " + s2 + ", %" + Lspace + " ], [ " + v2 + ", %" + Lgo + " ]");
+            dynGone<void>("dyn-line-emit");
             freshStr.insert(res);
             return res;
-        }
-
-        std::string Emitter::fastFloatBinop(int code, const std::string& av, const std::string& bv) {
-            const char* iop = code == 0 ? "fadd" : code == 1 ? "fsub" : code == 2 ? "fmul" : "fdiv";
-            const std::string ad = fresh(), bd = fresh(), r = fresh(), t0 = fresh(), t1 = fresh();
-            line(ad + " = extractvalue %rp.Value " + av + ", 3");
-            line(bd + " = extractvalue %rp.Value " + bv + ", 3");
-            line(r + " = " + iop + " double " + ad + ", " + bd);
-            line(t0 + " = insertvalue %rp.Value zeroinitializer, i64 4, 0");
-            line(t1 + " = insertvalue %rp.Value " + t0 + ", double " + r + ", 3");
-            floatDblOf[t1] = r;
-            return t1;
-        }
-
-        std::string Emitter::packInt128(const std::string& v128) {
-            const std::string hiT = fresh(), lo = fresh(), hi = fresh(), t0 = fresh(), t1 = fresh(), t2 = fresh();
-            line(hiT + " = ashr i128 " + v128 + ", 64");
-            line(lo + " = trunc i128 " + v128 + " to i64");
-            line(hi + " = trunc i128 " + hiT + " to i64");
-            line(t0 + " = insertvalue %rp.Value zeroinitializer, i64 3, 0");
-            line(t1 + " = insertvalue %rp.Value " + t0 + ", i64 " + lo + ", 1");
-            line(t2 + " = insertvalue %rp.Value " + t1 + ", i64 " + hi + ", 2");
-            intPairOf[t2] = {lo, hi};
-            return t2;
-        }
-
-        std::string Emitter::packInt64(const std::string& lo64) {
-            const std::string hi = fresh(), t0 = fresh(), t1 = fresh(), t2 = fresh();
-            line(hi + " = ashr i64 " + lo64 + ", 63");
-            line(t0 + " = insertvalue %rp.Value zeroinitializer, i64 3, 0");
-            line(t1 + " = insertvalue %rp.Value " + t0 + ", i64 " + lo64 + ", 1");
-            line(t2 + " = insertvalue %rp.Value " + t1 + ", i64 " + hi + ", 2");
-            intPairOf[t2] = {lo64, hi};
-            return t2;
-        }
-
-        std::string Emitter::fastIntBinop(int code, const std::string& av, const std::string& bv) {
-            const std::string alo = fresh(), blo = fresh(), r = fresh();
-            line(alo + " = extractvalue %rp.Value " + av + ", 1");
-            line(blo + " = extractvalue %rp.Value " + bv + ", 1");
-            const char* iop = code == 0 ? "add" : code == 1 ? "sub" : code == 2 ? "mul" : code == 3 ? "sdiv" : "srem";
-            line(r + " = " + iop + " i64 " + alo + ", " + blo);
-            return packInt64(r);
         }
 
         int Emitter::shiftBase(int exprIdx) const {
@@ -195,7 +153,7 @@ namespace rp::cli {
                 const std::string la = measureStrLen(e.a);
                 const std::string bv = emitValue(e.b);
                 const std::string cnt0 = fresh(), cnt = fresh(), neg = fresh(), eff = fresh();
-                line(cnt0 + " = extractvalue %rp.Value " + bv + ", 1");
+                dynGone<void>("dyn-line-emit");
                 line(cnt + " = add i64 " + cnt0 + ", 1");
                 line(neg + " = icmp slt i64 " + cnt + ", 0");
                 line(eff + " = select i1 " + neg + ", i64 0, i64 " + cnt);
@@ -213,9 +171,37 @@ namespace rp::cli {
                 const std::string v = emitValue(idx);
                 leafValOf[idx] = v;
                 r = fresh();
-                line(r + " = extractvalue %rp.Value " + v + ", 5");
+                dynGone<void>("dyn-line-emit");
             }
             lenOfCache[idx] = r;
+            return r;
+        }
+
+        // 超有符号 i128 的整数 (如 frombase 超界值 2^127): 按有符号位宽分 i64 块存入整数常量区——
+        // 两块 i64 只够有符号 128 位 (高块位模式 >= 2^63 时该块值已超出 i64 最大值, 须进位第三块),
+        // 故块数按符号位宽计 (ceil(129/64)=3), 每块都是合法 i64 值。返回由块合成的 i128 位模式 SSA
+        // 供现有消费路径; 现有 print 按有符号 i128 读该位模式得负值是 print 的独立 bug, 本次不碰。
+        std::string Emitter::intConstAreaValue(const std::string& intText) {
+            uint64_t lo = 0, hi = 0;
+            splitI128Text(intText.empty() ? "0" : intText, lo, hi);
+            const bool neg = !intText.empty() && intText[0] == '-';
+            const long long limb1 = (long long)hi;
+            const bool three = !neg && (hi >> 63) != 0;
+            const std::string ckey = std::to_string(lo) + ":" + std::to_string(hi) + (three ? ":3" : ":2");
+            const std::string base = "rpCI$" + rp::modules::fnvHex(rp::modules::fnvMix(14695981039346656037ULL, std::string_view(ckey)));
+            const std::string loSym = base + "$lo", hiSym = base + "$hi", topSym = base + "$top";
+            if (declaredSyms.insert(loSym).second) {
+                pending += "@" + loSym + " = private constant i64 " + std::to_string((long long)lo) + "\n";
+                pending += "@" + hiSym + " = private constant i64 " + std::to_string(limb1) + "\n";
+                if (three) pending += "@" + topSym + " = private constant i64 1\n";
+            }
+            const std::string l = fresh(), h = fresh(), le = fresh(), he = fresh(), hs = fresh(), r = fresh();
+            line(l + " = load i64, ptr @" + loSym);
+            line(h + " = load i64, ptr @" + hiSym);
+            line(le + " = zext i64 " + l + " to i128");
+            line(he + " = zext i64 " + h + " to i128");
+            line(hs + " = shl i128 " + he + ", 64");
+            line(r + " = or i128 " + hs + ", " + le);
             return r;
         }
 
@@ -225,20 +211,38 @@ namespace rp::cli {
                 case BasicKind::Int: {
                     CellInfo info = infoForType(typeName.empty() ? "int-64" : typeName);
                     if (!info.native() || parseTypeName(info.typeName).kind != TKind::Int)
-                        return makeDynT(intConstText(intText, typeCodeOf(typeName)));
+                        return dynGone<TVal>("makeDynT");
                     const std::string ty = tyForInfo(info);
                     const std::string txt = intText.empty() ? "0" : intText;
-                    std::string v = txt;
-                    if (ty != "i128") {
-                        v = fresh();
-                        line(v + " = trunc i128 " + txt + " to " + ty);
+                    // 按字面量自身类型长度直发(极其严重bug修复): 原一律先物化 i128 常量再 trunc 到目标宽度,
+                    // 装不下靠截断掩盖——rp 有 int-32/64/128 之分, 长度判定应在编译期完成(解析器
+                    // parseBaseNumber 的 int-64 上限与 convertToNumeric 的 fitsIntWidth 已按声明宽度
+                    // 拒绝超界), 发射器按 ty 宽度直发文本常量即可, 不存在"先存 i128 再截断"。超界到达
+                    // 这里是内部错误: 立即崩溃, 不得 trunc 静默截断。
+                    uint64_t lo = 0, hi = 0;
+                    bool fits = splitI128Text(txt, lo, hi);
+                    if (fits && ty == "i64")
+                        fits = hi == ((long long)lo < 0 ? ~0ULL : 0ULL);
+                    else if (fits && ty == "i32") {
+                        const long long sv = (long long)lo;
+                        fits = hi == (sv < 0 ? ~0ULL : 0ULL) && sv >= -2147483647LL - 1 && sv <= 2147483647LL;
                     }
-                    return makeNativeT(info, v);
+                    if (!fits) {
+                        std::fprintf(stderr, "internal error: integer literal does not fit its declared width\n");
+                        std::abort();
+                    }
+                    if (ty == "i128") {
+                        const bool negTxt = !txt.empty() && txt[0] == '-';
+                        const bool out128 = !negTxt ? (hi >> 63) != 0
+                                                    : ((hi >> 63) == 0 && (hi != 0 || lo != 0));
+                        if (out128) return makeNativeT(info, intConstAreaValue(txt));
+                    }
+                    return makeNativeT(info, txt);
                 }
                 case BasicKind::Float: {
                     CellInfo info = infoForType(typeName.empty() ? "float-64" : typeName);
                     if (!info.native() || parseTypeName(info.typeName).kind != TKind::Float)
-                        return makeDynT(litConst(BasicKind::Float, intText, fv, bv, text, sym, typeName));
+                        return dynGone<TVal>("makeDynT");
                     const std::string ty = tyForInfo(info);
                     std::string v = formatDoubleIr(fv);
                     if (ty == "float") {
@@ -262,6 +266,30 @@ namespace rp::cli {
                     return makeBytesFromParts(p, "0", std::to_string(text.size()), "0", 0);
                 }
                 default: return makeNoneT();
+            }
+        }
+
+        // 编译期常量格记录 -> TVal (读点代入): 类型与值均编译期定, 不落格不读格;
+        // 字符串/字节经字面量池取指针 (池格惰性发射, 无直读点时不入 IR)
+        Emitter::TVal Emitter::constCellTVal(const ConstCellVal& rec) {
+            switch (rec.bk) {
+                case BasicKind::Int:
+                    return makeLiteralT(BasicKind::Int, rec.intText, 0.0, false, "", "",
+                                        rec.typeName.empty() ? "int-64" : rec.typeName);
+                case BasicKind::Float:
+                    return makeLiteralT(BasicKind::Float, "", rec.floatValue, false, "", "",
+                                        rec.typeName.empty() ? "float-64" : rec.typeName);
+                case BasicKind::Bool:
+                    return makeLiteralT(BasicKind::Bool, "", 0.0, rec.boolValue, "", "", "bool");
+                case BasicKind::String:
+                case BasicKind::Bytes: {
+                    const bool isB = rec.bk == BasicKind::Bytes;
+                    const std::string sym = litSymFor(rec.fileId, isB ? 'B' : 'S', 0, rec.text, isB);
+                    return makeLiteralT(rec.bk, "", 0.0, false, rec.text, sym,
+                                        rec.typeName.empty() ? (isB ? "bytes" : "string") : rec.typeName);
+                }
+                default:
+                    return makeLiteralT(BasicKind::None, "", 0.0, false, "", "", "none");
             }
         }
 
@@ -418,7 +446,7 @@ namespace rp::cli {
             line("call ptr @memcpy(ptr " + dst + ", ptr " + srcB + ", i64 " + lb + ")");
             br(Ljoin);
             block(Ljoin);
-            // 新产操作数拷贝后释放：原生临时直放；旧路径 %rp.Value bytes 临时登记于 freshStr
+            // 新产操作数拷贝后释放：原生临时直放；旧路径 通用值盒 bytes 临时登记于 freshStr
             // （binopCall/deepcopy 产自有缓冲，借用视图不登记），基址恒为 malloc 指针
             if (freshTypedBytes.count(a.v) || (a.isDyn() && freshStr.count(a.v)))
                 line("call void @free(ptr " + pa + ")");

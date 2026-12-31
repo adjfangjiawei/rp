@@ -213,7 +213,7 @@ namespace rp::modules {
             return std::nullopt;
         }
 
-        Parser::BasicValue Parser::parseBaseNumber(std::string_view digits, int base, const std::string& intType, const std::string& floatType, const Location& loc, bool neg, bool checkInt64) {
+        Parser::BasicValue Parser::parseBaseNumber(std::string_view digits, int base, const std::string& intPrefix, const std::string& floatType, const Location& loc, bool neg) {
             if (digits.empty()) fail(loc, "数字写得不对");
             const size_t dot = digits.find('.');
             if (dot != std::string_view::npos) {
@@ -237,35 +237,37 @@ namespace rp::modules {
                 if (!std::isfinite(value)) fail(loc, "浮点数超出范围");
                 return makeFloatValue(neg ? -value : value, floatType);
             }
-            const unsigned __int128 limit = checkInt64
-                ? (neg ? (unsigned __int128)9223372036854775808ULL : (unsigned __int128)9223372036854775807ULL)
-                : (neg ? ((unsigned __int128)1 << 127) : (((unsigned __int128)1 << 127) - 1));
+            // 普通字面量上限 128 位: 累加超 i128 即在编译期拒绝, 不存在 int-64 范围的单选上限;
+            // 字面量类型按数值长度在下方定: 装得下 i64 标 int-64, 超过标 int-128(前缀随进制形态保留)
+            const unsigned __int128 limit = neg ? ((unsigned __int128)1 << 127) : (((unsigned __int128)1 << 127) - 1);
             unsigned __int128 mag = 0;
             for (char c : digits) {
                 const int d = digitValue(c);
                 if (d < 0 || d >= base) fail(loc, "数字超出这个进制的范围");
                 if (mag > (limit - (unsigned __int128)d) / (unsigned __int128)base) {
-                    fail(loc, checkInt64 ? "整数超出 int-64 范围" : "整数超出本阶段 128 位范围");
+                    fail(loc, "整数超出本阶段 128 位范围");
                 }
                 mag = mag * (unsigned __int128)base + (unsigned __int128)d;
             }
             __int128 value = neg ? -(__int128)mag : (__int128)mag;
             if (neg && mag == ((unsigned __int128)1 << 127)) value = -(__int128)(((unsigned __int128)1 << 127) - 1) - 1;
-            return makeIntValue(value, intType);
+            const bool fits64 = neg ? mag <= (unsigned __int128)9223372036854775808ULL
+                                    : mag <= (unsigned __int128)9223372036854775807ULL;
+            return makeIntValue(value, intPrefix + (fits64 ? "int-64" : "int-128"));
         }
 
         Parser::BasicValue Parser::parseBasicNumberText(std::string_view raw, const Location& loc, bool neg) {
             if (raw.size() >= 2 && raw[0] == '0' && (raw[1] == 'x' || raw[1] == 'X' || raw[1] == 'b' || raw[1] == 'B')) {
                 const bool hex = raw[1] == 'x' || raw[1] == 'X';
                 const std::string prefix = hex ? "hex-" : "binary-";
-                return parseBaseNumber(raw.substr(2), hex ? 16 : 2, prefix + "int-64", prefix + "float-64", loc, neg, true);
+                return parseBaseNumber(raw.substr(2), hex ? 16 : 2, prefix, prefix + "float-64", loc, neg);
             }
             const size_t hash = raw.find('#');
             if (hash != std::string_view::npos) {
                 int base = 0;
                 if (!parseDecimalInt(raw.substr(0, hash), base) || base < 2 || base > 36) fail(loc, "任意进制的底数应为 2 到 36");
                 const std::string prefix = "base-" + std::to_string(base) + "-";
-                return parseBaseNumber(raw.substr(hash + 1), base, prefix + "int-64", prefix + "float-64", loc, neg, true);
+                return parseBaseNumber(raw.substr(hash + 1), base, prefix, prefix + "float-64", loc, neg);
             }
             if (raw.find('.') != std::string_view::npos) {
                 const size_t dot = raw.find('.');
@@ -284,7 +286,7 @@ namespace rp::modules {
             }
             if (raw.empty()) fail(loc, "数字写得不对");
             for (char c : raw) if (c < '0' || c > '9') fail(loc, "数字写得不对");
-            return parseBaseNumber(raw, 10, "int-64", "float-64", loc, neg, true);
+            return parseBaseNumber(raw, 10, "", "float-64", loc, neg);
         }
 
         std::string Parser::decodeStringToken(const Token& token) {

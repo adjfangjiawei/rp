@@ -26,6 +26,18 @@ namespace rp::cli {
             for (int i = b; i < e && i < (int)pf->stmts.size();) {
                 const int nx = rp::modules::stmtSpanEnd(pf->stmts, i);
                 if (pf->stmts[(size_t)i].enclosingFunc != curEnc) { i = nx > i ? nx : i + 1; continue; }  // 嵌套函数体语句：只在本函数被调时发射
+                // 连续 print 同一寄存器 tag 变量折叠：只对 tag 寄存器判一次（各选项块内连打多遍）
+                if (pf->stmts[(size_t)i].kind == StmtKind::PrintStmt &&
+                    !(i < (int)stmtDone.size() && stmtDone[(size_t)i])) {
+                    std::string fkey;
+                    const int run = regTagPrintRun(i, e, fkey);
+                    if (run >= 2) {
+                        for (int j = i; j < i + run && j < (int)stmtDone.size(); ++j) stmtDone[(size_t)j] = 1;
+                        emitPrintRegTagRun(fkey, run);
+                        i += run;
+                        continue;
+                    }
+                }
                 if (!(i < (int)stmtDone.size() && stmtDone[(size_t)i])) {
                     if (i < (int)stmtDone.size()) stmtDone[(size_t)i] = 1;
                     emitStmt(pf->stmts[(size_t)i]);
@@ -119,8 +131,7 @@ namespace rp::cli {
                     em.line(s + " = alloca " + ty);
                     em.line("store " + ty + " " + em.zeroTextForInfo(ci) + ", ptr " + s);
                 } else {
-                    em.line(s + " = alloca %rp.Value");
-                    em.storeTo(s, "zeroinitializer", true, -1, true);
+                    em.dynGone<void>("slot-alloca-dyn");  // 极严重(已删路径): 动态形态槽位原用通用值盒, 已删, 命中即崩溃
                 }
             }
             if (fn) {
@@ -220,7 +231,7 @@ namespace rp::cli {
                         const Emitter::CellInfo ci = em.sigInfoOf(fsigKey, fn.params[pi].output, (int)pi);
                         const std::string ty = em.tyForInfo(ci);
                         sig += fn.params[pi].output ? ty + "* %a" + std::to_string(pi) : ty + " %a" + std::to_string(pi);
-                    } else sig += fn.params[pi].output ? "ptr %a" + std::to_string(pi) : "%rp.Value %a" + std::to_string(pi);
+                    } else sig += fn.params[pi].output ? "ptr %a" + std::to_string(pi) : em.dynGone<std::string>("fn-sig-dyn-param") + std::to_string(pi);
                 }
                 for (const auto& ci : em.capturesByKey[fsigKey]) {
                     if (!sig.empty()) sig += ", ";
@@ -281,11 +292,32 @@ namespace rp::cli {
                 em.ir += initSym;
                 em.ir += "() {\nentry:\n";
                 beginFunc(em, -1, nullptr);
-                for (const TopEv& ev : events) {
-                    if (ev.kind == 0) em.emitStmt(pf.stmts[(size_t)ev.idx]);
+                em.inTopInit = true;
+                for (size_t evi = 0; evi < events.size(); ++evi) {
+                    const TopEv& ev = events[evi];
+                    if (ev.kind == 0) {
+                        // 连续 print 同一寄存器 tag 变量折叠（顶层事件序相邻同键 PrintStmt 只判一次 tag）
+                        if (ev.idx >= 0 && ev.idx < (int)pf.stmts.size() &&
+                            pf.stmts[(size_t)ev.idx].kind == StmtKind::PrintStmt) {
+                            std::string fkey;
+                            const int run = em.regTagPrintRun(ev.idx, (int)pf.stmts.size(), fkey);
+                            bool evMatch = run >= 2 && evi + (size_t)run <= events.size();
+                            for (int t = 1; evMatch && t < run; ++t) {
+                                const TopEv& nev = events[evi + (size_t)t];
+                                if (nev.kind != 0 || nev.idx != ev.idx + t) evMatch = false;
+                            }
+                            if (evMatch) {
+                                em.emitPrintRegTagRun(fkey, run);
+                                evi += (size_t)(run - 1);
+                                continue;
+                            }
+                        }
+                        em.emitStmt(pf.stmts[(size_t)ev.idx]);
+                    }
                     else if (ev.kind == 1) emitLegacyCall(em, system, pf.calls[(size_t)ev.idx]);
                     else em.emitVarStmtByIndex(ev.idx);
                 }
+                em.inTopInit = false;
                 em.finishScr();
                 em.ir += "  ret void\n}\n";
                 em.ir += "@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @";
@@ -340,12 +372,11 @@ namespace rp::cli {
             emitModuleTopInit(em, system, pf, coveredStmt, coveredVars, coveredCalls);
 
         std::string ir = "; rp module\n";
-        ir += "%rp.Value = type { i64, i64, i64, double, ptr, i64 }\n";
         ir += "%rp.Str = type { ptr }\n";
         ir += "%rp.Bytes = type { ptr, i64, i64, i64 }\n";
         ir += em.pending;
-        ir += runtimeDeclsText();  // 无表达式层的模块落格亦可引用运行时符号，声明恒拼接
         ir += em.ir;
+        ir += runtimeDeclsText();
         if (isEntry && (forExecutable || hasTopCall)) {
             ir += "define i32 @main() {\nentry:\n  ret i32 0\n}\n";
         }

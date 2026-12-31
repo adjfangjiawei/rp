@@ -21,10 +21,10 @@ namespace rp::cli {
             if (ti.kind == TKind::Bool) return "i1";
             if (ti.kind == TKind::String) return "%rp.Str";
             if (ti.kind == TKind::Bytes) return "%rp.Bytes";
-            if (ti.kind == TKind::Tuple) return shape.empty() ? "%rp.Value" : shape.llvmTy;
+            if (ti.kind == TKind::Tuple) return shape.empty() ? dynGone<std::string>("llvmTy-tuple-empty") : shape.llvmTy;
             if (ti.kind == TKind::Int) return ti.bits <= 32 ? "i32" : ti.bits <= 64 ? "i64" : "i128";
             if (ti.kind == TKind::Float) return ti.bits == 32 && !ti.big ? "float" : "double";
-            return "%rp.Value";
+            return dynGone<std::string>("llvmTy-unknown");  // 极严重(已删路径): 未知类型原回退通用值盒, 已删, 命中即崩溃
         }
 
         CellKind Emitter::kindForType(const std::string& name) {
@@ -78,7 +78,7 @@ namespace rp::cli {
         }
 
         std::string Emitter::tyForInfo(const CellInfo& info) {
-            if (info.kind == CellKind::Dyn) return "%rp.Value";
+            if (info.kind == CellKind::Dyn) return dynGone<std::string>("tyForInfo-dyn");  // 极严重(已删路径): 动态格类型原为通用值盒, 已删, 命中即崩溃
             if (info.kind == CellKind::Tuple) return info.shape.llvmTy;
             if ((info.kind == CellKind::Str || info.kind == CellKind::Bytes) && info.inlineLen >= 0)
                 return "[" + std::to_string(info.inlineLen + (info.inlineTerm ? 1 : 0)) + " x i8]";
@@ -122,11 +122,12 @@ namespace rp::cli {
             cellLen.erase(ptr);
         }
 
-        Emitter::CellFacts Emitter::snapFacts() const { return CellFacts{cellProv, cellLen}; }
+        Emitter::CellFacts Emitter::snapFacts() const { return CellFacts{cellProv, cellLen, unionFreshZero}; }
 
         void Emitter::restoreFacts(const CellFacts& f) {
             cellProv = f.prov;
             cellLen = f.len;
+            unionFreshZero = f.freshZero;
         }
 
         void Emitter::mergeFactMaps(auto& a, const auto& b) {
@@ -140,6 +141,8 @@ namespace rp::cli {
         Emitter::CellFacts Emitter::mergeFacts(CellFacts a, const CellFacts& b) {
             mergeFactMaps(a.prov, b.prov);
             mergeFactMaps(a.len, b.len);
+            for (auto it = a.freshZero.begin(); it != a.freshZero.end();)
+                if (!b.freshZero.count(*it)) it = a.freshZero.erase(it); else ++it;  // 新鲜零汇合取交：任一侧写过即不再新鲜
             return a;
         }
 

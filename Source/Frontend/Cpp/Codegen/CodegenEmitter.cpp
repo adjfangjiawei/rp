@@ -49,18 +49,7 @@ namespace rp::cli {
             }
             if (!scrUsed) return;
             scrUsed = false;
-            ir.insert(scrPos, "  %scr = alloca %rp.Value\n  store %rp.Value zeroinitializer, ptr %scr\n");
-        }
-
-        std::string Emitter::tagConst(long long tag) {
-            return "{ i64 " + std::to_string(tag) + ", i64 0, i64 0, double 0.000000e+00, ptr null, i64 0 }";
-        }
-
-        std::string Emitter::intConstText(const std::string& text, long long code) {
-            uint64_t lo = 0, hi = 0;
-            splitI128Text(text.empty() ? "0" : text, lo, hi);
-            return "{ i64 3, i64 " + std::to_string(lo) + ", i64 " + std::to_string(hi) +
-                   ", double 0.000000e+00, ptr null, i64 " + std::to_string(code) + " }";
+            dynGone<void>("finishScr-scr-slot");  // 极严重(已删路径): 共享临时槽原为通用值盒形态, 已删, 命中即崩溃
         }
 
         std::string Emitter::litSymFor(int file, char tagLetter, int idx, const std::string& text, bool isBytes) {
@@ -108,28 +97,6 @@ namespace rp::cli {
             return {};
         }
 
-        std::string Emitter::litConst(BasicKind bk, const std::string& intText, double fv, bool bv, const std::string& text, const std::string& sym, const std::string& typeName) {
-            const long long code = typeCodeOf(typeName);
-            switch (bk) {
-                case BasicKind::Bool: return tagConst(bv ? 2 : 1);
-                case BasicKind::Int: return intConstText(intText, code);
-                case BasicKind::Float:
-                    return "{ i64 4, i64 0, i64 0, double " + formatDoubleIr(fv) + ", ptr null, i64 " +
-                           std::to_string(code) + " }";
-                case BasicKind::String:
-                case BasicKind::Bytes: {
-                    const long long tag = bk == BasicKind::String ? 5 : 6;
-                    std::string ptr = "ptr null";
-                    if (!sym.empty())
-                        ptr = "ptr getelementptr inbounds ([" + std::to_string(text.size()) +
-                              " x i8], ptr @" + sym + ", i64 0, i64 0)";
-                    return "{ i64 " + std::to_string(tag) + ", i64 0, i64 0, double 0.000000e+00, " +
-                           ptr + ", i64 " + std::to_string(text.size()) + " }";
-                }
-                default: return "zeroinitializer";
-            }
-        }
-
         void Emitter::ensureCell(const std::string& sym, bool owned, bool guard) {
             if (sym.empty() || !declaredSyms.insert(sym).second) return;
             if (guard) {
@@ -137,6 +104,7 @@ namespace rp::cli {
                 return;
             }
             computeKinds();
+            if (constCellBySym.count(stripCopySuffix(sym)) || ssaForwardKeys.count(stripCopySuffix(sym)) || regTagKeys.count(stripCopySuffix(sym))) return;  // 编译期常量格/SSA直传/寄存器tag零存储：不建格
             CellInfo info;
             const auto cit = cellInfoBySym.find(stripCopySuffix(sym));
             if (cit != cellInfoBySym.end()) info = cit->second;
@@ -146,14 +114,15 @@ namespace rp::cli {
                 if (info.kind == CellKind::Bool || info.kind == CellKind::None) align = 1;
                 else if (info.kind == CellKind::I32 || info.kind == CellKind::F32) align = 4;
                 else if (info.kind == CellKind::I64 || info.kind == CellKind::F64) align = 8;
+                if (owned && info.kind == CellKind::UnionCompact) unionFreshZero.insert("@" + sym);  // 新建零初始化紧凑格：tag 0 即 none
                 if (owned)
                     pending += "@" + sym + " = global " + ty + " " + zeroTextForInfo(info) +
                                ", align " + std::to_string(align) + "\n";
                 else
                     pending += "@" + sym + " = external global " + ty + "\n";
             } else
-                // 显式 align 8 与 C++ 静态存储标量对齐一致（%rp.Value 最宽字段 8 字节）；不写时后端按大小默认给 16。
-                pending += "@" + sym + (owned ? " = global %rp.Value zeroinitializer, align 8\n" : " = external global %rp.Value\n");
+                // 显式 align 8 与 C++ 静态存储标量对齐一致（通用值盒 最宽字段 8 字节）；不写时后端按大小默认给 16。
+                dynGone<void>("dyn-cell-global");  // 极严重(已删路径): 动态格全局原用通用值盒形态, 已删, 命中即崩溃
         }
 
         std::string Emitter::cellSymOf(VarBinding kind, const std::string& scope, int cfile, int cblock,
@@ -175,47 +144,6 @@ namespace rp::cli {
         }
 
         int Emitter::filePathsSize() const { return (int)sys->filePaths().size(); }
-
-        bool Emitter::literalIntParts(const std::string& v, long long& lo, long long& hi, long long& code) {
-            const std::string pfx = "{ i64 3, i64 ";
-            if (v.rfind(pfx, 0) != 0) return false;
-            const size_t c1 = v.find(',', pfx.size());
-            const size_t p2 = c1 == std::string::npos ? c1 : v.find("i64 ", c1 + 1);
-            const size_t c2 = p2 == std::string::npos ? p2 : v.find(',', p2);
-            const size_t p5 = v.rfind("i64 ");
-            const size_t c5 = p5 == std::string::npos ? p5 : v.find(" }", p5);
-            if (c1 == std::string::npos || c2 == std::string::npos || c5 == std::string::npos) return false;
-            try {
-                lo = (long long)std::stoull(v.substr(pfx.size(), c1 - pfx.size()));
-                hi = (long long)std::stoull(v.substr(p2 + 4, c2 - (p2 + 4)));
-                code = (long long)std::stoull(v.substr(p5 + 4, c5 - (p5 + 4)));
-            } catch (...) { return false; }
-            return true;
-        }
-
-        bool Emitter::literalFloatParts(const std::string& v, std::string& dbl, long long& code) {
-            const std::string pfx = "{ i64 4, i64 0, i64 0, double ";
-            if (v.rfind(pfx, 0) != 0) return false;
-            const size_t c1 = v.find(',', pfx.size());
-            const size_t p5 = v.rfind("i64 ");
-            const size_t c5 = p5 == std::string::npos ? p5 : v.find(" }", p5);
-            if (c1 == std::string::npos || c5 == std::string::npos || v.find("ptr null", c1) == std::string::npos) return false;
-            try { code = (long long)std::stoull(v.substr(p5 + 4, c5 - (p5 + 4))); } catch (...) { return false; }
-            dbl = v.substr(pfx.size(), c1 - pfx.size());
-            return !dbl.empty();
-        }
-
-        std::string Emitter::callRt(const std::string& name, const std::string& args) {
-            const std::string t = fresh();
-            line(t + " = call %rp.Value @rp.rt." + name + "(" + args + ")");
-            return t;
-        }
-
-        std::string Emitter::freshRt(const std::string& name, const std::string& args) {
-            const std::string t = callRt(name, args);
-            freshStr.insert(t);
-            return t;
-        }
 
     }  // namespace detail
 }  // namespace rp::cli

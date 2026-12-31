@@ -1,1 +1,2 @@
 
+print big.dog // => false。第一句 dog=true 是 f 的局部变量，没有写到任何外层。

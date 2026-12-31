@@ -121,7 +121,15 @@ namespace rp::cli {
                             if (!sym.empty() && sym[0] == '@') sym = sym.substr(1);
                             if (!sym.empty()) cellInfoBySym[sym] = ci;
                         }
-                        allAltTexts.insert(vs.taggedAlts.begin(), vs.taggedAlts.end());
+                        // 寄存器 tag 变量的来源文本不带 \0 槽：其读点仅 print 按 tag 直打池文本精确长度，无扫描读
+                        bool skipTerm = false;
+                        if (!isLocalish(vs.binding)) {
+                            std::string sym2 = cellSymOf(vs.binding, vs.cellScope, vs.cellFile, vs.cellBlock,
+                                                         vs.cellName, vs.enclosingFunc);
+                            if (!sym2.empty() && sym2[0] == '@') sym2 = sym2.substr(1);
+                            skipTerm = !sym2.empty() && regTagKeys.count(stripCopySuffix(sym2)) > 0;
+                        }
+                        if (!skipTerm) allAltTexts.insert(vs.taggedAlts.begin(), vs.taggedAlts.end());
                     }
                 }
                 // 来源池格带 \0 槽：任一文件发射 select 时 litSymFor 声明即含终止符（扫描读安全）。
@@ -133,7 +141,7 @@ namespace rp::cli {
                 if (kv.second.kind == CellKind::Str && kv.second.inlineTerm &&
                     kv.first.find("rpS$") != std::string::npos)
                     termPoolSyms.insert(kv.first);  // litSymFor 发射带 \0 槽的池格常量
-            // 函数值存储槽（FuncAddrAnalyzer 多候选定案）：格/槽恒按 %rp.Value 动态形存放
+            // 函数值存储槽（FuncAddrAnalyzer 多候选定案）：格/槽恒按 通用值盒 动态形存放
             // （tag 8 + 跳转地址字段 4），不得被类型扫描收窄为 none/tagged 等标量形——
             // 写入侧函数值构造与经槽位间接调用都按动态形读写。
             for (int fid = 0; fid < filePathsSize(); ++fid) {
@@ -141,7 +149,7 @@ namespace rp::cli {
                 for (int fi = 0; fi < (int)pf2.functions.size(); ++fi) {
                     const FunctionDecl& fn2 = pf2.functions[(size_t)fi];
                     for (int pi = 0; pi < (int)fn2.params.size(); ++pi) {
-                        // 存储形态参数槽，或存储目标函数的全部参数槽（统一 %rp.Value 签名）
+                        // 存储形态参数槽，或存储目标函数的全部参数槽（统一 通用值盒 签名）
                         if (!fn2.params[(size_t)pi].paramFuncStored && !fn2.funcAddrStoredTarget) continue;
                         const std::string sk = slotKeyOf(fid, fi, pi);
                         if (slotInfoByKey.count(sk)) slotInfoByKey[sk] = CellInfo{};
@@ -315,9 +323,9 @@ namespace rp::cli {
                             }
                         }
                     }
-                    // 函数值存储目标（多候选，FuncAddrAnalyzer 定案）：签名恒统一 %rp.Value 形——
+                    // 函数值存储目标（多候选，FuncAddrAnalyzer 定案）：签名恒统一 通用值盒 形——
                     // 调用方按此分配输出格/输入格，被调帧槽位同用动态形，禁止按声明类型收窄
-                    // （否则输出格按 Str 描述符写、调用方按 %rp.Value 读，布局不一致）。
+                    // （否则输出格按 Str 描述符写、调用方按 通用值盒 读，布局不一致）。
                     if (fn.funcAddrStoredTarget) {
                         sig.inKinds.assign((size_t)np, CellKind::Dyn);
                         sig.outKinds.assign((size_t)np, CellKind::Dyn);
@@ -705,7 +713,7 @@ namespace rp::cli {
         }
 
         bool Emitter::sigIsNativeAbi(const long long key, const FunctionDecl& fn) {
-            if (fn.funcAddrStoredTarget) return false;  // 存储形态槽位的可能目标：统一 %rp.Value 签名供间接调用
+            if (fn.funcAddrStoredTarget) return dynGone<bool>("funcaddr-stored-sig");  // 极严重(已删路径): 存储形态函数签名原统一走通用值盒, 已删, 命中即崩溃  // 存储形态槽位的可能目标：统一 通用值盒 签名供间接调用
             if (fn.params.empty()) return false;
             const auto it = fnSigByKey.find(key);
             if (it == fnSigByKey.end()) return false;
@@ -718,7 +726,7 @@ namespace rp::cli {
         }
 
         bool Emitter::sigNativeAbiFor(const std::string& sym, const FunctionDecl& fn) {
-            if (fn.funcAddrStoredTarget) return false;  // 存储形态槽位的可能目标：统一 %rp.Value 签名供间接调用
+            if (fn.funcAddrStoredTarget) return dynGone<bool>("funcaddr-stored-sig");  // 极严重(已删路径): 存储形态函数签名原统一走通用值盒, 已删, 命中即崩溃  // 存储形态槽位的可能目标：统一 通用值盒 签名供间接调用
             if (fn.params.empty()) return false;
             const auto it = fnSigBySym.find(sym);
             if (it == fnSigBySym.end()) return false;

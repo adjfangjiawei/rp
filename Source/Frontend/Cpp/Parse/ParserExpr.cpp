@@ -147,17 +147,30 @@ namespace rp::modules {
                     std::string text = args[0].text;
                     bool neg = false;
                     if (!text.empty() && text[0] == '-') { neg = true; text.erase(text.begin()); }
-                    const unsigned __int128 limit = neg ? (unsigned __int128)9223372036854775808ULL : (unsigned __int128)9223372036854775807ULL;
+                    // 上限为 128 位无符号量(按有符号位宽分 i64 块存入整数常量区, 超 i128max 时为三块): 超 u128 才在编译期拒绝
+                    const unsigned __int128 limit = neg ? ((unsigned __int128)1 << 127) : ~((unsigned __int128)0);
                     unsigned __int128 mag = 0;
                     if (text.empty()) fail(at, "frombase 的文字写得不对");
                     for (char c : text) {
                         const int d = digitValue(c);
                         if (d < 0 || d >= base) fail(at, "frombase 的数字超出这个进制的范围");
-                        if (mag > (limit - (unsigned __int128)d) / (unsigned __int128)base) fail(at, "整数超出 int-64 范围");
+                        if (mag > (limit - (unsigned __int128)d) / (unsigned __int128)base) fail(at, "整数超出本阶段 128 位范围");
                         mag = mag * (unsigned __int128)base + (unsigned __int128)d;
                     }
-                    __int128 v = neg ? -(__int128)mag : (__int128)mag;
-                    return makeIntValue(v, "int-64");
+                    const bool fits64 = neg ? mag <= (unsigned __int128)9223372036854775808ULL
+                                            : mag <= (unsigned __int128)9223372036854775807ULL;
+                    BasicValue out;
+                    out.kind = BasicKind::Int;
+                    out.type = fits64 ? "int-64" : "int-128";
+                    {
+                        unsigned __int128 m = mag;
+                        std::string digs;
+                        if (m == 0) digs = "0";
+                        while (m > 0) { digs.push_back(char('0' + (int)(m % 10))); m /= 10; }
+                        std::reverse(digs.begin(), digs.end());
+                        out.intText = neg ? "-" + digs : digs;
+                    }
+                    return out;
                 }
                 if (args[0].kind != BasicKind::Int) fail(at, "tobase 的参数应为整数");
                 __int128 x = 0;

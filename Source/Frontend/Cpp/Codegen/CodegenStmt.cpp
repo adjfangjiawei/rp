@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include <cstdlib>
 
 // Emitter 方法定义：语句发射（类声明在 CodegenEmitter.h）。
 
@@ -24,8 +25,8 @@ namespace rp::cli {
             const auto tnFor = [&](int pos) -> const std::string& {
                 const auto it = tnOf.find(pos);
                 if (it != tnOf.end()) return it->second;
-                const std::string v = loadFrom(slotAt(inputs[(size_t)pos]));
-                return tnOf.emplace(pos, callRt("typename", "%rp.Value " + v)).first->second;
+                const std::string v = dynGone<std::string>("loadFrom");
+                return tnOf.emplace(pos, dynGone<std::string>("callRt")).first->second;
             };
             std::string slot = std::to_string(nk - 1);   // 裸值文本，select 两操作数都须带类型
             for (int k = 0; k < nk - 1; ++k) {
@@ -34,9 +35,9 @@ namespace rp::cli {
                     const std::string& want = keys[(size_t)k][(size_t)q];
                     if (want.empty()) continue;
                     const std::string sym = litSymFor(fileId, 't', litGlobalCtr++, want, false);
-                    const std::string lit = litConst(BasicKind::String, "", 0.0, false, want, sym);
+                    const std::string lit = dynGone<std::string>("litConst");
                     const std::string eq = fresh();
-                    line(eq + " = call i1 @rp.rt.cmp(i64 0, %rp.Value " + tnFor(q) + ", %rp.Value " + lit + ")");
+                    dynGone<void>("dyn-line-emit");
                     if (cond.empty()) cond = eq;
                     else {
                         const std::string a2 = fresh();
@@ -97,30 +98,78 @@ namespace rp::cli {
                     }
                     case VarValueKind::Ref: {
                         if (isLocalish(st.valueBinding)) {
-                            return loadFrom(ptrOfLocalish(st.valueOwnerFunc, st.valueSlot));
+                            return dynGone<std::string>("loadFrom");
                         } else if (st.valueBinding == VarBinding::BlockGlobal ||
                                    st.valueBinding == VarBinding::TrueGlobal ||
                                    st.valueBinding == VarBinding::PrivateGlobal) {
                             const std::string nm = !st.valueCellName.empty() ? st.valueCellName
                                 : (st.valueParts.empty() ? std::string() : st.valueParts.back());
                             const int cf = st.valueBinding == VarBinding::PrivateGlobal ? fileId : st.valueCellFile;
-                            return loadFrom(cellOf(st.valueBinding, st.valueScope, cf, st.valueCellBlock, nm,
-                                                  st.valueBinding == VarBinding::PrivateGlobal && st.valueOwnerFunc >= 0 ? st.valueOwnerFunc : st.enclosingFunc));
+                            return dynGone<std::string>("loadFrom");
                         }
                         return noneVal();
                     }
                     case VarValueKind::BasicLit: {
-                        std::string sym;
-                        if (st.basicKind == BasicKind::String || st.basicKind == BasicKind::Bytes)
-                            sym = litSymFor(fileId, 'v', vi, st.textValue, st.basicKind == BasicKind::Bytes);
-                        return litConst(st.basicKind, st.intText, st.floatValue, st.boolValue, st.textValue, sym, st.basicType);
+                        // 极其严重bug(错误路径已彻底删除): 原此处无条件 litConst 把字面量装进 通用值盒
+                        // 聚合文本, 再由 storeTo 原生格分支拆箱往返——已证明为原生格的变量(如 int-64 格的
+                        // n=5000000)被强行塞进通用值盒子, 且字面量发射与 通用值盒 定义耦合(删定义即整份
+                        // IR 解析失败)。该路径已删除: BasicLit 初值一律在 storeInit 按字面量类型走
+                        // makeLiteralT——原生格原生存、非原生格才 packToDyn 装箱。本分支不可达, 到达即
+                        // 编译器内部错误, 立即崩溃, 不得静默发射装箱往返 IR。
+                        std::fprintf(stderr, "internal error: deleted BasicLit boxing path reached\n");
+                        std::abort();
                     }
-                    case VarValueKind::TrueLit: return tagConst(2);
-                    case VarValueKind::FalseLit: return tagConst(1);
+                    case VarValueKind::TrueLit: return dynGone<std::string>("tagConst");
+                    case VarValueKind::FalseLit: return dynGone<std::string>("tagConst");
                     default: return noneVal();
                 }
             };
             const auto storeInit = [&](const std::string& ptr) {
+                if (!ptr.empty() && ptr[0] == '@') {
+                    computeKinds();
+                    const std::string skey = stripCopySuffix(ptr.substr(1));
+                    if (ssaForwardKeys.count(skey)) {
+                        // SSA 直传：初值求值留寄存器并登记，读点直取代入（零格零存储）；准入域由 kindsConstCells 保证
+                        TVal tv;
+                        if (st.valueKind == VarValueKind::BasicLit) {
+                            std::string sym2;
+                            if (st.basicKind == BasicKind::String || st.basicKind == BasicKind::Bytes)
+                                sym2 = litSymFor(fileId, 'v', vi, st.textValue, st.basicKind == BasicKind::Bytes);
+                            tv = makeLiteralT(st.basicKind, st.intText, st.floatValue, st.boolValue, st.textValue, sym2, st.basicType);
+                        } else if (st.valueKind == VarValueKind::Expr && st.exprIndex >= 0) tv = emitValueT(st.exprIndex);
+                        else if (st.valueKind == VarValueKind::TrueLit) tv = makeBoolT("true");
+                        else if (st.valueKind == VarValueKind::FalseLit) tv = makeBoolT("false");
+                        else tv = makeNoneT();
+                        ssaForwardBySym[skey] = tv;
+                        return;
+                    }
+                    if (regTagKeys.count(skey)) {
+                        // 寄存器 tag 变量初值：tag 置初值选项码（选项中无此值（穷举不可达初值）置 0，switch 汇合 phi 覆盖）
+                        RegTagOption io{0, ""};
+                        bool haveIo = true;
+                        if (st.valueKind == VarValueKind::BasicLit) {
+                            if (st.basicKind == BasicKind::String) io = {1, st.textValue};
+                            else if (st.basicKind == BasicKind::Int) io = {2, st.intText};
+                            else if (st.basicKind == BasicKind::None) io = {0, ""};
+                            else haveIo = false;
+                        } else if (st.valueKind == VarValueKind::Expr && st.exprIndex >= 0) {
+                            const Expr& ie = pf->exprs[(size_t)st.exprIndex];
+                            if (ie.kind == ExprKind::Literal && ie.basicKind == BasicKind::String) io = {1, ie.textValue};
+                            else if (ie.kind == ExprKind::Literal && ie.basicKind == BasicKind::Int) io = {2, ie.intText};
+                            else if (ie.kind == ExprKind::Literal && ie.basicKind == BasicKind::None) io = {0, ""};
+                            else haveIo = false;
+                        } else if (st.valueKind == VarValueKind::NoneLit) io = {0, ""};
+                        else haveIo = false;
+                        int code = 0;
+                        if (haveIo) {
+                            const auto& opts = regTagOptions[skey];
+                            for (size_t oi = 0; oi < opts.size(); ++oi)
+                                if (opts[oi].kind == io.kind && opts[oi].text == io.text) { code = (int)oi; break; }
+                        }
+                        regTagBySym[skey] = std::to_string(code);
+                        return;
+                    }
+                }
                 if (st.addrBind && st.addrTargetExpr >= 0 && st.addrTargetExpr < (int)pf->exprs.size()) {
                     // address(getaddress(已知字面量)) 绑自身格（逃逸/描述符格）：初值按目标字面量本身求值落格；
                     // 求值 address() 表达式只得地址值，通用拷贝路径会把文本指针/长度丢成空（描述符格尤甚）
@@ -175,6 +224,47 @@ namespace rp::cli {
                 if (st.valueKind == VarValueKind::Expr && st.exprIndex >= 0) {
                     const CellInfo inf2 = infoForPtr(ptr);
                     if (inf2.kind == CellKind::Str && inf2.inlineLen > 0 && tryDestStringInline(st.exprIndex, ptr, inf2)) return;
+                }
+                {
+                    const CellInfo infU = infoForPtr(ptr);
+                    if (infU.kind == CellKind::UnionCompact) {
+                        // 紧凑并集格初值：按字面量/表达式原生形态直存（none 写经 storeUnionCompact 新鲜零格消除零开销）
+                        TVal tv;
+                        if (st.valueKind == VarValueKind::BasicLit)
+                            tv = makeLiteralT(st.basicKind, st.intText, st.floatValue, st.boolValue, st.textValue,
+                                              (st.basicKind == BasicKind::String || st.basicKind == BasicKind::Bytes)
+                                                  ? litSymFor(fileId, 'v', vi, st.textValue, st.basicKind == BasicKind::Bytes) : std::string(),
+                                              st.basicType);
+                        else if (st.valueKind == VarValueKind::Expr && st.exprIndex >= 0) tv = emitValueT(st.exprIndex);
+                        else if (st.valueKind == VarValueKind::TrueLit) tv = makeBoolT("true");
+                        else if (st.valueKind == VarValueKind::FalseLit) tv = makeBoolT("false");
+                        else tv = makeNoneT();
+                        storeTyped(ptr, tv, infU, st.valueKind == VarValueKind::Expr ? st.exprIndex : -1);
+                        return;
+                    }
+                }
+                if (st.valueKind == VarValueKind::BasicLit) {
+                    // 按字面量类型直写(极其严重bug修复): 原经 stmtValue()->litConst 无条件装进 通用值盒
+                    // 再由 storeTo 拆回原生格。现字面量经 makeLiteralT 按其类型成 TVal: 原生格直接
+                    // storeTyped 原生存(装箱往返消除, 发射指令只减不增, 编译后程序无运行期损失);
+                    // 非原生格(Dyn/Tagged/UnionCompact/Tuple)才 packToDyn 装箱——装箱只对真动态格合法。
+                    const CellInfo inf3 = infoForPtr(ptr);
+                    const bool plainNative = inf3.kind == CellKind::Bool || inf3.kind == CellKind::I32 || inf3.kind == CellKind::I64 || inf3.kind == CellKind::I128 || inf3.kind == CellKind::F32 || inf3.kind == CellKind::F64 || inf3.kind == CellKind::Str || inf3.kind == CellKind::Bytes;
+                    std::string sym;
+                    if (st.basicKind == BasicKind::String || st.basicKind == BasicKind::Bytes)
+                        sym = litSymFor(fileId, 'v', vi, st.textValue, st.basicKind == BasicKind::Bytes);
+                    TVal tv = makeLiteralT(st.basicKind, st.intText, st.floatValue, st.boolValue, st.textValue, sym, st.basicType);
+                    if (plainNative) {
+                        if (tv.isDyn()) {
+                            // 极其严重bug: 原生格字面量仍被装进 通用值盒——立即崩溃, 不得静默发射装箱往返 IR
+                            std::fprintf(stderr, "internal error: boxed literal for native cell\n");
+                            std::abort();
+                        }
+                        storeTyped(ptr, tv, inf3, -1);
+                        return;
+                    }
+                    storeTo(ptr, dynGone<std::string>("packToDyn"), false, -1);
+                    return;
                 }
                 storeTo(ptr, stmtValue(), typeNeedsCopy(st.exprIndex), st.exprIndex);
             };
@@ -243,11 +333,18 @@ namespace rp::cli {
             }
             if (st.binding == VarBinding::BlockGlobal || st.binding == VarBinding::TrueGlobal) {
                 const std::string nm = !st.cellName.empty() ? st.cellName : st.name;
-                storeInit(cellOf(st.binding, st.cellScope, st.cellFile, st.cellBlock, nm, st.enclosingFunc));
+                computeKinds();
+                const std::string sym = cellSymbol(st.binding, st.cellScope, st.cellFile, st.cellBlock, nm, fileId, st.enclosingFunc);
+                if (!constCellBySym.count(stripCopySuffix(sym)))
+                    storeInit(cellOf(st.binding, st.cellScope, st.cellFile, st.cellBlock, nm, st.enclosingFunc));
             }
             if (st.binding == VarBinding::LiteralGlobal) {
-                // 字面量绑定变量的整体赋值写入池格（别名声明已在上方 addrAliased 返回，不到此处）
-                storeInit(cellOf(st.binding, st.cellScope, st.cellFile, st.cellBlock, st.cellName, st.enclosingFunc));
+                // 字面量绑定变量的整体赋值写入池格（别名声明已在上方 addrAliased 返回，不到此处）；
+                // 编译期常量格零存储：不写池格，读点经 constCellTVal 惰性取池指针
+                computeKinds();
+                const std::string sym = cellSymbol(st.binding, st.cellScope, st.cellFile, st.cellBlock, st.cellName, fileId, st.enclosingFunc);
+                if (!constCellBySym.count(stripCopySuffix(sym)))
+                    storeInit(cellOf(st.binding, st.cellScope, st.cellFile, st.cellBlock, st.cellName, st.enclosingFunc));
             }
         }
 
@@ -266,17 +363,17 @@ namespace rp::cli {
                         if (!ptr.empty()) {
                             // 只释放自有拷贝缓冲：bytes(6)/tuple(7) 经 deepcopy 必为新缓冲；
                             // 字符串(5)仅自有（field2==1）时递减引用归零释放，字面量与共享别名不动
-                            const std::string v = loadFrom(ptr);
+                            const std::string v = dynGone<std::string>("loadFrom");
                             const std::string tg = fresh(), c6 = fresh(), c7 = fresh(), cor = fresh();
                             const std::string Lok = freshLabel(), Ldone = freshLabel();
-                            line(tg + " = extractvalue %rp.Value " + v + ", 0");
+                            dynGone<void>("dyn-line-emit");
                             line(c6 + " = icmp eq i64 " + tg + ", 6");
                             line(c7 + " = icmp eq i64 " + tg + ", 7");
                             line(cor + " = or i1 " + c6 + ", " + c7);
                             brIf(cor, Lok, Ldone);
                             block(Lok);
                             const std::string dp = fresh();
-                            line(dp + " = extractvalue %rp.Value " + v + ", 4");
+                            dynGone<void>("dyn-line-emit");
                             line("call void @free(ptr " + dp + ")");
                             br(Ldone);
                             block(Ldone);
@@ -312,7 +409,7 @@ namespace rp::cli {
                     if (s.expr >= 0 && collect(s.expr) && segs.size() >= 2) {
                         for (const int ei : segs) {
                             const std::string v = emitValue(ei);
-                            line("call void @rp.rt.writeval(%rp.Value " + v + ")");
+                            dynGone<void>("dyn-line-emit");
                         }
                         { const std::string nls = litSymFor(fileId, 't', litGlobalCtr++, "\n", false);
                           const std::string nlp = fresh();
@@ -321,8 +418,217 @@ namespace rp::cli {
                           line(nw + " = call i64 @write(i32 1, ptr " + nlp + ", i64 1)"); }
                         return;
                     }
-                    const std::string v = s.expr >= 0 ? emitValue(s.expr) : std::string(noneVal());
-                    line("call void @rp.rt.print(%rp.Value " + v + ")");
+                    if (s.expr >= 0 && singleTypeOf(s.expr) == "string") {
+                        // typed print(单静态 string): 指针取 %rp.Str 字段 0, 长度编译期已知直发（无栈无堆无其它存储）;
+                        // 换行以立即数 10 调 putchar, 不物化换行常量与临时格。
+                        const TVal tv = emitValueT(s.expr);
+                        if (!tv.lenVal.empty()) {
+                            const std::string pp = extractField("%rp.Str", tv.v, 0);
+                            line(fresh() + " = call i64 @write(i32 1, ptr " + pp + ", i64 " + tv.lenVal + ")");
+                            line(fresh() + " = call i32 @putchar(i32 10)");
+                            return;
+                        }
+                    }
+                    if (s.expr >= 0) {
+                        // typed print(编译期已知整数): 整数字面量或常量格名 → 十进制文本逐字符 putchar 立即数直发（零存储, 等价 print <字面量>）;
+                        // 运行时整数值（非常量）不在此列，仍走下方崩溃桩待后续逐例重写。
+                        std::string dec;
+                        const Expr& pe = pf->exprs[(size_t)s.expr];
+                        if (pe.kind == ExprKind::Literal && pe.basicKind == BasicKind::Int) dec = pe.intText;
+                        else if (pe.kind == ExprKind::Name) {
+                            const std::string ptr = addrOfName(pe);
+                            if (!ptr.empty() && ptr[0] == '@') {
+                                computeKinds();
+                                const auto cit = constCellBySym.find(stripCopySuffix(ptr.substr(1)));
+                                if (cit != constCellBySym.end() && cit->second.bk == BasicKind::Int) dec = cit->second.intText;
+                                if (dec.empty()) {
+                                    const auto fit = ssaForwardBySym.find(stripCopySuffix(ptr.substr(1)));
+                                    if (fit != ssaForwardBySym.end() && fit->second.ty == "i64" &&
+                                        fit->second.modBound >= 1 && fit->second.modBound <= 10) {
+                                        // 运行期小整数直写：值已界归约 <10，截 i32 加 '0' 经 putchar 直写输出缓冲（零中间拷贝）
+                                        const std::string t32 = fresh();
+                                        line(t32 + " = trunc i64 " + fit->second.v + " to i32");
+                                        const std::string dc = fresh();
+                                        line(dc + " = add i32 " + t32 + ", 48");
+                                        line(fresh() + " = call i32 @putchar(i32 " + dc + ")");
+                                        line(fresh() + " = call i32 @putchar(i32 10)");
+                                        return;
+                                    }
+                                }
+                            }
+                        }
+                        if (!dec.empty()) {
+                            for (const char ch : dec)
+                                line(fresh() + " = call i32 @putchar(i32 " + std::to_string((unsigned char)ch) + ")");
+                            line(fresh() + " = call i32 @putchar(i32 10)");
+                            return;
+                        }
+                    }
+                    if (s.expr >= 0) {
+                        // typed print(寄存器 tag 变量): tag 寄存器(值选项码, ≤2bit)直入 LLVM switch 分派——
+                        // 字符串选项直打字面量池(池文本即值, 无载荷寄存器)、整数选项立即数逐字符直打、none 打系统常量; 零静态存储
+                        const Expr& pe3 = pf->exprs[(size_t)s.expr];
+                        if (pe3.kind == ExprKind::Name) {
+                            const std::string tptr = addrOfName(pe3);
+                            if (!tptr.empty() && tptr[0] == '@') {
+                                computeKinds();
+                                const std::string tkey = stripCopySuffix(tptr.substr(1));
+                                const auto toit = regTagOptions.find(tkey);
+                                if (toit != regTagOptions.end() && regTagBySym.count(tkey)) {
+                                    const auto& opts = toit->second;
+                                    const std::string tagv = regTagBySym[tkey];
+                                    const std::string Ljoin = freshLabel(), Ldef = freshLabel();
+                                    std::vector<std::string> optL(opts.size());
+                                    for (auto& x : optL) x = freshLabel();
+                                    line("switch i64 " + tagv + ", label %" + Ldef + " [");
+                                    for (size_t oi = 0; oi < opts.size(); ++oi)
+                                        line("i64 " + std::to_string(oi) + ", label %" + optL[oi]);
+                                    line("]");
+                                    for (size_t oi = 0; oi < opts.size(); ++oi) {
+                                        block(optL[oi]);
+                                        const auto& op = opts[oi];
+                                        if (op.kind == 1) {
+                                            const std::string sym = litSymFor(fileId, 't', 0, op.text, false);
+                                            const std::string gp = fresh();
+                                            line(gp + " = getelementptr inbounds [" + std::to_string(op.text.size()) +
+                                                 " x i8], ptr @" + sym + ", i64 0, i64 0");
+                                            line(fresh() + " = call i64 @write(i32 1, ptr " + gp + ", i64 " +
+                                                 std::to_string(op.text.size()) + ")");
+                                        } else if (op.kind == 2) {
+                                            for (const char ch : op.text)
+                                                line(fresh() + " = call i32 @putchar(i32 " +
+                                                     std::to_string((unsigned char)ch) + ")");
+                                        } else {
+                                            const std::string ngp = fresh();
+                                            line(ngp + " = getelementptr inbounds [4 x i8], ptr @.rp.s.none, i64 0, i64 0");
+                                            line(fresh() + " = call i64 @write(i32 1, ptr " + ngp + ", i64 4)");
+                                        }
+                                        br(Ljoin);
+                                    }
+                                    block(Ldef);
+                                    { const std::string ngp = fresh();
+                                      line(ngp + " = getelementptr inbounds [4 x i8], ptr @.rp.s.none, i64 0, i64 0");
+                                      line(fresh() + " = call i64 @write(i32 1, ptr " + ngp + ", i64 4)"); }
+                                    br(Ljoin);
+                                    block(Ljoin);
+                                    line(fresh() + " = call i32 @putchar(i32 10)");
+                                    line(fresh() + " = call i32 @fflush(ptr null)");  // write 直发与 putchar 缓冲保序（零存储）
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                    if (s.expr >= 0) {
+                        // typed print(紧凑并集格 none/string/int-64): 读尾随 1B tag 分派——成员码 5(string) 直打 payload(零填充扫描定长)、3(int) 载 payload i64 十进制直打、其余(none)打系统常量 "none"; 直打无堆无拷贝
+                        const Expr& pe2 = pf->exprs[(size_t)s.expr];
+                        if (pe2.kind == ExprKind::Name) {
+                            const std::string uptr = addrOfName(pe2);
+                            if (!uptr.empty() && uptr[0] == '@') {
+                                computeKinds();
+                                const std::string ukey = stripCopySuffix(uptr.substr(1));
+                                const auto uit = cellInfoBySym.find(ukey);
+                                if (uit != cellInfoBySym.end() && uit->second.kind == CellKind::UnionCompact &&
+                                    !constCellBySym.count(ukey) && !ssaForwardBySym.count(ukey)) {
+                                    bool onlyNS = true, hasS = false, hasN = false, hasI = false;
+                                    { std::string rest = uit->second.unionTypes;
+                                      while (!rest.empty()) {
+                                          const size_t cp = rest.find(',');
+                                          const std::string m = cp == std::string::npos ? rest : rest.substr(0, cp);
+                                          if (m == "string") hasS = true;
+                                          else if (m == "none") hasN = true;
+                                          else if (m == "int-64") hasI = true;  // payload 8B i64 成员: tag 码 3
+                                          else onlyNS = false;
+                                          if (cp == std::string::npos) break;
+                                          rest = rest.substr(cp + 1);
+                                      } }
+                                    if (onlyNS && hasS && hasN) {
+                                        const long long payload = uit->second.inlineLen;
+                                        const std::string tagp = fresh();
+                                        line(tagp + " = getelementptr inbounds i8, ptr " + uptr + ", i64 " + std::to_string(payload));
+                                        const std::string tagb = fresh();
+                                        line(tagb + " = load i8, ptr " + tagp);
+                                        const std::string isStr = fresh();
+                                        line(isStr + " = icmp eq i8 " + tagb + ", 5");
+                                        const std::string Lstr = freshLabel(), Lnone = freshLabel(), Ljoin = freshLabel();
+                                        const std::string Ltest = freshLabel(), Lint = freshLabel();
+                                        if (hasI) {
+                                            brIf(isStr, Lstr, Ltest);
+                                            block(Ltest);
+                                            const std::string isInt = fresh();
+                                            line(isInt + " = icmp eq i8 " + tagb + ", 3");
+                                            brIf(isInt, Lint, Lnone);
+                                        } else brIf(isStr, Lstr, Lnone);
+                                        block(Lstr);
+                                        const std::string gp = fresh();
+                                        line(gp + " = getelementptr inbounds i8, ptr " + uptr + ", i64 0");
+                                        const auto cl = cellLen.find(uptr);
+                                        const std::string slen = cl != cellLen.end() ? std::to_string(cl->second) : inlineScanLen(gp, payload);
+                                        line(fresh() + " = call i64 @write(i32 1, ptr " + gp + ", i64 " + slen + ")");
+                                        br(Ljoin);
+                                        if (hasI) {
+                                            block(Lint);
+                                            // 整数成员(tag 3): payload i64 十进制直打——寄存器除数循环(先定最高位十进制倍数再逐位取商), 无栈、无缓冲、无堆; 负数先打 '-'
+                                            const std::string iv = fresh();
+                                            line(iv + " = load i64, ptr " + uptr);
+                                            const std::string nv0 = fresh();
+                                            line(nv0 + " = sub i64 0, " + iv);
+                                            const std::string isNeg = fresh();
+                                            line(isNeg + " = icmp slt i64 " + iv + ", 0");
+                                            const std::string uv = fresh();
+                                            line(uv + " = select i1 " + isNeg + ", i64 " + nv0 + ", i64 " + iv);
+                                            const std::string Lminus = freshLabel(), Lpos = freshLabel();
+                                            brIf(isNeg, Lminus, Lpos);
+                                            block(Lminus);
+                                            line(fresh() + " = call i32 @putchar(i32 45)");
+                                            br(Lpos);
+                                            block(Lpos);
+                                            const std::string Lgrow = freshLabel(), LgrowB = freshLabel(), Ldig0 = freshLabel();
+                                            const std::string Ldig = freshLabel(), LdigB = freshLabel();
+                                            br(Lgrow);
+                                            block(Lgrow);
+                                            const std::string dd = fresh(), dn = fresh(), dle = fresh();
+                                            line(dd + " = phi i64 [ 1, %" + Lpos + " ], [ " + dn + ", %" + LgrowB + " ]");
+                                            line(dn + " = mul i64 " + dd + ", 10");
+                                            line(dle + " = icmp ule i64 " + dn + ", " + uv);
+                                            brIf(dle, LgrowB, Ldig0);
+                                            block(LgrowB);
+                                            br(Lgrow);
+                                            block(Ldig0);
+                                            const std::string d0 = fresh();
+                                            line(d0 + " = phi i64 [ " + dd + ", %" + Lgrow + " ]");
+                                            br(Ldig);
+                                            const std::string remN = fresh(), dnextN = fresh();
+                                            block(Ldig);
+                                            const std::string duv = fresh(), dcur = fresh();
+                                            line(duv + " = phi i64 [ " + uv + ", %" + Ldig0 + " ], [ " + remN + ", %" + LdigB + " ]");
+                                            line(dcur + " = phi i64 [ " + d0 + ", %" + Ldig0 + " ], [ " + dnextN + ", %" + LdigB + " ]");
+                                            const std::string qq = fresh(), ch = fresh(), ch32 = fresh();
+                                            line(qq + " = udiv i64 " + duv + ", " + dcur);
+                                            line(ch + " = add i64 " + qq + ", 48");
+                                            line(ch32 + " = trunc i64 " + ch + " to i32");
+                                            line(fresh() + " = call i32 @putchar(i32 " + ch32 + ")");
+                                            line(remN + " = urem i64 " + duv + ", " + dcur);
+                                            line(dnextN + " = udiv i64 " + dcur + ", 10");
+                                            const std::string nz = fresh();
+                                            line(nz + " = icmp ne i64 " + dnextN + ", 0");
+                                            brIf(nz, LdigB, Ljoin);
+                                            block(LdigB);
+                                            br(Ldig);
+                                        }
+                                        block(Lnone);
+                                        const std::string ngp = fresh();
+                                        line(ngp + " = getelementptr inbounds [4 x i8], ptr @.rp.s.none, i64 0, i64 0");
+                                        line(fresh() + " = call i64 @write(i32 1, ptr " + ngp + ", i64 4)");
+                                        br(Ljoin);
+                                        block(Ljoin);
+                                        line(fresh() + " = call i32 @putchar(i32 10)");
+                                        return;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    dynGone<void>("print-dyn");  // 极严重(已删路径): 其余静态类型打印原走通用值盒, 已删, 待 typed 重写
                     return;
                 }
                 case StmtKind::DestructureStmt: emitDestructure(s); return;
@@ -348,8 +654,8 @@ namespace rp::cli {
                         if (oi < s.destructureNames.size() && i < ptrs.size() && !ptrs[i].empty()) {
                             std::string dv;
                             if (oi < lastCallOutInfos.size() && lastCallOutInfos[oi].native())
-                                dv = packToDyn(loadTyped(ptrs[i], lastCallOutInfos[oi]), false);
-                            else dv = loadFrom(ptrs[i]);
+                                dv = dynGone<std::string>("packToDyn");
+                            else dv = dynGone<std::string>("loadFrom");
                             storeToExpr(s.destructureNames[oi], dv);
                         }
                         ++oi;
@@ -359,8 +665,7 @@ namespace rp::cli {
             }
             const std::string v = emitValue(s.expr);
             for (size_t i = 0; i < s.destructureNames.size(); ++i) {
-                const std::string ev = callRt("index", "%rp.Value " + v + ", %rp.Value " +
-                    intConstText(std::to_string(i)));
+                const std::string ev = dynGone<std::string>("callRt");
                 storeToExpr(s.destructureNames[i], ev);
             }
         }
@@ -396,7 +701,7 @@ namespace rp::cli {
         // 循环体入口事实失效：只失效体内被写格（回边携带），写集外格的 cellLen/cellProv 跨轮保留；
         // 体内出现调用/解构等不可判形态时整批清空（保守旧口径）。
         void Emitter::clearLoopCarriedFacts(int begin, int end) {
-            if (!pf || begin < 0 || end <= begin) { cellProv.clear(); cellLen.clear(); return; }
+            if (!pf || begin < 0 || end <= begin) { cellProv.clear(); cellLen.clear(); unionFreshZero.clear(); return; }
             std::unordered_set<std::string> written;
             bool blanket = false;
             std::unordered_set<int> seen;
@@ -427,8 +732,8 @@ namespace rp::cli {
                     for (int ai : e.args) stack.push_back(ai);
                 }
             }
-            if (blanket) { cellProv.clear(); cellLen.clear(); return; }
-            for (const auto& ptr : written) { cellProv.erase(ptr); cellLen.erase(ptr); }
+            if (blanket) { cellProv.clear(); cellLen.clear(); unionFreshZero.clear(); return; }
+            for (const auto& ptr : written) { cellProv.erase(ptr); cellLen.erase(ptr); unionFreshZero.erase(ptr); }
         }
 
         void Emitter::emitWhile(const Stmt& s) {
@@ -472,13 +777,13 @@ namespace rp::cli {
             }
             if (varPtr.empty()) {
                 varPtr = fresh();
-                line(varPtr + " = alloca %rp.Value");
+                dynGone<void>("dyn-line-emit");
                 storeTo(varPtr, noneVal());
             }
             const std::string rcur = fresh(), rstart = fresh(), rend = fresh();
-            line(rcur + " = alloca %rp.Value");
-            line(rstart + " = alloca %rp.Value");
-            line(rend + " = alloca %rp.Value");
+            dynGone<void>("dyn-line-emit");
+            dynGone<void>("dyn-line-emit");
+            dynGone<void>("dyn-line-emit");
             const std::string Lexit = freshLabel();
             const int nseg = (int)std::min(s.rangeDirs.size(), ends.size() > 0 ? ends.size() - 1 : 0);
             for (int si = 0; si < nseg; ++si) {
@@ -495,17 +800,17 @@ namespace rp::cli {
                 storeTo(rend, segEnd, true, -1, true);
                 br(Lhead);
                 block(Lhead);
-                const std::string cur = loadFrom(rcur);
-                const std::string st0 = loadFrom(rstart);
-                const std::string en0 = loadFrom(rend);
+                const std::string cur = dynGone<std::string>("loadFrom");
+                const std::string st0 = dynGone<std::string>("loadFrom");
+                const std::string en0 = dynGone<std::string>("loadFrom");
                 const std::string up = fresh();
-                line(up + " = call i1 @rp.rt.cmp(i64 2, %rp.Value " + st0 + ", %rp.Value " + en0 + ")");
+                dynGone<void>("dyn-line-emit");
                 const std::string dn = fresh();
-                line(dn + " = call i1 @rp.rt.cmp(i64 3, %rp.Value " + st0 + ", %rp.Value " + en0 + ")");
+                dynGone<void>("dyn-line-emit");
                 const std::string cl = fresh();
-                line(cl + " = call i1 @rp.rt.cmp(i64 2, %rp.Value " + cur + ", %rp.Value " + en0 + ")");
+                dynGone<void>("dyn-line-emit");
                 const std::string cg = fresh();
-                line(cg + " = call i1 @rp.rt.cmp(i64 3, %rp.Value " + cur + ", %rp.Value " + en0 + ")");
+                dynGone<void>("dyn-line-emit");
                 const std::string t1 = fresh();
                 line(t1 + " = and i1 " + up + ", " + cl);
                 const std::string t2 = fresh();
@@ -523,10 +828,10 @@ namespace rp::cli {
                 }
                 brIf(up, Linc, Ldec);
                 block(Linc);
-                storeTo(rcur, binopCall(0, cur, intConstText("1")), true, -1, true);
+                storeTo(rcur, binopCall(0, cur, dynGone<std::string>("intConstText")), true, -1, true);
                 br(Lhead);
                 block(Ldec);
-                storeTo(rcur, binopCall(1, cur, intConstText("1")), true, -1, true);
+                storeTo(rcur, binopCall(1, cur, dynGone<std::string>("intConstText")), true, -1, true);
                 br(Lhead);
                 block(Lnext);
             }
@@ -537,6 +842,103 @@ namespace rp::cli {
         void Emitter::emitSwitch(const Stmt& s) {
             const int nc = (int)s.cases.size();
             if (nc == 0) return;
+            {   // typed switch(整型操作数寄存器直发): 操作数与各 case 字面量均为单类型 int-64 时,
+                // 操作数 SSA 寄存器直入 LLVM switch 分派(操作数变量零存储: SSA 直传读点代入寄存器值),
+                // case 体与事实汇合纪律同旧路径; 重复常量回退 typed icmp 测试链。
+                bool elig = s.expr >= 0 && singleTypeOf(s.expr) == "int-64";
+                if (elig) {
+                    for (const auto& sc : s.cases) {
+                        if (sc.exprs.size() != 1 || sc.exprs[0] < 0 || sc.exprs[0] >= (int)pf->exprs.size()) { elig = false; break; }
+                        const Expr& ce = pf->exprs[(size_t)sc.exprs[0]];
+                        if (ce.kind != ExprKind::Literal || ce.basicKind != BasicKind::Int ||
+                            singleTypeOf(sc.exprs[0]) != "int-64") { elig = false; break; }
+                    }
+                }
+                if (elig) {
+                    const TVal ovT = emitValueT(s.expr);
+                    std::vector<std::string> cvText;
+                    bool cstOk = ovT.ty == "i64" && !ovT.isDyn();
+                    if (cstOk) {
+                        for (const auto& sc : s.cases) {
+                            const TVal cv = emitValueT(sc.exprs[0]);
+                            if (cv.ty != "i64" || cv.isDyn() || cv.v.empty() || cv.v[0] == '%' ||
+                                cv.v.find(' ') != std::string::npos) { cstOk = false; break; }
+                            cvText.push_back(cv.v);
+                        }
+                    }
+                    if (cstOk) {
+                        std::vector<std::string> bodyL((size_t)nc);
+                        for (auto& x : bodyL) x = freshLabel();
+                        const std::string Lend = freshLabel();
+                        const CellFacts snapPre = snapFacts();
+                        CellFacts mergedFacts = snapPre;
+                        const std::string Lpre = curBlock;  // 分派指令所在块（无匹配边的 phi 前驱）
+                        const auto savedTag = regTagBySym;
+                        std::vector<std::unordered_map<std::string, std::string>> bodyEndTags;
+                        bool hasFall = false;
+                        for (const auto& sc : s.cases) if (sc.fallthrough) hasFall = true;
+                        std::string Lnomatch = Lpre;
+                        std::set<std::string> seenC;
+                        bool uniq = true;
+                        for (const auto& v : cvText) if (!seenC.insert(v).second) uniq = false;
+                        if (uniq) {
+                            line("switch i64 " + ovT.v + ", label %" + Lend + " [");
+                            for (int ci = 0; ci < nc; ++ci)
+                                line("i64 " + cvText[(size_t)ci] + ", label %" + bodyL[(size_t)ci]);
+                            line("]");
+                        } else {
+                            std::vector<std::string> testL((size_t)nc + 1);
+                            for (auto& x : testL) x = freshLabel();
+                            br(testL[0]);
+                            for (int ci = 0; ci < nc; ++ci) {
+                                block(testL[(size_t)ci]);
+                                const std::string cm = fresh();
+                                line(cm + " = icmp eq i64 " + ovT.v + ", " + cvText[(size_t)ci]);
+                                brIf(cm, bodyL[(size_t)ci], testL[(size_t)ci + 1]);
+                            }
+                            block(testL[(size_t)nc]);
+                            Lnomatch = testL[(size_t)nc];
+                            br(Lend);
+                        }
+                        for (int ci = 0; ci < nc; ++ci) {
+                            block(bodyL[(size_t)ci]);
+                            restoreFacts(snapPre);
+                            regTagBySym = savedTag;
+                            emitStmtRange(s.cases[(size_t)ci].begin, s.cases[(size_t)ci].end);
+                            bodyEndTags.push_back(regTagBySym);
+                            mergedFacts = mergeFacts(mergedFacts, snapFacts());
+                            if (s.cases[(size_t)ci].fallthrough && ci + 1 < nc) br(bodyL[(size_t)ci + 1]);
+                            else br(Lend);
+                        }
+                        block(Lend);
+                        if (!hasFall) {
+                            // 寄存器 tag 汇合：tag 寄存器在汇合块 phi（前驱 = 无匹配边 + 各 case 体；同值常量天然折叠）
+                            std::set<std::string> allKeys;
+                            for (const auto& kv : savedTag) allKeys.insert(kv.first);
+                            for (const auto& bm : bodyEndTags) for (const auto& kv : bm) allKeys.insert(kv.first);
+                            for (const std::string& k : allKeys) {
+                                const std::string preV = savedTag.count(k) ? savedTag.at(k) : "0";
+                                bool diff = false;
+                                for (const auto& bm : bodyEndTags) {
+                                    const std::string bv = bm.count(k) ? bm.at(k) : preV;
+                                    if (bv != preV) diff = true;
+                                }
+                                if (!diff) { regTagBySym[k] = preV; continue; }
+                                const std::string ph = fresh();
+                                std::string inc = "[ " + preV + ", %" + Lnomatch + " ]";
+                                for (size_t ci2 = 0; ci2 < bodyEndTags.size(); ++ci2) {
+                                    const std::string bv = bodyEndTags[ci2].count(k) ? bodyEndTags[ci2].at(k) : preV;
+                                    inc += ", [ " + bv + ", %" + bodyL[ci2] + " ]";
+                                }
+                                line(ph + " = phi i64 " + inc);
+                                regTagBySym[k] = ph;
+                            }
+                        } else regTagBySym = savedTag;
+                        restoreFacts(mergedFacts);
+                        return;
+                    }
+                }
+            }
             const std::string ov = s.expr >= 0 ? emitValue(s.expr) : std::string(noneVal());
             std::vector<std::string> bodyL((size_t)nc), testL((size_t)nc + 1);
             for (auto& x : bodyL) x = freshLabel();
@@ -562,7 +964,7 @@ namespace rp::cli {
                     for (const int ei : sc.exprs) {
                         const std::string cv = emitValue(ei);
                         const std::string t = fresh();
-                        line(t + " = call i1 @rp.rt.cmp(i64 0, %rp.Value " + ov + ", %rp.Value " + cv + ")");
+                        dynGone<void>("dyn-line-emit");
                         if (match.empty()) match = t;
                         else {
                             const std::string na = fresh();
@@ -586,6 +988,74 @@ namespace rp::cli {
             }
             block(Lend);
             restoreFacts(mergedFacts);
+        }
+
+        int Emitter::regTagPrintRun(int i, int e, std::string& keyOut) {
+            const auto keyOfPrint = [&](int si) -> std::string {
+                const Stmt& st = pf->stmts[(size_t)si];
+                if (st.kind != StmtKind::PrintStmt || st.expr < 0 || st.expr >= (int)pf->exprs.size()) return "";
+                const Expr& pe = pf->exprs[(size_t)st.expr];
+                if (pe.kind != ExprKind::Name) return "";
+                const std::string ptr = addrOfName(pe);
+                if (ptr.empty() || ptr[0] != '@') return "";
+                const std::string key = stripCopySuffix(ptr.substr(1));
+                if (!regTagOptions.count(key) || !regTagBySym.count(key)) return "";
+                return key;
+            };
+            const std::string k0 = keyOfPrint(i);
+            if (k0.empty()) return 0;
+            int run = 1;
+            for (int j = i + 1; j < e && j < (int)pf->stmts.size(); ++j) {
+                if (rp::modules::stmtSpanEnd(pf->stmts, j) != j + 1) break;  // 仅单语句跨度的直属 PrintStmt 可连折
+                if (keyOfPrint(j) != k0) break;
+                ++run;
+            }
+            if (run < 2) return 0;
+            keyOut = k0;
+            return run;
+        }
+
+        void Emitter::emitPrintRegTagRun(const std::string& key, int count) {
+            // 寄存器 tag 连打分派（与 PrintStmt 单次分派同形）：tag 只判一次，各选项块内值连打 count 遍（每遍带换行）
+            const auto& opts = regTagOptions[key];
+            const std::string tagv = regTagBySym[key];
+            const std::string Ljoin = freshLabel(), Ldef = freshLabel();
+            std::vector<std::string> optL(opts.size());
+            for (auto& x : optL) x = freshLabel();
+            line("switch i64 " + tagv + ", label %" + Ldef + " [");
+            for (size_t oi = 0; oi < opts.size(); ++oi)
+                line("i64 " + std::to_string(oi) + ", label %" + optL[oi]);
+            line("]");
+            const auto emitOnce = [&](const RegTagOption& op) {
+                if (op.kind == 1) {
+                    const std::string sym = litSymFor(fileId, 't', 0, op.text, false);
+                    const std::string gp = fresh();
+                    line(gp + " = getelementptr inbounds [" + std::to_string(op.text.size()) +
+                         " x i8], ptr @" + sym + ", i64 0, i64 0");
+                    line(fresh() + " = call i64 @write(i32 1, ptr " + gp + ", i64 " +
+                         std::to_string(op.text.size()) + ")");
+                } else if (op.kind == 2) {
+                    for (const char ch : op.text)
+                        line(fresh() + " = call i32 @putchar(i32 " +
+                             std::to_string((unsigned char)ch) + ")");
+                } else {
+                    const std::string ngp = fresh();
+                    line(ngp + " = getelementptr inbounds [4 x i8], ptr @.rp.s.none, i64 0, i64 0");
+                    line(fresh() + " = call i64 @write(i32 1, ptr " + ngp + ", i64 4)");
+                }
+                line(fresh() + " = call i32 @putchar(i32 10)");
+                line(fresh() + " = call i32 @fflush(ptr null)");  // 每遍换行后刷新：write 与 putchar 交错保序
+            };
+            for (size_t oi = 0; oi < opts.size(); ++oi) {
+                block(optL[oi]);
+                for (int k = 0; k < count; ++k) emitOnce(opts[oi]);
+                br(Ljoin);
+            }
+            block(Ldef);
+            { const RegTagOption noneOpt{0, ""};
+              for (int k = 0; k < count; ++k) emitOnce(noneOpt); }
+            br(Ljoin);
+            block(Ljoin);
         }
 
     }  // namespace detail
