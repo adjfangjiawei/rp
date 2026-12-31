@@ -128,6 +128,164 @@ namespace rp::cli {
             em.setupPrivSlots(encFunc, fn);
         }
 
+        void collectCovered(const ParsedFile& pf, std::vector<char>& coveredStmt,
+                            std::unordered_set<int>& coveredVars, std::unordered_set<int>& coveredCalls) {
+            const auto coverRange = [&](int b, int e) {
+                if (b < 0) return;
+                for (int i = b; i < e && i < (int)coveredStmt.size(); ++i) coveredStmt[(size_t)i] = 1;
+            };
+            for (const Stmt& s : pf.stmts) {
+                coverRange(s.initBegin, s.initEnd);
+                coverRange(s.thenBegin, s.thenEnd);
+                coverRange(s.elseBegin, s.elseEnd);
+                for (const SwitchCase& c : s.cases) coverRange(c.begin, c.end);
+                if ((s.kind == StmtKind::VarDeclStmt || s.kind == StmtKind::UniqueStmt) && s.varIndex >= 0)
+                    coveredVars.insert(s.varIndex);
+            }
+            for (const Expr& e : pf.exprs)
+                if (e.callSite >= 0) coveredCalls.insert(e.callSite);
+        }
+
+        void moduleTopFlags(const ParsedFile& pf, const std::vector<char>& coveredStmt,
+                            bool& hasTopCall, bool& hasTopVar, bool& hasTopStmt) {
+            for (const CallSite& call : pf.calls)
+                if (call.enclosingFunc < 0 && call.targetFunc >= 0) hasTopCall = true;
+            for (const VarStmt& var : pf.variables)
+                if (var.enclosingFunc < 0 && var.binding != VarBinding::Unresolved &&
+                    (var.form != VarForm::ImportBind ||
+                     (var.valueKind != VarValueKind::NoneLit && var.binding == VarBinding::BlockGlobal))) { hasTopVar = true; break; }
+            for (size_t i = 0; i < pf.stmts.size(); ++i)
+                if (pf.stmts[i].enclosingFunc < 0 && !coveredStmt[i]) { hasTopStmt = true; break; }
+        }
+
+        void moduleNoteSlots(Emitter& em, const ParsedFile& pf) {
+            const auto noteSlot = [&](int enc, int slot) {
+                if (slot < 0) return;
+                int& m = em.slotMaxByEnc[enc + 1];
+                if (slot + 1 > m) m = slot + 1;
+            };
+            for (const VarStmt& vs : pf.variables)
+                if (vs.ownerFunc < 0 || vs.ownerFunc == vs.enclosingFunc) noteSlot(vs.enclosingFunc, vs.slot);
+            for (const Expr& e : pf.exprs)
+                if (isLocalish(e.bindKind) && (e.bindOwnerFunc < 0 || e.bindOwnerFunc == e.encFunc)) noteSlot(e.encFunc, e.bindParam);
+            for (int fi = 0; fi < (int)pf.functions.size(); ++fi)
+                noteSlot(fi, (int)pf.functions[(size_t)fi].params.size() - 1);
+        }
+
+        void emitLegacyCall(Emitter& em, const rp::modules::System& system, const CallSite& call) {
+            if (call.exprIndex >= 0) { (void)em.emitValue(call.exprIndex); return; }
+            if (call.targetFunc < 0 || call.targetFile < 0) return;
+            const std::string sym = em.symOf(call.targetFile, call.targetFunc);
+            em.ensureFnDeclare(sym, functionAt(system, call.targetFile, call.targetFunc));
+            std::string args;
+            const long long tkey = ((long long)call.targetFile << 32) | (unsigned int)call.targetFunc;
+            const auto cit = em.capturesByKey.find(tkey);
+            if (cit != em.capturesByKey.end())
+                for (const auto& ci : cit->second) {
+                    if (!args.empty()) args += ", ";
+                    args += "ptr " + em.captureArgOf(ci, 0);
+                }
+            em.line("call void @" + sym + "(" + args + ")");
+        }
+
+        void emitLegacyBody(Emitter& em, const rp::modules::System& system, const ParsedFile& pf, int fi,
+                            const std::vector<std::vector<int>>& callsByFunc, const std::vector<std::vector<int>>& varsByFunc,
+                            const std::unordered_set<int>& coveredVars, const std::unordered_set<int>& coveredCalls) {
+        }
+
+        void emitModuleFunctions(Emitter& em, const rp::modules::System& system, const ParsedFile& pf,
+                                 const std::vector<std::vector<int>>& callsByFunc, const std::vector<std::vector<int>>& varsByFunc,
+                                 const std::unordered_set<int>& coveredVars, const std::unordered_set<int>& coveredCalls) {
+            for (int fi = 0; fi < (int)pf.functions.size(); ++fi) {
+                const FunctionDecl& fn = pf.functions[(size_t)fi];
+                const char* linkage = fn.parentFunc >= 0 ? "define internal void @" : (fn.exported ? "define void @" : "define hidden void @");
+                const long long fsigKey = ((long long)pf.fileId << 32) | (unsigned int)fi;
+                const bool nativeAbi = em.sigIsNativeAbi(fsigKey, fn);
+                const auto fsigIt = em.fnSigByKey.find(fsigKey);
+                std::string sig;
+                for (size_t pi = 0; pi < fn.params.size(); ++pi) {
+                    if (pi) sig += ", ";
+                    if (!fn.params[pi].output && fsigIt != em.fnSigByKey.end() &&
+                        pi < fsigIt->second.inAlias.size() && fsigIt->second.inAlias[pi])
+                        sig += "ptr %a" + std::to_string(pi);
+                    else if (nativeAbi) {
+                        const Emitter::CellInfo ci = em.sigInfoOf(fsigKey, fn.params[pi].output, (int)pi);
+                        const std::string ty = em.tyForInfo(ci);
+                        sig += fn.params[pi].output ? ty + "* %a" + std::to_string(pi) : ty + " %a" + std::to_string(pi);
+                    } else sig += fn.params[pi].output ? "ptr %a" + std::to_string(pi) : "%rp.Value %a" + std::to_string(pi);
+                }
+                for (const auto& ci : em.capturesByKey[fsigKey]) {
+                    if (!sig.empty()) sig += ", ";
+                    sig += "ptr %c" + std::to_string(ci.owner) + "_" + std::to_string(ci.slot);
+                }
+                em.ir += linkage;
+                em.ir += em.symOf(pf.fileId, fi);
+                em.ir += "(" + sig + ") {\nentry:\n";
+                beginFunc(em, fi, &fn);
+                if (fn.bodyBegin >= 0) em.emitStmtRange(fn.bodyBegin, fn.bodyEnd);
+                else emitLegacyBody(em, system, pf, fi, callsByFunc, varsByFunc, coveredVars, coveredCalls);
+                if (!em.retLabel.empty()) {
+                    em.line("br label %" + em.retLabel);
+                    em.ir += em.retLabel + ":\n";
+                }
+                em.finishScr();
+                em.ir += "  ret void\n}\n";
+            }
+        }
+
+        void emitModuleTopInit(Emitter& em, const rp::modules::System& system, const ParsedFile& pf,
+                               const std::vector<char>& coveredStmt,
+                               const std::unordered_set<int>& coveredVars, const std::unordered_set<int>& coveredCalls) {
+                const std::string initSym = "rpInit$" + escapeSymbol(pf.stem) + "$h" + pathTag(pf.path);
+                const auto keyOf = [&](int blockId) {
+                    const auto it = pf.blockPrios.find(blockId);
+                    return it == pf.blockPrios.end() ? 1e100 : it->second;
+                };
+                struct TopEv { double prio; int line; int col; int kind; int idx; int seq; };
+                std::vector<TopEv> events;
+                int seq = 0;
+                for (int ci = 0; ci < (int)pf.calls.size(); ++ci) {
+                    const CallSite& call = pf.calls[(size_t)ci];
+                    if (call.enclosingFunc >= 0 || coveredCalls.count(ci)) continue;
+                    if (call.targetFunc < 0 && call.exprIndex < 0) continue;
+                    events.push_back({keyOf(call.blockId), call.location.line, call.location.col, 1, ci, seq++});
+                }
+                for (int vi = 0; vi < (int)pf.variables.size(); ++vi) {
+                    const VarStmt& stmt = pf.variables[(size_t)vi];
+                    if (stmt.enclosingFunc >= 0 || stmt.binding == VarBinding::Unresolved ||
+                        coveredVars.count(vi)) continue;
+                    if (stmt.form == VarForm::ImportBind && stmt.binding != VarBinding::TrueGlobal &&
+                        !(stmt.valueKind != VarValueKind::NoneLit && stmt.binding == VarBinding::BlockGlobal)) continue;
+                    events.push_back({keyOf(stmt.blockId), stmt.location.line, stmt.location.col, 2, vi, seq++});
+                }
+                for (int si = 0; si < (int)pf.stmts.size(); ++si) {
+                    const Stmt& s = pf.stmts[(size_t)si];
+                    if (s.enclosingFunc >= 0 || coveredStmt[(size_t)si]) continue;
+                    events.push_back({keyOf(s.blockId), s.location.line, s.location.col, 0, si, seq++});
+                }
+                std::stable_sort(events.begin(), events.end(), [](const TopEv& a, const TopEv& b) {
+                    if (a.prio != b.prio) return a.prio < b.prio;
+                    if (a.line != b.line) return a.line < b.line;
+                    if (a.col != b.col) return a.col < b.col;
+                    return a.seq < b.seq;
+                });
+                em.ir += "define internal void @";
+                em.ir += initSym;
+                em.ir += "() {\nentry:\n";
+                beginFunc(em, -1, nullptr);
+                for (const TopEv& ev : events) {
+                    if (ev.kind == 0) em.emitStmt(pf.stmts[(size_t)ev.idx]);
+                    else if (ev.kind == 1) emitLegacyCall(em, system, pf.calls[(size_t)ev.idx]);
+                    else em.emitVarStmtByIndex(ev.idx);
+                }
+                em.finishScr();
+                em.ir += "  ret void\n}\n";
+                em.ir += "@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @";
+                em.ir += initSym;
+                em.ir += ", ptr null }]\n";
+        }
+
+
     }  // namespace detail
     using namespace detail;
 
@@ -145,30 +303,10 @@ namespace rp::cli {
         };
         const ParsedFile& pf = file.parsed;
         std::vector<char> coveredStmt(pf.stmts.size(), 0);
-        const auto coverRange = [&](int b, int e) {
-            if (b < 0) return;
-            for (int i = b; i < e && i < (int)coveredStmt.size(); ++i) coveredStmt[(size_t)i] = 1;
-        };
         std::unordered_set<int> coveredVars, coveredCalls;
-        for (const Stmt& s : pf.stmts) {
-            coverRange(s.initBegin, s.initEnd);
-            coverRange(s.thenBegin, s.thenEnd);
-            coverRange(s.elseBegin, s.elseEnd);
-            for (const SwitchCase& c : s.cases) coverRange(c.begin, c.end);
-            if ((s.kind == StmtKind::VarDeclStmt || s.kind == StmtKind::UniqueStmt) && s.varIndex >= 0)
-                coveredVars.insert(s.varIndex);
-        }
-        for (const Expr& e : pf.exprs)
-            if (e.callSite >= 0) coveredCalls.insert(e.callSite);
+        collectCovered(pf, coveredStmt, coveredVars, coveredCalls);
         bool hasTopCall = false, hasTopVar = false, hasTopStmt = false;
-        for (const CallSite& call : pf.calls)
-            if (call.enclosingFunc < 0 && call.targetFunc >= 0) hasTopCall = true;
-        for (const VarStmt& var : pf.variables)
-            if (var.enclosingFunc < 0 && var.binding != VarBinding::Unresolved &&
-                (var.form != VarForm::ImportBind ||
-                 (var.valueKind != VarValueKind::NoneLit && var.binding == VarBinding::BlockGlobal))) { hasTopVar = true; break; }
-        for (size_t i = 0; i < pf.stmts.size(); ++i)
-            if (pf.stmts[i].enclosingFunc < 0 && !coveredStmt[i]) { hasTopStmt = true; break; }
+        moduleTopFlags(pf, coveredStmt, hasTopCall, hasTopVar, hasTopStmt);
         if (pf.functions.empty() && !hasTopCall && !hasTopVar && !hasTopStmt) return "; rp 预编译模块\n";
 
         Emitter em;
@@ -178,17 +316,7 @@ namespace rp::cli {
         for (int fi = 0; fi < (int)pf.functions.size(); ++fi)
             em.ownSyms.insert(functionSymbol(system, pf.fileId, fi));
         em.computeKinds();
-        const auto noteSlot = [&](int enc, int slot) {
-            if (slot < 0) return;
-            int& m = em.slotMaxByEnc[enc + 1];
-            if (slot + 1 > m) m = slot + 1;
-        };
-        for (const VarStmt& vs : pf.variables)
-            if (vs.ownerFunc < 0 || vs.ownerFunc == vs.enclosingFunc) noteSlot(vs.enclosingFunc, vs.slot);
-        for (const Expr& e : pf.exprs)
-            if (isLocalish(e.bindKind) && (e.bindOwnerFunc < 0 || e.bindOwnerFunc == e.encFunc)) noteSlot(e.encFunc, e.bindParam);
-        for (int fi = 0; fi < (int)pf.functions.size(); ++fi)
-            noteSlot(fi, (int)pf.functions[(size_t)fi].params.size() - 1);
+        moduleNoteSlots(em, pf);
 
         std::vector<std::vector<int>> callsByFunc(pf.functions.size()), varsByFunc(pf.functions.size());
         for (int ci = 0; ci < (int)pf.calls.size(); ++ci) {
@@ -199,126 +327,9 @@ namespace rp::cli {
             const int enc = pf.variables[(size_t)vi].enclosingFunc;
             if (enc >= 0 && enc < (int)pf.functions.size()) varsByFunc[(size_t)enc].push_back(vi);
         }
-        const auto emitLegacyCall = [&](const CallSite& call) {
-            if (call.exprIndex >= 0) { (void)em.emitValue(call.exprIndex); return; }
-            if (call.targetFunc < 0 || call.targetFile < 0) return;
-            const std::string sym = em.symOf(call.targetFile, call.targetFunc);
-            em.ensureFnDeclare(sym, functionAt(system, call.targetFile, call.targetFunc));
-            std::string args;
-            const long long tkey = ((long long)call.targetFile << 32) | (unsigned int)call.targetFunc;
-            const auto cit = em.capturesByKey.find(tkey);
-            if (cit != em.capturesByKey.end())
-                for (const auto& ci : cit->second) {
-                    if (!args.empty()) args += ", ";
-                    args += "ptr " + em.captureArgOf(ci, 0);
-                }
-            em.line("call void @" + sym + "(" + args + ")");
-        };
-        const auto emitLegacyBody = [&](int fi) {
-            struct Ev { int line; int col; bool isCall; int idx; };
-            std::vector<Ev> events;
-            for (const int ci : callsByFunc[(size_t)fi]) {
-                if (coveredCalls.count(ci)) continue;
-                events.push_back({pf.calls[(size_t)ci].location.line, pf.calls[(size_t)ci].location.col, true, ci});
-            }
-            for (const int vi : varsByFunc[(size_t)fi]) {
-                if (coveredVars.count(vi)) continue;
-                events.push_back({pf.variables[(size_t)vi].location.line, pf.variables[(size_t)vi].location.col, false, vi});
-            }
-            std::stable_sort(events.begin(), events.end(), [](const Ev& a, const Ev& b) {
-                return a.line != b.line ? a.line < b.line : a.col < b.col;
-            });
-            for (const Ev& ev : events) {
-                if (ev.isCall) emitLegacyCall(pf.calls[(size_t)ev.idx]);
-                else em.emitVarStmtByIndex(ev.idx);
-            }
-        };
-
-        for (int fi = 0; fi < (int)pf.functions.size(); ++fi) {
-            const FunctionDecl& fn = pf.functions[(size_t)fi];
-            const char* linkage = fn.parentFunc >= 0 ? "define internal void @" : (fn.exported ? "define void @" : "define hidden void @");
-            const long long fsigKey = ((long long)pf.fileId << 32) | (unsigned int)fi;
-            const bool nativeAbi = em.sigIsNativeAbi(fsigKey, fn);
-            const auto fsigIt = em.fnSigByKey.find(fsigKey);
-            std::string sig;
-            for (size_t pi = 0; pi < fn.params.size(); ++pi) {
-                if (pi) sig += ", ";
-                if (!fn.params[pi].output && fsigIt != em.fnSigByKey.end() &&
-                    pi < fsigIt->second.inAlias.size() && fsigIt->second.inAlias[pi])
-                    sig += "ptr %a" + std::to_string(pi);
-                else if (nativeAbi) {
-                    const Emitter::CellInfo ci = em.sigInfoOf(fsigKey, fn.params[pi].output, (int)pi);
-                    const std::string ty = em.tyForInfo(ci);
-                    sig += fn.params[pi].output ? ty + "* %a" + std::to_string(pi) : ty + " %a" + std::to_string(pi);
-                } else sig += fn.params[pi].output ? "ptr %a" + std::to_string(pi) : "%rp.Value %a" + std::to_string(pi);
-            }
-            for (const auto& ci : em.capturesByKey[fsigKey]) {
-                if (!sig.empty()) sig += ", ";
-                sig += "ptr %c" + std::to_string(ci.owner) + "_" + std::to_string(ci.slot);
-            }
-            em.ir += linkage;
-            em.ir += em.symOf(pf.fileId, fi);
-            em.ir += "(" + sig + ") {\nentry:\n";
-            beginFunc(em, fi, &fn);
-            if (fn.bodyBegin >= 0) em.emitStmtRange(fn.bodyBegin, fn.bodyEnd);
-            else emitLegacyBody(fi);
-            if (!em.retLabel.empty()) {
-                em.line("br label %" + em.retLabel);
-                em.ir += em.retLabel + ":\n";
-            }
-            em.finishScr();
-            em.ir += "  ret void\n}\n";
-        }
-
-        if (hasTopCall || hasTopVar || hasTopStmt) {
-            const std::string initSym = "rpInit$" + escapeSymbol(pf.stem) + "$h" + pathTag(pf.path);
-            const auto keyOf = [&](int blockId) {
-                const auto it = pf.blockPrios.find(blockId);
-                return it == pf.blockPrios.end() ? 1e100 : it->second;
-            };
-            struct TopEv { double prio; int line; int col; int kind; int idx; int seq; };
-            std::vector<TopEv> events;
-            int seq = 0;
-            for (int ci = 0; ci < (int)pf.calls.size(); ++ci) {
-                const CallSite& call = pf.calls[(size_t)ci];
-                if (call.enclosingFunc >= 0 || coveredCalls.count(ci)) continue;
-                if (call.targetFunc < 0 && call.exprIndex < 0) continue;
-                events.push_back({keyOf(call.blockId), call.location.line, call.location.col, 1, ci, seq++});
-            }
-            for (int vi = 0; vi < (int)pf.variables.size(); ++vi) {
-                const VarStmt& stmt = pf.variables[(size_t)vi];
-                if (stmt.enclosingFunc >= 0 || stmt.binding == VarBinding::Unresolved ||
-                    coveredVars.count(vi)) continue;
-                if (stmt.form == VarForm::ImportBind && stmt.binding != VarBinding::TrueGlobal &&
-                    !(stmt.valueKind != VarValueKind::NoneLit && stmt.binding == VarBinding::BlockGlobal)) continue;
-                events.push_back({keyOf(stmt.blockId), stmt.location.line, stmt.location.col, 2, vi, seq++});
-            }
-            for (int si = 0; si < (int)pf.stmts.size(); ++si) {
-                const Stmt& s = pf.stmts[(size_t)si];
-                if (s.enclosingFunc >= 0 || coveredStmt[(size_t)si]) continue;
-                events.push_back({keyOf(s.blockId), s.location.line, s.location.col, 0, si, seq++});
-            }
-            std::stable_sort(events.begin(), events.end(), [](const TopEv& a, const TopEv& b) {
-                if (a.prio != b.prio) return a.prio < b.prio;
-                if (a.line != b.line) return a.line < b.line;
-                if (a.col != b.col) return a.col < b.col;
-                return a.seq < b.seq;
-            });
-            em.ir += "define internal void @";
-            em.ir += initSym;
-            em.ir += "() {\nentry:\n";
-            beginFunc(em, -1, nullptr);
-            for (const TopEv& ev : events) {
-                if (ev.kind == 0) em.emitStmt(pf.stmts[(size_t)ev.idx]);
-                else if (ev.kind == 1) emitLegacyCall(pf.calls[(size_t)ev.idx]);
-                else em.emitVarStmtByIndex(ev.idx);
-            }
-            em.finishScr();
-            em.ir += "  ret void\n}\n";
-            em.ir += "@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @";
-            em.ir += initSym;
-            em.ir += ", ptr null }]\n";
-        }
+        emitModuleFunctions(em, system, pf, callsByFunc, varsByFunc, coveredVars, coveredCalls);
+        if (hasTopCall || hasTopVar || hasTopStmt)
+            emitModuleTopInit(em, system, pf, coveredStmt, coveredVars, coveredCalls);
 
         std::string ir = "; rp module\n";
         ir += "%rp.Value = type { i64, i64, i64, double, ptr, i64 }\n";
