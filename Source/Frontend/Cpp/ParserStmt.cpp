@@ -46,6 +46,12 @@ namespace rp::modules {
         void Parser::parseVarValue(VarStmt& stmt) {
             const Location at = locOf(peek());
             const int eqLine = pos > 0 ? tokens[pos - 1].line : at.line;
+            // new 是语法糖（第 8 篇）：赋值右值开头的 new 跳过，与普通赋值等价（*p=new V 与 *p=V、
+            // p=new V 与 p=V 同义）。仅同行且其后确有值时跳，单独的 new 仍按变量名读。
+            if (peek().kind == Token::Word && peek().text == "new" && peek().line == eqLine &&
+                peek(1).line == peek().line && peek(1).kind != Token::End &&
+                !isSymbol(";", 1) && !isSymbol("}", 1))
+                ++pos;
             // 右值单写 global（同行、后不接变量名）：关键字作引用名（a=global 读变量 global）
             if (peek().kind == Token::Word && peek().text == "global" && peek().line == eqLine && !isNameAt(1)) {
                 stmt.valueKind = VarValueKind::Ref;
@@ -616,8 +622,7 @@ namespace rp::modules {
             if (isSymbol("=")) {
                 ++pos;
                 stmt.form = VarForm::Assign;
-                if (isWord("new")) ++pos;  // *p=new V 与 *p=V 等价：先建单元再声明（第 8 篇）
-                parseVarValue(stmt);
+                parseVarValue(stmt);  // new 糖在 parseVarValue 入口统一处理（第 8 篇）
             } else {
                 stmt.form = VarForm::DeclSemi;
                 if (isSymbol(";")) ++pos;
