@@ -562,6 +562,54 @@ namespace rp::modules {
         inline long long seqLenOf(const KnownSeq& ks) {
             return ks.hi - ks.lo + 1; }
 
+        // 拼接（含 ←←← 追加的运行时值）：两边皆知才知；内容皆知则内容相接，否则仅长度
+        inline std::optional<KnownSeq> concatSeqs(const std::optional<KnownSeq>& a, const std::optional<KnownSeq>& b) {
+            if (!a || !b) return std::nullopt;
+            const long long tot = seqLenOf(*a) + seqLenOf(*b);
+            if (tot < 0 || tot > (1LL << 40)) return std::nullopt;
+            if (a->hasBytes && b->hasBytes && tot <= (1 << 20)) {
+                KnownSeq ks;
+                ks.lo = 0;
+                ks.hi = tot - 1;
+                ks.hasBytes = true;
+                ks.bytes = a->bytes;
+                ks.bytes.insert(ks.bytes.end(), b->bytes.begin(), b->bytes.end());
+                return ks;
+            }
+            KnownSeq ks;
+            ks.lo = 0;
+            ks.hi = tot - 1;
+            return ks;
+        }
+
+        // 重复 c 份（↑ 语第 8 篇裁定：cnt+1 份在调用处折算，此处 c 为实际份数；c<=0 得空串）
+        inline std::optional<KnownSeq> repeatSeq(const KnownSeq& a, long long c) {
+            if (c <= 0) {
+                KnownSeq ks;
+                ks.lo = 0;
+                ks.hi = -1;
+                ks.hasBytes = true;
+                return ks;
+            }
+            const long long la = seqLenOf(a);
+            if (la < 0 || (la > 0 && c > (1LL << 40) / la)) return std::nullopt;
+            const long long tot = la * c;
+            if (a.hasBytes && tot <= (1 << 20) && la == (long long)a.bytes.size()) {
+                KnownSeq ks;
+                ks.lo = a.lo;
+                ks.hi = a.lo + tot - 1;
+                ks.hasBytes = true;
+                ks.bytes.reserve((size_t)tot);
+                for (long long i2 = 0; i2 < c; ++i2)
+                    ks.bytes.insert(ks.bytes.end(), a.bytes.begin(), a.bytes.end());
+                return ks;
+            }
+            KnownSeq ks;
+            ks.lo = 0;
+            ks.hi = tot - 1;
+            return ks;
+        }
+
         inline std::string floatRepr(double v) {
                     char buf[64];
                     std::snprintf(buf, sizeof(buf), "%.15g", v);

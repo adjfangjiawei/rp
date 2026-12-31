@@ -184,83 +184,6 @@ namespace rp::modules {
         void ExprCheckCtx::checkTarget(ParsedFile& pf, int idx, TypeEnv& env, int fid, const TypeSet& valueSet, int valueExprIdx, int elemIndex) {
             if (idx < 0 || idx >= (int)pf.exprs.size()) return;
             Expr& e = pf.exprs[(size_t)idx];
-            // 目标格事实写入（seq/int/elemSeqs）：非真全局直写覆盖；真全局须各写一致才留存。
-            // 返回本次值序列（供原生格存入长度执法判定）。
-            const auto applyTargetFacts = [&](const std::string& key, bool trueGlobal) -> std::optional<KnownSeq> {
-                std::optional<KnownSeq> ks;
-                std::optional<long long> iv;
-                std::vector<std::optional<KnownSeq>> elems;
-                bool hasElems = false;
-                if (elemIndex >= 0 && valueExprIdx >= 0 && valueExprIdx < (int)pf.exprs.size()) {
-                    const std::vector<std::optional<KnownSeq>> es = elemSeqsOfExpr(pf, valueExprIdx, env, fid);
-                    if (!es.empty() && elemIndex < (int)es.size()) ks = es[(size_t)elemIndex];
-                    else {
-                        ks = knownSeqOfExpr(pf, valueExprIdx, env, fid);
-                        iv = knownIntOfExpr(pf, valueExprIdx, env, fid);
-                        elems = elemSeqsOfExpr(pf, valueExprIdx, env, fid);
-                        hasElems = true;
-                    }
-                } else if (valueExprIdx >= 0) {
-                    ks = knownSeqOfExpr(pf, valueExprIdx, env, fid);
-                    iv = knownIntOfExpr(pf, valueExprIdx, env, fid);
-                    elems = elemSeqsOfExpr(pf, valueExprIdx, env, fid);
-                    hasElems = true;
-                }
-                if (trueGlobal) {
-                    if (ks) {
-                        const auto cur = chainSeq(env, key);
-                        if (cur && *cur == *ks) { /* 一致：保留 */ }
-                        else if (!cur && !env.deadSeqs.count(key)) env.seqs[key] = *ks;
-                        else seqErase(env, key);
-                    } else seqErase(env, key);
-                    if (iv) {
-                        const auto cur = chainInt(env, key);
-                        if (cur && *cur == *iv) { /* 一致：保留 */ }
-                        else if (!cur && !env.deadInts.count(key)) env.ints[key] = *iv;
-                        else intErase(env, key);
-                    } else intErase(env, key);
-                    if (hasElems) {
-                        const auto cur = chainElems(env, key);
-                        if (cur && *cur == elems) { /* 一致：保留 */ }
-                        else if (!cur && !env.deadElemSeqs.count(key)) env.elemSeqs[key] = elems;
-                        else elemErase(env, key);
-                    } else elemErase(env, key);
-                } else {
-                    if (ks) env.seqs[key] = *ks; else seqErase(env, key);
-                    if (iv) env.ints[key] = *iv; else intErase(env, key);
-                    if (hasElems) env.elemSeqs[key] = elems; else elemErase(env, key);
-                }
-                return ks;
-            };
-            // 存入原生字符串格须编译期已知长度（第 8 篇）：目标单 string 型、非堆、非专有全局、 own 格
-            const auto noteStoreLen = [&](const std::string& key, const std::optional<KnownSeq>& ks,
-                                          const std::optional<KnownSeq>& oldKs) {
-                // ↑/←←← 写回池格在代码生成跳过（结果只作临时值）：不按存入池格执法格宽/已知长度
-                if (e.bindKind == VarBinding::LiteralGlobal && valueExprIdx >= 0 &&
-                    valueExprIdx < (int)pf.exprs.size()) {
-                    const Expr& ve3 = pf.exprs[(size_t)valueExprIdx];
-                    if (ve3.kind == ExprKind::ArrowSeg ||
-                        (ve3.kind == ExprKind::Binary && (BinOp)ve3.op == BinOp::Append))
-                        return;
-                }
-                // 字面量绑定格定宽：编译期已知长度超过格宽即报错（写入会越过池格边界，第 8 篇）
-                if (valueExprIdx >= 0 && e.bindKind == VarBinding::LiteralGlobal && ks && oldKs &&
-                    seqLenOf(*ks) > seqLenOf(*oldKs)) {
-                    const std::string nm2 = !e.bindCellName.empty() ? e.bindCellName
-                                         : (e.parts.empty() ? std::string{} : e.parts.back());
-                    noteLenErr(pf.exprs[(size_t)valueExprIdx].location,
-                               "赋值长度超过字面量格宽度，无法存入变量 '" + nm2 + "'（第 8 篇）");
-                    return;
-                }
-                if (valueExprIdx < 0 || ks) return;
-                if (valueSet.size() != 1 || valueSet[0] != "string") return;
-                if (e.bindModule || e.bindRec >= 0 || e.bindKind == VarBinding::PrivateGlobal) return;
-                if (!key.empty() && heapKeysByFile[(size_t)fid].count(key)) return;
-                const std::string nm = !e.bindCellName.empty() ? e.bindCellName
-                                     : (e.parts.empty() ? std::string{} : e.parts.back());
-                noteLenErr(pf.exprs[(size_t)valueExprIdx].location,
-                           "字符串长度编译期未知，不能存入变量 '" + nm + "'（栈上/静态字符串格不存运行时长度，第 8 篇）");
-            };
             switch (e.kind) {
                 case ExprKind::Name: {
                     const std::string key = keyOfExpr(e, fid);
@@ -268,13 +191,13 @@ namespace rp::modules {
                         // 真全局类型 = 全程序一切写入的并集（声明回放不得覆盖已累积的并集）
                         setUnionInto(env[key], valueSet);
                         const std::optional<KnownSeq> oldKs = chainSeq(env, key);
-                        const std::optional<KnownSeq> ks = applyTargetFacts(key, true);
-                        noteStoreLen(key, ks, oldKs);
+                        const std::optional<KnownSeq> ks = applyTargetFacts(pf, env, fid, key, true, valueExprIdx, elemIndex);
+                        noteStoreLen(pf, e, fid, valueSet, valueExprIdx, key, ks, oldKs);
                     } else if (!key.empty()) {
                         env[key] = valueSet;
                         const std::optional<KnownSeq> oldKs = chainSeq(env, key);
-                        const std::optional<KnownSeq> ks = applyTargetFacts(key, false);
-                        noteStoreLen(key, ks, oldKs);
+                        const std::optional<KnownSeq> ks = applyTargetFacts(pf, env, fid, key, false, valueExprIdx, elemIndex);
+                        noteStoreLen(pf, e, fid, valueSet, valueExprIdx, key, ks, oldKs);
                     }
                     break;
                 }
@@ -284,13 +207,13 @@ namespace rp::modules {
                         if (!key.empty() && e.bindKind == VarBinding::TrueGlobal) {
                             setUnionInto(env[key], valueSet);
                             const std::optional<KnownSeq> oldKs = chainSeq(env, key);
-                            const std::optional<KnownSeq> ks = applyTargetFacts(key, true);
-                            noteStoreLen(key, ks, oldKs);
+                            const std::optional<KnownSeq> ks = applyTargetFacts(pf, env, fid, key, true, valueExprIdx, elemIndex);
+                            noteStoreLen(pf, e, fid, valueSet, valueExprIdx, key, ks, oldKs);
                         } else if (!key.empty()) {
                             env[key] = valueSet;
                             const std::optional<KnownSeq> oldKs = chainSeq(env, key);
-                            const std::optional<KnownSeq> ks = applyTargetFacts(key, false);
-                            noteStoreLen(key, ks, oldKs);
+                            const std::optional<KnownSeq> ks = applyTargetFacts(pf, env, fid, key, false, valueExprIdx, elemIndex);
+                            noteStoreLen(pf, e, fid, valueSet, valueExprIdx, key, ks, oldKs);
                         }
                     } else {
                         (void)checkExpr(pf, idx, env, fid, true);
@@ -438,6 +361,85 @@ namespace rp::modules {
                     (void)checkExpr(pf, idx, env, fid, true);
                     break;
             }
+        }
+
+        std::optional<KnownSeq> ExprCheckCtx::applyTargetFacts(ParsedFile& pf, TypeEnv& env, int fid,
+                                                           const std::string& key, bool trueGlobal,
+                                                           int valueExprIdx, int elemIndex) {
+            std::optional<KnownSeq> ks;
+            std::optional<long long> iv;
+            std::vector<std::optional<KnownSeq>> elems;
+            bool hasElems = false;
+            if (elemIndex >= 0 && valueExprIdx >= 0 && valueExprIdx < (int)pf.exprs.size()) {
+                const std::vector<std::optional<KnownSeq>> es = elemSeqsOfExpr(pf, valueExprIdx, env, fid);
+                if (!es.empty() && elemIndex < (int)es.size()) ks = es[(size_t)elemIndex];
+                else {
+                    ks = knownSeqOfExpr(pf, valueExprIdx, env, fid);
+                    iv = knownIntOfExpr(pf, valueExprIdx, env, fid);
+                    elems = elemSeqsOfExpr(pf, valueExprIdx, env, fid);
+                    hasElems = true;
+                }
+            } else if (valueExprIdx >= 0) {
+                ks = knownSeqOfExpr(pf, valueExprIdx, env, fid);
+                iv = knownIntOfExpr(pf, valueExprIdx, env, fid);
+                elems = elemSeqsOfExpr(pf, valueExprIdx, env, fid);
+                hasElems = true;
+            }
+            if (trueGlobal) {
+                if (ks) {
+                    const auto cur = chainSeq(env, key);
+                    if (cur && *cur == *ks) { /* 一致：保留 */ }
+                    else if (!cur && !env.deadSeqs.count(key)) env.seqs[key] = *ks;
+                    else seqErase(env, key);
+                } else seqErase(env, key);
+                if (iv) {
+                    const auto cur = chainInt(env, key);
+                    if (cur && *cur == *iv) { /* 一致：保留 */ }
+                    else if (!cur && !env.deadInts.count(key)) env.ints[key] = *iv;
+                    else intErase(env, key);
+                } else intErase(env, key);
+                if (hasElems) {
+                    const auto cur = chainElems(env, key);
+                    if (cur && *cur == elems) { /* 一致：保留 */ }
+                    else if (!cur && !env.deadElemSeqs.count(key)) env.elemSeqs[key] = elems;
+                    else elemErase(env, key);
+                } else elemErase(env, key);
+            } else {
+                if (ks) env.seqs[key] = *ks; else seqErase(env, key);
+                if (iv) env.ints[key] = *iv; else intErase(env, key);
+                if (hasElems) env.elemSeqs[key] = elems; else elemErase(env, key);
+            }
+            return ks;
+        }
+
+        void ExprCheckCtx::noteStoreLen(ParsedFile& pf, Expr& e, int fid, const TypeSet& valueSet,
+                                        int valueExprIdx, const std::string& key,
+                                        const std::optional<KnownSeq>& ks, const std::optional<KnownSeq>& oldKs) {
+            // ↑/←←← 写回池格在代码生成跳过（结果只作临时值）：不按存入池格执法格宽/已知长度
+            if (e.bindKind == VarBinding::LiteralGlobal && valueExprIdx >= 0 &&
+                valueExprIdx < (int)pf.exprs.size()) {
+                const Expr& ve3 = pf.exprs[(size_t)valueExprIdx];
+                if (ve3.kind == ExprKind::ArrowSeg ||
+                    (ve3.kind == ExprKind::Binary && (BinOp)ve3.op == BinOp::Append))
+                    return;
+            }
+            // 字面量绑定格定宽：编译期已知长度超过格宽即报错（写入会越过池格边界，第 8 篇）
+            if (valueExprIdx >= 0 && e.bindKind == VarBinding::LiteralGlobal && ks && oldKs &&
+                seqLenOf(*ks) > seqLenOf(*oldKs)) {
+                const std::string nm2 = !e.bindCellName.empty() ? e.bindCellName
+                                     : (e.parts.empty() ? std::string{} : e.parts.back());
+                noteLenErr(pf.exprs[(size_t)valueExprIdx].location,
+                           "赋值长度超过字面量格宽度，无法存入变量 '" + nm2 + "'（第 8 篇）");
+                return;
+            }
+            if (valueExprIdx < 0 || ks) return;
+            if (valueSet.size() != 1 || valueSet[0] != "string") return;
+            if (e.bindModule || e.bindRec >= 0 || e.bindKind == VarBinding::PrivateGlobal) return;
+            if (!key.empty() && heapKeysByFile[(size_t)fid].count(key)) return;
+            const std::string nm = !e.bindCellName.empty() ? e.bindCellName
+                                 : (e.parts.empty() ? std::string{} : e.parts.back());
+            noteLenErr(pf.exprs[(size_t)valueExprIdx].location,
+                       "字符串长度编译期未知，不能存入变量 '" + nm + "'（栈上/静态字符串格不存运行时长度，第 8 篇）");
         }
 
         void ExprCheckCtx::distributeTarget(ParsedFile& pf, int tIdx, TypeEnv& env, int fid, const TypeSet& vset, int vExprIdx) {

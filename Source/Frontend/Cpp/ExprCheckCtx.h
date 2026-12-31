@@ -60,6 +60,9 @@ namespace rp::modules {
 
             // 编译期已知内容评估（相互递归，全程宽容：不可决定返回 nullopt）
             std::optional<KnownSeq> knownSeqOfExpr(ParsedFile& pf, int idx, const TypeEnv& env, int fid);
+            std::optional<KnownSeq> knownSeqArrow(ParsedFile& pf, int idx, const TypeEnv& env, int fid);
+            std::optional<KnownSeq> knownSeqIndex(ParsedFile& pf, int idx, const TypeEnv& env, int fid);
+            std::optional<KnownSeq> knownSeqCall(ParsedFile& pf, int idx, const TypeEnv& env, int fid);
             std::vector<std::optional<KnownSeq>> elemSeqsOfExpr(ParsedFile& pf, int idx, const TypeEnv& env, int fid);
             std::optional<long long> knownIntOfExpr(ParsedFile& pf, int idx, const TypeEnv& env, int fid);
             std::optional<std::pair<long long, long long>> intRangeOfExpr(ParsedFile& pf, int idx, const TypeEnv& env, int fid);
@@ -75,6 +78,8 @@ namespace rp::modules {
             std::vector<TypeSet> valueElemSets(ParsedFile& pf, int vIdx);
             const std::vector<int>& uniqVarsOf(int fid, int enc);
             void checkTarget(ParsedFile& pf, int idx, TypeEnv& env, int fid, const TypeSet& valueSet, int valueExprIdx, int elemIndex);
+            std::optional<KnownSeq> applyTargetFacts(ParsedFile& pf, TypeEnv& env, int fid, const std::string& key, bool trueGlobal, int valueExprIdx, int elemIndex);
+            void noteStoreLen(ParsedFile& pf, Expr& e, int fid, const TypeSet& valueSet, int valueExprIdx, const std::string& key, const std::optional<KnownSeq>& ks, const std::optional<KnownSeq>& oldKs);
             void distributeTarget(ParsedFile& pf, int tIdx, TypeEnv& env, int fid, const TypeSet& vset, int vExprIdx);
             TypeSet checkExpr(ParsedFile& pf, int idx, TypeEnv& env, int fid, bool valuePos);
             TypeSet checkExprIndex(ParsedFile& pf, Expr& e, TypeEnv& env, int fid);
