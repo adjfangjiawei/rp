@@ -84,6 +84,7 @@ namespace rp::modules {
         bool funcSlotStored = false; // funcValue 来源槽位走存储形态（值在格内是跳转地址）
         // ---- 检查回填（ExprCheck.cpp，只在内存）----
         std::vector<std::string> typeSet;  // 静态类型集（排序去重后的类型名）
+        bool dead = false;           // 所在 if 分支编译期可决定且未被检查（typeSet 空；CodegenKinds 跳过空 typeSet 的判坏）
         long long strLen = -1;             // 编译期已知字符串长度（-1 = 未知；栈上/静态字符串格不存运行时长度，读出长度须由此算出，第 8 篇）
         long long strMaxLen = -1;          // 编译期已知最大字符串长度（-1 = 未知；唯一长未知时按最大宽定格，ExprCheck 回填）
         std::vector<long long> strElemLens;  // 元组值各元素编译期已知长度（-1 = 未知，与元素序对齐）
@@ -157,6 +158,7 @@ namespace rp::modules {
         std::vector<int> destructureNames;   // DestructureStmt 的目标 Name 表达式下标
         std::vector<std::string> introLocals;  // 循环体内首次出现的局部名（代码生成在语句首建格）
         std::vector<InitShadowInfo> initShadows;  // if/while 初始化影子变量（拷贝入清单）
+        bool dead = false;                          // 编译期可决定死分支内的语句（ExprCheck 未检查，发射跳过）
     };
 
     // 语句子树跨度右端（不含）：语句表按深度优先扁平排列，直接子节点迭代靠它跳过 stmt i 的全部子树区间；

@@ -760,6 +760,32 @@ namespace rp::modules {
 
         void ExprCheckCtx::checkIfStmt(ParsedFile& pf, int sidx, TypeEnv& env, const WalkCtx& ctx) {
             Stmt& s = pf.stmts[(size_t)sidx];
+            // 死分支表达式盖章：decidable 未走的一侧不被检查（typeSet 空），盖 dead 标记供
+            // CodegenKinds 累积时跳过空 typeSet 的判坏（否则死分支里的读写会把活格误判 Dyn）。
+            const auto stampDeadRange = [&](int b, int e2) {
+                std::vector<int> stack;
+                const auto pushE = [&](int ei) { if (ei >= 0 && ei < (int)pf.exprs.size()) stack.push_back(ei); };
+                for (int i = b; i < e2 && i >= 0 && i < (int)pf.stmts.size(); ++i) {
+                    const Stmt& stw = pf.stmts[(size_t)i];
+                    pf.stmts[(size_t)i].dead = true;  // 语句级死标记：发射跳过整条语句
+                    pushE(stw.cond); pushE(stw.expr); pushE(stw.rangeVarExpr);
+                    for (int ri : stw.rangeEnds) pushE(ri);
+                    for (int dn : stw.destructureNames) pushE(dn);
+                    for (const SwitchCase& cs3 : stw.cases) for (int ei : cs3.exprs) pushE(ei);
+                    if (stw.varIndex >= 0 && stw.varIndex < (int)pf.variables.size()) {
+                        const VarStmt& vs2 = pf.variables[(size_t)stw.varIndex];
+                        pushE(vs2.exprIndex); pushE(vs2.addrTargetExpr);
+                    }
+                }
+                while (!stack.empty()) {
+                    const int ei = stack.back(); stack.pop_back();
+                    Expr& ex = pf.exprs[(size_t)ei];
+                    if (ex.dead) continue;
+                    ex.dead = true;
+                    pushE(ex.a); pushE(ex.b);
+                    for (int ai : ex.args) pushE(ai);
+                }
+            };
             // 覆盖层链：chain/s2/分支 env 皆子层（读回退、写只进本层），各支检查完即时合并进 merged；
             // else-if 切换时把累积 env 摊平进 chain（原整表拷贝+ends 全量合并在多分支×多局部时为平方）
             TypeEnv merged;
@@ -791,11 +817,13 @@ namespace rp::modules {
                 if (dec == 1) {
                     if (cs.thenBegin >= 0) checkStmtList(pf, cs.thenBegin, cs.thenEnd, thenEnv, ctx);
                     // 分支消解（第 8 篇 \0 条）：条件编译期可决定时只走一支，以覆盖语义落 env，跳过末尾汇合
+                    if (cs.elseBegin >= 0) stampDeadRange(cs.elseBegin, stmtSpanEnd(pf.stmts, cur));  // 未走的 else 链（else-if 余部一并）盖章
                     overwriteEnvFrom(env, thenEnv);
                     branchResolved = true;
                     break;   // 后续分支走不到，不汇合
                 }
                 if (dec == 0) {
+                    if (cs.thenBegin >= 0) stampDeadRange(cs.thenBegin, cs.thenEnd);  // 未走的 then 分支盖章（else-if 时同样不走）
                     if (isElseIf) { flattenTypeEnvInto(chain, s2, &env); cur = cs.elseBegin; continue; }
                     if (cs.elseBegin >= 0) checkStmtList(pf, cs.elseBegin, cs.elseEnd, s2, ctx);
                     overwriteEnvFrom(env, s2);

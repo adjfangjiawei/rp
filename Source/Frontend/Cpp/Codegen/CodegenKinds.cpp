@@ -1183,7 +1183,7 @@ namespace rp::cli {
                             }
                         }
                         if (isInParam && vs.valueKind == VarValueKind::ImplicitNone) break;
-                        addTypes(*a, ve.typeSet);
+                        if (!ve.dead) addTypes(*a, ve.typeSet);  // 死分支初值未被检查（typeSet 空），不记账
                         addShapeFrom(*a, pf2, vs.exprIndex);
                         if (!isInParam) {
                             bool hasStrT = false, hasBytesT = false;
@@ -1264,7 +1264,7 @@ namespace rp::cli {
                     Acc* ra = accFor(cells, slots, rk.first, rk.second);
                     if (ra) {
                         ra->hasRead = true;
-                        if (e.typeSet.empty() && e.bindKind != VarBinding::LiteralGlobal) ra->bad = true;
+                        if (!e.dead && e.typeSet.empty() && e.bindKind != VarBinding::LiteralGlobal) ra->bad = true;  // 死分支内未检查表达式不判坏
                         for (const std::string& t : e.typeSet) ra->readTypes.insert(t);
                         if (e.movedFrom) addTypes(*ra, {"none"});
                     }
@@ -1278,7 +1278,7 @@ namespace rp::cli {
                             if (e.b < 0) addTypes(*a, {"none"});
                             else {
                                 const Expr& ve = pf2.exprs[(size_t)e.b];
-                                addTypes(*a, ve.typeSet);
+                                if (!ve.dead) addTypes(*a, ve.typeSet);
                                 addShapeFrom(*a, pf2, e.b);
                                 { bool hasStrT = false, hasBytesT = false;
                                   for (const std::string& tt : ve.typeSet) {
@@ -1343,7 +1343,7 @@ namespace rp::cli {
                         const auto dk = resolveName(pf2.exprs[(size_t)e.b], fid);
                         if (dk == leftKey) {
                             Acc* a = accFor(cells, slots, dk.first, dk.second);
-                            if (a) { a->bad = true; a->arrowSameCell = true; }
+                            if (a && !e.dead) { a->bad = true; a->arrowSameCell = true; }
                         }
                     }
                 }
@@ -1369,7 +1369,7 @@ namespace rp::cli {
                             }
                         } else {
                             Acc& pa = paramIn[slotKeyOf(cs.targetFile, cs.targetFunc, pi)];
-                            addTypes(pa, pf2.exprs[(size_t)ai].typeSet);
+                            if (!pf2.exprs[(size_t)ai].dead) addTypes(pa, pf2.exprs[(size_t)ai].typeSet);
                             addShapeFrom(pa, pf2, ai);
                             // 参数内联候选：每个调用点实参内容须编译期已知且同长（入口按定长拷贝）
                             { std::string cs;
@@ -1396,7 +1396,7 @@ namespace rp::cli {
                         if (ni < 0 || ni >= (int)pf2.exprs.size()) continue;
                         const auto dk = resolveName(pf2.exprs[(size_t)ni], fid);
                         Acc* a = accFor(cells, slots, dk.first, dk.second);
-                        if (a) a->bad = true;
+                        if (a && !pf2.exprs[(size_t)ni].dead) a->bad = true;
                     }
                 }
                 if (st.kind == StmtKind::DeleteStmt && !st.deleteName.empty()) {
@@ -1412,7 +1412,7 @@ namespace rp::cli {
                     st.rangeEnds[0] < (int)pf2.exprs.size()) {
                     const auto dk = resolveName(pf2.exprs[(size_t)st.rangeVarExpr], fid);
                     Acc* a = accFor(cells, slots, dk.first, dk.second);
-                    if (a) addTypes(*a, pf2.exprs[(size_t)st.rangeEnds[0]].typeSet);
+                    if (a && !pf2.exprs[(size_t)st.rangeEnds[0]].dead) addTypes(*a, pf2.exprs[(size_t)st.rangeEnds[0]].typeSet);
                 }
                 if (st.kind == StmtKind::UniqueStmt && st.varIndex >= 0 &&
                     st.varIndex < (int)pf2.variables.size()) {

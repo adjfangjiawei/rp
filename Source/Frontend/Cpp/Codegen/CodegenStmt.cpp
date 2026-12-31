@@ -360,6 +360,7 @@ namespace rp::cli {
         }
 
         void Emitter::emitStmt(const Stmt& s) {
+            if (s.dead) return;  // 编译期可决定死分支内的语句不发射（表达式未被检查）
             switch (s.kind) {
                 case StmtKind::ReturnStmt:
                     if (!retLabel.empty()) {

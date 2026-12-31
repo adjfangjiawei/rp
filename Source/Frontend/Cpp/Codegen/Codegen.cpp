@@ -26,6 +26,7 @@ namespace rp::cli {
             for (int i = b; i < e && i < (int)pf->stmts.size();) {
                 const int nx = rp::modules::stmtSpanEnd(pf->stmts, i);
                 if (pf->stmts[(size_t)i].enclosingFunc != curEnc) { i = nx > i ? nx : i + 1; continue; }  // 嵌套函数体语句：只在本函数被调时发射
+                if (pf->stmts[(size_t)i].dead) { i = nx > i ? nx : i + 1; continue; }  // 编译期可决定死分支：不发射（表达式未被检查）
                 // 连续 print 同一寄存器 tag 变量折叠：只对 tag 寄存器判一次（各选项块内连打多遍）
                 if (pf->stmts[(size_t)i].kind == StmtKind::PrintStmt &&
                     !(i < (int)stmtDone.size() && stmtDone[(size_t)i])) {
