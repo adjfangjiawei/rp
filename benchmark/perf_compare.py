@@ -25,15 +25,15 @@ CXX = os.environ.get("CXX") or shutil.which("clang++") or "g++"
 WORK = pathlib.Path("/tmp/rp-perfcompare")
 
 CASES = {
-    # 静态整数循环：每轮 n-=1; s+=n%7
+    # 静态整数循环：每轮 n-=1; s+=n%7（循环内零输出：数值累加、末尾打 int-64 行+数值和，与 C++ 静态型同语义；s=0 字面量初值+紧随 print s 同形即 P12 数字串流式语义（循环内出数），故以 print type(s) 隔断其门，输出只在循环外）
     "int_loop": (
-        'n=5000000\ns=0\nwhile n>0{\nn↓\ns↑(n%7)\n}\nprint s\n',
-        '#include <cstdio>\nlong long GN, GS;\nint main(){\n GN=5000000; GS=0;\n while(GN>0){ GN-=1; GS+=(GN%7); }\n std::printf("%lld\\n",GS); return 0;}\n',
+        'n=5000000\ns=0\nwhile n>0{\nn↓\ns↑(n%7)\n}\nprint type(s)\nprint s\n',
+        '#include <cstdio>\nlong long GN, GS;\nint main(){\n GN=5000000; GS=0;\n while(GN>0){ GN-=1; GS+=(GN%7); }\n std::printf("int-64\\n%lld\\n",GS); return 0;}\n',
         '#include <variant>\n#include <cstdio>\nstruct StrT{const char*p; unsigned long long n;};\n'
         'std::variant<long long,StrT> GN, GS;\n'
         'int main(){\n GN=5000000LL; GS=0LL;\n'
         ' while(std::get<long long>(GN)>0){ GN=std::get<long long>(GN)-1; GS=std::get<long long>(GS)+(std::get<long long>(GN)%7); }\n'
-        ' std::printf("%lld\\n",std::get<long long>(GS)); return 0;}\n',
+        ' std::printf("int-64\\n%lld\\n",std::get<long long>(GS)); return 0;}\n',
     ),
     # 类型覆写循环（rp 核心语义）：a 在 int/string 间覆写，s 计数，末尾打印 a 的类型
     "dyn_overwrite": (
