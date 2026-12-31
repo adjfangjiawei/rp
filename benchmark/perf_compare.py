@@ -213,6 +213,34 @@ CASES = {
         '#include <cstdio>\nbool GB; long long GN, GC;\nint main(){\n GB=true; GN=2000000; GC=0;\n while(GN>0){ if(GB||false) GC+=1; GB=!GB; GN-=1; }\n std::printf("%lld\\n",GC); return 0;}\n',
         None,
     ),
+    # 函数值回调（单候选）：apply 的 cb 参数全部调用点只传 inc，
+    # 前端常量化后为直达调用；C++ 镜像为直接调用 inc 的 apply（无函数指针）。
+    "cb_const_loop": (
+        'global s=0\ninc v ↓{s↑v}\napply cb ↓{cb(3)}\nn=1000000\nwhile n>0{n↓ apply(inc)}\nprint s\n',
+        '#include <cstdio>\nlong long GS, GN;\nstatic void inc(long long v){GS+=v;}\nstatic void apply(){inc(3);}\nint main(){\n GN=1000000;\n while(GN>0){GN-=1; apply();}\n std::printf("%lld\\n",GS); return 0;}\n',
+        None,
+    ),
+    # 函数值回调（多候选）：apply 的 cb 收到 a/b 两目标，地址存储后间接调用；
+    # C++ 镜像为函数指针参数的 apply，逐轮按相同条件选目标。
+    "cb_stored_loop": (
+        'global s=0\na v ↓{s↑v}\nb v ↓{s↑(v*2)}\napply cb ↓{cb(3)}\nn=1000000\nwhile n>0{n↓ if n%2==0{apply(a)}else{apply(b)}}\nprint s\n',
+        '#include <cstdio>\nlong long GS, GN;\nstatic void a(long long v){GS+=v;}\nstatic void b(long long v){GS+=v*2;}\ntypedef void (*fp)(long long);\nstatic void apply(fp cb){cb(3);}\nint main(){\n GN=1000000;\n while(GN>0){GN-=1; if(GN%2==0) apply(a); else apply(b);}\n std::printf("%lld\\n",GS); return 0;}\n',
+        None,
+    ),
+    # 守卫递归：dive(n) 在 n<5 内自传 n+1 并累加，全局 s 计数；
+    # C++ 镜像为同形递归函数。
+    "guard_recursion": (
+        'global s=0\ndive n ↓{\nif n<5{\ns↑(n+1)\ndive(n+1)\n}\n}\nbig=200000\nwhile big>0{big↓ dive(0)}\nprint s\n',
+        '#include <cstdio>\nlong long GS, GB;\nstatic void dive(long long n){ if(n<5){ GS+=(n+1); dive(n+1);} }\nint main(){\n GB=200000;\n while(GB>0){GB-=1; dive(0);}\n std::printf("%lld\\n",GS); return 0;}\n',
+        None,
+    ),
+    # 堆 bytes 追加增长：*b 逐次 ←←←i 追加一字节（低字节），末尾全量求和读回；
+    # C++ 镜像为 vector<unsigned char> push_back 逐字节追加。
+    "bytes_grow_loop": (
+        '*b=bytes(1)\ni=1\nn=100000\nwhile i<n{b←←←i i↑}\ns=0\nj=0\nwhile j<n{s↑(b[j]) j↑}\nprint s\nprint b[n-1]\n',
+        '#include <cstdio>\n#include <vector>\nint main(){\n std::vector<unsigned char> b; b.push_back(0);\n long long n=100000;\n for(long long i=1;i<n;i++) b.push_back((unsigned char)i);\n long long s=0; for(long long j=0;j<n;j++) s+=b[(size_t)j];\n std::printf("%lld\\n%lld\\n",s,(long long)b[(size_t)n-1]); return 0;}\n',
+        None,
+    ),
 }
 
 
