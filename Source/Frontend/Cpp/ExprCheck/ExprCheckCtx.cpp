@@ -90,7 +90,10 @@ namespace rp::modules {
         }
 
         ParsedFile& ExprCheckCtx::pfOf(int fid) {
-            return resolvedFiles_.at(filePaths_[(size_t)fid]).parsed;
+            if (pfPtrCache.size() != filePaths_.size()) pfPtrCache.assign(filePaths_.size(), nullptr);
+            ParsedFile*& slot = pfPtrCache[(size_t)fid];
+            if (!slot) slot = &resolvedFiles_.at(filePaths_[(size_t)fid]).parsed;
+            return *slot;
         }
 
         const FunctionDecl& ExprCheckCtx::funcOf(int fid, int fi) {
@@ -175,8 +178,10 @@ namespace rp::modules {
                     changed = true;
                 }
             }
-            for (const std::string& k : src.deadTypeOf)
+            for (const std::string& k : src.deadTypeOf) {
+                if (skipLocals && !k.empty() && k[0] == 'L') continue;  // L 键不入全局死集（插入环本就跳过，语义不变）
                 if (!dst.typeOf.count(k) && dst.deadTypeOf.insert(k).second) changed = true;
+            }
             // 已知序列仅当各汇合路一致时保留；dst 无此键时从 src 有效层（回退链自底向上，
             // dead 挡下层）插入——使真全局格的已知序列跨函数累积（各写一致才留存）。
             // ints/elemSeqs 同构（汇合一致才保留）。blocked 记录本轮已被对侧否定过的键，防再插入。
@@ -199,8 +204,10 @@ namespace rp::modules {
                 it = dst.seqs.erase(it);
                 if (dst.base) dst.deadSeqs.insert(k);
             }
-            for (const std::string& k : src.deadSeqs)
+            for (const std::string& k : src.deadSeqs) {
+                if (skipLocals && !k.empty() && k[0] == 'L') continue;
                 if (!dst.seqs.count(k) && dst.deadSeqs.insert(k).second) changed = true;
+            }
             for (auto it = dst.ints.begin(); it != dst.ints.end();) {
                 const std::string k = it->first;
                 const std::optional<long long> eff = chainInt(src, k);
@@ -210,8 +217,10 @@ namespace rp::modules {
                 it = dst.ints.erase(it);
                 if (dst.base) dst.deadInts.insert(k);
             }
-            for (const std::string& k : src.deadInts)
+            for (const std::string& k : src.deadInts) {
+                if (skipLocals && !k.empty() && k[0] == 'L') continue;
                 if (!dst.ints.count(k) && dst.deadInts.insert(k).second) changed = true;
+            }
             for (auto it = dst.elemSeqs.begin(); it != dst.elemSeqs.end();) {
                 const std::string k = it->first;
                 const std::optional<std::vector<std::optional<KnownSeq>>> eff = chainElems(src, k);
@@ -221,16 +230,24 @@ namespace rp::modules {
                 it = dst.elemSeqs.erase(it);
                 if (dst.base) dst.deadElemSeqs.insert(k);
             }
-            for (const std::string& k : src.deadElemSeqs)
+            for (const std::string& k : src.deadElemSeqs) {
+                if (skipLocals && !k.empty() && k[0] == 'L') continue;
                 if (!dst.elemSeqs.count(k) && dst.deadElemSeqs.insert(k).second) changed = true;
+            }
             const auto insertEff = [&](auto getMap, auto getDead, auto chainFn, auto& blocked, auto& dstMap, auto& dstDead) {
                 std::map<std::string, typename std::decay_t<decltype(getMap(dst))>::mapped_type> effAll;
                 std::unordered_set<std::string> deadAll;
                 std::vector<const TypeEnv*> layers;
                 for (const TypeEnv* e = &src; e; e = e->base) layers.push_back(e);
                 for (auto lit = layers.rbegin(); lit != layers.rend(); ++lit) {
-                    for (const std::string& k : getDead(**lit)) { effAll.erase(k); deadAll.insert(k); }
-                    for (const auto& [k, v] : getMap(**lit)) if (!deadAll.count(k)) effAll[k] = v;
+                    for (const std::string& k : getDead(**lit)) {
+                        if (skipLocals && !k.empty() && k[0] == 'L') continue;
+                        effAll.erase(k); deadAll.insert(k);
+                    }
+                    for (const auto& [k, v] : getMap(**lit)) {
+                        if (skipLocals && !k.empty() && k[0] == 'L') continue;
+                        if (!deadAll.count(k)) effAll[k] = v;
+                    }
                 }
                 for (const auto& [k, v] : effAll) {
                     if (skipLocals && !k.empty() && k[0] == 'L') continue;

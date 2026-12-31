@@ -84,6 +84,28 @@ namespace rp::modules {
             bool liveFuncsBuilt = false;
             const std::set<std::pair<int, int>>& liveFunctions();
             bool locInDeadFunc(const Location& loc);
+            // locInDeadFunc 查询缓存（buildFuncRanges 一次算尽，见 ExprCheckEval.cpp）
+            bool funcRangesBuilt = false;
+            std::vector<std::string> fileBaseNames;  // 每文件 filename（与 filePaths_ 平行）
+            std::map<int, std::vector<std::pair<int, int>>> funcLineRanges;  // fid -> 每函数 (lo,hi) 行区间
+            std::unordered_map<std::string, std::string> locBaseCache;  // loc.file -> filename
+            void buildFuncRanges();
+            // 编译期复杂度缓存（一次构建、只读复用；collectParamFacts 旧实现逐参数全文件扫描）
+            std::vector<ParsedFile*> pfPtrCache;  // pfOf 按 fid 直查（免 path 哈希）
+            bool callsByTargetBuilt = false;
+            std::map<std::pair<int, int>, std::vector<std::pair<int, int>>> callsByTarget;  // (目标文件,目标函数) -> (调用方文件, 调用表达式下标)
+            const std::map<std::pair<int, int>, std::vector<std::pair<int, int>>>& callsByTargetOf();
+            struct FileIndex {
+                std::vector<std::vector<int>> exprsByFunc;   // encFunc -> 表达式下标
+                std::vector<std::vector<int>> varsByFunc;    // enclosingFunc -> 变量下标
+                std::vector<std::vector<int>> funcChildren;  // parentFunc -> 直接子函数
+                std::unordered_map<std::string, std::vector<int>> varIdxByKey;  // keyOfVarLhs -> 变量下标
+                std::vector<int> funcLoopDepth;              // 每函数体内 While 最大嵌套重数
+            };
+            bool fileIndexBuilt = false;
+            std::vector<FileIndex> fileIndex;  // 与 filePaths_ 平行
+            const FileIndex& fileIndexOf(int fid);
+            void buildFileIndex();
             bool updateParamIntFacts(bool lastRound);  // 返回整型事实本轮是否有变化（驱动收敛判定用）
 
             ParsedFile& pfOf(int fid);

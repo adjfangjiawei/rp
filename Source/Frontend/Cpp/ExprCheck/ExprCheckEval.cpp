@@ -457,6 +457,7 @@ namespace rp::modules {
                 if (f < 0 || fn < 0) return;
                 if (liveFuncs.insert({f, fn}).second) stack.emplace_back(f, fn);
             };
+            std::map<std::pair<int, int>, std::vector<std::pair<int, int>>> edgesByFunc;  // (fid,encFunc) -> 调用目标（一次分组，免 BFS 重扫）
             for (int fid = 0; fid < (int)filePaths_.size(); ++fid) {
                 ParsedFile& pf = pfOf(fid);
                 for (int fi = 0; fi < (int)pf.functions.size(); ++fi)
@@ -464,8 +465,13 @@ namespace rp::modules {
                 for (const Expr& ce : pf.exprs) {
                     if (ce.kind != ExprKind::Call || ce.callSite < 0 ||
                         ce.callSite >= (int)pf.calls.size()) continue;
-                    if (ce.encFunc >= 0) continue;  // 函数体内调用点随所在函数存活与否在 BFS 中处理
                     const CallSite& cs = pf.calls[(size_t)ce.callSite];
+                    if (ce.encFunc >= 0) {  // 函数体内调用点随所在函数存活与否在 BFS 中处理：先按 encFunc 归组
+                        auto& tg = edgesByFunc[{fid, ce.encFunc}];
+                        tg.emplace_back(cs.targetFile, cs.targetFunc);
+                        for (const auto& cand : cs.viaFuncCands) tg.push_back(cand);
+                        continue;
+                    }
                     seed(cs.targetFile, cs.targetFunc);
                     // 经函数值槽位的候选边（FuncAddrAnalyzer 预收集写入）：目标函数随调用点存活
                     for (const auto& cand : cs.viaFuncCands) seed(cand.first, cand.second);
@@ -474,42 +480,64 @@ namespace rp::modules {
             while (!stack.empty()) {
                 const auto [fid, fi] = stack.back();
                 stack.pop_back();
-                ParsedFile& pf = pfOf(fid);
-                for (const Expr& ce : pf.exprs) {
-                    if (ce.kind != ExprKind::Call || ce.callSite < 0 ||
-                        ce.callSite >= (int)pf.calls.size()) continue;
-                    if (ce.encFunc != fi) continue;
-                    const CallSite& cs = pf.calls[(size_t)ce.callSite];
-                    seed(cs.targetFile, cs.targetFunc);
-                    for (const auto& cand : cs.viaFuncCands) seed(cand.first, cand.second);
-                }
+                const auto eit = edgesByFunc.find({fid, fi});
+                if (eit == edgesByFunc.end()) continue;
+                for (const auto& tg : eit->second) seed(tg.first, tg.second);
             }
             return liveFuncs;
         }
 
+        void ExprCheckCtx::buildFuncRanges() {
+            // locInDeadFunc 查询缓存：逐函数行区间与每文件基名一次算尽
+            // （旧实现每次查询对每函数重扫全文件 exprs，O(F×E) 每次，逐变量调用下成平方级热点）。
+            if (funcRangesBuilt) return;
+            funcRangesBuilt = true;
+            fileBaseNames.assign(filePaths_.size(), {});
+            for (size_t i = 0; i < filePaths_.size(); ++i)
+                fileBaseNames[i] = filePaths_[i].filename().string();
+            for (int fid = 0; fid < (int)filePaths_.size(); ++fid) {
+                ParsedFile& pf = pfOf(fid);
+                auto& ranges = funcLineRanges[fid];
+                ranges.assign(pf.functions.size(), {0x7fffffff, -1});
+                std::vector<char> valid(pf.functions.size(), 0);
+                const auto grow = [&](int fi, int ln) {
+                    auto& r = ranges[(size_t)fi];
+                    if (ln < r.first) r.first = ln;
+                    if (ln > r.second) r.second = ln;
+                };
+                for (int fi = 0; fi < (int)pf.functions.size(); ++fi) {
+                    const FunctionDecl& fn = pf.functions[(size_t)fi];
+                    if (fn.bodyBegin < 0 || fn.bodyEnd < fn.bodyBegin) continue;
+                    valid[(size_t)fi] = 1;
+                    for (int si = fn.bodyBegin; si <= fn.bodyEnd && si < (int)pf.stmts.size(); ++si)
+                        grow(fi, pf.stmts[(size_t)si].location.line);
+                }
+                // 变量记录（s=…）不在语句池区间内：函数体内全部表达式行一并计入范围（无体函数不计，与旧口径一致）
+                for (const Expr& e : pf.exprs)
+                    if (e.encFunc >= 0 && e.encFunc < (int)ranges.size() && valid[(size_t)e.encFunc])
+                        grow(e.encFunc, e.location.line);
+            }
+        }
+
         bool ExprCheckCtx::locInDeadFunc(const Location& loc) {
             const auto& live = liveFunctions();
-            const std::string locBase = std::filesystem::path(loc.file).filename().string();
+            buildFuncRanges();
+            const auto cit = locBaseCache.find(loc.file);
+            const std::string locBase = cit != locBaseCache.end()
+                ? cit->second
+                : locBaseCache.emplace(loc.file, std::filesystem::path(loc.file).filename().string()).first->second;
             bool any = false, bestLive = true;
             int bestSpan = 0x7fffffff;
             for (int fid = 0; fid < (int)filePaths_.size(); ++fid) {
                 ParsedFile& pf = pfOf(fid);
                 if (loc.file != filePaths_[(size_t)fid].string() &&
                     loc.file != pf.path.string() &&
-                    locBase != filePaths_[(size_t)fid].filename().string()) continue;
-                for (int fi = 0; fi < (int)pf.functions.size(); ++fi) {
-                    const FunctionDecl& fn = pf.functions[(size_t)fi];
-                    if (fn.bodyBegin < 0 || fn.bodyEnd < fn.bodyBegin) continue;
-                    int lo = 0x7fffffff, hi = -1;
-                    const auto grow = [&](int ln) {
-                        if (ln < lo) lo = ln;
-                        if (ln > hi) hi = ln;
-                    };
-                    for (int si = fn.bodyBegin; si <= fn.bodyEnd && si < (int)pf.stmts.size(); ++si)
-                        grow(pf.stmts[(size_t)si].location.line);
-                    // 变量记录（s=…）不在语句池区间内：函数体内全部表达式行一并计入范围
-                    for (const Expr& e : pf.exprs)
-                        if (e.encFunc == fi) grow(e.location.line);
+                    locBase != fileBaseNames[(size_t)fid]) continue;
+                const auto rit = funcLineRanges.find(fid);
+                if (rit == funcLineRanges.end()) break;
+                const auto& ranges = rit->second;
+                for (int fi = 0; fi < (int)ranges.size(); ++fi) {
+                    const int lo = ranges[(size_t)fi].first, hi = ranges[(size_t)fi].second;
                     if (loc.line < lo || loc.line > hi) continue;
                     const int span = hi - lo;  // 嵌套函数取最内层范围判定
                     if (span < bestSpan) {
@@ -950,6 +978,79 @@ namespace rp::modules {
             return false;
         }
 
+        const ExprCheckCtx::FileIndex& ExprCheckCtx::fileIndexOf(int fid) {
+            if (!fileIndexBuilt) buildFileIndex();
+            return fileIndex[(size_t)fid];
+        }
+
+        void ExprCheckCtx::buildFileIndex() {
+            // collectParamFacts 扫描索引：逐函数表达式/变量分组、子函数表、变量键索引、循环深度一次算尽
+            // （旧实现逐参数全文件扫描 exprs 多遍 + 逐 Name 实参全表变量扫描）。
+            fileIndexBuilt = true;
+            fileIndex.assign(filePaths_.size(), {});
+            for (int fid = 0; fid < (int)filePaths_.size(); ++fid) {
+                ParsedFile& pf = pfOf(fid);
+                FileIndex& ix = fileIndex[(size_t)fid];
+                const int nf = (int)pf.functions.size();
+                ix.exprsByFunc.assign((size_t)std::max(nf, 0), {});
+                ix.varsByFunc.assign((size_t)std::max(nf, 0), {});
+                ix.funcChildren.assign((size_t)std::max(nf, 0), {});
+                ix.funcLoopDepth.assign((size_t)std::max(nf, 0), 0);
+                for (int ei = 0; ei < (int)pf.exprs.size(); ++ei) {
+                    const int ef = pf.exprs[(size_t)ei].encFunc;
+                    if (ef >= 0 && ef < nf) ix.exprsByFunc[(size_t)ef].push_back(ei);
+                }
+                for (int vi = 0; vi < (int)pf.variables.size(); ++vi) {
+                    const VarStmt& vs = pf.variables[(size_t)vi];
+                    if (vs.enclosingFunc >= 0 && vs.enclosingFunc < nf) ix.varsByFunc[(size_t)vs.enclosingFunc].push_back(vi);
+                    ix.varIdxByKey[keyOfVarLhs(vs, fid)].push_back(vi);
+                }
+                for (int fi = 0; fi < nf; ++fi) {
+                    const int par = pf.functions[(size_t)fi].parentFunc;
+                    if (par >= 0 && par < nf && par != fi) ix.funcChildren[(size_t)par].push_back(fi);
+                    // 体内 While 最大嵌套重数（与旧 collectParamFacts 内联扫描逐字同口径）
+                    const FunctionDecl& fn = pf.functions[(size_t)fi];
+                    std::vector<std::pair<int, int>> whiles;
+                    for (int si = fn.bodyBegin; si >= 0 && si < fn.bodyEnd && si < (int)pf.stmts.size(); ++si) {
+                        const Stmt& s = pf.stmts[(size_t)si];
+                        if (s.kind == StmtKind::WhileStmt && s.thenBegin >= 0)
+                            whiles.emplace_back(s.thenBegin, s.thenEnd);
+                    }
+                    int depth = 0;
+                    for (const auto& w : whiles) {
+                        int d = 1;
+                        for (const auto& w2 : whiles)
+                            if (w2.first <= w.first && w.first < w2.second && &w2 != &w) ++d;
+                        depth = std::max(depth, d);
+                    }
+                    ix.funcLoopDepth[(size_t)fi] = depth;
+                }
+            }
+        }
+
+        const std::map<std::pair<int, int>, std::vector<std::pair<int, int>>>& ExprCheckCtx::callsByTargetOf() {
+            // 调用点按目标函数一次分组（直调与函数值候选边；同目标去重与旧逐次判定一致）。
+            // FuncAddrAnalyzer 预收集先于全部检查迭代完成，此后 viaFuncCands 不再变。
+            if (callsByTargetBuilt) return callsByTarget;
+            callsByTargetBuilt = true;
+            for (int fid2 = 0; fid2 < (int)filePaths_.size(); ++fid2) {
+                ParsedFile& pf2 = pfOf(fid2);
+                for (int cei = 0; cei < (int)pf2.exprs.size(); ++cei) {
+                    const Expr& ce = pf2.exprs[(size_t)cei];
+                    if (ce.kind != ExprKind::Call || ce.callSite < 0 || ce.callSite >= (int)pf2.calls.size()) continue;
+                    const CallSite& cs = pf2.calls[(size_t)ce.callSite];
+                    const bool hasDirect = cs.targetFile >= 0 && cs.targetFunc >= 0;
+                    if (hasDirect) callsByTarget[{cs.targetFile, cs.targetFunc}].emplace_back(fid2, cei);
+                    if (cs.viaFuncStored)
+                        for (const auto& cand : cs.viaFuncCands) {
+                            if (hasDirect && cand.first == cs.targetFile && cand.second == cs.targetFunc) continue;
+                            callsByTarget[cand].emplace_back(fid2, cei);
+                        }
+                }
+            }
+            return callsByTarget;
+        }
+
         PerfParamFacts ExprCheckCtx::collectParamFacts(int targetFile, int targetFunc, int pi) {
             PerfParamFacts f;
             if (targetFile < 0 || targetFile >= (int)filePaths_.size()) return f;
@@ -957,41 +1058,21 @@ namespace rp::modules {
             if (targetFunc < 0 || targetFunc >= (int)pf.functions.size()) return f;
             const FunctionDecl& fn = pf.functions[(size_t)targetFunc];
             if (pi < 0 || pi >= (int)fn.params.size() || fn.params[(size_t)pi].output) return f;
-            // 循环深度（粗略量级）：体内 While 区间最大嵌套重数。
-            {
-                std::vector<std::pair<int, int>> whiles;
-                for (int si = fn.bodyBegin; si >= 0 && si < fn.bodyEnd && si < (int)pf.stmts.size(); ++si) {
-                    const Stmt& s = pf.stmts[(size_t)si];
-                    if (s.kind == StmtKind::WhileStmt && s.thenBegin >= 0)
-                        whiles.emplace_back(s.thenBegin, s.thenEnd);
-                }
-                for (const auto& w : whiles) {
-                    int depth = 1;
-                    for (const auto& w2 : whiles)
-                        if (w2.first <= w.first && w.first < w2.second && &w2 != &w) ++depth;
-                    f.loopDepth = std::max(f.loopDepth, depth);
-                }
-            }
+            // 循环深度（粗略量级）：体内 While 区间最大嵌套重数（预计算缓存，口径同旧内联扫描）
+            f.loopDepth = fileIndexOf(targetFile).funcLoopDepth[(size_t)targetFunc];
             // 调用点：实参最大已知长度、个数、调用方格是否已带终止符。
             f.callerTerminated = true;
             f.argTaggedAll = true;
             bool haveTagAlts = false;
             bool argBad = false;
             bool argIntBad = false;
-            for (int fid2 = 0; fid2 < (int)filePaths_.size(); ++fid2) {
-                ParsedFile& pf2 = pfOf(fid2);
-                for (int cei = 0; cei < (int)pf2.exprs.size(); ++cei) {
+            const auto& byTarget = callsByTargetOf();
+            const auto tit = byTarget.find({targetFile, targetFunc});
+            if (tit != byTarget.end()) { for (const auto& pr : tit->second) {
+                    const int fid2 = pr.first, cei = pr.second;
+                    ParsedFile& pf2 = pfOf(fid2);
                     const Expr& ce = pf2.exprs[(size_t)cei];
-                    if (ce.kind != ExprKind::Call || ce.callSite < 0 ||
-                        ce.callSite >= (int)pf2.calls.size()) continue;
                     const CallSite& cs = pf2.calls[(size_t)ce.callSite];
-                    const bool directHit = cs.targetFile == targetFile && cs.targetFunc == targetFunc;
-                    bool viaHit = false;
-                    if (!directHit && cs.viaFuncStored) {
-                        for (const auto& cand : cs.viaFuncCands)
-                            if (cand.first == targetFile && cand.second == targetFunc) viaHit = true;
-                    }
-                    if (!directHit && !viaHit) continue;
                     int found = -1;
                     for (size_t j = 0; j < ce.args.size(); ++j) {
                         const int pj = j < ce.callArgParams.size() ? ce.callArgParams[j] : -1;
@@ -1042,10 +1123,12 @@ namespace rp::modules {
                         if (ae.kind == ExprKind::Name && ae.bindKind != VarBinding::Param) {
                             const std::string key = keyOfExpr(ae, fid2);
                             bool any = false, term = false;
-                            for (const VarStmt& vs : pf2.variables)
-                                if (keyOfVarLhs(vs, fid2) == key) {
+                            const auto& ix2 = fileIndexOf(fid2);
+                            const auto kit = ix2.varIdxByKey.find(key);
+                            if (kit != ix2.varIdxByKey.end())
+                                for (const int vi2 : kit->second) {
                                     any = true;
-                                    if (vs.cellTerminator) term = true;
+                                    if (pf2.variables[(size_t)vi2].cellTerminator) term = true;
                                 }
                             if (!any || !term) f.callerTerminated = false;
                         } else {
@@ -1091,15 +1174,30 @@ namespace rp::modules {
             };
             // 入口死参数：顶层语句顺序中首次无条件写参之前没有任何读（嵌套捕获读亦算读），
             // 入口实参值不被观察，传参长度无关（写参本身仍计 written，走物化路径）。
+            const FileIndex& fix = fileIndexOf(targetFile);
+            std::vector<int> bodyExprIdx, bodyVarIdx;
+            {
+                std::vector<int> stack{targetFunc};
+                std::vector<char> seenF(fix.exprsByFunc.size(), 0);
+                while (!stack.empty()) {
+                    const int cf = stack.back(); stack.pop_back();
+                    if (cf < 0 || cf >= (int)fix.exprsByFunc.size() || seenF[(size_t)cf]) continue;
+                    seenF[(size_t)cf] = 1;
+                    for (const int ei2 : fix.exprsByFunc[(size_t)cf]) bodyExprIdx.push_back(ei2);
+                    for (const int vi2 : fix.varsByFunc[(size_t)cf]) bodyVarIdx.push_back(vi2);
+                    for (const int ch : fix.funcChildren[(size_t)cf]) stack.push_back(ch);
+                }
+            }
             {
                 bool readBefore = false;
-                for (int ei = 0; ei < (int)pf.exprs.size(); ++ei)
+                for (const int ei : bodyExprIdx)
                     if (isParamName(ei) && pf.exprs[(size_t)ei].encFunc != targetFunc) readBefore = true;
-                std::vector<char> nestedStmt(pf.stmts.size(), 0);
+                const int bodyLen = std::max(0, fn.bodyEnd - fn.bodyBegin);
+                std::vector<char> nestedStmt((size_t)bodyLen, 0);
                 const auto markRange = [&](int b, int e2) {
                     if (b < 0) return;
-                    for (int i = std::max(b, fn.bodyBegin); i < std::min(e2, fn.bodyEnd) && i < (int)nestedStmt.size(); ++i)
-                        nestedStmt[(size_t)i] = 1;
+                    for (int i = std::max(b, fn.bodyBegin); i < std::min(e2, fn.bodyEnd) && i < (int)pf.stmts.size(); ++i)
+                        nestedStmt[(size_t)(i - fn.bodyBegin)] = 1;
                 };
                 for (int si = fn.bodyBegin; si >= 0 && si < fn.bodyEnd && si < (int)pf.stmts.size(); ++si) {
                     const Stmt& s = pf.stmts[(size_t)si];
@@ -1114,10 +1212,12 @@ namespace rp::modules {
                         for (const SwitchCase& c : s.cases) markRange(c.begin, c.end);
                     }
                 }
-                for (const FunctionDecl& fn2 : pf.functions)
-                    if (fn2.parentFunc == targetFunc) markRange(fn2.bodyBegin, fn2.bodyEnd);
+                for (const int ch : fix.funcChildren[(size_t)targetFunc]) {
+                    const FunctionDecl& fn2 = pf.functions[(size_t)ch];
+                    markRange(fn2.bodyBegin, fn2.bodyEnd);
+                }
                 for (int si = fn.bodyBegin; si >= 0 && si < fn.bodyEnd && si < (int)pf.stmts.size(); ++si) {
-                    if (nestedStmt[(size_t)si]) continue;
+                    if (nestedStmt[(size_t)(si - fn.bodyBegin)]) continue;
                     const Stmt& s = pf.stmts[(size_t)si];
                     bool isWrite = false, valueReads = false;
                     if (s.kind == StmtKind::VarDeclStmt && s.varIndex >= 0) {
@@ -1154,7 +1254,7 @@ namespace rp::modules {
                 }
             }
             std::unordered_set<int> targetRoots;
-            for (int ei = 0; ei < (int)pf.exprs.size(); ++ei) {
+            for (const int ei : bodyExprIdx) {
                 const Expr& x = pf.exprs[(size_t)ei];
                 if (x.kind == ExprKind::Assign && x.a >= 0) {
                     const int r = rootOf(x.a);
@@ -1191,8 +1291,8 @@ namespace rp::modules {
                     if (subtreeHasParam(ei)) f.demanding = true;
                 }
             }
-            for (const VarStmt& vs : pf.variables) {
-                if (vs.enclosingFunc != targetFunc && vs.ownerFunc != targetFunc) continue;
+            for (const int vi2 : bodyVarIdx) {
+                const VarStmt& vs = pf.variables[(size_t)vi2];
                 if (vs.binding == VarBinding::Param && vs.slot == pi) {
                     if (vs.form == VarForm::Assign) f.written = true;  // 体内赋值记录（声明记录不算写）
                     continue;
@@ -1210,7 +1310,7 @@ namespace rp::modules {
                     if (s.expr >= 0 && subtreeHasParam(s.expr)) f.demanding = true;
                 }
             }
-            for (int ei = 0; ei < (int)pf.exprs.size(); ++ei) {
+            for (const int ei : bodyExprIdx) {
                 if (!isParamName(ei)) continue;
                 f.anyRead = true;
                 if (!targetRoots.count(ei)) ++f.scanReads;
