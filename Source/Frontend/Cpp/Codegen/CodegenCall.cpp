@@ -111,6 +111,8 @@ namespace rp::cli {
         }
 
         std::string Emitter::loadName(const Expr& e) {
+            TVal ov;
+            if (inlineParamOf(e, ov)) return packToDyn(ov, false);  // 参数代入内联（旧路径同口径）
             const std::string ptr = addrOfName(e);
             if (ptr.empty()) return noneVal();
             return loadFrom(ptr);
@@ -306,6 +308,276 @@ namespace rp::cli {
             return v;
         }
 
+        bool Emitter::inlineParamOf(const Expr& e, TVal& out) const {
+            if (inlineStack.empty() || e.kind != ExprKind::Name || e.bindKind != VarBinding::Param) return false;
+            const InlineFrame& fr = inlineStack.back();
+            if (e.encFunc != fr.enc) return false;
+            const auto it = fr.params.find(e.bindParam);
+            if (it == fr.params.end()) return false;
+            out = it->second;
+            return true;
+        }
+
+        // 参数代入内联资格（窄口径）：顶层、无输出参数、无局部/专有变量、参数不被写且不作实参、
+        // 体内无已解析用户调用、无嵌套定义/捕获、调用图无环、带值返回语句不在内
+        bool Emitter::inlineEligible(int fi) {
+            const long long cacheKey = ((long long)fileId << 32) | (unsigned int)fi;
+            const auto cit = inlineEligCache.find(cacheKey);
+            if (cit != inlineEligCache.end()) return cit->second != 0;
+            bool ok = false;
+            const auto done = [&]() {
+                inlineEligCache[cacheKey] = ok ? 1 : 0;
+                return ok;
+            };
+            if (!pf || fi < 0 || fi >= (int)pf->functions.size()) return done();
+            const FunctionDecl& fn = pf->functions[(size_t)fi];
+            if (fn.parentFunc >= 0 || fn.bodyBegin < 0) return done();
+            {   // 空体/纯声明体不内联：init 调用序等可观察形态保留普通调用
+                bool hasExec = false;
+                for (int si = fn.bodyBegin; si < fn.bodyEnd && si < (int)pf->stmts.size(); ++si) {
+                    const Stmt& s = pf->stmts[(size_t)si];
+                    if (s.kind == StmtKind::VarDeclStmt || s.kind == StmtKind::UniqueStmt) continue;
+                    hasExec = true;
+                    break;
+                }
+                if (!hasExec) return done();
+            }
+            const int np = (int)fn.params.size();
+            for (const FuncParam& pm : fn.params)
+                if (pm.output) return done();
+            for (const FunctionDecl& f2 : pf->functions)
+                if (f2.parentFunc == fi) return done();
+            {
+                const long long sigKey = ((long long)fileId << 32) | (unsigned int)fi;
+                const auto itc = capturesByKey.find(sigKey);
+                if (itc != capturesByKey.end() && !itc->second.empty()) return done();
+            }
+            {
+                std::vector<std::vector<int>> adj(pf->functions.size());
+                for (const CallSite& cs : pf->calls)
+                    if (cs.enclosingFunc >= 0 && cs.targetFile == fileId && cs.targetFunc >= 0 &&
+                        cs.targetFunc < (int)pf->functions.size())
+                        adj[(size_t)cs.enclosingFunc].push_back(cs.targetFunc);
+                std::vector<char> seen(pf->functions.size(), 0);
+                std::vector<int> stack{fi};
+                seen[(size_t)fi] = 1;
+                while (!stack.empty()) {
+                    const int u = stack.back();
+                    stack.pop_back();
+                    for (const int v : adj[(size_t)u]) {
+                        if (v == fi) return done();
+                        if (!seen[(size_t)v]) { seen[(size_t)v] = 1; stack.push_back(v); }
+                    }
+                }
+            }
+            const auto rootIdxOf = [&](int idx) {
+                int guard = 0;
+                while (idx >= 0 && idx < (int)pf->exprs.size() && ++guard <= 64) {
+                    const Expr& ex = pf->exprs[(size_t)idx];
+                    if (ex.kind == ExprKind::Index || ex.kind == ExprKind::DotIndex) { idx = ex.a; continue; }
+                    return idx;
+                }
+                return -1;
+            };
+            const auto isParamName = [&](int idx) {
+                if (idx < 0 || idx >= (int)pf->exprs.size()) return false;
+                const Expr& ex = pf->exprs[(size_t)idx];
+                return ex.kind == ExprKind::Name && ex.bindKind == VarBinding::Param && ex.encFunc == fi;
+            };
+            std::vector<int> paramDeclCnt((size_t)np, 0);
+            for (const VarStmt& vs : pf->variables) {
+                if (vs.enclosingFunc != fi) continue;
+                switch (vs.binding) {
+                    case VarBinding::Param:
+                        if (vs.heap || vs.slot < 0 || vs.slot >= np) return done();
+                        if (++paramDeclCnt[(size_t)vs.slot] > 1) return done();
+                        break;
+                    case VarBinding::TrueGlobal:
+                    case VarBinding::BlockGlobal:
+                    case VarBinding::LiteralGlobal:
+                        break;
+                    default:
+                        return done();
+                }
+            }
+            for (int si = fn.bodyBegin; si < fn.bodyEnd && si < (int)pf->stmts.size(); ++si) {
+                const Stmt& s = pf->stmts[(size_t)si];
+                if (s.kind == StmtKind::DestructureStmt || s.kind == StmtKind::BindStmt ||
+                    s.kind == StmtKind::DeleteStmt || s.kind == StmtKind::SwitchStmt ||
+                    s.kind == StmtKind::UniqueStmt)
+                    return done();
+                if (s.kind == StmtKind::ReturnStmt && s.expr >= 0) return done();
+            }
+            const auto subtreeHasParamName = [&](int root) {
+                std::vector<int> stack{root};
+                int guard = 0;
+                while (!stack.empty()) {
+                    const int i = stack.back();
+                    stack.pop_back();
+                    if (i < 0 || i >= (int)pf->exprs.size() || ++guard > 4096) continue;
+                    const Expr& ex = pf->exprs[(size_t)i];
+                    if (isParamName(i)) return true;
+                    if (ex.a >= 0) stack.push_back(ex.a);
+                    if (ex.b >= 0) stack.push_back(ex.b);
+                    for (const int a : ex.args) stack.push_back(a);
+                }
+                return false;
+            };
+            for (int ei = 0; ei < (int)pf->exprs.size(); ++ei) {
+                const Expr& ex = pf->exprs[(size_t)ei];
+                if (ex.encFunc != fi) continue;
+                if (ex.bindKind == VarBinding::PrivateGlobal) return done();
+                if (isLocalish(ex.bindKind) && ex.bindOwnerFunc >= 0 && ex.bindOwnerFunc != fi) return done();
+                if (ex.kind == ExprKind::Assign && isParamName(rootIdxOf(ex.a))) return done();
+                if (ex.kind == ExprKind::ArrowSeg && isParamName(rootIdxOf(ex.a))) return done();
+                if (ex.kind == ExprKind::DotIndex && isParamName(rootIdxOf(ex.a))) return done();
+                if (ex.kind == ExprKind::Call) {
+                    if (ex.callSite >= 0 && ex.callSite < (int)pf->calls.size() &&
+                        pf->calls[(size_t)ex.callSite].targetFunc >= 0)
+                        return done();
+                    for (const int ai : ex.args)
+                        if (subtreeHasParamName(ai)) return done();
+                }
+            }
+            ok = true;
+            return done();
+        }
+
+        // 参数代入内联发射：实参先求值一次，函数体在被调帧下直接发射，形参读取实参寄存器值
+        bool Emitter::tryEmitInlineCall(const Expr& e, int eidx) {
+            if (!pf || e.callSite < 0 || e.callSite >= (int)pf->calls.size()) return false;
+            const CallSite& cs = pf->calls[(size_t)e.callSite];
+            if (cs.targetFunc < 0 || cs.targetFile != fileId) return false;
+            const int fi = cs.targetFunc;
+            if (fi < 0 || fi >= (int)pf->functions.size()) return false;
+            if ((int)inlineStack.size() >= 3) return false;
+            for (const InlineFrame& fr : inlineStack)
+                if (fr.enc == fi) return false;
+            if (!inlineEligible(fi)) return false;
+            const FunctionDecl& fn = pf->functions[(size_t)fi];
+            const int np = (int)fn.params.size();
+            // 实参纯净性：子树含调用/赋值/箭头时快照求值与普通调用的次序不可等同，回退
+            const auto subtreeImpure = [&](int root) {
+                std::vector<int> stack{root};
+                int guard = 0;
+                while (!stack.empty()) {
+                    const int i = stack.back();
+                    stack.pop_back();
+                    if (i < 0 || i >= (int)pf->exprs.size() || ++guard > 4096) continue;
+                    const Expr& ex = pf->exprs[(size_t)i];
+                    if (ex.kind == ExprKind::Call || ex.kind == ExprKind::Assign ||
+                        ex.kind == ExprKind::ArrowSeg || ex.kind == ExprKind::ArrowChain)
+                        return true;
+                    if (ex.a >= 0) stack.push_back(ex.a);
+                    if (ex.b >= 0) stack.push_back(ex.b);
+                    for (const int a : ex.args) stack.push_back(a);
+                }
+                return false;
+            };
+            for (const int ai : e.args)
+                if (subtreeImpure(ai)) return false;
+            // 实参引用的全局名若被函数体直写，快照值与逐点读格不同，回退普通调用
+            {
+                std::set<std::string> argNames, bodyWNames;
+                const auto collectNames = [&](int root) {
+                    std::vector<int> stack{root};
+                    int guard = 0;
+                    while (!stack.empty()) {
+                        const int i = stack.back();
+                        stack.pop_back();
+                        if (i < 0 || i >= (int)pf->exprs.size() || ++guard > 4096) continue;
+                        const Expr& ex = pf->exprs[(size_t)i];
+                        if (ex.kind == ExprKind::Name && !ex.parts.empty() &&
+                            (ex.bindKind == VarBinding::TrueGlobal || ex.bindKind == VarBinding::BlockGlobal ||
+                             ex.bindKind == VarBinding::LiteralGlobal))
+                            argNames.insert(ex.parts[0]);
+                        if (ex.a >= 0) stack.push_back(ex.a);
+                        if (ex.b >= 0) stack.push_back(ex.b);
+                        for (const int a : ex.args) stack.push_back(a);
+                    }
+                };
+                for (const int ai : e.args) collectNames(ai);
+                if (!argNames.empty()) {
+                    const auto isGlobalKind = [](VarBinding k) {
+                        return k == VarBinding::TrueGlobal || k == VarBinding::BlockGlobal ||
+                               k == VarBinding::LiteralGlobal;
+                    };
+                    for (const VarStmt& vs : pf->variables) {
+                        if (vs.enclosingFunc != fi || !isGlobalKind(vs.binding)) continue;
+                        if (vs.form == VarForm::Assign || vs.form == VarForm::GlobalAssign ||
+                            vs.form == VarForm::ColonEq || vs.form == VarForm::ExternAssign) {
+                            const std::string nm = vs.lhsParts.empty() ? vs.name : vs.lhsParts[0];
+                            if (!nm.empty()) bodyWNames.insert(nm);
+                        }
+                    }
+                    for (int ei = 0; ei < (int)pf->exprs.size(); ++ei) {
+                        const Expr& ex = pf->exprs[(size_t)ei];
+                        if (ex.encFunc != fi) continue;
+                        if ((ex.kind == ExprKind::Assign || ex.kind == ExprKind::ArrowSeg) &&
+                            ex.a >= 0 && ex.a < (int)pf->exprs.size()) {
+                            const Expr& tgt = pf->exprs[(size_t)ex.a];
+                            if (tgt.kind == ExprKind::Name && !tgt.parts.empty() && isGlobalKind(tgt.bindKind))
+                                bodyWNames.insert(tgt.parts[0]);
+                        }
+                    }
+                    for (const std::string& nm : argNames)
+                        if (bodyWNames.count(nm)) return false;
+                }
+            }
+            std::vector<int> argExprOfParam((size_t)np, -1);
+            std::vector<char> argUsed(e.args.size(), 0);
+            for (size_t j = 0; j < e.args.size(); ++j) {
+                const int pi = j < e.callArgParams.size() ? e.callArgParams[j] : -1;
+                if (pi >= 0 && pi < np && !fn.params[(size_t)pi].output) {
+                    argUsed[j] = 1;
+                    argExprOfParam[(size_t)pi] = e.args[j];
+                }
+            }
+            InlineFrame fr;
+            fr.enc = fi;
+            for (size_t j = 0; j < e.args.size(); ++j)
+                if (!argUsed[j]) (void)emitValueT(e.args[j]);
+            for (int i = 0; i < np; ++i) {
+                const FuncParam& pm = fn.params[(size_t)i];
+                TVal v;
+                if (argExprOfParam[(size_t)i] >= 0) v = emitValueT(argExprOfParam[(size_t)i]);
+                else if (pm.hasDefault && pm.defaultExpr >= 0) v = emitForeignDefaultT(fileId, pm.defaultExpr);
+                else v = makeNoneT();
+                fr.params[i] = v;
+            }
+            const int savedEnc = curEnc;
+            const std::string savedRet = retLabel;
+            std::vector<CellInfo> savedSlotInfo = curSlotInfo;
+            std::vector<std::string> savedSlotPtr = slotPtr;
+            const CellFacts savedFacts = snapFacts();
+            const std::string endLabel = freshLabel();
+            inlineStack.push_back(fr);
+            curEnc = fi;
+            retLabel = endLabel;
+            curSlotInfo.assign((size_t)np, CellInfo{});
+            slotPtr.assign((size_t)np, "");
+            for (int i = 0; i < np; ++i) {
+                const std::string sk = std::to_string(fileId) + ":" + std::to_string(fi) + ":" + std::to_string(i);
+                const auto sit = slotInfoByKey.find(sk);
+                if (sit != slotInfoByKey.end()) curSlotInfo[(size_t)i] = sit->second;
+            }
+            for (int si = fn.bodyBegin; si < fn.bodyEnd && si < (int)stmtDone.size(); ++si)
+                stmtDone[(size_t)si] = 0;
+            emitStmtRange(fn.bodyBegin, fn.bodyEnd);
+            line("br label %" + endLabel);
+            block(endLabel);
+            inlineStack.pop_back();
+            curEnc = savedEnc;
+            retLabel = savedRet;
+            curSlotInfo = std::move(savedSlotInfo);
+            slotPtr = std::move(savedSlotPtr);
+            {
+                CellFacts cur = snapFacts();
+                restoreFacts(mergeFacts(savedFacts, cur));
+            }
+            return true;
+        }
+
         Emitter::TVal Emitter::emitCallT(const Expr& e, int eidx, std::vector<std::string>* outPtrs) {
             if (e.foldedBasic) {
                 std::string sym;
@@ -321,6 +593,9 @@ namespace rp::cli {
                 return emitConversionCallT(e, canon);
             if (single && isExprBuiltinName(last))
                 return emitBuiltinCallT(e, last);
+            // 参数代入内联：结果为 none 的语句位调用走代入发射（其余回退普通调用）
+            if (outPtrs == nullptr && singleTypeOf(eidx) == "none" && tryEmitInlineCall(e, eidx))
+                return makeNoneT();
             return emitUserCallT(e, eidx, outPtrs);
         }
 

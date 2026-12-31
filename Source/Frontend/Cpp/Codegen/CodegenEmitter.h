@@ -318,6 +318,13 @@ namespace rp::cli {
             std::unordered_set<std::string> declaredSyms;
             std::unordered_map<std::string, std::string> litByText;  // 字面量按文本去重（同文一份全局）
             std::unordered_set<std::string> termPoolSyms;  // 需尾随 \0 槽的池格符号（computeKinds 定型后填，litSymFor 发射时查）
+            // 参数代入内联帧栈（CodegenCall tryEmitInlineCall）：窄口径内联时形参读直接取已求值实参值
+            struct InlineFrame {
+                int enc = -1;
+                std::unordered_map<int, TVal> params;  // 形参槽号 -> 已求值实参
+            };
+            std::vector<InlineFrame> inlineStack;
+            std::unordered_map<long long, char> inlineEligCache;  // (fid<<32|fi) -> 内联资格（0/1）
             std::unordered_map<std::string, std::string> litPrivByKey;  // address 字面量私有副本（文件:目标表达式 -> 符号）
             std::string curBlock = "entry";  // 当前基本块名（phi 前驱用）  // pending 里已输出的名字（单元/字面量/函数声明共用命名空间无冲突规则：字面量 rpS$、单元 rpG$/rpB$/rpP$、函数同形）
             std::unordered_map<int, int> slotMaxByEnc;     // encFunc+1 -> 最大槽号+1（本文件）
@@ -713,6 +720,9 @@ namespace rp::cli {
             // ---- 调用原生层：单类型签名走原生参数/输出传递，其余回退动态 ABI ----
             TVal emitForeignDefaultT(int targetFile, int exprIdx);
             TVal emitCallT(const Expr& e, int eidx, std::vector<std::string>* outPtrs);
+            bool tryEmitInlineCall(const Expr& e, int eidx);
+            bool inlineEligible(int fi);
+            bool inlineParamOf(const Expr& e, TVal& out) const;
             TVal emitConversionCallT(const Expr& e, const std::string& canon);
             TVal emitBuiltinCallT(const Expr& e, const std::string& last);
             TVal emitUserCallT(const Expr& e, int eidx, std::vector<std::string>* outPtrs);

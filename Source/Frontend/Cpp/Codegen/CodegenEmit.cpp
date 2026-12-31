@@ -359,6 +359,8 @@ namespace rp::cli {
                 }
                 case ExprKind::Name: {
                     if (e.bindModule) return makeDynT(noneVal());
+                    TVal ov;
+                    if (inlineParamOf(e, ov)) return ov;  // 参数代入内联：形参读直取实参值
                     const std::string ptr = addrOfName(e);
                     if (!ptr.empty()) return loadPoolViewT(e, ptr);
                     return makeDynT(noneVal());
