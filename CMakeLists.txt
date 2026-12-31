@@ -44,9 +44,9 @@ rp_unity(${CMAKE_BINARY_DIR}/RpUnityEmbed.cpp
     ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Embed.cpp)
 # Lexer.cpp 不与 Parser.cpp 合并：实测合并后该翻译单元 -O0 编译约 10s，分开是 0.94s+3.93s
 rp_unity(${CMAKE_BINARY_DIR}/RpUnityParser.cpp
-    ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Parser.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/ParserStmt.cpp
-    ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/ParserExpr.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/ParserValue.cpp
-    ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/ParserModule.cpp)
+    ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Parse/Parser.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Parse/ParserStmt.cpp
+    ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Parse/ParserExpr.cpp ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Parse/ParserValue.cpp
+    ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Parse/ParserModule.cpp)
 # 有 clang 生成支持 IR 时，CppParser/Error 由支持原生对象提供（见 lib 的条件），这里只编生成器与解释器；
 # 没有支持对象时用 Full 版自带这两个文件，运行时两组也只在那种情况下才编
 # CodeGenerator.cpp 与 Interpreter.cpp 不合并：各自一个翻译单元，并行编译互不等待（合并时串行约多花一秒）
@@ -81,11 +81,11 @@ if(CMAKE_CROSSCOMPILING)
     # rpembed 在构建的机器上执行，不能用目标机器的编译器
     find_program(RP_HOST_CXX NAMES c++ g++ clang++ DOC "本机的 C++ 编译器" NO_CMAKE_FIND_ROOT_PATH REQUIRED)
     set(RP_EMBED ${CMAKE_BINARY_DIR}/rpembed)
-    add_custom_command(OUTPUT ${RP_EMBED} COMMAND ${RP_HOST_CXX} -std=c++20 -O0 -DRP_BRIDGE_LIGHT=1 -I${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp -I${CMAKE_SOURCE_DIR}/Source/Backend ${CMAKE_BINARY_DIR}/RpUnityEmbed.cpp -o ${RP_EMBED}
+    add_custom_command(OUTPUT ${RP_EMBED} COMMAND ${RP_HOST_CXX} -std=c++20 -O0 -DRP_BRIDGE_LIGHT=1 -I${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Common Source/Frontend/Cpp/Model Source/Frontend/Cpp/Parse Source/Frontend/Cpp/Resolve Source/Frontend/Cpp/Variables Source/Frontend/Cpp/ExprCheck Source/Frontend/Cpp/Codegen Source/Frontend/Cpp/Runtime Source/Frontend/Cpp/App Source/Frontend/Cpp -I${CMAKE_SOURCE_DIR}/Source/Backend ${CMAKE_BINARY_DIR}/RpUnityEmbed.cpp -o ${RP_EMBED}
         DEPENDS ${CMAKE_BINARY_DIR}/RpUnityEmbed.cpp ${RP_EMBED_SOURCES} Source/Frontend/Cpp/Cpp.h Source/Frontend/Cpp/Value.h Source/Frontend/Cpp/Bridge.h VERBATIM)
 else()
     add_executable(rpembed ${CMAKE_BINARY_DIR}/RpUnityEmbed.cpp)
-    target_include_directories(rpembed PRIVATE Source/Frontend/Cpp Source/Backend)
+    target_include_directories(rpembed PRIVATE Source/Frontend/Cpp/Common Source/Frontend/Cpp/Model Source/Frontend/Cpp/Parse Source/Frontend/Cpp/Resolve Source/Frontend/Cpp/Variables Source/Frontend/Cpp/ExprCheck Source/Frontend/Cpp/Codegen Source/Frontend/Cpp/Runtime Source/Frontend/Cpp/App Source/Frontend/Cpp Source/Backend)
     target_compile_definitions(rpembed PRIVATE RP_BRIDGE_LIGHT=1)
     set(RP_EMBED rpembed)
 endif()
@@ -128,7 +128,7 @@ if(RP_EMIT_CLANG)
     foreach(rp_support_part A B)
         add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/support/RpSupport${rp_support_part}.ll
             COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/support
-            COMMAND ${RP_EMIT_CLANG} -std=c++20 -O2 -w -fPIC -DRP_BRIDGE_LIGHT=1 -emit-llvm -S -I${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp -I${CMAKE_SOURCE_DIR}/Source/Backend ${CMAKE_BINARY_DIR}/RpSupportUnity${rp_support_part}.cpp -o ${CMAKE_BINARY_DIR}/support/RpSupport${rp_support_part}.ll
+            COMMAND ${RP_EMIT_CLANG} -std=c++20 -O2 -w -fPIC -DRP_BRIDGE_LIGHT=1 -emit-llvm -S -I${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Common Source/Frontend/Cpp/Model Source/Frontend/Cpp/Parse Source/Frontend/Cpp/Resolve Source/Frontend/Cpp/Variables Source/Frontend/Cpp/ExprCheck Source/Frontend/Cpp/Codegen Source/Frontend/Cpp/Runtime Source/Frontend/Cpp/App Source/Frontend/Cpp -I${CMAKE_SOURCE_DIR}/Source/Backend ${CMAKE_BINARY_DIR}/RpSupportUnity${rp_support_part}.cpp -o ${CMAKE_BINARY_DIR}/support/RpSupport${rp_support_part}.ll
             DEPENDS ${CMAKE_BINARY_DIR}/RpSupportUnity${rp_support_part}.cpp ${RP_CPP_SUPPORT_SOURCES} ${RP_CPP_SUPPORT_HEADERS} VERBATIM)
         add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/support/RpSupport${rp_support_part}.o
             COMMAND ${RP_EMIT_CLANG} -O2 -fPIC -c ${CMAKE_BINARY_DIR}/support/RpSupport${rp_support_part}.ll -o ${CMAKE_BINARY_DIR}/support/RpSupport${rp_support_part}.o
@@ -152,7 +152,7 @@ find_package(Threads REQUIRED)
 # 用 C++ 写的前端：把 rp 的源码变成 LLVM IR，或者解释执行
 if(RP_SUPPORT_OBJECTS AND NOT CMAKE_CROSSCOMPILING)
     add_library(rp STATIC
-        Source/Frontend/Cpp/Lexer.cpp
+        Source/Frontend/Cpp/Parse/Lexer.cpp
         ${CMAKE_BINARY_DIR}/RpUnityParser.cpp
         Source/Frontend/Cpp/CodeGenerator.cpp
         Source/Frontend/Cpp/Interpreter.cpp
@@ -161,7 +161,7 @@ if(RP_SUPPORT_OBJECTS AND NOT CMAKE_CROSSCOMPILING)
     )
 else()
     add_library(rp STATIC
-        Source/Frontend/Cpp/Lexer.cpp
+        Source/Frontend/Cpp/Parse/Lexer.cpp
         ${CMAKE_BINARY_DIR}/RpUnityParser.cpp
         ${CMAKE_BINARY_DIR}/RpUnityCodegenFull.cpp
         ${CMAKE_BINARY_DIR}/RpUnityRuntimeA.cpp
@@ -170,7 +170,7 @@ else()
     )
 endif()
 set_target_properties(rp PROPERTIES POSITION_INDEPENDENT_CODE ON)
-target_include_directories(rp PUBLIC Source/Frontend/Cpp)
+target_include_directories(rp PUBLIC Source/Frontend/Cpp/Common Source/Frontend/Cpp/Model Source/Frontend/Cpp/Parse Source/Frontend/Cpp/Resolve Source/Frontend/Cpp/Variables Source/Frontend/Cpp/ExprCheck Source/Frontend/Cpp/Codegen Source/Frontend/Cpp/Runtime Source/Frontend/Cpp/App Source/Frontend/Cpp)
 target_include_directories(rp PRIVATE Source/Backend)
 target_link_libraries(rp PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
 # 编译器自身的源文件不用桥的1300行模板，只用核心结构体（见 Bridge.h）。
@@ -245,12 +245,13 @@ function(rp_exports target)
     endif()
 endfunction()
 
-# rpc：C++ 前端（解析命令行、词法 Lexer、语法分析 Parser、模块系统 Module，调用后端编译并链接，见 Source/Frontend/Cpp/Main.cpp）
-add_executable(rpc Source/Frontend/Cpp/Main.cpp Source/Frontend/Cpp/Pipeline.cpp Source/Frontend/Cpp/ObjectBuild.cpp Source/Frontend/Cpp/Codegen.cpp Source/Frontend/Cpp/CodegenRuntime.cpp Source/Frontend/Cpp/CodegenRtBase.cpp Source/Frontend/Cpp/CodegenRtPrint.cpp Source/Frontend/Cpp/CodegenRtValue.cpp Source/Frontend/Cpp/CodegenRtConv.cpp Source/Frontend/Cpp/CodegenEmitter.cpp Source/Frontend/Cpp/CodegenKinds.cpp Source/Frontend/Cpp/CodegenKindsType.cpp Source/Frontend/Cpp/CodegenKindsScan.cpp Source/Frontend/Cpp/CodegenKindsScanState.cpp Source/Frontend/Cpp/CodegenKindsKnownState.cpp Source/Frontend/Cpp/CodegenStore.cpp Source/Frontend/Cpp/CodegenStoreWrite.cpp Source/Frontend/Cpp/CodegenValue.cpp Source/Frontend/Cpp/CodegenValueFast.cpp Source/Frontend/Cpp/CodegenEmit.cpp Source/Frontend/Cpp/CodegenCall.cpp Source/Frontend/Cpp/CodegenStmt.cpp Source/Frontend/Cpp/Lexer.cpp Source/Frontend/Cpp/Parser.cpp Source/Frontend/Cpp/ParserStmt.cpp Source/Frontend/Cpp/ParserExpr.cpp Source/Frontend/Cpp/ParserValue.cpp Source/Frontend/Cpp/ParserModule.cpp
-    Source/Frontend/Cpp/Util.cpp Source/Frontend/Cpp/FsUtil.cpp Source/Frontend/Cpp/Interface.cpp
-    Source/Frontend/Cpp/DirectoryStore.cpp Source/Frontend/Cpp/Registry.cpp Source/Frontend/Cpp/ModuleSystem.cpp
-    Source/Frontend/Cpp/Discovery.cpp Source/Frontend/Cpp/Resolve.cpp Source/Frontend/Cpp/Functions.cpp Source/Frontend/Cpp/FunctionsResolver.cpp Source/Frontend/Cpp/Variables.cpp Source/Frontend/Cpp/VariablesResolver.cpp Source/Frontend/Cpp/VariablesResolverBind.cpp Source/Frontend/Cpp/VariablesResolverAddr.cpp Source/Frontend/Cpp/VariablesResolverFace.cpp Source/Frontend/Cpp/VariablesResolverTop.cpp Source/Frontend/Cpp/ExprCheck.cpp Source/Frontend/Cpp/ExprCheckCtx.cpp Source/Frontend/Cpp/ExprCheckDrive.cpp Source/Frontend/Cpp/ExprCheckEval.cpp Source/Frontend/Cpp/ExprCheckTarget.cpp Source/Frontend/Cpp/ExprCheckExpr.cpp Source/Frontend/Cpp/ModuleGraph.cpp
-    Source/Frontend/Cpp/CacheKey.cpp Source/Frontend/Cpp/NameOnlyScan.cpp Source/Frontend/Cpp/ModuleIndex.cpp)
+# rpc：C++ 前端（解析命令行、词法 Lexer、语法分析 Parser、模块系统 Module，调用后端编译并链接，见 Source/Frontend/Cpp/App/Main.cpp）
+add_executable(rpc Source/Frontend/Cpp/App/Main.cpp Source/Frontend/Cpp/App/Pipeline.cpp Source/Frontend/Cpp/App/ObjectBuild.cpp Source/Frontend/Cpp/Codegen/Codegen.cpp Source/Frontend/Cpp/Runtime/CodegenRuntime.cpp Source/Frontend/Cpp/Runtime/CodegenRtBase.cpp Source/Frontend/Cpp/Runtime/CodegenRtPrint.cpp Source/Frontend/Cpp/Runtime/CodegenRtValue.cpp Source/Frontend/Cpp/Runtime/CodegenRtConv.cpp Source/Frontend/Cpp/Codegen/CodegenEmitter.cpp Source/Frontend/Cpp/Codegen/CodegenKinds.cpp Source/Frontend/Cpp/Codegen/CodegenKindsType.cpp Source/Frontend/Cpp/Codegen/CodegenKindsScan.cpp Source/Frontend/Cpp/Codegen/CodegenKindsScanState.cpp Source/Frontend/Cpp/Codegen/CodegenKindsKnownState.cpp Source/Frontend/Cpp/Codegen/CodegenStore.cpp Source/Frontend/Cpp/Codegen/CodegenStoreWrite.cpp Source/Frontend/Cpp/Codegen/CodegenValue.cpp Source/Frontend/Cpp/Codegen/CodegenValueFast.cpp Source/Frontend/Cpp/Codegen/CodegenEmit.cpp Source/Frontend/Cpp/Codegen/CodegenCall.cpp Source/Frontend/Cpp/Codegen/CodegenStmt.cpp Source/Frontend/Cpp/Parse/Lexer.cpp Source/Frontend/Cpp/Parse/Parser.cpp Source/Frontend/Cpp/Parse/ParserStmt.cpp Source/Frontend/Cpp/Parse/ParserExpr.cpp Source/Frontend/Cpp/Parse/ParserValue.cpp Source/Frontend/Cpp/Parse/ParserModule.cpp
+    Source/Frontend/Cpp/Resolve/Util.cpp Source/Frontend/Cpp/Resolve/FsUtil.cpp Source/Frontend/Cpp/Resolve/Interface.cpp
+    Source/Frontend/Cpp/Resolve/DirectoryStore.cpp Source/Frontend/Cpp/Resolve/Registry.cpp Source/Frontend/Cpp/Resolve/ModuleSystem.cpp
+    Source/Frontend/Cpp/Resolve/Discovery.cpp Source/Frontend/Cpp/Resolve/Resolve.cpp Source/Frontend/Cpp/Variables/Functions.cpp Source/Frontend/Cpp/Variables/FunctionsResolver.cpp Source/Frontend/Cpp/Variables/Variables.cpp Source/Frontend/Cpp/Variables/VariablesResolver.cpp Source/Frontend/Cpp/Variables/VariablesResolverBind.cpp Source/Frontend/Cpp/Variables/VariablesResolverAddr.cpp Source/Frontend/Cpp/Variables/VariablesResolverFace.cpp Source/Frontend/Cpp/Variables/VariablesResolverTop.cpp Source/Frontend/Cpp/ExprCheck/ExprCheck.cpp Source/Frontend/Cpp/ExprCheck/ExprCheckCtx.cpp Source/Frontend/Cpp/ExprCheck/ExprCheckDrive.cpp Source/Frontend/Cpp/ExprCheck/ExprCheckEval.cpp Source/Frontend/Cpp/ExprCheck/ExprCheckTarget.cpp Source/Frontend/Cpp/ExprCheck/ExprCheckExpr.cpp Source/Frontend/Cpp/Resolve/ModuleGraph.cpp
+    Source/Frontend/Cpp/Resolve/CacheKey.cpp Source/Frontend/Cpp/Resolve/NameOnlyScan.cpp Source/Frontend/Cpp/Resolve/ModuleIndex.cpp)
+target_include_directories(rpc PRIVATE Source/Frontend/Cpp/Common Source/Frontend/Cpp/Model Source/Frontend/Cpp/Parse Source/Frontend/Cpp/Resolve Source/Frontend/Cpp/Variables Source/Frontend/Cpp/ExprCheck Source/Frontend/Cpp/Codegen Source/Frontend/Cpp/Runtime Source/Frontend/Cpp/App Source/Frontend/Cpp)
 target_link_libraries(rpc PRIVATE rpbackend)
 
 # 种子翻译单元共用一份 -O0 预编译头（项目头与常用标准头只解析一次，每个单元约省 0.3~0.6s，
@@ -261,12 +262,12 @@ if(NOT RP_REFACTOR_SKELETON AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND NOT M
     set(RP_SEED_PCH ${CMAKE_BINARY_DIR}/RpSeedPch.h.pch)
     add_custom_command(OUTPUT ${RP_SEED_PCH}
         COMMAND ${CMAKE_CXX_COMPILER} -std=c++20 -O0 -fPIC -DRP_BRIDGE_LIGHT=1 -x c++-header
-            -I${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp -I${CMAKE_SOURCE_DIR}/Source/Backend
+            -I${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Common Source/Frontend/Cpp/Model Source/Frontend/Cpp/Parse Source/Frontend/Cpp/Resolve Source/Frontend/Cpp/Variables Source/Frontend/Cpp/ExprCheck Source/Frontend/Cpp/Codegen Source/Frontend/Cpp/Runtime Source/Frontend/Cpp/App Source/Frontend/Cpp -I${CMAKE_SOURCE_DIR}/Source/Backend
             ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Pch.h -o ${RP_SEED_PCH}
         DEPENDS ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Pch.h ${RP_CPP_SUPPORT_HEADERS} VERBATIM)
     add_custom_target(rp_seed_pch DEPENDS ${RP_SEED_PCH})
     foreach(rp_pch_source
-        Source/Frontend/Cpp/Lexer.cpp
+        Source/Frontend/Cpp/Parse/Lexer.cpp
         ${CMAKE_BINARY_DIR}/RpUnityParser.cpp Source/Frontend/Cpp/CodeGenerator.cpp Source/Frontend/Cpp/Interpreter.cpp
         ${CMAKE_BINARY_DIR}/RpUnityCodegenFull.cpp)
         set_property(SOURCE ${rp_pch_source} PROPERTY COMPILE_OPTIONS -include-pch ${RP_SEED_PCH})
@@ -275,7 +276,7 @@ if(NOT RP_REFACTOR_SKELETON AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND NOT M
     # 无单独支持对象时，运行时翻译单元（Value/Runtime/RuntimeApi）是种子前端实际执行的代码，与支持 IR 一样用 -O2，
     # 不用按 -O0 建的种子预编译头
     set_property(SOURCE ${CMAKE_BINARY_DIR}/RpUnityRuntimeA.cpp ${CMAKE_BINARY_DIR}/RpUnityRuntimeB.cpp PROPERTY COMPILE_OPTIONS -O2)
-    foreach(rp_pch_source Source/Frontend/Cpp/Main.cpp Source/Frontend/Cpp/Run.cpp)
+    foreach(rp_pch_source Source/Frontend/Cpp/App/Main.cpp Source/Frontend/Cpp/Run.cpp)
         set_property(SOURCE ${rp_pch_source} PROPERTY COMPILE_OPTIONS -fPIC -include-pch ${RP_SEED_PCH})
     endforeach()
     add_dependencies(rp rp_seed_pch)
@@ -289,7 +290,7 @@ if(NOT RP_REFACTOR_SKELETON AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND NOT M
     set(RP_NATIVE_PCH ${CMAKE_BINARY_DIR}/RpNativePch.h.pch)
     add_custom_command(OUTPUT ${RP_NATIVE_PCH}
         COMMAND ${CMAKE_CXX_COMPILER} -std=c++20 -O2 -fPIC -DNDEBUG -x c++-header
-            -I${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp -I${CMAKE_SOURCE_DIR}/Source/Backend
+            -I${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/Common Source/Frontend/Cpp/Model Source/Frontend/Cpp/Parse Source/Frontend/Cpp/Resolve Source/Frontend/Cpp/Variables Source/Frontend/Cpp/ExprCheck Source/Frontend/Cpp/Codegen Source/Frontend/Cpp/Runtime Source/Frontend/Cpp/App Source/Frontend/Cpp -I${CMAKE_SOURCE_DIR}/Source/Backend
             ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/NativePch.h -o ${RP_NATIVE_PCH}
         DEPENDS ${CMAKE_SOURCE_DIR}/Source/Frontend/Cpp/NativePch.h ${RP_CPP_SUPPORT_HEADERS} VERBATIM)
     add_custom_target(rp_native_pch DEPENDS ${RP_NATIVE_PCH})
@@ -348,7 +349,7 @@ function(add_rp_program target compiler main)
     add_library(${target}-prog STATIC ${object})
     set_target_properties(${target}-prog PROPERTIES LINKER_LANGUAGE CXX)
     add_library(${target}-native OBJECT ${native})
-    target_include_directories(${target}-native PRIVATE Source/Frontend/Cpp Source/Backend)
+    target_include_directories(${target}-native PRIVATE Source/Frontend/Cpp/Common Source/Frontend/Cpp/Model Source/Frontend/Cpp/Parse Source/Frontend/Cpp/Resolve Source/Frontend/Cpp/Variables Source/Frontend/Cpp/ExprCheck Source/Frontend/Cpp/Codegen Source/Frontend/Cpp/Runtime Source/Frontend/Cpp/App Source/Frontend/Cpp Source/Backend)
     if(RP_NATIVE_PCH)
         target_compile_options(${target}-native PRIVATE -include-pch ${RP_NATIVE_PCH})
         add_dependencies(${target}-native rp_native_pch)
