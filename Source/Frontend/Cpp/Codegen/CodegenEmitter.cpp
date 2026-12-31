@@ -27,6 +27,26 @@ namespace rp::cli {
         }
 
         void Emitter::finishScr() {
+            // 本函数全部 alloca 统一提升到入口块：循环体/分支内 alloca 每执行一次新占一份栈空间、返回前不释放
+            // （例19 调用实参临时格 200 万轮压栈段错误），提升后临时格复用、原执行点的 store 不动
+            {
+                const std::string rest = ir.substr(scrPos);
+                std::string kept;
+                std::string hoisted;
+                size_t p = 0;
+                while (p < rest.size()) {
+                    size_t nl = rest.find('\n', p);
+                    const size_t eol = nl == std::string::npos ? rest.size() : nl + 1;
+                    const std::string_view line(rest.data() + p, eol - p);
+                    if (line.size() > 3 && line[0] == ' ' && line[1] == ' ' && line[2] == '%' &&
+                        line.find(" = alloca ") != std::string_view::npos)
+                        hoisted.append(line);
+                    else
+                        kept.append(line);
+                    p = eol;
+                }
+                if (!hoisted.empty()) ir = ir.substr(0, scrPos) + hoisted + kept;
+            }
             if (!scrUsed) return;
             scrUsed = false;
             ir.insert(scrPos, "  %scr = alloca %rp.Value\n  store %rp.Value zeroinitializer, ptr %scr\n");
