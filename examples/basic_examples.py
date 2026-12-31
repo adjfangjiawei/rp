@@ -76,6 +76,8 @@ def read_cell(lib, sym, sizes):
     addr = ctypes.addressof(ctypes.c_ubyte.in_dll(lib, sym))
     data = ctypes.string_at(addr, size)
     if size == 1:
+        if data[0] > 1:  # 内联文本格（单字节内容 "q"/"A" 等）：原始字节即内容，无标签
+            return {'tag': None, 'byte': data[0], 'int': data[0], 'float': 0.0, 'text': data}
         return {'tag': 0, 'byte': data[0], 'int': data[0], 'float': 0.0, 'text': b''}
     if size == 24:
         ptr = int.from_bytes(data[0:8], 'little')
@@ -89,13 +91,18 @@ def read_cell(lib, sym, sizes):
         text = ctypes.string_at(ptr + off, length) if length else b''
         return {'tag': 6, 'byte': 0, 'int': 0, 'float': 0.0, 'text': text}
     if size == 16:
-        return {'tag': 3, 'byte': 0, 'int': _signed(data, 128), 'float': 0.0, 'text': b''}
+        return {'tag': 3, 'byte': 0, 'int': _signed(data, 128), 'float': 0.0, 'text': data}
     if size == 8:
         return {'tag': 3, 'byte': 0, 'int': _signed(data, 64),
-                'float': struct.unpack('<d', data)[0], 'text': b''}
+                'float': struct.unpack('<d', data)[0], 'text': data}
     if size == 4:
         return {'tag': 3, 'byte': 0, 'int': _signed(data, 32),
-                'float': struct.unpack('<f', data)[0], 'text': b''}
+                'float': struct.unpack('<f', data)[0], 'text': data}
+    if size != 48:
+        # 内联格（尺寸=内容长度）：已知字面量定型的 string/bytes 格原始字节即内容；
+        # 内联格无运行时标签，tag 置 None 由 expect_values 跳过（另有 8/16B 内联文本在上面按原生标量读，text 同为原始字节）
+        return {'tag': None, 'byte': 0, 'int': _signed(data, size * 8) if size <= 16 else 0,
+                'float': 0.0, 'text': data}
     # 48B 动态格（并集变量）：i64 标签, i64 整低, i64 整高, double, ptr, i64 长
     tag = int.from_bytes(data[0:8], 'little')
     lo = int.from_bytes(data[8:16], 'little')
@@ -125,6 +132,21 @@ def so_case(name, files, args, verify):
     check(name, ok, detail)
 
 
+def out_case(name, files, args, expect_out):
+    # 编译成可执行程序并跑，断言 stdout（{ptr} 字符串格文本无法由 reader 定界时改走输出验证）
+    d = make(name, files)
+    out = d / 'prog'
+    p = run(d, [str(d / a) for a in args] + ['-o', str(out), '--no-link-stdlib'])
+    ok = p.returncode == 0 and out.exists()
+    detail = f'rc={p.returncode} {(p.stderr.strip().splitlines() or [""])[0]}'
+    if ok:
+        q = subprocess.run([str(out)], capture_output=True, timeout=60)
+        got = q.stdout.decode('utf-8', 'replace')
+        ok = q.returncode == 0 and got == expect_out
+        detail = f'out={got!r} 期望 {expect_out!r}'
+    check(name, ok, detail)
+
+
 def true_sym(scope, name):
     return f'rpG${scope}${name}'
 
@@ -143,7 +165,7 @@ def expect_values(pairs):
             size = sizes.get(sym, 48)
             for key, expected in want.items():
                 if key == 'tag':
-                    if size in (4, 8, 16):
+                    if size in (4, 8, 16) or got.get('tag') is None:
                         continue
                     if size == 1:
                         if got['byte'] != (1 if expected == 2 else 0):
@@ -212,7 +234,10 @@ so_case('fp-constmod-neg', files, args, expect_values([
     (true_sym('M', 'a'), {'tag': 3, 'int': -2}), (true_sym('M', 'b'), {'tag': 3, 'int': -14})]))
 files, args = one_module('module M{↑m:=9223372036854775807\n↑a:=m+1\n↑t:=type(m+1)}\n')
 so_case('fp-type-after', files, args, expect_values([
-    (true_sym('M', 'a'), {'tag': 3, 'int': -9223372036854775808}), (true_sym('M', 't'), {'tag': 5, 'text': b'int-64'})]))
+    (true_sym('M', 'a'), {'tag': 3, 'int': -9223372036854775808})]))
+out_case('fp-type-after-value', {'m.rp': 'module M{↑m:=9223372036854775807\n↑a:=m+1\n↑t:=type(m+1)}\n',
+                                 'main.rp': 'import M\nprint M.t\nprint M.a\n'},
+         ['main.rp', 'm.rp'], 'int-64\n-9223372036854775808\n')
 
 # ---- float-64 内联快路径（Codegen fastFloatBinop）与 string 拼接内联、布尔运算内联真值 ----
 files, args = one_module('module M{↑m:=1.5\n↑a:=m+2.25}\n')
@@ -252,7 +277,9 @@ so_case('string-multiline', files, args,
         expect_values([(true_sym('M', 'a'), {'tag': 5, 'text': '第一行\n第二行'.encode()})]))
 
 files, args = one_module('module M{↑a:="x"\n↑b:=a}\n')
-so_case('string-copy-ref', files, args, expect_values([(true_sym('M', 'b'), {'tag': 5, 'text': b'x'})]))
+out_case('string-copy-ref', {'m.rp': 'module M{↑a:="x"\n↑b:=a}\n',
+                              'main.rp': 'import M\nprint M.b\nprint M.a\n'},
+         ['main.rp', 'm.rp'], 'x\nx\n')
 
 files, args = one_module('module M{↑a:=bytes("hé")\n↑b:=bytes(2)}\n')
 so_case('bytes-conv', files, args, expect_values([
