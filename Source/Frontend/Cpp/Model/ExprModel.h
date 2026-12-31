@@ -187,6 +187,7 @@ namespace rp::modules {
         int defaultExpr = -1;      // 表达式池下标（定义文件内）
         bool paramBorrowTerminated = false;  // ExprCheck PerfEval 回填：输入字符串参数可借终止符缓冲（只读打印类）
         long long paramBorrowMaxLen = -1;    // 借用统一最大内容长度（全部调用点实参最大）
+        long long paramOwnMaxLen = -1;       // ExprCheck PerfEval 回填：物化参数自有格最大内容宽（写参/存入等，全部调用点实参最大）
         bool paramTagged = false;              // ExprCheck PerfEval 回填：参数走来源 tag 表示（只读、实参同组字面量来源）
         std::vector<std::string> paramTagAlts;  // Tagged 字面量序（按 tag 下标）
         Location location;

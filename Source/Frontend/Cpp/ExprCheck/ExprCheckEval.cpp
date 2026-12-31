@@ -974,6 +974,13 @@ namespace rp::modules {
                 pm.paramTagged = true;
                 pm.paramTagAlts = dec.tagAlts;
                 pm.paramBorrowMaxLen = dec.maxLen;
+            } else if (dec.kind == ReprKind::Materialized && dec.maxLen >= 0 && !dec.deadOnEntry) {
+                // 写参（含条件写）/存入等物化参数：自有格按实参最大宽直接构造（内联格
+                // +终止符槽），不要求实参唯一长度；条件写后读、读后写由格内容自然成立。
+                ParsedFile& pf = pfOf(targetFile);
+                FunctionDecl& fn = pf.functions[(size_t)targetFunc];
+                FuncParam& pm = fn.params[(size_t)pi];
+                pm.paramOwnMaxLen = std::max(pm.paramOwnMaxLen, dec.maxLen);
             }
             return dec;
         }
@@ -983,8 +990,10 @@ namespace rp::modules {
             if (e.bindKind != VarBinding::Param || e.bindParam < 0) return false;
             const int tf = e.bindOwnerFunc >= 0 ? e.bindOwnerFunc : e.encFunc;
             if (tf < 0) return false;
-            const ReprKind k = paramPlan(fid, tf, e.bindParam).kind;
-            return k == ReprKind::BorrowTerminated || k == ReprKind::Tagged;
+            const PerfDecision plan = paramPlan(fid, tf, e.bindParam);
+            // 借格/tagged 扫读，或物化自有格（最大宽定格、带终止符槽）扫读均可。
+            return plan.kind == ReprKind::BorrowTerminated || plan.kind == ReprKind::Tagged ||
+                   (plan.kind == ReprKind::Materialized && plan.maxLen >= 0 && !plan.deadOnEntry);
         }
 
         void ExprCheckCtx::requirePassStrLen(ParsedFile& pf, int idx, const TypeEnv& env, int fid,
@@ -1001,9 +1010,12 @@ namespace rp::modules {
             const PerfDecision plan = paramPlan(targetFile, targetFunc, pi);
             if (plan.deadOnEntry) return;  // 入口值不被读（先写后读）：实参长度不参与判定
             const long long amax = maxKnownStrLenOfExpr(pf, idx, fid, 0, &env);
-            if (!((plan.kind == ReprKind::BorrowTerminated || plan.kind == ReprKind::Tagged) &&
+            if (!((plan.kind == ReprKind::BorrowTerminated || plan.kind == ReprKind::Tagged ||
+                   plan.kind == ReprKind::Materialized) &&
                   amax >= 0 && amax <= plan.maxLen)) {
-                // 决策为物化/不可行（写参、len/索引/再传/逃逸读点，或最大长度不可知）：维持既有报错。
+                // 最大长度不可知（或无参数计划）才维持报错；物化参数按最大宽在被调帧
+                // 直接构造自有格（内联+终止符槽、入口按当轮长度填入），条件写参后读
+                // 与存入变量同理，不要求实参唯一长度。len 等需求读点在函数内另行判定。
                 fail();
                 return;
             }
@@ -1013,7 +1025,8 @@ namespace rp::modules {
                     for (VarStmt& vs : pf.variables)
                         if (keyOfVarLhs(vs, fid) == key) vs.cellTerminator = true;
             }
-            noteParamBorrowHint(targetFile, targetFunc, pi, plan.maxLen);
+            if (plan.kind == ReprKind::BorrowTerminated)
+                noteParamBorrowHint(targetFile, targetFunc, pi, plan.maxLen);
         }
 
         void ExprCheckCtx::applyTaggedDecisions() {

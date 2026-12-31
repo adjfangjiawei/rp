@@ -61,6 +61,31 @@ namespace rp::cli {
                     }
                 }
             }
+            // 前端 PerfEval 决策：物化参数（写参/存入等）自有格按实参最大宽直接构造——
+            // 内联内容宽 + \0 槽，入口按当轮长度填入、余量补零；条件写参后读自然成立，
+            // 写只落被调帧自有格、不改调用方格（副本语义）。
+            for (int fid = 0; fid < filePathsSize(); ++fid) {
+                const ParsedFile& pf2 = sys->file(sys->filePaths()[(size_t)fid]).parsed;
+                for (int fi = 0; fi < (int)pf2.functions.size(); ++fi) {
+                    const FunctionDecl& fn2 = pf2.functions[(size_t)fi];
+                    for (int pi = 0; pi < (int)fn2.params.size(); ++pi) {
+                        const FuncParam& pm = fn2.params[(size_t)pi];
+                        if (pm.output || pm.paramOwnMaxLen < 0 || pm.paramTagged || pm.paramBorrowTerminated) continue;
+                        const std::string sk = slotKeyOf(fid, fi, pi);
+                        const auto pit = paramIn.find(sk);
+                        const bool strParam = pit != paramIn.end() && pit->second.types.size() == 1 &&
+                            normalizeTypeName(*pit->second.types.begin()) == "string";
+                        if (!strParam) continue;
+                        CellInfo ci;
+                        ci.kind = CellKind::Str;
+                        ci.typeName = "string";
+                        ci.inlineLen = pm.paramOwnMaxLen;
+                        ci.inlineTerm = true;
+                        ci.nulTerm = false;
+                        slotInfoByKey[sk] = ci;
+                    }
+                }
+            }
             // 前端 PerfEval 决策：Tagged 参数/格——槽（或全局格）只存 1B 来源选择位，
             // 字面量来源集由决策回填；读点 loadTyped 按 tag select 池格指针+长度，不构造。
             {
@@ -189,6 +214,20 @@ namespace rp::cli {
                             if (pm.paramTagged && pm.paramTagAlts.size() >= 2) {
                                 sig.inAlias[(size_t)pi] = 1;
                                 sig.inTagAlts[(size_t)pi] = pm.paramTagAlts;
+                                continue;
+                            }
+                        }
+                        // 前端 PerfEval 决策（物化参数）：自有格按最大宽构造——签名带内联宽+
+                        // 终止符槽并走别名指针 ABI，buildUserCallSig 对该类参数强制落调用方
+                        // 临时格（当轮长度在调用方已知），被调帧写只落临时格、不改实参格。
+                        {
+                            const FuncParam& pm = fn.params[(size_t)pi];
+                            const bool strParamOwn = it2 != paramIn.end() && it2->second.types.size() == 1 &&
+                                normalizeTypeName(*it2->second.types.begin()) == "string";
+                            if (pm.paramOwnMaxLen >= 0 && !pm.paramTagged && !pm.paramBorrowTerminated && strParamOwn) {
+                                sig.inAlias[(size_t)pi] = 1;
+                                sig.inInlineLens[(size_t)pi] = pm.paramOwnMaxLen;
+                                sig.inInlineTerms[(size_t)pi] = 1;
                                 continue;
                             }
                         }

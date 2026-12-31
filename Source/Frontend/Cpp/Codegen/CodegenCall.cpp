@@ -1010,6 +1010,10 @@ namespace rp::cli {
                         const Expr& ae = pf->exprs[(size_t)aei];
                         if (ae.kind == ExprKind::Name || ae.kind == ExprKind::DotIndex) pp = addrOfName(ae);
                     }
+                    // 物化参数（写参类）：别名指针只指向本调用的临时格（下方强制构造），
+                    // 绝不直传实参格——被调帧写 t 只落临时格，副本语义与无条件写同理。
+                    const bool forceTemp = fn.params[(size_t)i].paramOwnMaxLen >= 0;
+                    if (forceTemp) pp.clear();
                     if (!pp.empty()) {
                         const CellInfo pi2 = infoForPtr(pp);
                         bool aliasOk = pi2.kind == ii.kind;
