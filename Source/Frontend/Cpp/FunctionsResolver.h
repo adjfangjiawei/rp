@@ -83,6 +83,15 @@ namespace rp::modules {
             long long faceCacheTotal = 0;  // 两备忘表条目总量（超限整表淘汰，纯备忘语义不变）
             std::unordered_map<std::string, Face> ownFaceCache;
             std::unordered_map<std::string, FaceEntry> ownEntryIndex;
+            void checkDuplicateDefs();
+            void buildSegmentScope();
+            void expandReexports();
+            void resolveAllCalls();
+            void resolveQualifiedCall(int fid, ResolvedFile& file, const ParsedFile& callerParsed,
+                                      CallSite& call, int& outFile, int& outFunc);
+            bool resolveBareCall(int fid, ResolvedFile& file, const ParsedFile& callerParsed,
+                                 CallSite& call, int& outFile, int& outFunc, bool& viaLocal);
+            void finishCallResolution(CallSite& call, int outFile, int outFunc);
             const FileFuncIndex& fileIndex(int fid);
             int internFaceLoc(const Location& loc);
             std::string destDisplay(const std::string& dest);
