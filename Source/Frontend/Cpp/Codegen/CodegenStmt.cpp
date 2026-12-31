@@ -247,9 +247,9 @@ namespace rp::cli {
                     // 按字面量类型直写(极其严重bug修复): 原经 stmtValue()->litConst 无条件装进 通用值盒
                     // 再由 storeTo 拆回原生格。现字面量经 makeLiteralT 按其类型成 TVal: 原生格直接
                     // storeTyped 原生存(装箱往返消除, 发射指令只减不增, 编译后程序无运行期损失);
-                    // 非原生格(Dyn/Tagged/UnionCompact/Tuple)才 packToDyn 装箱——装箱只对真动态格合法。
+                    // 非原生格(Dyn/Tuple)才 packToDyn 装箱；Tagged 格经 storeTyped 分派 storeTagged 只写 1B 来源下标直引字面量池——装箱只对真动态格合法。
                     const CellInfo inf3 = infoForPtr(ptr);
-                    const bool plainNative = inf3.kind == CellKind::Bool || inf3.kind == CellKind::I32 || inf3.kind == CellKind::I64 || inf3.kind == CellKind::I128 || inf3.kind == CellKind::F32 || inf3.kind == CellKind::F64 || inf3.kind == CellKind::Str || inf3.kind == CellKind::Bytes;
+                    const bool plainNative = inf3.kind == CellKind::Tagged || inf3.kind == CellKind::Bool || inf3.kind == CellKind::I32 || inf3.kind == CellKind::I64 || inf3.kind == CellKind::I128 || inf3.kind == CellKind::F32 || inf3.kind == CellKind::F64 || inf3.kind == CellKind::Str || inf3.kind == CellKind::Bytes;
                     std::string sym;
                     if (st.basicKind == BasicKind::String || st.basicKind == BasicKind::Bytes)
                         sym = litSymFor(fileId, 'v', vi, st.textValue, st.basicKind == BasicKind::Bytes);
@@ -270,7 +270,7 @@ namespace rp::cli {
                     // 类型化初值直存: 格种类编译期定为原生格时, 表达式值经 emitValueT 原生 SSA 直存,
                     // 不经已删通用值盒装箱 (stmtValue/emitValue 桩仅留真动态格); 不记录任何运行期类型。
                     const CellInfo infN = infoForPtr(ptr);
-                    const bool plainNativeN = infN.kind == CellKind::Bool || infN.kind == CellKind::I32 || infN.kind == CellKind::I64 || infN.kind == CellKind::I128 || infN.kind == CellKind::F32 || infN.kind == CellKind::F64 || infN.kind == CellKind::Str || infN.kind == CellKind::Bytes;
+                    const bool plainNativeN = infN.kind == CellKind::Tagged || infN.kind == CellKind::Bool || infN.kind == CellKind::I32 || infN.kind == CellKind::I64 || infN.kind == CellKind::I128 || infN.kind == CellKind::F32 || infN.kind == CellKind::F64 || infN.kind == CellKind::Str || infN.kind == CellKind::Bytes;
                     if (plainNativeN) {
                         TVal tv = emitValueT(st.exprIndex);
                         storeTyped(ptr, tv, infN, st.exprIndex);
