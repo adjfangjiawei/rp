@@ -689,10 +689,19 @@ namespace rp::modules {
                         (void)checkExpr(pf, s.expr, env, ctx.fid, false);
                         break;
                     }
-                    case StmtKind::PrintStmt:
-                        (void)checkExpr(pf, s.expr, env, ctx.fid, true);
+                    case StmtKind::PrintStmt: {
+                        const bool savedInPrint = inPrint;
+                        inPrint = true;
+                        try {
+                            (void)checkExpr(pf, s.expr, env, ctx.fid, true);
+                        } catch (...) {
+                            inPrint = savedInPrint;
+                            throw;
+                        }
+                        inPrint = savedInPrint;
                         if (s.expr >= 0) requireNameStrLen(pf, s.expr, env, ctx.fid, "打印");
                         break;
+                    }
                     case StmtKind::BindStmt:
                         (void)checkExpr(pf, s.expr, env, ctx.fid, true);
                         throw Error(s.location, "bind 语句尚未实现");

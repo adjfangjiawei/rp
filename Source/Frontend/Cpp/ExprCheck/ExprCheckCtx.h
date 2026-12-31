@@ -43,6 +43,7 @@ namespace rp::modules {
             std::vector<std::unordered_map<int, std::vector<int>>> uniqVarsByEnc;
             TypeEnv gEnv;          // 跨文件全局格类型集（键含文件/块/作用域，天然隔离）
             bool changed = false;  // 参数类型集本轮是否增长（迭代收敛判定）
+            bool inPrint = false;  // 当前是否处于 PrintStmt 检查中（函数值普通读的报错文案分流：print 语境报「函数不能被print打印」）
             // ---- 长度元数据纪律（第 8 篇「长度元数据不得绑定」）----
             // 普通字符串格（函数局部/参数与静态存储区全局同规）只存指针、绝无长度元数据：一切须读长度的使用点（拼接/比较/取 len/打印/存入原生格/
             // 传参/下标写入/负索引）要求该值编译期长度已知。违例不立即抛（类型集在迭代轮次间增长，

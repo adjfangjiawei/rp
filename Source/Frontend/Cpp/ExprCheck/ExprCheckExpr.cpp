@@ -12,9 +12,13 @@ namespace rp::modules {
                     result = literalTypeOf(e);
                     break;
                 case ExprKind::Name: {
+                    // 函数值作普通值读：print 语境文案定为「函数不能被print打印」，其余语境保留「不能作值」
+                    const std::string funcReadErr = inPrint
+                        ? std::string{"函数不能被print打印"}
+                        : "函数 '" + (e.parts.empty() ? std::string{} : e.parts[0]) + "' 不能作值";
                     if (e.bindFuncOnly) {
                         if (!e.funcValue)
-                            throw Error(e.location, "函数 '" + (e.parts.empty() ? std::string{} : e.parts[0]) + "' 不能作值");
+                            throw Error(e.location, funcReadErr);
                         result = setOf1("func");
                         break;
                     }
@@ -24,7 +28,7 @@ namespace rp::modules {
                     // 函数值槽位的普通值读不合法（只能作调用头或在合法位置转发；合法位置已置 funcValue）
                     for (const std::string& mt : result)
                         if (mt == "func")
-                            throw Error(e.location, "函数 '" + (e.parts.empty() ? std::string{} : e.parts[0]) + "' 不能作值");
+                            throw Error(e.location, funcReadErr);
                     break;
                 }
                 case ExprKind::DotIndex: {
