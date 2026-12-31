@@ -84,6 +84,7 @@ namespace rp::cli {
                 return "[" + std::to_string(info.inlineLen + (info.inlineTerm ? 1 : 0)) + " x i8]";
             if (info.kind == CellKind::UnionCompact)
                 return "[" + std::to_string(info.inlineLen + 1) + " x i8]";  // payload + 尾随 1B tag
+            if (info.kind == CellKind::Tagged) return "i8";  // 来源选择位：格内只存 1B 字面量下标
             return llvmTyForType(info.typeName, TupleShape{});
         }
 
@@ -93,6 +94,7 @@ namespace rp::cli {
                 case CellKind::Bool: return "false";
                 case CellKind::I32: case CellKind::I64: case CellKind::I128: return "0";
                 case CellKind::F32: case CellKind::F64: return "0.000000e+00";
+                case CellKind::Tagged: return "0";
                 case CellKind::Str: return info.inlineLen >= 0 ? "zeroinitializer" : "{ ptr null }";
                 case CellKind::Bytes: return info.inlineLen >= 0 ? "zeroinitializer" : "{ ptr null, i64 0, i64 0, i64 0 }";
                 default: return "zeroinitializer";

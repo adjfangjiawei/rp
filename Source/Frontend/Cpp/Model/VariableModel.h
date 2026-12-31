@@ -51,6 +51,7 @@ namespace rp::modules {
         bool litPoolBind = false;          // 普通字符串字面量初始化变量直绑字面量池格（全部赋值同字面量、赋值非条件执行、修改无可见效果且从未被调用/取址/捕获）（Variables analyzeLitPoolBind 回填）
         std::string litPoolCell;           // litPoolBind 时的池格 cellName（LITM 前缀拼池符号）
         bool cellTerminator = false;       // ExprCheck 标：该格有一读点长度不唯一但最大已知，格需末尾 \0 槽（第 8 篇逐例判定）
+        std::vector<std::string> taggedAlts;  // ExprCheck PerfEval 标：该格走来源 tag 表示（字面量下标序；空 = 非 tag 格）
         bool unique = false;                 // unique *名 声明（第 4 篇移动语义标记）
         bool unsafe = false;                 // unsafe *名 声明（第 8 篇手动管理标记）
         bool weak = false;                   // weak *名 弱引用声明（第 8 篇）
@@ -80,6 +81,7 @@ namespace rp::modules {
         int importRec = -1;                  // 绑到导入源单元的记录下标（Variables 导入表，第二遍回填 cellFile 等）
         int valueImportRec = -1;
         long long knownStrLen = -1;          // Ref/BasicLit 取值编译期已知长度（-1 = 未知；代码生成原生落格用，ExprCheck 回填）
+        long long strMaxLen = -1;            // 该赋值最大长度（唯一长未知、最大长已知时按最大宽定格用，ExprCheck 回填）
         int slot = -1;                       // Local/Param/LoopLocal/InitLocal 时语句格槽号（绑定期分配，Codegen 用）
         int ownerFunc = -1;                  // Local 系：槽的属主函数下标（-1 = enclosingFunc 同层兜底；捕获写外层时为属主）
         int valueSlot = -1;                  // valueBinding 为 Local 系时的来源槽号

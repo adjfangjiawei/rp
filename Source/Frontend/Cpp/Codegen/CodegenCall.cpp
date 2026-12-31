@@ -391,6 +391,10 @@ namespace rp::cli {
                     case VarBinding::Param:
                         if (vs.heap || vs.slot < 0 || vs.slot >= np) return done();
                         if (++paramDeclCnt[(size_t)vs.slot] > 1) return done();
+                        // 写参的变量记录（t=... 形态不经 Assign 表达式）：代入帧下读仍取
+                        // 实参快照、写落不到读点，内联会静默读错——回退普通调用。
+                        if (vs.form == VarForm::Assign || vs.form == VarForm::ColonEq ||
+                            vs.form == VarForm::GlobalAssign || vs.form == VarForm::ExternAssign) return done();
                         break;
                     case VarBinding::TrueGlobal:
                     case VarBinding::BlockGlobal:

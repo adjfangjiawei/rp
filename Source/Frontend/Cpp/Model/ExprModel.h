@@ -79,6 +79,7 @@ namespace rp::modules {
         // ---- 检查回填（ExprCheck.cpp，只在内存）----
         std::vector<std::string> typeSet;  // 静态类型集（排序去重后的类型名）
         long long strLen = -1;             // 编译期已知字符串长度（-1 = 未知；栈上/静态字符串格不存运行时长度，读出长度须由此算出，第 8 篇）
+        long long strMaxLen = -1;          // 编译期已知最大字符串长度（-1 = 未知；唯一长未知时按最大宽定格，ExprCheck 回填）
         std::vector<long long> strElemLens;  // 元组值各元素编译期已知长度（-1 = 未知，与元素序对齐）
         struct PairInfo {
             std::string typeA;
@@ -186,6 +187,8 @@ namespace rp::modules {
         int defaultExpr = -1;      // 表达式池下标（定义文件内）
         bool paramBorrowTerminated = false;  // ExprCheck PerfEval 回填：输入字符串参数可借终止符缓冲（只读打印类）
         long long paramBorrowMaxLen = -1;    // 借用统一最大内容长度（全部调用点实参最大）
+        bool paramTagged = false;              // ExprCheck PerfEval 回填：参数走来源 tag 表示（只读、实参同组字面量来源）
+        std::vector<std::string> paramTagAlts;  // Tagged 字面量序（按 tag 下标）
         Location location;
     };
 

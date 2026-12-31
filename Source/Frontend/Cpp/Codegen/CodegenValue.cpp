@@ -224,6 +224,7 @@ namespace rp::cli {
         }
 
         Emitter::TVal Emitter::convertNativeToInfo(const TVal& t, const CellInfo& info) {
+            if (info.kind == CellKind::Tagged) return t;  // tag 写由 storeTagged 按来源识别，值原样透传
             if (info.kind == CellKind::Dyn) return makeDynT(packToDyn(t, false));
             if (t.isDyn()) return fromDynToInfo(t, info);
             const std::string ty = tyForInfo(info);

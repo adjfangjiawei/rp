@@ -233,7 +233,9 @@ namespace rp::cli {
                                 if (ks.constStrPF(pf2, fid, vs.exprIndex, cs)) { KnownState::noteStrAssign(*a, true, cs); ks.noteExactStrLen(dst, (long long)cs.size()); }
                                 else { const long long L = ks.lenOfPF(pf2, fid, vs.exprIndex, 0);
                                        if (L >= 0) { if (L > a->inlineLen) a->inlineLen = L; ks.noteExactStrLen(dst, L); }
-                                       else a->strInlineBad = true; } }
+                                       else if (vs.strMaxLen > a->inlineLen) { a->inlineLen = vs.strMaxLen; a->needsTerminator = true; }
+                                       else if (vs.strMaxLen < 0) a->strInlineBad = true;
+                                       else a->needsTerminator = true; } }
                             if (hasBytesT) {
                                 if (ve.kind == ExprKind::Literal && ve.basicKind == BasicKind::Bytes)
                                     KnownState::noteBytesAssign(*a, true, ve.textValue);
@@ -325,7 +327,9 @@ namespace rp::cli {
                                       if (ks.constStrPF(pf2, fid, e.b, cs)) { KnownState::noteStrAssign(*a, true, cs); ks.noteExactStrLen(dk, (long long)cs.size()); }
                                       else { const long long L = ks.lenOfPF(pf2, fid, e.b, 0);
                                              if (L >= 0) { if (L > a->inlineLen) a->inlineLen = L; ks.noteExactStrLen(dk, L); }
-                                             else a->strInlineBad = true; } }
+                                             else if (ve.strMaxLen > a->inlineLen) { a->inlineLen = ve.strMaxLen; a->needsTerminator = true; }
+                                             else if (ve.strMaxLen < 0) a->strInlineBad = true;
+                                             else a->needsTerminator = true; } }
                                   if (hasBytesT) {
                                       if (ve.kind == ExprKind::Literal && ve.basicKind == BasicKind::Bytes)
                                           KnownState::noteBytesAssign(*a, true, ve.textValue);

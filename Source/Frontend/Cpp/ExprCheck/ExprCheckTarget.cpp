@@ -192,12 +192,12 @@ namespace rp::modules {
                         setUnionInto(env[key], valueSet);
                         const std::optional<KnownSeq> oldKs = chainSeq(env, key);
                         const std::optional<KnownSeq> ks = applyTargetFacts(pf, env, fid, key, true, valueExprIdx, elemIndex);
-                        noteStoreLen(pf, e, fid, valueSet, valueExprIdx, key, ks, oldKs);
+                        noteStoreLen(pf, e, fid, env, valueSet, valueExprIdx, key, ks, oldKs);
                     } else if (!key.empty()) {
                         env[key] = valueSet;
                         const std::optional<KnownSeq> oldKs = chainSeq(env, key);
                         const std::optional<KnownSeq> ks = applyTargetFacts(pf, env, fid, key, false, valueExprIdx, elemIndex);
-                        noteStoreLen(pf, e, fid, valueSet, valueExprIdx, key, ks, oldKs);
+                        noteStoreLen(pf, e, fid, env, valueSet, valueExprIdx, key, ks, oldKs);
                     }
                     break;
                 }
@@ -208,12 +208,12 @@ namespace rp::modules {
                             setUnionInto(env[key], valueSet);
                             const std::optional<KnownSeq> oldKs = chainSeq(env, key);
                             const std::optional<KnownSeq> ks = applyTargetFacts(pf, env, fid, key, true, valueExprIdx, elemIndex);
-                            noteStoreLen(pf, e, fid, valueSet, valueExprIdx, key, ks, oldKs);
+                            noteStoreLen(pf, e, fid, env, valueSet, valueExprIdx, key, ks, oldKs);
                         } else if (!key.empty()) {
                             env[key] = valueSet;
                             const std::optional<KnownSeq> oldKs = chainSeq(env, key);
                             const std::optional<KnownSeq> ks = applyTargetFacts(pf, env, fid, key, false, valueExprIdx, elemIndex);
-                            noteStoreLen(pf, e, fid, valueSet, valueExprIdx, key, ks, oldKs);
+                            noteStoreLen(pf, e, fid, env, valueSet, valueExprIdx, key, ks, oldKs);
                         }
                     } else {
                         (void)checkExpr(pf, idx, env, fid, true);
@@ -412,7 +412,7 @@ namespace rp::modules {
             return ks;
         }
 
-        void ExprCheckCtx::noteStoreLen(ParsedFile& pf, Expr& e, int fid, const TypeSet& valueSet,
+        void ExprCheckCtx::noteStoreLen(ParsedFile& pf, Expr& e, int fid, const TypeEnv& env, const TypeSet& valueSet,
                                         int valueExprIdx, const std::string& key,
                                         const std::optional<KnownSeq>& ks, const std::optional<KnownSeq>& oldKs) {
             // ↑/←←← 写回池格在代码生成跳过（结果只作临时值）：不按存入池格执法格宽/已知长度
@@ -433,6 +433,9 @@ namespace rp::modules {
                 return;
             }
             if (valueExprIdx < 0 || ks) return;
+            // 唯一长度未知但最大长度可知（参数计划最大宽 / 重复上界 / 全部赋值最大长）：
+            // 按最大宽定格存入，与 VarStmt 门禁同口径，不再误拒。
+            if (maxKnownStrLenOfExpr(pf, valueExprIdx, fid, 0, &env) >= 0) return;
             if (valueSet.size() != 1 || valueSet[0] != "string") return;
             if (e.bindModule || e.bindRec >= 0 || e.bindKind == VarBinding::PrivateGlobal) return;
             if (!key.empty() && heapKeysByFile[(size_t)fid].count(key)) return;

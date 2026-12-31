@@ -31,9 +31,29 @@ namespace rp::modules::exprcheck {
         return kCallFixedCost + 2.0 * words;
     }
 
+    namespace {
+        double avgLenOf(const std::vector<std::string>& alts) {
+            if (alts.empty()) return 0.0;
+            double s = 0.0;
+            for (const std::string& a : alts) s += (double)a.size();
+            return s / (double)alts.size();
+        }
+        // Tagged 读点形态：按 tag 逐来源 select 指针+长度 = 2*(n-1) 条（n=2 时 2 条）。
+        double taggedReadCost(long long nAlts) {
+            return nAlts >= 2 ? 2.0 * (double)(nAlts - 1) : 0.0;
+        }
+    }
+
     PerfDecision PerfEvaluator::decideParam(const PerfParamFacts& f) const {
         PerfDecision d;
         d.maxLen = f.argMaxLen;
+        d.deadOnEntry = f.deadOnEntry;
+        if (f.deadOnEntry) {
+            // 入口值不被读：借/物化都无意义，按物化自有格路径走（覆盖赋值定宽），
+            // 实参最大长度未知也不拦传参。
+            d.kind = ReprKind::Materialized;
+            return d;
+        }
         const double freq = loopWeight(f.loopDepth) * (double)std::max(1, f.callSites);
         const double scan = scanCost(f.argMaxLen) * (double)std::max(0, f.scanReads) * freq;
         // 借终止符格：无拷贝；调用方格若尚未带 \0 槽则多 1B（各调用点格独立，
@@ -46,12 +66,44 @@ namespace rp::modules::exprcheck {
                              kMemByteCost * matMem;
         if (f.written || f.demanding || f.argMaxLen < 0 || f.callSites == 0) {
             // 写参/逃逸读点不能借（借指针会改调用方格或读不到唯一长度）；
-            // 最大长度不可知则两种形态都定不了宽。
+            // 最大长度不可知则各形态都定不了宽。
             d.kind = f.argMaxLen >= 0 ? ReprKind::Materialized : ReprKind::Infeasible;
             return d;
         }
+        if (f.argTaggedAll && f.tagAlts.size() >= 2) {
+            d.tagAlts = f.tagAlts;
+            d.taggedCost = taggedReadCost((long long)f.tagAlts.size()) *
+                           (double)std::max(0, f.scanReads) * freq;
+            if (d.taggedCost <= d.borrowCost) {
+                d.kind = ReprKind::Tagged;
+                return d;
+            }
+        }
         d.kind = d.borrowCost <= d.materializedCost ? ReprKind::BorrowTerminated
                                                     : ReprKind::Materialized;
+        return d;
+    }
+
+    PerfDecision PerfEvaluator::decideCell(const PerfCellFacts& f) const {
+        PerfDecision d;
+        if (f.tagAlts.size() < 2 || f.writes == 0) {
+            d.kind = ReprKind::Materialized;
+            return d;
+        }
+        d.tagAlts = f.tagAlts;
+        long long mx = 0;
+        for (const std::string& a : f.tagAlts) mx = std::max(mx, (long long)a.size());
+        d.maxLen = mx;
+        const double freq = loopWeight(f.loopDepth);
+        const double avg = avgLenOf(f.tagAlts);
+        // Tagged：写 = 存 1B tag；读 = select 指针+长度；不拷贝、不扫描。内存 1B。
+        d.taggedCost = freq * ((double)f.writes + (double)f.reads * taggedReadCost((long long)f.tagAlts.size())) +
+                       kMemByteCost * 1.0;
+        // 物化：写 = 拷贝平均内容 + 补零至最大宽；读 = 扫描至终止符。内存 max+1。
+        d.borrowCost = freq * ((double)f.writes * copyCost(std::llround(avg)) +
+                               (double)f.reads * scanCost(std::llround(avg)));
+        d.materializedCost = d.borrowCost + kMemByteCost * (double)(mx + 1);
+        d.kind = d.taggedCost <= d.materializedCost ? ReprKind::Tagged : ReprKind::Materialized;
         return d;
     }
 

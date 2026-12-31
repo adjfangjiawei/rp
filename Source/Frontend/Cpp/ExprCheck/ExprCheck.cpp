@@ -43,6 +43,7 @@ namespace rp::modules {
         tP2 = clk::now();
         ectx.runCheckIterations(rootEvents);
         if (ectx.pendingLenErr) throw *ectx.pendingLenErr;
+        ectx.applyTaggedDecisions();  // 格级表示决策（PerfEval 计价后回填 taggedAlts，后端只执行）
 
         tP3 = clk::now();
         ectx.scanUnsafeWarnings();

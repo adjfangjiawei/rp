@@ -202,7 +202,7 @@ namespace rp::cli {
         // 静态单类型格/参数按原生类型声明与传递，不带运行期类型信息；并集值只在 overhead
         // 允许的那一步（print/type()/模板选份/守卫求值/转出容器读出等）才物化 %rp.Value。
         // %rp.Value 仅是并集流经中间步时的载体，不是单类型值的表示。
-        enum class CellKind : int { Dyn = 0, I64 = 1, F64 = 2, Bool = 3, Str = 4, None = 5, I32 = 6, I128 = 7, F32 = 8, Bytes = 9, Tuple = 10, UnionCompact = 11 };
+        enum class CellKind : int { Dyn = 0, I64 = 1, F64 = 2, Bool = 3, Str = 4, None = 5, I32 = 6, I128 = 7, F32 = 8, Bytes = 9, Tuple = 10, UnionCompact = 11, Tagged = 12 };
 
 
         using rp::modules::TInfo;
@@ -240,6 +240,7 @@ namespace rp::cli {
                 bool inlineTerm = false;   // kind==Str 且 inlineLen>=0：内联格带尾随 \0 槽（格宽 inlineLen+1；读点长度不唯一时扫 \0，第 8 篇）
                 TupleShape shape;       // kind==Tuple 时有效
                 std::string unionTypes; // kind==UnionCompact 时有效：逗号分隔的成员规范类型名（payload 定长、tag 与 %rp.Value 同码：0 none/3 int/4 float/5 string）
+                std::vector<std::string> tagAlts; // kind==Tagged 时：字面量来源集（格内 1B 下标即序；读点 select 池格）
                 bool native() const { return kind != CellKind::Dyn; }
             };
             struct Acc {
@@ -268,6 +269,7 @@ namespace rp::cli {
                 std::vector<char> inAlias;   // 输入参数只读别名（ptr 形参直指调用方格，无拷贝槽）
                 std::vector<long long> inInlineLens;  // 输入字符串内联内容宽（-1 无；签名只带种类时靠此定格宽）
                 std::vector<char> inInlineTerms;      // 输入字符串借终止符格（格宽 = 内容宽 + 1B \0 槽，读点扫描）
+                std::vector<std::vector<std::string>> inTagAlts; // 输入 Tagged 参数的字面量来源集（空 = 非 tag）
                 std::vector<CellKind> outKinds;
                 std::vector<std::string> outTypes;
                 std::vector<TupleShape> outShapes;
@@ -464,6 +466,7 @@ namespace rp::cli {
             TVal storeTyped(const std::string& ptr, const TVal& val, const CellInfo& target, int valExpr = -1, bool borrow = false);
             TVal storeUnionCompact(const std::string& ptr, const TVal& val, const CellInfo& target, int valExpr, bool borrow);
             TVal storeStrTyped(const std::string& ptr, TVal sv, const TVal& val, const CellInfo& target, int valExpr);
+            TVal storeTagged(const std::string& ptr, const TVal& val, const CellInfo& target, int valExpr);
             TVal storeBytesInline(const std::string& ptr, const TVal& sv, const TVal& val, const CellInfo& target, int valExpr);
             // ---- 静态种类计算（02 篇：每程序点只有编译期可能类型集）----
             // 汇总全程序对每格/每槽的全部赋值来源（变量语句、赋值表达式、调用实参、

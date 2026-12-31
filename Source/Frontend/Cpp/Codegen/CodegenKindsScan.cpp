@@ -61,6 +61,49 @@ namespace rp::cli {
                     }
                 }
             }
+            // 前端 PerfEval 决策：Tagged 参数/格——槽（或全局格）只存 1B 来源选择位，
+            // 字面量来源集由决策回填；读点 loadTyped 按 tag select 池格指针+长度，不构造。
+            {
+                const auto taggedInfo = [](const std::vector<std::string>& alts) {
+                    CellInfo ci;
+                    ci.kind = CellKind::Tagged;
+                    ci.typeName = "string";
+                    ci.tagAlts = alts;
+                    ci.inlineLen = -1;
+                    return ci;
+                };
+                std::set<std::string> allAltTexts;
+                for (int fid = 0; fid < filePathsSize(); ++fid) {
+                    const ParsedFile& pf2 = sys->file(sys->filePaths()[(size_t)fid]).parsed;
+                    for (int fi = 0; fi < (int)pf2.functions.size(); ++fi) {
+                        const FunctionDecl& fn2 = pf2.functions[(size_t)fi];
+                        for (int pi = 0; pi < (int)fn2.params.size(); ++pi) {
+                            const FuncParam& pm = fn2.params[(size_t)pi];
+                            if (!pm.paramTagged || pm.output || pm.paramTagAlts.size() < 2) continue;
+                            slotInfoByKey[slotKeyOf(fid, fi, pi)] = taggedInfo(pm.paramTagAlts);
+                            allAltTexts.insert(pm.paramTagAlts.begin(), pm.paramTagAlts.end());
+                        }
+                    }
+                    for (const VarStmt& vs : pf2.variables) {
+                        if (vs.binding == VarBinding::Param || vs.taggedAlts.size() < 2) continue;
+                        const CellInfo ci = taggedInfo(vs.taggedAlts);
+                        if (isLocalish(vs.binding) && vs.slot >= 0) {
+                            const int ow = vs.ownerFunc >= 0 ? vs.ownerFunc : vs.enclosingFunc;
+                            slotInfoByKey[slotKeyOf(fid, ow, vs.slot)] = ci;  // ow=-1 即顶层帧
+                        } else {
+                            std::string sym = cellSymOf(vs.binding, vs.cellScope, vs.cellFile, vs.cellBlock,
+                                                        vs.cellName, vs.enclosingFunc);
+                            if (!sym.empty() && sym[0] == '@') sym = sym.substr(1);
+                            if (!sym.empty()) cellInfoBySym[sym] = ci;
+                        }
+                        allAltTexts.insert(vs.taggedAlts.begin(), vs.taggedAlts.end());
+                    }
+                }
+                // 来源池格带 \0 槽：任一文件发射 select 时 litSymFor 声明即含终止符（扫描读安全）。
+                for (int fid = 0; fid < filePathsSize(); ++fid)
+                    for (const std::string& t : allAltTexts)
+                        termPoolSyms.insert(litPooledSymbol(fid, t, false));
+            }
             for (const auto& kv : cellInfoBySym)
                 if (kv.second.kind == CellKind::Str && kv.second.inlineTerm &&
                     kv.first.find("rpS$") != std::string::npos)
@@ -134,10 +177,21 @@ namespace rp::cli {
                     sig.inAlias.assign((size_t)np, 0);
                     sig.inInlineLens.assign((size_t)np, -1);
                     sig.inInlineTerms.assign((size_t)np, 0);
+                    sig.inTagAlts.assign((size_t)np, {});
                     for (int pi = 0; pi < np; ++pi) {
                         if (fn.params[(size_t)pi].output) continue;
                         const auto it2 = paramIn.find(slotKeyOf(fid, fi, pi));
                         const CellInfo ci2 = it2 == paramIn.end() ? CellInfo{} : promote(it2->second);
+                        // 前端 PerfEval 决策（Tagged）：只传 1B 来源选择位——以别名指针
+                        // 直指实参 tag 格（实参本身 tagged 时直传其格；其余落 1B 临时格定 tag）。
+                        {
+                            const FuncParam& pm = fn.params[(size_t)pi];
+                            if (pm.paramTagged && pm.paramTagAlts.size() >= 2) {
+                                sig.inAlias[(size_t)pi] = 1;
+                                sig.inTagAlts[(size_t)pi] = pm.paramTagAlts;
+                                continue;
+                            }
+                        }
                         // 前端 PerfEval 决策（只读打印类、全部实参最大长度已知）：字符串参数
                         // 借调用方终止符格，以别名指针形参传入，内容宽取全部调用点最大值。
                         {
@@ -182,6 +236,10 @@ namespace rp::cli {
                             sig.inShapes[(size_t)pi] = ci.shape;
                             if (pi < (int)sig.inInlineTerms.size() && sig.inInlineTerms[(size_t)pi]) {
                                 sig.inKinds[(size_t)pi] = CellKind::Str;
+                                sig.inTypes[(size_t)pi] = "string";
+                            }
+                            if (pi < (int)sig.inTagAlts.size() && sig.inTagAlts[(size_t)pi].size() >= 2) {
+                                sig.inKinds[(size_t)pi] = CellKind::Tagged;
                                 sig.inTypes[(size_t)pi] = "string";
                             }
                         }
@@ -556,6 +614,7 @@ namespace rp::cli {
                     info.inlineTerm = true;
                     info.nulTerm = false;
                 }
+                if (pi < (int)s.inTagAlts.size()) info.tagAlts = s.inTagAlts[(size_t)pi];
             }
             return info;
         }

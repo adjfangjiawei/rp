@@ -138,6 +138,34 @@ namespace rp::cli {
         Emitter::TVal Emitter::loadTyped(const std::string& ptr, const CellInfo& info) {
             const std::string ty = tyForInfo(info);
             const std::string t = fresh();
+            if (info.kind == CellKind::Tagged) {
+                // 来源 tag 读：载入 1B 下标，逐来源 select 池格指针+内容长（不拷贝、不扫描）。
+                const std::string tagb = fresh();
+                line(tagb + " = load i8, ptr " + ptr);
+                const std::string tag = fresh();
+                line(tag + " = zext i8 " + tagb + " to i64");
+                std::string selPtr, selLen;
+                for (size_t i = 0; i < info.tagAlts.size(); ++i) {
+                    const std::string& alt = info.tagAlts[i];
+                    const std::string sym = litSymFor(fileId, 't', 0, alt, false);
+                    const std::string gp = fresh();
+                    line(gp + " = getelementptr inbounds [" + std::to_string(alt.size()) +
+                         " x i8], ptr @" + sym + ", i64 0, i64 0");
+                    if (i == 0) {
+                        selPtr = gp;
+                        selLen = std::to_string(alt.size());
+                    } else {
+                        const std::string c = fresh(), sp2 = fresh(), sl2 = fresh();
+                        line(c + " = icmp eq i64 " + tag + ", " + std::to_string(i));
+                        line(sp2 + " = select i1 " + c + ", ptr " + gp + ", ptr " + selPtr);
+                        line(sl2 + " = select i1 " + c + ", i64 " + std::to_string(alt.size()) + ", i64 " + selLen);
+                        selPtr = sp2;
+                        selLen = sl2;
+                    }
+                }
+                if (selPtr.empty()) return makeStrFromParts("null", "0", 0);
+                return makeStrFromParts(selPtr, selLen, 0);
+            }
             if (!((info.kind == CellKind::Str || info.kind == CellKind::Bytes) && info.inlineLen >= 0) && info.kind != CellKind::UnionCompact)
                 line(t + " = load " + ty + ", ptr " + ptr);
             if (info.kind == CellKind::Str && info.inlineLen >= 0) {
@@ -371,6 +399,7 @@ namespace rp::cli {
                 return makeDynT(dv);
             }
             if (target.kind == CellKind::UnionCompact) return storeUnionCompact(ptr, val, target, valExpr, borrow);
+            if (target.kind == CellKind::Tagged) return storeTagged(ptr, val, target, valExpr);
             TVal sv = convertNativeToInfo(val, target);
             if (target.kind == CellKind::Bytes && target.inlineLen >= 0) return storeBytesInline(ptr, sv, val, target, valExpr);
             if (target.kind == CellKind::Str) return storeStrTyped(ptr, sv, val, target, valExpr);
@@ -540,6 +569,63 @@ namespace rp::cli {
             }
             // 其它成员形态兜底：装箱后走动态分派通道
             return storeTyped(ptr, makeDynT(packToDyn(val, false)), target, valExpr, borrow);
+        }
+
+        // Tagged 格写：只存 1B 来源下标。值文本编译期已知时直写常量下标；
+        // 运行期值按池格指针比对回推下标（再传链上 loadTyped 的 select 结果恒指池格）。
+        Emitter::TVal Emitter::storeTagged(const std::string& ptr, const TVal& val, const CellInfo& target, int valExpr) {
+            cellLen.erase(ptr);
+            std::string text;
+            if (valExpr >= 0 && constStringOfExpr(valExpr, text)) {
+                for (size_t i = 0; i < target.tagAlts.size(); ++i) {
+                    if (target.tagAlts[i] == text) {
+                        line("store i8 " + std::to_string(i) + ", ptr " + ptr);
+                        cellProv[ptr] = 0;
+                        const std::string sym = litSymFor(fileId, 't', 0, text, false);
+                        const std::string gp = fresh();
+                        line(gp + " = getelementptr inbounds [" + std::to_string(text.size()) +
+                             " x i8], ptr @" + sym + ", i64 0, i64 0");
+                        return makeStrFromParts(gp, std::to_string(text.size()), 0);
+                    }
+                }
+            }
+            if (val.kind == CellKind::Str) {
+                const std::string sp = extractField("%rp.Str", val.v, 0);
+                std::string tag = "0";
+                for (size_t i = 1; i < target.tagAlts.size(); ++i) {
+                    const std::string sym = litSymFor(fileId, 't', 0, target.tagAlts[i], false);
+                    const std::string gp = fresh(), eq = fresh(), tg = fresh();
+                    line(gp + " = getelementptr inbounds [" + std::to_string(target.tagAlts[i].size()) +
+                         " x i8], ptr @" + sym + ", i64 0, i64 0");
+                    line(eq + " = icmp eq ptr " + sp + ", " + gp);
+                    line(tg + " = select i1 " + eq + ", i8 " + std::to_string(i) + ", i8 " + tag);
+                    tag = tg;
+                }
+                line("store i8 " + tag + ", ptr " + ptr);
+                cellProv[ptr] = 0;
+                return val;
+            }
+            if (val.isDyn()) {
+                const std::string sp = dynField(val.v, 4);
+                const std::string ln = dynField(val.v, 5);
+                std::string tag = "0";
+                for (size_t i = 1; i < target.tagAlts.size(); ++i) {
+                    const std::string sym = litSymFor(fileId, 't', 0, target.tagAlts[i], false);
+                    const std::string gp = fresh(), eq = fresh(), tg = fresh();
+                    line(gp + " = getelementptr inbounds [" + std::to_string(target.tagAlts[i].size()) +
+                         " x i8], ptr @" + sym + ", i64 0, i64 0");
+                    line(eq + " = icmp eq ptr " + sp + ", " + gp);
+                    line(tg + " = select i1 " + eq + ", i8 " + std::to_string(i) + ", i8 " + tag);
+                    tag = tg;
+                }
+                line("store i8 " + tag + ", ptr " + ptr);
+                cellProv[ptr] = 0;
+                return makeStrFromParts(sp, ln, 0);
+            }
+            // none 等兜底：tag 0（首来源），与前端“全部赋值已知字面量”事实不冲突的退化写零路径。
+            line("store i8 0, ptr " + ptr);
+            cellProv[ptr] = 0;
+            return makeStrFromParts("null", "0", 0);
         }
 
         // 字符串格写（storeTyped 的 Str 分支；sv 为已转目标形态的值）

@@ -388,6 +388,23 @@ namespace rp::modules {
                 }
             }
             vs.knownStrLen = ks ? (ks->hi - ks->lo + 1) : -1;
+            if (vs.knownStrLen >= 0) {
+                vs.strMaxLen = vs.knownStrLen;
+            } else if (vs.valueKind == VarValueKind::Expr && vs.exprIndex >= 0) {
+                vs.strMaxLen = maxKnownStrLenOfExpr(pf, vs.exprIndex, fid, 0, &env);
+            } else if (vs.valueKind == VarValueKind::Ref) {
+                const std::string vk2 = keyOfVarValue(vs, fid);
+                vs.strMaxLen = vk2.empty() ? -1 : maxKnownStrLenOfKey(pf, vk2, fid, 0);
+                if (vs.strMaxLen < 0 && vs.valueBinding == VarBinding::Param && vs.valueSlot >= 0) {
+                    const int tf2 = vs.valueOwnerFunc >= 0 ? vs.valueOwnerFunc : vs.enclosingFunc;
+                    if (tf2 >= 0) {
+                        const PerfDecision plan2 = paramPlan(fid, tf2, vs.valueSlot);
+                        if (plan2.kind != ReprKind::Infeasible) vs.strMaxLen = plan2.maxLen;
+                    }
+                }
+            } else if (vs.valueKind == VarValueKind::BasicLit && vs.basicKind == BasicKind::String) {
+                vs.strMaxLen = (long long)vs.textValue.size();
+            }
             if (!key.empty() && vs.binding == VarBinding::TrueGlobal) {
                 setUnionInto(env[key], vset);
                 if (ks) {
@@ -448,15 +465,45 @@ namespace rp::modules {
                     noteLenErr(vs.location,
                                "赋值长度超过字面量格宽度，无法存入变量 '" + vs.name + "'（第 8 篇）");
             }
-            // 存入原生字符串格（单 string 型、非堆变量、非专有全局）须编译期已知长度（第 8 篇）
+            // 存入原生字符串格（单 string 型、非堆变量、非专有全局）须编译期已知最大长度
+            // （第 8 篇）：唯一长度未知但最大长度可知时按最大宽定格——参数借入值（计划
+            // 最大长度）、重复计数有已知上界（random(2) 型）均属此类，不再误拒。
             if (!key.empty() && !ks && !vs.clearValue && !vs.heap && !vs.addrBind &&
                 vs.binding != VarBinding::PrivateGlobal &&
                 !heapKeysByFile[(size_t)fid].count(key) &&
                 vset.size() == 1 && vset[0] == "string" &&
                 (vs.valueKind == VarValueKind::Expr || vs.valueKind == VarValueKind::Ref ||
-                 vs.valueKind == VarValueKind::BasicLit))
-                noteLenErr(vs.location,
-                           "字符串长度编译期未知，不能存入变量 '" + vs.name + "'（栈上/静态字符串格不存运行时长度，第 8 篇）");
+                 vs.valueKind == VarValueKind::BasicLit)) {
+                bool lenKnown = false;
+                if (vs.valueKind == VarValueKind::Expr && vs.exprIndex >= 0)
+                    lenKnown = maxKnownStrLenOfExpr(pf, vs.exprIndex, fid, 0, &env) >= 0;
+                else if (vs.valueKind == VarValueKind::Ref) {
+                    const std::string vk = keyOfVarValue(vs, fid);
+                    lenKnown = !vk.empty() && maxKnownStrLenOfKey(pf, vk, fid, 0) >= 0;
+                    if (!lenKnown && vs.valueBinding == VarBinding::Param && vs.valueSlot >= 0) {
+                        // u=t 形态：右值参数在变量记录上直带绑定（无 Name 表达式可搜）。
+                        const int tf = vs.valueOwnerFunc >= 0 ? vs.valueOwnerFunc : vs.enclosingFunc;
+                        if (tf >= 0) {
+                            const PerfDecision plan = paramPlan(fid, tf, vs.valueSlot);
+                            if (plan.kind != ReprKind::Infeasible && plan.maxLen >= 0) lenKnown = true;
+                        }
+                    }
+                    if (!lenKnown && !vk.empty()) {
+                        for (const Expr& xe : pf.exprs) {
+                            if (xe.bindKind != VarBinding::Param || xe.bindParam < 0) continue;
+                            if (keyOfExpr(xe, fid) != vk) continue;
+                            const int tf = xe.bindOwnerFunc >= 0 ? xe.bindOwnerFunc : xe.encFunc;
+                            if (tf < 0) continue;
+                            const PerfDecision plan = paramPlan(fid, tf, xe.bindParam);
+                            if (plan.kind != ReprKind::Infeasible && plan.maxLen >= 0) lenKnown = true;
+                            break;
+                        }
+                    }
+                }
+                if (!lenKnown)
+                    noteLenErr(vs.location,
+                               "字符串长度编译期未知，不能存入变量 '" + vs.name + "'（栈上/静态字符串格不存运行时长度，第 8 篇）");
+            }
         }
 
         Guard ExprCheckCtx::extractGuard(ParsedFile& pf, int condIdx, const TypeEnv& env, int fid) {

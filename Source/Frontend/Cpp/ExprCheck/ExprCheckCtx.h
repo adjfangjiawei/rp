@@ -81,10 +81,14 @@ namespace rp::modules {
             void requirePassStrLen(ParsedFile& pf, int idx, const TypeEnv& env, int fid, int targetFile, int targetFunc, int pi);
             PerfDecision paramPlan(int targetFile, int targetFunc, int pi);
             bool paramBorrowFeasible(ParsedFile& pf, const Expr& e, int fid);
-            long long maxKnownStrLenOfExpr(ParsedFile& pf, int idx, int fid, int depth);
+            long long maxKnownStrLenOfExpr(ParsedFile& pf, int idx, int fid, int depth, const TypeEnv* env = nullptr);
             long long maxKnownStrLenOfKey(ParsedFile& pf, const std::string& key, int fid, int depth);
+            long long maxKnownIntOfExpr(ParsedFile& pf, int idx, int fid, int depth);
+            bool literalAltsOfKey(ParsedFile& pf, const std::string& key, int fid, int depth, std::vector<std::string>& alts);
+            bool literalAltsOfExpr(ParsedFile& pf, int idx, int fid, int depth, std::vector<std::string>& alts);
             PerfParamFacts collectParamFacts(int targetFile, int targetFunc, int pi);
             void noteParamBorrowHint(int targetFile, int targetFunc, int pi, long long maxLen);
+            void applyTaggedDecisions();
             void refineCallTargets();
             void checkRecursionForm();
             TypeSet checkPairs(BinOpX op, const TypeSet& la, const TypeSet& rb, const Expr* L, const Expr* R, const Location& loc);
@@ -94,7 +98,7 @@ namespace rp::modules {
             const std::vector<int>& uniqVarsOf(int fid, int enc);
             void checkTarget(ParsedFile& pf, int idx, TypeEnv& env, int fid, const TypeSet& valueSet, int valueExprIdx, int elemIndex);
             std::optional<KnownSeq> applyTargetFacts(ParsedFile& pf, TypeEnv& env, int fid, const std::string& key, bool trueGlobal, int valueExprIdx, int elemIndex);
-            void noteStoreLen(ParsedFile& pf, Expr& e, int fid, const TypeSet& valueSet, int valueExprIdx, const std::string& key, const std::optional<KnownSeq>& ks, const std::optional<KnownSeq>& oldKs);
+            void noteStoreLen(ParsedFile& pf, Expr& e, int fid, const TypeEnv& env, const TypeSet& valueSet, int valueExprIdx, const std::string& key, const std::optional<KnownSeq>& ks, const std::optional<KnownSeq>& oldKs);
             void distributeTarget(ParsedFile& pf, int tIdx, TypeEnv& env, int fid, const TypeSet& vset, int vExprIdx);
             TypeSet checkExpr(ParsedFile& pf, int idx, TypeEnv& env, int fid, bool valuePos);
             TypeSet checkExprIndex(ParsedFile& pf, Expr& e, TypeEnv& env, int fid);

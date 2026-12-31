@@ -500,10 +500,23 @@ namespace rp::modules {
                 any = true;
                 mx = std::max(mx, L);
             }
+            // 体内/条件赋值表达式同样定义格内容（s="abcd" 不进 variables 表）。
+            for (const Expr& e : pf.exprs) {
+                if (e.kind != ExprKind::Assign || e.a < 0 || e.a >= (int)pf.exprs.size()) continue;
+                const Expr& tgt = pf.exprs[(size_t)e.a];
+                if (tgt.kind != ExprKind::Name && tgt.kind != ExprKind::DotIndex) continue;
+                if (keyOfExpr(tgt, fid) != key) continue;
+                if (tgt.bindKind == VarBinding::Param) continue;
+                if (e.b < 0) continue;  // 清空（none）不定义字符串内容
+                const long long L = maxKnownStrLenOfExpr(pf, e.b, fid, depth + 1);
+                if (L < 0) return -1;
+                any = true;
+                mx = std::max(mx, L);
+            }
             return any ? mx : -1;
         }
 
-        long long ExprCheckCtx::maxKnownStrLenOfExpr(ParsedFile& pf, int idx, int fid, int depth) {
+        long long ExprCheckCtx::maxKnownStrLenOfExpr(ParsedFile& pf, int idx, int fid, int depth, const TypeEnv* env) {
             if (idx < 0 || idx >= (int)pf.exprs.size() || depth > 8) return -1;
             const Expr& e = pf.exprs[(size_t)idx];
             switch (e.kind) {
@@ -515,7 +528,13 @@ namespace rp::modules {
                         const int tf = e.bindOwnerFunc >= 0 ? e.bindOwnerFunc : e.encFunc;
                         if (tf < 0 || e.bindParam < 0) return -1;
                         const PerfDecision plan = paramPlan(fid, tf, e.bindParam);
-                        return plan.kind == ReprKind::BorrowTerminated ? plan.maxLen : -1;
+                        // 最大长度上界：借/tagged/物化三形态共用（存入变量按此定宽；
+                        // 是否允许借读仍由 paramBorrowFeasible 按 kind 判，len 例不受影响）。
+                        return plan.kind == ReprKind::Infeasible ? -1 : plan.maxLen;
+                    }
+                    if (env) {
+                        const long long sl = seqLenOfExpr(pf, idx, *env, fid);
+                        if (sl >= 0) return sl;
                     }
                     return maxKnownStrLenOfKey(pf, keyOfExpr(e, fid), fid, depth + 1);
                 }
@@ -527,16 +546,18 @@ namespace rp::modules {
                 }
                 case ExprKind::ArrowSeg: {
                     if (e.arrowRun != "\xE2\x86\x91") return -1;  // 仅单 ↑ 的重复/拼接上界
-                    const long long base = maxKnownStrLenOfExpr(pf, e.a, fid, depth + 1);
+                    const long long base = maxKnownStrLenOfExpr(pf, e.a, fid, depth + 1, env);
                     if (base < 0) return -1;
                     if (e.b < 0) return std::max(1LL, 2 * base);
-                    const Expr& r = pf.exprs[(size_t)e.b];
-                    if (r.kind == ExprKind::Literal && r.basicKind == BasicKind::Int) {
-                        long long c = -1;
-                        try { c = std::stoll(r.intText); } catch (...) { return -1; }
-                        return c < 0 ? 0 : (c + 1) * base;
+                    // 重复计数：精确值优先，否则用已知范围上限（random(2) 的上界即定格宽）。
+                    long long cntMax = -1;
+                    if (env) {
+                        if (const auto iv = knownIntOfExpr(pf, e.b, *env, fid)) cntMax = *iv;
+                        else if (const auto rg = intRangeOfExpr(pf, e.b, *env, fid)) cntMax = rg->second;
                     }
-                    const long long rv = maxKnownStrLenOfExpr(pf, e.b, fid, depth + 1);
+                    if (cntMax < 0) cntMax = maxKnownIntOfExpr(pf, e.b, fid, depth + 1);
+                    if (cntMax >= 0) return cntMax < 0 ? 0 : (cntMax + 1) * base;
+                    const long long rv = maxKnownStrLenOfExpr(pf, e.b, fid, depth + 1, env);
                     return rv >= 0 ? base + rv : -1;
                 }
                 case ExprKind::Call: {
@@ -547,6 +568,159 @@ namespace rp::modules {
                 default:
                     return -1;
             }
+        }
+
+        long long ExprCheckCtx::maxKnownIntOfExpr(ParsedFile& pf, int idx, int fid, int depth) {
+            if (idx < 0 || idx >= (int)pf.exprs.size() || depth > 8) return -1;
+            const Expr& e = pf.exprs[(size_t)idx];
+            switch (e.kind) {
+                case ExprKind::Literal: {
+                    if (e.basicKind != BasicKind::Int) return -1;
+                    try { return std::stoll(e.intText); } catch (...) { return -1; }
+                }
+                case ExprKind::Name:
+                case ExprKind::DotIndex: {
+                    if (e.bindKind == VarBinding::Param) return -1;
+                    const std::string key = keyOfExpr(e, fid);
+                    if (key.empty()) return -1;
+                    bool any = false;
+                    long long mx = 0;
+                    for (const VarStmt& vs : pf.variables) {
+                        if (keyOfVarLhs(vs, fid) != key) continue;
+                        if (vs.binding == VarBinding::Param || vs.form == VarForm::ExternDecl || vs.clearValue) continue;
+                        long long v = -1;
+                        if (vs.valueKind == VarValueKind::BasicLit && vs.basicKind == BasicKind::Int) {
+                            try { v = std::stoll(vs.intText); } catch (...) { return -1; }
+                        } else if (vs.valueKind == VarValueKind::Expr && vs.exprIndex >= 0) {
+                            v = maxKnownIntOfExpr(pf, vs.exprIndex, fid, depth + 1);
+                        } else if (vs.valueKind == VarValueKind::Ref) {
+                            const std::string vk = keyOfVarValue(vs, fid);
+                            // 经引用格取上界：找该格任一参数/变量名表达式递归（深度受限）。
+                            bool found = false;
+                            for (int ei = 0; ei < (int)pf.exprs.size(); ++ei) {
+                                const Expr& xe = pf.exprs[(size_t)ei];
+                                if ((xe.kind == ExprKind::Name || xe.kind == ExprKind::DotIndex) &&
+                                    xe.bindKind != VarBinding::Param && keyOfExpr(xe, fid) == vk) {
+                                    v = maxKnownIntOfExpr(pf, ei, fid, depth + 1);
+                                    found = true;
+                                    break;
+                                }
+                            }
+                            if (!found) return -1;
+                        } else {
+                            continue;
+                        }
+                        if (v < 0) return -1;
+                        if (!any || v > mx) mx = v;
+                        any = true;
+                    }
+                    return any ? mx : -1;
+                }
+                case ExprKind::Call: {
+                    if (e.parts.size() == 1 && e.parts[0] == "random" && e.args.size() == 1) {
+                        const long long hi = maxKnownIntOfExpr(pf, e.args[0], fid, depth + 1);
+                        return hi >= 1 ? hi - 1 : -1;
+                    }
+                    return -1;
+                }
+                case ExprKind::Binary: {
+                    if ((BinOp)e.op != BinOp::Add && (BinOp)e.op != BinOp::Sub) return -1;
+                    const long long a = maxKnownIntOfExpr(pf, e.a, fid, depth + 1);
+                    const long long b = maxKnownIntOfExpr(pf, e.b, fid, depth + 1);
+                    if (a < 0 || b < 0) return -1;
+                    return (BinOp)e.op == BinOp::Add ? a + b : a;
+                }
+                default:
+                    return -1;
+            }
+        }
+
+        bool ExprCheckCtx::literalAltsOfKey(ParsedFile& pf, const std::string& key, int fid, int depth,
+                                            std::vector<std::string>& alts) {
+            alts.clear();
+            if (key.empty() || depth > 8) return false;
+            bool any = false;
+            // 并集语义：按首次出现序收集全部可能字面量，tag 下标即该序（全文件同一遍历序确定）。
+            const auto merge = [&](const std::vector<std::string>& sub) {
+                for (const std::string& a : sub)
+                    if (std::find(alts.begin(), alts.end(), a) == alts.end()) alts.push_back(a);
+                return true;
+            };
+            for (const VarStmt& vs : pf.variables) {
+                if (keyOfVarLhs(vs, fid) != key) continue;
+                if (vs.binding == VarBinding::Param || vs.form == VarForm::ExternDecl || vs.clearValue) continue;
+                std::vector<std::string> sub;
+                if (vs.valueKind == VarValueKind::BasicLit && vs.basicKind == BasicKind::String) {
+                    sub = {vs.textValue};
+                } else if (vs.valueKind == VarValueKind::Expr && vs.exprIndex >= 0) {
+                    if (!literalAltsOfExpr(pf, vs.exprIndex, fid, depth + 1, sub)) return false;
+                } else if (vs.valueKind == VarValueKind::Ref) {
+                    const std::string vk = keyOfVarValue(vs, fid);
+                    if (!literalAltsOfKey(pf, vk, fid, depth + 1, sub)) {
+                        // 引用参数：取其参数计划的 tagged 来源集（变量记录直带绑定优先）。
+                        bool got = false;
+                        if (vs.valueBinding == VarBinding::Param && vs.valueSlot >= 0) {
+                            const int tfv = vs.valueOwnerFunc >= 0 ? vs.valueOwnerFunc : vs.enclosingFunc;
+                            if (tfv >= 0) {
+                                const PerfDecision plan = paramPlan(fid, tfv, vs.valueSlot);
+                                if (plan.kind == ReprKind::Tagged) { sub = plan.tagAlts; got = true; }
+                            }
+                        }
+                        for (const Expr& xe : pf.exprs) {
+                            if (got) break;
+                            if (xe.bindKind != VarBinding::Param || xe.bindParam < 0) continue;
+                            if (keyOfExpr(xe, fid) != vk) continue;
+                            const int tf = xe.bindOwnerFunc >= 0 ? xe.bindOwnerFunc : xe.encFunc;
+                            if (tf < 0) continue;
+                            const PerfDecision plan = paramPlan(fid, tf, xe.bindParam);
+                            if (plan.kind == ReprKind::Tagged) { sub = plan.tagAlts; got = true; }
+                            break;
+                        }
+                        if (!got) return false;
+                    }
+                } else {
+                    continue;
+                }
+                if (!merge(sub)) return false;
+                any = true;
+            }
+            // 条件/体内赋值表达式（s="abcd" 形态不进 variables 表）：同样纳入来源集，
+            // 目标根为本格但目标形态非 plain Name（下标写）即不合格。
+            for (const Expr& e : pf.exprs) {
+                if (e.kind != ExprKind::Assign || e.a < 0 || e.a >= (int)pf.exprs.size()) continue;
+                const Expr& tgt = pf.exprs[(size_t)e.a];
+                if (tgt.kind != ExprKind::Name && tgt.kind != ExprKind::DotIndex) continue;
+                if (keyOfExpr(tgt, fid) != key) continue;
+                if (tgt.bindKind == VarBinding::Param) continue;  // 参数写回不定义本格内容
+                std::vector<std::string> sub;
+                if (e.b < 0 || !literalAltsOfExpr(pf, e.b, fid, depth + 1, sub)) return false;
+                if (!merge(sub)) return false;
+                any = true;
+            }
+            return any;
+        }
+
+        bool ExprCheckCtx::literalAltsOfExpr(ParsedFile& pf, int idx, int fid, int depth,
+                                             std::vector<std::string>& alts) {
+            alts.clear();
+            if (idx < 0 || idx >= (int)pf.exprs.size() || depth > 8) return false;
+            const Expr& e = pf.exprs[(size_t)idx];
+            if (e.kind == ExprKind::Literal && e.basicKind == BasicKind::String) {
+                alts = {e.textValue};
+                return true;
+            }
+            if (e.kind == ExprKind::Name || e.kind == ExprKind::DotIndex) {
+                if (e.bindKind == VarBinding::Param) {
+                    const int tf = e.bindOwnerFunc >= 0 ? e.bindOwnerFunc : e.encFunc;
+                    if (tf < 0 || e.bindParam < 0) return false;
+                    const PerfDecision plan = paramPlan(fid, tf, e.bindParam);
+                    if (plan.kind != ReprKind::Tagged) return false;
+                    alts = plan.tagAlts;
+                    return true;
+                }
+                return literalAltsOfKey(pf, keyOfExpr(e, fid), fid, depth + 1, alts);
+            }
+            return false;
         }
 
         PerfParamFacts ExprCheckCtx::collectParamFacts(int targetFile, int targetFunc, int pi) {
@@ -573,6 +747,8 @@ namespace rp::modules {
             }
             // 调用点：实参最大已知长度、个数、调用方格是否已带终止符。
             f.callerTerminated = true;
+            f.argTaggedAll = true;
+            bool haveTagAlts = false;
             bool argBad = false;
             for (int fid2 = 0; fid2 < (int)filePaths_.size(); ++fid2) {
                 ParsedFile& pf2 = pfOf(fid2);
@@ -592,6 +768,13 @@ namespace rp::modules {
                     const long long am = maxKnownStrLenOfExpr(pf2, ai, fid2, 0);
                     if (am < 0) argBad = true;
                     else f.argMaxLen = std::max(f.argMaxLen, am);
+                    {
+                        std::vector<std::string> argAlts;
+                        const bool argTagged = literalAltsOfExpr(pf2, ai, fid2, 0, argAlts) && argAlts.size() >= 2;
+                        if (!argTagged) f.argTaggedAll = false;
+                        else if (!haveTagAlts) { f.tagAlts = argAlts; haveTagAlts = true; }
+                        else if (argAlts != f.tagAlts) f.argTaggedAll = false;
+                    }
                     if (ai >= 0 && ai < (int)pf2.exprs.size()) {
                         const Expr& ae = pf2.exprs[(size_t)ai];
                         if (ae.kind == ExprKind::Name && ae.bindKind != VarBinding::Param) {
@@ -642,6 +825,70 @@ namespace rp::modules {
                 }
                 return false;
             };
+            // 入口死参数：顶层语句顺序中首次无条件写参之前没有任何读（嵌套捕获读亦算读），
+            // 入口实参值不被观察，传参长度无关（写参本身仍计 written，走物化路径）。
+            {
+                bool readBefore = false;
+                for (int ei = 0; ei < (int)pf.exprs.size(); ++ei)
+                    if (isParamName(ei) && pf.exprs[(size_t)ei].encFunc != targetFunc) readBefore = true;
+                std::vector<char> nestedStmt(pf.stmts.size(), 0);
+                const auto markRange = [&](int b, int e2) {
+                    if (b < 0) return;
+                    for (int i = std::max(b, fn.bodyBegin); i < std::min(e2, fn.bodyEnd) && i < (int)nestedStmt.size(); ++i)
+                        nestedStmt[(size_t)i] = 1;
+                };
+                for (int si = fn.bodyBegin; si >= 0 && si < fn.bodyEnd && si < (int)pf.stmts.size(); ++si) {
+                    const Stmt& s = pf.stmts[(size_t)si];
+                    if (s.kind == StmtKind::IfStmt) {
+                        markRange(s.initBegin, s.initEnd);
+                        markRange(s.thenBegin, s.thenEnd);
+                        markRange(s.elseBegin, s.elseEnd);
+                    } else if (s.kind == StmtKind::WhileStmt) {
+                        markRange(s.initBegin, s.initEnd);
+                        markRange(s.thenBegin, s.thenEnd);
+                    } else if (s.kind == StmtKind::SwitchStmt) {
+                        for (const SwitchCase& c : s.cases) markRange(c.begin, c.end);
+                    }
+                }
+                for (const FunctionDecl& fn2 : pf.functions)
+                    if (fn2.parentFunc == targetFunc) markRange(fn2.bodyBegin, fn2.bodyEnd);
+                for (int si = fn.bodyBegin; si >= 0 && si < fn.bodyEnd && si < (int)pf.stmts.size(); ++si) {
+                    if (nestedStmt[(size_t)si]) continue;
+                    const Stmt& s = pf.stmts[(size_t)si];
+                    bool isWrite = false, valueReads = false;
+                    if (s.kind == StmtKind::VarDeclStmt && s.varIndex >= 0) {
+                        const VarStmt& vs = pf.variables[(size_t)s.varIndex];
+                        if (vs.binding == VarBinding::Param && vs.slot == pi && vs.form == VarForm::Assign) {
+                            isWrite = true;
+                            valueReads = vs.exprIndex >= 0 && subtreeHasParam(vs.exprIndex);
+                        }
+                    }
+                    if (!isWrite && s.expr >= 0) {
+                        const Expr& x = pf.exprs[(size_t)s.expr];
+                        if (x.kind == ExprKind::Assign && x.a >= 0 && isParamName(rootOf(x.a))) {
+                            isWrite = true;
+                            valueReads = x.b >= 0 && subtreeHasParam(x.b);
+                        } else if (x.kind == ExprKind::ArrowSeg && x.a >= 0 && isParamName(rootOf(x.a))) {
+                            isWrite = true;
+                            valueReads = x.b >= 0 && subtreeHasParam(x.b);
+                        }
+                    }
+                    if (s.kind == StmtKind::DeleteStmt && s.deleteName == fn.params[(size_t)pi].name)
+                        isWrite = true;
+                    if (isWrite) {
+                        f.deadOnEntry = !readBefore && !valueReads;
+                        break;
+                    }
+                    bool reads = false;
+                    if (s.expr >= 0 && subtreeHasParam(s.expr)) reads = true;
+                    if (s.cond >= 0 && subtreeHasParam(s.cond)) reads = true;
+                    if (s.kind == StmtKind::VarDeclStmt && s.varIndex >= 0) {
+                        const VarStmt& vs = pf.variables[(size_t)s.varIndex];
+                        if (vs.exprIndex >= 0 && subtreeHasParam(vs.exprIndex)) reads = true;
+                    }
+                    if (reads) { readBefore = true; break; }
+                }
+            }
             std::unordered_set<int> targetRoots;
             for (int ei = 0; ei < (int)pf.exprs.size(); ++ei) {
                 const Expr& x = pf.exprs[(size_t)ei];
@@ -654,11 +901,28 @@ namespace rp::modules {
                 } else if (x.kind == ExprKind::ArrowSeg) {
                     if (x.a >= 0 && isParamName(rootOf(x.a))) f.written = true;
                     else if (subtreeHasParam(ei)) f.demanding = true;
-                } else if (x.kind == ExprKind::Index) {
-                    if (x.a >= 0 && subtreeHasParam(x.a)) f.demanding = true;
                 } else if (x.kind == ExprKind::Call) {
-                    for (const int a2 : x.args)
-                        if (subtreeHasParam(a2)) { f.demanding = true; break; }
+                    // 索引读（x.kind == Index 且基底为参数）不列需求读点：借终止符格
+                    // 按扫描得到的运行期长度取数，与顶层变量索引同规；索引写经
+                    // Assign 根判定计入 written。
+                    // 再传：传给用户函数输入参数的转发不是需求读点（指针/tag 沿链传递，
+                    // 内层调用点门禁再验目标计划）；内建调用（len 等）与输出实参仍计需求。
+                    const CallSite* csx = (x.callSite >= 0 && x.callSite < (int)pf.calls.size())
+                                            ? &pf.calls[(size_t)x.callSite] : nullptr;
+                    const FunctionDecl* tgtFn = nullptr;
+                    if (csx && csx->targetFunc >= 0 && csx->targetFile >= 0 &&
+                        csx->targetFile < (int)filePaths_.size()) {
+                        const ParsedFile& tpf = pfOf(csx->targetFile);
+                        if (csx->targetFunc < (int)tpf.functions.size())
+                            tgtFn = &tpf.functions[(size_t)csx->targetFunc];
+                    }
+                    for (size_t j = 0; j < x.args.size(); ++j) {
+                        if (!subtreeHasParam(x.args[j])) continue;
+                        const int pj = j < x.callArgParams.size() ? x.callArgParams[j] : -1;
+                        const bool onward = tgtFn && pj >= 0 && pj < (int)tgtFn->params.size() &&
+                                            !tgtFn->params[(size_t)pj].output;
+                        if (!onward) { f.demanding = true; break; }
+                    }
                 } else if (x.kind == ExprKind::Tuple) {
                     if (subtreeHasParam(ei)) f.demanding = true;
                 }
@@ -701,8 +965,16 @@ namespace rp::modules {
             const PerfDecision dec = perfEval.decideParam(facts);
             paramPlanBusy.erase(key);
             paramPlanCache[key] = dec;
-            if (dec.kind == ReprKind::BorrowTerminated)
+            if (dec.kind == ReprKind::BorrowTerminated) {
                 noteParamBorrowHint(targetFile, targetFunc, pi, dec.maxLen);
+            } else if (dec.kind == ReprKind::Tagged) {
+                ParsedFile& pf = pfOf(targetFile);
+                FunctionDecl& fn = pf.functions[(size_t)targetFunc];
+                FuncParam& pm = fn.params[(size_t)pi];
+                pm.paramTagged = true;
+                pm.paramTagAlts = dec.tagAlts;
+                pm.paramBorrowMaxLen = dec.maxLen;
+            }
             return dec;
         }
 
@@ -711,7 +983,8 @@ namespace rp::modules {
             if (e.bindKind != VarBinding::Param || e.bindParam < 0) return false;
             const int tf = e.bindOwnerFunc >= 0 ? e.bindOwnerFunc : e.encFunc;
             if (tf < 0) return false;
-            return paramPlan(fid, tf, e.bindParam).kind == ReprKind::BorrowTerminated;
+            const ReprKind k = paramPlan(fid, tf, e.bindParam).kind;
+            return k == ReprKind::BorrowTerminated || k == ReprKind::Tagged;
         }
 
         void ExprCheckCtx::requirePassStrLen(ParsedFile& pf, int idx, const TypeEnv& env, int fid,
@@ -726,8 +999,10 @@ namespace rp::modules {
             };
             if (pi < 0) { fail(); return; }
             const PerfDecision plan = paramPlan(targetFile, targetFunc, pi);
-            const long long amax = maxKnownStrLenOfExpr(pf, idx, fid, 0);
-            if (plan.kind != ReprKind::BorrowTerminated || amax < 0 || amax > plan.maxLen) {
+            if (plan.deadOnEntry) return;  // 入口值不被读（先写后读）：实参长度不参与判定
+            const long long amax = maxKnownStrLenOfExpr(pf, idx, fid, 0, &env);
+            if (!((plan.kind == ReprKind::BorrowTerminated || plan.kind == ReprKind::Tagged) &&
+                  amax >= 0 && amax <= plan.maxLen)) {
                 // 决策为物化/不可行（写参、len/索引/再传/逃逸读点，或最大长度不可知）：维持既有报错。
                 fail();
                 return;
@@ -739,6 +1014,102 @@ namespace rp::modules {
                         if (keyOfVarLhs(vs, fid) == key) vs.cellTerminator = true;
             }
             noteParamBorrowHint(targetFile, targetFunc, pi, plan.maxLen);
+        }
+
+        void ExprCheckCtx::applyTaggedDecisions() {
+            // 格级表示决策（收敛后一遍）：全部赋值已知字面量、无其他写（下标写/箭头写回/
+            // 输出实参/getaddress）、前端按形态代价择优后回填 taggedAlts。
+            for (int fid = 0; fid < (int)filePaths_.size(); ++fid) {
+                ParsedFile& pf = pfOf(fid);
+                std::map<std::string, std::vector<int>> byKey;
+                for (int vi = 0; vi < (int)pf.variables.size(); ++vi) {
+                    const VarStmt& vs = pf.variables[(size_t)vi];
+                    if (vs.binding == VarBinding::Param) continue;
+                    const std::string key = keyOfVarLhs(vs, fid);
+                    if (!key.empty()) byKey[key].push_back(vi);
+                }
+                const auto rootKeyOf = [&](ParsedFile& pf2, int fid2, int idx) {
+                    int guard = 0, r = idx;
+                    while (r >= 0 && r < (int)pf2.exprs.size() && ++guard <= 64) {
+                        const Expr& x = pf2.exprs[(size_t)r];
+                        if (x.kind == ExprKind::Index || x.kind == ExprKind::DotIndex) { r = x.a; continue; }
+                        break;
+                    }
+                    if (r < 0 || r >= (int)pf2.exprs.size()) return std::string{};
+                    const Expr& x = pf2.exprs[(size_t)r];
+                    if (x.kind != ExprKind::Name && x.kind != ExprKind::DotIndex) return std::string{};
+                    return keyOfExpr(x, fid2);
+                };
+                for (const auto& kv : byKey) {
+                    const std::string& key = kv.first;
+                    bool bad = false;
+                    for (const int vi : kv.second) {
+                        const VarStmt& vs = pf.variables[(size_t)vi];
+                        if (vs.heap || vs.addrBind || vs.addrAliased || vs.litPoolBind) bad = true;
+                    }
+                    if (!bad) {
+                        for (int fid2 = 0; fid2 < (int)filePaths_.size() && !bad; ++fid2) {
+                            ParsedFile& pf2 = pfOf(fid2);
+                            for (const Expr& e : pf2.exprs) {
+                                // plain Name 整体赋值是 tag 格的正常写形态（字面量性由
+                                // literalAltsOfKey 统一验）；下标根赋值才是不合格写。
+                                if (e.kind == ExprKind::Assign && e.a >= 0 && e.a < (int)pf2.exprs.size() &&
+                                    pf2.exprs[(size_t)e.a].kind == ExprKind::Index &&
+                                    rootKeyOf(pf2, fid2, e.a) == key) bad = true;
+                                else if (e.kind == ExprKind::ArrowSeg && e.a >= 0 && rootKeyOf(pf2, fid2, e.a) == key) bad = true;
+                                else if (e.kind == ExprKind::Call) {
+                                    if (e.parts.size() == 1 && e.parts[0] == "getaddress")
+                                        for (const int a2 : e.args)
+                                            if (rootKeyOf(pf2, fid2, a2) == key) bad = true;
+                                    if (e.callSite >= 0 && e.callSite < (int)pf2.calls.size()) {
+                                        const CallSite& cs = pf2.calls[(size_t)e.callSite];
+                                        if (cs.targetFunc >= 0 && cs.targetFile >= 0 &&
+                                            cs.targetFile < (int)filePaths_.size()) {
+                                            const ParsedFile& tpf = pfOf(cs.targetFile);
+                                            if (cs.targetFunc < (int)tpf.functions.size()) {
+                                                const FunctionDecl& tfn = tpf.functions[(size_t)cs.targetFunc];
+                                                for (size_t j = 0; j < e.args.size(); ++j) {
+                                                    const int pj = j < e.callArgParams.size() ? e.callArgParams[j] : -1;
+                                                    if (pj >= 0 && pj < (int)tfn.params.size() &&
+                                                        tfn.params[(size_t)pj].output &&
+                                                        rootKeyOf(pf2, fid2, e.args[j]) == key) bad = true;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if (bad) break;
+                            }
+                        }
+                    }
+                    if (bad) continue;
+                    std::vector<std::string> alts;
+                    if (!literalAltsOfKey(pf, key, fid, 0, alts) || alts.size() < 2) continue;
+                    PerfCellFacts facts;
+                    facts.tagAlts = alts;
+                    for (const int vi : kv.second) {
+                        const VarStmt& vs = pf.variables[(size_t)vi];
+                        if (vs.valueKind == VarValueKind::BasicLit || vs.valueKind == VarValueKind::Expr ||
+                            vs.valueKind == VarValueKind::Ref) ++facts.writes;
+                    }
+                    for (const Expr& e : pf.exprs) {
+                        if (e.kind != ExprKind::Assign || e.a < 0 || e.a >= (int)pf.exprs.size()) continue;
+                        const Expr& tgt = pf.exprs[(size_t)e.a];
+                        if ((tgt.kind == ExprKind::Name || tgt.kind == ExprKind::DotIndex) &&
+                            tgt.bindKind != VarBinding::Param && keyOfExpr(tgt, fid) == key) ++facts.writes;
+                    }
+                    if (facts.writes == 0) continue;
+                    for (int fid2 = 0; fid2 < (int)filePaths_.size(); ++fid2) {
+                        ParsedFile& pf2 = pfOf(fid2);
+                        for (const Expr& e : pf2.exprs)
+                            if ((e.kind == ExprKind::Name || e.kind == ExprKind::DotIndex) &&
+                                keyOfExpr(e, fid2) == key) ++facts.reads;
+                    }
+                    const PerfDecision dec = perfEval.decideCell(facts);
+                    if (dec.kind == ReprKind::Tagged)
+                        for (const int vi : kv.second) pf.variables[(size_t)vi].taggedAlts = alts;
+                }
+            }
         }
 
         // 编译期整数范围事实（02 篇字节写入）：已知值/已知运算/random() 的结果范围；算不出返回 nullopt（不报错）。

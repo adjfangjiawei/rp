@@ -64,6 +64,7 @@ namespace rp::modules {
             }
             e.typeSet = result;
             e.strLen = seqLenOfExpr(pf, idx, env, fid);
+            e.strMaxLen = e.strLen >= 0 ? e.strLen : maxKnownStrLenOfExpr(pf, idx, fid, 0, &env);
             {
                 const std::vector<std::optional<KnownSeq>> es = elemSeqsOfExpr(pf, idx, env, fid);
                 e.strElemLens.assign(es.size(), -1);
