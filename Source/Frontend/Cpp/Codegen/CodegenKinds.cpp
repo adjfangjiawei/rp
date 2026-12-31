@@ -621,6 +621,73 @@ namespace rp::cli {
                 if (lr != lastReadSeq.end() && lr->second < lw->second) continue;
                 constCellBySym[stripCopySuffix(k)] = kv.second;
             }
+            // 重复打印常量字符串准入（P11）：全局变量声明值为已知字符串字面量、同键 VarStmt 恰一条、
+            // 全程序无对该键的 Assign 写、全部读仅出现在顶层 print 的 ↑ 整数字面量重复基位置时，
+            // 入常量格（零存储；箭头基读在顺序扫描中污染终值准入，此处按读点形态单独放行）。
+            // print 读点按常量文本同一池指针连打 count+1 份直写输出（见 CodegenStmt PrintStmt）。
+            {
+                for (int fid = 0; fid < filePathsSize(); ++fid) {
+                    const ParsedFile& pf2 = sys->file(sys->filePaths()[(size_t)fid]).parsed;
+                    for (const VarStmt& vs : pf2.variables) {
+                        if (vs.enclosingFunc >= 0 || vs.addrBind || vs.addrAliased || vs.addrDeadInit) continue;
+                        const auto dk = dstOfVar(vs, fid);
+                        if (!dk.first || dk.second.empty()) continue;
+                        const std::string& key = dk.second;
+                        if (key.rfind("rpG$", 0) != 0 && key.rfind("rpB$", 0) != 0) continue;
+                        const std::string skey = stripCopySuffix(key);
+                        if (constCellBySym.count(skey)) continue;
+                        int sameKey = 0;
+                        for (const VarStmt& vs2 : pf2.variables) {
+                            const auto dk2 = dstOfVar(vs2, fid);
+                            if (dk2.first && dk2.second == key) ++sameKey;
+                        }
+                        if (sameKey != 1) continue;
+                        std::string text;
+                        bool ok = false;
+                        if (vs.valueKind == VarValueKind::BasicLit && vs.basicKind == BasicKind::String) { text = vs.textValue; ok = true; }
+                        else if (vs.valueKind == VarValueKind::Expr && vs.exprIndex >= 0 && vs.exprIndex < (int)pf2.exprs.size()) {
+                            const Expr& ve = pf2.exprs[(size_t)vs.exprIndex];
+                            if (ve.kind == ExprKind::Literal && ve.basicKind == BasicKind::String) { text = ve.textValue; ok = true; }
+                        }
+                        if (!ok) continue;
+                        std::set<int> allowedNameIdx;
+                        for (const Stmt& st : pf2.stmts) {
+                            if (st.enclosingFunc >= 0 || st.kind != StmtKind::PrintStmt || st.expr < 0 || st.expr >= (int)pf2.exprs.size()) continue;
+                            const Expr& pe = pf2.exprs[(size_t)st.expr];
+                            if (pe.kind != ExprKind::ArrowSeg || pe.arrowRun != "\xE2\x86\x91") continue;
+                            if (pe.a < 0 || pe.b < 0 || pe.b >= (int)pf2.exprs.size()) continue;
+                            const Expr& ce = pf2.exprs[(size_t)pe.b];
+                            if (ce.kind != ExprKind::Literal || ce.basicKind != BasicKind::Int) continue;
+                            long long cnt = -1;
+                            try { cnt = std::stoll(ce.intText); } catch (...) { continue; }
+                            if (cnt < 0 || cnt > 4096) continue;
+                            const Expr& be = pf2.exprs[(size_t)pe.a];
+                            if (be.kind == ExprKind::Name) {
+                                const auto dk3 = resolveName(be, fid);
+                                if (dk3.first && dk3.second == key) allowedNameIdx.insert(pe.a);
+                            }
+                        }
+                        if (allowedNameIdx.empty()) continue;
+                        bool bad2 = false;
+                        for (int ei = 0; ei < (int)pf2.exprs.size() && !bad2; ++ei) {
+                            const Expr& e = pf2.exprs[(size_t)ei];
+                            if (e.kind == ExprKind::Assign && e.a >= 0 && e.a < (int)pf2.exprs.size()) {
+                                const Expr& tgt = pf2.exprs[(size_t)e.a];
+                                if (tgt.kind == ExprKind::Name) {
+                                    const auto dk4 = resolveName(tgt, fid);
+                                    if (dk4.first && dk4.second == key) bad2 = true;
+                                }
+                            }
+                            if (!bad2 && e.kind == ExprKind::Name && !allowedNameIdx.count(ei)) {
+                                const auto dk5 = resolveName(e, fid);
+                                if (dk5.first && dk5.second == key) bad2 = true;
+                            }
+                        }
+                        if (bad2) continue;
+                        constCellBySym[skey] = ConstCellVal{BasicKind::String, "", 0.0, false, text, "string", fid};
+                    }
+                }
+            }
             // SSA 直传准入：全局键、非 bad、非 fwdTaint（条件写/索引写/清空/别名绑/跨文件）、首写前无读
             // （firstReadSeq 不早于 fwdFirstWriteSeq）→ 写点登记 SSA、读点同函数直传，零格零存储。
             // 多写场景按写点逐次更新直传值；运行期值（如 random(10) 结果）亦然。

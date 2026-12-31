@@ -392,6 +392,43 @@ namespace rp::cli {
                     if (s.expr >= 0) (void)emitValueT(s.expr);
                     return;
                 case StmtKind::PrintStmt: {
+                    // typed print(常量字符串 ↑ 整数字面量重复): 基文本编译期已知时，同一池指针
+                    // 连写 count+1 份直达输出（↑n 为原文 1 份 + 重复 n 次，共 n+1 份），随后标准换行；
+                    // 零堆/栈/静态、无运行时重复循环与中间拷贝（P11）
+                    if (s.expr >= 0) {
+                        const Expr& rpe = pf->exprs[(size_t)s.expr];
+                        if (rpe.kind == ExprKind::ArrowSeg && rpe.arrowRun == "\xE2\x86\x91" &&
+                            rpe.a >= 0 && rpe.b >= 0 && rpe.b < (int)pf->exprs.size()) {
+                            const Expr& rce = pf->exprs[(size_t)rpe.b];
+                            if (rce.kind == ExprKind::Literal && rce.basicKind == BasicKind::Int) {
+                                long long cnt = -1;
+                                try { cnt = std::stoll(rce.intText); } catch (...) { cnt = -1; }
+                                std::string text;
+                                const Expr& rbe = pf->exprs[(size_t)rpe.a];
+                                if (rbe.kind == ExprKind::Literal && rbe.basicKind == BasicKind::String) text = rbe.textValue;
+                                else if (rbe.kind == ExprKind::Name) {
+                                    const std::string rptr = addrOfName(rbe);
+                                    if (!rptr.empty() && rptr[0] == '@') {
+                                        computeKinds();
+                                        const auto cit = constCellBySym.find(stripCopySuffix(rptr.substr(1)));
+                                        if (cit != constCellBySym.end() && cit->second.bk == BasicKind::String) text = cit->second.text;
+                                    }
+                                }
+                                if (cnt >= 0 && cnt <= 4096 && !text.empty()) {
+                                    const std::string sym = litSymFor(fileId, 't', 0, text, false);
+                                    const std::string gp = fresh();
+                                    line(gp + " = getelementptr inbounds [" + std::to_string(text.size()) +
+                                         " x i8], ptr @" + sym + ", i64 0, i64 0");
+                                    for (long long ri = 0; ri <= cnt; ++ri)
+                                        line(fresh() + " = call i64 @write(i32 1, ptr " + gp + ", i64 " +
+                                             std::to_string(text.size()) + ")");
+                                    line(fresh() + " = call i32 @putchar(i32 10)");
+                                    line(fresh() + " = call i32 @fflush(ptr null)");  // 与后续可能的 write/putchar 路径保序（零存储）
+                                    return;
+                                }
+                            }
+                        }
+                    }
                     // typed print(type(寄存器 tag 变量)): tag 寄存器(选项码)直入 switch 分派打印类型名——
                     // 类型名直用系统常量(零新增池字节)，值内容不物化：字符串选项不建池、整数选项不存立即数，全程无拷贝
                     if (s.expr >= 0) {
