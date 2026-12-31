@@ -64,70 +64,37 @@ namespace rp::cli {
         }
 
         void Emitter::emitOutBytes(const std::string& ptrVal, const std::string& lenVal) {
-            // 字节段统一入全缓冲：>4096B 走 writev 直通（emitOutWriteBig）；cursor+len 超 65536 先整批写出；
-            // 其余 memcpy 直入 buf+cursor（源指针为寄存器直参），光标恰满 65536 时顺势整批写出
-            const std::string big = fresh();
-            line(big + " = icmp ugt i64 " + lenVal + ", 4096");
-            const std::string Lbig = freshLabel(), Lfit = freshLabel(), LflushB = freshLabel(), Lcopy = freshLabel(), Ldone = freshLabel(), Lfull = freshLabel();
-            brIf(big, Lbig, Lfit);
-            block(Lbig);
-            emitOutWriteBig(ptrVal, lenVal);
-            br(Ldone);
-            block(Lfit);
+            // 冷热分离：调用点仅内联快路径——检查 pos+len<=65536，满足时寄存器 memcpy 直入 buf+pos
+            // 并推进光标（分支权重 !9101 标记快路径 likely）；不满足（缓冲溢出/超长）全部转冷慢路径
+            // 运行时函数：常量短串(<=4096)走 @__rt_flush_and_append，动态长度与超长走 @__rt_write_slow
+            // （cold noinline；iovec alloca 只在其 entry 块）——调用点零 alloca，rpInit 栈帧严格 0B
             const std::string cur = fresh();
             line(cur + " = load i64, ptr @.rp.outcur, align 8");
             const std::string sum = fresh();
             line(sum + " = add nsw i64 " + cur + ", " + lenVal);
-            const std::string over = fresh();
-            line(over + " = icmp ugt i64 " + sum + ", 65536");
-            brIf(over, LflushB, Lcopy);
-            block(LflushB);
-            emitOutFlush();
-            br(Lcopy);
-            block(Lcopy);
-            const std::string cur2 = fresh();
-            line(cur2 + " = load i64, ptr @.rp.outcur, align 8");
+            const std::string fits = fresh();
+            line(fits + " = icmp ule i64 " + sum + ", 65536");
+            bool shortConst = false;
+            if (!lenVal.empty() && lenVal.find_first_not_of("0123456789") == std::string::npos) {
+                try { shortConst = std::stoll(lenVal) <= 4096; } catch (...) { shortConst = false; }
+            }
+            const std::string Lfast = freshLabel(), Lslow = freshLabel(), Ldone = freshLabel();
+            line("br i1 " + fits + ", label %" + Lfast + ", label %" + Lslow + ", !prof !9101");
+            block(Lfast);
             const std::string dst = fresh();
-            line(dst + " = getelementptr inbounds [65536 x i8], ptr @.rp.outbuf, i64 0, i64 " + cur2);
+            line(dst + " = getelementptr inbounds [65536 x i8], ptr @.rp.outbuf, i64 0, i64 " + cur);
             line(fresh() + " = call ptr @memcpy(ptr " + dst + ", ptr " + ptrVal + ", i64 " + lenVal + ")");
             const std::string cur3 = fresh();
-            line(cur3 + " = add nsw i64 " + cur2 + ", " + lenVal);
+            line(cur3 + " = add nsw i64 " + cur + ", " + lenVal);
             line("store i64 " + cur3 + ", ptr @.rp.outcur, align 8");
-            const std::string full = fresh();
-            line(full + " = icmp eq i64 " + cur3 + ", 65536");
-            brIf(full, Lfull, Ldone);
-            block(Lfull);
-            emitOutFlush();
+            br(Ldone);
+            block(Lslow);
+            if (shortConst)
+                line("call void @__rt_flush_and_append(ptr " + ptrVal + ", i64 " + lenVal + ")");
+            else
+                line("call void @__rt_write_slow(ptr " + ptrVal + ", i64 " + lenVal + ")");
             br(Ldone);
             block(Ldone);
-        }
-
-        void Emitter::emitOutWriteBig(const std::string& ptrVal, const std::string& lenVal) {
-            // 超长字符串零拷贝直通：iovec[0]=缓冲区已攒字节、iovec[1]=源串原址，一次 writev(1, iov, 2) 发齐
-            const std::string iov = fresh();
-            line(iov + " = alloca [2 x { ptr, i64 }], align 8");
-            const std::string cur = fresh();
-            line(cur + " = load i64, ptr @.rp.outcur, align 8");
-            const std::string buf = fresh();
-            line(buf + " = getelementptr inbounds [65536 x i8], ptr @.rp.outbuf, i64 0, i64 0");
-            const std::string p0 = fresh();
-            line(p0 + " = getelementptr inbounds [2 x { ptr, i64 }], ptr " + iov + ", i64 0, i64 0");
-            const std::string f0 = fresh();
-            line(f0 + " = getelementptr inbounds { ptr, i64 }, ptr " + p0 + ", i32 0, i32 0");
-            line("store ptr " + buf + ", ptr " + f0 + ", align 8");
-            const std::string f1 = fresh();
-            line(f1 + " = getelementptr inbounds { ptr, i64 }, ptr " + p0 + ", i32 0, i32 1");
-            line("store i64 " + cur + ", ptr " + f1 + ", align 8");
-            const std::string p1 = fresh();
-            line(p1 + " = getelementptr inbounds [2 x { ptr, i64 }], ptr " + iov + ", i64 0, i64 1");
-            const std::string f2 = fresh();
-            line(f2 + " = getelementptr inbounds { ptr, i64 }, ptr " + p1 + ", i32 0, i32 0");
-            line("store ptr " + ptrVal + ", ptr " + f2 + ", align 8");
-            const std::string f3 = fresh();
-            line(f3 + " = getelementptr inbounds { ptr, i64 }, ptr " + p1 + ", i32 0, i32 1");
-            line("store i64 " + lenVal + ", ptr " + f3 + ", align 8");
-            line(fresh() + " = call i64 @writev(i32 1, ptr " + iov + ", i32 2)");
-            line("store i64 0, ptr @.rp.outcur, align 8");
         }
 
         void Emitter::finishScr() {
