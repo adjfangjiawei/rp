@@ -266,6 +266,17 @@ namespace rp::cli {
                     storeTo(ptr, dynGone<std::string>("packToDyn"), false, -1);
                     return;
                 }
+                if (st.valueKind == VarValueKind::Expr && st.exprIndex >= 0) {
+                    // 类型化初值直存: 格种类编译期定为原生格时, 表达式值经 emitValueT 原生 SSA 直存,
+                    // 不经已删通用值盒装箱 (stmtValue/emitValue 桩仅留真动态格); 不记录任何运行期类型。
+                    const CellInfo infN = infoForPtr(ptr);
+                    const bool plainNativeN = infN.kind == CellKind::Bool || infN.kind == CellKind::I32 || infN.kind == CellKind::I64 || infN.kind == CellKind::I128 || infN.kind == CellKind::F32 || infN.kind == CellKind::F64 || infN.kind == CellKind::Str || infN.kind == CellKind::Bytes;
+                    if (plainNativeN) {
+                        TVal tv = emitValueT(st.exprIndex);
+                        storeTyped(ptr, tv, infN, st.exprIndex);
+                        return;
+                    }
+                }
                 storeTo(ptr, stmtValue(), typeNeedsCopy(st.exprIndex), st.exprIndex);
             };
             if (st.form == VarForm::ImportBind) {
@@ -714,63 +725,90 @@ namespace rp::cli {
                     // 与紧凑并集格整数成员同算法
                     if (s.expr >= 0 && s.expr < (int)pf->exprs.size() && singleTypeOf(s.expr) == "int-64") {
                         const Expr& pie = pf->exprs[(size_t)s.expr];
+                        std::string iv;
                         if (pie.kind == ExprKind::Name) {
                             const std::string iptr = addrOfName(pie);
                             computeKinds();
                             const auto iit = (!iptr.empty() && iptr[0] == '@')
                                 ? cellInfoBySym.find(stripCopySuffix(iptr.substr(1))) : cellInfoBySym.end();
                             const std::string ikey = iptr.empty() ? std::string() : stripCopySuffix(iptr.substr(1));
+                            const auto fwdIt = ssaForwardBySym.find(ikey);
+                            const bool fwdNativeI64 = fwdIt != ssaForwardBySym.end() && fwdIt->second.ty == "i64" && !fwdIt->second.v.empty();
                             if (iit != cellInfoBySym.end() && iit->second.kind == CellKind::I64 &&
-                                !constCellBySym.count(ikey) && !ssaForwardBySym.count(ikey)) {  // 格须实际存在（常量已消除名不进此路）
-                                const std::string iv = fresh();
-                                line(iv + " = load i64, ptr " + iptr);
-                                const std::string nv0 = fresh();
-                                line(nv0 + " = sub nsw i64 0, " + iv);
-                                const std::string isNeg = fresh();
-                                line(isNeg + " = icmp slt i64 " + iv + ", 0");
-                                const std::string uv = fresh();
-                                line(uv + " = select i1 " + isNeg + ", i64 " + nv0 + ", i64 " + iv);
-                                const std::string Lminus = freshLabel(), Lpos = freshLabel();
-                                brIf(isNeg, Lminus, Lpos);
-                                block(Lminus);
-                                emitOutAppendI8("45");
-                                br(Lpos);
-                                block(Lpos);
-                                const std::string Lgrow = freshLabel(), LgrowB = freshLabel(), Ldig0 = freshLabel();
-                                const std::string Ldig = freshLabel(), LdigB = freshLabel(), Ljoin = freshLabel();
-                                br(Lgrow);
-                                block(Lgrow);
-                                const std::string dd = fresh(), dn = fresh(), dle = fresh();
-                                line(dd + " = phi i64 [ 1, %" + Lpos + " ], [ " + dn + ", %" + LgrowB + " ]");
-                                line(dn + " = mul nsw i64 " + dd + ", 10");
-                                line(dle + " = icmp ule i64 " + dn + ", " + uv);
-                                brIf(dle, LgrowB, Ldig0);
-                                block(LgrowB);
-                                br(Lgrow);
-                                block(Ldig0);
-                                const std::string d0 = fresh();
-                                line(d0 + " = phi i64 [ " + dd + ", %" + Lgrow + " ]");
-                                br(Ldig);
-                                const std::string remN = fresh(), dnextN = fresh();
-                                block(Ldig);
-                                const std::string duv = fresh(), dcur = fresh();
-                                line(duv + " = phi i64 [ " + uv + ", %" + Ldig0 + " ], [ " + remN + ", %" + LdigB + " ]");
-                                line(dcur + " = phi i64 [ " + d0 + ", %" + Ldig0 + " ], [ " + dnextN + ", %" + LdigB + " ]");
-                                const std::string qq = fresh(), ch = fresh();
-                                line(qq + " = udiv i64 " + duv + ", " + dcur);
-                                line(ch + " = add nsw i64 " + qq + ", 48");
-                                emitOutAppendI64(ch);  // 数字寄存器直存缓冲槽（满 65536 才一次 write）
-                                line(remN + " = urem i64 " + duv + ", " + dcur);
-                                line(dnextN + " = udiv i64 " + dcur + ", 10");
-                                const std::string nz = fresh();
-                                line(nz + " = icmp ne i64 " + dnextN + ", 0");
-                                brIf(nz, LdigB, Ljoin);
-                                block(LdigB);
-                                br(Ldig);
-                                block(Ljoin);
-                                emitOutAppendI8("10");
-                                return;
+                                !constCellBySym.count(ikey) && (!ssaForwardBySym.count(ikey) || fwdNativeI64)) { // 格须实际存在（常量已消除名不进此路）
+                                iv = fwdNativeI64 ? fwdIt->second.v : fresh();
+                                if (!fwdNativeI64) line(iv + " = load i64, ptr " + iptr);
                             }
+                        }
+                        if (iv.empty()) {
+                            // 非格名/非常量名: 表达式原生 SSA 值直打 (运算/调用/random 等), 类型编译期定死 int-64
+                            TVal tvv = emitValueT(s.expr);
+                            if (tvv.ty == "i64" && !tvv.v.empty()) iv = tvv.v;
+                        }
+                        if (!iv.empty()) {
+                            const std::string nv0 = fresh();
+                            line(nv0 + " = sub nsw i64 0, " + iv);
+                            const std::string isNeg = fresh();
+                            line(isNeg + " = icmp slt i64 " + iv + ", 0");
+                            const std::string uv = fresh();
+                            line(uv + " = select i1 " + isNeg + ", i64 " + nv0 + ", i64 " + iv);
+                            const std::string Lminus = freshLabel(), Lpos = freshLabel();
+                            brIf(isNeg, Lminus, Lpos);
+                            block(Lminus);
+                            emitOutAppendI8("45");
+                            br(Lpos);
+                            block(Lpos);
+                            const std::string Lgrow = freshLabel(), LgrowB = freshLabel(), Ldig0 = freshLabel();
+                            const std::string Ldig = freshLabel(), LdigB = freshLabel(), Ljoin = freshLabel();
+                            br(Lgrow);
+                            block(Lgrow);
+                            const std::string dd = fresh(), dn = fresh(), dle = fresh();
+                            line(dd + " = phi i64 [ 1, %" + Lpos + " ], [ " + dn + ", %" + LgrowB + " ]");
+                            line(dn + " = mul nsw i64 " + dd + ", 10");
+                            line(dle + " = icmp ule i64 " + dn + ", " + uv);
+                            brIf(dle, LgrowB, Ldig0);
+                            block(LgrowB);
+                            br(Lgrow);
+                            block(Ldig0);
+                            const std::string d0 = fresh();
+                            line(d0 + " = phi i64 [ " + dd + ", %" + Lgrow + " ]");
+                            br(Ldig);
+                            const std::string remN = fresh(), dnextN = fresh();
+                            block(Ldig);
+                            const std::string duv = fresh(), dcur = fresh();
+                            line(duv + " = phi i64 [ " + uv + ", %" + Ldig0 + " ], [ " + remN + ", %" + LdigB + " ]");
+                            line(dcur + " = phi i64 [ " + d0 + ", %" + Ldig0 + " ], [ " + dnextN + ", %" + LdigB + " ]");
+                            const std::string qq = fresh(), ch = fresh();
+                            line(qq + " = udiv i64 " + duv + ", " + dcur);
+                            line(ch + " = add nsw i64 " + qq + ", 48");
+                            emitOutAppendI64(ch);  // 数字寄存器直存缓冲槽（满 65536 才一次 write）
+                            line(remN + " = urem i64 " + duv + ", " + dcur);
+                            line(dnextN + " = udiv i64 " + dcur + ", 10");
+                            const std::string nz = fresh();
+                            line(nz + " = icmp ne i64 " + dnextN + ", 0");
+                            brIf(nz, LdigB, Ljoin);
+                            block(LdigB);
+                            br(Ldig);
+                            block(Ljoin);
+                            emitOutAppendI8("10");
+                            return;
+                        }
+                    }
+                    if (s.expr >= 0 && s.expr < (int)pf->exprs.size() && singleTypeOf(s.expr) == "bool") {
+                        // typed print(原生 bool): 值经 emitValueT 原生 i1 SSA, 真假分别直打系统常量 true/false + 换行
+                        TVal tvb = emitValueT(s.expr);
+                        if (tvb.ty == "i1" && !tvb.v.empty()) {
+                            const std::string Lt = freshLabel(), Lf = freshLabel(), Lj = freshLabel();
+                            brIf(tvb.v, Lt, Lf);
+                            block(Lt);
+                            { const std::string gp = fresh(); line(gp + " = getelementptr inbounds [4 x i8], ptr @.rp.s.true, i64 0, i64 0"); emitOutBytes(gp, "4"); }
+                            br(Lj);
+                            block(Lf);
+                            { const std::string gp = fresh(); line(gp + " = getelementptr inbounds [5 x i8], ptr @.rp.s.false, i64 0, i64 0"); emitOutBytes(gp, "5"); }
+                            br(Lj);
+                            block(Lj);
+                            emitOutAppendI8("10");
+                            return;
                         }
                     }
                     dynGone<void>("print-dyn");  // 极严重(已删路径): 其余静态类型打印原走通用值盒, 已删, 待 typed 重写

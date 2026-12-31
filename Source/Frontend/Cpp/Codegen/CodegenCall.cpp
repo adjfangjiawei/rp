@@ -716,15 +716,26 @@ namespace rp::cli {
                 // wyhash 步（用户定版）：种子+常数（1 加）→ 128 位乘法（mul）→ 高低折叠异或 → 界归约（urem）。
                 // 无栈无堆无静态存储：种子取运行期 time() 的寄存器返回，状态不持久化，逐调用独立求值。
                 long long bound = 0;
-                if (e.args.size() == 1 && e.args[0] >= 0 && e.args[0] < (int)pf->exprs.size()) {
-                    const Expr& be = pf->exprs[(size_t)e.args[0]];
-                    if (be.kind == ExprKind::Literal && be.basicKind == BasicKind::Int) {
-                        uint64_t lo = 0, hi = 0;
-                        if (splitI128Text(be.intText, lo, hi) && hi == 0 && lo > 0 && lo <= 0x7fffffffffffffffULL)
-                            bound = (long long)lo;
+                long long rangeLo = 0;
+                const auto litArg = [&](int ai, long long& out) -> bool {
+                    if (ai < 0 || ai >= (int)e.args.size() || e.args[(size_t)ai] < 0 || e.args[(size_t)ai] >= (int)pf->exprs.size()) return false;
+                    const Expr& be = pf->exprs[(size_t)e.args[(size_t)ai]];
+                    if (be.kind != ExprKind::Literal || be.basicKind != BasicKind::Int) return false;
+                    try { size_t used = 0; out = std::stoll(be.intText, &used); return used == be.intText.size(); } catch (...) { return false; }
+                };
+                if (e.args.size() == 1) {
+                    long long b1v = 0;
+                    if (litArg(0, b1v) && b1v > 0) bound = b1v;
+                } else if (e.args.size() == 2) {
+                    // random(a,b) 返回 a..b-1 (25 篇): 界宽 b-a 界归约后加 a; 结果类型编译期定死 int-64, 不记录运行期类型。
+                    long long ra = 0, rb = 0;
+                    if (litArg(0, ra) && litArg(1, rb)) {
+                        const __int128 w = (__int128)rb - (__int128)ra;
+                        if (w <= 0) throw std::runtime_error("random(a,b) 要求 a 小于 b");
+                        if (w <= 0x7fffffffffffffffLL) { bound = (long long)w; rangeLo = ra; }
                     }
                 }
-                if (bound <= 0) return dynGone<TVal>("makeDynT");  // 非字面量界：待后续逐例重写
+                if (bound <= 0) return dynGone<TVal>("makeDynT");  // 非字面量界: 待后续逐例重写
                 const std::string sd = fresh();
                 line(sd + " = call i64 @time(ptr null)");
                 const std::string s1 = fresh();
@@ -743,8 +754,10 @@ namespace rp::cli {
                 line(xr + " = xor i64 " + hi64 + ", " + lo64);
                 const std::string m = fresh();
                 line(m + " = urem i64 " + xr + ", " + std::to_string(bound));
-                TVal tv = makeNativeT(infoForType("int-64"), m);
-                tv.modBound = bound;
+                const std::string res = (e.args.size() == 2 && rangeLo != 0) ? fresh() : m;
+                if (res != m) line(res + " = add nsw i64 " + m + ", " + std::to_string(rangeLo));
+                TVal tv = makeNativeT(infoForType("int-64"), res);
+                tv.modBound = e.args.size() == 2 ? 0 : bound;  // 范围值不在 [0,bound) 内, 不记界事实
                 return tv;
             }
             if (last == "getaddress") {

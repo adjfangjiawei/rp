@@ -602,11 +602,16 @@ namespace rp::modules {
                 return (as.empty() || bs.empty()) ? TypeSet{} : setOf1("string");
             }
             if (last == "random") {
-                needArgs(1);
-                const TypeSet as = argSet(0);
-                for (const std::string& m : as)
-                    if (!isIntType(m)) throw Error(e.location, "类型不同");
-                return as.empty() ? TypeSet{} : setOf1("int-64");
+                if (e.args.size() != 1 && e.args.size() != 2) {
+                    for (const int ai : e.args) (void)checkExpr(pf, ai, env, fid, true);
+                    throw Error(e.location, "没有这个函数 '" + last + "'");
+                }
+                for (size_t ai2 = 0; ai2 < e.args.size(); ++ai2) {
+                    const TypeSet as = argSet((int)ai2);
+                    for (const std::string& m : as)
+                        if (!isIntType(m)) throw Error(e.location, "类型不同");
+                }
+                return e.args.empty() ? TypeSet{} : setOf1("int-64");
             }
             // double 在 isConversionCallName 已覆盖；其余未达内置回落到宽容
             for (const int ai : e.args) (void)checkExpr(pf, ai, env, fid, true);

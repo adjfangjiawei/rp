@@ -844,6 +844,10 @@ namespace rp::modules {
                         const long long hi = maxKnownIntOfExpr(pf, e.args[0], fid, depth + 1);
                         return hi >= 1 ? hi - 1 : -1;
                     }
+                    if (e.parts.size() == 1 && e.parts[0] == "random" && e.args.size() == 2) {
+                        const long long hi = maxKnownIntOfExpr(pf, e.args[1], fid, depth + 1);
+                        return hi >= 1 ? hi - 1 : -1;
+                    }
                     return -1;
                 }
                 case ExprKind::Binary: {
