@@ -412,7 +412,79 @@ namespace rp::modules {
         }
 
         void ExprCheckCtx::noteLenErr(const Location& loc, const std::string& msg) {
+            if (locInDeadFunc(loc)) return;  // 未被实例化的泛型体（模板语义）：体内长度判定不报
             if (!pendingLenErr) pendingLenErr.emplace(loc, msg);
+        }
+
+        const std::set<std::pair<int, int>>& ExprCheckCtx::liveFunctions() {
+            if (liveFuncsBuilt) return liveFuncs;
+            liveFuncsBuilt = true;
+            std::vector<std::pair<int, int>> stack;
+            const auto seed = [&](int f, int fn) {
+                if (f < 0 || fn < 0) return;
+                if (liveFuncs.insert({f, fn}).second) stack.emplace_back(f, fn);
+            };
+            for (int fid = 0; fid < (int)filePaths_.size(); ++fid) {
+                ParsedFile& pf = pfOf(fid);
+                for (int fi = 0; fi < (int)pf.functions.size(); ++fi)
+                    if (pf.functions[(size_t)fi].exported) seed(fid, fi);
+                for (const Expr& ce : pf.exprs) {
+                    if (ce.kind != ExprKind::Call || ce.callSite < 0 ||
+                        ce.callSite >= (int)pf.calls.size()) continue;
+                    if (ce.encFunc >= 0) continue;  // 函数体内调用点随所在函数存活与否在 BFS 中处理
+                    const CallSite& cs = pf.calls[(size_t)ce.callSite];
+                    seed(cs.targetFile, cs.targetFunc);
+                }
+            }
+            while (!stack.empty()) {
+                const auto [fid, fi] = stack.back();
+                stack.pop_back();
+                ParsedFile& pf = pfOf(fid);
+                for (const Expr& ce : pf.exprs) {
+                    if (ce.kind != ExprKind::Call || ce.callSite < 0 ||
+                        ce.callSite >= (int)pf.calls.size()) continue;
+                    if (ce.encFunc != fi) continue;
+                    const CallSite& cs = pf.calls[(size_t)ce.callSite];
+                    seed(cs.targetFile, cs.targetFunc);
+                }
+            }
+            return liveFuncs;
+        }
+
+        bool ExprCheckCtx::locInDeadFunc(const Location& loc) {
+            const auto& live = liveFunctions();
+            const std::string locBase = std::filesystem::path(loc.file).filename().string();
+            bool any = false, bestLive = true;
+            int bestSpan = 0x7fffffff;
+            for (int fid = 0; fid < (int)filePaths_.size(); ++fid) {
+                ParsedFile& pf = pfOf(fid);
+                if (loc.file != filePaths_[(size_t)fid].string() &&
+                    loc.file != pf.path.string() &&
+                    locBase != filePaths_[(size_t)fid].filename().string()) continue;
+                for (int fi = 0; fi < (int)pf.functions.size(); ++fi) {
+                    const FunctionDecl& fn = pf.functions[(size_t)fi];
+                    if (fn.bodyBegin < 0 || fn.bodyEnd < fn.bodyBegin) continue;
+                    int lo = 0x7fffffff, hi = -1;
+                    const auto grow = [&](int ln) {
+                        if (ln < lo) lo = ln;
+                        if (ln > hi) hi = ln;
+                    };
+                    for (int si = fn.bodyBegin; si <= fn.bodyEnd && si < (int)pf.stmts.size(); ++si)
+                        grow(pf.stmts[(size_t)si].location.line);
+                    // 变量记录（s=…）不在语句池区间内：函数体内全部表达式行一并计入范围
+                    for (const Expr& e : pf.exprs)
+                        if (e.encFunc == fi) grow(e.location.line);
+                    if (loc.line < lo || loc.line > hi) continue;
+                    const int span = hi - lo;  // 嵌套函数取最内层范围判定
+                    if (span < bestSpan) {
+                        bestSpan = span;
+                        bestLive = live.count({fid, fi}) > 0;
+                        any = true;
+                    }
+                }
+                break;
+            }
+            return any && !bestLive;
         }
 
         long long ExprCheckCtx::seqLenOfExpr(ParsedFile& pf, int idx, const TypeEnv& env, int fid) {
@@ -594,16 +666,14 @@ namespace rp::modules {
                 case ExprKind::Name:
                 case ExprKind::DotIndex: {
                     if (e.bindKind == VarBinding::Param) {
-                        // 整型参数上界 = 全部调用点实参上界的最大值（同字符串参数计划口径）：
-                        // 使 `"a"↑n`/`str(n)` 在多调用点下可定宽。转发环（递归自传）守卫：撞环回不可知。
+                        // 整型参数上界查跨轮不动点缓存（driver 每轮末按存活调用点更新，见 updateParamIntFacts）：
+                        // 迭代中用部分最大值作候选（使递归字面量 q(3)→q(n-1) 逐轮算出），冻结后仅全已知者可用。
                         const int tf = e.bindOwnerFunc >= 0 ? e.bindOwnerFunc : e.encFunc;
                         if (tf < 0 || e.bindParam < 0) return -1;
-                        const auto key = std::make_tuple(fid, tf, e.bindParam);
-                        if (paramIntFactsBusy.count(key)) return -1;
-                        paramIntFactsBusy.insert(key);
-                        const PerfParamFacts f = collectParamFacts(fid, tf, e.bindParam);
-                        paramIntFactsBusy.erase(key);
-                        return f.argIntMax;
+                        const auto it = paramIntCache.find(std::make_tuple(fid, tf, e.bindParam));
+                        if (it == paramIntCache.end()) return -1;
+                        if (paramIntFrozen && !it->second.allKnown) return -1;
+                        return it->second.maxPart;
                     }
                     const std::string key = keyOfExpr(e, fid);
                     if (key.empty()) return -1;
@@ -788,6 +858,8 @@ namespace rp::modules {
                         if (pj == pi) { found = (int)j; break; }
                     }
                     if (found < 0) continue;
+                    // 未被实例化的泛型函数体内的调用点不参与事实（模板语义：该实例化从未发生）
+                    if (ce.encFunc >= 0 && !liveFunctions().count({fid2, ce.encFunc})) continue;
                     ++f.callSites;
                     const int ai = ce.args[(size_t)found];
                     const long long am = maxKnownStrLenOfExpr(pf2, ai, fid2, 0);
@@ -795,7 +867,10 @@ namespace rp::modules {
                     else f.argMaxLen = std::max(f.argMaxLen, am);
                     const long long iv = maxKnownIntOfExpr(pf2, ai, fid2, 0);
                     if (iv < 0) argIntBad = true;
-                    else f.argIntMax = std::max(f.argIntMax, iv);
+                    else {
+                        f.argIntMax = std::max(f.argIntMax, iv);
+                        f.argIntMaxPart = std::max(f.argIntMaxPart, iv);  // 不动点候选：不随 argIntBad 清零
+                    }
                     {
                         std::vector<std::string> argAlts;
                         const bool argTagged = literalAltsOfExpr(pf2, ai, fid2, 0, argAlts) && argAlts.size() >= 2;
@@ -822,6 +897,7 @@ namespace rp::modules {
             }
             if (argBad) f.argMaxLen = -1;
             if (argIntBad) f.argIntMax = -1;
+            f.argIntAllKnown = !argIntBad && f.callSites > 0;
             if (f.callSites == 0) f.callerTerminated = false;
             // 体内使用分类：写参 / 需求读点（len、索引、再传、存入、返回、箭头）/ 打印类读点。
             const auto isParamName = [&](int idx) {

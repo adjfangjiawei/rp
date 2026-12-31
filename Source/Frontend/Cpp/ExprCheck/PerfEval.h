@@ -32,6 +32,8 @@ namespace rp::modules::exprcheck {
         long long argMaxLen = -1;
         long long argIntMax = -1;             // 全部调用点实参的整数上界（maxKnownIntOfExpr 非负口径；任一调用点不可知则 -1）：
                                               // 重复计数 `"a"↑n` 与 `str(n)` 位数上界由此定（多调用点取最大值，与字符串参数同理）
+        long long argIntMaxPart = -1;         // 已知调用点上界的最大值（部分值）：跨轮不动点的迭代候选（driver 维护，见 ExprCheckCtx）
+        bool argIntAllKnown = false;          // 存活调用点是否全部已知（callSites>0 且无不可知调用点）
         int callSites = 0;
         int loopDepth = 0;
         bool callerTerminated = false;

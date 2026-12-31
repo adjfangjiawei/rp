@@ -52,7 +52,19 @@ namespace rp::modules {
             PerfEvaluator perfEval;
             std::map<std::tuple<int, int, int>, PerfDecision> paramPlanCache;
             std::set<std::tuple<int, int, int>> paramPlanBusy;
-            std::set<std::tuple<int, int, int>> paramIntFactsBusy;  // 整型参数上界收集防转发环（递归函数参数自传）
+            // 整型参数上界跨轮不动点（模板语义：参数事实按调用点实例化收集，递归字面量逐轮算出，
+            // 如 q(3)→q(n-1) 的值域 {3,2,1,0}）：maxPart 为已算出调用点的上界最大值（迭代候选），
+            // allKnown 为存活调用点是否全部已知；冻结后（收敛轮）仅 allKnown 者可用，未全已知回不可知。
+            struct ParamIntFact { long long maxPart = -1; bool allKnown = false; };
+            std::map<std::tuple<int, int, int>, ParamIntFact> paramIntCache;
+            bool paramIntFrozen = false;
+            // 存活函数集（模板实例化可达性）：顶层语句调用与导出函数为根，传递闭包；
+            // 死函数（从未被实例化）的调用点不参与参数事实、其函数体内长度错误不报（泛型体未被单态化）。
+            std::set<std::pair<int, int>> liveFuncs;
+            bool liveFuncsBuilt = false;
+            const std::set<std::pair<int, int>>& liveFunctions();
+            bool locInDeadFunc(const Location& loc);
+            bool updateParamIntFacts(bool lastRound);  // 返回整型事实本轮是否有变化（驱动收敛判定用）
 
             ParsedFile& pfOf(int fid);
             const FunctionDecl& funcOf(int fid, int fi);

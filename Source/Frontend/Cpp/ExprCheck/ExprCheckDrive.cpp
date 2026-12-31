@@ -87,6 +87,32 @@ namespace rp::modules {
         }
         }
 
+        bool ExprCheckCtx::updateParamIntFacts(bool lastRound) {
+            // 整型参数上界跨轮不动点：每轮按当前缓存的参数上界重算全部参数候选（存活调用点口径），
+            // 部分最大值单调上升、全已知后稳定；如递归字面量 q(3)→q(n-1) 数轮内收敛到值域上界。
+            // 末轮仍在变化者（发散型参数链，如 q(n+1) 自传）冻结为不可知，不以部分最大值放行。
+            bool anyChanged = false;
+            for (int fid = 0; fid < (int)filePaths_.size(); ++fid) {
+                ParsedFile& pf = pfOf(fid);
+                for (int fi = 0; fi < (int)pf.functions.size(); ++fi) {
+                    const FunctionDecl& fn = pf.functions[(size_t)fi];
+                    for (int pi = 0; pi < (int)fn.params.size(); ++pi) {
+                        if (fn.params[(size_t)pi].output) continue;
+                        const PerfParamFacts f = collectParamFacts(fid, fi, pi);
+                        ParamIntFact cand{f.argIntMaxPart, f.argIntAllKnown};
+                        const auto key = std::make_tuple(fid, fi, pi);
+                        const auto it = paramIntCache.find(key);
+                        if (it != paramIntCache.end() && it->second.maxPart == cand.maxPart &&
+                            it->second.allKnown == cand.allKnown) continue;
+                        if (lastRound) cand.allKnown = false;
+                        paramIntCache[key] = cand;
+                        anyChanged = true;
+                    }
+                }
+            }
+            return anyChanged;
+        }
+
         void ExprCheckCtx::runCheckIterations(const RootEvents& rootEvents) {
             const auto walkMixed = [&](ParsedFile& pf, int funcIdx, int bodyB, int bodyE, TypeEnv& env, const WalkCtx& ctx) {
                 (void)bodyB; (void)bodyE;  // 根表已按驱动口径预计算
@@ -97,11 +123,7 @@ namespace rp::modules {
             };
         // ---- 驱动：整体迭代到参数类型集不动点（错误在任一迭代触发）----
         // 全局格类型集也参与收敛：函数体后写的格可能在下一轮才被别处读到并报错（02 篇真全局并集）。
-        for (int iter = 0; iter < 10; ++iter) {
-            pendingLenErr.reset();
-            paramPlanCache.clear();
-            paramPlanBusy.clear();
-            changed = false;
+        const auto walkAll = [&]() {
             const size_t membersBefore = envMemberTotal(gEnv);
             for (int fid = 0; fid < (int)filePaths_.size(); ++fid) {
                 ParsedFile& pf = pfOf(fid);
@@ -163,8 +185,22 @@ namespace rp::modules {
                 }
             }
             if (envMemberTotal(gEnv) > membersBefore) changed = true;
+        };
+        for (int iter = 0; iter < 10; ++iter) {
+            pendingLenErr.reset();
+            paramPlanCache.clear();
+            paramPlanBusy.clear();
+            changed = false;
+            walkAll();
+            if (updateParamIntFacts(iter == 9)) changed = true;
             if (!changed) break;
         }
+        // 整型参数上界冻结：未全部已知的参数回不可知，再走一轮使长度错误按冻结事实判定
+        paramIntFrozen = true;
+        pendingLenErr.reset();
+        paramPlanCache.clear();
+        paramPlanBusy.clear();
+        walkAll();
         }
 
         void ExprCheckCtx::scanUnsafeWarnings() {
