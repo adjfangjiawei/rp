@@ -517,6 +517,110 @@ namespace rp::modules {
             return -1;
         }
 
+        // 环境感知的可决定判定（第 8 篇 \0 条：先分支消解再判长度）：字面量布尔、已知整数单比较、
+        // 已知内容单比较（Eq/Ne 且长度不同或字节皆已知）、取反、布尔 And/Or（双侧皆可决定时）；
+        // 其余（random/输入/调用结果等运行期值）一律不定，返回 -1
+        int ExprCheckCtx::decidableBoolEnv(ParsedFile& pf, int condIdx, const TypeEnv& env, int fid) {
+            const int lit = decidableBool(pf, condIdx);
+            if (lit >= 0) return lit;
+            if (condIdx < 0 || condIdx >= (int)pf.exprs.size()) return -1;
+            const Expr& e = pf.exprs[(size_t)condIdx];
+            if (e.kind == ExprKind::Unary && (UnOp)e.op == UnOp::Not && e.a >= 0) {
+                const int v = decidableBoolEnv(pf, e.a, env, fid);
+                return v < 0 ? -1 : (v ? 0 : 1);
+            }
+            if (e.kind == ExprKind::Binary && ((BinOp)e.op == BinOp::And || (BinOp)e.op == BinOp::Or) &&
+                e.a >= 0 && e.b >= 0) {
+                const int a = decidableBoolEnv(pf, e.a, env, fid);
+                const int b = decidableBoolEnv(pf, e.b, env, fid);
+                if (a < 0 || b < 0) return -1;
+                return ((BinOp)e.op == BinOp::And ? (a && b) : (a || b)) ? 1 : 0;
+            }
+            if (e.kind != ExprKind::Compare || e.args.size() != 2 || e.ops.size() != 1 ||
+                e.args[0] < 0 || e.args[1] < 0)
+                return -1;
+            const CmpOp op = (CmpOp)e.ops[0];
+            const auto evalCmp = [&](auto lhs, auto rhs) -> int {
+                bool r = false;
+                switch (op) {
+                    case CmpOp::Eq: r = lhs == rhs; break;
+                    case CmpOp::Ne: r = lhs != rhs; break;
+                    case CmpOp::Lt: r = lhs < rhs; break;
+                    case CmpOp::Gt: r = lhs > rhs; break;
+                    case CmpOp::Le: r = lhs <= rhs; break;
+                    case CmpOp::Ge: r = lhs >= rhs; break;
+                }
+                return r ? 1 : 0;
+            };
+            const std::optional<long long> ia = knownIntOfExpr(pf, e.args[0], env, fid);
+            const std::optional<long long> ib = knownIntOfExpr(pf, e.args[1], env, fid);
+            if (ia && ib) return evalCmp(*ia, *ib);
+            const std::optional<KnownSeq> sa = knownSeqOfExpr(pf, e.args[0], env, fid);
+            const std::optional<KnownSeq> sb = knownSeqOfExpr(pf, e.args[1], env, fid);
+            if (!sa || !sb) return -1;
+            const long long la = sa->hi - sa->lo + 1;
+            const long long lb = sb->hi - sb->lo + 1;
+            if (op != CmpOp::Eq && op != CmpOp::Ne) return -1;
+            if (la != lb) return (op == CmpOp::Eq) ? 0 : 1;
+            if (!sa->hasBytes || !sb->hasBytes ||
+                (long long)sa->bytes.size() != la || (long long)sb->bytes.size() != lb)
+                return -1;
+            const bool eq = sa->bytes == sb->bytes;
+            return ((op == CmpOp::Eq) == eq) ? 1 : 0;
+        }
+
+        // 可决定分支的覆盖合并（第 8 篇：分支消解后只走一支）：把 src 覆盖层中触及 dst 之上各层的键
+        // 以 src 有效值直接写入 dst 本层（序列/整数/元素/类型/出处），与 join 语义（不一致擦除）不同；
+        // 未触及的键不动。src 链须经过 dst（checkIfStmt 的 thenEnv/else 层）。
+        void ExprCheckCtx::overwriteEnvFrom(TypeEnv& dst, const TypeEnv& src) {
+            std::vector<const TypeEnv*> layers;
+            bool reached = false;
+            for (const TypeEnv* e = &src; e; e = e->base) {
+                if (e == &dst) { reached = true; break; }
+                layers.push_back(e);
+            }
+            if (!reached) return;
+            std::unordered_set<std::string> keys;
+            for (const TypeEnv* l : layers) {
+                for (const auto& kv : l->types) keys.insert(kv.first);
+                for (const auto& kv : l->seqs) keys.insert(kv.first);
+                for (const auto& kv : l->ints) keys.insert(kv.first);
+                for (const auto& kv : l->elemSeqs) keys.insert(kv.first);
+                for (const auto& kv : l->typeOf) keys.insert(kv.first);
+                for (const std::string& k : l->deadSeqs) keys.insert(k);
+                for (const std::string& k : l->deadInts) keys.insert(k);
+                for (const std::string& k : l->deadElemSeqs) keys.insert(k);
+                for (const std::string& k : l->deadTypeOf) keys.insert(k);
+            }
+            for (const std::string& k : keys) {
+                if (const auto eff = chainSeq(src, k)) {
+                    dst.seqs[k] = *eff;
+                    dst.deadSeqs.erase(k);
+                } else {
+                    dst.seqs.erase(k);
+                    if (dst.base) dst.deadSeqs.insert(k);
+                }
+                if (const auto eff = chainInt(src, k)) {
+                    dst.ints[k] = *eff;
+                    dst.deadInts.erase(k);
+                } else {
+                    dst.ints.erase(k);
+                    if (dst.base) dst.deadInts.insert(k);
+                }
+                if (const auto eff = chainElems(src, k)) {
+                    dst.elemSeqs[k] = *eff;
+                    dst.deadElemSeqs.erase(k);
+                } else {
+                    dst.elemSeqs.erase(k);
+                    if (dst.base) dst.deadElemSeqs.insert(k);
+                }
+                const TypeSet effT = envGet(src, k);
+                if (!effT.empty()) dst.types[k] = effT;
+                if (const auto eff = chainTypeOf(src, k)) typeOfSet(dst, k, *eff);
+                else typeOfErase(dst, k);
+            }
+        }
+
         void ExprCheckCtx::checkStmtOne(ParsedFile& pf, int sidx, TypeEnv& env, const WalkCtx& ctx) {
                 if (sidx < 0 || sidx >= (int)pf.stmts.size()) return;
                 Stmt& s = pf.stmts[(size_t)sidx];
@@ -602,6 +706,7 @@ namespace rp::modules {
             // 覆盖层链：chain/s2/分支 env 皆子层（读回退、写只进本层），各支检查完即时合并进 merged；
             // else-if 切换时把累积 env 摊平进 chain（原整表拷贝+ends 全量合并在多分支×多局部时为平方）
             TypeEnv merged;
+            bool branchResolved = false;   // 可决定分支已覆盖语义直落 env，末尾不再 join 汇合
             merged.base = &env;   // 子层累积各支改动，末尾一次折回 env（原每分支整表拷贝在多局部时为平方）
             TypeEnv chain;
             chain.base = &env;
@@ -615,7 +720,7 @@ namespace rp::modules {
                 if (cs.cond >= 0) requireNameStrLen(pf, cs.cond, s2, ctx.fid, "判断");
                 requireBool(pf, cs.cond, condSet, cs.cond >= 0 && cs.cond < (int)pf.exprs.size()
                                          ? pf.exprs[(size_t)cs.cond].location : cs.location);
-                const int dec = decidableBool(pf, cs.cond);
+                const int dec = decidableBoolEnv(pf, cs.cond, s2, ctx.fid);
                 const Guard g = extractGuard(pf, cs.cond, env, ctx.fid);
                 TypeEnv thenEnv;
                 thenEnv.base = &s2;
@@ -628,13 +733,16 @@ namespace rp::modules {
                                       pf.stmts[(size_t)cs.elseBegin].kind == StmtKind::IfStmt;
                 if (dec == 1) {
                     if (cs.thenBegin >= 0) checkStmtList(pf, cs.thenBegin, cs.thenEnd, thenEnv, ctx);
-                    mergeEnvInto(merged, thenEnv);
+                    // 分支消解（第 8 篇 \0 条）：条件编译期可决定时只走一支，以覆盖语义落 env，跳过末尾汇合
+                    overwriteEnvFrom(env, thenEnv);
+                    branchResolved = true;
                     break;   // 后续分支走不到，不汇合
                 }
                 if (dec == 0) {
                     if (isElseIf) { flattenTypeEnvInto(chain, s2, &env); cur = cs.elseBegin; continue; }
                     if (cs.elseBegin >= 0) checkStmtList(pf, cs.elseBegin, cs.elseEnd, s2, ctx);
-                    mergeEnvInto(merged, s2);
+                    overwriteEnvFrom(env, s2);
+                    branchResolved = true;
                     break;
                 }
                 if (cs.thenBegin >= 0) checkStmtList(pf, cs.thenBegin, cs.thenEnd, thenEnv, ctx);
@@ -644,7 +752,7 @@ namespace rp::modules {
                 mergeEnvInto(merged, elseBase);
                 break;
             }
-            mergeEnvInto(env, merged);
+            if (!branchResolved) mergeEnvInto(env, merged);
         }
 
         void ExprCheckCtx::checkWhileStmt(ParsedFile& pf, int sidx, TypeEnv& env, const WalkCtx& ctx) {

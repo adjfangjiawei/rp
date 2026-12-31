@@ -102,6 +102,8 @@ namespace rp::modules {
             Guard extractGuard(ParsedFile& pf, int condIdx, const TypeEnv& env, int fid);
             void applyGuard(ParsedFile& pf, TypeEnv& env, int fid, const Guard& g, bool positive);
             int decidableBool(ParsedFile& pf, int condIdx);
+            int decidableBoolEnv(ParsedFile& pf, int condIdx, const TypeEnv& env, int fid);
+            void overwriteEnvFrom(TypeEnv& dst, const TypeEnv& src);
 
             struct RootEvent { int line; int col; int rank; int idx; };
             using RootEvents = std::vector<std::vector<std::vector<RootEvent>>>;
