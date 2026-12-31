@@ -135,6 +135,17 @@ namespace rp::cli {
                                             std::set<std::pair<bool, std::string>>& indexBases,
                                             std::vector<Edge>& edges, int fid) {
             const ParsedFile& pf2 = sys->file(sys->filePaths()[(size_t)fid]).parsed;
+            kindsKnownVars(ks, cells, slots, paramIn, nameKeys, indexBases, edges, pf2, fid);
+            kindsKnownExprs(ks, cells, slots, paramIn, nameKeys, indexBases, edges, pf2, fid);
+            kindsKnownStmts(ks, cells, slots, paramIn, nameKeys, indexBases, edges, pf2, fid);
+            kindsKnownDefaults(ks, cells, slots, paramIn, nameKeys, indexBases, edges, pf2, fid);
+        }
+
+        void Emitter::kindsKnownVars(KnownState& ks, std::map<std::string, Acc>& cells, std::map<std::string, Acc>& slots,
+                                       std::map<std::string, Acc>& paramIn,
+                                       std::map<std::string, std::vector<std::pair<bool, std::string>>>& nameKeys,
+                                       std::set<std::pair<bool, std::string>>& indexBases,
+                                       std::vector<Edge>& edges, const ParsedFile& pf2, int fid) {
             // ---- 变量记录：声明/赋值的取值类型进目标格 ----
             for (const VarStmt& vs : pf2.variables) {
                 const auto dst = dstOfVar(vs, fid);
@@ -269,6 +280,13 @@ namespace rp::cli {
                 }
                 if (vs.clearValue) addTypes(*a, {"none"});
             }
+        }
+
+        void Emitter::kindsKnownExprs(KnownState& ks, std::map<std::string, Acc>& cells, std::map<std::string, Acc>& slots,
+                                       std::map<std::string, Acc>& paramIn,
+                                       std::map<std::string, std::vector<std::pair<bool, std::string>>>& nameKeys,
+                                       std::set<std::pair<bool, std::string>>& indexBases,
+                                       std::vector<Edge>& edges, const ParsedFile& pf2, int fid) {
             // ---- 表达式：赋值目标、读取点、调用实参 ----
             for (const Expr& e : pf2.exprs) {
                 if ((e.kind == ExprKind::Name || e.kind == ExprKind::DotIndex) &&
@@ -396,6 +414,13 @@ namespace rp::cli {
                     }
                 }
             }
+        }
+
+        void Emitter::kindsKnownStmts(KnownState& ks, std::map<std::string, Acc>& cells, std::map<std::string, Acc>& slots,
+                                       std::map<std::string, Acc>& paramIn,
+                                       std::map<std::string, std::vector<std::pair<bool, std::string>>>& nameKeys,
+                                       std::set<std::pair<bool, std::string>>& indexBases,
+                                       std::vector<Edge>& edges, const ParsedFile& pf2, int fid) {
             // ---- 语句：解构、删除、范围变量、影子、unique ----
             for (const Stmt& st : pf2.stmts) {
                 if (st.kind == StmtKind::DestructureStmt) {
@@ -448,6 +473,13 @@ namespace rp::cli {
                     }
                 }
             }
+        }
+
+        void Emitter::kindsKnownDefaults(KnownState& ks, std::map<std::string, Acc>& cells, std::map<std::string, Acc>& slots,
+                                       std::map<std::string, Acc>& paramIn,
+                                       std::map<std::string, std::vector<std::pair<bool, std::string>>>& nameKeys,
+                                       std::set<std::pair<bool, std::string>>& indexBases,
+                                       std::vector<Edge>& edges, const ParsedFile& pf2, int fid) {
             // ---- 参数缺省值 ----
             for (int fi = 0; fi < (int)pf2.functions.size(); ++fi) {
                 const FunctionDecl& fn = pf2.functions[(size_t)fi];
@@ -468,5 +500,6 @@ namespace rp::cli {
                 }
             }
         }
+
     }  // namespace detail
 }  // namespace rp::cli

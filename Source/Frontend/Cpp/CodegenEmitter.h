@@ -465,6 +465,27 @@ namespace rp::cli {
                                        std::map<std::string, std::vector<std::pair<bool, std::string>>>& nameKeys,
                                        std::set<std::pair<bool, std::string>>& indexBases,
                                        std::vector<Edge>& edges, int fid);
+            void kindsKnownVars(KnownState& ks, std::map<std::string, Acc>& cells, std::map<std::string, Acc>& slots,
+                                       std::map<std::string, Acc>& paramIn,
+                                       std::map<std::string, std::vector<std::pair<bool, std::string>>>& nameKeys,
+                                       std::set<std::pair<bool, std::string>>& indexBases,
+                                       std::vector<Edge>& edges, const ParsedFile& pf2, int fid);
+            void kindsKnownExprs(KnownState& ks, std::map<std::string, Acc>& cells, std::map<std::string, Acc>& slots,
+                                       std::map<std::string, Acc>& paramIn,
+                                       std::map<std::string, std::vector<std::pair<bool, std::string>>>& nameKeys,
+                                       std::set<std::pair<bool, std::string>>& indexBases,
+                                       std::vector<Edge>& edges, const ParsedFile& pf2, int fid);
+            void kindsKnownStmts(KnownState& ks, std::map<std::string, Acc>& cells, std::map<std::string, Acc>& slots,
+                                       std::map<std::string, Acc>& paramIn,
+                                       std::map<std::string, std::vector<std::pair<bool, std::string>>>& nameKeys,
+                                       std::set<std::pair<bool, std::string>>& indexBases,
+                                       std::vector<Edge>& edges, const ParsedFile& pf2, int fid);
+            void kindsKnownDefaults(KnownState& ks, std::map<std::string, Acc>& cells, std::map<std::string, Acc>& slots,
+                                       std::map<std::string, Acc>& paramIn,
+                                       std::map<std::string, std::vector<std::pair<bool, std::string>>>& nameKeys,
+                                       std::set<std::pair<bool, std::string>>& indexBases,
+                                       std::vector<Edge>& edges, const ParsedFile& pf2, int fid);
+
             void kindsScanAndStamp(std::map<std::string, Acc>& cells, std::map<std::string, Acc>& slots, std::map<std::string, Acc>& paramIn);
             void kindsScanRunAll(ScanState& st);
             CellInfo kindsAdjustInfo(ScanState& st, const std::string& key, const Acc& a, CellInfo ci, bool isParamSlot);
