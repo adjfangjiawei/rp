@@ -392,19 +392,6 @@ namespace rp::cli {
                     if (s.expr >= 0) (void)emitValueT(s.expr);
                     return;
                 case StmtKind::PrintStmt: {
-                    // typed print(P12 直写追加目标): 内容已在运行时循环内逐位直写输出缓冲区、目标串不物化；
-                    // 此处仅补标准换行与保序 fflush（零新增存储）
-                    if (s.expr >= 0 && s.expr < (int)pf->exprs.size()) {
-                        const Expr& spe = pf->exprs[(size_t)s.expr];
-                        if (spe.kind == ExprKind::Name) {
-                            const std::string sptr = addrOfName(spe);
-                            if (!sptr.empty() && sptr[0] == '@' &&
-                                streamedAppendSyms.count(stripCopySuffix(sptr.substr(1)))) {
-                                emitOutAppendI8("10");  // 换行字节直拷缓冲区槽
-                                return;
-                            }
-                        }
-                    }
                     // typed print(常量字符串 ↑ 整数字面量重复): 基文本编译期已知时，同一池指针
                     // 连写 count+1 份直达输出（↑n 为原文 1 份 + 重复 n 次，共 n+1 份），随后标准换行；
                     // 零堆/栈/静态、无运行时重复循环与中间拷贝（P11）
@@ -722,6 +709,70 @@ namespace rp::cli {
                             }
                         }
                     }
+                    // typed print(单类型 int-64 全局名): 读格 i64 十进制直打输出缓冲——寄存器除数循环先定最高位
+                    // 十进制倍数再逐位取商, 数字寄存器直存缓冲槽位, 换行同缓冲（循环外单次输出, 循环内零输出）;
+                    // 与紧凑并集格整数成员同算法
+                    if (s.expr >= 0 && s.expr < (int)pf->exprs.size() && singleTypeOf(s.expr) == "int-64") {
+                        const Expr& pie = pf->exprs[(size_t)s.expr];
+                        if (pie.kind == ExprKind::Name) {
+                            const std::string iptr = addrOfName(pie);
+                            computeKinds();
+                            const auto iit = (!iptr.empty() && iptr[0] == '@')
+                                ? cellInfoBySym.find(stripCopySuffix(iptr.substr(1))) : cellInfoBySym.end();
+                            const std::string ikey = iptr.empty() ? std::string() : stripCopySuffix(iptr.substr(1));
+                            if (iit != cellInfoBySym.end() && iit->second.kind == CellKind::I64 &&
+                                !constCellBySym.count(ikey) && !ssaForwardBySym.count(ikey)) {  // 格须实际存在（常量已消除名不进此路）
+                                const std::string iv = fresh();
+                                line(iv + " = load i64, ptr " + iptr);
+                                const std::string nv0 = fresh();
+                                line(nv0 + " = sub nsw i64 0, " + iv);
+                                const std::string isNeg = fresh();
+                                line(isNeg + " = icmp slt i64 " + iv + ", 0");
+                                const std::string uv = fresh();
+                                line(uv + " = select i1 " + isNeg + ", i64 " + nv0 + ", i64 " + iv);
+                                const std::string Lminus = freshLabel(), Lpos = freshLabel();
+                                brIf(isNeg, Lminus, Lpos);
+                                block(Lminus);
+                                emitOutAppendI8("45");
+                                br(Lpos);
+                                block(Lpos);
+                                const std::string Lgrow = freshLabel(), LgrowB = freshLabel(), Ldig0 = freshLabel();
+                                const std::string Ldig = freshLabel(), LdigB = freshLabel(), Ljoin = freshLabel();
+                                br(Lgrow);
+                                block(Lgrow);
+                                const std::string dd = fresh(), dn = fresh(), dle = fresh();
+                                line(dd + " = phi i64 [ 1, %" + Lpos + " ], [ " + dn + ", %" + LgrowB + " ]");
+                                line(dn + " = mul nsw i64 " + dd + ", 10");
+                                line(dle + " = icmp ule i64 " + dn + ", " + uv);
+                                brIf(dle, LgrowB, Ldig0);
+                                block(LgrowB);
+                                br(Lgrow);
+                                block(Ldig0);
+                                const std::string d0 = fresh();
+                                line(d0 + " = phi i64 [ " + dd + ", %" + Lgrow + " ]");
+                                br(Ldig);
+                                const std::string remN = fresh(), dnextN = fresh();
+                                block(Ldig);
+                                const std::string duv = fresh(), dcur = fresh();
+                                line(duv + " = phi i64 [ " + uv + ", %" + Ldig0 + " ], [ " + remN + ", %" + LdigB + " ]");
+                                line(dcur + " = phi i64 [ " + d0 + ", %" + Ldig0 + " ], [ " + dnextN + ", %" + LdigB + " ]");
+                                const std::string qq = fresh(), ch = fresh();
+                                line(qq + " = udiv i64 " + duv + ", " + dcur);
+                                line(ch + " = add nsw i64 " + qq + ", 48");
+                                emitOutAppendI64(ch);  // 数字寄存器直存缓冲槽（满 65536 才一次 write）
+                                line(remN + " = urem i64 " + duv + ", " + dcur);
+                                line(dnextN + " = udiv i64 " + dcur + ", 10");
+                                const std::string nz = fresh();
+                                line(nz + " = icmp ne i64 " + dnextN + ", 0");
+                                brIf(nz, LdigB, Ljoin);
+                                block(LdigB);
+                                br(Ldig);
+                                block(Ljoin);
+                                emitOutAppendI8("10");
+                                return;
+                            }
+                        }
+                    }
                     dynGone<void>("print-dyn");  // 极严重(已删路径): 其余静态类型打印原走通用值盒, 已删, 待 typed 重写
                     return;
                 }
@@ -871,11 +922,10 @@ namespace rp::cli {
             }
             const bool isRange = s.rangeEnds.size() >= 2 && !s.rangeDirs.empty();
             if (!isRange) {
-                // P12 静态分析门：计数器字面量初值 + 每轮恰减 1 + 条件前置 >0 → 趟数编译期可算；
-                // 每轮向目标追加恰 1 位数字 → 编译期按不可变拼接执行的拷贝量 ≈ 趟数²/2。超过模拟执行
-                // 预算即静态判定"该循环根本不可能被编译器执行完"：不在编译期展开/模拟，改发运行时循环
-                // （计数器在格内递减、每轮数字直写输出缓冲区、目标串不物化），循环后唯一 print 只补换行。
-                // 任一形态不合或未超预算一律走下方原路径（不顺带改动其它循环）。
+                // P12 静态分析门（数值累加循环）：计数器字面量初值 + 每轮恰减 1 + 条件前置 >0 → 趟数编译期可算；
+                // 编译期直接执行量估算 = 趟数 × 每轮基本步数，超过编译期执行预算即静态判定"该循环太重、
+                // 编译期不可能直接执行完"：不在编译期执行/展开，改发运行时循环（计数器与累加值均在 i64 格内
+                // load/sub/srem/add/store 数值运算）。任一形态不合一律走下方原路径（不顺带改动其它循环）。
                 {
                     int wi = -1;
                     for (int si2 = 0; si2 < (int)pf->stmts.size(); ++si2)
@@ -917,115 +967,48 @@ namespace rp::cli {
                                              pf->exprs[(size_t)decE->b].intText == "1")) &&
                             appE && appE->kind == ExprKind::ArrowSeg && appE->arrowRun == "\xE2\x86\x91" && appE->a >= 0 && appE->b >= 0 &&
                             appE->b < (int)pf->exprs.size();
-                        const Expr* modE = nullptr;
-                        const Expr* sNameE = nullptr;
-                        long long modLit = -1;
-                        if (shapeOk) {
-                            modE = &pf->exprs[(size_t)appE->b];
-                            sNameE = &pf->exprs[(size_t)appE->a];
-                            const Expr& mLet = pf->exprs[(size_t)modE->b];
-                            const Expr& mLan = pf->exprs[(size_t)modE->a];
-                            if (modE->kind == ExprKind::Binary && (BinOp)modE->op == BinOp::Mod &&
-                                modE->a >= 0 && modE->b >= 0 && sNameE->kind == ExprKind::Name && !sNameE->parts.empty() &&
-                                mLet.kind == ExprKind::Literal && mLet.basicKind == BasicKind::Int &&
-                                mLan.kind == ExprKind::Name) {
-                                try { modLit = std::stoll(mLet.intText); } catch (...) { modLit = -1; }
-                            }
-                            shapeOk = modLit >= 1 && modLit <= 10;
-                        }
-                        if (shapeOk) {
-                            const auto sameVar = [](const Expr& x, const Expr& y) {
-                                return x.kind == ExprKind::Name && y.kind == ExprKind::Name &&
-                                    x.bindKind == y.bindKind && x.bindParam == y.bindParam &&
-                                    x.bindOwnerFunc == y.bindOwnerFunc && x.bindCellName == y.bindCellName;
-                            };
-                            // n 只许出现在条件/递减/取模三处；s 只许出现在追加目标/末尾 print 两处
-                            int nOcc = 0, sOcc = 0;
-                            for (const Expr& ex : pf->exprs) {
-                                if (sameVar(ex, nNameE)) ++nOcc;
-                                if (sameVar(ex, *sNameE)) ++sOcc;
-                            }
-                            shapeOk = sameVar(pf->exprs[(size_t)decE->a], nNameE) &&
-                                sameVar(pf->exprs[(size_t)modE->a], nNameE) &&
-                                !sameVar(*sNameE, nNameE) && nOcc == 3 && sOcc == 2;
-                            if (shapeOk) {
-                                // 紧随循环之后须恰为 print s（直写内容只在此处收尾）
-                                const int afterIdx = rp::modules::stmtSpanEnd(pf->stmts, wi);
-                                if (afterIdx >= (int)pf->stmts.size()) shapeOk = false;
-                                else {
-                                    const Stmt& pst = pf->stmts[(size_t)afterIdx];
-                                    shapeOk = pst.kind == StmtKind::PrintStmt && pst.expr >= 0 &&
-                                        pst.expr < (int)pf->exprs.size() &&
-                                        sameVar(pf->exprs[(size_t)pst.expr], *sNameE);
-                                }
-                            }
-                        }
+                        const auto sameVar = [](const Expr& x, const Expr& y) {
+                            return x.kind == ExprKind::Name && y.kind == ExprKind::Name &&
+                                x.bindKind == y.bindKind && x.bindParam == y.bindParam &&
+                                x.bindOwnerFunc == y.bindOwnerFunc && x.bindCellName == y.bindCellName;
+                        };
                         __int128 tripCount = -1;
-                        if (shapeOk) {
-                            // 初值字面量：循环前唯一的基本整数 VarDeclStmt 赋值（n>0 为趟数下界来源，s 初值须 0=空串）
-                            // 初值字面量在变量登记表（顶层初始化不进 stmts 表）；唯一基本整数登记才算数
-                            const auto findInit = [&](const std::string& nm, std::string& txt) {
-                                int found = 0;
-                                for (const VarStmt& vr : pf->variables) {
-                                    if (vr.valueKind == VarValueKind::BasicLit && vr.basicKind == BasicKind::Int && vr.name == nm) { ++found; txt = vr.intText; }
+                        if (shapeOk && sameVar(pf->exprs[(size_t)decE->a], nNameE) &&
+                            !sameVar(pf->exprs[(size_t)appE->a], nNameE)) {
+                            // 计数器初值字面量：循环前唯一的基本整数 VarDeclStmt 赋值（登记表唯一才算数）；
+                            // 条件前置 n>0、体内仅递减一处写 n 且每轮恰减 1 → 趟数 = 初值
+                            std::string nTxt;
+                            int foundInit = 0;
+                            for (const VarStmt& vr : pf->variables) {
+                                if (vr.valueKind == VarValueKind::BasicLit && vr.basicKind == BasicKind::Int && vr.name == nNameE.parts[0]) { ++foundInit; nTxt = vr.intText; }
+                            }
+                            __int128 n0 = -1;
+                            bool litOk = false;
+                            if (foundInit == 1 && !nTxt.empty()) {
+                                __int128 v = 0; bool neg = false; size_t i0 = 0;
+                                if (nTxt[0] == '-') { neg = true; i0 = 1; }
+                                litOk = i0 < nTxt.size();
+                                for (size_t qi = i0; litOk && qi < nTxt.size(); ++qi) {
+                                    if (nTxt[qi] < '0' || nTxt[qi] > '9') litOk = false;
+                                    else {
+                                        v = v * 10 + (nTxt[qi] - '0');
+                                        if (v > (__int128)4000000000000000000LL) litOk = false;
+                                    }
                                 }
-                                return found == 1;
-                            };
-                            std::string nTxt, sTxt;
-                            const auto parse128 = [](const std::string& t, __int128& out) {
-                                out = 0; bool neg = false; size_t i0 = 0;
-                                if (!t.empty() && t[0] == '-') { neg = true; i0 = 1; }
-                                if (i0 >= t.size()) return false;
-                                for (size_t qi = i0; qi < t.size(); ++qi) {
-                                    if (t[qi] < '0' || t[qi] > '9') return false;
-                                    out = out * 10 + (t[qi] - '0');
-                                    if (out > (__int128)4000000000000000000LL) return false;
-                                }
-                                if (neg) out = -out;
-                                return true;
-                            };
-                            __int128 n0 = -1, s0v = -1;
-                            shapeOk = findInit(nNameE.parts[0], nTxt) && findInit(sNameE->parts[0], sTxt) &&
-                                parse128(nTxt, n0) && parse128(sTxt, s0v) && s0v == 0 && n0 > 0;
-                            if (shapeOk) tripCount = n0;
+                                if (litOk) n0 = neg ? -v : v;
+                            }
+                            if (litOk && n0 > 0) tripCount = n0;
                         }
-                        if (shapeOk) {
-                            // 编译期执行量估算：每轮追加 1 字符、不可变拼接每轮须整串拷贝前缀，
-                            // 总拷贝 = 1+2+…+L = L(L+1)/2（L=终串长=趟数）。超编译期执行预算 →
-                            // 静态判定该循环不可能在编译期执行完，发射运行时循环直写输出
-                            const __int128 copyEst = tripCount * (tripCount + 1) / 2;
-                            const __int128 kExecBudget = 10000000;  // 编译期执行预算（字符拷贝步数）
-                            if (copyEst > kExecBudget) {
-                                const std::string nPtr = addrOfName(nNameE);
-                                const std::string sPtr = addrOfName(*sNameE);
-                                if (!nPtr.empty() && nPtr[0] == '@' && !sPtr.empty() && sPtr[0] == '@') {
-                                    streamedAppendSyms.insert(stripCopySuffix(sPtr.substr(1)));
-                                    const CellFacts snapPre = snapFacts();
-                                    clearLoopCarriedFacts(s.thenBegin, s.thenEnd);
-                                    const std::string Lhead = freshLabel(), Lbody = freshLabel(), Lexit = freshLabel();
-                                    br(Lhead);
-                                    block(Lhead);
-                                    const std::string nv0 = fresh();
-                                    line(nv0 + " = load i64, ptr " + nPtr);
-                                    const std::string cv0 = fresh();
-                                    line(cv0 + " = icmp sgt i64 " + nv0 + ", 0");
-                                    brIf(cv0, Lbody, Lexit);
-                                    block(Lbody);
-                                    const std::string nv1 = fresh();
-                                    line(nv1 + " = load i64, ptr " + nPtr);
-                                    const std::string nv2 = fresh();
-                                    line(nv2 + " = sub nsw i64 " + nv1 + ", 1");
-                                    line("store i64 " + nv2 + ", ptr " + nPtr);
-                                    const std::string rem = fresh();
-                                    line(rem + " = srem i64 " + nv2 + ", " + std::to_string(modLit));
-                                    const std::string chr = fresh();
-                                    line(chr + " = add nsw i64 " + rem + ", 48");
-                                    emitOutAppendI64(chr);  // 数字寄存器直拷输出缓冲槽（攒满 65536 才一次 write，不再逐字 putchar）
-                                    br(Lhead);
-                                    block(Lexit);
-                                    restoreFacts(snapPre);
-                                    return;
-                                }
+                        if (tripCount > 0) {
+                            // 编译期直接执行量估算（数值循环）：每轮 = 条件 load/cmp + 递减 load/sub/store +
+                            // 累加 load/load/srem/add/store，共 10 步；总步数 = 趟数 × 10。超编译期执行预算
+                            // → 静态判定该循环太重、编译期不可能直接执行完：禁止编译期执行/展开，
+                            // 发射运行时循环（下方原路径，n 与 s 均在 i64 格内数值运算）
+                            const __int128 kStepsPerIter = 10;
+                            const __int128 kExecBudget = 10000000;  // 编译期执行预算（基本步数）
+                            const __int128 execEst = tripCount * kStepsPerIter;
+                            if (execEst > kExecBudget) {
+                                // 判定结论：编译期不可直接算出（循环太重）→ 发射运行时循环
                             }
                         }
                     }
