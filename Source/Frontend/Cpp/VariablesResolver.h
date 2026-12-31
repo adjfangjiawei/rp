@@ -82,6 +82,35 @@ namespace rp::modules {
             void walkFuncOne(FuncBodyCtx& ctx, int sidx, NameStateMap& st, int mode);
             void resolveFuncBody(int fid, int fi, const FuncSnap& snap);
             void analyzeAddrBind(ParsedFile& pf);
+            struct AddrScanCtx {
+                ParsedFile* pf = nullptr;
+                VarStmt* vs = nullptr;
+                int vi = -1;
+                std::string nm;
+                int enc = -1;
+                std::string knownLitText;
+                bool knownLitValid = false;
+                std::map<std::string, int> liveConst;
+                bool started = false;
+                int decision = 0;
+                std::vector<std::pair<int, int>> funcBodies;
+            };
+            static std::string addrRootNameOf(ParsedFile& pf, int idx);
+            static std::string addrEffName(const VarStmt& vs);
+            int addrTargetOf(ParsedFile& pf, int exprIdx);
+            static int addrLitBoolOfExpr(ParsedFile& pf, int eidx);
+            static int addrLitBoolOfVar(ParsedFile& pf, const VarStmt& w);
+            bool addrExprReads(AddrScanCtx& c, int idx, std::set<int>& seen);
+            int addrScanExpr(AddrScanCtx& c, int idx, bool cond, std::set<int>& seen);
+            static void addrCollectWrites(ParsedFile& pf, int idx, std::set<int>& seen, std::vector<std::string>& out);
+            void addrInvalidateExprWrites(AddrScanCtx& c, int eidx);
+            int addrConstCondOf(AddrScanCtx& c, int eidx);
+            void addrNoteVarWriteConst(AddrScanCtx& c, const VarStmt& w, bool cond);
+            void addrNoteExpr(AddrScanCtx& c, int eidx, bool cond, bool requireStarted);
+            void addrWalkRange(AddrScanCtx& c, int begin, int end, bool cond);
+            void addrScanTopEvents(AddrScanCtx& c);
+            void analyzeAddrVar(AddrScanCtx& c);
+
             struct ExpVarInfo { CellRef ref; int locIdx = -1; };
             using Face = std::vector<FaceEntry>;
             struct FaceFrame {
