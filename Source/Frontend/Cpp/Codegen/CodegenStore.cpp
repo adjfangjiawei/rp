@@ -9,7 +9,7 @@ namespace rp::cli {
             const std::string hp = fresh(), cnt = fresh(), nn = fresh();
             line(hp + " = getelementptr inbounds i8, ptr " + p + ", i64 -8");
             line(cnt + " = load i64, ptr " + hp);
-            line(nn + " = add i64 " + cnt + ", 1");
+            line(nn + " = add nsw i64 " + cnt + ", 1");
             line("store i64 " + nn + ", ptr " + hp);
         }
 
@@ -18,7 +18,7 @@ namespace rp::cli {
             const std::string Lfree = freshLabel(), Ldone = freshLabel();
             line(hp + " = getelementptr inbounds i8, ptr " + p + ", i64 -8");
             line(cnt + " = load i64, ptr " + hp);
-            line(nn + " = sub i64 " + cnt + ", 1");
+            line(nn + " = sub nsw i64 " + cnt + ", 1");
             line("store i64 " + nn + ", ptr " + hp);
             line(is0 + " = icmp eq i64 " + nn + ", 0");
             brIf(is0, Lfree, Ldone);
@@ -93,7 +93,7 @@ namespace rp::cli {
             const std::string p = extractField("%rp.Str", t.v, 0);
             const std::string len = t.lenVal.empty() ? "0" : t.lenVal;
             const std::string sz = fresh(), base = fresh(), bufp = fresh();
-            line(sz + " = add i64 " + len + ", 8");
+            line(sz + " = add nsw i64 " + len + ", 8");
             line(base + " = call ptr @malloc(i64 " + sz + ")");
             line("store i64 1, ptr " + base);
             line(bufp + " = getelementptr inbounds i8, ptr " + base + ", i64 8");
@@ -464,7 +464,7 @@ namespace rp::cli {
                   const std::string dc = fresh();
                   line(dc + " = call ptr @memcpy(ptr " + ptr + ", ptr " + sp + ", i64 " + ln + ")");
                   const std::string rem = fresh();
-                  line(rem + " = sub i64 " + payS + ", " + ln);
+                  line(rem + " = sub nsw i64 " + payS + ", " + ln);
                   const std::string zp = fresh();
                   line(zp + " = getelementptr inbounds i8, ptr " + ptr + ", i64 " + ln);
                   const std::string mc = fresh();
@@ -531,7 +531,7 @@ namespace rp::cli {
                         setCellLen(ptr, alen, valExpr);
                     } else {
                         const std::string rem = fresh();
-                        line(rem + " = sub i64 " + payS + ", " + alen);
+                        line(rem + " = sub nsw i64 " + payS + ", " + alen);
                         const std::string zp = fresh();
                         line(zp + " = getelementptr inbounds i8, ptr " + ptr + ", i64 " + alen);
                         const std::string mc = fresh();
@@ -687,7 +687,7 @@ namespace rp::cli {
                     const std::string dc = fresh();
                     line(dc + " = call ptr @memcpy(ptr " + ptr + ", ptr " + spG + ", i64 " + lenC + ")");
                     { const std::string rem = fresh();
-                      line(rem + " = sub i64 " + nnA + ", " + lenC);  // 补零至分配宽，终止符槽归零
+                      line(rem + " = sub nsw i64 " + nnA + ", " + lenC);  // 补零至分配宽，终止符槽归零
                       const std::string zp2 = fresh();
                       line(zp2 + " = getelementptr inbounds i8, ptr " + ptr + ", i64 " + lenC);
                       const std::string mc = fresh();

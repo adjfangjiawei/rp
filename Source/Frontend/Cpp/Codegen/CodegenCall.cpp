@@ -728,11 +728,11 @@ namespace rp::cli {
                 const std::string sd = fresh();
                 line(sd + " = call i64 @time(ptr null)");
                 const std::string s1 = fresh();
-                line(s1 + " = add i64 " + sd + ", -6884282663029611473");  // 0xA0761D6478BD642F（加法常数）
+                line(s1 + " = add nsw i64 " + sd + ", -6884282663029611473");  // 0xA0761D6478BD642F（加法常数）
                 const std::string e1 = fresh();
                 line(e1 + " = zext i64 " + s1 + " to i128");
                 const std::string pr = fresh();
-                line(pr + " = mul i128 " + e1 + ", 16646288086500911323");  // 0xE7037ED1A0B428DB（乘法常数）
+                line(pr + " = mul nsw i128 " + e1 + ", 16646288086500911323");  // 0xE7037ED1A0B428DB（乘法常数）
                 const std::string hp = fresh();
                 line(hp + " = lshr i128 " + pr + ", 64");
                 const std::string hi64 = fresh();
@@ -879,7 +879,7 @@ namespace rp::cli {
                                 const int n = (int)binfo.shape.elemTypes.size();
                                 const std::string adj = fresh(), neg = fresh(), nn = fresh();
                                 line(neg + " = icmp slt i64 " + iraw + ", 0");
-                                line(nn + " = add i64 " + iraw + ", " + std::to_string(n));
+                                line(nn + " = add nsw i64 " + iraw + ", " + std::to_string(n));
                                 line(adj + " = select i1 " + neg + ", i64 " + nn + ", i64 " + iraw);
                                 std::string sel;
                                 for (int i = 0; i < n; ++i) {
@@ -932,7 +932,7 @@ namespace rp::cli {
                                     const int n = (int)binfo.shape.elemTypes.size();
                                     const std::string adj = fresh(), neg = fresh(), nn = fresh();
                                     line(neg + " = icmp slt i64 " + iraw + ", 0");
-                                    line(nn + " = add i64 " + iraw + ", " + std::to_string(n));
+                                    line(nn + " = add nsw i64 " + iraw + ", " + std::to_string(n));
                                     line(adj + " = select i1 " + neg + ", i64 " + nn + ", i64 " + iraw);
                                     std::string sel;
                                     for (int i = 0; i < n; ++i) {

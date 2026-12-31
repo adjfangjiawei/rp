@@ -551,7 +551,7 @@ namespace rp::cli {
                                         const std::string t32 = fresh();
                                         line(t32 + " = trunc i64 " + fit->second.v + " to i32");
                                         const std::string dc = fresh();
-                                        line(dc + " = add i32 " + t32 + ", 48");
+                                        line(dc + " = add nsw i32 " + t32 + ", 48");
                                         line(fresh() + " = call i32 @putchar(i32 " + dc + ")");
                                         line(fresh() + " = call i32 @putchar(i32 10)");
                                         return;
@@ -673,7 +673,7 @@ namespace rp::cli {
                                             const std::string iv = fresh();
                                             line(iv + " = load i64, ptr " + uptr);
                                             const std::string nv0 = fresh();
-                                            line(nv0 + " = sub i64 0, " + iv);
+                                            line(nv0 + " = sub nsw i64 0, " + iv);
                                             const std::string isNeg = fresh();
                                             line(isNeg + " = icmp slt i64 " + iv + ", 0");
                                             const std::string uv = fresh();
@@ -690,7 +690,7 @@ namespace rp::cli {
                                             block(Lgrow);
                                             const std::string dd = fresh(), dn = fresh(), dle = fresh();
                                             line(dd + " = phi i64 [ 1, %" + Lpos + " ], [ " + dn + ", %" + LgrowB + " ]");
-                                            line(dn + " = mul i64 " + dd + ", 10");
+                                            line(dn + " = mul nsw i64 " + dd + ", 10");
                                             line(dle + " = icmp ule i64 " + dn + ", " + uv);
                                             brIf(dle, LgrowB, Ldig0);
                                             block(LgrowB);
@@ -706,7 +706,7 @@ namespace rp::cli {
                                             line(dcur + " = phi i64 [ " + d0 + ", %" + Ldig0 + " ], [ " + dnextN + ", %" + LdigB + " ]");
                                             const std::string qq = fresh(), ch = fresh(), ch32 = fresh();
                                             line(qq + " = udiv i64 " + duv + ", " + dcur);
-                                            line(ch + " = add i64 " + qq + ", 48");
+                                            line(ch + " = add nsw i64 " + qq + ", 48");
                                             line(ch32 + " = trunc i64 " + ch + " to i32");
                                             line(fresh() + " = call i32 @putchar(i32 " + ch32 + ")");
                                             line(remN + " = urem i64 " + duv + ", " + dcur);
@@ -1022,12 +1022,12 @@ namespace rp::cli {
                                     const std::string nv1 = fresh();
                                     line(nv1 + " = load i64, ptr " + nPtr);
                                     const std::string nv2 = fresh();
-                                    line(nv2 + " = sub i64 " + nv1 + ", 1");
+                                    line(nv2 + " = sub nsw i64 " + nv1 + ", 1");
                                     line("store i64 " + nv2 + ", ptr " + nPtr);
                                     const std::string rem = fresh();
                                     line(rem + " = srem i64 " + nv2 + ", " + std::to_string(modLit));
                                     const std::string chr = fresh();
-                                    line(chr + " = add i64 " + rem + ", 48");
+                                    line(chr + " = add nsw i64 " + rem + ", 48");
                                     const std::string ch32 = fresh();
                                     line(ch32 + " = trunc i64 " + chr + " to i32");
                                     line(fresh() + " = call i32 @putchar(i32 " + ch32 + ")");

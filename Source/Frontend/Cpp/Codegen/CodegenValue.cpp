@@ -227,7 +227,7 @@ namespace rp::cli {
             line(either + " = or i1 " + isz + ", " + atmax);
             brIf(either, Ldone, Lbody);
             block(Lbody);
-            line(inext + " = add i64 " + i + ", 1");
+            line(inext + " = add nsw i64 " + i + ", 1");
             line("br label %" + Lscan);
             block(Ldone);
             const std::string r = fresh();
@@ -341,9 +341,9 @@ namespace rp::cli {
             dynGone<void>("dyn-line-emit");
             dynGone<void>("dyn-line-emit");
             dynGone<void>("dyn-line-emit");
-            line(tot + " = add i64 " + la + ", " + lb);
+            line(tot + " = add nsw i64 " + la + ", " + lb);
             const std::string sz = fresh(), base = fresh(), bufp = fresh();
-            line(sz + " = add i64 " + tot + ", 8");
+            line(sz + " = add nsw i64 " + tot + ", 8");
             line(base + " = call ptr @malloc(i64 " + sz + ")");
             line("store i64 1, ptr " + base);
             line(bufp + " = getelementptr inbounds i8, ptr " + base + ", i64 8");

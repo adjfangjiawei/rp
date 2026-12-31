@@ -74,7 +74,7 @@ namespace rp::cli {
                     res = "1";
                     for (long long i = 0; i < constK; ++i) {
                         const std::string m = fresh();
-                        line(m + " = mul i128 " + res + ", " + i128OfT(lt));
+                        line(m + " = mul nsw i128 " + res + ", " + i128OfT(lt));
                         res = m;
                     }
                 } else if (shiftConst) {
@@ -82,7 +82,7 @@ namespace rp::cli {
                     for (long long i = 0; i < constK; ++i) base10 *= 10;
                     const std::string x128 = i128OfT(lt);
                     const std::string m = fresh();
-                    if (op == BinOp::ShiftL) line(m + " = mul i128 " + x128 + ", " + std::to_string(base10));
+                    if (op == BinOp::ShiftL) line(m + " = mul nsw i128 " + x128 + ", " + std::to_string(base10));
                     else line(m + " = sdiv i128 " + x128 + ", " + std::to_string(base10));
                     res = m;
                 } else if (op == BinOp::DivInt || op == BinOp::Mod) {
@@ -99,7 +99,7 @@ namespace rp::cli {
                         return packFallback(op == BinOp::DivInt ? 3 : 5);
                     }
                 } else {
-                    const char* iop = op == BinOp::Add ? "add" : op == BinOp::Sub ? "sub" : "mul";
+                    const char* iop = op == BinOp::Add ? "add nsw" : op == BinOp::Sub ? "sub nsw" : "mul nsw";
                     res = fresh();
                     line(res + " = " + std::string(iop) + " i128 " + i128OfT(lt) + ", " + i128OfT(rt2));
                 }
@@ -308,7 +308,7 @@ namespace rp::cli {
                             CellInfo rinfo = infoForType(tr);
                             if (ca == TKind::Int) {
                                 const std::string x = fresh();
-                                line(x + " = sub i128 0, " + i128OfT(at));
+                                line(x + " = sub nsw i128 0, " + i128OfT(at));
                                 return makeNativeT(rinfo, castIntTo(x, "i128", tyForInfo(rinfo)));
                             }
                             const std::string x = fresh();
@@ -427,7 +427,7 @@ namespace rp::cli {
                                             std::string delta = "1";
                                             if (sg.b >= 0) { TVal rt2 = emitValueT(sg.b); delta = int64OfT(rt2, sg.b); }
                                             const std::string res = fresh();
-                                            line(res + " = " + std::string(sg.arrowRun == "\xE2\x86\x91" ? "add" : "sub") + " i64 " + cur + ", " + delta);
+                                            line(res + " = " + std::string(sg.arrowRun == "\xE2\x86\x91" ? "add nsw" : "sub nsw") + " i64 " + cur + ", " + delta);
                                             cur = res;
                                         }
                                         TVal r = lt; r.v = cur;
@@ -458,7 +458,7 @@ namespace rp::cli {
                                 }
                                 if (ok) {
                                     const std::string res = fresh();
-                                    line(res + " = " + std::string(e.arrowRun == "\xE2\x86\x91" ? "add" : "sub") + " i64 " + lt.v + ", " + delta);
+                                    line(res + " = " + std::string(e.arrowRun == "\xE2\x86\x91" ? "add nsw" : "sub nsw") + " i64 " + lt.v + ", " + delta);
                                     TVal r = lt; r.v = res;
                                     writebackT(e, r);
                                     return r;
@@ -552,7 +552,7 @@ namespace rp::cli {
                     std::string p, off, len;
                     if (!bytesFieldsOf(bt, e.a, p, off, len)) return packIdxFallback();
                     const std::string eff = fresh(), ep = fresh(), byte = fresh(), bz = fresh();
-                    line(eff + " = add i64 " + iraw + ", " + off);
+                    line(eff + " = add nsw i64 " + iraw + ", " + off);
                     line(ep + " = getelementptr inbounds i8, ptr " + p + ", i64 " + eff);
                     line(byte + " = load i8, ptr " + ep);
                     line(bz + " = zext i8 " + byte + " to i64");
@@ -574,7 +574,7 @@ namespace rp::cli {
                     if (sameType) {
                         const std::string adj = fresh(), neg = fresh(), nn = fresh();
                         line(neg + " = icmp slt i64 " + iraw + ", 0");
-                        line(nn + " = add i64 " + iraw + ", " + std::to_string(n));
+                        line(nn + " = add nsw i64 " + iraw + ", " + std::to_string(n));
                         line(adj + " = select i1 " + neg + ", i64 " + nn + ", i64 " + iraw);
                         CellInfo einfo = infoForType(bt.shape.elemTypes[0]);
                         std::string acc = tupleElemTVal(bt, bt.shape, 0).v;

@@ -47,11 +47,11 @@ namespace rp::cli {
             if (isStrAdd(idx)) {
                 const std::string la = measureStrLen(e.a), lb = measureStrLen(e.b);
                 r = fresh();
-                line(r + " = add i64 " + la + ", " + lb);
+                line(r + " = add nsw i64 " + la + ", " + lb);
             } else if (isStrArrow(idx) && e.b >= 0 && isStringTypeSet(e.a) && isStringTypeSet(e.b)) {
                 const std::string la = measureStrLen(e.a), lb = measureStrLen(e.b);
                 r = fresh();
-                line(r + " = add i64 " + la + ", " + lb);
+                line(r + " = add nsw i64 " + la + ", " + lb);
             } else {
                 const std::string v = emitValue(idx);
                 leafValOf[idx] = v;
@@ -85,7 +85,7 @@ namespace rp::cli {
             line(h + " = load i64, ptr @" + hiSym);
             line(le + " = zext i64 " + l + " to i128");
             line(he + " = zext i64 " + h + " to i128");
-            line(hs + " = shl i128 " + he + ", 64");
+            line(hs + " = shl nsw i128 " + he + ", 64");
             line(r + " = or i128 " + hs + ", " + le);
             return r;
         }
@@ -275,8 +275,8 @@ namespace rp::cli {
             std::string pa, la, ka, pb, lb, kb;
             if (!strFieldsOf(a, ea, pa, la, ka) || !strFieldsOf(b, eb, pb, lb, kb)) return TVal{};
             const std::string tot = fresh(), sz = fresh(), base = fresh(), bufp = fresh();
-            line(tot + " = add i64 " + la + ", " + lb);
-            line(sz + " = add i64 " + tot + ", 9");  // +8 堆头 + 末尾 \0（长度由运行期决定时才有）
+            line(tot + " = add nsw i64 " + la + ", " + lb);
+            line(sz + " = add nsw i64 " + tot + ", 9");  // +8 堆头 + 末尾 \0（长度由运行期决定时才有）
             line(base + " = call ptr @malloc(i64 " + sz + ")");
             line("store i64 1, ptr " + base);
             line(bufp + " = getelementptr inbounds i8, ptr " + base + ", i64 8");
@@ -309,11 +309,11 @@ namespace rp::cli {
             std::string pa, oa, la, pb, ob, lb;
             if (!bytesFieldsOf(a, ea, pa, oa, la) || !bytesFieldsOf(b, eb, pb, ob, lb)) return TVal{};
             const std::string tot = fresh(), nb = fresh();
-            line(tot + " = add i64 " + la + ", " + lb);
+            line(tot + " = add nsw i64 " + la + ", " + lb);
             line(nb + " = call ptr @malloc(i64 " + tot + ")");
             const std::string Lca = freshLabel(), Lsa = freshLabel(), Lcb = freshLabel(), Ljoin = freshLabel();
             const std::string ea2 = fresh(), srcA = fresh(), eb2 = fresh(), srcB = fresh(), za = fresh(), zb = fresh();
-            line(ea2 + " = add i64 " + oa + ", 0");
+            line(ea2 + " = add nsw i64 " + oa + ", 0");
             line(srcA + " = getelementptr inbounds i8, ptr " + pa + ", i64 " + ea2);
             line(za + " = icmp eq i64 " + la + ", 0");
             brIf(za, Lsa, Lca);
@@ -323,7 +323,7 @@ namespace rp::cli {
             block(Lsa);
             const std::string dst = fresh();
             line(dst + " = getelementptr inbounds i8, ptr " + nb + ", i64 " + la);
-            line(eb2 + " = add i64 " + ob + ", 0");
+            line(eb2 + " = add nsw i64 " + ob + ", 0");
             line(srcB + " = getelementptr inbounds i8, ptr " + pb + ", i64 " + eb2);
             line(zb + " = icmp eq i64 " + lb + ", 0");
             brIf(zb, Ljoin, Lcb);

@@ -32,7 +32,7 @@ namespace rp::cli {
             const std::string dc = fresh();
             line(dc + " = call ptr @memcpy(ptr " + ptr + ", ptr " + srcG + ", i64 " + lenC + ")");
             { const std::string rem = fresh(), zp = fresh(), mc = fresh();
-              line(rem + " = sub i64 " + nn + ", " + lenC);
+              line(rem + " = sub nsw i64 " + nn + ", " + lenC);
               line(zp + " = getelementptr inbounds i8, ptr " + ptr + ", i64 " + lenC);
               line(mc + " = call ptr @memset(ptr " + zp + ", i32 0, i64 " + rem + ")"); }
             cellProv[ptr] = 2;
@@ -79,7 +79,7 @@ namespace rp::cli {
             const std::string hp = fresh(), cnt = fresh(), nn = fresh();
             line(hp + " = getelementptr inbounds i8, ptr " + pp + ", i64 -8");
             line(cnt + " = load i64, ptr " + hp);
-            line(nn + " = add i64 " + cnt + ", 1");
+            line(nn + " = add nsw i64 " + cnt + ", 1");
             line("store i64 " + nn + ", ptr " + hp);
             br(Ldone);
             block(Ldone);
@@ -99,7 +99,7 @@ namespace rp::cli {
             const std::string hp = fresh(), cnt = fresh(), nn = fresh(), is0 = fresh();
             line(hp + " = getelementptr inbounds i8, ptr " + pp + ", i64 -8");
             line(cnt + " = load i64, ptr " + hp);
-            line(nn + " = sub i64 " + cnt + ", 1");
+            line(nn + " = sub nsw i64 " + cnt + ", 1");
             line("store i64 " + nn + ", ptr " + hp);
             line(is0 + " = icmp eq i64 " + nn + ", 0");
             brIf(is0, Lfree, Ldone);
@@ -253,7 +253,7 @@ namespace rp::cli {
                 writeStrInto(e.a, buf, off);
                 const std::string la = lenOfCache[e.a];
                 const std::string off2 = fresh();
-                line(off2 + " = add i64 " + off + ", " + la);
+                line(off2 + " = add nsw i64 " + off + ", " + la);
                 writeStrInto(e.b, buf, off2);
                 return;
             }
@@ -333,7 +333,7 @@ namespace rp::cli {
             br(Lzero);
             block(Lzero);
             { const std::string rem = fresh(), zp = fresh(), mc = fresh();
-              line(rem + " = sub i64 " + nn + ", " + tot);
+              line(rem + " = sub nsw i64 " + nn + ", " + tot);
               line(zp + " = getelementptr inbounds i8, ptr " + buf + ", i64 " + tot);
               line(mc + " = call ptr @memset(ptr " + zp + ", i32 0, i64 " + rem + ")"); }
             br(Lend);
@@ -368,8 +368,8 @@ namespace rp::cli {
                         dynGone<void>("dyn-line-emit");
                         const std::string Ldone = freshLabel(), Lin = freshLabel(), Lext = freshLabel();
                         const std::string negOff = fresh(), llen = fresh();
-                        line(negOff + " = sub i64 0, " + off);
-                        line(llen + " = sub i64 " + la + ", " + off);
+                        line(negOff + " = sub nsw i64 0, " + off);
+                        line(llen + " = sub nsw i64 " + la + ", " + off);
                         const std::string cLo = fresh(), cHi = fresh(), cIn = fresh();
                         line(cLo + " = icmp sge i64 " + iraw + ", " + negOff);
                         line(cHi + " = icmp slt i64 " + iraw + ", " + llen);
@@ -377,7 +377,7 @@ namespace rp::cli {
                         brIf(cIn, Lin, Lext);
                         block(Lin);
                         const std::string eff = fresh(), eb = fresh(), lo = fresh(), b8 = fresh();
-                        line(eff + " = add i64 " + iraw + ", " + off);
+                        line(eff + " = add nsw i64 " + iraw + ", " + off);
                         line(eb + " = getelementptr inbounds i8, ptr " + pa + ", i64 " + eff);
                         dynGone<void>("dyn-line-emit");
                         line(b8 + " = trunc i64 " + lo + " to i8");
@@ -386,15 +386,15 @@ namespace rp::cli {
                         block(Lext);
                         const std::string negIdx = fresh(), useNeg = fresh(), candOff = fresh(), cOff = fresh(), newOff = fresh();
                         const std::string idx1 = fresh(), cLen = fresh(), newLen = fresh(), tot = fresh();
-                        line(negIdx + " = sub i64 0, " + iraw);
+                        line(negIdx + " = sub nsw i64 0, " + iraw);
                         line(useNeg + " = icmp slt i64 " + iraw + ", 0");
                         line(candOff + " = select i1 " + useNeg + ", i64 " + negIdx + ", i64 " + off);
                         line(cOff + " = icmp ugt i64 " + candOff + ", " + off);
                         line(newOff + " = select i1 " + cOff + ", i64 " + candOff + ", i64 " + off);
-                        line(idx1 + " = add i64 " + iraw + ", 1");
+                        line(idx1 + " = add nsw i64 " + iraw + ", 1");
                         line(cLen + " = icmp sgt i64 " + idx1 + ", " + llen);
                         line(newLen + " = select i1 " + cLen + ", i64 " + idx1 + ", i64 " + llen);
-                        line(tot + " = add i64 " + newOff + ", " + newLen);
+                        line(tot + " = add nsw i64 " + newOff + ", " + newLen);
                         const std::string nb = fresh(), zsz = fresh();
                         line(nb + " = call ptr @malloc(i64 " + tot + ")");
                         line(zsz + " = icmp ne i64 " + tot + ", 0");
@@ -405,7 +405,7 @@ namespace rp::cli {
                         br(Lz2);
                         block(Lz2);
                         const std::string dstOff = fresh(), dst = fresh(), srcOk = fresh();
-                        line(dstOff + " = sub i64 " + newOff + ", " + off);
+                        line(dstOff + " = sub nsw i64 " + newOff + ", " + off);
                         line(dst + " = getelementptr inbounds i8, ptr " + nb + ", i64 " + dstOff);
                         line(srcOk + " = icmp ne i64 " + la + ", 0");
                         brIf(srcOk, Lcp, Lsk);
@@ -414,7 +414,7 @@ namespace rp::cli {
                         br(Lsk);
                         block(Lsk);
                         const std::string epos = fresh(), eptr = fresh(), elo = fresh(), eb8 = fresh();
-                        line(epos + " = add i64 " + iraw + ", " + newOff);
+                        line(epos + " = add nsw i64 " + iraw + ", " + newOff);
                         line(eptr + " = getelementptr inbounds i8, ptr " + nb + ", i64 " + epos);
                         dynGone<void>("dyn-line-emit");
                         line(eb8 + " = trunc i64 " + elo + " to i8");
@@ -486,9 +486,9 @@ namespace rp::cli {
                 const std::string off = fresh();
                 dynGone<void>("dyn-line-emit");
                 const std::string negOff = fresh();
-                line(negOff + " = sub i64 0, " + off);
+                line(negOff + " = sub nsw i64 0, " + off);
                 const std::string llen = fresh();
-                line(llen + " = sub i64 " + la + ", " + off);
+                line(llen + " = sub nsw i64 " + la + ", " + off);
                 const std::string cLo = fresh();
                 line(cLo + " = icmp sge i64 " + iraw + ", " + negOff);
                 const std::string cHi = fresh();
@@ -498,7 +498,7 @@ namespace rp::cli {
                 brIf(cIn, Lin, Lext);
                 block(Lin);
                 const std::string eff = fresh();
-                line(eff + " = add i64 " + iraw + ", " + off);
+                line(eff + " = add nsw i64 " + iraw + ", " + off);
                 const std::string eb = fresh();
                 line(eb + " = getelementptr inbounds i8, ptr " + pa + ", i64 " + eff);
                 const std::string lo = fresh();
@@ -607,7 +607,7 @@ namespace rp::cli {
                 line(useP + " = phi ptr [ " + p + ", %" + predOwn + " ], [ " + p2 + ", %" + predCow + " ]");
                 line(useOff + " = phi i64 [ " + off + ", %" + predOwn + " ], [ " + off2 + ", %" + predCow + " ]");
                 const std::string eff = fresh(), eb = fresh();
-                line(eff + " = add i64 " + iraw + ", " + useOff);
+                line(eff + " = add nsw i64 " + iraw + ", " + useOff);
                 line(eb + " = getelementptr inbounds i8, ptr " + useP + ", i64 " + eff);
                 line("store i8 " + byteOf(val) + ", ptr " + eb);
                 br(Ljoin);
@@ -671,7 +671,7 @@ namespace rp::cli {
                 const std::string adj = fresh(), neg = fresh();
                 line(neg + " = icmp slt i64 " + iraw + ", 0");
                 const std::string nn = fresh();
-                line(nn + " = add i64 " + iraw + ", " + std::to_string(n));
+                line(nn + " = add nsw i64 " + iraw + ", " + std::to_string(n));
                 line(adj + " = select i1 " + neg + ", i64 " + nn + ", i64 " + iraw);
                 elemPtr = "";
                 for (int i = 0; i < n; ++i) {
