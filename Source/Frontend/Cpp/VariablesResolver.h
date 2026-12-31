@@ -66,6 +66,20 @@ namespace rp::modules {
             struct FuncBuckets { std::vector<std::vector<int>> varsByFunc; std::vector<std::vector<int>> childrenByParent; };
             std::unordered_map<int, FuncBuckets> bucketsByFile;
             const FuncBuckets& bucketsOf(int fid);
+            struct FuncBodyCtx {
+                int fid = -1;
+                int fi = -1;
+                ParsedFile* pf = nullptr;
+                const FuncSnap* snap = nullptr;
+                int nextSlot = 0;
+            };
+            bool funcOuter(FuncBodyCtx& ctx, const std::string& name, const Location& loc, CellRef& refOut, int& recOut, bool& modOut);
+            static void setOuterCells(VarBinding& bindOut, std::string& scopeOut, int& fileOut, int& blockOut,
+                                      std::string& cellNameOut, int& recOut, const CellRef& ref, int rec);
+            BindCtx makeFuncCtx(FuncBodyCtx& ctx, NameStateMap& st, int mode, const std::string& seg);
+            void bindFuncVar(FuncBodyCtx& ctx, VarStmt& stmt, int stmtIdx, NameStateMap& st, int mode);
+            void walkFuncList(FuncBodyCtx& ctx, int b, int e2, NameStateMap& st, int mode);
+            void walkFuncOne(FuncBodyCtx& ctx, int sidx, NameStateMap& st, int mode);
             void resolveFuncBody(int fid, int fi, const FuncSnap& snap);
             void analyzeAddrBind(ParsedFile& pf);
             struct ExpVarInfo { CellRef ref; int locIdx = -1; };
@@ -137,6 +151,18 @@ namespace rp::modules {
             void recordTopShadows(TopFileCtx& tc, Stmt& owner, int b, int e2, const std::string& seg, int blockId, const std::string& prefix);
             void walkTopOne(TopFileCtx& tc, int sidx, NameStateMap& env, int mode, bool initCtx);
             void walkTopList(TopFileCtx& tc, int b, int e2, NameStateMap& env, int mode, bool initCtx);
+            struct TopEv { int rank; int idx; int prioPhase; double prio; int line; int col; };   // 0 变量 / 1 语句根 / 2 函数
+            void resolveTopFileMainPass(const std::filesystem::path& pathToFile, std::unordered_map<int, int>& topNextSlotByFile);
+            void collectTopStmtRoots(ParsedFile& pf, std::unordered_set<int>& ownedTopVars, std::vector<int>& topStmtRoots);
+            std::vector<TopEv> buildTopEvents(ParsedFile& pf, const std::unordered_set<int>& ownedTopVars, const std::vector<int>& topStmtRoots);
+            void handleTopVarEvent(TopFileCtx& tc, ResolvedFile& file, VarStmt& stmt, BlockBoundMap& blockBound, std::unordered_set<std::string>& topModuleNames);
+            void checkExportedBlockUniqueness();
+            void buildExportedBlockIndex();
+            void expandVarReexports();
+            void fillImportBinds();
+            void backfillImportRecs();
+            void resolveDeferredDottedVars();
+            void resolveDeferredDottedExprs();
             bool findEnclosingLocalImpl(int fid, int fromFunc, const std::string& name, const Location& defLoc, VarBinding& kindOut, int& slotOut, int& ownerOut);
         };
 
