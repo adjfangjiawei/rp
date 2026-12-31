@@ -350,24 +350,6 @@ namespace rp::cli {
         Emitter::TVal Emitter::emitValueTCore(int idx) {
             if (idx < 0 || idx >= (int)pf->exprs.size()) return makeDynT(noneVal());
             const Expr& e = pf->exprs[(size_t)idx];
-            // 同文本池格一份存储、string/bytes 双视图：通用读按绑定编码（LITMS/LITMB）取视图，格宽取池格宽
-            const auto loadPoolView = [&](const Expr& ex, const std::string& ptr) -> TVal {
-                if (ex.bindKind == VarBinding::LiteralGlobal &&
-                    ex.bindCellName.size() >= 5 && ex.bindCellName.rfind("LITM", 0) == 0 &&
-                    (ex.bindCellName[4] == 'B' || ex.bindCellName[4] == 'S')) {
-                    CellInfo info = infoForPtr(ptr);
-                    if (info.kind == CellKind::Str || info.kind == CellKind::Bytes) {
-                        const bool wantBytes = ex.bindCellName[4] == 'B';
-                        const CellKind want = wantBytes ? CellKind::Bytes : CellKind::Str;
-                        if (info.kind != want) {
-                            CellInfo v = infoForType(wantBytes ? "bytes" : "string");
-                            v.inlineLen = info.inlineLen;
-                            return loadTyped(ptr, v);
-                        }
-                    }
-                }
-                return loadNameTyped(ptr);
-            };
             switch (e.kind) {
                 case ExprKind::Literal: {
                     std::string sym;
@@ -378,94 +360,15 @@ namespace rp::cli {
                 case ExprKind::Name: {
                     if (e.bindModule) return makeDynT(noneVal());
                     const std::string ptr = addrOfName(e);
-                    if (!ptr.empty()) return loadPoolView(e, ptr);
+                    if (!ptr.empty()) return loadPoolViewT(e, ptr);
                     return makeDynT(noneVal());
                 }
-                case ExprKind::DotIndex: {
-                    const std::string ptr = addrOfName(e);
-                    if (!ptr.empty()) return loadPoolView(e, ptr);
-                    const std::string& mem = e.parts.empty() ? std::string() : e.parts[0];
-                    const bool digits = !mem.empty() && mem.find_first_not_of("0123456789") == std::string::npos;
-                    if (digits && e.a >= 0 && singleTypeOf(e.a) == "tuple") {
-                        TVal bt = emitValueT(e.a);
-                        if (!bt.isDyn() && bt.kind == CellKind::Tuple) {
-                            long long k = 0;
-                            try { k = std::stoll(mem); } catch (...) { k = -1; }
-                            const int n = (int)bt.shape.elemTypes.size();
-                            const long long adj = k < 0 ? k + n : k;
-                            if (adj >= 0 && adj < n) return tupleElemTVal(bt, bt.shape, (size_t)adj);
-                            return makeNoneT();
-                        }
-                        return makeDynT(callRt("index", "%rp.Value " + packToDyn(bt, true) + ", %rp.Value " + intConstText(mem)));
-                    }
-                    return makeDynT(emitValueOld(idx));
-                }
-                case ExprKind::Index: {
-                    const std::string ta = singleTypeOf(e.a);
-                    const std::string tb = singleTypeOf(e.b);
-                    if ((ta == "string" || ta == "bytes" || ta == "tuple") && parseTypeName(tb).kind == TKind::Int) {
-                        TVal bt = emitValueT(e.a);
-                        TVal it = emitValueT(e.b);
-                        const std::string iraw = int64OfT(it, e.b);
-                        auto packIdxFallback = [&]() -> TVal {
-                            return makeDynT(callRt("index", "%rp.Value " + packToDyn(bt, true) + ", %rp.Value " + packToDyn(it, false)));
-                        };
-                        if (iraw.empty()) return packIdxFallback();
-                        if (ta == "string") {
-                            std::string p, len, k;
-                            if (!strFieldsOf(bt, e.a, p, len, k)) return packIdxFallback();
-                            const std::string ep = fresh(), byte = fresh(), buf = fresh();
-                            line(ep + " = getelementptr inbounds i8, ptr " + p + ", i64 " + iraw);
-                            line(byte + " = load i8, ptr " + ep);
-                            line(buf + " = call ptr @malloc(i64 1)");
-                            line("store i8 " + byte + ", ptr " + buf);
-                            return makeStrFromParts(buf, "1", 0);
-                        }
-                        if (ta == "bytes") {
-                            std::string p, off, len;
-                            if (!bytesFieldsOf(bt, e.a, p, off, len)) return packIdxFallback();
-                            const std::string eff = fresh(), ep = fresh(), byte = fresh(), bz = fresh();
-                            line(eff + " = add i64 " + iraw + ", " + off);
-                            line(ep + " = getelementptr inbounds i8, ptr " + p + ", i64 " + eff);
-                            line(byte + " = load i8, ptr " + ep);
-                            line(bz + " = zext i8 " + byte + " to i64");
-                            const std::string tr2 = singleTypeOf(idx);
-                            CellInfo rinfo = (parseTypeName(tr2).kind == TKind::Int && isPlainNativeType(tr2)) ? infoForType(tr2) : infoForType("int-64");
-                            return makeNativeT(rinfo, castIntTo(bz, "i64", tyForInfo(rinfo)));
-                        }
-                        if (!bt.isDyn() && bt.kind == CellKind::Tuple) {
-                            const int n = (int)bt.shape.elemTypes.size();
-                            long long k = 0;
-                            if (constIntOf(e.b, k)) {
-                                const long long adj = k < 0 ? k + n : k;
-                                if (adj >= 0 && adj < n) return tupleElemTVal(bt, bt.shape, (size_t)adj);
-                                return makeNoneT();
-                            }
-                            bool sameType = n > 0;
-                            for (const std::string& et : bt.shape.elemTypes)
-                                if (!isPlainNativeType(et) || et == "tuple" || et != bt.shape.elemTypes[0]) sameType = false;
-                            if (sameType) {
-                                const std::string adj = fresh(), neg = fresh(), nn = fresh();
-                                line(neg + " = icmp slt i64 " + iraw + ", 0");
-                                line(nn + " = add i64 " + iraw + ", " + std::to_string(n));
-                                line(adj + " = select i1 " + neg + ", i64 " + nn + ", i64 " + iraw);
-                                CellInfo einfo = infoForType(bt.shape.elemTypes[0]);
-                                std::string acc = tupleElemTVal(bt, bt.shape, 0).v;
-                                for (int i = 1; i < n; ++i) {
-                                    const std::string ev = tupleElemTVal(bt, bt.shape, (size_t)i).v;
-                                    const std::string c = fresh(), sel = fresh();
-                                    const std::string ety = tyForInfo(einfo);
-                                    line(c + " = icmp eq i64 " + adj + ", " + std::to_string(i));
-                                    line(sel + " = select i1 " + c + ", " + ety + " " + ev + ", " + ety + " " + acc);
-                                    acc = sel;
-                                }
-                                return makeNativeT(einfo, acc);
-                            }
-                        }
-                        return packIdxFallback();
-                    }
-                    return makeDynT(emitValueOld(idx));
-                }
+                case ExprKind::DotIndex:
+                    return emitValueTDotIndex(idx, e);
+
+                case ExprKind::Index:
+                    return emitValueTIndex(idx, e);
+
                 case ExprKind::Unary: {
                     if (e.op == (uint8_t)UnOp::Not) {
                         TVal at = e.a >= 0 ? emitValueT(e.a) : makeNoneT();
@@ -530,43 +433,9 @@ namespace rp::cli {
                     }
                     return v;
                 }
-                case ExprKind::Tuple: {
-                    bool can = singleTypeOf(idx) == "tuple" && !e.args.empty() && e.args.size() <= 64;
-                    if (can) {
-                        for (const int ai : e.args) {
-                            const std::string tn = singleTypeOf(ai);
-                            if (tn.empty() || tn == "tuple" || !isPlainNativeType(tn)) can = false;
-                        }
-                    }
-                    if (!can) return makeDynT(emitValueOld(idx));
-                    std::vector<TVal> elems;
-                    bool ok = true;
-                    for (const int ai : e.args) {
-                        TVal ev = emitValueT(ai);
-                        if (ev.isDyn() || ev.kind == CellKind::Tuple) { ok = false; elems.push_back(ev); continue; }
-                        elems.push_back(convertNativeToInfo(ev, infoForType(singleTypeOf(ai))));
-                    }
-                    if (!ok) {
-                        const int n = (int)elems.size();
-                        const std::string arr = fresh();
-                        line(arr + " = alloca [" + std::to_string(n > 0 ? n : 1) + " x %rp.Value]");
-                        for (int i = 0; i < n; ++i) {
-                            const std::string ep = fresh();
-                            line(ep + " = getelementptr inbounds %rp.Value, ptr " + arr + ", i64 " + std::to_string(i));
-                            std::string dv;
-                            if (elems[(size_t)i].isDyn()) dv = emitStrEscapeCopy(elems[(size_t)i].v);
-                            else dv = packToDyn(escapeCopyNative(elems[(size_t)i]), false);
-                            line("store %rp.Value " + dv + ", ptr " + ep);
-                        }
-                        return makeDynT(callRt("pack", "ptr " + arr + ", i64 " + std::to_string(n)));
-                    }
-                    std::vector<std::string> ets;
-                    for (const int ai : e.args) ets.push_back(singleTypeOf(ai));
-                    bool sok = false;
-                    TupleShape sh = shapeFromElemTypes(ets, sok);
-                    if (!sok) return makeDynT(emitValueOld(idx));
-                    return buildTupleT(elems, sh);
-                }
+                case ExprKind::Tuple:
+                    return emitValueTTuple(idx, e);
+
                 case ExprKind::Call: return emitCallT(e, idx, nullptr);
                 case ExprKind::ArrowSeg: {
                     // 单 ↑ 字符串形态原生化：接整数=重复（cnt+1 份）、接字符串=拼接；
@@ -596,6 +465,151 @@ namespace rp::cli {
                 }
                 default: return makeDynT(emitValueOld(idx));
             }
+        }
+
+
+        // 同文本池格一份存储、string/bytes 双视图：通用读按绑定编码（LITMS/LITMB）取视图，格宽取池格宽
+        Emitter::TVal Emitter::loadPoolViewT(const Expr& ex, const std::string& ptr) {
+            if (ex.bindKind == VarBinding::LiteralGlobal &&
+                ex.bindCellName.size() >= 5 && ex.bindCellName.rfind("LITM", 0) == 0 &&
+                (ex.bindCellName[4] == 'B' || ex.bindCellName[4] == 'S')) {
+                CellInfo info = infoForPtr(ptr);
+                if (info.kind == CellKind::Str || info.kind == CellKind::Bytes) {
+                    const bool wantBytes = ex.bindCellName[4] == 'B';
+                    const CellKind want = wantBytes ? CellKind::Bytes : CellKind::Str;
+                    if (info.kind != want) {
+                        CellInfo v = infoForType(wantBytes ? "bytes" : "string");
+                        v.inlineLen = info.inlineLen;
+                        return loadTyped(ptr, v);
+                    }
+                }
+            }
+            return loadNameTyped(ptr);
+        }
+
+        Emitter::TVal Emitter::emitValueTDotIndex(int idx, const Expr& e) {
+            const std::string ptr = addrOfName(e);
+            if (!ptr.empty()) return loadPoolViewT(e, ptr);
+            const std::string& mem = e.parts.empty() ? std::string() : e.parts[0];
+            const bool digits = !mem.empty() && mem.find_first_not_of("0123456789") == std::string::npos;
+            if (digits && e.a >= 0 && singleTypeOf(e.a) == "tuple") {
+                TVal bt = emitValueT(e.a);
+                if (!bt.isDyn() && bt.kind == CellKind::Tuple) {
+                    long long k = 0;
+                    try { k = std::stoll(mem); } catch (...) { k = -1; }
+                    const int n = (int)bt.shape.elemTypes.size();
+                    const long long adj = k < 0 ? k + n : k;
+                    if (adj >= 0 && adj < n) return tupleElemTVal(bt, bt.shape, (size_t)adj);
+                    return makeNoneT();
+                }
+                return makeDynT(callRt("index", "%rp.Value " + packToDyn(bt, true) + ", %rp.Value " + intConstText(mem)));
+            }
+            return makeDynT(emitValueOld(idx));
+        }
+
+        Emitter::TVal Emitter::emitValueTIndex(int idx, const Expr& e) {
+            const std::string ta = singleTypeOf(e.a);
+            const std::string tb = singleTypeOf(e.b);
+            if ((ta == "string" || ta == "bytes" || ta == "tuple") && parseTypeName(tb).kind == TKind::Int) {
+                TVal bt = emitValueT(e.a);
+                TVal it = emitValueT(e.b);
+                const std::string iraw = int64OfT(it, e.b);
+                auto packIdxFallback = [&]() -> TVal {
+                    return makeDynT(callRt("index", "%rp.Value " + packToDyn(bt, true) + ", %rp.Value " + packToDyn(it, false)));
+                };
+                if (iraw.empty()) return packIdxFallback();
+                if (ta == "string") {
+                    std::string p, len, k;
+                    if (!strFieldsOf(bt, e.a, p, len, k)) return packIdxFallback();
+                    const std::string ep = fresh(), byte = fresh(), buf = fresh();
+                    line(ep + " = getelementptr inbounds i8, ptr " + p + ", i64 " + iraw);
+                    line(byte + " = load i8, ptr " + ep);
+                    line(buf + " = call ptr @malloc(i64 1)");
+                    line("store i8 " + byte + ", ptr " + buf);
+                    return makeStrFromParts(buf, "1", 0);
+                }
+                if (ta == "bytes") {
+                    std::string p, off, len;
+                    if (!bytesFieldsOf(bt, e.a, p, off, len)) return packIdxFallback();
+                    const std::string eff = fresh(), ep = fresh(), byte = fresh(), bz = fresh();
+                    line(eff + " = add i64 " + iraw + ", " + off);
+                    line(ep + " = getelementptr inbounds i8, ptr " + p + ", i64 " + eff);
+                    line(byte + " = load i8, ptr " + ep);
+                    line(bz + " = zext i8 " + byte + " to i64");
+                    const std::string tr2 = singleTypeOf(idx);
+                    CellInfo rinfo = (parseTypeName(tr2).kind == TKind::Int && isPlainNativeType(tr2)) ? infoForType(tr2) : infoForType("int-64");
+                    return makeNativeT(rinfo, castIntTo(bz, "i64", tyForInfo(rinfo)));
+                }
+                if (!bt.isDyn() && bt.kind == CellKind::Tuple) {
+                    const int n = (int)bt.shape.elemTypes.size();
+                    long long k = 0;
+                    if (constIntOf(e.b, k)) {
+                        const long long adj = k < 0 ? k + n : k;
+                        if (adj >= 0 && adj < n) return tupleElemTVal(bt, bt.shape, (size_t)adj);
+                        return makeNoneT();
+                    }
+                    bool sameType = n > 0;
+                    for (const std::string& et : bt.shape.elemTypes)
+                        if (!isPlainNativeType(et) || et == "tuple" || et != bt.shape.elemTypes[0]) sameType = false;
+                    if (sameType) {
+                        const std::string adj = fresh(), neg = fresh(), nn = fresh();
+                        line(neg + " = icmp slt i64 " + iraw + ", 0");
+                        line(nn + " = add i64 " + iraw + ", " + std::to_string(n));
+                        line(adj + " = select i1 " + neg + ", i64 " + nn + ", i64 " + iraw);
+                        CellInfo einfo = infoForType(bt.shape.elemTypes[0]);
+                        std::string acc = tupleElemTVal(bt, bt.shape, 0).v;
+                        for (int i = 1; i < n; ++i) {
+                            const std::string ev = tupleElemTVal(bt, bt.shape, (size_t)i).v;
+                            const std::string c = fresh(), sel = fresh();
+                            const std::string ety = tyForInfo(einfo);
+                            line(c + " = icmp eq i64 " + adj + ", " + std::to_string(i));
+                            line(sel + " = select i1 " + c + ", " + ety + " " + ev + ", " + ety + " " + acc);
+                            acc = sel;
+                        }
+                        return makeNativeT(einfo, acc);
+                    }
+                }
+                return packIdxFallback();
+            }
+            return makeDynT(emitValueOld(idx));
+        }
+
+        Emitter::TVal Emitter::emitValueTTuple(int idx, const Expr& e) {
+            bool can = singleTypeOf(idx) == "tuple" && !e.args.empty() && e.args.size() <= 64;
+            if (can) {
+                for (const int ai : e.args) {
+                    const std::string tn = singleTypeOf(ai);
+                    if (tn.empty() || tn == "tuple" || !isPlainNativeType(tn)) can = false;
+                }
+            }
+            if (!can) return makeDynT(emitValueOld(idx));
+            std::vector<TVal> elems;
+            bool ok = true;
+            for (const int ai : e.args) {
+                TVal ev = emitValueT(ai);
+                if (ev.isDyn() || ev.kind == CellKind::Tuple) { ok = false; elems.push_back(ev); continue; }
+                elems.push_back(convertNativeToInfo(ev, infoForType(singleTypeOf(ai))));
+            }
+            if (!ok) {
+                const int n = (int)elems.size();
+                const std::string arr = fresh();
+                line(arr + " = alloca [" + std::to_string(n > 0 ? n : 1) + " x %rp.Value]");
+                for (int i = 0; i < n; ++i) {
+                    const std::string ep = fresh();
+                    line(ep + " = getelementptr inbounds %rp.Value, ptr " + arr + ", i64 " + std::to_string(i));
+                    std::string dv;
+                    if (elems[(size_t)i].isDyn()) dv = emitStrEscapeCopy(elems[(size_t)i].v);
+                    else dv = packToDyn(escapeCopyNative(elems[(size_t)i]), false);
+                    line("store %rp.Value " + dv + ", ptr " + ep);
+                }
+                return makeDynT(callRt("pack", "ptr " + arr + ", i64 " + std::to_string(n)));
+            }
+            std::vector<std::string> ets;
+            for (const int ai : e.args) ets.push_back(singleTypeOf(ai));
+            bool sok = false;
+            TupleShape sh = shapeFromElemTypes(ets, sok);
+            if (!sok) return makeDynT(emitValueOld(idx));
+            return buildTupleT(elems, sh);
         }
 
         std::string Emitter::emitValue(int idx) {

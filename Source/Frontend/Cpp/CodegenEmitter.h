@@ -487,6 +487,11 @@ namespace rp::cli {
                                        std::vector<Edge>& edges, const ParsedFile& pf2, int fid);
 
             void kindsScanAndStamp(std::map<std::string, Acc>& cells, std::map<std::string, Acc>& slots, std::map<std::string, Acc>& paramIn);
+            void kindsStampCells(ScanState& st, std::map<std::string, Acc>& cells, std::map<std::string, Acc>& slots, std::map<std::string, Acc>& paramIn);
+            std::set<std::string> kindsCollectWrittenSlots();
+            void kindsBuildSignatures(std::map<std::string, Acc>& slots, std::map<std::string, Acc>& paramIn, const std::set<std::string>& writtenSlotKeys);
+            void kindsCompatRounds();
+            void kindsCaptureSets();
             void kindsScanRunAll(ScanState& st);
             CellInfo kindsAdjustInfo(ScanState& st, const std::string& key, const Acc& a, CellInfo ci, bool isParamSlot);
             bool kindsIsParamSlotKey(const std::string& key);
@@ -686,6 +691,10 @@ namespace rp::cli {
             bool storeNativeIndexWrite(const Expr& e, const TVal& val, int valExpr);
             TVal emitValueT(int idx);
             TVal emitValueTCore(int idx);
+            TVal loadPoolViewT(const Expr& ex, const std::string& ptr);
+            TVal emitValueTDotIndex(int idx, const Expr& e);
+            TVal emitValueTIndex(int idx, const Expr& e);
+            TVal emitValueTTuple(int idx, const Expr& e);
             std::string emitValue(int idx);
             std::string emitBinary(const Expr& e);
             std::string emitCompare(const Expr& e);
