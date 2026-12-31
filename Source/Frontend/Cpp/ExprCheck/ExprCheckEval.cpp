@@ -1296,6 +1296,67 @@ namespace rp::modules {
         void ExprCheckCtx::applyTaggedDecisions() {
             // 格级表示决策（收敛后一遍）：全部赋值已知字面量、无其他写（下标写/箭头写回/
             // 输出实参/getaddress）、前端按形态代价择优后回填 taggedAlts。
+            // 表达式/变量记录循环深度图（按文件懒建）：语句平表递归走 While 条件与体（深度+1），
+            // 其余语句子树同深度；VarDecl 记录深度取其语句深度。读/写频率分别计价用。
+            struct DepthMaps { std::vector<int> expr; std::vector<int> var; };
+            std::map<int, DepthMaps> depthByFile;
+            const auto depthMapOf = [&](int fid2) -> const DepthMaps& {
+                const auto itc = depthByFile.find(fid2);
+                if (itc != depthByFile.end()) return itc->second;
+                ParsedFile& pf2 = pfOf(fid2);
+                DepthMaps dm;
+                dm.expr.assign(pf2.exprs.size(), 0);
+                dm.var.assign(pf2.variables.size(), 0);
+                std::vector<char> seenE(pf2.exprs.size(), 0);
+                std::function<void(int, int)> markExpr = [&](int ei, int depth) {
+                    if (ei < 0 || ei >= (int)pf2.exprs.size() || seenE[(size_t)ei]) return;
+                    seenE[(size_t)ei] = 1;
+                    dm.expr[(size_t)ei] = depth;
+                    const Expr& ex = pf2.exprs[(size_t)ei];
+                    markExpr(ex.a, depth);
+                    markExpr(ex.b, depth);
+                    for (const int ai : ex.args) markExpr(ai, depth);
+                };
+                std::function<void(int, int, int)> walkStmts = [&](int begin, int end, int depth) {
+                    int si = begin;
+                    while (si >= 0 && si < end && si < (int)pf2.stmts.size()) {
+                        const Stmt& s = pf2.stmts[(size_t)si];
+                        const int spanEnd = stmtSpanEnd(pf2.stmts, si);
+                        if (s.kind == StmtKind::WhileStmt) {
+                            markExpr(s.cond, depth + 1);
+                            for (const int re : s.rangeEnds) markExpr(re, depth + 1);
+                            if (s.initBegin >= 0) walkStmts(s.initBegin, s.initEnd, depth);
+                            if (s.thenBegin >= 0) walkStmts(s.thenBegin, s.thenEnd, depth + 1);
+                        } else if (s.kind == StmtKind::IfStmt) {
+                            markExpr(s.cond, depth);
+                            if (s.initBegin >= 0) walkStmts(s.initBegin, s.initEnd, depth);
+                            if (s.thenBegin >= 0) walkStmts(s.thenBegin, s.thenEnd, depth);
+                            if (s.elseBegin >= 0) walkStmts(s.elseBegin, s.elseEnd, depth);
+                        } else if (s.kind == StmtKind::SwitchStmt) {
+                            markExpr(s.expr, depth);
+                            for (const auto& cs : s.cases) {
+                                for (const int ce : cs.exprs) markExpr(ce, depth);
+                                if (cs.begin >= 0) walkStmts(cs.begin, cs.end, depth);
+                            }
+                        } else {
+                            markExpr(s.expr, depth);
+                            for (const int dn : s.destructureNames) markExpr(dn, depth);
+                            if (s.varIndex >= 0 && s.varIndex < (int)pf2.variables.size()) {
+                                const VarStmt& vs = pf2.variables[(size_t)s.varIndex];
+                                dm.var[(size_t)s.varIndex] = depth;
+                                markExpr(vs.exprIndex, depth);
+                                markExpr(vs.addrTargetExpr, depth);
+                            }
+                        }
+                        si = spanEnd;
+                    }
+                };
+                walkStmts(0, (int)pf2.stmts.size(), 0);
+                for (const auto& fn : pf2.functions)
+                    if (fn.bodyBegin >= 0 && fn.bodyEnd > fn.bodyBegin)
+                        walkStmts(fn.bodyBegin, fn.bodyEnd, 0);
+                return depthByFile.emplace(fid2, std::move(dm)).first->second;
+            };
             for (int fid = 0; fid < (int)filePaths_.size(); ++fid) {
                 ParsedFile& pf = pfOf(fid);
                 std::map<std::string, std::vector<int>> byKey;
@@ -1366,23 +1427,40 @@ namespace rp::modules {
                     if (!literalAltsOfKey(pf, key, fid, 0, alts) || alts.size() < 2) continue;
                     PerfCellFacts facts;
                     facts.tagAlts = alts;
+                    const DepthMaps& depF = depthMapOf(fid);
                     for (const int vi : kv.second) {
                         const VarStmt& vs = pf.variables[(size_t)vi];
                         if (vs.valueKind == VarValueKind::BasicLit || vs.valueKind == VarValueKind::Expr ||
-                            vs.valueKind == VarValueKind::Ref) ++facts.writes;
+                            vs.valueKind == VarValueKind::Ref) {
+                            ++facts.writes;
+                            if (vi >= 0 && vi < (int)depF.var.size())
+                                facts.writeLoopDepth = std::max(facts.writeLoopDepth, depF.var[(size_t)vi]);
+                        }
                     }
-                    for (const Expr& e : pf.exprs) {
+                    for (int ei = 0; ei < (int)pf.exprs.size(); ++ei) {
+                        const Expr& e = pf.exprs[(size_t)ei];
                         if (e.kind != ExprKind::Assign || e.a < 0 || e.a >= (int)pf.exprs.size()) continue;
                         const Expr& tgt = pf.exprs[(size_t)e.a];
                         if ((tgt.kind == ExprKind::Name || tgt.kind == ExprKind::DotIndex) &&
-                            tgt.bindKind != VarBinding::Param && keyOfExpr(tgt, fid) == key) ++facts.writes;
+                            tgt.bindKind != VarBinding::Param && keyOfExpr(tgt, fid) == key) {
+                            ++facts.writes;
+                            if (ei >= 0 && ei < (int)depF.expr.size())
+                                facts.writeLoopDepth = std::max(facts.writeLoopDepth, depF.expr[(size_t)ei]);
+                        }
                     }
                     if (facts.writes == 0) continue;
                     for (int fid2 = 0; fid2 < (int)filePaths_.size(); ++fid2) {
                         ParsedFile& pf2 = pfOf(fid2);
-                        for (const Expr& e : pf2.exprs)
+                        const DepthMaps& depF2 = depthMapOf(fid2);
+                        for (int ei = 0; ei < (int)pf2.exprs.size(); ++ei) {
+                            const Expr& e = pf2.exprs[(size_t)ei];
                             if ((e.kind == ExprKind::Name || e.kind == ExprKind::DotIndex) &&
-                                keyOfExpr(e, fid2) == key) ++facts.reads;
+                                keyOfExpr(e, fid2) == key) {
+                                ++facts.reads;
+                                if (ei >= 0 && ei < (int)depF2.expr.size())
+                                    facts.loopDepth = std::max(facts.loopDepth, depF2.expr[(size_t)ei]);
+                            }
+                        }
                     }
                     const PerfDecision dec = perfEval.decideCell(facts);
                     if (dec.kind == ReprKind::Tagged)

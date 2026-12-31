@@ -46,7 +46,8 @@ namespace rp::modules::exprcheck {
         std::vector<std::string> tagAlts;  // 合格的字面量来源集（空 = 不合格）
         int reads = 0;
         int writes = 0;
-        int loopDepth = 0;
+        int loopDepth = 0;       // 读点最大循环嵌套深度（0 = 不在循环）
+        int writeLoopDepth = 0;  // 写点最大循环嵌套深度
     };
 
     struct PerfDecision {

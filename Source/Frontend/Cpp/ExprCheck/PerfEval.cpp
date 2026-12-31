@@ -94,15 +94,21 @@ namespace rp::modules::exprcheck {
         long long mx = 0;
         for (const std::string& a : f.tagAlts) mx = std::max(mx, (long long)a.size());
         d.maxLen = mx;
-        const double freq = loopWeight(f.loopDepth);
-        const double avg = avgLenOf(f.tagAlts);
-        // Tagged：写 = 存 1B tag；读 = select 指针+长度；不拷贝、不扫描。内存 1B。
-        d.taggedCost = freq * ((double)f.writes + (double)f.reads * taggedReadCost((long long)f.tagAlts.size())) +
-                       kMemByteCost * 1.0;
-        // 物化：写 = 拷贝平均内容 + 补零至最大宽；读 = 扫描至终止符。内存 max+1。
-        d.borrowCost = freq * ((double)f.writes * copyCost(std::llround(avg)) +
-                               (double)f.reads * scanCost(std::llround(avg)));
-        d.materializedCost = d.borrowCost + kMemByteCost * (double)(mx + 1);
+        const double readFreq = loopWeight(f.loopDepth);
+        const double writeFreq = loopWeight(f.writeLoopDepth);
+        const long long nAlts = (long long)f.tagAlts.size();
+        // Tagged：写 = 来源池指针比较链选 tag + 存 1B；读 = 载 tag + 逐来源 select 池指针与长度；
+        // 不拷贝、不扫描。内存 1B。
+        // 物化（内联字符串格）：全部写均为已知字面量，写 = 整宽立即直存；读 = 格指针 + 编译期长度（无扫描）。内存 max+1。
+        // 读写频率分别计价：循环内读点每轮都付读形态价（tag 读在重循环里逐轮载入+select），
+        // 写点按各自循环深度计价，不得混用同一频率。
+        const double tagWriteUnit = 2.0 + 2.0 * (double)(nAlts - 1);
+        const double tagReadUnit = 2.0 + 4.0 * (double)(nAlts - 1);
+        d.taggedCost = writeFreq * (double)f.writes * tagWriteUnit +
+                       readFreq * (double)f.reads * tagReadUnit + kMemByteCost * 1.0;
+        // 物化写 = 整宽直存基底 2 + 按平均内容字节计 memcpy 价（大字面量循环写才合算走 Tagged 的 tag 写）
+        d.materializedCost = writeFreq * (double)f.writes * (2.0 + avgLenOf(f.tagAlts) / 16.0) +
+                             readFreq * (double)f.reads * 1.0 + kMemByteCost * (double)(mx + 1);
         d.kind = d.taggedCost <= d.materializedCost ? ReprKind::Tagged : ReprKind::Materialized;
         return d;
     }
