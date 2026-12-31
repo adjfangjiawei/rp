@@ -77,12 +77,30 @@ namespace rp::modules {
             void checkTarget(ParsedFile& pf, int idx, TypeEnv& env, int fid, const TypeSet& valueSet, int valueExprIdx, int elemIndex);
             void distributeTarget(ParsedFile& pf, int tIdx, TypeEnv& env, int fid, const TypeSet& vset, int vExprIdx);
             TypeSet checkExpr(ParsedFile& pf, int idx, TypeEnv& env, int fid, bool valuePos);
+            TypeSet checkExprIndex(ParsedFile& pf, Expr& e, TypeEnv& env, int fid);
+            TypeSet checkExprUnary(ParsedFile& pf, Expr& e, TypeEnv& env, int fid);
+            TypeSet checkExprBinary(ParsedFile& pf, Expr& e, TypeEnv& env, int fid);
+            TypeSet checkExprCompare(ParsedFile& pf, Expr& e, TypeEnv& env, int fid);
+            TypeSet checkExprArrowSeg(ParsedFile& pf, Expr& e, int idx, TypeEnv& env, int fid);
+            TypeSet checkExprAssign(ParsedFile& pf, Expr& e, TypeEnv& env, int fid);
+            TypeSet checkExprTuple(ParsedFile& pf, Expr& e, TypeEnv& env, int fid);
+            TypeSet checkExprCall(ParsedFile& pf, Expr& e, int idx, TypeEnv& env, int fid, bool valuePos);
+            TypeSet checkBuiltinCall(ParsedFile& pf, Expr& e, int idx, TypeEnv& env, int fid, const std::string& last);
+            TypeSet checkUserCall(ParsedFile& pf, Expr& e, int idx, TypeEnv& env, int fid, bool valuePos);
+
             void checkVarStmt(ParsedFile& pf, VarStmt& vs, TypeEnv& env, int fid);
             void checkStmtOne(ParsedFile& pf, int idx, TypeEnv& env, const WalkCtx& ctx);
             void checkStmtList(ParsedFile& pf, int b, int e2, TypeEnv& env, const WalkCtx& ctx);
             Guard extractGuard(ParsedFile& pf, int condIdx, const TypeEnv& env, int fid);
             void applyGuard(ParsedFile& pf, TypeEnv& env, int fid, const Guard& g, bool positive);
             int decidableBool(ParsedFile& pf, int condIdx);
+
+            struct RootEvent { int line; int col; int rank; int idx; };
+            using RootEvents = std::vector<std::vector<std::vector<RootEvent>>>;
+            RootEvents buildRootEvents();
+            void collectHeapKeys();
+            void runCheckIterations(const RootEvents& rootEvents);
+            void scanUnsafeWarnings();
 
         private:
             const std::vector<std::filesystem::path>& filePaths_;
