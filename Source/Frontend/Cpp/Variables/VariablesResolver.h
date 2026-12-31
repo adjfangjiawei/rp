@@ -85,6 +85,7 @@ namespace rp::modules {
             void resolveFuncBody(int fid, int fi, const FuncSnap& snap);
             void analyzeAddrBind(ParsedFile& pf);
             void analyzeLitPoolBind(ParsedFile& pf);
+            bool addrDirectOverwriteFits(ParsedFile& pf, const VarStmt& vs);
             struct AddrScanCtx {
                 ParsedFile* pf = nullptr;
                 VarStmt* vs = nullptr;

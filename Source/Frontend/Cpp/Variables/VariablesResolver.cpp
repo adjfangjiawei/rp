@@ -243,7 +243,7 @@ namespace rp::modules {
             const Expr& te = pf.exprs[(size_t)stmt.addrTargetExpr];
             bool addrHandled = false;
             int litB = -1; int litIdx = -1; const std::string* litText = nullptr;
-            if (!stmt.addrDeadInit && te.kind == ExprKind::Literal && (te.basicKind == BasicKind::String || te.basicKind == BasicKind::Bytes)) {
+            if ((!stmt.addrDeadInit || addrDirectOverwriteFits(pf, stmt)) && te.kind == ExprKind::Literal && (te.basicKind == BasicKind::String || te.basicKind == BasicKind::Bytes)) {
                 litB = te.basicKind == BasicKind::Bytes ? 1 : 0; litIdx = stmt.addrTargetExpr; litText = &te.textValue;
             }
             else if (stmt.addrPoolBind && te.kind == ExprKind::Call && te.parts.size() == 1 &&
@@ -910,7 +910,7 @@ for (const auto& dd : deferredDotted) {
             const Expr& te = pf.exprs[(size_t)stmt.addrTargetExpr];
             bool addrHandled = false;
             int litB = -1; int litIdx = -1; const std::string* litText = nullptr;
-            if (!stmt.addrDeadInit && te.kind == ExprKind::Literal && (te.basicKind == BasicKind::String || te.basicKind == BasicKind::Bytes)) {
+            if ((!stmt.addrDeadInit || addrDirectOverwriteFits(pf, stmt)) && te.kind == ExprKind::Literal && (te.basicKind == BasicKind::String || te.basicKind == BasicKind::Bytes)) {
                 litB = te.basicKind == BasicKind::Bytes ? 1 : 0; litIdx = stmt.addrTargetExpr; litText = &te.textValue;
             }
             else if (stmt.addrPoolBind && te.kind == ExprKind::Call && te.parts.size() == 1 &&

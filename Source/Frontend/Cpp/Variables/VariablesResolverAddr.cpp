@@ -846,6 +846,69 @@ return -1;
             }
         }
 
+        // 直接字面量绑定死初值整体覆盖放行：全部整体赋值内容长度皆已知且不超过字面量长、无就地写/用户调用/捕获/解构触及时，覆盖写同一池格不越界
+        bool VarResolver::addrDirectOverwriteFits(ParsedFile& pf, const VarStmt& vs) {
+            if (vs.addrTargetExpr < 0 || vs.addrTargetExpr >= (int)pf.exprs.size()) return false;
+            const Expr& te = pf.exprs[(size_t)vs.addrTargetExpr];
+            if (te.kind != ExprKind::Literal || (te.basicKind != BasicKind::String && te.basicKind != BasicKind::Bytes)) return false;
+            const long long litLen = (long long)te.textValue.size();
+            const std::string nm = addrEffName(vs);
+            const int vi = (int)(&vs - pf.variables.data());
+            const auto contentLenOfExpr = [&](int eidx) -> long long {
+                if (eidx < 0 || eidx >= (int)pf.exprs.size()) return -1;
+                const Expr& we = pf.exprs[(size_t)eidx];
+                if (we.kind == ExprKind::Literal && (we.basicKind == BasicKind::String || we.basicKind == BasicKind::Bytes))
+                    return (long long)we.textValue.size();
+                if (we.kind == ExprKind::Call && we.parts.size() == 1 &&
+                    (we.parts[0] == "bytes" || we.parts[0] == "str") && we.args.size() == 1 &&
+                    we.args[0] >= 0 && we.args[0] < (int)pf.exprs.size()) {
+                    const Expr& ae = pf.exprs[(size_t)we.args[0]];
+                    if (ae.kind == ExprKind::Literal && ae.basicKind == BasicKind::String)
+                        return (long long)ae.textValue.size();
+                }
+                return -1;
+            };
+            const auto contentLenOfVar = [&](const VarStmt& w) -> long long {
+                if (w.valueKind == VarValueKind::BasicLit && (w.basicKind == BasicKind::String || w.basicKind == BasicKind::Bytes))
+                    return (long long)w.textValue.size();
+                if (w.valueKind == VarValueKind::Expr) return contentLenOfExpr(w.exprIndex);
+                return -1;
+            };
+            for (int vj = 0; vj < (int)pf.variables.size(); ++vj) {
+                if (vj == vi) continue;
+                const VarStmt& o = pf.variables[(size_t)vj];
+                if (addrEffName(o) != nm) continue;
+                if (o.enclosingFunc != vs.enclosingFunc) return false;
+                if (o.lhsParts.size() > 1 || o.heap || o.weak || o.unique) return false;
+                if (o.form == VarForm::Assign || o.form == VarForm::ColonEq ||
+                    o.form == VarForm::GlobalAssign || o.form == VarForm::ExternAssign) {
+                    const long long len = contentLenOfVar(o);
+                    if (len < 0 || len > litLen) return false;
+                } else return false;
+            }
+            for (int i = 0; i < (int)pf.exprs.size(); ++i) {
+                const Expr& e = pf.exprs[(size_t)i];
+                if (e.kind == ExprKind::Assign && e.a >= 0) {
+                    const Expr& t = pf.exprs[(size_t)e.a];
+                    if (t.kind == ExprKind::Name && t.parts.size() == 1 && t.parts[0] == nm) {
+                        const long long len = contentLenOfExpr(e.b);
+                        if (len < 0 || len > litLen) return false;
+                    }
+                }
+                if (e.kind == ExprKind::Call && e.callSite >= 0) {
+                    std::set<int> seen;
+                    if (addrExprTreeHas(pf, i, seen, 3, nm, "", {})) return false;
+                }
+            }
+            for (const Stmt& s : pf.stmts) {
+                if (s.deleteName == nm || s.bindName == nm) return false;
+                if (s.kind == StmtKind::DestructureStmt) {
+                    for (int ni : s.destructureNames) if (addrRootNameOf(pf, ni) == nm) return false;
+                }
+            }
+            return true;
+        }
+
         void VarResolver::analyzeAddrVar(AddrScanCtx& c) {
             ParsedFile& pf = *c.pf;
             const VarStmt& vs = *c.vs;
