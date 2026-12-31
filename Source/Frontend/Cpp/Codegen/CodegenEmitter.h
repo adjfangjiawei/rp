@@ -710,6 +710,7 @@ namespace rp::cli {
             TVal repeatStrT(const TVal& a, const std::string& cnt, int ea, bool plusOne);
             bool constIntOf(int ix, long long& out);
             void writebackT(const Expr& e, const TVal& v);
+            void clearLoopCarriedFacts(int begin, int end);
             TVal emitBinaryT(int idx, const Expr& e);
             TVal emitCompareT(int idx, const Expr& e);
             bool storeNativeIndexWrite(const Expr& e, const TVal& val, int valExpr);

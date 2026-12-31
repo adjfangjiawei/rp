@@ -290,14 +290,23 @@ namespace rp::cli {
                              packToDyn(a, false) + ", %rp.Value " + packToDyn(b, false) + ")");
                     } else {
                     const std::string lalt = fresh(), minlen = fresh(), m = fresh();
-                    const std::string meq = fresh(), mneg = fresh(), leneq = fresh();
-                    const std::string slt = fresh(), seq = fresh(), o1 = fresh(), ord = fresh();
+                    const std::string meq = fresh(), leneq = fresh();
                     line(lalt + " = icmp ult i64 " + la + ", " + lb);
                     line(minlen + " = select i1 " + lalt + ", i64 " + la + ", i64 " + lb);
                     line(m + " = call i32 @memcmp(ptr " + pa + ", ptr " + pb + ", i64 " + minlen + ")");
                     line(meq + " = icmp eq i32 " + m + ", 0");
-                    line(mneg + " = icmp slt i32 " + m + ", 0");
                     line(leneq + " = icmp eq i64 " + la + ", " + lb);
+                    if (code == 0) {
+                        t = fresh();
+                        line(t + " = and i1 " + meq + ", " + leneq);
+                    } else if (code == 1) {
+                        const std::string eq = fresh();
+                        line(eq + " = and i1 " + meq + ", " + leneq);
+                        t = fresh();
+                        line(t + " = xor i1 " + eq + ", true");
+                    } else {
+                    const std::string mneg = fresh(), slt = fresh(), seq = fresh(), o1 = fresh(), ord = fresh();
+                    line(mneg + " = icmp slt i32 " + m + ", 0");
                     const std::string t1 = fresh();
                     line(t1 + " = and i1 " + meq + ", " + lalt);
                     line(slt + " = or i1 " + mneg + ", " + t1);
@@ -305,6 +314,7 @@ namespace rp::cli {
                     line(o1 + " = select i1 " + slt + ", i64 -1, i64 1");
                     line(ord + " = select i1 " + seq + ", i64 0, i64 " + o1);
                     t = cmpFromOrd(code, ord);
+                    }
                     }
                 } else {
                     t = fresh();
@@ -462,7 +472,72 @@ namespace rp::cli {
                     return emitValueTTuple(idx, e);
 
                 case ExprKind::Call: return emitCallT(e, idx, nullptr);
+                case ExprKind::ArrowChain: {
+                    // 整型箭头链原生化：基为原生 i64 名、每段单 ↑/↓（右整数或缺省 1）、段右不读基格时一次载入连加减、末一次写回
+                    if (!e.args.empty()) {
+                        const Expr& s0 = pf->exprs[(size_t)e.args[0]];
+                        if (s0.kind == ExprKind::ArrowSeg && s0.a >= 0) {
+                            const Expr& be = pf->exprs[(size_t)s0.a];
+                            if ((be.kind == ExprKind::Name || be.kind == ExprKind::DotIndex) &&
+                                be.bindKind != VarBinding::Param &&
+                                parseTypeName(singleTypeOf(s0.a)).kind == TKind::Int) {
+                                const std::string basePtr = addrOfName(be);
+                                bool ok = !basePtr.empty();
+                                for (int si : e.args) {
+                                    const Expr& sg = pf->exprs[(size_t)si];
+                                    if (sg.kind != ExprKind::ArrowSeg || sg.a != s0.a ||
+                                        !(sg.arrowRun == "\xE2\x86\x91" || sg.arrowRun == "\xE2\x86\x93")) { ok = false; break; }
+                                    if (sg.b >= 0 && (parseTypeName(singleTypeOf(sg.b)).kind != TKind::Int ||
+                                        exprReadsPtr(sg.b, basePtr))) { ok = false; break; }
+                                }
+                                if (ok) {
+                                    TVal lt = emitValueT(s0.a);
+                                    if (!lt.isDyn() && lt.ty == "i64") {
+                                        std::string cur = lt.v;
+                                        for (int si : e.args) {
+                                            const Expr& sg = pf->exprs[(size_t)si];
+                                            std::string delta = "1";
+                                            if (sg.b >= 0) { TVal rt2 = emitValueT(sg.b); delta = int64OfT(rt2, sg.b); }
+                                            const std::string res = fresh();
+                                            line(res + " = " + std::string(sg.arrowRun == "\xE2\x86\x91" ? "add" : "sub") + " i64 " + cur + ", " + delta);
+                                            cur = res;
+                                        }
+                                        TVal r = lt; r.v = cur;
+                                        writebackT(s0, r);
+                                        return r;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    TVal last = makeNoneT();
+                    for (int si : e.args) last = emitValueT(si);
+                    return last;
+                }
                 case ExprKind::ArrowSeg: {
+                    // 整型单箭头原生化：原生 i64 名直加减直写格，不经通用值拆装
+                    if ((e.arrowRun == "\xE2\x86\x91" || e.arrowRun == "\xE2\x86\x93") && e.a >= 0 &&
+                        parseTypeName(singleTypeOf(e.a)).kind == TKind::Int) {
+                        const Expr& le0 = pf->exprs[(size_t)e.a];
+                        if ((le0.kind == ExprKind::Name || le0.kind == ExprKind::DotIndex) && le0.bindKind != VarBinding::Param) {
+                            TVal lt = emitValueT(e.a);
+                            if (!lt.isDyn() && lt.ty == "i64") {
+                                std::string delta = "1";
+                                bool ok = true;
+                                if (e.b >= 0) {
+                                    if (parseTypeName(singleTypeOf(e.b)).kind != TKind::Int) ok = false;
+                                    else { TVal rt2 = emitValueT(e.b); delta = int64OfT(rt2, e.b); if (delta.empty()) ok = false; }
+                                }
+                                if (ok) {
+                                    const std::string res = fresh();
+                                    line(res + " = " + std::string(e.arrowRun == "\xE2\x86\x91" ? "add" : "sub") + " i64 " + lt.v + ", " + delta);
+                                    TVal r = lt; r.v = res;
+                                    writebackT(e, r);
+                                    return r;
+                                }
+                            }
+                        }
+                    }
                     // 单 ↑ 字符串形态原生化：接整数=重复（cnt+1 份）、接字符串=拼接；
                     // 左值为可写回名称时写回（同旧 emitArrowSeg 口径），其余形态回退旧路径。
                     if (e.arrowRun == "\xE2\x86\x91" && e.a >= 0 && e.b >= 0 && singleTypeOf(idx) == "string") {

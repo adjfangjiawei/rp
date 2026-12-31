@@ -177,7 +177,9 @@ namespace rp::cli {
                 TVal r; r.kind = CellKind::Str; r.typeName = "string"; r.ty = "%rp.Str";
                 r.v = ins; r.aux = 2;
                 const auto lit2 = cellLen.find(ptr);
-                r.lenVal = lit2 != cellLen.end() ? std::to_string(lit2->second) : inlineScanLen(gp, info.inlineLen);
+                // 字面量池格（@rpS$）不可写：内容长度即池宽（inlineLen 已扣   槽），直接常量登记，不扫描
+                r.lenVal = lit2 != cellLen.end() ? std::to_string(lit2->second)
+                    : (ptr.rfind("@rpS$", 0) == 0 ? std::to_string(info.inlineLen) : inlineScanLen(gp, info.inlineLen));
                 return r;
             }
             if (info.kind == CellKind::Bytes && info.inlineLen >= 0) {

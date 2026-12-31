@@ -292,7 +292,7 @@ namespace rp::cli {
                     return;
                 case StmtKind::ExprStmt:
                 case StmtKind::BindStmt:
-                    if (s.expr >= 0) (void)emitValue(s.expr);
+                    if (s.expr >= 0) (void)emitValueT(s.expr);
                     return;
                 case StmtKind::PrintStmt: {
                     // 字符串拼接打印分段直打：不物化拼接结果、不占额外存储（段序即求值序）
@@ -368,8 +368,8 @@ namespace rp::cli {
         void Emitter::emitIf(const Stmt& s) {
             copyInShadows(s);
             emitStmtRange(s.initBegin, s.initEnd);
-            const std::string cv = s.cond >= 0 ? emitValue(s.cond) : std::string(tagConst(2));
-            const std::string c = truthyExpr(s.cond, cv);
+            std::string c = "true";
+            if (s.cond >= 0) { TVal cvT = emitValueT(s.cond); c = truthyT(cvT, s.cond); }
             const CellFacts snapPre = snapFacts();
             const std::string Lt = freshLabel(), Le = freshLabel(), Lend = freshLabel();
             const bool hasElse = s.elseBegin >= 0 && s.elseEnd > s.elseBegin;
@@ -393,6 +393,44 @@ namespace rp::cli {
             restoreFacts(merged);
         }
 
+        // 循环体入口事实失效：只失效体内被写格（回边携带），写集外格的 cellLen/cellProv 跨轮保留；
+        // 体内出现调用/解构等不可判形态时整批清空（保守旧口径）。
+        void Emitter::clearLoopCarriedFacts(int begin, int end) {
+            if (!pf || begin < 0 || end <= begin) { cellProv.clear(); cellLen.clear(); return; }
+            std::unordered_set<std::string> written;
+            bool blanket = false;
+            std::unordered_set<int> seen;
+            std::vector<int> stack;
+            for (int si = begin; si < end && si < (int)pf->stmts.size() && !blanket; ++si) {
+                const Stmt& st = pf->stmts[(size_t)si];
+                if (st.kind == StmtKind::DestructureStmt) { blanket = true; break; }
+                if (st.expr >= 0) stack.push_back(st.expr);
+                if (st.cond >= 0) stack.push_back(st.cond);
+                while (!stack.empty() && !blanket) {
+                    int ei = stack.back(); stack.pop_back();
+                    if (ei < 0 || ei >= (int)pf->exprs.size() || !seen.insert(ei).second) continue;
+                    const Expr& e = pf->exprs[(size_t)ei];
+                    if (e.kind == ExprKind::Call) { blanket = true; break; }
+                    auto noteTarget = [&](int tIdx) {
+                        if (tIdx < 0 || tIdx >= (int)pf->exprs.size()) { blanket = true; return; }
+                        const Expr& t = pf->exprs[(size_t)tIdx];
+                        if (t.kind == ExprKind::Name || t.kind == ExprKind::DotIndex) {
+                            const std::string ptr = addrOfName(t);
+                            if (!ptr.empty()) written.insert(ptr); else blanket = true;
+                        } else blanket = true;
+                    };
+                    if (e.kind == ExprKind::Assign) noteTarget(e.a);
+                    else if (e.kind == ExprKind::ArrowSeg && e.a >= 0) noteTarget(e.a);
+                    else if (e.kind == ExprKind::Binary && (BinOp)e.op == BinOp::Append && e.a >= 0) noteTarget(e.a);
+                    if (e.a >= 0) stack.push_back(e.a);
+                    if (e.b >= 0) stack.push_back(e.b);
+                    for (int ai : e.args) stack.push_back(ai);
+                }
+            }
+            if (blanket) { cellProv.clear(); cellLen.clear(); return; }
+            for (const auto& ptr : written) { cellProv.erase(ptr); cellLen.erase(ptr); }
+        }
+
         void Emitter::emitWhile(const Stmt& s) {
             copyInShadows(s);
             emitStmtRange(s.initBegin, s.initEnd);
@@ -412,13 +450,12 @@ namespace rp::cli {
                 const std::string Lhead = freshLabel(), Lbody = freshLabel(), Lexit = freshLabel();
                 br(Lhead);
                 block(Lhead);
-                const std::string cv = emitValue(s.cond);
-                const std::string c = truthyExpr(s.cond, cv);
+                TVal cvT = emitValueT(s.cond);
+                const std::string c = truthyT(cvT, s.cond);
                 brIf(c, Lbody, Lexit);
                 block(Lbody);
-                // 回边第二轮起事实不可知：体内起点清空（读格走注解/安全路径），出口与入前汇合
-                cellProv.clear();
-                cellLen.clear();
+                // 回边事实只失效循环内被写格（写集外格跨轮不变、长度事实保留）；不可判形态整批清空见 helper
+                clearLoopCarriedFacts(s.thenBegin, s.thenEnd);
                 emitStmtRange(s.thenBegin, s.thenEnd);
                 const CellFacts snapBody = snapFacts();
                 br(Lhead);
@@ -478,8 +515,7 @@ namespace rp::cli {
                 brIf(cont, Lbody, Lnext);
                 block(Lbody);
                 storeTo(varPtr, cur, true, -1, true);
-                cellProv.clear();
-                cellLen.clear();
+                clearLoopCarriedFacts(s.thenBegin, s.thenEnd);
                 emitStmtRange(s.thenBegin, s.thenEnd);
                 {
                     const CellFacts snapSegBody = snapFacts();
