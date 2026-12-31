@@ -182,6 +182,12 @@ namespace rp::cli {
             }
             return "[" + std::to_string(text.size()) + " x i8] c\"" + body + "\"";
         }
+        // 带尾随 \0 槽的字面量池格常量：[N+1 x i8] c"...\00"（第 8 篇：读点长度不唯一时格带 \0）
+        inline std::string llvmBytesConstantTerm(const std::string& text) {
+            const std::string full = llvmBytesConstant(text);
+            return "[" + std::to_string(text.size() + 1) + " x i8] c\"" +
+                   full.substr(full.find('"') + 1, full.size() - full.find('"') - 2) + "\\00\"";
+        }
 
         // ---------- 表达式层发射器（第 2/4/6 篇） ----------
         // 值一律以 %rp.Value（tag,lo,hi,double,ptr,len）在寄存器/栈格中传递；
@@ -231,6 +237,7 @@ namespace rp::cli {
                 std::string typeName;   // 单类型名（Dyn 时空）
                 long long inlineLen = -1;  // kind==Str 且 >=0：内容编译期已知，按内容字节数内联 [N x i8] 存放（无指针/伴随格、无终止符）
                 bool nulTerm = false;      // kind==Str 且 inlineLen<0：长度编译期不可决定且读取点之前声明过别的变量，自有存储末尾带 \0
+                bool inlineTerm = false;   // kind==Str 且 inlineLen>=0：内联格带尾随 \0 槽（格宽 inlineLen+1；读点长度不唯一时扫 \0，第 8 篇）
                 TupleShape shape;       // kind==Tuple 时有效
                 std::string unionTypes; // kind==UnionCompact 时有效：逗号分隔的成员规范类型名（payload 定长、tag 与 %rp.Value 同码：0 none/3 int/4 float/5 string）
                 bool native() const { return kind != CellKind::Dyn; }
@@ -240,6 +247,7 @@ namespace rp::cli {
                 std::set<std::string> readTypes;
                 bool hasRead = false, bad = false, hasAssign = false;
                 bool strInlineBad = false; long long inlineLen = -1;  // 内容已知字符串内联候选（见 promote）
+                bool needsTerminator = false;  // 有读点长度不唯一（ExprCheck 标记 VarStmt.cellTerminator）：内联格带尾随 \0 槽
                 long long bytesInlineLen = -1;  // 纯 bytes 格内联宽（全部 bytes 赋值最大长度，见 noteBytesAssign）
                 bool bytesLenVaries = false;  // bytes 赋值长度不一：格宽取最大，当前长度靠读点事实；扫描证明不了则回退描述符格
                 bool arrowWrite = false;  // 有箭头写回（s↑ 等）：目标按结果类型原生计数
@@ -309,6 +317,7 @@ namespace rp::cli {
             std::unordered_set<std::string> ownSyms;
             std::unordered_set<std::string> declaredSyms;
             std::unordered_map<std::string, std::string> litByText;  // 字面量按文本去重（同文一份全局）
+            std::unordered_set<std::string> termPoolSyms;  // 需尾随 \0 槽的池格符号（computeKinds 定型后填，litSymFor 发射时查）
             std::unordered_map<std::string, std::string> litPrivByKey;  // address 字面量私有副本（文件:目标表达式 -> 符号）
             std::string curBlock = "entry";  // 当前基本块名（phi 前驱用）  // pending 里已输出的名字（单元/字面量/函数声明共用命名空间无冲突规则：字面量 rpS$、单元 rpG$/rpB$/rpP$、函数同形）
             std::unordered_map<int, int> slotMaxByEnc;     // encFunc+1 -> 最大槽号+1（本文件）

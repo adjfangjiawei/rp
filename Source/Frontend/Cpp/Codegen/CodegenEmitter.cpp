@@ -72,7 +72,7 @@ namespace rp::cli {
             const std::string sym = litPooledSymbol(file, text, isBytes);
             if (declaredSyms.insert(sym).second) {
                 pending += "@" + sym + (isBytes ? " = private global " : " = private global ") +
-                           llvmBytesConstant(text) + "\n";
+                           (termPoolSyms.count(sym) ? llvmBytesConstantTerm(text) : llvmBytesConstant(text)) + "\n";
             }
             litByText[key] = sym;
             return sym;

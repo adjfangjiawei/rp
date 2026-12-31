@@ -151,6 +151,7 @@ namespace rp::cli {
                 const auto dst = dstOfVar(vs, fid);
                 Acc* a = accFor(cells, slots, dst.first, dst.second);
                 if (!a) continue;
+                if (vs.cellTerminator) a->needsTerminator = true;  // ExprCheck 标记：该格需尾随 \0 槽
                 if (!vs.name.empty())
                     nameKeys[std::to_string(fid) + "|" + vs.name].push_back(dst);
                 if (vs.heap) a->bad = true;  // 是否堆变量只看左侧 *（heap），不看 shared/unique/unsafe

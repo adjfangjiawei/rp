@@ -81,7 +81,7 @@ namespace rp::cli {
             if (info.kind == CellKind::Dyn) return "%rp.Value";
             if (info.kind == CellKind::Tuple) return info.shape.llvmTy;
             if ((info.kind == CellKind::Str || info.kind == CellKind::Bytes) && info.inlineLen >= 0)
-                return "[" + std::to_string(info.inlineLen) + " x i8]";
+                return "[" + std::to_string(info.inlineLen + (info.inlineTerm ? 1 : 0)) + " x i8]";
             if (info.kind == CellKind::UnionCompact)
                 return "[" + std::to_string(info.inlineLen + 1) + " x i8]";  // payload + 尾随 1B tag
             return llvmTyForType(info.typeName, TupleShape{});

@@ -436,6 +436,21 @@ namespace rp::modules {
             if (!isNativeBoundName(pf, idx, fid)) return;
             if (seqLenOfExpr(pf, idx, env, fid) >= 0) return;
             const Expr& e = pf.exprs[(size_t)idx];
+            // 第 8 篇逐例判定：打印类读点长度不唯一但各赋值长度皆编译期已知时不报错，
+            // 标记该格末尾带 \0（格宽 = 最大内容 + 1B），读时扫 \0；len/传参/存入等取法不适用扫读，仍报错；
+            // 参数借入调用方缓冲，其读点长度由调用方格决定，本函数内不标记、仍报错。
+            {
+                const std::string w(what);
+                if ((w == "打印" || w == "拼接" || w == "比较" || w == "判断" || w == "分支") &&
+                    e.kind == ExprKind::Name && e.bindKind != VarBinding::Param) {
+                    const std::string key = keyOfExpr(e, fid);
+                    if (!key.empty()) {
+                        for (VarStmt& vs : pf.variables)
+                            if (keyOfVarLhs(vs, fid) == key) vs.cellTerminator = true;
+                        return;
+                    }
+                }
+            }
             const std::string nm = e.parts.empty() ? std::string{} : e.parts.back();
             noteLenErr(e.location, std::string(what) + "需要编译期已知长度: '" + nm +
                        "'（普通字符串变量不存运行时长度，栈上与静态存储区同规，第 8 篇）");

@@ -32,6 +32,7 @@ namespace rp::cli {
                     if (onlySB && !kv.second.strInlineBad) {
                         CellInfo r = infoForType(onlyB ? "bytes" : "string");
                         r.inlineLen = std::max(kv.second.inlineLen, kv.second.bytesInlineLen);
+                        if (!onlyB) r.inlineTerm = kv.second.needsTerminator;  // 池格带 \0 槽（发射时 termPoolSyms 查）
                         if (r.inlineLen > 0) cellInfoBySym[kv.first] = r;
                     }
                 }
@@ -41,6 +42,10 @@ namespace rp::cli {
                 if (paramIn.count(kv.first)) ci.nulTerm = false;  // 输入参数借入调用方缓冲，不带终止符
                 slotInfoByKey[kv.first] = ci;
             }
+            for (const auto& kv : cellInfoBySym)
+                if (kv.second.kind == CellKind::Str && kv.second.inlineTerm &&
+                    kv.first.find("rpS$") != std::string::npos)
+                    termPoolSyms.insert(kv.first);  // litSymFor 发射带 \0 槽的池格常量
         }
 
         std::set<std::string> Emitter::kindsCollectWrittenSlots() {
@@ -377,6 +382,7 @@ namespace rp::cli {
                     if (!a.strInlineBad && a.inlineLen > 0) {
                         CellInfo r = infoForType("string");
                         r.inlineLen = a.inlineLen;
+                        r.inlineTerm = a.needsTerminator;
                         return r;
                     }
                     return ci;
@@ -406,6 +412,7 @@ namespace rp::cli {
                     !st.noneObs[key]) {
                     CellInfo r = infoForType("string");
                     r.inlineLen = a.inlineLen;
+                    r.inlineTerm = a.needsTerminator;
                     return r;
                 }
             }
@@ -486,7 +493,7 @@ namespace rp::cli {
                 // 内容恒定已知字符串按字节数内联存放、末尾无 \0（08 篇：编译期已知字面量长度
                 // 非运行时元数据）；长度编译期不可决定者末尾必带 \0——包括末尾变量，
                 // 不得靠栈底/RSP 位置定长（后端优化与寄存器溢出会破坏位置假设）
-                if (tn == "string" && !a.strInlineBad && a.inlineLen > 0) info.inlineLen = a.inlineLen;
+                if (tn == "string" && !a.strInlineBad && a.inlineLen > 0) { info.inlineLen = a.inlineLen; info.inlineTerm = a.needsTerminator; }
                 else if (tn == "bytes" && !a.strInlineBad && a.bytesInlineLen > 0) info.inlineLen = a.bytesInlineLen;
                 else if (tn == "string") info.nulTerm = true;
                 return info;

@@ -141,7 +141,7 @@ namespace rp::cli {
             if (!((info.kind == CellKind::Str || info.kind == CellKind::Bytes) && info.inlineLen >= 0) && info.kind != CellKind::UnionCompact)
                 line(t + " = load " + ty + ", ptr " + ptr);
             if (info.kind == CellKind::Str && info.inlineLen >= 0) {
-                const std::string nn = std::to_string(info.inlineLen);
+                const std::string nn = std::to_string(info.inlineLen + (info.inlineTerm ? 1 : 0));  // GEP 按分配宽（含 \0 槽）；扫描界仍用 inlineLen
                 const std::string gp = fresh();
                 line(gp + " = getelementptr inbounds [" + nn + " x i8], ptr " + ptr + ", i64 0, i64 0");
                 const std::string ins = fresh();
@@ -325,7 +325,7 @@ namespace rp::cli {
         }
 
         Emitter::TVal Emitter::storeInlineText(const std::string& ptr, const CellInfo& info, const std::string& text) {
-            const std::string nn = std::to_string(info.inlineLen);
+            const std::string nn = std::to_string(info.inlineLen + (info.inlineTerm ? 1 : 0));  // 补零覆盖 \0 槽
             // 已知文本写入内联格：字面量去重存一份全局，memcpy 实际内容、其余补零到格宽
             if (text.empty()) {
                 const std::string mc = fresh();
@@ -548,13 +548,14 @@ namespace rp::cli {
                 // 内容恒定已知格：按字节数直接写内容（分类器保证每次写入都是同长已知内容；
                 // 求值失败兜底按已知长度 memcpy，语义不变）
                 const std::string nn = std::to_string(target.inlineLen);
+                const std::string nnA = std::to_string(target.inlineLen + (target.inlineTerm ? 1 : 0));  // 分配宽（含 \0 槽）；拷贝钳界仍用 nn
                 if (val.kind == CellKind::None || (val.isDyn() && val.v == "zeroinitializer")) {
                     const std::string mc = fresh();
-                    line(mc + " = call ptr @memset(ptr " + ptr + ", i32 0, i64 " + nn + ")");
+                    line(mc + " = call ptr @memset(ptr " + ptr + ", i32 0, i64 " + nnA + ")");
                     cellProv[ptr] = 2;
                     setCellLen(ptr, "0", -1);
                     const std::string gp = fresh();
-                    line(gp + " = getelementptr inbounds [" + nn + " x i8], ptr " + ptr + ", i64 0, i64 0");
+                    line(gp + " = getelementptr inbounds [" + nnA + " x i8], ptr " + ptr + ", i64 0, i64 0");
                     const std::string ins = fresh();
                     line(ins + " = insertvalue %rp.Str zeroinitializer, ptr " + gp + ", 0");
                     TVal rv; rv.kind = CellKind::Str; rv.typeName = "string"; rv.ty = "%rp.Str";
@@ -593,7 +594,7 @@ namespace rp::cli {
                     const std::string dc = fresh();
                     line(dc + " = call ptr @memcpy(ptr " + ptr + ", ptr " + spG + ", i64 " + lenC + ")");
                     { const std::string rem = fresh();
-                      line(rem + " = sub i64 " + nn + ", " + lenC);
+                      line(rem + " = sub i64 " + nnA + ", " + lenC);  // 补零至分配宽，终止符槽归零
                       const std::string zp2 = fresh();
                       line(zp2 + " = getelementptr inbounds i8, ptr " + ptr + ", i64 " + lenC);
                       const std::string mc = fresh();
@@ -605,7 +606,7 @@ namespace rp::cli {
                 cellProv[ptr] = 2;
                 setCellLen(ptr, alen, valExpr);
                 const std::string gp = fresh();
-                line(gp + " = getelementptr inbounds [" + nn + " x i8], ptr " + ptr + ", i64 0, i64 0");
+                line(gp + " = getelementptr inbounds [" + nnA + " x i8], ptr " + ptr + ", i64 0, i64 0");
                 const std::string ins = fresh();
                 line(ins + " = insertvalue %rp.Str zeroinitializer, ptr " + gp + ", 0");
                 TVal rv; rv.kind = CellKind::Str; rv.typeName = "string"; rv.ty = "%rp.Str";

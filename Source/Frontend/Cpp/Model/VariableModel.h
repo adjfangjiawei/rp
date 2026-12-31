@@ -50,6 +50,7 @@ namespace rp::modules {
         bool addrEscaped = false;          // 转换临时格初值被就地改/经用户调用：语义独立成自身格（直接字面量绑定不受此限、恒直绑池格；转换临时格源格不被重读时可降后验直绑，见 analyzeAddrVar）（Variables 死活分析回填）
         bool litPoolBind = false;          // 普通字符串字面量初始化变量直绑字面量池格（全部赋值同字面量、赋值非条件执行、修改无可见效果且从未被调用/取址/捕获）（Variables analyzeLitPoolBind 回填）
         std::string litPoolCell;           // litPoolBind 时的池格 cellName（LITM 前缀拼池符号）
+        bool cellTerminator = false;       // ExprCheck 标：该格有一读点长度不唯一但最大已知，格需末尾 \0 槽（第 8 篇逐例判定）
         bool unique = false;                 // unique *名 声明（第 4 篇移动语义标记）
         bool unsafe = false;                 // unsafe *名 声明（第 8 篇手动管理标记）
         bool weak = false;                   // weak *名 弱引用声明（第 8 篇）
