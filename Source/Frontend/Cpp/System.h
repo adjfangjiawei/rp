@@ -155,6 +155,11 @@ namespace rp::modules {
         // 路径与位置已写入 depCanon/depLocation，待子帧 resolve 完成后续跑。
         bool processImportStep(ResolvedFile& file, const Action& request, ImportPending& pending,
                                std::filesystem::path& depCanon, Location& depLocation);
+        void importBanCheck(const ResolvedFile& file, const Action& request, const std::string& target);
+        void processImportQuoted(ResolvedFile& file, const Action& request, ImportPending& pending, std::filesystem::path& depCanon, Location& depLocation, const std::filesystem::path& directory);
+        bool processImportSingle(ResolvedFile& file, const Action& request, ImportPending& pending, std::filesystem::path& depCanon, Location& depLocation, const std::filesystem::path& directory);
+        bool importDuplicateHit(ResolvedFile& file, const Action& request, const std::string& dotted);
+        bool processImportFuncFallback(ResolvedFile& file, const Action& request, ImportPending& pending, std::filesystem::path& depCanon, Location& depLocation, const std::filesystem::path& directory, const std::string& dotted);
         void finishImport(ResolvedFile& file, const ImportPending& pending, const Location& location);
         // 记模块图边：导入者（段落或文件节点）-> 命名目标/各依赖文件/其根模块，及文件->根模块的包含边
         void recordImportEdges(const std::filesystem::path& importerPath, const ImportPending& pending, const Location& location);
