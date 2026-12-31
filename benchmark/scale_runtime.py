@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""rp 运行期缩放对照：同一等价程序对在不同迭代数下测 RP / C++ 墙钟（-O2，取最小值），
+"""rp 运行期缩放对照：同一等价程序对在不同迭代数下测 RP / C++ 墙钟（两侧同后端优化级，默认 -O2，--opt 可改；2026-12-30 复测用 -O0），
 看每个量增长 4 倍时耗时比值（局部对数斜率，理想线性为 1）。启动开销在小档位占比高，
 斜率以相邻两档之比计并在报告中注明。源文本取自 perf_compare.CASES，仅把循环计数初值
 （RP 的 n=<数> 首行、C++ 的 GN=<数> 首处）替换为档位值，语义不变。
@@ -47,6 +47,7 @@ def main():
     ap.add_argument("--cases", default=",".join(DEFAULT_CASES))
     ap.add_argument("--sizes", default=",".join(str(s) for s in DEFAULT_SIZES))
     ap.add_argument("--runs", type=int, default=5)
+    ap.add_argument("--opt", default="O2", choices=["O0","O1","O2","Os","Oz"], help="后端优化级，两侧同级（默认 O2）")
     args = ap.parse_args()
 
     spec = importlib.util.spec_from_file_location("perf_compare", ROOT / "benchmark" / "perf_compare.py")
@@ -63,18 +64,18 @@ def main():
     for name in [c for c in args.cases.split(",") if c.strip()]:
         rp_src, cpp_src, _ = pc.CASES[name]
         prev_size, prev_rp, prev_cpp = 0, 0.0, 0.0
-        print(f"== {name}")
+        print(f"== {name} opt=-{args.opt}")
         print(f"{'N':>10s} {'rp(ms)':>10s} {'cpp(ms)':>10s} {'rp/cpp':>7s} {'rp_x4':>6s} {'cpp_x4':>6s} out")
         for size in sizes:
             d = WORK / f"{name}_{size}"
             d.mkdir()
             (d / "prog.rp").write_text(rescale(rp_src, size))
             (d / "prog.cpp").write_text(rescale(cpp_src, size, cpp=True))
-            p = subprocess.run([args.rpc, "prog.rp", "-O2", "-o", "rp", "--no-link-stdlib"],
+            p = subprocess.run([args.rpc, "prog.rp", f"-{args.opt}", "-o", "rp", "--no-link-stdlib"],
                                cwd=d, env=env, capture_output=True, text=True, timeout=300)
             if p.returncode != 0:
                 print(f"{name}@{size}: RP 编译失败 {p.stderr.strip()[:160]}"); continue
-            c = subprocess.run([CXX, "-O2", "-o", "cpp", "prog.cpp"], cwd=d, capture_output=True, text=True, timeout=300)
+            c = subprocess.run([CXX, f"-{args.opt}", "-o", "cpp", "prog.cpp"], cwd=d, capture_output=True, text=True, timeout=300)
             if c.returncode != 0:
                 print(f"{name}@{size}: C++ 编译失败 {c.stderr.strip()[:160]}"); continue
             tr, out_r = time_min(d / "rp", args.runs)
@@ -87,7 +88,7 @@ def main():
                 return math.log(cur / prv) / math.log(fac) if prev_size and fac > 1 and prv > 0 else float("nan")
             print(f"{size:10d} {tr*1000:10.1f} {tc*1000:10.1f} {tr/tc:7.2f} {slope(tr, prev_rp):6.2f} {slope(tc, prev_cpp):6.2f} {out_r.strip()!r}{' OK' if ok else ' MISMATCH cpp=' + repr(out_c.strip())}")
             prev_size, prev_rp, prev_cpp = size, tr, tc
-            rows.append({"case": name, "N": size, "rp_ms": round(tr * 1000, 3), "cpp_ms": round(tc * 1000, 3),
+            rows.append({"opt": args.opt, "case": name, "N": size, "rp_ms": round(tr * 1000, 3), "cpp_ms": round(tc * 1000, 3),
                          "ratio": round(tr / tc, 4), "out_ok": ok})
     with open(RESULTS, "a", encoding="utf-8") as f:
         for row in rows:

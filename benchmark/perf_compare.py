@@ -13,7 +13,7 @@ std::string 的 SSO 赋值与 operator+ 库路径与此不等价，不得用作�
 RP 侧一律用语言惯用法书写（↑/↓ 自增减、变量计数 ↑ 重复、拼接覆写临时值），箭头优先级高于
 % 与 *，故 s↑(n%7)、s↑(i*j) 须带括号（实测 s↑n%7 为 (s↑n)%7）。字符串构建用例的输出必须
 依赖每轮内容字节（ord 校验和），防止任一侧靠死分配消除空转。
-取 5 次运行最小值；工作目录 /tmp/rp-perfcompare（不入仓）；编译：rp -O2，C++ 用 clang++ -O2
+取 5 次运行最小值；工作目录 /tmp/rp-perfcompare（不入仓）；编译：rp 与 C++ 同级（默认 -O2，--opt 可改；2026-12-30 复测用 -O0 即不开启后端优化）
 （环境变量 CXX 可覆盖，找不到 clang++ 回退 g++），与 RP 同走 LLVM 工具链便于 IR 直接对照。
 
 用法: python3 benchmark/perf_compare.py [--rpc 路径] [--runs N]
@@ -262,23 +262,25 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--rpc", default=RPC_DEFAULT)
     ap.add_argument("--runs", type=int, default=5)
+    ap.add_argument("--opt", default="O2", choices=["O0","O1","O2","Os","Oz"], help="后端优化级，两侧同级（默认 O2）")
     args = ap.parse_args()
     shutil.rmtree(WORK, ignore_errors=True)
     WORK.mkdir(parents=True)
     env = dict(os.environ, RP_MODULE_CACHE=str(WORK / "rpcache"))
     env["PATH"] = "/tmp/llvmroot/usr/lib/llvm-19/bin:" + env.get("PATH", "")
     env["LD_LIBRARY_PATH"] = "/tmp/llvmroot/usr/lib/llvm-19/lib:" + env.get("LD_LIBRARY_PATH", "")
+    print(f"opt=-{args.opt}")
     print(f"{'case':18s} {'rp(ms)':>9s} {'cpp(ms)':>9s} {'variant(ms)':>12s}  rp/cpp var/rp  out")
     for name, (rp_src, cpp_src, var_src) in CASES.items():
         d = WORK / name
         d.mkdir()
         (d / "prog.rp").write_text(rp_src)
-        p = subprocess.run([args.rpc, "prog.rp", "-O2", "-o", "rp", "--no-link-stdlib"],
+        p = subprocess.run([args.rpc, "prog.rp", f"-{args.opt}", "-o", "rp", "--no-link-stdlib"],
                            cwd=d, env=env, capture_output=True, text=True, timeout=300)
         if p.returncode != 0:
             print(f"{name}: RP 编译失败: {p.stderr.strip()[:200]}"); continue
         (d / "prog.cpp").write_text(cpp_src)
-        c = subprocess.run([CXX, "-O2", "-o", "cpp", "prog.cpp"], cwd=d, capture_output=True, text=True, timeout=300)
+        c = subprocess.run([CXX, f"-{args.opt}", "-o", "cpp", "prog.cpp"], cwd=d, capture_output=True, text=True, timeout=300)
         if c.returncode != 0:
             print(f"{name}: C++ 编译失败: {c.stderr.strip()[:200]}"); continue
         tr, out_r = time_run(d / "rp", args.runs)
@@ -289,7 +291,7 @@ def main():
         same = (out_r == out_c)
         if var_src:
             (d / "prog_var.cpp").write_text(var_src)
-            subprocess.run([CXX, "-O2", "-o", "cppvar", "prog_var.cpp"], cwd=d, capture_output=True, text=True, timeout=300)
+            subprocess.run([CXX, f"-{args.opt}", "-o", "cppvar", "prog_var.cpp"], cwd=d, capture_output=True, text=True, timeout=300)
             tv, out_v = time_run(d / "cppvar", args.runs)
             if tv is None:
                 print(f"{name}: variant 运行失败 {out_v}"); continue
