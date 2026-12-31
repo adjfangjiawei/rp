@@ -6,106 +6,9 @@
 namespace rp::cli {
     namespace detail {
 
-        std::string Emitter::fastStringRepeat(const std::string& av, const std::string& cntVal, bool addOne) {
-            const std::string pa = fresh(), la = fresh(), cnt0 = fresh();
-            dynGone<void>("dyn-line-emit");
-            dynGone<void>("dyn-line-emit");
-            dynGone<void>("dyn-line-emit");
-            std::string cnt = cnt0;
-            if (addOne) {
-                cnt = fresh();
-                line(cnt + " = add i64 " + cnt0 + ", 1");
-            }
-            const std::string Lzero = freshLabel(), Lgo = freshLabel();
-            const std::string Lloop = freshLabel(), Lbody = freshLabel(), Lcopy = freshLabel(), Lnext = freshLabel();
-            const std::string Ldone = freshLabel(), Ljoin = freshLabel();
-            const std::string neg = fresh();
-            line(neg + " = icmp slt i64 " + cnt + ", 0");
-            brIf(neg, Lzero, Lgo);
-            block(Lzero);
-            const std::string vz = fresh();
-            dynGone<void>("dyn-line-emit");
-            br(Ljoin);
-            block(Lgo);
-            const std::string tot = fresh(), buf = fresh();
-            const std::string sz = fresh(), base = fresh(), bufp = fresh();
-            line(tot + " = mul i64 " + la + ", " + cnt);
-            line(sz + " = add i64 " + tot + ", 8");
-            line(base + " = call ptr @malloc(i64 " + sz + ")");
-            line("store i64 1, ptr " + base);
-            line(bufp + " = getelementptr inbounds i8, ptr " + base + ", i64 8");
-            br(Lloop);
-            block(Lloop);
-            const std::string i = fresh(), i2 = fresh(), done = fresh();
-            line(i + " = phi i64 [ 0, %" + Lgo + " ], [ " + i2 + ", %" + Lnext + " ]");
-            line(done + " = icmp eq i64 " + i + ", " + cnt);
-            brIf(done, Ldone, Lbody);
-            block(Lbody);
-            const std::string off = fresh(), dst = fresh(), la0 = fresh();
-            line(off + " = mul i64 " + i + ", " + la);
-            line(dst + " = getelementptr inbounds i8, ptr " + bufp + ", i64 " + off);
-            line(la0 + " = icmp eq i64 " + la + ", 0");
-            brIf(la0, Lnext, Lcopy);
-            block(Lcopy);
-            line("call ptr @memcpy(ptr " + dst + ", ptr " + pa + ", i64 " + la + ")");
-            br(Lnext);
-            block(Lnext);
-            line(i2 + " = add i64 " + i + ", 1");
-            br(Lloop);
-            block(Ldone);
-            const std::string v0 = fresh(), v1 = fresh(), v2 = fresh();
-            dynGone<void>("dyn-line-emit");
-            dynGone<void>("dyn-line-emit");
-            const std::string v1b = fresh();
-            dynGone<void>("dyn-line-emit");
-            dynGone<void>("dyn-line-emit");
-            br(Ljoin);
-            block(Ljoin);
-            const std::string res = fresh();
-            dynGone<void>("dyn-line-emit");
-            freshStr.insert(res);
-            return res;
-        }
-
-        std::string Emitter::fastStringSelfRepeat(const std::string& av) {
-            const std::string pa = fresh(), len = fresh(), is0 = fresh();
-            const std::string Lspace = freshLabel(), Lgo = freshLabel(), Ljoin = freshLabel();
-            dynGone<void>("dyn-line-emit");
-            dynGone<void>("dyn-line-emit");
-            line(is0 + " = icmp eq i64 " + len + ", 0");
-            brIf(is0, Lspace, Lgo);
-            block(Lspace);
-            const std::string sp = fresh(), s0 = fresh(), s1 = fresh(), s2 = fresh();
-            dynGone<void>("dyn-line-emit");  // 空格常量已按用户裁定删除；本函数为已删字符串重复旧径，命中即崩溃
-            dynGone<void>("dyn-line-emit");
-            dynGone<void>("dyn-line-emit");
-            dynGone<void>("dyn-line-emit");
-            br(Ljoin);
-            block(Lgo);
-            const std::string buf = fresh(), tot = fresh(), dst = fresh();
-            const std::string v0 = fresh(), v1 = fresh(), v2 = fresh();
-            line(tot + " = mul i64 " + len + ", 2");
-            const std::string sz = fresh(), base = fresh(), bufp = fresh();
-            line(sz + " = add i64 " + tot + ", 8");
-            line(base + " = call ptr @malloc(i64 " + sz + ")");
-            line("store i64 1, ptr " + base);
-            line(bufp + " = getelementptr inbounds i8, ptr " + base + ", i64 8");
-            line("call ptr @memcpy(ptr " + bufp + ", ptr " + pa + ", i64 " + len + ")");
-            line(dst + " = getelementptr inbounds i8, ptr " + bufp + ", i64 " + len);
-            line("call ptr @memcpy(ptr " + dst + ", ptr " + pa + ", i64 " + len + ")");
-            dynGone<void>("dyn-line-emit");
-            dynGone<void>("dyn-line-emit");
-            const std::string v1b = fresh();
-            dynGone<void>("dyn-line-emit");
-            dynGone<void>("dyn-line-emit");
-            br(Ljoin);
-            block(Ljoin);
-            const std::string res = fresh();
-            dynGone<void>("dyn-line-emit");
-            freshStr.insert(res);
-            return res;
-        }
-
+        // 已删路径（不得恢复）：字符串重复运行时发射旧链（fastStringRepeat/fastStringSelfRepeat，
+        // malloc + 整串 memcpy 循环拼串）已整链删除，定义不复活；重复形态命中点一律走 dynGone 崩溃桩。
+        // 仅存的重复相关代码为编译期已知文本/长度分析（constStringOfExpr/KnownState，非发射路径）。
         int Emitter::shiftBase(int exprIdx) const {
             if (exprIdx < 0 || exprIdx >= (int)pf->exprs.size()) return 10;
             int result = -1;
@@ -149,24 +52,6 @@ namespace rp::cli {
                 const std::string la = measureStrLen(e.a), lb = measureStrLen(e.b);
                 r = fresh();
                 line(r + " = add i64 " + la + ", " + lb);
-            } else if (isStrArrow(idx) && e.b >= 0 && isStringTypeSet(e.a) && isInt64TypeSet(e.b)) {
-                const std::string la = measureStrLen(e.a);
-                const std::string bv = emitValue(e.b);
-                const std::string cnt0 = fresh(), cnt = fresh(), neg = fresh(), eff = fresh();
-                dynGone<void>("dyn-line-emit");
-                line(cnt + " = add i64 " + cnt0 + ", 1");
-                line(neg + " = icmp slt i64 " + cnt + ", 0");
-                line(eff + " = select i1 " + neg + ", i64 0, i64 " + cnt);
-                repCntOf[idx] = eff;
-                r = fresh();
-                line(r + " = mul i64 " + la + ", " + eff);
-            } else if (isStrArrow(idx) && e.b < 0 && isStringTypeSet(e.a)) {
-                const std::string la = measureStrLen(e.a);
-                const std::string is0 = fresh(), two = fresh();
-                line(is0 + " = icmp eq i64 " + la + ", 0");
-                line(two + " = mul i64 " + la + ", 2");
-                r = fresh();
-                line(r + " = select i1 " + is0 + ", i64 1, i64 " + two);
             } else {
                 const std::string v = emitValue(idx);
                 leafValOf[idx] = v;
@@ -457,72 +342,9 @@ namespace rp::cli {
             return r;
         }
 
-        Emitter::TVal Emitter::repeatStrT(const TVal& a, const std::string& cnt, int ea, bool plusOne) {
-            std::string p, len, k;
-            if (!strFieldsOf(a, ea, p, len, k)) return TVal{};
-            std::string c = cnt;
-            if (plusOne) {
-                c = fresh();
-                line(c + " = add i64 " + cnt + ", 1");
-            }
-            const std::string neg = fresh(), tot = fresh(), sz = fresh(), base = fresh(), bufp = fresh();
-            const std::string Lzero = freshLabel(), Lgo = freshLabel();
-            line(neg + " = icmp slt i64 " + c + ", 0");
-            brIf(neg, Lzero, Lgo);
-            block(Lzero);
-            TVal vz = makeStrFromParts("null", "0", 0);
-            const std::string predZero = curBlock;
-            const std::string Ldone0 = freshLabel();
-            br(Ldone0);
-            block(Lgo);
-            line(tot + " = mul i64 " + len + ", " + c);
-            line(sz + " = add i64 " + tot + ", 9");  // +8 堆头 + 末尾 \0（长度由运行期计数决定时才有）
-            line(base + " = call ptr @malloc(i64 " + sz + ")");
-            line("store i64 1, ptr " + base);
-            line(bufp + " = getelementptr inbounds i8, ptr " + base + ", i64 8");
-            // 倍增拷贝：先放一份源串，再整段自拷贝翻倍至满（与旧直写目标缓冲同一总量级）
-            const std::string Lfirst = freshLabel(), Lloop = freshLabel(), Lbody = freshLabel(), Lnext = freshLabel(), Ldone = freshLabel();
-            const std::string zl = fresh();
-            line(zl + " = icmp eq i64 " + len + ", 0");
-            brIf(zl, Ldone, Lfirst);
-            block(Lfirst);
-            line("call ptr @memcpy(ptr " + bufp + ", ptr " + p + ", i64 " + len + ")");
-            const std::string predFirst = curBlock;
-            br(Lloop);
-            block(Lloop);
-            const std::string cur = fresh(), cur2 = fresh(), more = fresh();
-            line(cur + " = phi i64 [ " + len + ", %" + predFirst + " ], [ " + cur2 + ", %" + Lnext + " ]");
-            line(more + " = icmp ult i64 " + cur + ", " + tot);
-            brIf(more, Lbody, Ldone);
-            block(Lbody);
-            const std::string rem = fresh(), chunk = fresh(), clt = fresh(), dst = fresh();
-            line(rem + " = sub i64 " + tot + ", " + cur);
-            line(clt + " = icmp ult i64 " + cur + ", " + rem);
-            line(chunk + " = select i1 " + clt + ", i64 " + cur + ", i64 " + rem);
-            line(dst + " = getelementptr inbounds i8, ptr " + bufp + ", i64 " + cur);
-            line("call ptr @memcpy(ptr " + dst + ", ptr " + bufp + ", i64 " + chunk + ")");
-            br(Lnext);
-            block(Lnext);
-            line(cur2 + " = add i64 " + cur + ", " + chunk);
-            br(Lloop);
-            block(Ldone);
-            { const std::string zp = fresh(); line(zp + " = getelementptr inbounds i8, ptr " + bufp + ", i64 " + tot); line("store i8 0, ptr " + zp); }
-            TVal vd = makeStrFromParts(bufp, tot, 1);
-            freshTypedStr.insert(vd.v);
-            const std::string predDone = curBlock;
-            br(Ldone0);
-            block(Ldone0);
-            const std::string res = fresh();
-            line(res + " = phi %rp.Str [ " + vz.v + ", %" + predZero + " ], [ " + vd.v + ", %" + predDone + " ]");
-            const std::string lenRes = fresh();
-            line(lenRes + " = phi i64 [ 0, %" + predZero + " ], [ " + tot + ", %" + predDone + " ]");
-            decrefFreshStrOperand(a, p, k);
-            TVal out = makeNativeT(infoForType("string"), res);
-            out.lenVal = lenRes;
-            freshTypedStr.insert(out.v);
-            return out;
-        }
-
+        // 已删路径（不得恢复）：typed 字符串重复发射旧链（repeatStrT，malloc 倍增 memcpy 循环 +
+        // %rp.Str phi 拼串 + 写回格）已整链删除，定义不复活；重复值形态命中点一律走 dynGone 崩溃桩。
+        // print 的编译期已知重复直打见 CodegenStmt PrintStmt P11 拦截，不经本路径。
         bool Emitter::constIntOf(int ix, long long& out) {
             if (ix < 0 || ix >= (int)pf->exprs.size()) return false;
             const Expr& e = pf->exprs[(size_t)ix];

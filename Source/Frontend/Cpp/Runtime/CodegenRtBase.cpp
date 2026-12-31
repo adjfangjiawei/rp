@@ -1,4 +1,4 @@
-// 运行时辅助 IR 分片（基础声明、私有字符串常量与字符串基础函数（mknone/concat/repeat/cstr/estimate/typename/tetr/logt/invtetr））：与 CodegenRuntime.cpp 其余分片拼接为完整 rp.rt.* 文本。
+// 运行时辅助 IR 分片（基础声明与私有字符串常量）：与 CodegenRuntime.cpp 其余分片拼接为完整 rp.rt.* 文本。
 #include "Codegen.h"
 
 namespace rp::cli {

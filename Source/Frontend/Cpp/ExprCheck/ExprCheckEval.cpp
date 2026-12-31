@@ -73,7 +73,7 @@ namespace rp::modules {
                 if (ch != 'u' || k != 1) return std::nullopt;  // 字符串只有单 ↑ 合法（检查期已保证）
                 if (e.b < 0) {
                     if (seqLenOf(*cur) == 0) {
-                        // 自重复空串成一个空格（emitArrowSeg/fastStringSelfRepeat 定版语义）
+                        // 自重复空串成一个空格（语言篇自重复定版语义；其运行时发射旧链已整链删除）
                         KnownSeq ks;
                         ks.lo = 0;
                         ks.hi = 0;

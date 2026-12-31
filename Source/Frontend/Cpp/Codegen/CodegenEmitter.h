@@ -648,11 +648,11 @@ namespace rp::cli {
             bool isBoolTypeSet(int idx) const;
             // rt.cmp 的 ord 口径（-1/0/1）落比较码：0 等 1 不等 2 小于 3 大于 4 小于等于 5 大于等于
             std::string cmpFromOrd(int code, const std::string& ord);
-            // string 单成员相加内联：malloc(总长)+两次 memcpy 打包（tag=5），与 rt.concat 本体一致，
+            // 字符串单成员相加内联：malloc(总长)+两次 memcpy 打包（tag=5），
             // 免经 rt.binop 分发的调用；空串守卫逐字对齐 rt.concat（长度 0 不 memcpy）。
             std::string fastStringConcat(const std::string& av, const std::string& bv);
             // 字面量字符串折叠：左操作数/操作数全为字符串字面量（或整数计数字面量）时，
-            // 结果在编译期建成只读常量，与 rt.concat/rt.repeat 的运行时结果逐字节一致。
+            // 结果在编译期建成只读常量，与语言拼接/重复语义逐字节一致。
             // 长度上限防编译期爆炸；超限回退运行时路径（不改变语义）。
             static constexpr size_t kFoldStrMax = 1u << 20;
             bool literalStringOf(int idx, std::string& out) const;
@@ -661,14 +661,9 @@ namespace rp::cli {
             // 编译期常量整数求值（当前文件）：字面量，或 constIntByKey 中唯一字面量赋值且无写回的格/槽名。
             bool constIntOfExpr(int idx, long long& out);
             // 编译期已知内容求值（当前文件）：字面量、拼接、单 ↑ 重复/追加、自重复。
-            // 语义与 emitArrowSeg 折叠路径逐字一致（↑ 接整数再追加 cnt 份、接字符串拼接、
+            // 语义与语言篇 ↑ 定版逐字一致（↑ 接整数再追加 cnt 份、接字符串拼接、
             // 无右操作数自重复一份、空串自重复成一个空格）。
             bool constStringOfExpr(int idx, std::string& out);
-            // 静态 string 重复内联：与 rt.repeat 本体一致（cnt<0 得空串）。
-            // 省 rt.binop 标签分派与一层调用；addOne 为箭头 ↑ 语义（原串保留再追加 cnt 份）。
-            std::string fastStringRepeat(const std::string& av, const std::string& cntVal, bool addOne);
-            // 无右操作数 ↑ 的字符串自重复：空串成一个空格（02 篇），其余两份直写。
-            std::string fastStringSelfRepeat(const std::string& av);
             // float-64 单成员内联：字段 3 (double) 直接 fadd/fsub/fmul/fdiv 打包（tag=4）;
             // IEEE 语义与 rt.binop 浮点分支一致（除零得 inf/nan、溢出得 inf、-0.0 保留）。
             // 静态单成员 int-64 直算（02 篇：溢出静默、类型不升；实现原则三/九：运行期零检查、
@@ -684,14 +679,15 @@ namespace rp::cli {
             std::string idxRaw(const std::string& idxVal);
             // 表达式子树是否读到 ptr 所在变量（直写时源先于目标扩容/递减求值，读到目标则放弃直写走通用路径）
             bool exprReadsPtr(int idx, const std::string& ptr);
-            // 递归直写：先量出总长（叶子操作数只发射一次并缓存 SSA 值），按总长扩容目标存储，
-            // 再把表达式的每个源段直接写入目标存储对应偏移——嵌套拼接/重复/自重复都不产生
-            // 中间堆缓冲。叶子为普通表达式（变量、字面量、调用结果等），经 emitValue 取值。
-            std::unordered_map<int, std::string> leafValOf, lenOfCache, repCntOf;
+            // 递归直写（拼接形态）：先量出总长（叶子操作数只发射一次并缓存 SSA 值），按总长扩容目标存储，
+            // 再把表达式的每个源段直接写入目标存储对应偏移——嵌套拼接不产生中间堆缓冲。
+            // 重复形态直写分支已随重复发射旧链整链删除（命中走 dynGone），不得恢复。
+            // 叶子为普通表达式（变量、字面量、调用结果等），经 emitValue 取值。
+            std::unordered_map<int, std::string> leafValOf, lenOfCache;
             bool isStrAdd(int idx) const;
             bool isStrArrow(int idx) const;
             std::string measureStrLen(int idx);
-            // 写入是否全为常量字节存储（字面量叶子<=32B 的整宽写，重复/拼接/自重复递归组合）：
+            // 写入是否全为常量字节存储（字面量叶子<=32B 的整宽写，拼接递归组合）：
             // 叶子值已在量长阶段缓存为 SSA，二次直写不重复求值（调用与变量读只在量长阶段发生一次）。
             bool writeInlineOnly(int idx) const;
             void writeStrInto(int idx, const std::string& buf, const std::string& off);
@@ -712,7 +708,6 @@ namespace rp::cli {
             void decrefFreshStrOperand(const TVal& t, const std::string& p, const std::string& /*knd*/);
             TVal concatStrT(const TVal& a, const TVal& b, int ea, int eb);
             TVal concatBytesT(const TVal& a, const TVal& b, int ea, int eb);
-            TVal repeatStrT(const TVal& a, const std::string& cnt, int ea, bool plusOne);
             bool constIntOf(int ix, long long& out);
             void writebackT(const Expr& e, const TVal& v);
             void clearLoopCarriedFacts(int begin, int end);
@@ -728,7 +723,6 @@ namespace rp::cli {
             std::string emitValue(int idx);
             std::string emitBinary(const Expr& e);
             std::string emitCompare(const Expr& e);
-            std::string emitArrowSeg(int idx);
             std::string addrOfArg(int idx);
             std::string emitForeignDefault(int targetFile, int exprIdx);
             // ---- 调用原生层：单类型签名走原生参数/输出传递，其余回退动态 ABI ----

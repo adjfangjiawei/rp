@@ -48,8 +48,6 @@ namespace rp::cli {
                                       !(ca == TKind::Float && cb == TKind::Float);
             const bool strConcat = op == BinOp::Add && ta == "string" && tb == "string" && tr == "string";
             const bool bytesConcat = op == BinOp::Add && ta == "bytes" && tb == "bytes" && tr == "bytes";
-            const bool strRepeatAdd = op == BinOp::Add && ta == "string" && cb == TKind::Int && tr == "string";
-            const bool strRepeatMul = op == BinOp::Mul && ta == "string" && cb == TKind::Int && tr == "string";
             const bool appendStr = op == BinOp::Append && ta == "string" && tb == "string" && tr == "string";
             const bool appendBytes = op == BinOp::Append && ta == "bytes" && tb == "bytes" && tr == "bytes";
             const bool intPow = op == BinOp::Pow && ca == TKind::Int && cb == TKind::Int && cr == TKind::Int &&
@@ -57,8 +55,8 @@ namespace rp::cli {
             const bool shiftConst = (op == BinOp::ShiftL || op == BinOp::ShiftR) && ca == TKind::Int && cb == TKind::Int &&
                                     cr == TKind::Int && isPlainNativeType(tr) && isPlainNativeType(ta) &&
                                     constIntOf(e.b, constK) && constK >= 0 && constK <= 18;
-            if (!intArith && !floatArith && !divRealMixed && !strConcat && !bytesConcat && !strRepeatAdd &&
-                !strRepeatMul && !appendStr && !appendBytes && !intPow && !shiftConst)
+            if (!intArith && !floatArith && !divRealMixed && !strConcat && !bytesConcat &&
+                !appendStr && !appendBytes && !intPow && !shiftConst)
                 return dynGone<TVal>("makeDynT");
             TVal lt = e.a >= 0 ? emitValueT(e.a) : makeNoneT();
             TVal rt2 = e.b >= 0 ? emitValueT(e.b) : makeNoneT();
@@ -133,13 +131,7 @@ namespace rp::cli {
                 if (appendBytes) writebackT(e, r);
                 return r;
             }
-            if (strRepeatAdd || strRepeatMul) {
-                const std::string cnt = int64OfT(rt2, e.b);
-                if (cnt.empty()) return packFallback(op == BinOp::Add ? 0 : 2);
-                TVal r = repeatStrT(lt, cnt, e.a, strRepeatAdd);
-                if (r.isDyn()) return packFallback(op == BinOp::Add ? 0 : 2);
-                return r;
-            }
+            // 字符串接整数的重复值形态已随旧链删除：上方守卫无其条目，命中即 dynGone(makeDynT) 崩溃桩
             return dynGone<TVal>("makeDynT");
         }
 
@@ -474,22 +466,14 @@ namespace rp::cli {
                             }
                         }
                     }
-                    // 单 ↑ 字符串形态原生化：接整数=重复（cnt+1 份）、接字符串=拼接；
-                    // 左值为可写回名称时写回（同旧 emitArrowSeg 口径），其余形态回退旧路径。
+                    // 单 ↑ 字符串拼接形态原生化：接字符串=拼接，左值为可写回名称时写回；
+                    // 接整数的重复值形态旧发射链已整链删除、走崩溃桩（print 编译期已知重复直打见 PrintStmt P11 拦截）。
                     if (e.arrowRun == "\xE2\x86\x91" && e.a >= 0 && e.b >= 0 && singleTypeOf(idx) == "string") {
                         const std::string ta = singleTypeOf(e.a), tb = singleTypeOf(e.b);
                         const Expr& le = pf->exprs[(size_t)e.a];
                         if (le.kind != ExprKind::Index) {
                             const bool wb = le.kind == ExprKind::Name || le.kind == ExprKind::DotIndex;
-                            if (ta == "string" && parseTypeName(tb).kind == TKind::Int) {
-                                TVal lt = emitValueT(e.a);
-                                TVal rt2 = emitValueT(e.b);
-                                const std::string cnt = int64OfT(rt2, e.b);
-                                if (!cnt.empty()) {
-                                    TVal r = repeatStrT(lt, cnt, e.a, true);
-                                    if (!r.isDyn()) { if (wb) writebackT(e, r); return r; }
-                                }
-                            } else if (ta == "string" && tb == "string") {
+                            if (ta == "string" && tb == "string") {
                                 TVal lt = emitValueT(e.a);
                                 TVal rt2 = emitValueT(e.b);
                                 TVal r = concatStrT(lt, rt2, e.a, e.b);
@@ -656,7 +640,7 @@ namespace rp::cli {
 
         std::string Emitter::emitBinary(const Expr& e) {
             const BinOp op = (BinOp)e.op;
-            // 字面量串拼接/重复在编译期折叠成只读常量（负计数得空串，与 rt.repeat 一致）。
+            // 字面量串拼接/编译期已知重复在编译期折叠成只读常量（负计数得空串，语言语义一致）。
             if (op == BinOp::Add) {
                 std::string la, rb;
                 if (literalStringOf(e.a, la) && literalStringOf(e.b, rb) && la.size() + rb.size() <= kFoldStrMax)
@@ -692,7 +676,7 @@ namespace rp::cli {
             const bool fastString = e.b >= 0 && isStringTypeSet(e.a) && isStringTypeSet(e.b);
             const bool fastStringInt = e.b >= 0 && isStringTypeSet(e.a) && isInt64TypeSet(e.b);
             switch (op) {
-                case BinOp::Add: return fastInt ? dynGone<std::string>("fastIntBinop") : fastFloat ? dynGone<std::string>("fastFloatBinop") : fastString ? fastStringConcat(av, bv) : fastStringInt ? fastStringRepeat(av, bv, true) : binopCall(0, av, bv);
+                case BinOp::Add: return fastInt ? dynGone<std::string>("fastIntBinop") : fastFloat ? dynGone<std::string>("fastFloatBinop") : fastString ? fastStringConcat(av, bv) : fastStringInt ? dynGone<std::string>("repeatStrT") : binopCall(0, av, bv);
                 case BinOp::Sub: return fastInt ? dynGone<std::string>("fastIntBinop") : fastFloat ? dynGone<std::string>("fastFloatBinop") : binopCall(1, av, bv);
                 case BinOp::Mul: return fastInt ? dynGone<std::string>("fastIntBinop") : fastFloat ? dynGone<std::string>("fastFloatBinop") : binopCall(2, av, bv);
                 case BinOp::DivInt: return fastInt ? dynGone<std::string>("fastIntBinop") : binopCall(3, av, bv);

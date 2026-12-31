@@ -244,9 +244,6 @@ namespace rp::cli {
             if (isStrAdd(idx)) return writeInlineOnly(e.a) && writeInlineOnly(e.b);
             if (isStrArrow(idx) && e.b >= 0 && isStringTypeSet(e.a) && isStringTypeSet(e.b))
                 return writeInlineOnly(e.a) && writeInlineOnly(e.b);
-            if (isStrArrow(idx) && e.b >= 0 && isStringTypeSet(e.a) && isInt64TypeSet(e.b))
-                return writeInlineOnly(e.a);
-            if (isStrArrow(idx) && e.b < 0 && isStringTypeSet(e.a)) return writeInlineOnly(e.a);
             return false;
         }
 
@@ -258,66 +255,6 @@ namespace rp::cli {
                 const std::string off2 = fresh();
                 line(off2 + " = add i64 " + off + ", " + la);
                 writeStrInto(e.b, buf, off2);
-                return;
-            }
-            if (isStrArrow(idx) && e.b >= 0 && isStringTypeSet(e.a) && isInt64TypeSet(e.b)) {
-                const std::string la = lenOfCache[e.a], cnt = repCntOf[idx];
-                const std::string la0 = fresh();
-                const std::string Lloop = freshLabel(), Lbody = freshLabel(), Lnext = freshLabel(), Ldone = freshLabel();
-                line(la0 + " = icmp eq i64 " + la + ", 0");
-                brIf(la0, Ldone, Lloop);
-                const std::string entryPred = curBlock;
-                block(Lloop);
-                const size_t phiPos = ir.size();
-                const std::string iPh = fresh();
-                const std::string phiLine = iPh + " = phi i64 [ 0, %" + entryPred + " ], [ 0, %PHNEXT ]\n";
-                ir += "  " + phiLine;
-                const std::string i = iPh, i2 = fresh(), done = fresh();
-                line(done + " = icmp eq i64 " + i + ", " + cnt);
-                brIf(done, Ldone, Lbody);
-                block(Lbody);
-                const std::string rel = fresh(), dstOff = fresh();
-                line(rel + " = mul i64 " + i + ", " + la);
-                line(dstOff + " = add i64 " + off + ", " + rel);
-                writeStrInto(e.a, buf, dstOff);
-                br(Lnext);
-                block(Lnext);
-                line(i2 + " = add i64 " + i + ", 1");
-                br(Lloop);
-                const std::string realPhi = iPh + " = phi i64 [ 0, %" + entryPred + " ], [ " + i2 + ", %" + Lnext + " ]\n";
-                // phi 前驱须为实际跳转块：第二前驱为 Lnext 块（其内 br 回循环）；先占位发射后回填
-                ir.replace(phiPos + 2, phiLine.size(), realPhi);
-                block(Ldone);
-                return;
-            }
-            if (isStrArrow(idx) && e.b < 0 && isStringTypeSet(e.a)) {
-                const std::string la = lenOfCache[e.a];
-                const std::string is0 = fresh();
-                const std::string Lspace = freshLabel(), Lgo = freshLabel(), Ljoin = freshLabel();
-                line(is0 + " = icmp eq i64 " + la + ", 0");
-                brIf(is0, Lspace, Lgo);
-                block(Lspace);
-                const std::string sp = fresh();
-                line(sp + " = getelementptr inbounds i8, ptr " + buf + ", i64 " + off);
-                line("store i8 32, ptr " + sp);
-                br(Ljoin);
-                block(Lgo);
-                writeStrInto(e.a, buf, off);
-                const std::string offLa = fresh();
-                line(offLa + " = add i64 " + off + ", " + la);
-                if (writeInlineOnly(e.a)) {
-                    // 操作数写入全为常量字节存储：第二份同样直写（叶子 SSA 已缓存，不重复求值），
-                    // 免运行时长 memmove 调用；字节序列与补拷第一份逐字一致。
-                    writeStrInto(e.a, buf, offLa);
-                } else {
-                    const std::string dstp = fresh();
-                    line(dstp + " = getelementptr inbounds i8, ptr " + buf + ", i64 " + offLa);
-                    const std::string srcOff = fresh();
-                    line(srcOff + " = getelementptr inbounds i8, ptr " + buf + ", i64 " + off);
-                    line("call ptr @memmove(ptr " + dstp + ", ptr " + srcOff + ", i64 " + la + ")");
-                }
-                br(Ljoin);
-                block(Ljoin);
                 return;
             }
             {   // 字面量源段：编译期已知字节直接整宽存入目标存储（<=32B），
@@ -368,14 +305,20 @@ namespace rp::cli {
             block(LmvEnd);
         }
 
-        // 定长内联格的拼接/重复直写：结果直接写进格内存储，不生成临时堆/arena 缓冲
+        // 定长内联格的拼接直写：结果直接写进格内存储，不生成临时堆/arena 缓冲（重复形态已整链删除）
         bool Emitter::tryDestStringInline(int rhs, const std::string& dst, const CellInfo& info) {
             if (rhs < 0 || rhs >= (int)pf->exprs.size()) return false;
             if (!(isStrAdd(rhs) || isStrArrow(rhs))) return false;
+            if (isStrArrow(rhs)) {
+                // 重复形态（接整数计数/无右自重复）直写旧链已整链删除，命中即崩溃桩（永不恢复）
+                const Expr& ae0 = pf->exprs[(size_t)rhs];
+                if (!(ae0.b >= 0 && isStringTypeSet(ae0.a) && isStringTypeSet(ae0.b)))
+                    return dynGone<bool>("repeatStrT");
+            }
             const Expr& e = pf->exprs[(size_t)rhs];
             if (exprReadsPtr(e.a, dst) || (e.b >= 0 && exprReadsPtr(e.b, dst))) return false;
             const std::string nn = std::to_string(info.inlineLen);
-            leafValOf.clear(); lenOfCache.clear(); repCntOf.clear();
+            leafValOf.clear(); lenOfCache.clear();
             const std::string tot = measureStrLen(rhs);
             const std::string buf = fresh();
             line(buf + " = getelementptr inbounds [" + nn + " x i8], ptr " + dst + ", i64 0, i64 0");
