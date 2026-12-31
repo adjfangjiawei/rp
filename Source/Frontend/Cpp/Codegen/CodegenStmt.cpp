@@ -392,6 +392,20 @@ namespace rp::cli {
                     if (s.expr >= 0) (void)emitValueT(s.expr);
                     return;
                 case StmtKind::PrintStmt: {
+                    // typed print(P12 直写追加目标): 内容已在运行时循环内逐位直写输出缓冲区、目标串不物化；
+                    // 此处仅补标准换行与保序 fflush（零新增存储）
+                    if (s.expr >= 0 && s.expr < (int)pf->exprs.size()) {
+                        const Expr& spe = pf->exprs[(size_t)s.expr];
+                        if (spe.kind == ExprKind::Name) {
+                            const std::string sptr = addrOfName(spe);
+                            if (!sptr.empty() && sptr[0] == '@' &&
+                                streamedAppendSyms.count(stripCopySuffix(sptr.substr(1)))) {
+                                line(fresh() + " = call i32 @putchar(i32 10)");
+                                line(fresh() + " = call i32 @fflush(ptr null)");
+                                return;
+                            }
+                        }
+                    }
                     // typed print(常量字符串 ↑ 整数字面量重复): 基文本编译期已知时，同一池指针
                     // 连写 count+1 份直达输出（↑n 为原文 1 份 + 重复 n 次，共 n+1 份），随后标准换行；
                     // 零堆/栈/静态、无运行时重复循环与中间拷贝（P11）
@@ -865,6 +879,167 @@ namespace rp::cli {
             }
             const bool isRange = s.rangeEnds.size() >= 2 && !s.rangeDirs.empty();
             if (!isRange) {
+                // P12 静态分析门：计数器字面量初值 + 每轮恰减 1 + 条件前置 >0 → 趟数编译期可算；
+                // 每轮向目标追加恰 1 位数字 → 编译期按不可变拼接执行的拷贝量 ≈ 趟数²/2。超过模拟执行
+                // 预算即静态判定"该循环根本不可能被编译器执行完"：不在编译期展开/模拟，改发运行时循环
+                // （计数器在格内递减、每轮数字直写输出缓冲区、目标串不物化），循环后唯一 print 只补换行。
+                // 任一形态不合或未超预算一律走下方原路径（不顺带改动其它循环）。
+                {
+                    int wi = -1;
+                    for (int si2 = 0; si2 < (int)pf->stmts.size(); ++si2)
+                        if (&pf->stmts[(size_t)si2] == &s) { wi = si2; break; }
+                    const Expr* condE = (s.cond >= 0 && s.cond < (int)pf->exprs.size()) ? &pf->exprs[(size_t)s.cond] : nullptr;
+                    if (wi >= 0 && condE && condE->kind == ExprKind::Compare && condE->args.size() == 2 &&
+                        condE->ops.size() == 1 && condE->ops[0] == (uint8_t)CmpOp::Gt &&
+                        s.thenBegin >= 0 && (s.thenEnd - s.thenBegin == 1 || s.thenEnd - s.thenBegin == 2)) {
+                        const Expr& nNameE = pf->exprs[(size_t)condE->args[0]];
+                        const Expr& zeroE = pf->exprs[(size_t)condE->args[1]];
+                        // 体内恰两动作：或两条 ExprStmt，或解析合并的一条 ArrowChain 语句（args 即两段）
+                        const Expr* decE = nullptr;
+                        const Expr* appE = nullptr;
+                        if (s.thenEnd - s.thenBegin == 2) {
+                            const Stmt& b0 = pf->stmts[(size_t)s.thenBegin];
+                            const Stmt& b1 = pf->stmts[(size_t)s.thenBegin + 1];
+                            if (b0.kind == StmtKind::ExprStmt && b0.expr >= 0 && b0.expr < (int)pf->exprs.size())
+                                decE = &pf->exprs[(size_t)b0.expr];
+                            if (b1.kind == StmtKind::ExprStmt && b1.expr >= 0 && b1.expr < (int)pf->exprs.size())
+                                appE = &pf->exprs[(size_t)b1.expr];
+                        } else {
+                            const Stmt& b0 = pf->stmts[(size_t)s.thenBegin];
+                            if (b0.kind == StmtKind::ExprStmt && b0.expr >= 0 && b0.expr < (int)pf->exprs.size()) {
+                                const Expr& be0 = pf->exprs[(size_t)b0.expr];
+                                if (be0.kind == ExprKind::ArrowChain && be0.args.size() == 2 &&
+                                    be0.args[0] >= 0 && be0.args[1] >= 0 &&
+                                    be0.args[0] < (int)pf->exprs.size() && be0.args[1] < (int)pf->exprs.size()) {
+                                    decE = &pf->exprs[(size_t)be0.args[0]];
+                                    appE = &pf->exprs[(size_t)be0.args[1]];
+                                }
+                            }
+                        }
+                        bool shapeOk = nNameE.kind == ExprKind::Name && !nNameE.parts.empty() &&
+                            zeroE.kind == ExprKind::Literal && zeroE.basicKind == BasicKind::Int && zeroE.intText == "0" &&
+                            decE && decE->kind == ExprKind::ArrowSeg && decE->arrowRun == "\xE2\x86\x93" && decE->a >= 0 &&
+                            (decE->b < 0 || (decE->b < (int)pf->exprs.size() &&
+                                             pf->exprs[(size_t)decE->b].kind == ExprKind::Literal &&
+                                             pf->exprs[(size_t)decE->b].basicKind == BasicKind::Int &&
+                                             pf->exprs[(size_t)decE->b].intText == "1")) &&
+                            appE && appE->kind == ExprKind::ArrowSeg && appE->arrowRun == "\xE2\x86\x91" && appE->a >= 0 && appE->b >= 0 &&
+                            appE->b < (int)pf->exprs.size();
+                        const Expr* modE = nullptr;
+                        const Expr* sNameE = nullptr;
+                        long long modLit = -1;
+                        if (shapeOk) {
+                            modE = &pf->exprs[(size_t)appE->b];
+                            sNameE = &pf->exprs[(size_t)appE->a];
+                            const Expr& mLet = pf->exprs[(size_t)modE->b];
+                            const Expr& mLan = pf->exprs[(size_t)modE->a];
+                            if (modE->kind == ExprKind::Binary && (BinOp)modE->op == BinOp::Mod &&
+                                modE->a >= 0 && modE->b >= 0 && sNameE->kind == ExprKind::Name && !sNameE->parts.empty() &&
+                                mLet.kind == ExprKind::Literal && mLet.basicKind == BasicKind::Int &&
+                                mLan.kind == ExprKind::Name) {
+                                try { modLit = std::stoll(mLet.intText); } catch (...) { modLit = -1; }
+                            }
+                            shapeOk = modLit >= 1 && modLit <= 10;
+                        }
+                        if (shapeOk) {
+                            const auto sameVar = [](const Expr& x, const Expr& y) {
+                                return x.kind == ExprKind::Name && y.kind == ExprKind::Name &&
+                                    x.bindKind == y.bindKind && x.bindParam == y.bindParam &&
+                                    x.bindOwnerFunc == y.bindOwnerFunc && x.bindCellName == y.bindCellName;
+                            };
+                            // n 只许出现在条件/递减/取模三处；s 只许出现在追加目标/末尾 print 两处
+                            int nOcc = 0, sOcc = 0;
+                            for (const Expr& ex : pf->exprs) {
+                                if (sameVar(ex, nNameE)) ++nOcc;
+                                if (sameVar(ex, *sNameE)) ++sOcc;
+                            }
+                            shapeOk = sameVar(pf->exprs[(size_t)decE->a], nNameE) &&
+                                sameVar(pf->exprs[(size_t)modE->a], nNameE) &&
+                                !sameVar(*sNameE, nNameE) && nOcc == 3 && sOcc == 2;
+                            if (shapeOk) {
+                                // 紧随循环之后须恰为 print s（直写内容只在此处收尾）
+                                const int afterIdx = rp::modules::stmtSpanEnd(pf->stmts, wi);
+                                if (afterIdx >= (int)pf->stmts.size()) shapeOk = false;
+                                else {
+                                    const Stmt& pst = pf->stmts[(size_t)afterIdx];
+                                    shapeOk = pst.kind == StmtKind::PrintStmt && pst.expr >= 0 &&
+                                        pst.expr < (int)pf->exprs.size() &&
+                                        sameVar(pf->exprs[(size_t)pst.expr], *sNameE);
+                                }
+                            }
+                        }
+                        __int128 tripCount = -1;
+                        if (shapeOk) {
+                            // 初值字面量：循环前唯一的基本整数 VarDeclStmt 赋值（n>0 为趟数下界来源，s 初值须 0=空串）
+                            // 初值字面量在变量登记表（顶层初始化不进 stmts 表）；唯一基本整数登记才算数
+                            const auto findInit = [&](const std::string& nm, std::string& txt) {
+                                int found = 0;
+                                for (const VarStmt& vr : pf->variables) {
+                                    if (vr.valueKind == VarValueKind::BasicLit && vr.basicKind == BasicKind::Int && vr.name == nm) { ++found; txt = vr.intText; }
+                                }
+                                return found == 1;
+                            };
+                            std::string nTxt, sTxt;
+                            const auto parse128 = [](const std::string& t, __int128& out) {
+                                out = 0; bool neg = false; size_t i0 = 0;
+                                if (!t.empty() && t[0] == '-') { neg = true; i0 = 1; }
+                                if (i0 >= t.size()) return false;
+                                for (size_t qi = i0; qi < t.size(); ++qi) {
+                                    if (t[qi] < '0' || t[qi] > '9') return false;
+                                    out = out * 10 + (t[qi] - '0');
+                                    if (out > (__int128)4000000000000000000LL) return false;
+                                }
+                                if (neg) out = -out;
+                                return true;
+                            };
+                            __int128 n0 = -1, s0v = -1;
+                            shapeOk = findInit(nNameE.parts[0], nTxt) && findInit(sNameE->parts[0], sTxt) &&
+                                parse128(nTxt, n0) && parse128(sTxt, s0v) && s0v == 0 && n0 > 0;
+                            if (shapeOk) tripCount = n0;
+                        }
+                        if (shapeOk) {
+                            // 编译期执行量估算：每轮追加 1 字符、不可变拼接每轮须整串拷贝前缀，
+                            // 总拷贝 = 1+2+…+L = L(L+1)/2（L=终串长=趟数）。超编译期执行预算 →
+                            // 静态判定该循环不可能在编译期执行完，发射运行时循环直写输出
+                            const __int128 copyEst = tripCount * (tripCount + 1) / 2;
+                            const __int128 kExecBudget = 10000000;  // 编译期执行预算（字符拷贝步数）
+                            if (copyEst > kExecBudget) {
+                                const std::string nPtr = addrOfName(nNameE);
+                                const std::string sPtr = addrOfName(*sNameE);
+                                if (!nPtr.empty() && nPtr[0] == '@' && !sPtr.empty() && sPtr[0] == '@') {
+                                    streamedAppendSyms.insert(stripCopySuffix(sPtr.substr(1)));
+                                    const CellFacts snapPre = snapFacts();
+                                    clearLoopCarriedFacts(s.thenBegin, s.thenEnd);
+                                    const std::string Lhead = freshLabel(), Lbody = freshLabel(), Lexit = freshLabel();
+                                    br(Lhead);
+                                    block(Lhead);
+                                    const std::string nv0 = fresh();
+                                    line(nv0 + " = load i64, ptr " + nPtr);
+                                    const std::string cv0 = fresh();
+                                    line(cv0 + " = icmp sgt i64 " + nv0 + ", 0");
+                                    brIf(cv0, Lbody, Lexit);
+                                    block(Lbody);
+                                    const std::string nv1 = fresh();
+                                    line(nv1 + " = load i64, ptr " + nPtr);
+                                    const std::string nv2 = fresh();
+                                    line(nv2 + " = sub i64 " + nv1 + ", 1");
+                                    line("store i64 " + nv2 + ", ptr " + nPtr);
+                                    const std::string rem = fresh();
+                                    line(rem + " = srem i64 " + nv2 + ", " + std::to_string(modLit));
+                                    const std::string chr = fresh();
+                                    line(chr + " = add i64 " + rem + ", 48");
+                                    const std::string ch32 = fresh();
+                                    line(ch32 + " = trunc i64 " + chr + " to i32");
+                                    line(fresh() + " = call i32 @putchar(i32 " + ch32 + ")");
+                                    br(Lhead);
+                                    block(Lexit);
+                                    restoreFacts(snapPre);
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                }
                 if (rp::modules::stmtIsOnce(s)) { emitStmtRange(s.thenBegin, s.thenEnd); return; }  // while{} 只跑一遍：introLocals 已建格，体内直走一遍
                 if (s.cond < 0) return;
                 const CellFacts snapPre = snapFacts();

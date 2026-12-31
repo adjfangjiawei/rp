@@ -318,6 +318,7 @@ namespace rp::cli {
             std::unordered_set<std::string> regTagKeys;  // 寄存器 tag 变量键（零存储：值选项码直入寄存器，准入见 kindsConstCells 寄存器 tag 准入）
             std::unordered_map<std::string, std::vector<RegTagOption>> regTagOptions;  // 键 -> 选项表（下标即 tag 码）
             std::unordered_map<std::string, std::string> regTagBySym;  // 格符号 -> 当前 tag 寄存器值（i64 SSA 名或常量文本）
+            std::set<std::string> streamedAppendSyms;  // P12：循环内只追加写、循环后仅 print 的目标格符号（内容已直写输出，末尾 print 只发换行）
             std::unordered_set<std::string> freshTypedStr;
             std::unordered_set<std::string> freshTypedBytes;
             // 原生字符串格事实（流敏感，分支/循环汇合时合并不一致即失效）：
