@@ -12,6 +12,14 @@ namespace rp::cli {
             // 逐语句走查的状态机 ScanState（CodegenKindsScanState.cpp）与格定型分段成员函数见下。
             ScanState st(sys);
             kindsScanRunAll(st);
+            kindsStampCells(st, cells, slots, paramIn);
+            const std::set<std::string> writtenSlotKeys = kindsCollectWrittenSlots();
+            kindsBuildSignatures(slots, paramIn, writtenSlotKeys);
+            kindsCompatRounds();
+            kindsCaptureSets();
+        }
+
+        void Emitter::kindsStampCells(ScanState& st, std::map<std::string, Acc>& cells, std::map<std::string, Acc>& slots, std::map<std::string, Acc>& paramIn) {
             for (const auto& kv : cells) { cellInfoBySym[kv.first] = kindsAdjustInfo(st, kv.first, kv.second, promote(kv.second), false);
                 if (cellInfoBySym[kv.first].kind == CellKind::Dyn && kv.first.find("rpS$") != std::string::npos) {
                     // 字面量池格：存储形态恒为定长字节内联，由 acc 类型集定型（死分支未查致 bad 时亦然）
@@ -33,63 +41,64 @@ namespace rp::cli {
                 if (paramIn.count(kv.first)) ci.nulTerm = false;  // 输入参数借入调用方缓冲，不带终止符
                 slotInfoByKey[kv.first] = ci;
             }
+        }
 
-            // 只读输入参数别名（04 篇）：收集一切写目标槽键，一趟全扫；
-            // 输入参数未被任何写形态命中、签名种类原生时，调用方以指针直传原格（无拷贝槽）。
+        std::set<std::string> Emitter::kindsCollectWrittenSlots() {
             std::set<std::string> writtenSlotKeys;
-            {
-                const auto rootIdxOf = [](const ParsedFile& p2, int idx) {
-                    int guard = 0;
-                    while (idx >= 0 && idx < (int)p2.exprs.size() && ++guard <= 64) {
-                        const Expr& e = p2.exprs[(size_t)idx];
-                        if (e.kind == ExprKind::Index || e.kind == ExprKind::DotIndex) { idx = e.a; continue; }
-                        break;
-                    }
-                    return idx;
-                };
-                const auto noteWrittenExpr = [&](const ParsedFile& p2, int fid, int idx) {
-                    const int r = rootIdxOf(p2, idx);
-                    if (r < 0 || r >= (int)p2.exprs.size()) return;
-                    const auto dk = resolveName(p2.exprs[(size_t)r], fid);
-                    if (!dk.first && !dk.second.empty()) writtenSlotKeys.insert(dk.second);
-                };
-                for (int fid = 0; fid < filePathsSize(); ++fid) {
-                    const ParsedFile& pf2 = sys->file(sys->filePaths()[(size_t)fid]).parsed;
-                    for (const VarStmt& vs : pf2.variables) {
-                        if (isLocalish(vs.binding) && vs.slot >= 0) {
-                            const int ow = vs.ownerFunc >= 0 ? vs.ownerFunc : vs.enclosingFunc;
-                            if (ow >= 0) writtenSlotKeys.insert(slotKeyOf(fid, ow, vs.slot));
-                        }
-                    }
-                    for (const Expr& e : pf2.exprs) {
-                        if (e.kind == ExprKind::Assign && e.a >= 0) noteWrittenExpr(pf2, fid, e.a);
-                        else if (e.kind == ExprKind::ArrowSeg && e.a >= 0) noteWrittenExpr(pf2, fid, e.a);
-                    }
-                    for (const CallSite& cs : pf2.calls) {
-                        if (cs.targetFunc < 0 || cs.targetFile < 0) continue;
-                        if (cs.targetFile >= filePathsSize()) continue;
-                        const ParsedFile& tf = sys->file(sys->filePaths()[(size_t)cs.targetFile]).parsed;
-                        if (cs.targetFunc >= (int)tf.functions.size()) continue;
-                        const FunctionDecl& fnT2 = tf.functions[(size_t)cs.targetFunc];
-                        // 出参写：调用点实参解析（exprIndex 形态在 exprs 中另行覆盖）
-                        if (cs.exprIndex >= 0 && cs.exprIndex < (int)pf2.exprs.size()) {
-                            const Expr& ce = pf2.exprs[(size_t)cs.exprIndex];
-                            for (size_t j = 0; j < ce.args.size(); ++j) {
-                                const int pi = j < ce.callArgParams.size() ? ce.callArgParams[j] : -1;
-                                if (pi >= 0 && pi < (int)fnT2.params.size() && fnT2.params[(size_t)pi].output)
-                                    noteWrittenExpr(pf2, fid, ce.args[j]);
-                            }
-                        }
-                    }
-                    for (const Stmt& st : pf2.stmts) {
-                        if (st.kind == StmtKind::DestructureStmt)
-                            for (const int ni : st.destructureNames) noteWrittenExpr(pf2, fid, ni);
-                        else if (st.kind == StmtKind::DeleteStmt || st.kind == StmtKind::BindStmt)
-                            noteWrittenExpr(pf2, fid, st.expr);
+            const auto rootIdxOf = [](const ParsedFile& p2, int idx) {
+                int guard = 0;
+                while (idx >= 0 && idx < (int)p2.exprs.size() && ++guard <= 64) {
+                    const Expr& e = p2.exprs[(size_t)idx];
+                    if (e.kind == ExprKind::Index || e.kind == ExprKind::DotIndex) { idx = e.a; continue; }
+                    break;
+                }
+                return idx;
+            };
+            const auto noteWrittenExpr = [&](const ParsedFile& p2, int fid, int idx) {
+                const int r = rootIdxOf(p2, idx);
+                if (r < 0 || r >= (int)p2.exprs.size()) return;
+                const auto dk = resolveName(p2.exprs[(size_t)r], fid);
+                if (!dk.first && !dk.second.empty()) writtenSlotKeys.insert(dk.second);
+            };
+            for (int fid = 0; fid < filePathsSize(); ++fid) {
+                const ParsedFile& pf2 = sys->file(sys->filePaths()[(size_t)fid]).parsed;
+                for (const VarStmt& vs : pf2.variables) {
+                    if (isLocalish(vs.binding) && vs.slot >= 0) {
+                        const int ow = vs.ownerFunc >= 0 ? vs.ownerFunc : vs.enclosingFunc;
+                        if (ow >= 0) writtenSlotKeys.insert(slotKeyOf(fid, ow, vs.slot));
                     }
                 }
+                for (const Expr& e : pf2.exprs) {
+                    if (e.kind == ExprKind::Assign && e.a >= 0) noteWrittenExpr(pf2, fid, e.a);
+                    else if (e.kind == ExprKind::ArrowSeg && e.a >= 0) noteWrittenExpr(pf2, fid, e.a);
+                }
+                for (const CallSite& cs : pf2.calls) {
+                    if (cs.targetFunc < 0 || cs.targetFile < 0) continue;
+                    if (cs.targetFile >= filePathsSize()) continue;
+                    const ParsedFile& tf = sys->file(sys->filePaths()[(size_t)cs.targetFile]).parsed;
+                    if (cs.targetFunc >= (int)tf.functions.size()) continue;
+                    const FunctionDecl& fnT2 = tf.functions[(size_t)cs.targetFunc];
+                    // 出参写：调用点实参解析（exprIndex 形态在 exprs 中另行覆盖）
+                    if (cs.exprIndex >= 0 && cs.exprIndex < (int)pf2.exprs.size()) {
+                        const Expr& ce = pf2.exprs[(size_t)cs.exprIndex];
+                        for (size_t j = 0; j < ce.args.size(); ++j) {
+                            const int pi = j < ce.callArgParams.size() ? ce.callArgParams[j] : -1;
+                            if (pi >= 0 && pi < (int)fnT2.params.size() && fnT2.params[(size_t)pi].output)
+                                noteWrittenExpr(pf2, fid, ce.args[j]);
+                        }
+                    }
+                }
+                for (const Stmt& st : pf2.stmts) {
+                    if (st.kind == StmtKind::DestructureStmt)
+                        for (const int ni : st.destructureNames) noteWrittenExpr(pf2, fid, ni);
+                    else if (st.kind == StmtKind::DeleteStmt || st.kind == StmtKind::BindStmt)
+                        noteWrittenExpr(pf2, fid, st.expr);
+                }
             }
+            return writtenSlotKeys;
+        }
 
+        void Emitter::kindsBuildSignatures(std::map<std::string, Acc>& slots, std::map<std::string, Acc>& paramIn, const std::set<std::string>& writtenSlotKeys) {
             // 函数签名：输入取实参并集，输出取体内赋值并集
             for (int fid = 0; fid < filePathsSize(); ++fid) {
                 const ParsedFile& pf2 = sys->file(sys->filePaths()[(size_t)fid]).parsed;
@@ -137,7 +146,9 @@ namespace rp::cli {
                     fnSigBySym[functionSymbol(*sys, fid, fi)] = sig;
                 }
             }
-            // 输出参数格相容性：签名原生输出与实参格必须同型，不合者降级动态格/签名
+        }
+
+        void Emitter::kindsCompatRounds() {
             for (int round = 0; round < 4; ++round) {
                 bool changed = false;
                 for (int fid = 0; fid < filePathsSize(); ++fid) {
@@ -181,71 +192,70 @@ namespace rp::cli {
                 }
                 if (!changed) break;
             }
-            // 捕获集（04 篇 4.3）：内层函数实际引用到的外层槽（属主 != 自身）为直接捕获；
-            // 调用边固定点上传：F 调 G 时，G 的捕获中属主位于 F 的 enclosing 链上的槽并入 F（转发）。
-            {
-                std::map<long long, std::set<std::pair<int, int>>> capSets;
-                const auto keyOf2 = [](int fid, int fi) { return ((long long)fid << 32) | (unsigned int)fi; };
-                for (int fid = 0; fid < filePathsSize(); ++fid) {
-                    const ParsedFile& pf2 = sys->file(sys->filePaths()[(size_t)fid]).parsed;
-                    for (int fi = 0; fi < (int)pf2.functions.size(); ++fi) {
-                        auto& set = capSets[keyOf2(fid, fi)];
-                        for (const Expr& e : pf2.exprs) {
-                            if (e.encFunc != fi || e.bindParam < 0 || !isLocalish(e.bindKind)) continue;
-                            const int ow = e.bindOwnerFunc >= 0 ? e.bindOwnerFunc : e.encFunc;
-                            if (ow >= 0 && ow != fi) set.insert({ow, e.bindParam});
+        }
+
+        void Emitter::kindsCaptureSets() {
+            std::map<long long, std::set<std::pair<int, int>>> capSets;
+            const auto keyOf2 = [](int fid, int fi) { return ((long long)fid << 32) | (unsigned int)fi; };
+            for (int fid = 0; fid < filePathsSize(); ++fid) {
+                const ParsedFile& pf2 = sys->file(sys->filePaths()[(size_t)fid]).parsed;
+                for (int fi = 0; fi < (int)pf2.functions.size(); ++fi) {
+                    auto& set = capSets[keyOf2(fid, fi)];
+                    for (const Expr& e : pf2.exprs) {
+                        if (e.encFunc != fi || e.bindParam < 0 || !isLocalish(e.bindKind)) continue;
+                        const int ow = e.bindOwnerFunc >= 0 ? e.bindOwnerFunc : e.encFunc;
+                        if (ow >= 0 && ow != fi) set.insert({ow, e.bindParam});
+                    }
+                    for (const VarStmt& vs : pf2.variables) {
+                        if (vs.enclosingFunc != fi) continue;
+                        if (isLocalish(vs.binding) && vs.slot >= 0) {
+                            const int ow = vs.ownerFunc >= 0 ? vs.ownerFunc : vs.enclosingFunc;
+                            if (ow >= 0 && ow != fi) set.insert({ow, vs.slot});
                         }
-                        for (const VarStmt& vs : pf2.variables) {
-                            if (vs.enclosingFunc != fi) continue;
-                            if (isLocalish(vs.binding) && vs.slot >= 0) {
-                                const int ow = vs.ownerFunc >= 0 ? vs.ownerFunc : vs.enclosingFunc;
-                                if (ow >= 0 && ow != fi) set.insert({ow, vs.slot});
-                            }
-                            if (isLocalish(vs.valueBinding) && vs.valueSlot >= 0) {
-                                const int vo = vs.valueOwnerFunc >= 0 ? vs.valueOwnerFunc : vs.enclosingFunc;
-                                if (vo >= 0 && vo != fi) set.insert({vo, vs.valueSlot});
-                            }
+                        if (isLocalish(vs.valueBinding) && vs.valueSlot >= 0) {
+                            const int vo = vs.valueOwnerFunc >= 0 ? vs.valueOwnerFunc : vs.enclosingFunc;
+                            if (vo >= 0 && vo != fi) set.insert({vo, vs.valueSlot});
                         }
                     }
                 }
-                bool grew = true;
-                while (grew) {
-                    grew = false;
-                    for (int fid = 0; fid < filePathsSize(); ++fid) {
-                        const ParsedFile& pf2 = sys->file(sys->filePaths()[(size_t)fid]).parsed;
-                        for (const CallSite& cs : pf2.calls) {
-                            if (cs.targetFile != fid || cs.targetFunc < 0 || cs.enclosingFunc < 0) continue;
-                            if (cs.targetFunc >= (int)pf2.functions.size() || cs.enclosingFunc >= (int)pf2.functions.size()) continue;
-                            const int F = cs.enclosingFunc;
-                            auto& dst = capSets[keyOf2(fid, F)];
-                            for (const auto& pr : capSets[keyOf2(fid, cs.targetFunc)]) {
-                                const int A = pr.first;
-                                if (A == F) continue;
-                                bool onChain = false;
-                                for (int x = pf2.functions[(size_t)F].parentFunc; x >= 0 && x < (int)pf2.functions.size();
-                                     x = pf2.functions[(size_t)x].parentFunc)
-                                    if (x == A) { onChain = true; break; }
-                                if (onChain && dst.insert(pr).second) grew = true;
-                            }
+            }
+            bool grew = true;
+            while (grew) {
+                grew = false;
+                for (int fid = 0; fid < filePathsSize(); ++fid) {
+                    const ParsedFile& pf2 = sys->file(sys->filePaths()[(size_t)fid]).parsed;
+                    for (const CallSite& cs : pf2.calls) {
+                        if (cs.targetFile != fid || cs.targetFunc < 0 || cs.enclosingFunc < 0) continue;
+                        if (cs.targetFunc >= (int)pf2.functions.size() || cs.enclosingFunc >= (int)pf2.functions.size()) continue;
+                        const int F = cs.enclosingFunc;
+                        auto& dst = capSets[keyOf2(fid, F)];
+                        for (const auto& pr : capSets[keyOf2(fid, cs.targetFunc)]) {
+                            const int A = pr.first;
+                            if (A == F) continue;
+                            bool onChain = false;
+                            for (int x = pf2.functions[(size_t)F].parentFunc; x >= 0 && x < (int)pf2.functions.size();
+                                 x = pf2.functions[(size_t)x].parentFunc)
+                                if (x == A) { onChain = true; break; }
+                            if (onChain && dst.insert(pr).second) grew = true;
                         }
                     }
                 }
-                for (int fid = 0; fid < filePathsSize(); ++fid) {
-                    const ParsedFile& pf2 = sys->file(sys->filePaths()[(size_t)fid]).parsed;
-                    for (int fi = 0; fi < (int)pf2.functions.size(); ++fi) {
-                        std::vector<CaptureInfo> v;
-                        for (const auto& pr : capSets[keyOf2(fid, fi)]) {
-                            CaptureInfo ci;
-                            ci.owner = pr.first;
-                            ci.slot = pr.second;
-                            const auto it = slotInfoByKey.find(slotKeyOf(fid, pr.first, pr.second));
-                            const CellInfo inf = it == slotInfoByKey.end() ? CellInfo{} : it->second;
-                            v.push_back(ci);
-                        }
-                        if (!v.empty()) {
-                            capturesByKey[keyOf2(fid, fi)] = v;
-                            capturesBySym[functionSymbol(*sys, fid, fi)] = v;
-                        }
+            }
+            for (int fid = 0; fid < filePathsSize(); ++fid) {
+                const ParsedFile& pf2 = sys->file(sys->filePaths()[(size_t)fid]).parsed;
+                for (int fi = 0; fi < (int)pf2.functions.size(); ++fi) {
+                    std::vector<CaptureInfo> v;
+                    for (const auto& pr : capSets[keyOf2(fid, fi)]) {
+                        CaptureInfo ci;
+                        ci.owner = pr.first;
+                        ci.slot = pr.second;
+                        const auto it = slotInfoByKey.find(slotKeyOf(fid, pr.first, pr.second));
+                        const CellInfo inf = it == slotInfoByKey.end() ? CellInfo{} : it->second;
+                        v.push_back(ci);
+                    }
+                    if (!v.empty()) {
+                        capturesByKey[keyOf2(fid, fi)] = v;
+                        capturesBySym[functionSymbol(*sys, fid, fi)] = v;
                     }
                 }
             }
