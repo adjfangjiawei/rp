@@ -713,8 +713,9 @@ namespace rp::cli {
             }
             if (last == "random") {
                 if (av.empty()) return dynGone<TVal>("makeDynT");
-                // wyhash 步（用户定版）：种子+常数（1 加）→ 128 位乘法（mul）→ 高低折叠异或 → 界归约（urem）。
-                // 无栈无堆无静态存储：种子取运行期 time() 的寄存器返回，状态不持久化，逐调用独立求值。
+                // wyhash 步：状态 + splitmix 步常数 → 128 位乘法（mul）→ 高低折叠异或 → 界归约（urem）。
+                // 状态存 .rp.rng 并逐调用推进，首次调用以 time() 播种（旧实现逐调用以 time(秒) 为种子，
+                // 同秒内多次调用恒等、循环内 random 失效）；单个 i64 运行期全局，无栈无堆。
                 long long bound = 0;
                 long long rangeLo = 0;
                 const auto litArg = [&](int ai, long long& out) -> bool {
@@ -736,14 +737,23 @@ namespace rp::cli {
                     }
                 }
                 if (bound <= 0) return dynGone<TVal>("makeDynT");  // 非字面量界: 待后续逐例重写
+                const std::string oldS = fresh();
+                line(oldS + " = load i64, ptr @.rp.rng, align 8");
+                const std::string isNew = fresh();
+                line(isNew + " = icmp eq i64 " + oldS + ", 0");
+                const std::string tmS = fresh();
+                line(tmS + " = call i64 @time(ptr null)");
+                const std::string baseS = fresh();
+                line(baseS + " = select i1 " + isNew + ", i64 " + tmS + ", i64 " + oldS);
                 const std::string sd = fresh();
-                line(sd + " = call i64 @time(ptr null)");
+                line(sd + " = add i64 " + baseS + ", -7046029288634856825");  // 0x9E3779B97F4A7C15（splitmix 步常数；无 nsw：全域加法防毒化）
+                line("store i64 " + sd + ", ptr @.rp.rng, align 8");
                 const std::string s1 = fresh();
-                line(s1 + " = add nsw i64 " + sd + ", -6884282663029611473");  // 0xA0761D6478BD642F（加法常数）
+                line(s1 + " = add i64 " + sd + ", -6884282663029611473");  // 0xA0761D6478BD642F（加法常数；无 nsw 同上）
                 const std::string e1 = fresh();
                 line(e1 + " = zext i64 " + s1 + " to i128");
                 const std::string pr = fresh();
-                line(pr + " = mul nsw i128 " + e1 + ", 16646288086500911323");  // 0xE7037ED1A0B428DB（乘法常数）
+                line(pr + " = mul i128 " + e1 + ", 16646288086500911323");  // 0xE7037ED1A0B428DB（乘法常数；无 nsw：zext 全域输入防毒化）
                 const std::string hp = fresh();
                 line(hp + " = lshr i128 " + pr + ", 64");
                 const std::string hi64 = fresh();

@@ -13,6 +13,7 @@ namespace rp::cli {
 //    溢出刷新与超长直通转本文件冷慢路径函数（cold noinline，iovec alloca 只在其 entry 块）一次发齐）。
 const char* kRtPartPrint = R"RPIR(@.rp.outbuf = private global [65536 x i8] zeroinitializer, align 16
 @.rp.outcur = private global i64 0, align 8
+@.rp.rng = private global i64 0, align 8
 declare i64 @writev(i32, ptr, i32)
 
 define internal void @rp.rt.outflush() {
