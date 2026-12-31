@@ -708,113 +708,10 @@ for (const auto& dd : deferredDotted) {
                     bindExpr(pf, stmt.exprIndex, c);
                 }
                 if (stmt.form == VarForm::ImportBind) {
-                    // 函数内 import：从该句起在本函数顺序绑定（先整模块加载已由 Resolve 完成）
-                    ResolvedFile& ownFile = sys_.resolvedFiles.at(sys_.filePaths_[(size_t)ctx.fid]);
-                    const ImpClass cls = classifyImport(ownFile, stmt);
-                    const std::string effName = stmt.nameImplicit
-                        ? (cls.kind == 2 ? stmt.lhsParts.back()
-                                         : (stmt.lhsParts.empty() ? stmt.name : stmt.lhsParts[0]))
-                        : stmt.name;
-                    stmt.name = effName;
-                    if (cls.kind == 2) {
-                        ImportBindRec rec;
-                        rec.kind = VarBinding::BlockGlobal;
-                        rec.scope = cls.scope;
-                        rec.member = stmt.lhsParts.back();
-                        rec.bindName = effName;
-                        rec.seq = 0;
-                        rec.fid = ctx.fid;
-                        rec.blockId = stmt.blockId;
-                        rec.loc = stmt.location;
-                        rec.ref = {VarBinding::BlockGlobal, -1, -1, cls.scope, rec.member};
-                        const int ridx = (int)importBinds.size();
-                        importBinds.push_back(rec);
-                        stmt.binding = VarBinding::BlockGlobal;
-                        stmt.cellScope = cls.scope;
-                        stmt.cellFile = -1;
-                        stmt.cellBlock = -1;
-                        stmt.cellName = rec.member;
-                        stmt.importRec = ridx;
-                        st[effName] = {VarBinding::BlockGlobal, ridx, rec.ref};
-                    } else if (cls.kind == 1) {
-                        // 模块值占位：点分读写走 funcBindings 定源作用域，本格只承裸名赋值占位
-                        stmt.binding = VarBinding::Local;
-                        stmt.cellName = effName;
-                        stmt.slot = ctx.nextSlot++;
-                        st[effName] = {VarBinding::Local, -1, {}, stmtIdx, stmt.slot, true};
-                    } else {
-                        stmt.binding = VarBinding::Unresolved;  // 单个函数导入：裸名变量不绑
-                    }
+                    bindFuncImport(ctx, stmt, stmtIdx, st);
                     return;
                 }
-                // address(getaddress(目标))：LHS 直绑目标格/字面量格（第 8 篇）
-                if (stmt.addrBind && stmt.addrTargetExpr >= 0 && stmt.addrTargetExpr < (int)pf.exprs.size() &&
-                    stmt.lhsParts.size() == 1) {
-                    const Expr& te = pf.exprs[(size_t)stmt.addrTargetExpr];
-                    bool addrHandled = false;
-                    int litB = -1; int litIdx = -1; const std::string* litText = nullptr;
-                    if (!stmt.addrEscaped && !stmt.addrDeadInit && te.kind == ExprKind::Literal && (te.basicKind == BasicKind::String || te.basicKind == BasicKind::Bytes)) {
-                        litB = te.basicKind == BasicKind::Bytes ? 1 : 0; litIdx = stmt.addrTargetExpr; litText = &te.textValue;
-                    }
-                    else if (stmt.addrPoolBind && te.kind == ExprKind::Call && te.parts.size() == 1 &&
-                                (te.parts[0] == "bytes" || te.parts[0] == "str") && te.args.size() == 1 && te.args[0] >= 0 &&
-                                te.args[0] < (int)pf.exprs.size()) {
-                        // 只读不改（读后可被整体覆盖）：不逃逸，直绑字面量池格（第 8 篇）
-                        const Expr& ae = pf.exprs[(size_t)te.args[0]];
-                        if (ae.kind == ExprKind::Literal && ae.basicKind == BasicKind::String) {
-                            litB = te.parts[0] == "bytes" ? 1 : 0; litText = &ae.textValue;
-                        }
-                    }
-                    if (litText != nullptr) {
-                        stmt.binding = VarBinding::LiteralGlobal;
-                        stmt.cellScope = "LIT";
-                        stmt.cellFile = ctx.fid;
-                        stmt.cellBlock = -1;
-                        stmt.cellName = std::string("LITM") + (litB ? "B" : "S") + *litText;
-                        st[stmt.name] = {VarBinding::LiteralGlobal, -1,
-                                          CellRef{VarBinding::LiteralGlobal, ctx.fid, -1, "LIT", stmt.cellName},
-                                          -1, -1, false, -1};
-                        addrHandled = true;
-                    } else if (te.kind == ExprKind::Name && te.parts.size() == 1 &&
-                               te.bindKind != VarBinding::Unresolved) {
-                        const auto rit = st.find(te.parts[0]);
-                        const bool ritOk = rit != st.end() && rit->second.kind != VarBinding::Unresolved;
-                        if (te.bindKind == VarBinding::BlockGlobal || te.bindKind == VarBinding::TrueGlobal) {
-                            CellRef tref{te.bindKind, te.bindFile, te.bindBlock, te.bindScope, te.bindCellName};
-                            setOuterCells(stmt.binding, stmt.cellScope, stmt.cellFile, stmt.cellBlock,
-                                          stmt.cellName, stmt.importRec, tref, te.bindRec);
-                            st[stmt.name] = ritOk ? rit->second
-                                : NameState{te.bindKind, te.bindRec, tref, -1, -1, false, -1};
-                            addrHandled = true;
-                        } else if (te.bindKind == VarBinding::LiteralGlobal) {
-                            stmt.binding = VarBinding::LiteralGlobal;
-                            stmt.cellScope = te.bindScope;
-                            stmt.cellFile = te.bindFile;
-                            stmt.cellBlock = -1;
-                            stmt.cellName = te.bindCellName;
-                            st[stmt.name] = ritOk ? rit->second
-                                : NameState{VarBinding::LiteralGlobal, -1,
-                                            CellRef{VarBinding::LiteralGlobal, te.bindFile, -1, te.bindScope, te.bindCellName},
-                                            -1, -1, false, -1};
-                            addrHandled = true;
-                        } else if (te.bindKind == VarBinding::PrivateGlobal) {
-                            stmt.binding = VarBinding::PrivateGlobal;
-                            stmt.cellName = te.bindCellName.empty() ? te.parts[0] : te.bindCellName;
-                            stmt.cellFile = ctx.fid;
-                            st[stmt.name] = ritOk ? rit->second
-                                : NameState{VarBinding::PrivateGlobal, -1, {}, -1, -1, false, -1};
-                            addrHandled = true;
-                        } else {
-                            stmt.binding = te.bindKind;
-                            stmt.slot = te.bindParam;
-                            stmt.ownerFunc = te.bindOwnerFunc >= 0 ? te.bindOwnerFunc : ctx.fi;
-                            st[stmt.name] = ritOk ? rit->second
-                                : NameState{te.bindKind, -1, {}, stmtIdx, te.bindParam, false, stmt.ownerFunc};
-                            addrHandled = true;
-                        }
-                    }
-                    if (addrHandled) { stmt.addrAliased = true; return; }
-                }
+                if (bindFuncAddr(ctx, stmt, stmtIdx, st)) return;
                 if (stmt.lhsParts.size() > 1) {
                     if (stmt.valueKind != VarValueKind::Ref || stmt.valueParts.size() <= 1)
                         deferred.emplace_back(&stmt, ctx.fid);
@@ -929,6 +826,120 @@ for (const auto& dd : deferredDotted) {
                     case VarForm::ImportBind:
                         break;  // 已在上方处理
                 }
+        }
+
+        // 函数内 import 绑定（从该句起在本函数顺序绑定；bindFuncVar 前段）
+        void VarResolver::bindFuncImport(FuncBodyCtx& ctx, VarStmt& stmt, int stmtIdx, NameStateMap& st) {
+            // 函数内 import：从该句起在本函数顺序绑定（先整模块加载已由 Resolve 完成）
+            ResolvedFile& ownFile = sys_.resolvedFiles.at(sys_.filePaths_[(size_t)ctx.fid]);
+            const ImpClass cls = classifyImport(ownFile, stmt);
+            const std::string effName = stmt.nameImplicit
+                ? (cls.kind == 2 ? stmt.lhsParts.back()
+                                 : (stmt.lhsParts.empty() ? stmt.name : stmt.lhsParts[0]))
+                : stmt.name;
+            stmt.name = effName;
+            if (cls.kind == 2) {
+                ImportBindRec rec;
+                rec.kind = VarBinding::BlockGlobal;
+                rec.scope = cls.scope;
+                rec.member = stmt.lhsParts.back();
+                rec.bindName = effName;
+                rec.seq = 0;
+                rec.fid = ctx.fid;
+                rec.blockId = stmt.blockId;
+                rec.loc = stmt.location;
+                rec.ref = {VarBinding::BlockGlobal, -1, -1, cls.scope, rec.member};
+                const int ridx = (int)importBinds.size();
+                importBinds.push_back(rec);
+                stmt.binding = VarBinding::BlockGlobal;
+                stmt.cellScope = cls.scope;
+                stmt.cellFile = -1;
+                stmt.cellBlock = -1;
+                stmt.cellName = rec.member;
+                stmt.importRec = ridx;
+                st[effName] = {VarBinding::BlockGlobal, ridx, rec.ref};
+            } else if (cls.kind == 1) {
+                // 模块值占位：点分读写走 funcBindings 定源作用域，本格只承裸名赋值占位
+                stmt.binding = VarBinding::Local;
+                stmt.cellName = effName;
+                stmt.slot = ctx.nextSlot++;
+                st[effName] = {VarBinding::Local, -1, {}, stmtIdx, stmt.slot, true};
+            } else {
+                stmt.binding = VarBinding::Unresolved;  // 单个函数导入：裸名变量不绑
+            }
+            return;
+        }
+
+        // address(getaddress(目标))：LHS 直绑目标格/字面量格（第 8 篇）；已处理返回 true
+        bool VarResolver::bindFuncAddr(FuncBodyCtx& ctx, VarStmt& stmt, int stmtIdx, NameStateMap& st) {
+            ParsedFile& pf = *ctx.pf;
+            if (!(stmt.addrBind && stmt.addrTargetExpr >= 0 && stmt.addrTargetExpr < (int)pf.exprs.size() &&
+                  stmt.lhsParts.size() == 1)) return false;
+            const Expr& te = pf.exprs[(size_t)stmt.addrTargetExpr];
+            bool addrHandled = false;
+            int litB = -1; int litIdx = -1; const std::string* litText = nullptr;
+            if (!stmt.addrEscaped && !stmt.addrDeadInit && te.kind == ExprKind::Literal && (te.basicKind == BasicKind::String || te.basicKind == BasicKind::Bytes)) {
+                litB = te.basicKind == BasicKind::Bytes ? 1 : 0; litIdx = stmt.addrTargetExpr; litText = &te.textValue;
+            }
+            else if (stmt.addrPoolBind && te.kind == ExprKind::Call && te.parts.size() == 1 &&
+                        (te.parts[0] == "bytes" || te.parts[0] == "str") && te.args.size() == 1 && te.args[0] >= 0 &&
+                        te.args[0] < (int)pf.exprs.size()) {
+                // 只读不改（读后可被整体覆盖）：不逃逸，直绑字面量池格（第 8 篇）
+                const Expr& ae = pf.exprs[(size_t)te.args[0]];
+                if (ae.kind == ExprKind::Literal && ae.basicKind == BasicKind::String) {
+                    litB = te.parts[0] == "bytes" ? 1 : 0; litText = &ae.textValue;
+                }
+            }
+            if (litText != nullptr) {
+                stmt.binding = VarBinding::LiteralGlobal;
+                stmt.cellScope = "LIT";
+                stmt.cellFile = ctx.fid;
+                stmt.cellBlock = -1;
+                stmt.cellName = std::string("LITM") + (litB ? "B" : "S") + *litText;
+                st[stmt.name] = {VarBinding::LiteralGlobal, -1,
+                                  CellRef{VarBinding::LiteralGlobal, ctx.fid, -1, "LIT", stmt.cellName},
+                                  -1, -1, false, -1};
+                addrHandled = true;
+            } else if (te.kind == ExprKind::Name && te.parts.size() == 1 &&
+                       te.bindKind != VarBinding::Unresolved) {
+                const auto rit = st.find(te.parts[0]);
+                const bool ritOk = rit != st.end() && rit->second.kind != VarBinding::Unresolved;
+                if (te.bindKind == VarBinding::BlockGlobal || te.bindKind == VarBinding::TrueGlobal) {
+                    CellRef tref{te.bindKind, te.bindFile, te.bindBlock, te.bindScope, te.bindCellName};
+                    setOuterCells(stmt.binding, stmt.cellScope, stmt.cellFile, stmt.cellBlock,
+                                  stmt.cellName, stmt.importRec, tref, te.bindRec);
+                    st[stmt.name] = ritOk ? rit->second
+                        : NameState{te.bindKind, te.bindRec, tref, -1, -1, false, -1};
+                    addrHandled = true;
+                } else if (te.bindKind == VarBinding::LiteralGlobal) {
+                    stmt.binding = VarBinding::LiteralGlobal;
+                    stmt.cellScope = te.bindScope;
+                    stmt.cellFile = te.bindFile;
+                    stmt.cellBlock = -1;
+                    stmt.cellName = te.bindCellName;
+                    st[stmt.name] = ritOk ? rit->second
+                        : NameState{VarBinding::LiteralGlobal, -1,
+                                    CellRef{VarBinding::LiteralGlobal, te.bindFile, -1, te.bindScope, te.bindCellName},
+                                    -1, -1, false, -1};
+                    addrHandled = true;
+                } else if (te.bindKind == VarBinding::PrivateGlobal) {
+                    stmt.binding = VarBinding::PrivateGlobal;
+                    stmt.cellName = te.bindCellName.empty() ? te.parts[0] : te.bindCellName;
+                    stmt.cellFile = ctx.fid;
+                    st[stmt.name] = ritOk ? rit->second
+                        : NameState{VarBinding::PrivateGlobal, -1, {}, -1, -1, false, -1};
+                    addrHandled = true;
+                } else {
+                    stmt.binding = te.bindKind;
+                    stmt.slot = te.bindParam;
+                    stmt.ownerFunc = te.bindOwnerFunc >= 0 ? te.bindOwnerFunc : ctx.fi;
+                    st[stmt.name] = ritOk ? rit->second
+                        : NameState{te.bindKind, -1, {}, stmtIdx, te.bindParam, false, stmt.ownerFunc};
+                    addrHandled = true;
+                }
+            }
+            if (addrHandled) { stmt.addrAliased = true; return true; }
+            return false;
         }
 
         void VarResolver::walkFuncList(FuncBodyCtx& ctx, int b, int e2, NameStateMap& st, int mode) {

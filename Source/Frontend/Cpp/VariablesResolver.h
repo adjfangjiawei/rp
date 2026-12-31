@@ -78,6 +78,8 @@ namespace rp::modules {
                                       std::string& cellNameOut, int& recOut, const CellRef& ref, int rec);
             BindCtx makeFuncCtx(FuncBodyCtx& ctx, NameStateMap& st, int mode, const std::string& seg);
             void bindFuncVar(FuncBodyCtx& ctx, VarStmt& stmt, int stmtIdx, NameStateMap& st, int mode);
+            void bindFuncImport(FuncBodyCtx& ctx, VarStmt& stmt, int stmtIdx, NameStateMap& st);
+            bool bindFuncAddr(FuncBodyCtx& ctx, VarStmt& stmt, int stmtIdx, NameStateMap& st);
             void walkFuncList(FuncBodyCtx& ctx, int b, int e2, NameStateMap& st, int mode);
             void walkFuncOne(FuncBodyCtx& ctx, int sidx, NameStateMap& st, int mode);
             void resolveFuncBody(int fid, int fi, const FuncSnap& snap);
