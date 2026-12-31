@@ -41,6 +41,31 @@ namespace rp::modules {
     ResolvedFile& System::loadParsed(const std::filesystem::path& canonicalPath, const Location& location, const std::string& display) {
         const auto existing = resolvedFiles.find(canonicalPath);
         if (existing != resolvedFiles.end()) return existing->second;
+        // 大小写不敏感文件系统（9p 挂 Windows 卷）上同一文件可按不同大小写拼写打开（模块名拼出
+        // M.rp、命令行传的却是 m.rp），canonical 保留请求拼写不归一，按字符串登记会把同一文件
+        // 算成两个文件（重复定义误报）。同目录且文件名仅大小写不同者以 equivalent() 核验，
+        // 确为同一文件则直接复用已加载记录（常见路径只多一次同目录名比较）。
+        {
+            const auto equalFoldAscii = [](const std::string& a, const std::string& b) {
+                if (a.size() != b.size()) return false;
+                for (size_t i = 0; i < a.size(); ++i) {
+                    char ca = a[i], cb = b[i];
+                    if (ca >= 'A' && ca <= 'Z') ca = char(ca - 'A' + 'a');
+                    if (cb >= 'A' && cb <= 'Z') cb = char(cb - 'A' + 'a');
+                    if (ca != cb) return false;
+                }
+                return true;
+            };
+            const std::string wantName = canonicalPath.filename().string();
+            for (const std::filesystem::path& other : filePaths_) {
+                if (other.parent_path() == canonicalPath.parent_path() &&
+                    equalFoldAscii(other.filename().string(), wantName)) {
+                    std::error_code ec;
+                    if (std::filesystem::equivalent(other, canonicalPath, ec) && !ec)
+                        return resolvedFiles.at(other);
+                }
+            }
+        }
         const std::string stem = canonicalPath.stem().string();
         uint64_t fileSize = 0;
         const unsigned long long mtime = statMtimeTicks(canonicalPath, &fileSize);  // 会话级备忘：与指纹统计同源复用
