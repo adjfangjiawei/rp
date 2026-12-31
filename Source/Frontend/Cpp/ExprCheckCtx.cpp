@@ -583,143 +583,157 @@ namespace rp::modules {
                     case StmtKind::UniqueStmt:
                         if (s.varIndex >= 0) checkVarStmt(pf, pf.variables[(size_t)s.varIndex], env, ctx.fid);
                         break;
-                    case StmtKind::IfStmt: {
-                        // 覆盖层链：chain/s2/分支 env 皆子层（读回退、写只进本层），各支检查完即时合并进 merged；
-                        // else-if 切换时把累积 env 摊平进 chain（原整表拷贝+ends 全量合并在多分支×多局部时为平方）
-                        TypeEnv merged;
-                        merged.base = &env;   // 子层累积各支改动，末尾一次折回 env（原每分支整表拷贝在多局部时为平方）
-                        TypeEnv chain;
-                        chain.base = &env;
-                        int cur = sidx;
-                        for (;;) {
-                            Stmt& cs = pf.stmts[(size_t)cur];
-                            TypeEnv s2;
-                            s2.base = &chain;
-                            if (cs.initBegin >= 0) checkStmtList(pf, cs.initBegin, cs.initEnd, s2, ctx);
-                            const TypeSet condSet = checkExpr(pf, cs.cond, s2, ctx.fid, true);
-                            if (cs.cond >= 0) requireNameStrLen(pf, cs.cond, s2, ctx.fid, "判断");
-                            requireBool(pf, cs.cond, condSet, cs.cond >= 0 && cs.cond < (int)pf.exprs.size()
-                                                     ? pf.exprs[(size_t)cs.cond].location : cs.location);
-                            const int dec = decidableBool(pf, cs.cond);
-                            const Guard g = extractGuard(pf, cs.cond, env, ctx.fid);
-                            TypeEnv thenEnv;
-                            thenEnv.base = &s2;
-                            applyGuard(pf, thenEnv, ctx.fid, g, true);
-                            TypeEnv elseBase;
-                            elseBase.base = &s2;   // 累积链：前链 init 已在 s2 里
-                            applyGuard(pf, elseBase, ctx.fid, g, false);
-                            const bool isElseIf = cs.elseBegin >= 0 && cs.elseEnd == cs.elseBegin + 1 &&
-                                                  cs.elseBegin < (int)pf.stmts.size() &&
-                                                  pf.stmts[(size_t)cs.elseBegin].kind == StmtKind::IfStmt;
-                            if (dec == 1) {
-                                if (cs.thenBegin >= 0) checkStmtList(pf, cs.thenBegin, cs.thenEnd, thenEnv, ctx);
-                                mergeEnvInto(merged, thenEnv);
-                                break;   // 后续分支走不到，不汇合
-                            }
-                            if (dec == 0) {
-                                if (isElseIf) { flattenTypeEnvInto(chain, s2, &env); cur = cs.elseBegin; continue; }
-                                if (cs.elseBegin >= 0) checkStmtList(pf, cs.elseBegin, cs.elseEnd, s2, ctx);
-                                mergeEnvInto(merged, s2);
-                                break;
-                            }
-                            if (cs.thenBegin >= 0) checkStmtList(pf, cs.thenBegin, cs.thenEnd, thenEnv, ctx);
-                            mergeEnvInto(merged, thenEnv);
-                            if (isElseIf) { flattenTypeEnvInto(chain, elseBase, &env); cur = cs.elseBegin; continue; }
-                            if (cs.elseBegin >= 0) checkStmtList(pf, cs.elseBegin, cs.elseEnd, elseBase, ctx);
-                            mergeEnvInto(merged, elseBase);
-                            break;
-                        }
-                        mergeEnvInto(env, merged);
+                    case StmtKind::IfStmt:
+                        checkIfStmt(pf, sidx, env, ctx);
                         break;
-                    }
-                    case StmtKind::WhileStmt: {
-                        TypeEnv s2;   // 覆盖层子 env：init/条件写只进本层，体 env 皆其子层（原整表拷贝在多循环×多局部时为平方）
-                        s2.base = &env;
-                        if (s.initBegin >= 0) checkStmtList(pf, s.initBegin, s.initEnd, s2, ctx);
-                        if (stmtIsOnce(s)) {
-                            // while{} 只跑一遍：初始化后体内顺序检查一遍并汇合（无条件、无回边）
-                            TypeEnv bodyEnv;
-                            bodyEnv.base = &s2;
-                            if (s.thenBegin >= 0) checkStmtList(pf, s.thenBegin, s.thenEnd, bodyEnv, ctx);
-                            TypeEnv merged;
-                            merged.base = &env;
-                            mergeEnvInto(merged, s2);
-                            mergeEnvInto(merged, bodyEnv);
-                            mergeEnvInto(env, merged);
-                            break;
-                        }
-                        if (!s.rangeVar.empty()) {
-                            TypeSet endsUnion;
-                            for (const int ei : s.rangeEnds)
-                                setUnionInto(endsUnion, checkExpr(pf, ei, s2, ctx.fid, true));
-                            if (s.rangeVarExpr >= 0) {
-                                const std::string key = keyOfExpr(pf.exprs[(size_t)s.rangeVarExpr], ctx.fid);
-                                if (!key.empty()) { s2[key] = endsUnion; intErase(s2, key); elemErase(s2, key); }
-                            }
-                        } else {
-                            requireBool(pf, s.cond, checkExpr(pf, s.cond, s2, ctx.fid, true),
-                                        s.cond >= 0 && s.cond < (int)pf.exprs.size()
-                                            ? pf.exprs[(size_t)s.cond].location : s.location);
-                            if (s.cond >= 0) requireNameStrLen(pf, s.cond, s2, ctx.fid, "判断");
-                        }
-                        TypeEnv cur;
-                        cur.base = &s2;
-                        // 回边重查两遍仅限最外三层 while（wdepth<=2）：更深层一遍，使嵌套总成本 O(2^3·深度)=线性，
-                        // 而非「第一遍 recheck=0 全深度下钻」的平方；单层/浅层嵌套的两遍类型汇合语义不变
-                        const int loopPasses = (ctx.recheck == 0 && ctx.wdepth <= 2) ? 2 : 1;
-                        for (int iter = 0; iter < loopPasses; ++iter) {
-                            TypeEnv bodyEnv;
-                            bodyEnv.base = &cur;
-                            if (s.thenBegin >= 0) {
-                                WalkCtx bodyCtx = ctx;
-                                ++bodyCtx.wdepth;
-                                if (iter == 0) {
-                                    checkStmtList(pf, s.thenBegin, s.thenEnd, bodyEnv, bodyCtx);
-                                } else {
-                                    ++bodyCtx.recheck;
-                                    checkStmtList(pf, s.thenBegin, s.thenEnd, bodyEnv, bodyCtx);
-                                }
-                            }
-                            const bool mergedChanged = mergeEnvInto(cur, bodyEnv);
-                            if (s.rangeVar.empty() && iter == 0)
-                                requireBool(pf, s.cond, checkExpr(pf, s.cond, cur, ctx.fid, true),
-                                            s.cond >= 0 && s.cond < (int)pf.exprs.size()
-                                                ? pf.exprs[(size_t)s.cond].location : s.location);
-                            if (!mergedChanged) break;  // 合并未改变 env：第二遍输入与第一遍相同、内层已按两遍查过，重复检查必同结果（嵌套 while 由平方降线性）
-                        }
-                        TypeEnv merged;
-                        merged.base = &env;
-                        mergeEnvInto(merged, s2);
-                        mergeEnvInto(merged, cur);
-                        mergeEnvInto(env, merged);
+
+                    case StmtKind::WhileStmt:
+                        checkWhileStmt(pf, sidx, env, ctx);
                         break;
-                    }
-                    case StmtKind::SwitchStmt: {
-                        const TypeSet opSet = checkExpr(pf, s.expr, env, ctx.fid, true);
-                        if (s.expr >= 0) requireNameStrLen(pf, s.expr, env, ctx.fid, "分支");
-                        TypeEnv merged;   // 各 case 以覆盖层子 env 独立检查、只合并子层改动键（原整表拷贝+全量合并在多 case×多局部时为平方）
-                        merged.base = &env;
-                        for (auto& cs2 : s.cases) {
-                            TypeEnv caseEnv;
-                            caseEnv.base = &env;
-                            for (const int ei : cs2.exprs) {
-                                const TypeSet csSet = checkExpr(pf, ei, caseEnv, ctx.fid, true);
-                                // 单个候选且为布尔表达式时看真假（第 6 篇），不做相等成员对校验
-                                const bool truthy = cs2.exprs.size() == 1 && !csSet.empty() &&
-                                    std::all_of(csSet.begin(), csSet.end(), [](const std::string& m) { return m == "bool"; });
-                                if (!truthy) {
-                                    const Expr* oe = s.expr >= 0 && s.expr < (int)pf.exprs.size() ? &pf.exprs[(size_t)s.expr] : nullptr;
-                                    (void)checkPairs(BinOpX::Eq, opSet, csSet, oe, &pf.exprs[(size_t)ei],
-                                                     pf.exprs[(size_t)ei].location);
-                                }
-                            }
-                            if (cs2.begin >= 0) checkStmtList(pf, cs2.begin, cs2.end, caseEnv, ctx);
-                            mergeEnvInto(merged, caseEnv);
-                        }
-                        mergeEnvInto(env, merged);
+
+                    case StmtKind::SwitchStmt:
+                        checkSwitchStmt(pf, sidx, env, ctx);
                         break;
+                }
+        }
+
+        void ExprCheckCtx::checkIfStmt(ParsedFile& pf, int sidx, TypeEnv& env, const WalkCtx& ctx) {
+            Stmt& s = pf.stmts[(size_t)sidx];
+            // 覆盖层链：chain/s2/分支 env 皆子层（读回退、写只进本层），各支检查完即时合并进 merged；
+            // else-if 切换时把累积 env 摊平进 chain（原整表拷贝+ends 全量合并在多分支×多局部时为平方）
+            TypeEnv merged;
+            merged.base = &env;   // 子层累积各支改动，末尾一次折回 env（原每分支整表拷贝在多局部时为平方）
+            TypeEnv chain;
+            chain.base = &env;
+            int cur = sidx;
+            for (;;) {
+                Stmt& cs = pf.stmts[(size_t)cur];
+                TypeEnv s2;
+                s2.base = &chain;
+                if (cs.initBegin >= 0) checkStmtList(pf, cs.initBegin, cs.initEnd, s2, ctx);
+                const TypeSet condSet = checkExpr(pf, cs.cond, s2, ctx.fid, true);
+                if (cs.cond >= 0) requireNameStrLen(pf, cs.cond, s2, ctx.fid, "判断");
+                requireBool(pf, cs.cond, condSet, cs.cond >= 0 && cs.cond < (int)pf.exprs.size()
+                                         ? pf.exprs[(size_t)cs.cond].location : cs.location);
+                const int dec = decidableBool(pf, cs.cond);
+                const Guard g = extractGuard(pf, cs.cond, env, ctx.fid);
+                TypeEnv thenEnv;
+                thenEnv.base = &s2;
+                applyGuard(pf, thenEnv, ctx.fid, g, true);
+                TypeEnv elseBase;
+                elseBase.base = &s2;   // 累积链：前链 init 已在 s2 里
+                applyGuard(pf, elseBase, ctx.fid, g, false);
+                const bool isElseIf = cs.elseBegin >= 0 && cs.elseEnd == cs.elseBegin + 1 &&
+                                      cs.elseBegin < (int)pf.stmts.size() &&
+                                      pf.stmts[(size_t)cs.elseBegin].kind == StmtKind::IfStmt;
+                if (dec == 1) {
+                    if (cs.thenBegin >= 0) checkStmtList(pf, cs.thenBegin, cs.thenEnd, thenEnv, ctx);
+                    mergeEnvInto(merged, thenEnv);
+                    break;   // 后续分支走不到，不汇合
+                }
+                if (dec == 0) {
+                    if (isElseIf) { flattenTypeEnvInto(chain, s2, &env); cur = cs.elseBegin; continue; }
+                    if (cs.elseBegin >= 0) checkStmtList(pf, cs.elseBegin, cs.elseEnd, s2, ctx);
+                    mergeEnvInto(merged, s2);
+                    break;
+                }
+                if (cs.thenBegin >= 0) checkStmtList(pf, cs.thenBegin, cs.thenEnd, thenEnv, ctx);
+                mergeEnvInto(merged, thenEnv);
+                if (isElseIf) { flattenTypeEnvInto(chain, elseBase, &env); cur = cs.elseBegin; continue; }
+                if (cs.elseBegin >= 0) checkStmtList(pf, cs.elseBegin, cs.elseEnd, elseBase, ctx);
+                mergeEnvInto(merged, elseBase);
+                break;
+            }
+            mergeEnvInto(env, merged);
+        }
+
+        void ExprCheckCtx::checkWhileStmt(ParsedFile& pf, int sidx, TypeEnv& env, const WalkCtx& ctx) {
+            Stmt& s = pf.stmts[(size_t)sidx];
+            TypeEnv s2;   // 覆盖层子 env：init/条件写只进本层，体 env 皆其子层（原整表拷贝在多循环×多局部时为平方）
+            s2.base = &env;
+            if (s.initBegin >= 0) checkStmtList(pf, s.initBegin, s.initEnd, s2, ctx);
+            if (stmtIsOnce(s)) {
+                // while{} 只跑一遍：初始化后体内顺序检查一遍并汇合（无条件、无回边）
+                TypeEnv bodyEnv;
+                bodyEnv.base = &s2;
+                if (s.thenBegin >= 0) checkStmtList(pf, s.thenBegin, s.thenEnd, bodyEnv, ctx);
+                TypeEnv merged;
+                merged.base = &env;
+                mergeEnvInto(merged, s2);
+                mergeEnvInto(merged, bodyEnv);
+                mergeEnvInto(env, merged);
+                return;
+            }
+            if (!s.rangeVar.empty()) {
+                TypeSet endsUnion;
+                for (const int ei : s.rangeEnds)
+                    setUnionInto(endsUnion, checkExpr(pf, ei, s2, ctx.fid, true));
+                if (s.rangeVarExpr >= 0) {
+                    const std::string key = keyOfExpr(pf.exprs[(size_t)s.rangeVarExpr], ctx.fid);
+                    if (!key.empty()) { s2[key] = endsUnion; intErase(s2, key); elemErase(s2, key); }
+                }
+            } else {
+                requireBool(pf, s.cond, checkExpr(pf, s.cond, s2, ctx.fid, true),
+                            s.cond >= 0 && s.cond < (int)pf.exprs.size()
+                                ? pf.exprs[(size_t)s.cond].location : s.location);
+                if (s.cond >= 0) requireNameStrLen(pf, s.cond, s2, ctx.fid, "判断");
+            }
+            TypeEnv cur;
+            cur.base = &s2;
+            // 回边重查两遍仅限最外三层 while（wdepth<=2）：更深层一遍，使嵌套总成本 O(2^3·深度)=线性，
+            // 而非「第一遍 recheck=0 全深度下钻」的平方；单层/浅层嵌套的两遍类型汇合语义不变
+            const int loopPasses = (ctx.recheck == 0 && ctx.wdepth <= 2) ? 2 : 1;
+            for (int iter = 0; iter < loopPasses; ++iter) {
+                TypeEnv bodyEnv;
+                bodyEnv.base = &cur;
+                if (s.thenBegin >= 0) {
+                    WalkCtx bodyCtx = ctx;
+                    ++bodyCtx.wdepth;
+                    if (iter == 0) {
+                        checkStmtList(pf, s.thenBegin, s.thenEnd, bodyEnv, bodyCtx);
+                    } else {
+                        ++bodyCtx.recheck;
+                        checkStmtList(pf, s.thenBegin, s.thenEnd, bodyEnv, bodyCtx);
                     }
                 }
+                const bool mergedChanged = mergeEnvInto(cur, bodyEnv);
+                if (s.rangeVar.empty() && iter == 0)
+                    requireBool(pf, s.cond, checkExpr(pf, s.cond, cur, ctx.fid, true),
+                                s.cond >= 0 && s.cond < (int)pf.exprs.size()
+                                    ? pf.exprs[(size_t)s.cond].location : s.location);
+                if (!mergedChanged) break;  // 合并未改变 env：第二遍输入与第一遍相同、内层已按两遍查过，重复检查必同结果（嵌套 while 由平方降线性）
+            }
+            TypeEnv merged;
+            merged.base = &env;
+            mergeEnvInto(merged, s2);
+            mergeEnvInto(merged, cur);
+            mergeEnvInto(env, merged);
+        }
+
+        void ExprCheckCtx::checkSwitchStmt(ParsedFile& pf, int sidx, TypeEnv& env, const WalkCtx& ctx) {
+            Stmt& s = pf.stmts[(size_t)sidx];
+            const TypeSet opSet = checkExpr(pf, s.expr, env, ctx.fid, true);
+            if (s.expr >= 0) requireNameStrLen(pf, s.expr, env, ctx.fid, "分支");
+            TypeEnv merged;   // 各 case 以覆盖层子 env 独立检查、只合并子层改动键（原整表拷贝+全量合并在多 case×多局部时为平方）
+            merged.base = &env;
+            for (auto& cs2 : s.cases) {
+                TypeEnv caseEnv;
+                caseEnv.base = &env;
+                for (const int ei : cs2.exprs) {
+                    const TypeSet csSet = checkExpr(pf, ei, caseEnv, ctx.fid, true);
+                    // 单个候选且为布尔表达式时看真假（第 6 篇），不做相等成员对校验
+                    const bool truthy = cs2.exprs.size() == 1 && !csSet.empty() &&
+                        std::all_of(csSet.begin(), csSet.end(), [](const std::string& m) { return m == "bool"; });
+                    if (!truthy) {
+                        const Expr* oe = s.expr >= 0 && s.expr < (int)pf.exprs.size() ? &pf.exprs[(size_t)s.expr] : nullptr;
+                        (void)checkPairs(BinOpX::Eq, opSet, csSet, oe, &pf.exprs[(size_t)ei],
+                                         pf.exprs[(size_t)ei].location);
+                    }
+                }
+                if (cs2.begin >= 0) checkStmtList(pf, cs2.begin, cs2.end, caseEnv, ctx);
+                mergeEnvInto(merged, caseEnv);
+            }
+            mergeEnvInto(env, merged);
         }
 
         void ExprCheckCtx::checkStmtList(ParsedFile& pf, int b, int e2, TypeEnv& env, const WalkCtx& ctx) {

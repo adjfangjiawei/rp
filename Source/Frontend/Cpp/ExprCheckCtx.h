@@ -95,6 +95,9 @@ namespace rp::modules {
 
             void checkVarStmt(ParsedFile& pf, VarStmt& vs, TypeEnv& env, int fid);
             void checkStmtOne(ParsedFile& pf, int idx, TypeEnv& env, const WalkCtx& ctx);
+            void checkIfStmt(ParsedFile& pf, int idx, TypeEnv& env, const WalkCtx& ctx);
+            void checkWhileStmt(ParsedFile& pf, int idx, TypeEnv& env, const WalkCtx& ctx);
+            void checkSwitchStmt(ParsedFile& pf, int idx, TypeEnv& env, const WalkCtx& ctx);
             void checkStmtList(ParsedFile& pf, int b, int e2, TypeEnv& env, const WalkCtx& ctx);
             Guard extractGuard(ParsedFile& pf, int condIdx, const TypeEnv& env, int fid);
             void applyGuard(ParsedFile& pf, TypeEnv& env, int fid, const Guard& g, bool positive);
