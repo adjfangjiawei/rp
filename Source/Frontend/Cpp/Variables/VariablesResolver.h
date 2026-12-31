@@ -84,6 +84,7 @@ namespace rp::modules {
             void walkFuncOne(FuncBodyCtx& ctx, int sidx, NameStateMap& st, int mode);
             void resolveFuncBody(int fid, int fi, const FuncSnap& snap);
             void analyzeAddrBind(ParsedFile& pf);
+            void analyzeLitPoolBind(ParsedFile& pf);
             struct AddrScanCtx {
                 ParsedFile* pf = nullptr;
                 VarStmt* vs = nullptr;
@@ -104,6 +105,8 @@ namespace rp::modules {
             static int addrLitBoolOfVar(ParsedFile& pf, const VarStmt& w);
             bool addrExprReads(AddrScanCtx& c, int idx, std::set<int>& seen);
             int addrScanExpr(AddrScanCtx& c, int idx, bool cond, std::set<int>& seen);
+            bool addrExprTreeHas(ParsedFile& pf, int idx, std::set<int>& seen, int mode, const std::string& nm, const std::string& litText, const std::set<std::string>& aliasNames);
+            bool addrConvMutSafeToAlias(ParsedFile& pf, const VarStmt& vs, int vi);
             static void addrCollectWrites(ParsedFile& pf, int idx, std::set<int>& seen, std::vector<std::string>& out);
             void addrInvalidateExprWrites(AddrScanCtx& c, int eidx);
             int addrConstCondOf(AddrScanCtx& c, int eidx);

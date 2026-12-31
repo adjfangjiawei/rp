@@ -229,6 +229,16 @@ namespace rp::modules {
                             const auto [ref, lrec] = topLookup(tc, stmt.blockId, scope, name, false, stmt.location);
                             setOuterCellsTop(stmt.binding, stmt.cellScope, stmt.cellFile, stmt.cellBlock,
                                              stmt.cellName, stmt.importRec, ref, lrec);
+                        } else if (stmt.litPoolBind) {
+                            stmt.binding = VarBinding::LiteralGlobal;
+                            stmt.cellScope = "LIT";
+                            stmt.cellFile = tc.fid;
+                            stmt.cellBlock = -1;
+                            stmt.cellName = stmt.litPoolCell;
+                            stmt.addrAliased = true;
+                            env[name] = {VarBinding::LiteralGlobal, -1,
+                                       CellRef{VarBinding::LiteralGlobal, tc.fid, -1, "LIT", stmt.cellName},
+                                       -1, -1, false, -1};
                         } else {
                             stmt.binding = localKind;
                             stmt.slot = tc.topNextSlot++;
@@ -267,6 +277,16 @@ namespace rp::modules {
                             const auto [ref, lrec] = topLookup(tc, stmt.blockId, scope, name, false, stmt.location);
                             setOuterCellsTop(stmt.binding, stmt.cellScope, stmt.cellFile, stmt.cellBlock,
                                              stmt.cellName, stmt.importRec, ref, lrec);
+                        } else if (stmt.litPoolBind) {
+                            stmt.binding = VarBinding::LiteralGlobal;
+                            stmt.cellScope = "LIT";
+                            stmt.cellFile = tc.fid;
+                            stmt.cellBlock = -1;
+                            stmt.cellName = stmt.litPoolCell;
+                            stmt.addrAliased = true;
+                            env[name] = {VarBinding::LiteralGlobal, -1,
+                                       CellRef{VarBinding::LiteralGlobal, tc.fid, -1, "LIT", stmt.cellName},
+                                       -1, -1, false, -1};
                         } else {
                             stmt.binding = localKind;
                             stmt.slot = tc.topNextSlot++;
@@ -338,7 +358,7 @@ namespace rp::modules {
             const Expr& te = tc.pf.exprs[(size_t)stmt.addrTargetExpr];
             bool addrHandled = false;
             int litB = -1; int litIdx = -1; const std::string* litText = nullptr;
-            if (!stmt.addrEscaped && !stmt.addrDeadInit && te.kind == ExprKind::Literal && (te.basicKind == BasicKind::String || te.basicKind == BasicKind::Bytes)) {
+            if (!stmt.addrDeadInit && te.kind == ExprKind::Literal && (te.basicKind == BasicKind::String || te.basicKind == BasicKind::Bytes)) {
                 litB = te.basicKind == BasicKind::Bytes ? 1 : 0; litIdx = stmt.addrTargetExpr; litText = &te.textValue;
             }
             else if (stmt.addrPoolBind && te.kind == ExprKind::Call && te.parts.size() == 1 &&

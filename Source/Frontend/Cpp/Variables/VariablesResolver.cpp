@@ -243,7 +243,7 @@ namespace rp::modules {
             const Expr& te = pf.exprs[(size_t)stmt.addrTargetExpr];
             bool addrHandled = false;
             int litB = -1; int litIdx = -1; const std::string* litText = nullptr;
-            if (!stmt.addrEscaped && !stmt.addrDeadInit && te.kind == ExprKind::Literal && (te.basicKind == BasicKind::String || te.basicKind == BasicKind::Bytes)) {
+            if (!stmt.addrDeadInit && te.kind == ExprKind::Literal && (te.basicKind == BasicKind::String || te.basicKind == BasicKind::Bytes)) {
                 litB = te.basicKind == BasicKind::Bytes ? 1 : 0; litIdx = stmt.addrTargetExpr; litText = &te.textValue;
             }
             else if (stmt.addrPoolBind && te.kind == ExprKind::Call && te.parts.size() == 1 &&
@@ -323,6 +323,18 @@ namespace rp::modules {
                     blockBound[stmt.blockId][name] =
                         {{stmt.valueBinding, stmt.valueCellFile, stmt.valueCellBlock, stmt.valueScope, stmt.valueCellName},
                          stmt.valueImportRec};
+                    break;
+                }
+                if (stmt.litPoolBind) {
+                    stmt.binding = VarBinding::LiteralGlobal;
+                    stmt.cellScope = "LIT";
+                    stmt.cellFile = tc.fid;
+                    stmt.cellBlock = -1;
+                    stmt.cellName = stmt.litPoolCell;
+                    stmt.importRec = -1;
+                    stmt.addrAliased = true;
+                    blockBound[stmt.blockId][name] =
+                        {{VarBinding::LiteralGlobal, tc.fid, -1, "LIT", stmt.cellName}, -1};
                     break;
                 }
                 const auto [ref, lrec] = topLookup(tc, stmt.blockId, scope, name, stmt.exported, stmt.location);
@@ -722,7 +734,17 @@ for (const auto& dd : deferredDotted) {
                 switch (stmt.form) {
                     case VarForm::DeclSemi:
                     case VarForm::ColonEq:  // 函数内 := 按局部声明初始化（:= 的 shared 只在段落顶层成真全局）
-                        if (sit != st.end() && sit->second.kind == VarBinding::PrivateGlobal) {
+                        if (stmt.litPoolBind) {
+                            stmt.binding = VarBinding::LiteralGlobal;
+                            stmt.cellScope = "LIT";
+                            stmt.cellFile = ctx.fid;
+                            stmt.cellBlock = -1;
+                            stmt.cellName = stmt.litPoolCell;
+                            stmt.addrAliased = true;
+                            st[name] = {VarBinding::LiteralGlobal, -1,
+                                      CellRef{VarBinding::LiteralGlobal, ctx.fid, -1, "LIT", stmt.cellName},
+                                      -1, -1, false, -1};
+                        } else if (sit != st.end() && sit->second.kind == VarBinding::PrivateGlobal) {
                             stmt.binding = VarBinding::PrivateGlobal;
                         } else {
                             stmt.binding = localKindOf(mode);
@@ -775,6 +797,16 @@ for (const auto& dd : deferredDotted) {
                                     stmt.cellName = sit->second.ref.cellName;
                                 }
                             }
+                        } else if (stmt.litPoolBind) {
+                            stmt.binding = VarBinding::LiteralGlobal;
+                            stmt.cellScope = "LIT";
+                            stmt.cellFile = ctx.fid;
+                            stmt.cellBlock = -1;
+                            stmt.cellName = stmt.litPoolCell;
+                            stmt.addrAliased = true;
+                            st[name] = {VarBinding::LiteralGlobal, -1,
+                                      CellRef{VarBinding::LiteralGlobal, ctx.fid, -1, "LIT", stmt.cellName},
+                                      -1, -1, false, -1};
                         } else {
                             VarBinding ek; int es = -1, eo = -1;
                             bool capHit = ctx.fi >= 0 && ctx.fi < (int)pf.functions.size() && findEnclosingLocal &&
@@ -878,7 +910,7 @@ for (const auto& dd : deferredDotted) {
             const Expr& te = pf.exprs[(size_t)stmt.addrTargetExpr];
             bool addrHandled = false;
             int litB = -1; int litIdx = -1; const std::string* litText = nullptr;
-            if (!stmt.addrEscaped && !stmt.addrDeadInit && te.kind == ExprKind::Literal && (te.basicKind == BasicKind::String || te.basicKind == BasicKind::Bytes)) {
+            if (!stmt.addrDeadInit && te.kind == ExprKind::Literal && (te.basicKind == BasicKind::String || te.basicKind == BasicKind::Bytes)) {
                 litB = te.basicKind == BasicKind::Bytes ? 1 : 0; litIdx = stmt.addrTargetExpr; litText = &te.textValue;
             }
             else if (stmt.addrPoolBind && te.kind == ExprKind::Call && te.parts.size() == 1 &&
