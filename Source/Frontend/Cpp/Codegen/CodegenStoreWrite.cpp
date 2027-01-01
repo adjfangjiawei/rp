@@ -7,7 +7,7 @@ namespace rp::cli {
     namespace detail {
 
         // 内联 bytes 格写：源描述符的 ptr/off/len 按格宽截断后 memcpy 进格、余量补零（分类器保证同长）。
-        // 格内只有内容字节，无描述符、无堆缓冲；深拷贝语义由 memcpy 保证（源缓冲此后与格脱钩）。
+        // 格内只有内容字节，无描述符、无堆缓冲；深拷贝语义由 memcpy 保证（源缓冲此后与格脱钩）。 非 * 开头变量永远不能持有堆存储。
         Emitter::TVal Emitter::storeBytesInline(const std::string& ptr, const TVal& sv, const TVal& val, const CellInfo& target, int valExpr) {
             const std::string nn = std::to_string(target.inlineLen);
             const std::string gp = fresh();
@@ -250,10 +250,10 @@ namespace rp::cli {
             }
             if (e.kind == ExprKind::Index && e.a >= 0 && e.b >= 0) {
                 if (storeNativeIndexWrite(e, dynGone<TVal>("makeDynT"), valExpr)) return;
-                // 旧路径下标写余部已整段删除：原界限判断 + malloc 扩容草图
-                // (heapadd:storeToExpr-indexWrite) 不发射（定版：可判定越界编译期报错，
-                // 判定不了未定义行为，运行期不做自动越界检查、不走 malloc；见优化文档越界总则）。
-                heapGone("heapadd:storeToExpr-indexWrite");
+                // 旧路径下标写余部已整段删除：原界限判断 + malloc 扩容草图不发射（定版：可判定
+                // 越界编译期报错，判定不了未定义行为，运行期不做自动越界检查、不走 malloc；
+                // 见优化文档越界总则）。原 heapGone 纯探针兜底已于 2026-12-29 删除（极度危险，
+                // 禁复活）；非 * 开头变量永远不能持有堆存储。
             }
         }
 
@@ -271,7 +271,7 @@ namespace rp::cli {
                 block(Ldone);
                 return;
             }
-            // 原生新鲜值恒堆所有权（aux=1 或登记在册的 phi 结果 aux=-1）；空结果 ptr 为 null，
+            // 原生新鲜值恒堆所有权（aux=1 或登记在册的 phi 结果 aux=-1）；空结果 ptr 为 null， 非 * 开头变量永远不能持有堆存储。
             // 以 ptr 非空为准（kind=0 空串禁止恒减）
             if (t.aux == 1 || (t.aux < 0 && freshTypedStr.count(t.v)))
                 nativeStrDecrefPtrValChecked(p);
@@ -326,7 +326,7 @@ namespace rp::cli {
                     line("store i8 " + byteOf(val) + ", ptr " + eb);
                     return true;
                 }
-                // 堆描述符形（unsafe *b 与未内联格）：借用（own!=1）时写时拷贝一份后直写堆缓冲，界内下标不查界限；
+                // 堆描述符形（unsafe *b 与未内联格）：借用（own!=1）时写时拷贝一份后直写堆缓冲，界内下标不查界限； 非 * 开头变量永远不能持有堆存储。
                 // 越界是未定义行为，不再生成补 0 扩展分支（02 篇）
                 TVal bt = loadTyped(ptr, infoForType("bytes"));
                 const std::string p = extractField("%rp.Bytes", bt.v, 0);
@@ -358,7 +358,7 @@ namespace rp::cli {
                 return true;
             }
             if (info.kind == CellKind::Str) {
-                {   // F: 虚拟重复视图下标写分派（FlatPieces 类：短串栈物化/长串三片/堆物化）
+                {   // F: 虚拟重复视图下标写分派（FlatPieces 类：短串栈物化/长串三片/定长栈物化）；非 * 开头变量永远不能持有堆存储。
                     FlatPiecesEmitter fpW(*this);
                     if (fpW.tryPatchWrite(e, val, valExpr, iraw)) return true;
                 }

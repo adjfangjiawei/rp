@@ -15,7 +15,7 @@ namespace rp::cli {
         //   * 总长 <=64（方案 A 推荐）：当前函数栈帧私有缓冲展开物化，改缓冲字节；
         //     此后 s 是普通 ContiguousSlice，后续多次写直写缓冲，比较/传参/读取全走切片；
         //   * 总长 >64：单点补丁三片视图 [HeadRepeat, Patch, TailRepeat]（ModifiedRepeatView 的
-        //     FlatPieces 形态，零分配），打印流式三段；第二次写触发全量物化（栈上变长展开）；
+        //     FlatPieces 形态，零分配），打印流式三段；第二次写触发全量物化（当前帧定长展开）；
         // - 进入循环（体内写/读三片变量）、if 分支写入、switch 体写入：统一在控制流入口预物化；
         // - t=s 按值拷贝：写前拷贝的是未物化视图（t 不变、不连带），写后拷贝走切片/物化路径；
         // - 写按全局下标落逻辑位置（不按取模落基底），别名不连带。越界常数下标仍由 ExprCheck
@@ -29,13 +29,13 @@ namespace rp::cli {
 
             // 下标写主分派（CodegenStoreWrite storeNativeIndexWrite 的 string 分支入口调用）：
             // 已跟踪变量直写切片缓冲（Pieces 则先物化）；未跟踪重复视图按总长走方案 A 栈物化/
-            // 三片补丁/栈变长物化。成功处理（已发射补丁写或已登记前端三片）返回 true。
+            // 三片补丁/定长栈物化。成功处理（已发射补丁写或已登记前端三片）返回 true。
             bool tryPatchWrite(const Expr& indexExpr, const Emitter::TVal& val, int valExpr, const std::string& iraw);
             // print 语句拦截（PrintStmt 分发首位调用）：Name 变量带跟踪条目时按切片/三片流式直打；
             // 根为单 ↑ 且基底是带条目 Name、次数为编译期常量时整值重复直打。成功返回 true。
             bool tryPrintPieces(const Stmt& s);
             // 普通名字读点拦截（emitValueTName 调用，前折叠之后）：切片条目返回切片 TVal；
-            // 三片条目先栈上全量物化再返回切片 TVal。无条目返回 false 走原读路径。
+            // 三片条目先当前帧定长全量物化再返回切片 TVal（超限拒绝走原读路径）。无条目返回 false。
             bool valueOfName(int exprIdx, const Expr& e, Emitter::TVal& out);
             // 该名字表达式是否带跟踪条目（StrCompare 虚拟比较守卫调用）。
             bool hasEntry(int nameExprIdx);
@@ -88,7 +88,7 @@ namespace rp::cli {
             void fillSliceDst(const std::string& dst, const std::string& basePtr, long long baseLen,
                               const std::string& totalOp, long long totalConst);
             bool viewBasePtr(int baseExprIdx, const std::string& cellPtr, std::string& p, std::string& lenOp);
-            bool createSlice(const std::string& key, int baseExprIdx, const Describe& d, bool fixedLen,
+            bool createSlice(const std::string& key, int baseExprIdx, const Describe& d,
                              bool doStoreByte, const std::string& iraw, const std::string& byteOp,
                              const std::string* knownText);
             bool stackMaterializePieces(const std::string& key);

@@ -11,7 +11,7 @@ namespace rp::cli {
         bool Emitter::emitPrintRepeatLit(const Stmt& s) {
             // typed print(常量字符串 ↑ 整数字面量重复): 基文本编译期已知时，同一池指针
             // 连写 count+1 份直达输出（↑n 为原文 1 份 + 重复 n 次，共 n+1 份），随后标准换行；
-            // 零堆/栈/静态、无运行时重复循环与中间拷贝（P11）
+            // 零堆/栈/静态、无运行时重复循环与中间拷贝（P11） 非 * 开头变量永远不能持有堆存储。
             if (s.expr >= 0) {
                 const Expr& rpe = pf->exprs[(size_t)s.expr];
                 if (rpe.kind == ExprKind::ArrowSeg && rpe.arrowRun == "\xE2\x86\x91" &&

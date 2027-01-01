@@ -90,7 +90,7 @@ namespace rp::cli {
             if (t.isDyn()) return t;
             if (t.kind == CellKind::Str) {
                 // 所有权类静态已知（格事实/构造点登记）：堆所有权增引用直存，静态字面量借用直存，
-                // 其余（自有存储 2 / 参数借入 3 / 未知 -1）一律转堆副本（须 lenVal 可得：
+                // 其余（自有存储 2 / 参数借入 3 / 未知 -1）一律转堆副本（须 lenVal 可得： 非 * 开头变量永远不能持有堆存储。
                 // 注解/格事实/Dyn 字段5 由调用方填充）。
                 if (t.aux == 1) {
                     if (!freshTypedStr.count(t.v)) nativeStrIncrefPtrChecked(extractField("%rp.Str", t.v, 0));
@@ -694,7 +694,7 @@ namespace rp::cli {
                 return rv;
             }
             // 长度走编译期（sv.lenVal；空时用表达式注解补齐），所有权走格事实 cellProv：
-            // aux=2 自有存储拷贝（无 companion 时转堆副本兜底）、aux=1/0 直接存（堆增引用、
+            // aux=2 自有存储拷贝（无 companion 时转堆副本兜底）、aux=1/0 直接存（堆增引用、 非 * 开头变量永远不能持有堆存储。
             // 静态借用），aux=-1/3 按格事实/运行时 kind 字段分派（源格恒已知时编译期定案）。
             const std::string p = extractField("%rp.Str", sv.v, 0);
             std::string len = sv.lenVal;
@@ -705,7 +705,7 @@ namespace rp::cli {
             if (len.empty()) len = "0";  // 末路兜底：len 执法已保证读出点编译期可知
             sv.lenVal = len;
             if (sv.aux == 2) {
-                // 自有存储源按堆副本落格（伴随缓冲已删）
+                // 自有存储源按堆副本落格（伴随缓冲已删） 非 * 开头变量永远不能持有堆存储。
                 TVal copiedAux2 = heapCopyStringNative(sv);
                 nativeStrDecrefOld(ptr);
                 line("store %rp.Str " + copiedAux2.v + ", ptr " + ptr);
@@ -743,7 +743,7 @@ namespace rp::cli {
             }
             if (sv.aux == 0 && target.nulTerm) termGone("termadd:store-nulTerm-heapcopy");
             if ((sv.aux == -1 && !sv.isDyn()) || (sv.aux == 0 && target.nulTerm)) {
-                // 借入源：目标有 companion 时拷入自有存储，否则按堆副本存（逃逸）；
+                // 借入源：目标有 companion 时拷入自有存储，否则按堆副本存（逃逸）； 非 * 开头变量永远不能持有堆存储。
                 // 目标需要末尾 \0 时字面量借入无尾随空间（只读字面量区会越界），同样走拷贝
                 TVal copiedB = heapCopyStringNative(sv);
                 nativeStrDecrefOld(ptr);
@@ -752,7 +752,7 @@ namespace rp::cli {
                 setCellLen(ptr, len, valExpr);
                 return copiedB;
             }
-            // Dyn 运行期 kind 分派（字段2：1 堆引用 / 2 自有存储 / 其它）：2 转堆副本，1 增引用直存，其余直存
+            // Dyn 运行期 kind 分派（字段2：1 堆引用 / 2 自有存储 / 其它）：2 转堆副本，1 增引用直存，其余直存 非 * 开头变量永远不能持有堆存储。
             const std::string k = dynGone<std::string>("dynField");
             std::string res;
             int resAux = 1;

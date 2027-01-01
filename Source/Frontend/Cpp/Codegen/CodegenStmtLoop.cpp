@@ -20,7 +20,7 @@ namespace rp::cli {
                         storeTo(slotAt(pf->variables[(size_t)iit->second].slot), noneVal());
                 }
             }
-            FlatPiecesEmitter(*this).prepareLoop(s);  // F: 进循环前物化（体内写预堆化/三片读物化）
+            FlatPiecesEmitter(*this).prepareLoop(s);  // F: 进循环前物化（体内写定长栈预物化/三片读物化）；非 * 开头变量永远不能持有堆存储。
             const bool isRange = s.rangeEnds.size() >= 2 && !s.rangeDirs.empty();
             if (!isRange) {
                 // P12 静态分析门（数值累加循环）：计数器字面量初值 + 每轮恰减 1 + 条件前置 >0 → 趟数编译期可算；

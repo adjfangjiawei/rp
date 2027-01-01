@@ -14,11 +14,12 @@
 // - 长度算术可由程序构造的 i64 溢出即 UB——这与「不做越界检查」同源：不运行期拦截，
 //   已知静态范围在编译期以事实判定；绝不以去掉 nsw 换取回绕语义。
 //
-// 栈字符串恒不上堆（2026-12-29 用户定案，极恶低级bug 防复发）：
-// - 一切物化均为当前函数栈帧缓冲：总长已知 <=64 定长 alloca，其余变长 alloca（长串二次写/
-//   控制流预物化/运行期总量一律此路）；本文件禁发射 @malloc，HeapSlice 已整删；
+// 栈字符串恒不上堆、恒不定长之外（2026-12-29 用户定案，极恶低级bug 防复发）：
+// - 非 * 开头变量永远不能持有堆存储（堆存储仅 * 变量持有）；一切物化恒当前函数栈帧
+//   定长 alloca（编译期常量尺寸）；运行期尺寸的 alloca 与 @malloc 同为禁发射，
+//   一律拒绝跟踪走旧通道或前端三片，禁以任何形态凑数；
 // - 逃逸场景（元组存放/Return）栈缓冲不可逃逸：scanVar heapReq 在写入口与控制流预物化处
-//   双双拒绝跟踪、走旧通道，绝不上堆凑数。
+//   双双拒绝跟踪、走旧通道。
 
 namespace rp::cli {
     namespace detail {
@@ -26,6 +27,7 @@ namespace rp::cli {
         namespace {
             constexpr long long kStackSliceMax = 64;              // 方案 A 短串物化阈值（总长字节）
             constexpr long long kKnownTextCapF = 1LL << 20;       // 与 StrCompare kKnownTextCap 同口径
+            constexpr long long kStackMaterializeMaxF = 1LL << 20;  // 定长栈物化上限（与上同口径；超限拒绝跟踪）
             constexpr long long kArrowPrintCopiesMax = 256;       // print 根 ↑ 展开份数上限（超限回落旧路径）
             const char* kUpRun = "\xE2\x86\x91";                   // ↑ 的 UTF-8
         }
@@ -586,40 +588,30 @@ namespace rp::cli {
             return !p.empty();
         }
 
-        // 物化展开（恒栈：fixedLen 定长 alloca，否则变长 alloca）并登记条目；doStoreByte 时随即写入补丁字节。
-        // knownText 非空指针时登记该已知全文本。
-        bool FlatPiecesEmitter::createSlice(const std::string& key, int baseExprIdx, const Describe& d, bool fixedLen,
+        // 物化展开（恒当前帧定长 alloca；运行期尺寸拒绝——栈形态本身即禁发射）。 非 * 开头变量永远不能持有堆存储。
+        // doStoreByte 时随即写入补丁字节，knownText 非空指针时登记该已知全文本。
+        bool FlatPiecesEmitter::createSlice(const std::string& key, int baseExprIdx, const Describe& d,
                                             bool doStoreByte, const std::string& iraw, const std::string& byteOp,
                                             const std::string* knownText) {
             const Expr& baseNameE = em_.pf->exprs[(size_t)baseExprIdx];
             const std::string cellPtr = em_.addrOfName(baseNameE);
             if (cellPtr.empty() || d.baseLen < 0) return false;
+            // 定长门：总长必须编译期已知且有界（运行期总量无法定长 alloca，拒绝跟踪走旧通道）
+            if (d.totalConst <= 0 || d.totalConst > kStackMaterializeMaxF) return false;
             std::string p, lenOp;
             if (!viewBasePtr(baseExprIdx, cellPtr, p, lenOp)) return false;
             FlatEntry en;
-            if (fixedLen) {
-                if (d.totalConst <= 0 || d.totalConst > kStackSliceMax) return false;
+            {
                 const std::string alloc = em_.fresh();
                 em_.line(alloc + " = alloca [" + std::to_string(d.totalConst) + " x i8]");
                 const std::string buf = em_.fresh();
                 em_.line(buf + " = getelementptr inbounds [" + std::to_string(d.totalConst) +
                          " x i8], ptr " + alloc + ", i64 0, i64 0");
-                fillUnrolled(buf, p, d.baseLen, d.totalConst);
+                if (d.totalConst <= kStackSliceMax) fillUnrolled(buf, p, d.baseLen, d.totalConst);
+                else fillSliceDst(buf, p, d.baseLen, std::to_string(d.totalConst), d.totalConst);
                 en.kind = FlatEntry::Kind::StackSlice;
                 en.bufPtr = buf;
                 en.totalOp = std::to_string(d.totalConst);
-                en.totalConst = d.totalConst;
-                if (doStoreByte) storeByteToBuf(buf, iraw, byteOp);
-            } else {
-                // 变长栈物化：栈字符串恒不上堆（禁 @malloc）；变长 alloca 返回指针本身即缓冲首地址。
-                const std::string totalOp = d.totalConst >= 0 ? std::to_string(d.totalConst) : lenOp;
-                if (totalOp.empty()) return false;
-                const std::string buf = em_.fresh();
-                em_.line(buf + " = alloca i8, i64 " + totalOp);
-                fillSliceDst(buf, p, d.baseLen, totalOp, d.totalConst);
-                en.kind = FlatEntry::Kind::StackSlice;
-                en.bufPtr = buf;
-                en.totalOp = totalOp;
                 en.totalConst = d.totalConst;
                 if (doStoreByte) storeByteToBuf(buf, iraw, byteOp);
             }
@@ -634,15 +626,19 @@ namespace rp::cli {
         bool FlatPiecesEmitter::stackMaterializePieces(const std::string& key) {
             FlatEntry* cur = entryOf(key);
             if (!cur) return false;
-            if (cur->kind == FlatEntry::Kind::StackSlice) return true;  // 已栈物化（HeapSlice 已整删，禁上堆）
+            if (cur->kind == FlatEntry::Kind::StackSlice) return true;  // 已栈物化（HeapSlice 已整删，禁上堆） 非 * 开头变量永远不能持有堆存储。
             if (cur->kind != FlatEntry::Kind::Pieces) return false;
             const std::vector<FlatPiece> pieces = cur->pieces;
             long long total = 0;
             for (const FlatPiece& pc : pieces) total += pc.len;
             if (total <= 0) return false;
             const std::string totalOp = std::to_string(total);
+            if (total > kStackMaterializeMaxF) return false;  // 超定长栈物化上限拒绝（禁运行期尺寸栈分配、禁上堆） 非 * 开头变量永远不能持有堆存储。
+            const std::string alloc = em_.fresh();
+            em_.line(alloc + " = alloca [" + std::to_string(total) + " x i8]");
             const std::string buf = em_.fresh();
-            em_.line(buf + " = alloca i8, i64 " + totalOp);  // 栈变长物化（恒栈禁堆）
+            em_.line(buf + " = getelementptr inbounds [" + std::to_string(total) +
+                     " x i8], ptr " + alloc + ", i64 0, i64 0");  // 当前帧定长物化
             long long off = 0;
             for (const FlatPiece& pc : pieces) {
                 if (pc.len <= 0) continue;
@@ -769,7 +765,7 @@ namespace rp::cli {
             const std::string& name = baseE.parts[0];
             const ScanFlags fl = scanVar(name, indexExpr.location.line);
             if (fl.hard || fl.whole || fl.arrowValue) return false;  // afterRhs/switchWrite 已放行：补丁后拷贝经读点物化、switch 体写等价直线（入口预物化）
-            if (fl.heapReq) return false;  // 逃逸（元组/Return）场景：栈缓冲不可逃逸且禁上堆，拒绝跟踪走旧通道
+            if (fl.heapReq) return false;  // 逃逸（元组/Return）场景：栈缓冲不可逃逸且禁上堆，拒绝跟踪走旧通道 非 * 开头变量永远不能持有堆存储。
             if (fl.loopWrite || fl.branchWrite) return false;  // 控制流入口准备负责
             Describe d = describeRepeatVar(baseE);
             if (!d.ok) return false;
@@ -793,7 +789,7 @@ namespace rp::cli {
             }
             if (d.totalConst > 0 && d.totalConst <= kStackSliceMax) {
                 // 方案 A：短串栈帧私有缓冲展开物化
-                return createSlice(key, indexExpr.a, d, true, true, iraw, byteOp, knownPtr);
+                return createSlice(key, indexExpr.a, d, true, iraw, byteOp, knownPtr);
             }
             if (d.totalConst > kStackSliceMax) {
                 if (idxConst && kIdx >= 0 && kIdx < d.totalConst && d.baseTextKnown) {
@@ -836,12 +832,11 @@ namespace rp::cli {
                     em_.flatPiecesState.byCell[key] = en;
                     return true;
                 }
-                // 运行期下标/基底未知：首次写即栈变长物化（相对三片的落点）
-                return createSlice(key, indexExpr.a, d, false, true, iraw, byteOp, knownPtr);
+                // 运行期下标/基底未知：总长已知时首次写即定长栈物化（运行期总量在 createSlice 定长门拒绝）
+                return createSlice(key, indexExpr.a, d, true, iraw, byteOp, knownPtr);
             }
-            if (d.totalConst == 0) return false;
-            // 总长运行期未知：栈变长物化（长度 SSA 由格事实给出）
-            return createSlice(key, indexExpr.a, d, false, true, iraw, byteOp, nullptr);
+            // 总长运行期未知（含空串）：无法定长 alloca，拒绝跟踪走旧通道（禁运行期尺寸栈分配、禁上堆） 非 * 开头变量永远不能持有堆存储。
+            return false;
         }
 
         void FlatPiecesEmitter::printRepeatSlice(const FlatPiece& pc) {
@@ -930,7 +925,7 @@ namespace rp::cli {
             if (en->kind == FlatEntry::Kind::Pieces && !stackMaterializePieces(key)) return false;
             en = entryOf(key);
             if (!en || en->bufPtr.empty()) return false;
-            out = em_.makeStrFromParts(en->bufPtr, en->totalOp, 2);  // 栈自有缓冲（aux=2；禁上堆）
+            out = em_.makeStrFromParts(en->bufPtr, en->totalOp, 2);  // 栈自有缓冲（aux=2；禁上堆） 非 * 开头变量永远不能持有堆存储。
             out.lenVal = en->totalOp;
             out.repBase = -1;
             out.repTotal.clear();
@@ -992,11 +987,8 @@ namespace rp::cli {
             if (src->bufPtr.empty()) return false;
             FlatEntry cp = *src;
             const std::string buf = em_.fresh();
-            if (cp.totalConst > 0) {
-                em_.line(buf + " = alloca [" + std::to_string(cp.totalConst) + " x i8]");
-            } else {
-                em_.line(buf + " = alloca i8, i64 " + cp.totalOp);  // 变长栈副本（恒栈禁堆）
-            }
+            if (cp.totalConst <= 0 || cp.totalConst > kStackMaterializeMaxF) return false;  // 运行期尺寸无法定长副本，拒绝建条目（禁运行期尺寸栈分配）
+            em_.line(buf + " = alloca [" + std::to_string(cp.totalConst) + " x i8]");
             em_.line(em_.fresh() + " = call ptr @memcpy(ptr " + buf + ", ptr " + cp.bufPtr + ", i64 " + cp.totalOp + ")");
             cp.bufPtr = buf;
             em_.flatPiecesState.byCell[tgtKey] = cp;
@@ -1087,11 +1079,10 @@ namespace rp::cli {
                 if (!inWrite) continue;  // switch 体写等价直线：入口预建条目、case 体直写缓冲，汇合保留同缓冲条目
                 const ScanFlags fl = scanVar(name, sampleE.location.line);
                 if (fl.hard || fl.whole || fl.arrowValue) continue;  // afterRhs/switchWrite 已放行（补丁后拷贝/switch 体写语义等价直线）
-                if (fl.heapReq) continue;  // 逃逸场景（元组/Return）不预物化栈条目（禁上堆且栈不可逃逸）
+                if (fl.heapReq) continue;  // 逃逸场景（元组/Return）不预物化栈条目（禁上堆且栈不可逃逸） 非 * 开头变量永远不能持有堆存储。
                 Describe d = describeRepeatVar(sampleE);
                 if (!d.ok) continue;
-                const bool useStack = d.totalConst > 0 && d.totalConst <= kStackSliceMax;
-                createSlice(key, sampleIdx, d, useStack, false, "", "", nullptr);
+                createSlice(key, sampleIdx, d, false, "", "", nullptr);
             }
             if (mode == 0) em_.flatPiecesState.loopSnaps.push_back(em_.flatPiecesState.byCell);
         }

@@ -230,7 +230,7 @@ namespace rp::cli {
                 if (av.empty()) return dynGone<TVal>("makeDynT");
                 // wyhash 步：状态 + splitmix 步常数 → 128 位乘法（mul）→ 高低折叠异或 → 界归约（urem）。
                 // 状态存 .rp.rng 并逐调用推进，首次调用以 time() 播种（旧实现逐调用以 time(秒) 为种子，
-                // 同秒内多次调用恒等、循环内 random 失效）；单个 i64 运行期全局，无栈无堆。
+                // 同秒内多次调用恒等、循环内 random 失效）；单个 i64 运行期全局，无栈无堆。 非 * 开头变量永远不能持有堆存储。
                 long long bound = 0;
                 long long rangeLo = 0;
                 const auto litArg = [&](int ai, long long& out) -> bool {

@@ -102,11 +102,13 @@ namespace rp::cli {
                 if (iraw.empty()) return packIdxFallback();
                 if (ta == "string") {
                     // 运行期下标读（A/B/C 定版，IndexAccessEmitter）：寄存器偏移直读成 ptr+1 视图，
-                    // 不读字节拷贝、不 malloc、不物化；字段不可得才落探针。
+                    // 不读字节拷贝、不 malloc、不物化；字段不可得走既有 makeDynT 崩溃桩（heapGone
+                    // 纯探针兜底已于 2026-12-29 删除，极度危险禁复活）。
+                    // 规则定案：非 * 开头变量永远不能持有堆存储。
                     IndexAccessEmitter idxAcc(*this);
                     TVal rd;
                     if (idxAcc.emitStringRead(bt, e.a, iraw, rd)) return rd;
-                    heapGone("heapadd:indexReadChar");
+                    return packIdxFallback();
                 }
                 if (ta == "bytes") {
                     std::string p, off, len;

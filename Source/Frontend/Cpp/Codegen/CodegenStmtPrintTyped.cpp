@@ -26,7 +26,7 @@ namespace rp::cli {
                 }  // 内联帧形参无自身格：addrOfName 落 %scr 兜底必毒化 scrUsed（finishScr 崩溃），跳过取格、走单类型路径直取帧值
             }
             if (!unionCellPrint && s.expr >= 0 && singleTypeOf(s.expr) == "string") {
-                // typed print(单静态 string): 指针取 %rp.Str 字段 0, 长度编译期已知直发（无栈无堆无其它存储）;
+                // typed print(单静态 string): 指针取 %rp.Str 字段 0, 长度编译期已知直发（无栈无堆无其它存储）; 非 * 开头变量永远不能持有堆存储。
                 // 超 4096B 走 writev 直通（已攒缓冲与源串一次发齐、零硬塞拷贝）, 余走单次 write;
                 // 换行以立即数 10 调 putchar, 不物化换行常量与临时格。
                 const TVal tv = emitValueT(s.expr);
@@ -141,7 +141,7 @@ namespace rp::cli {
 
         bool Emitter::emitPrintUnionCell(const Stmt& s) {
             if (s.expr >= 0) {
-                // typed print(紧凑并集格 none/string/int-64): 读尾随 1B tag 分派——成员码 5(string) 直打 payload(零填充至 payload，长度只取编译期事实)、3(int) 载 payload i64 十进制直打、其余(none)打系统常量 "none"; 直打无堆无拷贝
+                // typed print(紧凑并集格 none/string/int-64): 读尾随 1B tag 分派——成员码 5(string) 直打 payload(零填充至 payload，长度只取编译期事实)、3(int) 载 payload i64 十进制直打、其余(none)打系统常量 "none"; 直打无堆无拷贝 非 * 开头变量永远不能持有堆存储。
                 const Expr& pe2 = pf->exprs[(size_t)s.expr];
                 if (pe2.kind == ExprKind::Name) {
                     const std::string uptr = addrOfName(pe2);
@@ -191,7 +191,7 @@ namespace rp::cli {
                                 br(Ljoin);
                                 if (hasI) {
                                     block(Lint);
-                                    // 整数成员(tag 3): payload i64 十进制直打——寄存器除数循环(先定最高位十进制倍数再逐位取商、数字寄存器直拷输出缓冲槽位), 堆 0; 负数先拼 '-'
+                                    // 整数成员(tag 3): payload i64 十进制直打——寄存器除数循环(先定最高位十进制倍数再逐位取商、数字寄存器直拷输出缓冲槽位), 堆 0; 负数先拼 '-' 非 * 开头变量永远不能持有堆存储。
                                     const std::string iv = fresh();
                                     line(iv + " = load i64, ptr " + uptr);
                                     const std::string nv0 = fresh();
@@ -365,7 +365,7 @@ namespace rp::cli {
             if (s.expr >= 0 && s.expr < (int)pf->exprs.size() && singleTypeOf(s.expr) == "float-64") {
                 // typed print(编译期已知 float-64): 字面量/常量格/立即数折叠表达式的值是
                 // 立即数文本，解析后按规范最短往返写法（formatDoubleDisplay）逐字符立即数直发
-                // + 换行（零堆/栈/静态，如 print 3.5、print 7/2）；运行时 SSA 值不在此列，
+                // + 换行（零堆/栈/静态，如 print 3.5、print 7/2）；运行时 SSA 值不在此列， 非 * 开头变量永远不能持有堆存储。
                 // 仍走下方 print-dyn 桩待运行时浮点打印重写。
                 TVal tvf = emitValueT(s.expr);
                 if (tvf.ty == "double" && !tvf.v.empty() && tvf.v[0] != '%') {

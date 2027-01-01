@@ -23,8 +23,8 @@ namespace rp::cli {
         };
 
         // 被跟踪字符串变量的当前值描述（二选一，恒栈禁堆）：
-        // StackSlice: 当前函数栈帧私有缓冲物化（总长已知<=64 定长 alloca；长串二次写/循环/
-        //   分支准备/运行期总量变长 alloca），后续写直写缓冲；
+        // StackSlice: 当前函数栈帧私有缓冲物化（编译期常量尺寸定长 alloca；总长<=64 方案 A，
+        //   长串二次写/控制流预物化同为定长、超上限拒绝；非 * 开头变量永远不能持有堆存储），后续写直写缓冲；
         // Pieces: 长串单点补丁三片视图（零分配，前端符号表描述，消费时流式发射）。
         struct FlatEntry {
             enum class Kind { StackSlice, Pieces } kind = Kind::Pieces;

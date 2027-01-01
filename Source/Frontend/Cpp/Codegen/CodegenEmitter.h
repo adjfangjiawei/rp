@@ -330,7 +330,7 @@ namespace rp::cli {
             std::string captureArgOf(const CaptureInfo& ci, int which);  // which 恒 0=格
             // 表达式值：静态单类型时为原生 LLVM 值（无 tag）。
             // aux：string 所有权（0=字面量/共享 1=堆引用计数 2=变量自有存储 3=参数借入）/ bytes own
-            // （0=借入 1=堆自有）；未知 -1。%rp.Str 只存指针（第 8 篇）：长度不入格，
+            // （0=借入 1=堆自有）；未知 -1。%rp.Str 只存指针（第 8 篇）：长度不入格， 非 * 开头变量永远不能持有堆存储。
             // 由 lenVal 携带（常量文本 = 编译期已知长度，SSA = 动态值字段5），ExprCheck 注解兜底。
             // 流式重复发射策略（假变长打印 sink）：Direct=逐份直打；Chunked=指数倍增分块（块内倍增建块+整块发射+余数一次）
             struct RepPlan {
@@ -365,7 +365,7 @@ namespace rp::cli {
             std::unordered_set<std::string> freshTypedBytes;
             // 原生字符串格事实（流敏感，分支/循环汇合时合并不一致即失效）：
             // cellProv：格 ptr -> 当前所有权类（0 静态/借入 1 堆 2 自有存储 3 参数借入）；
-            // cellLen：格 ptr -> 编译期已知长度。跨函数读全局格无事实（aux=-1，逃逸时按长度转堆副本）。
+            // cellLen：格 ptr -> 编译期已知长度。跨函数读全局格无事实（aux=-1，逃逸时按长度转堆副本）。 非 * 开头变量永远不能持有堆存储。
             std::unordered_map<std::string, int> cellProv;
             std::unordered_map<std::string, long long> cellLen;
             std::unordered_map<std::string, long long> cellStrLen;  // 并集紧凑格字符串成员的编译期长度事实：非字符串成员写不擦（汇合取交），与 cellLen（全体写一致长度）分开维护
@@ -481,7 +481,7 @@ namespace rp::cli {
                 std::fprintf(stderr, "internal error: string terminator slot requested: %s\n", what);
                 std::abort();
             }
-            // 堆分配探针：任何发射堆分配(malloc)的落点到达即崩溃并报站点名；修复/放行某落点时删对应 heapGone 调用
+            // 堆分配探针：任何发射堆分配(malloc)的落点到达即崩溃并报站点名；修复/放行某落点时删对应 heapGone 调用 非 * 开头变量永远不能持有堆存储。
             [[noreturn]] static void heapGone(const char* what) {
                 std::fprintf(stderr, "internal error: heap allocation emission requested: %s\n", what);
                 std::abort();
@@ -533,7 +533,7 @@ namespace rp::cli {
             void nativeStrDecrefPtrVal(const std::string& p);
             void nativeStrIncrefPtrChecked(const std::string& p);
             void nativeStrDecrefPtrValChecked(const std::string& p);
-            // 覆写原生字符串格：仅当格事实为堆所有权（1）才递减旧值；未知事实漏放不误放
+            // 覆写原生字符串格：仅当格事实为堆所有权（1）才递减旧值；未知事实漏放不误放 非 * 开头变量永远不能持有堆存储。
             void nativeStrDecrefOld(const std::string& ptr);
             void freeOldBytes(const std::string& ptr);
             TVal copyBytesNative(const TVal& t);
@@ -690,7 +690,7 @@ namespace rp::cli {
             void emitStrIncref(const std::string& v);
             void emitStrDecrefVal(const std::string& v);
             void emitStrDecrefSlot(const std::string& ptr);
-            // 字段 2==2 的值离开普通变量格（进堆上结构）前转成堆副本；其余值经 deepcopy
+            // 字段 2==2 的值离开普通变量格（进堆上结构）前转成堆副本；其余值经 deepcopy 非 * 开头变量永远不能持有堆存储。
             // 原样返回（字段 2==1 时 deepcopy 已增引用），结果登记为新产值，调用方不再增减。
             std::string emitStrEscapeCopy(const std::string& v);
             void storeTo(const std::string& ptr, const std::string& val, bool needCopy = true, int valExpr = -1, bool noStrRef = false);

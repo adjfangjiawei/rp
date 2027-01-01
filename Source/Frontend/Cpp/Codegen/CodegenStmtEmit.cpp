@@ -19,7 +19,7 @@ namespace rp::cli {
                     }
                     return;
                 case StmtKind::DeleteStmt: {
-                    // 释放变量堆指针并置 none（登记保留，再赋值重新分配；未绑定则无事发生）
+                    // 释放变量堆指针并置 none（登记保留，再赋值重新分配；未绑定则无事发生） 非 * 开头变量永远不能持有堆存储。
                     if (s.expr >= 0 && s.expr < (int)pf->exprs.size()) {
                         const std::string ptr = addrOfName(pf->exprs[(size_t)s.expr]);
                         if (!ptr.empty()) {

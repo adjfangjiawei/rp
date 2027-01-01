@@ -26,7 +26,7 @@ namespace rp::cli {
                     nameKeys[std::to_string(fid) + "|" + vs.name].push_back(dst);
                 if (vs.addrDeadInit || varStmtDead[(size_t)(&vs - pf2.variables.data())]) continue;  // 死写（ExprCheck 死写消除）：不计入类型/长度/终止符累积
                 if (vs.cellTerminator) { a->needsTerminator = true; termGone("termadd:kinds1232-cellTerminator"); }  // ExprCheck 标记：该格需尾随 \0 槽
-                if (vs.heap) a->bad = true;  // 是否堆变量只看左侧 *（heap），不看 shared/unique/unsafe
+                if (vs.heap) a->bad = true;  // 是否堆变量只看左侧 *（heap），不看 shared/unique/unsafe 非 * 开头变量永远不能持有堆存储。
                 if (vs.binding == VarBinding::PrivateGlobal && vs.enclosingFunc >= 0 &&
                     keysFor(fid, vs.enclosingFunc).size() > 1)
                     a->bad = true;
