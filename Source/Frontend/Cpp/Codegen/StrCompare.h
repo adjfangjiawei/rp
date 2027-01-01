@@ -1,0 +1,47 @@
+#pragma once
+
+#include <string>
+
+#include "CodegenEmitter.h"
+
+namespace rp::cli {
+    namespace detail {
+        using namespace rp::modules;
+
+        // 字符串/字节比较发射器（独立处理 string/bytes 的 ==、!= 与序比较）：
+        // 1) 编译期可决定：操作数纯且编译期字节内容已知（字面量直绑、单次字面量初始化
+        //    变量、纯拼接）时，比较在前端折成布尔常量，操作数不发射、字面量池无引用；
+        // 2) 运行期等值快路径：长度检查 + 同指针短路（自比/同池免 memcmp），已知短长
+        //    (<=16) 内联宽读比较（8..16 首尾重叠、1..7 逐字节，绝不越界读），其余回退
+        //    bcmp 库调用（只问相等、免大小符号，优于 memcmp；本机 LLVM 20 的
+        //    @llvm.bcmp 内建在 SDAG 不降级会留未定义符号，实测 llc-20，故用库调用形态）；
+        // 3) 序比较保留 memcmp 三路序语义（需大小符号，bcmp 不可替代）。
+        class StrCompareEmitter {
+          public:
+            explicit StrCompareEmitter(Emitter& em) : em_(em) {}
+
+            // 可决定比较（emitCompareT 发射操作数之前调用）：单对比较、两侧静态类型同为
+            // string/bytes，且字节内容编译期可决定（或同一纯变量自比）时返回 true 并给出常量结果。
+            bool tryEmitDecidable(int cmpIdx, const Expr& e, Emitter::TVal& out);
+            // 运行期比较：按 code（CmpOp 0..5）发射，out 为 i1 SSA 名（或 "true"/"false"）；字段不可得返回 false。
+            bool emitCompare(const Emitter::TVal& a, int ai, const Emitter::TVal& b, int bi, int code, std::string& out);
+
+          private:
+            Emitter& em_;
+            bool resolveKnownText(int idx, int depth, std::string& out);
+            bool resolveVarByName(const std::string& name, const Expr& read, int depth, std::string& out);
+            bool varWrittenElsewhere(const std::string& name) const;
+            bool samePureVarRead(int x, int y) const;
+            static int knownOrd(const std::string& a, const std::string& b);
+            std::string emitInlineShortEq(const std::string& pa, const std::string& pb, long long len);
+            std::string emitBcmpEq(const std::string& pa, const std::string& pb, const std::string& n);
+            std::string emitEq(const std::string& pa, const std::string& la, const std::string& pb,
+                               const std::string& lb, bool allowInline);
+            void ensureBcmpDecl();
+        };
+
+        // 模块程序集死池裁剪：pending 中未被本体引用的字面量池全局（@rpS$…）整行删除
+        // （可决定比较折叠后其字面量成为死代码；池为 private 全局，逐文件裁剪安全）。
+        std::string pruneDeadLitPools(const std::string& pending, const std::string& body);
+    }  // namespace detail
+}  // namespace rp::cli

@@ -16,6 +16,7 @@
 
 #include "ModuleInternal.h"
 #include "CodegenEmitter.h"
+#include "StrCompare.h"
 
 namespace rp::cli {
     namespace detail {
@@ -478,9 +479,10 @@ namespace rp::cli {
         std::string ir = "; rp module\n";
         ir += "%rp.Str = type { ptr }\n";
         ir += "%rp.Bytes = type { ptr, i64, i64, i64 }\n";
-        ir += em.pending;
+        const std::string livePending = pruneDeadLitPools(em.pending, em.ir);
+        ir += livePending;
         ir += em.ir;
-        ir += runtimeDeclsText(em.pending + em.ir);  // 用户侧文本供运行时分片引用可达性裁剪（无引用慢路径不发射定义）
+        ir += runtimeDeclsText(livePending + em.ir);  // 用户侧文本供运行时分片引用可达性裁剪（无引用慢路径不发射定义）
         if (isEntry && (forExecutable || hasTopCall)) {
             ir += "define i32 @main() {\nentry:\n  ret i32 0\n}\n";
         }

@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "StrCompare.h"
 #include <stdexcept>
 
 // Emitter 方法定义：表达式发射主干（类声明在 CodegenEmitter.h）。
@@ -327,6 +328,8 @@ namespace rp::cli {
         Emitter::TVal Emitter::emitCompareT(int idx, const Expr& e) {
             TVal simp;
             if (trySimplifyBoolCompare(idx, e, simp)) return simp;
+            StrCompareEmitter strCmp(*this);
+            { TVal decided; if (strCmp.tryEmitDecidable(idx, e, decided)) return decided; }
             if (e.args.empty()) return dynGone<TVal>("makeDynT");
             if (e.typeSet.size() != 1) return dynGone<TVal>("makeDynT");
             std::vector<TVal> vals;
@@ -377,50 +380,9 @@ namespace rp::cli {
                     line(t + " = fcmp " + std::string(fpred) + " " + wty + " " + ad + ", " + bd);
                 } else if (!a.isDyn() && !b.isDyn() &&
                            (a.kind == CellKind::Str || a.kind == CellKind::Bytes) && a.kind == b.kind) {
-                    std::string pa, la, pb, lb;
-                    if (a.kind == CellKind::Str) {
-                        std::string ka, kb;
-                        strFieldsOf(a, e.args[i], pa, la, ka);
-                        strFieldsOf(b, e.args[i + 1], pb, lb, kb);
-                    } else {
-                        std::string oa, ob;
-                        std::string pa0, pb0;
-                        bytesFieldsOf(a, e.args[i], pa0, oa, la);
-                        bytesFieldsOf(b, e.args[i + 1], pb0, ob, lb);
-                        pa = fresh(); pb = fresh();
-                        line(pa + " = getelementptr inbounds i8, ptr " + pa0 + ", i64 " + oa);
-                        line(pb + " = getelementptr inbounds i8, ptr " + pb0 + ", i64 " + ob);
-                    }
-                    if (la.empty() || lb.empty()) {
+                    if (!strCmp.emitCompare(a, e.args[i], b, e.args[i + 1], code, t)) {
                         t = fresh();
                         dynGone<void>("dyn-line-emit");
-                    } else {
-                    const std::string lalt = fresh(), minlen = fresh(), m = fresh();
-                    const std::string meq = fresh(), leneq = fresh();
-                    line(lalt + " = icmp ult i64 " + la + ", " + lb);
-                    line(minlen + " = select i1 " + lalt + ", i64 " + la + ", i64 " + lb);
-                    line(m + " = call i32 @memcmp(ptr " + pa + ", ptr " + pb + ", i64 " + minlen + ")");
-                    line(meq + " = icmp eq i32 " + m + ", 0");
-                    line(leneq + " = icmp eq i64 " + la + ", " + lb);
-                    if (code == 0) {
-                        t = fresh();
-                        line(t + " = and i1 " + meq + ", " + leneq);
-                    } else if (code == 1) {
-                        const std::string eq = fresh();
-                        line(eq + " = and i1 " + meq + ", " + leneq);
-                        t = fresh();
-                        line(t + " = xor i1 " + eq + ", true");
-                    } else {
-                    const std::string mneg = fresh(), slt = fresh(), seq = fresh(), o1 = fresh(), ord = fresh();
-                    line(mneg + " = icmp slt i32 " + m + ", 0");
-                    const std::string t1 = fresh();
-                    line(t1 + " = and i1 " + meq + ", " + lalt);
-                    line(slt + " = or i1 " + mneg + ", " + t1);
-                    line(seq + " = and i1 " + meq + ", " + leneq);
-                    line(o1 + " = select i1 " + slt + ", i64 -1, i64 1");
-                    line(ord + " = select i1 " + seq + ", i64 0, i64 " + o1);
-                    t = cmpFromOrd(code, ord);
-                    }
                     }
                 } else {
                     t = fresh();
