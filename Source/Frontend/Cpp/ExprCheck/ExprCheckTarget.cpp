@@ -321,7 +321,12 @@ namespace rp::modules {
                                 for (const std::string& m : bs)
                                     if (parseTypeName(m).kind == TKind::Bytes) bytesBase = true;
                                 if (!idxLit) {
-                                    seqErase(env, key);
+                                    // 下标写不改变长度（单字节改写/字节写均为保长操作）：只清内容事实保长度范围。
+                                    // 旧 seqErase 整作废会毒化循环回边二查的长度事实，误拒运行期下标写（f_loop_write_idx）。
+                                    sq.hasBytes = false;
+                                    sq.bytes.clear();
+                                    env.deadSeqs.erase(key);
+                                    env.seqs[key] = sq;
                                 } else if (bytesBase && (lit < sq.lo || lit > sq.hi)) {
                                     seqErase(env, key);
                                 } else {

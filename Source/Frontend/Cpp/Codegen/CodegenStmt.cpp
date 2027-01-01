@@ -1,3 +1,4 @@
+#include "FlatPieces.h"
 #include "CodegenEmitter.h"
 #include "CodegenKindsInternal.h"
 #include <cstdlib>
@@ -77,7 +78,10 @@ namespace rp::cli {
 
         void Emitter::emitVarStmtByIndex(int vi) {
             const VarStmt& st = pf->variables[(size_t)vi];
-            if (st.addrAliased || st.addrDeadInit) return;  // 别名绑定不写初值（与目标同格）；死初值从未被观察，不落格
+            if (st.addrAliased || st.addrDeadInit) {  // 别名绑定不写初值（与目标同格）；死初值从未被观察，不落格
+                if (st.addrAliased) FlatPiecesEmitter(*this).snapshotAliasEntry(st);  // F: 补丁后别名拷贝按值快照（源条目复制为目标自有条目）
+                return;
+            }
             if (st.form == VarForm::ImportBind) { emitVarStmtImportBind(st, vi); return; }
             if (st.form == VarForm::ExternDecl) return;
             if (isLocalish(st.binding)) { storeVarInit(st, vi, ptrOfLocalish(st.ownerFunc, st.slot)); return; }
@@ -399,6 +403,9 @@ namespace rp::cli {
         }
 
         void Emitter::storeVarInit(const VarStmt& st, int vi, const std::string& ptr) {
+            // F: Ref 整体拷贝（x=s）按值快照——源带条目时目标建自有条目副本（声明时刻逻辑值），
+            // 此后目标读点经条目承载，不走只拷基底字节的旧路（旧路输出基底重复）；无条目无操作。
+            (void)FlatPiecesEmitter(*this).snapshotAliasEntry(st);
             if (storeVarInitRefRep(st, vi, ptr)) return;
             if (!ptr.empty() && ptr[0] == '@') {
                 computeKinds();

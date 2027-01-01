@@ -39,6 +39,10 @@ namespace rp::cli {
             bool valueOfName(int exprIdx, const Expr& e, Emitter::TVal& out);
             // 该名字表达式是否带跟踪条目（StrCompare 虚拟比较守卫调用）。
             bool hasEntry(int nameExprIdx);
+            // 别名/Ref 拷贝声明快照（emitVarStmtByIndex 别名分支与 storeVarInit 头部分派调用）：
+            // 拷贝语义按值——源带条目时把当前逻辑值复制为目标自有条目（缓冲深拷贝/三片深拷贝），
+            // 此后互不系联；写前拷贝无条目直接返回 false（目标保持未物化视图原路径）。
+            bool snapshotAliasEntry(const VarStmt& st);
             // 编译期已知全文本（StrCompare resolveKnownText 的 Name 分支调用，条目文本合法时返回）。
             bool knownTextOfName(int nameExprIdx, std::string& out);
             // 控制流入口准备：循环（体内写/读）、if 分支（体内写）、switch（case 体写）。

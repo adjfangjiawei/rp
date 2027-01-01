@@ -7,6 +7,12 @@
 // F: FlatPieces 发射器实现（声明与定版语义见 FlatPieces.h）。
 // 方案 A 短串栈物化 / 长串三片补丁 / 第二次写与控制流入口统一物化，全在本文件；
 // 其余文件仅分派调用（下标写入口、print 首位、名字读点、StrCompare 折叠/守卫、控制流入口与汇合）。
+//
+// 发射方言 nsw 纪律（本仓规范，2026-12-29 用户定案）：
+// - 本文件一切 add/sub 等数术发射，能带 nsw 必须带 nsw，永远不得去掉；
+// - 仅 sdiv/srem/ashr/udiv/urem/lshr 六类指令禁止带 nsw（方言映射层 w* 助手承担）；
+// - 长度算术可由程序构造的 i64 溢出即 UB——这与「不做越界检查」同源：不运行期拦截，
+//   已知静态范围在编译期以事实判定；绝不以去掉 nsw 换取回绕语义。
 
 namespace rp::cli {
     namespace detail {
@@ -275,7 +281,9 @@ namespace rp::cli {
             }
             (void)patchLine;
             const auto recordRhs = [&](int stmtIdx, int ctx) {
-                if (ctx != 0 || stmtIdx < 0 || (firstWriteStmt >= 0 && stmtIdx > firstWriteStmt)) fl.afterRhs = true;
+                // 补丁后整体拷贝（x=s）已放行（原否决回落基底格通道错输出 Xb…）：补丁后读点经
+                // valueOfName/entry 命中切片条目全宽承载，切片拷贝天然保留补丁字节，不再设 afterRhs。
+                (void)stmtIdx; (void)ctx; (void)firstWriteStmt;
             };
             for (const Expr& e : pf->exprs) {
                 switch (e.kind) {
@@ -388,7 +396,7 @@ namespace rp::cli {
                 int ctx = 0;
                 for (size_t si = 0; si < pf->stmts.size(); ++si)
                     if (pf->stmts[si].varIndex == (int)vi) { ctx = sctx[si]; break; }
-                if (ctx != 0 || vs.location.line > patchLine) fl.afterRhs = true;
+                (void)ctx; (void)patchLine;  // 补丁后拷贝放行（见 recordRhs 注释），不再否决
             }
             return fl;
         }
@@ -510,7 +518,7 @@ namespace rp::cli {
             em_.brIf(cc, Ld, Lb);
             em_.block(Lb);
             const std::string rem = em_.fresh();
-            em_.line(rem + " = sub nsw i64 " + totalOp + ", " + f);
+            em_.line(rem + " = sub nsw i64 " + totalOp + ", " + f);  // nsw 纪律：能带必带，见文件头
             const std::string c2 = em_.fresh();
             em_.line(c2 + " = icmp ult i64 " + rem + ", " + f);
             const std::string take = em_.fresh();
@@ -519,7 +527,7 @@ namespace rp::cli {
             em_.line(doff + " = getelementptr inbounds i8, ptr " + dst + ", i64 " + f);
             em_.line(em_.fresh() + " = call ptr @memcpy(ptr " + doff + ", ptr " + dst + ", i64 " + take + ")");
             const std::string nf = em_.fresh();
-            em_.line(nf + " = add nsw i64 " + f + ", " + take);
+            em_.line(nf + " = add nsw i64 " + f + ", " + take);  // nsw 纪律：能带必带，见文件头
             em_.line("store i64 " + nf + ", ptr " + slot);
             em_.br(Lh);
             em_.block(Ld);
@@ -762,7 +770,7 @@ namespace rp::cli {
             }
             const std::string& name = baseE.parts[0];
             const ScanFlags fl = scanVar(name, indexExpr.location.line);
-            if (fl.hard || fl.whole || fl.afterRhs || fl.arrowValue || fl.switchWrite) return false;
+            if (fl.hard || fl.whole || fl.arrowValue) return false;  // afterRhs/switchWrite 已放行：补丁后拷贝经读点物化、switch 体写等价直线（入口预物化）
             if (fl.loopWrite || fl.branchWrite) return false;  // 控制流入口准备负责
             Describe d = describeRepeatVar(baseE);
             if (!d.ok) return false;
@@ -959,6 +967,43 @@ namespace rp::cli {
             return false;
         }
 
+        bool FlatPiecesEmitter::snapshotAliasEntry(const VarStmt& st) {
+            if (!em_.pf || st.valueKind != VarValueKind::Ref || st.valueParts.size() != 1) return false;
+            const std::string& srcName = st.valueParts[0];
+            FlatEntry* src = nullptr;
+            std::string tgtKey;
+            for (const Expr& ce : em_.pf->exprs) {
+                if (ce.kind != ExprKind::Name || ce.parts.size() != 1) continue;
+                // 同名异格防误配：声明格名非空时只认 bindCellName 一致的读点表达式
+                if (!src && ce.parts[0] == srcName &&
+                    (st.valueCellName.empty() || ce.bindCellName == st.valueCellName)) {
+                    const std::string k = cellKeyOf(ce);
+                    if (!k.empty()) src = entryOf(k);
+                }
+                if (tgtKey.empty() && ce.parts[0] == st.name &&
+                    (st.cellName.empty() || ce.bindCellName == st.cellName))
+                    tgtKey = cellKeyOf(ce);
+                if (src && !tgtKey.empty()) break;
+            }
+            if (!src || tgtKey.empty()) return false;
+            if (src->kind == FlatEntry::Kind::Pieces) {
+                em_.flatPiecesState.byCell[tgtKey] = *src;  // 三片深拷贝（文本/补丁按值）；补丁字节 SSA 同片沿用
+                return true;
+            }
+            if (src->bufPtr.empty()) return false;
+            FlatEntry cp = *src;
+            const std::string buf = em_.fresh();
+            if (cp.totalConst > 0) {
+                em_.line(buf + " = alloca [" + std::to_string(cp.totalConst) + " x i8]");
+            } else {
+                em_.line(buf + " = call ptr @malloc(i64 " + cp.totalOp + ")");
+            }
+            em_.line(em_.fresh() + " = call ptr @memcpy(ptr " + buf + ", ptr " + cp.bufPtr + ", i64 " + cp.totalOp + ")");
+            cp.bufPtr = buf;
+            em_.flatPiecesState.byCell[tgtKey] = cp;
+            return true;
+        }
+
         // 控制流区域收集：区域内下标写变量（writeSample：名 -> 基底 Name 表达式下标）与名字读取（readSample）。
         void FlatPiecesEmitter::collectLoopBranchNames(const Stmt& s, bool includeCond,
                                                        std::unordered_map<std::string, int>& writeSample,
@@ -1040,9 +1085,9 @@ namespace rp::cli {
                     }
                     continue;
                 }
-                if (mode == 2 || !inWrite) continue;  // switch 体内不新建（汇合时丢弃体内条目）
+                if (!inWrite) continue;  // switch 体写等价直线：入口预建条目、case 体直写缓冲，汇合保留同缓冲条目
                 const ScanFlags fl = scanVar(name, sampleE.location.line);
-                if (fl.hard || fl.whole || fl.afterRhs || fl.arrowValue || fl.switchWrite) continue;
+                if (fl.hard || fl.whole || fl.arrowValue) continue;  // afterRhs/switchWrite 已放行（补丁后拷贝/switch 体写语义等价直线）
                 Describe d = describeRepeatVar(sampleE);
                 if (!d.ok) continue;
                 const bool useStack = d.totalConst > 0 && d.totalConst <= kStackSliceMax && !fl.heapReq;
