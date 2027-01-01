@@ -405,7 +405,8 @@ namespace rp::cli {
                                 if (constCellBySym.count(skey)) return v;  // 编译期常量格零存储：赋值不落格（RHS 已发射求值）
                                 if (ssaForwardKeys.count(skey)) { ssaForwardBySym[skey] = v; return v; }  // SSA 直传：赋值登记寄存器值、不落格
                                 if (regTagKeys.count(skey)) {
-                                    // 寄存器 tag 写：右值须为字面量选项（准入保证），选项码直入寄存器、零存储（池格由右值发射建）
+                                    // 寄存器 tag 写：字面量选项码直入寄存器、零存储（池格由右值发射建）；
+                                    // 运行时 int-64 右值（kind3 选项）：tag 置 kind3 码、载荷寄存器 v 登记 regPayloadBySym，汇合处同点 phi
                                     const Expr& rve = pf->exprs[(size_t)e.b];
                                     RegTagOption io{0, ""};
                                     bool have = true;
@@ -421,6 +422,18 @@ namespace rp::cli {
                                         regTagBySym[skey] = std::to_string(code);
                                         TVal tr; tr.kind = CellKind::I64; tr.typeName = "int-64"; tr.ty = "i64"; tr.v = std::to_string(code);
                                         return tr;
+                                    }
+                                    {
+                                        const auto& opts = regTagOptions[skey];
+                                        for (size_t oi2 = 0; oi2 < opts.size(); ++oi2) {
+                                            if (opts[oi2].kind != 3) continue;
+                                            if (v.ty != "i64" || v.isDyn() || v.v.empty())
+                                                dynGone<void>("regtag-payload-dyn");  // 准入按静态单成员 int-64：运行时须原生 i64 SSA 载荷
+                                            regTagBySym[skey] = std::to_string(oi2);
+                                            regPayloadBySym[skey] = v.v;
+                                            return v;  // 赋值表达式值即 int 载荷本身
+                                        }
+                                        dynGone<void>("regtag-opt-missing");  // 准入保证：右值形态必有对应选项（不得落格：regTag 键无静态格）
                                     }
                                 }
                             }

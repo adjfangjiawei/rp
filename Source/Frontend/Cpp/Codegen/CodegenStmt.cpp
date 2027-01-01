@@ -166,7 +166,46 @@ namespace rp::cli {
                             for (size_t oi = 0; oi < opts.size(); ++oi)
                                 if (opts[oi].kind == io.kind && opts[oi].text == io.text) { code = (int)oi; break; }
                         }
+                        bool paySet = false;
+                        if (!haveIo && st.valueKind == VarValueKind::Expr && st.exprIndex >= 0 &&
+                            st.exprIndex < (int)pf->exprs.size()) {
+                            // 运行时 int-64 写/初值（分支影子声明 a=random(10)、a=n+0，或 a=random(10) 初值）：
+                            // 右值必须真正求值，载荷取其 i64 SSA、tag 置 kind3 选项码（穷举不可达初值时无 kind3 选项、code 留 0 由汇合 phi 覆盖）
+                            TVal iv = emitValueT(st.exprIndex);
+                            if (iv.ty == "i64" && !iv.isDyn() && !iv.v.empty()) {
+                                const auto& opts = regTagOptions[skey];
+                                for (size_t oi = 0; oi < opts.size(); ++oi)
+                                    if (opts[oi].kind == 3) { code = (int)oi; break; }
+                                regPayloadBySym[skey] = iv.v;
+                                paySet = true;
+                            } else dynGone<void>("regtag-payload-dyn");  // 准入按静态单成员 int-64：运行时须原生 i64 SSA 载荷
+                        } else if (!haveIo && st.valueKind == VarValueKind::Ref) {
+                            // 简单名引用右值（a=n）：按引用绑定字段直构源格指针载入（镜像 addrOfName），载荷取源 i64 SSA
+                            std::string sptr;
+                            const std::string nm = !st.valueCellName.empty() ? st.valueCellName
+                                : (st.valueParts.empty() ? std::string() : st.valueParts.back());
+                            if (isLocalish(st.valueBinding)) sptr = ptrOfLocalish(st.valueOwnerFunc, st.valueSlot);
+                            else if (st.valueBinding == VarBinding::LiteralGlobal)
+                                sptr = cellOf(st.valueBinding, st.valueScope, st.valueCellFile, -1, nm, st.enclosingFunc);
+                            else if (st.valueBinding == VarBinding::BlockGlobal || st.valueBinding == VarBinding::TrueGlobal ||
+                                     st.valueBinding == VarBinding::PrivateGlobal) {
+                                const int cf = st.valueBinding == VarBinding::PrivateGlobal
+                                    ? (st.valueCellFile >= 0 ? st.valueCellFile : fileId) : st.valueCellFile;
+                                sptr = cellOf(st.valueBinding, st.valueScope, cf, st.valueCellBlock, nm,
+                                              st.valueBinding == VarBinding::PrivateGlobal && st.valueOwnerFunc >= 0 ? st.valueOwnerFunc : st.enclosingFunc);
+                            }
+                            if (sptr.empty()) dynGone<void>("regtag-ref-dyn");
+                            TVal iv = loadNameTyped(sptr);
+                            if (iv.ty == "i64" && !iv.isDyn() && !iv.v.empty()) {
+                                const auto& opts = regTagOptions[skey];
+                                for (size_t oi = 0; oi < opts.size(); ++oi)
+                                    if (opts[oi].kind == 3) { code = (int)oi; break; }
+                                regPayloadBySym[skey] = iv.v;
+                                paySet = true;
+                            } else dynGone<void>("regtag-payload-dyn");  // 准入按源格 int-64：运行时须原生 i64 SSA 载荷
+                        }
                         regTagBySym[skey] = std::to_string(code);
+                        if (!paySet) regPayloadBySym[skey] = "0";  // kind3 载荷缺省：字面量写/初值无运行时载荷（汇合 phi 未写边沿汇合前值）
                         return;
                     }
                 }
@@ -487,7 +526,7 @@ namespace rp::cli {
                                             const char* tsym = ".rp.s.none";
                                             long long tlen = 4;
                                             if (op.kind == 1) { tsym = ".rp.s.tn.string"; tlen = 6; }
-                                            else if (op.kind == 2) { tsym = ".rp.s.tn.int"; tlen = 6; }
+                                            else if (op.kind == 2 || op.kind == 3) { tsym = ".rp.s.tn.int"; tlen = 6; }
                                             const std::string gp = fresh();
                                             line(gp + " = getelementptr inbounds [" + std::to_string(tlen) +
                                                  " x i8], ptr @" + tsym + ", i64 0, i64 0");
@@ -593,6 +632,7 @@ namespace rp::cli {
                                 if (toit != regTagOptions.end() && regTagBySym.count(tkey)) {
                                     const auto& opts = toit->second;
                                     const std::string tagv = regTagBySym[tkey];
+                                    const std::string pvI = regPayloadBySym.count(tkey) ? regPayloadBySym[tkey] : "0";  // kind3 int 载荷寄存器（无运行时写点为 "0"）
                                     const std::string Ljoin = freshLabel(), Ldef = freshLabel();
                                     std::vector<std::string> optL(opts.size());
                                     for (auto& x : optL) x = freshLabel();
@@ -609,15 +649,19 @@ namespace rp::cli {
                                             line(gp + " = getelementptr inbounds [" + std::to_string(op.text.size()) +
                                                  " x i8], ptr @" + sym + ", i64 0, i64 0");
                                             emitOutBytes(gp, std::to_string(op.text.size()));
+                                            br(Ljoin);
                                         } else if (op.kind == 2) {
                                             for (const char ch : op.text)
                                                 emitOutAppendI8(std::to_string((unsigned char)ch));
+                                            br(Ljoin);
+                                        } else if (op.kind == 3) {
+                                            emitI64Decimal(pvI, Ljoin);  // 运行时 int 载荷寄存器直打：数字循环出口即汇合块 Ljoin（各数字块已终止，无需 br）
                                         } else {
                                             const std::string ngp = fresh();
                                             line(ngp + " = getelementptr inbounds [4 x i8], ptr @.rp.s.none, i64 0, i64 0");
                                             emitOutBytes(ngp, "4");
+                                            br(Ljoin);
                                         }
-                                        br(Ljoin);
                                     }
                                     block(Ldef);
                                     { const std::string ngp = fresh();
@@ -898,6 +942,7 @@ namespace rp::cli {
             if (s.cond >= 0) { TVal cvT = emitValueT(s.cond); c = truthyT(cvT, s.cond); }
             const CellFacts snapPre = snapFacts();
             const auto savedTagPre = regTagBySym;
+            const auto savedPayloadPre = regPayloadBySym;
             const std::string LpreBlock = curBlock;
             const std::string Lt = freshLabel(), Le = freshLabel(), Lend = freshLabel();
             const bool hasElse = s.elseBegin >= 0 && s.elseEnd > s.elseBegin;
@@ -906,18 +951,22 @@ namespace rp::cli {
             emitStmtRange(s.thenBegin, s.thenEnd);
             const CellFacts snapT = snapFacts();
             const auto thenTag = regTagBySym;
+            const auto thenPayload = regPayloadBySym;
             const std::string LtEndBlock = curBlock;
             br(Lend);
             CellFacts merged;
             std::unordered_map<std::string, std::string> elseTag;
+            std::unordered_map<std::string, std::string> elsePayload;
             std::string LeEndBlock;
             if (hasElse) {
                 restoreFacts(snapPre);
                 regTagBySym = savedTagPre;
+                regPayloadBySym = savedPayloadPre;
                 block(Le);
                 emitStmtRange(s.elseBegin, s.elseEnd);
                 const CellFacts snapE = snapFacts();
                 elseTag = regTagBySym;
+                elsePayload = regPayloadBySym;
                 LeEndBlock = curBlock;
                 br(Lend);
                 merged = mergeFacts(snapT, snapE);
@@ -942,6 +991,25 @@ namespace rp::cli {
                     else inc = "[ " + preV + ", %" + LpreBlock + " ], [ " + thenV + ", %" + LtEndBlock + " ]";
                     line(ph + " = phi i64 " + inc);
                     regTagBySym[k] = ph;
+                }
+                // kind3 载荷汇合：与 tag 同汇合点 phi（前驱与 tag phi 一致），未写分支沿汇合前载荷；tag 非 kind3 时载荷不可达
+                {
+                    std::set<std::string> allPKeys;
+                    for (const auto& kv : savedPayloadPre) allPKeys.insert(kv.first);
+                    for (const auto& kv : thenPayload) allPKeys.insert(kv.first);
+                    for (const auto& kv : elsePayload) allPKeys.insert(kv.first);
+                    for (const std::string& k : allPKeys) {
+                        const std::string preV = savedPayloadPre.count(k) ? savedPayloadPre.at(k) : "0";
+                        const std::string thenV = thenPayload.count(k) ? thenPayload.at(k) : preV;
+                        const std::string elseV = elsePayload.count(k) ? elsePayload.at(k) : preV;
+                        if (thenV == preV && (!hasElse || elseV == preV)) { regPayloadBySym[k] = preV; continue; }
+                        const std::string ph = fresh();
+                        std::string inc;
+                        if (hasElse) inc = "[ " + thenV + ", %" + LtEndBlock + " ], [ " + elseV + ", %" + LeEndBlock + " ]";
+                        else inc = "[ " + preV + ", %" + LpreBlock + " ], [ " + thenV + ", %" + LtEndBlock + " ]";
+                        line(ph + " = phi i64 " + inc);
+                        regPayloadBySym[k] = ph;
+                    }
                 }
             }
             restoreFacts(merged);
@@ -1214,7 +1282,10 @@ namespace rp::cli {
                         CellFacts mergedFacts = snapPre;
                         const std::string Lpre = curBlock;  // 分派指令所在块（无匹配边的 phi 前驱）
                         const auto savedTag = regTagBySym;
+                        const auto savedPayload = regPayloadBySym;
                         std::vector<std::unordered_map<std::string, std::string>> bodyEndTags;
+                        std::vector<std::unordered_map<std::string, std::string>> bodyEndPayloads;
+                        std::vector<std::string> bodyEndBlocks;
                         bool hasFall = false;
                         for (const auto& sc : s.cases) if (sc.fallthrough) hasFall = true;
                         std::string Lnomatch = Lpre;
@@ -1244,8 +1315,11 @@ namespace rp::cli {
                             block(bodyL[(size_t)ci]);
                             restoreFacts(snapPre);
                             regTagBySym = savedTag;
+                            regPayloadBySym = savedPayload;
                             emitStmtRange(s.cases[(size_t)ci].begin, s.cases[(size_t)ci].end);
                             bodyEndTags.push_back(regTagBySym);
+                            bodyEndPayloads.push_back(regPayloadBySym);
+                            bodyEndBlocks.push_back(curBlock);  // case 体末块：phi 前驱须为实际前驱块（体内嵌套控制流时不同于 bodyL）
                             mergedFacts = mergeFacts(mergedFacts, snapFacts());
                             if (s.cases[(size_t)ci].fallthrough && ci + 1 < nc) br(bodyL[(size_t)ci + 1]);
                             else br(Lend);
@@ -1268,12 +1342,35 @@ namespace rp::cli {
                                 std::string inc = "[ " + preV + ", %" + Lnomatch + " ]";
                                 for (size_t ci2 = 0; ci2 < bodyEndTags.size(); ++ci2) {
                                     const std::string bv = bodyEndTags[ci2].count(k) ? bodyEndTags[ci2].at(k) : preV;
-                                    inc += ", [ " + bv + ", %" + bodyL[ci2] + " ]";
+                                    inc += ", [ " + bv + ", %" + bodyEndBlocks[ci2] + " ]";
                                 }
                                 line(ph + " = phi i64 " + inc);
                                 regTagBySym[k] = ph;
                             }
-                        } else regTagBySym = savedTag;
+                            // kind3 载荷汇合：与 tag 同汇合点 phi（前驱 = 无匹配边 + 各 case 体末块）
+                            {
+                                std::set<std::string> allPKeys;
+                                for (const auto& kv : savedPayload) allPKeys.insert(kv.first);
+                                for (const auto& bm : bodyEndPayloads) for (const auto& kv : bm) allPKeys.insert(kv.first);
+                                for (const std::string& k : allPKeys) {
+                                    const std::string preV = savedPayload.count(k) ? savedPayload.at(k) : "0";
+                                    bool diff = false;
+                                    for (const auto& bm : bodyEndPayloads) {
+                                        const std::string bv = bm.count(k) ? bm.at(k) : preV;
+                                        if (bv != preV) diff = true;
+                                    }
+                                    if (!diff) { regPayloadBySym[k] = preV; continue; }
+                                    const std::string ph = fresh();
+                                    std::string inc = "[ " + preV + ", %" + Lnomatch + " ]";
+                                    for (size_t ci2 = 0; ci2 < bodyEndPayloads.size(); ++ci2) {
+                                        const std::string bv = bodyEndPayloads[ci2].count(k) ? bodyEndPayloads[ci2].at(k) : preV;
+                                        inc += ", [ " + bv + ", %" + bodyEndBlocks[ci2] + " ]";
+                                    }
+                                    line(ph + " = phi i64 " + inc);
+                                    regPayloadBySym[k] = ph;
+                                }
+                            }
+                        } else { regTagBySym = savedTag; regPayloadBySym = savedPayload; }
                         restoreFacts(mergedFacts);
                         return;
                     }
@@ -1330,6 +1427,53 @@ namespace rp::cli {
             restoreFacts(mergedFacts);
         }
 
+        void Emitter::emitI64Decimal(const std::string& iv, const std::string& Lexit) {
+            // i64 寄存器十进制直打：寄存器除数循环先定最高位十进制倍数再逐位取商，数字寄存器直拷输出缓冲槽；负数先拼 '-'
+            const std::string nv0 = fresh();
+            line(nv0 + " = sub nsw i64 0, " + iv);
+            const std::string isNeg = fresh();
+            line(isNeg + " = icmp slt i64 " + iv + ", 0");
+            const std::string uv = fresh();
+            line(uv + " = select i1 " + isNeg + ", i64 " + nv0 + ", i64 " + iv);
+            const std::string Lminus = freshLabel(), Lpos = freshLabel();
+            brIf(isNeg, Lminus, Lpos);
+            block(Lminus);
+            emitOutAppendI8("45");  // '-' 字节直拷缓冲区槽
+            br(Lpos);
+            block(Lpos);
+            const std::string Lgrow = freshLabel(), LgrowB = freshLabel(), Ldig0 = freshLabel();
+            const std::string Ldig = freshLabel(), LdigB = freshLabel();
+            br(Lgrow);
+            block(Lgrow);
+            const std::string dd = fresh(), dn = fresh(), dle = fresh();
+            line(dd + " = phi i64 [ 1, %" + Lpos + " ], [ " + dn + ", %" + LgrowB + " ]");
+            line(dn + " = mul nsw i64 " + dd + ", 10");
+            line(dle + " = icmp ule i64 " + dn + ", " + uv);
+            brIf(dle, LgrowB, Ldig0);
+            block(LgrowB);
+            br(Lgrow);
+            block(Ldig0);
+            const std::string d0 = fresh();
+            line(d0 + " = phi i64 [ " + dd + ", %" + Lgrow + " ]");
+            br(Ldig);
+            const std::string remN = fresh(), dnextN = fresh();
+            block(Ldig);
+            const std::string duv = fresh(), dcur = fresh();
+            line(duv + " = phi i64 [ " + uv + ", %" + Ldig0 + " ], [ " + remN + ", %" + LdigB + " ]");
+            line(dcur + " = phi i64 [ " + d0 + ", %" + Ldig0 + " ], [ " + dnextN + ", %" + LdigB + " ]");
+            const std::string qq = fresh(), ch = fresh();
+            line(qq + " = udiv i64 " + duv + ", " + dcur);
+            line(ch + " = add nsw i64 " + qq + ", 48");
+            emitOutAppendI64(ch);  // 数字寄存器直拷输出缓冲槽（攒满才一次 write）
+            line(remN + " = urem i64 " + duv + ", " + dcur);
+            line(dnextN + " = udiv i64 " + dcur + ", 10");
+            const std::string nz = fresh();
+            line(nz + " = icmp ne i64 " + dnextN + ", 0");
+            brIf(nz, LdigB, Lexit);
+            block(LdigB);
+            br(Ldig);
+        }
+
         int Emitter::regTagPrintRun(int i, int e, std::string& keyOut) {
             const auto keyOfPrint = [&](int si) -> std::string {
                 const Stmt& st = pf->stmts[(size_t)si];
@@ -1359,6 +1503,7 @@ namespace rp::cli {
             // 寄存器 tag 连打分派（与 PrintStmt 单次分派同形）：tag 只判一次，各选项块内值连打 count 遍（每遍带换行）
             const auto& opts = regTagOptions[key];
             const std::string tagv = regTagBySym[key];
+            const std::string pvI = regPayloadBySym.count(key) ? regPayloadBySym[key] : "0";  // kind3 int 载荷寄存器
             const std::string Ljoin = freshLabel(), Ldef = freshLabel();
             std::vector<std::string> optL(opts.size());
             for (auto& x : optL) x = freshLabel();
@@ -1376,6 +1521,10 @@ namespace rp::cli {
                 } else if (op.kind == 2) {
                     for (const char ch : op.text)
                         emitOutAppendI8(std::to_string((unsigned char)ch));
+                } else if (op.kind == 3) {
+                    const std::string Lcont = freshLabel();
+                    emitI64Decimal(pvI, Lcont);
+                    block(Lcont);  // 换行与下一遍连打在出口块继续
                 } else {
                     const std::string ngp = fresh();
                     line(ngp + " = getelementptr inbounds [4 x i8], ptr @.rp.s.none, i64 0, i64 0");

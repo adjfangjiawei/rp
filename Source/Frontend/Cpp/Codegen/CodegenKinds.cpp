@@ -702,7 +702,9 @@ namespace rp::cli {
                 if (fr != firstReadSeq.end() && fr->second < kv.second) continue;
                 ssaForwardKeys.insert(stripCopySuffix(k));
             }
-            // 寄存器 tag 准入：全局变量初值与全部写均为编译期已知值（none/字符串字面量/i64 整数字面量）、
+            // 寄存器 tag 准入：全局变量初值为编译期已知值（none/字符串字面量/i64 整数字面量），
+            // 写为编译期已知值或运行时 int-64 表达式（kind3：tag 码与载荷 i64 寄存器各在汇合点 phi，
+            // 如 if/else 一臂 a=random(10)、另一臂 a="hello" 时 1bit tag 按寄存器分派打印）、
             // 写仅在单个无穿透 switch 的 case 直属体内（switch 本身不在 if/while 跨度内），或单个顶层 if/else 的
             // 直属分支内（if 本身不嵌套于 if/while/switch 跨度、初始化段无同键写）、读仅出现在顶层 print
             // （含 print type(a) 只读选项类型、值内容不物化）、去重选项 ≤4（2bit tag 码）时入集：该变量零存储——
@@ -739,6 +741,56 @@ namespace rp::cli {
                     }
                     const auto knownLit = [&](const Expr& e, RegTagOption& out) -> bool {
                         return e.kind == ExprKind::Literal && knownFromParts(e.basicKind, e.textValue, e.intText, out);
+                    };
+                    const auto isRuntimeI64 = [&](int ei) -> bool {
+                        // 运行时 int-64 表达式（random()/整数变量/运算式）：静态类型单成员 int-64 时作 kind3 载荷选项
+                        if (ei < 0 || ei >= (int)pf2.exprs.size()) return false;
+                        const auto& ts = pf2.exprs[(size_t)ei].typeSet;
+                        return ts.size() == 1 && ts[0] == "int-64";
+                    };
+                    const std::function<bool(const VarStmt&, std::set<std::string>&, int)> refRecI64 =
+                        [&](const VarStmt& rv, std::set<std::string>& seen, int depth) -> bool {
+                            // 简单名引用右值（a=n，Parser 记 Ref 形态、无表达式节点）：源格全部值记录须为 int-64
+                            if (depth > 8) return false;
+                            VarStmt sv = rv;
+                            sv.binding = rv.valueBinding; sv.cellScope = rv.valueScope;
+                            sv.cellFile = rv.valueCellFile; sv.cellBlock = rv.valueCellBlock;
+                            sv.cellName = rv.valueCellName; sv.slot = rv.valueSlot; sv.ownerFunc = rv.valueOwnerFunc;
+                            if (sv.cellName.empty() && !rv.valueParts.empty()) sv.name = rv.valueParts.back();
+                            const auto sdk = dstOfVar(sv, fid);
+                            if (!sdk.first || sdk.second.empty()) return false;
+                            if (!seen.insert(sdk.second).second) return false;  // 自引用/环引用拒绝
+                            // 已检查 Name 读点口径：同路径同绑定的读点静态类型单成员 int-64（参数等无写记录形态入口）
+                            for (const Expr& ne : pf2.exprs) {
+                                if (ne.kind != ExprKind::Name || ne.parts != rv.valueParts || ne.bindKind != rv.valueBinding) continue;
+                                if (isLocalish(ne.bindKind)) { if (ne.bindParam != rv.valueSlot) continue; }
+                                else if (!rv.valueCellName.empty() && ne.bindCellName != rv.valueCellName) continue;
+                                const auto& nts = ne.typeSet;
+                                if (nts.size() == 1 && nts[0] == "int-64") return true;
+                            }
+                            bool any = false;
+                            for (const VarStmt& r : pf2.variables) {
+                                const auto dk = dstOfVar(r, fid);
+                                if (!dk.first || dk.second != sdk.second) continue;
+                                switch (r.valueKind) {
+                                    case VarValueKind::ImplicitNone: continue;  // 裸声明记录不贡献类型
+                                    case VarValueKind::BasicLit:
+                                        if (r.basicKind == BasicKind::Int && normalizeTypeName(r.basicType) == "int-64") { any = true; continue; }
+                                        return false;
+                                    case VarValueKind::Expr:
+                                        if (isRuntimeI64(r.exprIndex)) { any = true; continue; }
+                                        return false;
+                                    case VarValueKind::Ref:
+                                        if (refRecI64(r, seen, depth + 1)) { any = true; continue; }
+                                        return false;
+                                    default: return false;  // TrueLit/FalseLit/NoneLit：非 int-64
+                                }
+                            }
+                            return any;
+                        };
+                    const auto refIsRuntimeI64 = [&](const VarStmt& rv) -> bool {
+                        std::set<std::string> seen;
+                        return refRecI64(rv, seen, 0);
                     };
                     const auto targetKeyOf = [&](const Expr& assignE) -> std::string {
                         if (assignE.a < 0 || assignE.a >= (int)pf2.exprs.size()) return "";
@@ -825,8 +877,11 @@ namespace rp::cli {
                         RegTagOption initOpt;
                         bool ok = true;
                         if (dvs.valueKind == VarValueKind::BasicLit) ok = knownFromParts(dvs.basicKind, dvs.textValue, dvs.intText, initOpt);
-                        else if (dvs.valueKind == VarValueKind::Expr && dvs.exprIndex >= 0 && dvs.exprIndex < (int)pf2.exprs.size())
+                        else if (dvs.valueKind == VarValueKind::Expr && dvs.exprIndex >= 0 && dvs.exprIndex < (int)pf2.exprs.size()) {
                             ok = knownLit(pf2.exprs[(size_t)dvs.exprIndex], initOpt);
+                            if (!ok && isRuntimeI64(dvs.exprIndex)) { initOpt = {3, ""}; ok = true; }  // 运行时 int 初值 kind3（穷举不可达可舍；非穷举时载荷取初值 SSA，见 storeInit）
+                        }
+                        else if (dvs.valueKind == VarValueKind::Ref && refIsRuntimeI64(dvs)) { initOpt = {3, ""}; ok = true; }  // 简单名引用 int 初值 kind3
                         else if (vs.valueKind == VarValueKind::NoneLit) initOpt = {0, ""};
                         else ok = false;
                         if (!ok) continue;
@@ -849,8 +904,16 @@ namespace rp::cli {
                                         RegTagOption o;
                                         bool wok = true;
                                         if (wv.valueKind == VarValueKind::BasicLit) wok = knownFromParts(wv.basicKind, wv.textValue, wv.intText, o);
-                                        else if (wv.valueKind == VarValueKind::Expr && wv.exprIndex >= 0 && wv.exprIndex < (int)pf2.exprs.size())
-                                            wok = knownLit(pf2.exprs[(size_t)wv.exprIndex], o);
+                                        else if (wv.valueKind == VarValueKind::Expr && wv.exprIndex >= 0 && wv.exprIndex < (int)pf2.exprs.size()) {
+                                            if (!knownLit(pf2.exprs[(size_t)wv.exprIndex], o)) {
+                                                if (isRuntimeI64(wv.exprIndex)) o = {3, ""};  // 运行时 int-64 写：kind3 载荷选项
+                                                else wok = false;
+                                            }
+                                        }
+                                        else if (wv.valueKind == VarValueKind::Ref) {
+                                            if (refIsRuntimeI64(wv)) o = {3, ""};  // 简单名引用 int-64 变量：kind3 载荷选项
+                                            else wok = false;
+                                        }
                                         else if (wv.valueKind == VarValueKind::NoneLit) o = {0, ""};
                                         else wok = false;
                                         if (!wok) bad = true;
@@ -880,7 +943,12 @@ namespace rp::cli {
                                     const Expr& ae = pf2.exprs[(size_t)ai];
                                     if (targetKeyOf(ae) != key) continue;
                                     RegTagOption o;
-                                    if (ae.b < 0 || ae.b >= (int)pf2.exprs.size() || !knownLit(pf2.exprs[(size_t)ae.b], o)) bad = true;
+                                    bool aok = false;
+                                    if (ae.b >= 0 && ae.b < (int)pf2.exprs.size()) {
+                                        if (knownLit(pf2.exprs[(size_t)ae.b], o)) aok = true;
+                                        else if (isRuntimeI64(ae.b)) { o = {3, ""}; aok = true; }  // 运行时 int-64：kind3 载荷选项
+                                    }
+                                    if (!aok) bad = true;
                                     else { armOpts.push_back(o); ++wcnt; }
                                 }
                             }
@@ -940,8 +1008,16 @@ namespace rp::cli {
                                                 RegTagOption o;
                                                 bool wok = true;
                                                 if (wv.valueKind == VarValueKind::BasicLit) wok = knownFromParts(wv.basicKind, wv.textValue, wv.intText, o);
-                                                else if (wv.valueKind == VarValueKind::Expr && wv.exprIndex >= 0 && wv.exprIndex < (int)pf2.exprs.size())
-                                                    wok = knownLit(pf2.exprs[(size_t)wv.exprIndex], o);
+                                                else if (wv.valueKind == VarValueKind::Expr && wv.exprIndex >= 0 && wv.exprIndex < (int)pf2.exprs.size()) {
+                                                    if (!knownLit(pf2.exprs[(size_t)wv.exprIndex], o)) {
+                                                        if (isRuntimeI64(wv.exprIndex)) o = {3, ""};  // 运行时 int-64 写：kind3 载荷选项
+                                                        else wok = false;
+                                                    }
+                                                }
+                                                else if (wv.valueKind == VarValueKind::Ref) {
+                                                    if (refIsRuntimeI64(wv)) o = {3, ""};  // 简单名引用 int-64 变量：kind3 载荷选项
+                                                    else wok = false;
+                                                }
                                                 else if (wv.valueKind == VarValueKind::NoneLit) o = {0, ""};
                                                 else wok = false;
                                                 if (!wok) bad = true;
@@ -967,7 +1043,12 @@ namespace rp::cli {
                                             if (switchSi < 0) switchSi = si;
                                             else if (switchSi != si) bad = true;
                                             RegTagOption o;
-                                            if (ae.b < 0 || ae.b >= (int)pf2.exprs.size() || !knownLit(pf2.exprs[(size_t)ae.b], o)) bad = true;
+                                            bool aok = false;
+                                            if (ae.b >= 0 && ae.b < (int)pf2.exprs.size()) {
+                                                if (knownLit(pf2.exprs[(size_t)ae.b], o)) aok = true;
+                                                else if (isRuntimeI64(ae.b)) { o = {3, ""}; aok = true; }  // 运行时 int-64：kind3 载荷选项
+                                            }
+                                            if (!aok) bad = true;
                                             else armOpts.push_back(o);
                                         }
                                     }

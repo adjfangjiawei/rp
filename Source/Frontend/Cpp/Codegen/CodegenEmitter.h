@@ -330,10 +330,11 @@ namespace rp::cli {
                 bool isDyn() const { return kind == CellKind::Dyn; }
             };
             std::unordered_map<std::string, TVal> ssaForwardBySym;  // 格符号 -> 当前 SSA 值（同函数直传域：写点登记、读点代入，须在 TVal 定义后）
-            struct RegTagOption { int kind = 0; std::string text; };  // 寄存器 tag 选项：kind 0 none / 1 string 字面量文本 / 2 int 字面量文本；码 = 选项下标（≤2bit）
+            struct RegTagOption { int kind = 0; std::string text; };  // 寄存器 tag 选项：kind 0 none / 1 string 字面量文本 / 2 int 字面量文本 / 3 运行时 int-64（载荷 SSA 走 regPayloadBySym）；码 = 选项下标（≤2bit）
             std::unordered_set<std::string> regTagKeys;  // 寄存器 tag 变量键（零存储：值选项码直入寄存器，准入见 kindsConstCells 寄存器 tag 准入）
             std::unordered_map<std::string, std::vector<RegTagOption>> regTagOptions;  // 键 -> 选项表（下标即 tag 码）
             std::unordered_map<std::string, std::string> regTagBySym;  // 格符号 -> 当前 tag 寄存器值（i64 SSA 名或常量文本）
+            std::unordered_map<std::string, std::string> regPayloadBySym;  // 键 -> kind3 选项当前 int-64 载荷寄存器（与 tag 同汇合点 phi；无运行时写时为 "0"）
             std::unordered_set<std::string> freshTypedStr;
             std::unordered_set<std::string> freshTypedBytes;
             // 原生字符串格事实（流敏感，分支/循环汇合时合并不一致即失效）：
@@ -775,6 +776,7 @@ namespace rp::cli {
             int litGlobalCtr = 0;
             void emitStmtRange(int b, int e);
             void emitPrintRegTagRun(const std::string& key, int count);  // 寄存器 tag 连打分派：tag 只判一次，各选项块内连打 count 遍（单次 print 走 PrintStmt 同形分派）
+            void emitI64Decimal(const std::string& iv, const std::string& Lexit);  // i64 值十进制直打输出缓冲：寄存器除数循环逐位取商直拷数字字节，出口块 Lexit 由调用方开启
             int regTagPrintRun(int i, int e, std::string& keyOut);  // 连续 print 同一寄存器 tag 变量的折叠游程（<2 返回 0）
             void emitStmt(const Stmt& s);
             void emitDestructure(const Stmt& s);
