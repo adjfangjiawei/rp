@@ -1,6 +1,8 @@
 #include "StrCompare.h"
 
 #include <cctype>
+#include <numeric>
+#include <unordered_set>
 
 namespace rp::cli {
     namespace detail {
@@ -43,12 +45,23 @@ namespace rp::cli {
         bool StrCompareEmitter::varWrittenElsewhere(const std::string& name) const {
             if (!em_.pf) return true;
             const ParsedFile* pf = em_.pf;
-            for (const Expr& e : pf->exprs) {
+            // 被其它表达式引用的 ArrowSeg 是以变量为基底的重复值视图(读);
+            // 无人引用的 ArrowSeg 是语句形态重复写回(写); 裸 ↑(b<0) 恒为就地写回
+            std::unordered_set<int> childIdxs;
+            for (const Expr& ce : pf->exprs) {
+                if (ce.a >= 0) childIdxs.insert(ce.a);
+                if (ce.b >= 0) childIdxs.insert(ce.b);
+                for (const int ai : ce.args)
+                    if (ai >= 0) childIdxs.insert(ai);
+            }
+            for (size_t ei = 0; ei < pf->exprs.size(); ++ei) {
+                const Expr& e = pf->exprs[ei];
                 switch (e.kind) {
                     case ExprKind::Assign:
                         if (e.a >= 0 && baseNameOf(pf, e.a, 0) == name) return true;
                         break;
-                    case ExprKind::ArrowSeg:  // ↑/↓ 就地重复写回
+                    case ExprKind::ArrowSeg:
+                        if (e.b >= 0 && childIdxs.count((int)ei)) break;  // 值视图读, 非写
                         if (e.a >= 0 && baseNameOf(pf, e.a, 0) == name) return true;
                         break;
                     case ExprKind::Binary:  // ←←← 追加就地改写
@@ -136,9 +149,236 @@ namespace rp::cli {
                     out = a + b;
                     return true;
                 }
+                case ExprKind::ArrowChain:
+                    if (e.args.size() == 1) return resolveKnownText(e.args[0], depth + 1, out);
+                    return false;
+                case ExprKind::ArrowSeg: {
+                    // 虚拟重复视图静态折叠: 单 ↑ 组、次数静态、基底内容已知时按总份数展开求内容。
+                    // 裸 ↑(b<0) 是就地写回语句形态, 语义有副作用, 保守不折叠。
+                    if (e.a < 0 || e.b < 0 || e.repRuntime) return false;
+                    if (e.arrowRun.size() != 3 || (unsigned char)e.arrowRun[0] != 0xE2 || (unsigned char)e.arrowRun[1] != 0x86 || (unsigned char)e.arrowRun[2] != 0x91) return false;  // 仅单 ↑ 组
+                    std::string base;
+                    if (!resolveKnownText(e.a, depth + 1, base)) return false;
+                    if (base.empty()) { out.clear(); return true; }  // 空基底重复恒为空
+                    // 总长以计数直算为准: 基底内容已解析、次数静态时 |base|*(cnt+1) 即地面真值
+                    // (注解 repFactor 在变量基底形态下有双倍计算的历史口径, 只作兜底)
+                    long long total = -1;
+                    long long cnt = 0;
+                    if (em_.constIntOfExpr(e.b, cnt)) {
+                        total = (long long)base.size() * (cnt < 0 ? 0 : cnt + 1);
+                    } else if (e.strLen >= 0) {
+                        total = e.strLen;
+                    } else if (e.repFactor >= 0 && e.repBase >= 0) {
+                        total = e.repBase * e.repFactor;
+                    }
+                    if (total < 0 || total % (long long)base.size() != 0) return false;
+                    if (total > (long long)kKnownTextCap) return false;
+                    out.clear();
+                    out.reserve((size_t)total);
+                    for (long long i = 0; i < total / (long long)base.size(); ++i) out += base;
+                    return true;
+                }
                 default:
                     return false;
             }
+        }
+
+        bool StrCompareEmitter::resolveRepBaseText(int idx, int depth, std::string& out) {
+            if (!em_.pf || idx < 0 || idx >= (int)em_.pf->exprs.size() || depth > 24) return false;
+            const Expr& e = em_.pf->exprs[(size_t)idx];
+            if (e.kind == ExprKind::ArrowSeg)
+                return e.a >= 0 && resolveKnownText(e.a, depth + 1, out);
+            if (e.kind == ExprKind::ArrowChain && e.args.size() == 1)
+                return resolveRepBaseText(e.args[0], depth + 1, out);
+            if (e.kind != ExprKind::Name || e.parts.size() != 1) return false;
+            const std::string& name = e.parts[0];
+            const VarStmt* cand = nullptr;
+            int count = 0;
+            for (const VarStmt& vs : em_.pf->variables) {
+                if (vs.name != name || vs.lhsParts.size() != 1) continue;
+                ++count;
+                cand = &vs;
+            }
+            if (count != 1 || !cand || cand->form == VarForm::ImportBind) return false;
+            if (!e.bindCellName.empty() && !cand->cellName.empty() && e.bindCellName != cand->cellName)
+                return false;
+            if (e.bindKind != VarBinding::Unresolved && cand->binding != VarBinding::Unresolved &&
+                e.bindKind != cand->binding)
+                return false;
+            if (varWrittenElsewhere(name)) return false;
+            if (cand->valueKind != VarValueKind::Expr || cand->exprIndex < 0) return false;
+            const Expr& ie = em_.pf->exprs[(size_t)cand->exprIndex];
+            if (ie.kind == ExprKind::ArrowSeg)
+                return ie.a >= 0 && resolveKnownText(ie.a, depth + 1, out);
+            if (ie.kind == ExprKind::ArrowChain && ie.args.size() == 1)
+                return resolveRepBaseText(ie.args[0], depth + 1, out);
+            return false;
+        }
+
+        StrCompareEmitter::RepFacts StrCompareEmitter::repFactsOf(const Emitter::TVal& t, int exprIdx) {
+            RepFacts fr;
+            long long bl = t.repBase;
+            if (bl < 0 && em_.pf && exprIdx >= 0 && exprIdx < (int)em_.pf->exprs.size())
+                bl = em_.pf->exprs[(size_t)exprIdx].repBase;
+            fr.baseLen = bl;
+            fr.virt = bl >= 0;
+            if (fr.virt && resolveRepBaseText(exprIdx, 0, fr.baseText) &&
+                (long long)fr.baseText.size() == bl)
+                fr.baseKnown = true;
+            return fr;
+        }
+
+        std::string StrCompareEmitter::emitPatternEq(const std::string& p, const std::string& pattern) {
+            const long long len = (long long)pattern.size();
+            const auto load = [&](const char* ty, const std::string& ptr) {
+                const std::string r = em_.fresh();
+                em_.line(r + " = load " + ty + ", ptr " + ptr + ", align 1");
+                return r;
+            };
+            const auto gep = [&](const std::string& ptr, long long off) {
+                if (off == 0) return ptr;
+                const std::string r = em_.fresh();
+                em_.line(r + " = getelementptr i8, ptr " + ptr + ", i64 " + std::to_string(off));
+                return r;
+            };
+            if (len >= 8) {
+                // 已知图案常量: 两次重叠 i64 读与图案常量异或, 小端序打包(目标均为小端机型)
+                const auto pack = [&](size_t off) {
+                    unsigned long long v = 0;
+                    for (int i = 7; i >= 0; --i) v = (v << 8) | (unsigned char)pattern[off + (size_t)i];
+                    return v;
+                };
+                const std::string ha = load("i64", p);
+                std::string d = em_.fresh();
+                em_.line(d + " = xor i64 " + ha + ", " + std::to_string((long long)pack(0)));
+                if (len > 8) {
+                    const std::string ta = load("i64", gep(p, len - 8));
+                    const std::string d2 = em_.fresh();
+                    em_.line(d2 + " = xor i64 " + ta + ", " + std::to_string((long long)pack((size_t)(len - 8))));
+                    const std::string o = em_.fresh();
+                    em_.line(o + " = or i64 " + d + ", " + d2);
+                    d = o;
+                }
+                const std::string eq = em_.fresh();
+                em_.line(eq + " = icmp eq i64 " + d + ", 0");
+                return eq;
+            }
+            std::string acc = "0";
+            for (long long i = 0; i < len; ++i) {
+                const std::string xa = load("i8", gep(p, i));
+                long long bv = (unsigned char)pattern[(size_t)i];
+                if (bv > 127) bv -= 256;
+                const std::string d = em_.fresh();
+                em_.line(d + " = xor i8 " + xa + ", " + std::to_string(bv));
+                const std::string o = em_.fresh();
+                em_.line(o + " = or i8 " + acc + ", " + d);
+                acc = o;
+            }
+            const std::string eq = em_.fresh();
+            em_.line(eq + " = icmp eq i8 " + acc + ", 0");
+            return eq;
+        }
+
+        bool StrCompareEmitter::emitVirtVsDynEq(const std::string& repPtr, const std::string& repLen,
+                                                const std::string& dynPtr, const std::string& dynLen,
+                                                const RepFacts& fr, std::string& eq) {
+            if (fr.baseLen < 0) return false;
+            if (fr.baseLen == 0) {
+                eq = em_.fresh();
+                em_.line(eq + " = icmp eq i64 " + dynLen + ", 0");
+                return true;
+            }
+            long long totalConst = -1;
+            const bool totalKnown = Emitter::parseConstLen(repLen, totalConst) && totalConst > 0;
+            if (totalKnown && totalConst <= 16 && fr.baseKnown) {
+                // 基底字节已知且总长小: 图案在编译期展开为常量, 只读对侧内存(其分配足长)
+                std::string pat;
+                while ((long long)pat.size() < totalConst) pat += fr.baseText;
+                pat.resize((size_t)totalConst);
+                const std::string le = em_.fresh();
+                em_.line(le + " = icmp eq i64 " + dynLen + ", " + std::to_string(totalConst));
+                const std::string ce = emitPatternEq(dynPtr, pat);
+                eq = em_.fresh();
+                em_.line(eq + " = and i1 " + le + ", " + ce);
+                return true;
+            }
+            // 自周期比对: 对侧 == 基底重复 k 份  ⇔  对侧首块 == 基底 且 对侧[baseLen:] 与对侧[:-baseLen] 逐字节同
+            // 只读基底首块(足长)与对侧自身, 虚拟侧永不被展开读; 长度参数全部钳制非负/不越短侧
+            const std::string bl = std::to_string(fr.baseLen);
+            const std::string lenEq = em_.fresh();
+            em_.line(lenEq + " = icmp eq i64 " + repLen + ", " + dynLen);
+            const std::string lt = em_.fresh();
+            em_.line(lt + " = icmp ult i64 " + dynLen + ", " + bl);
+            const std::string firstLen = em_.fresh();
+            em_.line(firstLen + " = select i1 " + lt + ", i64 " + dynLen + ", i64 " + bl);
+            const std::string c1 = emitBcmpEq(dynPtr, repPtr, firstLen);
+            const std::string df = em_.fresh();
+            em_.line(df + " = sub i64 " + dynLen + ", " + bl);
+            const std::string pos = em_.fresh();
+            em_.line(pos + " = icmp sgt i64 " + df + ", 0");
+            const std::string len2 = em_.fresh();
+            em_.line(len2 + " = select i1 " + pos + ", i64 " + df + ", i64 0");
+            const std::string tailPtr = em_.fresh();
+            em_.line(tailPtr + " = getelementptr i8, ptr " + dynPtr + ", i64 " + bl);
+            const std::string c2 = emitBcmpEq(dynPtr, tailPtr, len2);
+            const std::string a1 = em_.fresh();
+            em_.line(a1 + " = and i1 " + lenEq + ", " + c1);
+            eq = em_.fresh();
+            em_.line(eq + " = and i1 " + a1 + ", " + c2);
+            return true;
+        }
+
+        bool StrCompareEmitter::emitBothVirtualEq(const std::string& pa, const std::string& la,
+                                                  const std::string& pb, const std::string& lb,
+                                                  const RepFacts& ra, const RepFacts& rb, std::string& eq) {
+            const long long p = ra.baseLen, q = rb.baseLen;
+            if (p <= 0 || q <= 0) return false;
+            long long ta = -1, tb = -1;
+            const bool ka = Emitter::parseConstLen(la, ta) && ta >= 0;
+            const bool kb = Emitter::parseConstLen(lb, tb) && tb >= 0;
+            if (ka && kb && ta != tb) { eq = "false"; return true; }
+            // Fine-Wilf: 两侧周期分别为 p、q, 只需在前 p+q-gcd(p,q) 个位置上一致即全长一致
+            long long m = p + q - std::gcd(p, q);
+            bool runtimeMask = false;
+            if (ka && kb) {
+                if (ta < m) m = ta;
+            } else {
+                runtimeMask = true;  // 总长运行期: 超出逻辑长的位置以 select 掩掉
+            }
+            if (m > 64) return false;  // 前缀过长回退旧路(既有容忍度), 不逐字节展开
+            const std::string lenEq = em_.fresh();
+            em_.line(lenEq + " = icmp eq i64 " + la + ", " + lb);
+            const auto load = [&](const std::string& ptr, long long off) {
+                std::string gp = ptr;
+                if (off > 0) {
+                    gp = em_.fresh();
+                    em_.line(gp + " = getelementptr i8, ptr " + ptr + ", i64 " + std::to_string(off));
+                }
+                const std::string r = em_.fresh();
+                em_.line(r + " = load i8, ptr " + gp + ", align 1");
+                return r;
+            };
+            std::string acc = "0";
+            for (long long i = 0; i < m; ++i) {
+                const std::string xa = load(pa, i % p), xb = load(pb, i % q);
+                std::string d = em_.fresh();
+                em_.line(d + " = xor i8 " + xa + ", " + xb);
+                if (runtimeMask) {
+                    const std::string cond = em_.fresh();
+                    em_.line(cond + " = icmp ult i64 " + std::to_string(i) + ", " + la);
+                    const std::string sd = em_.fresh();
+                    em_.line(sd + " = select i1 " + cond + ", i8 " + d + ", i8 0");
+                    d = sd;
+                }
+                const std::string o = em_.fresh();
+                em_.line(o + " = or i8 " + acc + ", " + d);
+                acc = o;
+            }
+            const std::string ce = em_.fresh();
+            em_.line(ce + " = icmp eq i8 " + acc + ", 0");
+            eq = em_.fresh();
+            em_.line(eq + " = and i1 " + lenEq + ", " + ce);
+            return true;
         }
 
         bool StrCompareEmitter::samePureVarRead(int x, int y) const {
@@ -298,11 +538,16 @@ namespace rp::cli {
             }
             if (la.empty() || lb.empty()) return false;
             if (code == 0 || code == 1) {
-                const bool virtA = a.repBase >= 0 || (ai >= 0 && em_.pf && ai < (int)em_.pf->exprs.size() &&
-                                                      em_.pf->exprs[(size_t)ai].repBase >= 0);
-                const bool virtB = b.repBase >= 0 || (bi >= 0 && em_.pf && bi < (int)em_.pf->exprs.size() &&
-                                                      em_.pf->exprs[(size_t)bi].repBase >= 0);
-                const std::string eq = emitEq(pa, la, pb, lb, !virtA && !virtB);
+                const RepFacts ra = repFactsOf(a, ai), rb = repFactsOf(b, bi);
+                std::string eq;
+                bool done = false;
+                if (ra.virt && rb.virt)
+                    done = emitBothVirtualEq(pa, la, pb, lb, ra, rb, eq);
+                else if (ra.virt)
+                    done = emitVirtVsDynEq(pa, la, pb, lb, ra, eq);
+                else if (rb.virt)
+                    done = emitVirtVsDynEq(pb, lb, pa, la, rb, eq);
+                if (!done) eq = emitEq(pa, la, pb, lb, !ra.virt && !rb.virt);
                 if (code == 0) {
                     out = eq;
                 } else {

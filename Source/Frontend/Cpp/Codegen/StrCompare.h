@@ -16,6 +16,10 @@ namespace rp::cli {
         //    bcmp 库调用（只问相等、免大小符号，优于 memcmp；本机 LLVM 20 的
         //    @llvm.bcmp 内建在 SDAG 不降级会留未定义符号，实测 llc-20，故用库调用形态）；
         // 3) 序比较保留 memcmp 三路序语义（需大小符号，bcmp 不可替代）。
+        // 虚拟重复视图（x↑n，描述符基底可能短于逻辑长度）单独处理：基底与总份数
+        // 静态已知时与已知内容折叠（0 运行期指令）；单侧虚拟对运行期串走图案内联
+        // （基底已知且总长<=16）或自周期 bcmp（只读对侧与基底首块，永不物化展开）；
+        // 双侧虚拟走 Fine-Wilf 前缀周期比对（基底内下标取模读，永不越界基底）。
         class StrCompareEmitter {
           public:
             explicit StrCompareEmitter(Emitter& em) : em_(em) {}
@@ -37,6 +41,21 @@ namespace rp::cli {
             std::string emitBcmpEq(const std::string& pa, const std::string& pb, const std::string& n);
             std::string emitEq(const std::string& pa, const std::string& la, const std::string& pb,
                                const std::string& lb, bool allowInline);
+            struct RepFacts {
+                bool virt = false;          // 虚拟重复视图（repBase>=0）
+                long long baseLen = -1;     // 基底逻辑长度（编译期）
+                bool baseKnown = false;     // 基底字节内容编译期已知
+                std::string baseText;       // baseKnown 时的基底内容
+            };
+            bool resolveRepBaseText(int idx, int depth, std::string& out);
+            RepFacts repFactsOf(const Emitter::TVal& t, int exprIdx);
+            std::string emitPatternEq(const std::string& p, const std::string& pattern);
+            bool emitVirtVsDynEq(const std::string& repPtr, const std::string& repLen,
+                                 const std::string& dynPtr, const std::string& dynLen,
+                                 const RepFacts& fr, std::string& eq);
+            bool emitBothVirtualEq(const std::string& pa, const std::string& la,
+                                   const std::string& pb, const std::string& lb,
+                                   const RepFacts& ra, const RepFacts& rb, std::string& eq);
             void ensureBcmpDecl();
         };
 
