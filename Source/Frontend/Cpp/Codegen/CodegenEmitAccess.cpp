@@ -202,6 +202,11 @@ namespace rp::cli {
                 std::string la, rb;
                 if (literalStringOf(e.a, la) && literalStringOf(e.b, rb) && la.size() + rb.size() <= kFoldStrMax)
                     return foldedStringConst(la + rb);
+                // 静态已知文本拼接折叠：双侧内容编译期可决定（下标读/变量/重复等）→ 池字面量
+                StrCompareEmitter strCmp(*this);
+                if (e.a >= 0 && e.b >= 0 && strCmp.knownTextOf(e.a, la) && strCmp.knownTextOf(e.b, rb) &&
+                    la.size() + rb.size() <= kFoldStrMax)
+                    return foldedStringConst(la + rb);
             }
             const std::string av = e.a >= 0 ? emitValue(e.a) : std::string(noneVal());
             if (op == BinOp::And || op == BinOp::Or) {

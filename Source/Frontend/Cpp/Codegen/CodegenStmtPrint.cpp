@@ -444,10 +444,17 @@ namespace rp::cli {
                 return true;
             };
             if (s.expr >= 0 && collect(s.expr) && segs.size() >= 2) {
+                // 分段 typed 发射：先全段取字段查通（纯加载，失败则整体退回后续拦截），全通才落输出
+                std::vector<std::pair<std::string, std::string>> parts;
+                bool okAll = true;
                 for (const int ei : segs) {
-                    const std::string v = emitValue(ei);
-                    dynGone<void>("dyn-line-emit");
+                    TVal tv = emitValueT(ei);
+                    std::string pp, ll, kk;
+                    if (!strFieldsOf(tv, ei, pp, ll, kk)) { okAll = false; break; }
+                    parts.emplace_back(pp, ll);
                 }
+                if (!okAll) return false;
+                for (const auto& pr : parts) emitOutBytes(pr.first, pr.second);
                 { const std::string nls = litSymFor(fileId, 't', litGlobalCtr++, "\n", false);
                   const std::string nlp = fresh();
                   line(nlp + " = getelementptr inbounds [1 x i8], ptr @" + nls + ", i64 0, i64 0");

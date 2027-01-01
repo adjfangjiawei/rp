@@ -34,6 +34,10 @@ namespace rp::cli {
             // 整数字面量（print 98 形态），不发射操作数、不物化。
             // 静态越界由 ExprCheck 先行拒绝（下标超出范围），此处不折仅作兜底。
             bool tryEmitConstIndex(const Expr& indexExpr, Emitter::TVal& out);
+            // 已知文本值折叠：表达式字节内容编译期可决定（resolveKnownText）时发池字面量 TVal，
+            // 操作数不发射。string/bytes 均可（类型由表达式静态类型定）。供值分发/拼接挂钩复用。
+            bool tryEmitKnownString(int exprIdx, Emitter::TVal& out);
+            bool knownTextOf(int idx, std::string& out);
 
           private:
             Emitter& em_;

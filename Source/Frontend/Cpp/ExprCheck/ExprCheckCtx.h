@@ -172,7 +172,7 @@ namespace rp::modules {
             TypeSet checkExprUnary(ParsedFile& pf, Expr& e, TypeEnv& env, int fid);
             TypeSet checkExprBinary(ParsedFile& pf, Expr& e, TypeEnv& env, int fid);
             TypeSet checkExprCompare(ParsedFile& pf, Expr& e, TypeEnv& env, int fid);
-            TypeSet checkExprArrowSeg(ParsedFile& pf, Expr& e, int idx, TypeEnv& env, int fid);
+            TypeSet checkExprArrowSeg(ParsedFile& pf, Expr& e, int idx, TypeEnv& env, int fid, bool valuePos);
             TypeSet checkExprAssign(ParsedFile& pf, Expr& e, TypeEnv& env, int fid);
             TypeSet checkExprTuple(ParsedFile& pf, Expr& e, TypeEnv& env, int fid);
             TypeSet checkExprCall(ParsedFile& pf, Expr& e, int idx, TypeEnv& env, int fid, bool valuePos);

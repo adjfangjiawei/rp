@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "StrCompare.h"
 #include <stdexcept>
 
 // Emitter 方法定义：表达式发射主干（类声明在 CodegenEmitter.h）。
@@ -46,6 +47,15 @@ namespace rp::cli {
 
         Emitter::TVal Emitter::emitValueTCore(int idx) {
             if (idx < 0 || idx >= (int)pf->exprs.size()) return dynGone<TVal>("makeDynT");
+            {   // 静态已知文本折叠：string/bytes 内容编译期可决定 → 池字面量（操作数不发射、不物化；
+                // 覆盖下标读/嵌套下标/拼接/重复等纯形态，守卫与比较折叠同口径 resolveKnownText）
+                const std::string tt = singleTypeOf(idx);
+                if (tt == "string" || tt == "bytes") {
+                    StrCompareEmitter strCmp(*this);
+                    TVal folded;
+                    if (strCmp.tryEmitKnownString(idx, folded)) return folded;
+                }
+            }
             const Expr& e = pf->exprs[(size_t)idx];
             switch (e.kind) {
                 case ExprKind::Literal: return emitValueTLiteral(idx, e);

@@ -30,6 +30,17 @@ namespace rp::cli {
                     return baseNameOf(pf, e.a, depth + 1);
                 return {};
             }
+            // 子树是否含以 name 为根的 ↑/↑链（作实参时可能经形参写回，保守判写）
+            bool containsArrowOn(const ParsedFile* pf, int idx, const std::string& name, int depth) {
+                if (!pf || idx < 0 || idx >= (int)pf->exprs.size() || depth > 32) return false;
+                const Expr& e = pf->exprs[(size_t)idx];
+                if (e.kind == ExprKind::ArrowSeg && e.a >= 0 && baseNameOf(pf, e.a, 0) == name) return true;
+                if (e.kind == ExprKind::ArrowChain && !e.args.empty() && baseNameOf(pf, e.args[0], 0) == name) return true;
+                if (containsArrowOn(pf, e.a, name, depth + 1) || containsArrowOn(pf, e.b, name, depth + 1)) return true;
+                for (const int ai : e.args)
+                    if (containsArrowOn(pf, ai, name, depth + 1)) return true;
+                return false;
+            }
         }  // namespace
 
         int StrCompareEmitter::knownOrd(const std::string& a, const std::string& b) {
@@ -62,7 +73,14 @@ namespace rp::cli {
                         break;
                     case ExprKind::ArrowSeg:
                         if (e.b >= 0 && childIdxs.count((int)ei)) break;  // 值视图读, 非写
+                        // 下标读为基底的带次数 ↑ 是读重复（值位置定版: 读元素值重复, 不写基底变量）;
+                        // 裸 ↑(b<0) 是就地自增写回, 仍判写
+                        if (e.b >= 0 && e.a >= 0 && pf->exprs[(size_t)e.a].kind == ExprKind::Index) break;
                         if (e.a >= 0 && baseNameOf(pf, e.a, 0) == name) return true;
+                        break;
+                    case ExprKind::ArrowChain:
+                        if (childIdxs.count((int)ei)) break;  // 值视图读, 非写
+                        if (!e.args.empty() && baseNameOf(pf, e.args[0], 0) == name) return true;
                         break;
                     case ExprKind::Binary:  // ←←← 追加就地改写
                         if ((BinOp)e.op == BinOp::Append && e.a >= 0 && baseNameOf(pf, e.a, 0) == name) return true;
@@ -77,6 +95,7 @@ namespace rp::cli {
                             // 作实参传递可能被 ↑ 引用参/unique 语义在调用外改写，保守判写；
                             // 取址同样判写（地址值可能被持有方观察/改写）
                             if (arg.kind == ExprKind::Name && arg.parts.size() == 1 && arg.parts[0] == name) return true;
+                            if (containsArrowOn(pf, ai, name, 0)) return true;
                             if (isAddr && containsName(pf, ai, name, 0)) return true;
                         }
                         break;
@@ -100,6 +119,7 @@ namespace rp::cli {
             }
             if (count != 1 || !cand) return false;  // 多次声明/赋值同名 → 保守不可决定
             if (cand->form == VarForm::ImportBind) return false;
+            if (cand->binding == VarBinding::Param || read.bindKind == VarBinding::Param) return false;  // 形参内容按实参定, 不静态折
             // 与读点绑定对齐（绑定回填存在时须一致，防同名异格误配）
             if (!read.bindCellName.empty() && !cand->cellName.empty() && read.bindCellName != cand->cellName)
                 return false;
@@ -147,6 +167,17 @@ namespace rp::cli {
                     if (!resolveKnownText(e.a, depth + 1, a) || !resolveKnownText(e.b, depth + 1, b)) return false;
                     if (a.size() + b.size() > kKnownTextCap) return false;
                     out = a + b;
+                    return true;
+                }
+                case ExprKind::Index: {
+                    // 下标读内容: string 基底内容已知 + 常量下标界内 → 单字符（嵌套下标自递归）
+                    if (e.a < 0 || e.b < 0 || em_.singleTypeOf(e.a) != "string") return false;
+                    std::string base;
+                    if (!resolveKnownText(e.a, depth + 1, base)) return false;
+                    long long k = 0;
+                    if (!evalConstIndex(e.b, k, 0)) return false;
+                    if (k < 0 || (unsigned long long)k >= base.size()) return false;
+                    out.assign(1, base[(size_t)k]);
                     return true;
                 }
                 case ExprKind::ArrowChain:
@@ -444,6 +475,20 @@ namespace rp::cli {
             }
             if (r < (__int128)LLONG_MIN || r > (__int128)LLONG_MAX) return false;
             out = (long long)r;
+            return true;
+        }
+
+        bool StrCompareEmitter::knownTextOf(int idx, std::string& out) {
+            return resolveKnownText(idx, 0, out);
+        }
+
+        bool StrCompareEmitter::tryEmitKnownString(int exprIdx, Emitter::TVal& out) {
+            std::string text;
+            if (!resolveKnownText(exprIdx, 0, text)) return false;
+            const bool isBytes = em_.singleTypeOf(exprIdx) == "bytes";
+            const std::string sym = em_.litSymFor(em_.fileId, isBytes ? 'B' : 'S', 0, text, isBytes);
+            out = em_.makeLiteralT(isBytes ? BasicKind::Bytes : BasicKind::String, "", 0.0, false, text, sym,
+                                   isBytes ? "bytes" : "string");
             return true;
         }
 

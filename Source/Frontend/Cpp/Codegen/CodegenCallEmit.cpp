@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "StrCompare.h"
 
 // Emitter 方法定义：调用与参数传递（类声明在 CodegenEmitter.h）。
 
@@ -61,6 +62,12 @@ namespace rp::cli {
         // 表达式层内建（str/type/len/number/bytes/bool/chr/ord/hex/bin/frombase/tobase/random/getaddress/address）
         Emitter::TVal Emitter::emitBuiltinCallT(const Expr& e, const std::string& last) {
             if (last == "ord" && !e.args.empty() && e.args[0] >= 0 && e.args[0] < (int)pf->exprs.size()) {
+                {   // ord 静态折叠：实参内容已知且为单字节 ASCII → 码点字面量（其余形态走下方路径）
+                    StrCompareEmitter strCmp(*this);
+                    std::string ot;
+                    if (strCmp.knownTextOf(e.args[0], ot) && ot.size() == 1 && (unsigned char)ot[0] < 128)
+                        return makeLiteralT(BasicKind::Int, std::to_string((unsigned char)ot[0]), 0.0, false, "", "", "int-64");
+                }
                 const Expr& ae = pf->exprs[(size_t)e.args[0]];
                 if (ae.kind == ExprKind::Index && ae.a >= 0 && ae.b >= 0 && isStringTypeSet(ae.a) && isInt64TypeSet(ae.b)) {
                     TVal bv = emitValueT(ae.a);

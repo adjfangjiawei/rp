@@ -60,7 +60,7 @@ namespace rp::modules {
                     result = checkExprCompare(pf, e, env, fid);
                     break;
                 case ExprKind::ArrowSeg:
-                    result = checkExprArrowSeg(pf, e, idx, env, fid);
+                    result = checkExprArrowSeg(pf, e, idx, env, fid, valuePos);
                     break;
                 case ExprKind::ArrowChain:
                     for (const int ai : e.args) result = checkExpr(pf, ai, env, fid, true);
@@ -257,7 +257,7 @@ namespace rp::modules {
             return result;
         }
 
-        TypeSet ExprCheckCtx::checkExprArrowSeg(ParsedFile& pf, Expr& e, int idx, TypeEnv& env, int fid) {
+        TypeSet ExprCheckCtx::checkExprArrowSeg(ParsedFile& pf, Expr& e, int idx, TypeEnv& env, int fid, bool valuePos) {
             TypeSet result;
         // 单段（链内由 ArrowChain 分段调用时走同一逻辑）
         const TypeSet cur = checkExpr(pf, e.a, env, fid, true);
@@ -378,11 +378,14 @@ namespace rp::modules {
         result = now;
         if (e.a >= 0) requireNameStrLen(pf, e.a, env, fid, "重复/拼接");
         if (e.b >= 0) requireNameStrLen(pf, e.b, env, fid, "重复/拼接");
-        // 左操作数是左值时写回环境（箭头改变量）
+        // 左操作数是左值时写回环境（箭头改变量）；值位置的单 ↑ 重复若左操作数是下标读，
+        // 按读重复处理（(a[0])↑2 在 print 里即读 (a[0]) 重复 3 份），不进下标写回校验。
         if (e.a >= 0 && e.a < (int)pf.exprs.size()) {
             const Expr& le = pf.exprs[(size_t)e.a];
-            if (le.kind == ExprKind::Name || le.kind == ExprKind::DotIndex || le.kind == ExprKind::Index)
-                checkTarget(pf, e.a, env, fid, result, idx, -1);
+            if (le.kind == ExprKind::Name || le.kind == ExprKind::DotIndex || le.kind == ExprKind::Index) {
+                if (!(valuePos && isRepeatForm && le.kind == ExprKind::Index))
+                    checkTarget(pf, e.a, env, fid, result, idx, -1);
+            }
         }
             return result;
         }
