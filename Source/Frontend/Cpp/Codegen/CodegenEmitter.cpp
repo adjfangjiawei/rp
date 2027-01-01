@@ -167,10 +167,15 @@ namespace rp::cli {
             return {};
         }
 
+        // 格全局的定义（owned）必须带 dso_local（与 clang 定义全局一致）：后端是 PIC 模型，
+        // 无此属性时格被当作可插入（interposable），每次访问都要先 lea 物化地址进寄存器再解引用
+        // （-O0 下 var_div_loop 每轮 14 条 lea，除数 idivq (%rsi) 还要等指针算好）；
+        // dso_local 保证本 DSO 内不可插入，代码生成可折叠为 RIP 直接寻址（idivq mem(%rip)）。
+        // 外部声明（owned=false，定义在别处）不加：彼时经 GOT 取址，与 clang 外部引用一致。
         void Emitter::ensureCell(const std::string& sym, bool owned, bool guard) {
             if (sym.empty() || !declaredSyms.insert(sym).second) return;
             if (guard) {
-                pending += "@" + sym + (owned ? " = global i8 0, align 1\n" : " = external global i8\n");
+                pending += "@" + sym + (owned ? " = dso_local global i8 0, align 1\n" : " = external global i8\n");
                 return;
             }
             computeKinds();
@@ -186,7 +191,7 @@ namespace rp::cli {
                 else if (info.kind == CellKind::I64 || info.kind == CellKind::F64) align = 8;
                 if (owned && info.kind == CellKind::UnionCompact) unionFreshZero.insert("@" + sym);  // 新建零初始化紧凑格：tag 0 即 none
                 if (owned)
-                    pending += "@" + sym + " = global " + ty + " " + zeroTextForInfo(info) +
+                    pending += "@" + sym + " = dso_local global " + ty + " " + zeroTextForInfo(info) +
                                ", align " + std::to_string(align) + "\n";
                 else
                     pending += "@" + sym + " = external global " + ty + "\n";
