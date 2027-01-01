@@ -11,11 +11,16 @@ namespace rp::cli {
 //  - 逐字节追加由发射器寄存器直存 buf+cursor 槽位完成（CodegenEmitter::emitOutAppend*），
 //    本文件只负责缓冲存储与整批写出；超长字符串（>4096B）走 writev 直通（同文件声明，
 //    溢出刷新与超长直通转本文件冷慢路径函数（cold noinline，iovec alloca 只在其 entry 块）一次发齐）。
-const char* kRtPartPrint = R"RPIR(@.rp.outbuf = private global [65536 x i8] zeroinitializer, align 16
+//  - 零开销准入：本片各部分按用户侧引用可达性组装发射（runtimeDeclsText 判定，见 CodegenRuntime.cpp）；
+//    无调用点的慢路径定义不进 IR（iovec alloca 不落任何模块），无法预知的动态长度调用点一律带上。
+const char* kRtOutBuf = R"RPIR(@.rp.outbuf = private global [65536 x i8] zeroinitializer, align 16
 @.rp.outcur = private global i64 0, align 8
-@.rp.rng = private global i64 0, align 8
-declare i64 @writev(i32, ptr, i32)
-
+)RPIR";
+const char* kRtRng = R"RPIR(@.rp.rng = private global i64 0, align 8
+)RPIR";
+const char* kRtWritevDecl = R"RPIR(declare i64 @writev(i32, ptr, i32)
+)RPIR";
+const char* kRtOutflush = R"RPIR(
 define internal void @rp.rt.outflush() {
   %len = load i64, ptr @.rp.outcur, align 8
   %nz = icmp ne i64 %len, 0
@@ -28,7 +33,8 @@ go:
 done:
   ret void
 }
-
+)RPIR";
+const char* kRtFlushAppend = R"RPIR(
 define internal void @__rt_flush_and_append(ptr %data, i64 %len) cold noinline {
 entry:
   call void @rp.rt.outflush()
@@ -37,7 +43,8 @@ entry:
   store i64 %len, ptr @.rp.outcur, align 8
   ret void
 }
-
+)RPIR";
+const char* kRtWriteSlow = R"RPIR(
 define internal void @__rt_write_slow(ptr %data, i64 %len) cold noinline {
 entry:
   %iov = alloca [2 x { ptr, i64 }], align 8
@@ -68,8 +75,23 @@ smallL:
 done:
   ret void
 }
-
+)RPIR";
+const char* kRtProf = R"RPIR(
 !9101 = !{!"branch_weights", i32 2000, i32 1}
 )RPIR";
+
+std::string runtimePrintText(bool keepBuf, bool keepRng, bool keepOutflush, bool keepFlushAppend, bool keepSlow, bool keepProf) {
+    // 编译期可达性组装：判定依据见 CodegenRuntime.cpp 的 runtimeDeclsText；被裁剪部分不进 IR。
+    // 全保留时与旧整片文本逐字一致（分块边界即旧文本的空行分隔处）。
+    std::string out;
+    if (keepBuf) out += kRtOutBuf;
+    if (keepRng) out += kRtRng;
+    if (keepSlow) out += kRtWritevDecl;
+    if (keepOutflush) out += kRtOutflush;
+    if (keepFlushAppend) out += kRtFlushAppend;
+    if (keepSlow) out += kRtWriteSlow;
+    if (keepProf) out += kRtProf;
+    return out;
+}
 
 }  // namespace rp::cli

@@ -319,7 +319,8 @@ namespace rp::cli {
                     else em.emitVarStmtByIndex(ev.idx);
                 }
                 em.inTopInit = false;
-                em.ir += "  call void @rp.rt.outflush()\n";  // 程序退出前写出全缓冲尾批（全缓冲架构的收尾刷新点）
+                if (em.ir.find("@.rp.outbuf") != std::string::npos)
+                    em.ir += "  call void @rp.rt.outflush()\n";  // 程序退出前写出全缓冲尾批（全缓冲架构的收尾刷新点）；全程无输出（缓冲未被引用）时尾刷为死路径，编译期判定跳过
                 em.finishScr();
                 em.ir += "  ret void\n}\n";
                 em.ir += "@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @";
@@ -378,7 +379,7 @@ namespace rp::cli {
         ir += "%rp.Bytes = type { ptr, i64, i64, i64 }\n";
         ir += em.pending;
         ir += em.ir;
-        ir += runtimeDeclsText();
+        ir += runtimeDeclsText(em.pending + em.ir);  // 用户侧文本供运行时分片引用可达性裁剪（无引用慢路径不发射定义）
         if (isEntry && (forExecutable || hasTopCall)) {
             ir += "define i32 @main() {\nentry:\n  ret i32 0\n}\n";
         }
