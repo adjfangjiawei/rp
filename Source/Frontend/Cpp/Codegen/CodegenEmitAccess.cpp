@@ -1,5 +1,6 @@
 #include "CodegenEmitter.h"
 #include "StrCompare.h"
+#include "IndexAccess.h"
 #include <stdexcept>
 
 // Emitter 方法定义：表达式发射主干（类声明在 CodegenEmitter.h）。
@@ -100,16 +101,21 @@ namespace rp::cli {
                 };
                 if (iraw.empty()) return packIdxFallback();
                 if (ta == "string") {
-                    // 运行期下标读落点: 恒探针 abort。原 malloc(1) 拷贝草图已删——定版不走堆分配:
-                    // 已知内容在上方折叠为字面量, 运行期按寄存器偏移池/描述符指针直读消费,
-                    // 不物化单字符对象(见优化文档 A/B/C 定版)。
+                    // 运行期下标读（A/B/C 定版，IndexAccessEmitter）：寄存器偏移直读成 ptr+1 视图，
+                    // 不读字节拷贝、不 malloc、不物化；字段不可得才落探针。
+                    IndexAccessEmitter idxAcc(*this);
+                    TVal rd;
+                    if (idxAcc.emitStringRead(bt, e.a, iraw, rd)) return rd;
                     heapGone("heapadd:indexReadChar");
                 }
                 if (ta == "bytes") {
                     std::string p, off, len;
                     if (!bytesFieldsOf(bt, e.a, p, off, len)) return packIdxFallback();
+                    IndexAccessEmitter idxAcc(*this);
+                    const std::string adj = idxAcc.adjustIndex(bt, e.a, iraw);
+                    if (adj.empty()) return packIdxFallback();
                     const std::string eff = fresh(), ep = fresh(), byte = fresh(), bz = fresh();
-                    line(eff + " = add nsw i64 " + iraw + ", " + off);
+                    line(eff + " = add nsw i64 " + adj + ", " + off);
                     line(ep + " = getelementptr inbounds i8, ptr " + p + ", i64 " + eff);
                     line(byte + " = load i8, ptr " + ep);
                     line(bz + " = zext i8 " + byte + " to i64");
