@@ -120,11 +120,12 @@ namespace rp::cli {
             const auto savedTagPre = regTagBySym;
             const auto savedPayloadPre = regPayloadBySym;
             const std::string LpreBlock = curBlock;
+            const bool tailHere = stmtTailCtx;  // TCO: if 本身在函数尾位时两分支尾句可转回边（init 区间不传递，仍走默认非尾）
             const std::string Lt = freshLabel(), Le = freshLabel(), Lend = freshLabel();
             const bool hasElse = s.elseBegin >= 0 && s.elseEnd > s.elseBegin;
             brIf(c, Lt, hasElse ? Le : Lend);
             block(Lt);
-            emitStmtRange(s.thenBegin, s.thenEnd);
+            emitStmtRange(s.thenBegin, s.thenEnd, tailHere);
             const CellFacts snapT = snapFacts();
             const FlatPiecesState fpThen = flatPiecesState;
             const auto thenTag = regTagBySym;
@@ -141,7 +142,7 @@ namespace rp::cli {
                 regTagBySym = savedTagPre;
                 regPayloadBySym = savedPayloadPre;
                 block(Le);
-                emitStmtRange(s.elseBegin, s.elseEnd);
+                emitStmtRange(s.elseBegin, s.elseEnd, tailHere);
                 const CellFacts snapE = snapFacts();
                 fpElse = flatPiecesState;
                 elseTag = regTagBySym;

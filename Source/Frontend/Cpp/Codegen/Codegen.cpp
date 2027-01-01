@@ -21,8 +21,16 @@
 namespace rp::cli {
     namespace detail {
 
-        inline void Emitter::emitStmtRange(int b, int e) {
+        inline void Emitter::emitStmtRange(int b, int e, bool tail) {
             if (b < 0) return;
+            const bool savedTailCtx9 = stmtTailCtx;
+            const int savedTailRoot9 = tailCallRootExpr;
+            std::vector<int> direct9;
+            for (int i9 = b; i9 < e && i9 < (int)pf->stmts.size();) {
+                const int nx9 = rp::modules::stmtSpanEnd(pf->stmts, i9);
+                if (pf->stmts[(size_t)i9].enclosingFunc == curEnc && !pf->stmts[(size_t)i9].dead) direct9.push_back(i9);
+                i9 = nx9 > i9 ? nx9 : i9 + 1;
+            }
             // 直接子节点迭代：嵌套语句由父语句发射负责，扁平逐个访问随深度指数重复（stmtDone 守卫仍保留）
             for (int i = b; i < e && i < (int)pf->stmts.size();) {
                 const int nx = rp::modules::stmtSpanEnd(pf->stmts, i);
@@ -34,6 +42,7 @@ namespace rp::cli {
                     std::string fkey;
                     const int run = regTagPrintRun(i, e, fkey);
                     if (run >= 2) {
+                        stmtTailCtx = false; tailCallRootExpr = -1;  // print 直打折叠不是尾调用点
                         for (int j = i; j < i + run && j < (int)stmtDone.size(); ++j) stmtDone[(size_t)j] = 1;
                         emitPrintRegTagRun(fkey, run);
                         i += run;
@@ -42,10 +51,25 @@ namespace rp::cli {
                 }
                 if (!(i < (int)stmtDone.size() && stmtDone[(size_t)i])) {
                     if (i < (int)stmtDone.size()) stmtDone[(size_t)i] = 1;
+                    // TCO 尾位置：本区间在尾部（tail）且其后直接子句仅剩裸 return（↑）时本句为函数尾位；
+                    // if/switch 分支据 stmtTailCtx 向下传递；根 call 语句登记尾调根表达式（仅裸 call 语句可转回边）
+                    bool effTail9 = tail;
+                    if (effTail9) {
+                        for (const int dj9 : direct9) {
+                            if (dj9 > i && pf->stmts[(size_t)dj9].kind != StmtKind::ReturnStmt) { effTail9 = false; break; }
+                        }
+                    }
+                    stmtTailCtx = effTail9;
+                    const Stmt& st9 = pf->stmts[(size_t)i];
+                    tailCallRootExpr = (effTail9 && st9.kind == StmtKind::ExprStmt && st9.expr >= 0 &&
+                                        st9.expr < (int)pf->exprs.size() && pf->exprs[(size_t)st9.expr].kind == ExprKind::Call)
+                                           ? st9.expr : -1;
                     emitStmt(pf->stmts[(size_t)i]);
                 }
                 i = nx > i ? nx : i + 1;
             }
+            stmtTailCtx = savedTailCtx9;
+            tailCallRootExpr = savedTailRoot9;
         }
 
         // 函数入口布格：输出参数格直接用入参 ptr，输入参数与局部一律新建格并清零
@@ -57,6 +81,10 @@ namespace rp::cli {
             em.repTotalRegByExpr.clear();
             em.repCtrSlot.clear();
             em.flatPiecesState = FlatPiecesState();  // F: 函数体发射入口清空跟踪（SSA 不跨体沿用）
+            em.tcoLabel.clear();
+            em.tcoZeroSlots.clear();
+            em.stmtTailCtx = false;
+            em.tailCallRootExpr = -1;
             em.labelCtr = 0;
             em.retLabel = fn ? em.freshLabel() + "R" : std::string();
             int maxSlot = 0;
@@ -209,6 +237,51 @@ namespace rp::cli {
                 }
             }
             em.setupPrivSlots(encFunc, fn);
+            // TCO 回边头：纯标量原生 ABI、无输出/别名/函数值/快照形参、无私有影子格、帧槽非 SSA 直传/常量格托管时，
+            // 在参数绑定之后、函数体之前落回边头标号并快照入口事实（新帧语义镜像）；尾位置自递归调用据此转回边
+            // （emitCallT 门 + emitTcoRestart）。非 * 开头变量永远不能持有堆存储（本条全为帧槽/寄存器标量，无堆）。
+            if (fn && encFunc >= 0 && nativeAbi && em.privPtrByBase.empty()) {
+                const auto fsIt9 = em.fnSigByKey.find(sigKey);
+                bool tcoOk9 = fsIt9 != em.fnSigByKey.end();
+                for (int i = 0; tcoOk9 && i < (int)fn->params.size(); ++i) {
+                    const FuncParam& pm9 = fn->params[(size_t)i];
+                    const Emitter::CellInfo ci9 = em.sigInfoOf(sigKey, false, i);
+                    const bool scalar9 = ci9.kind == CellKind::I64 || ci9.kind == CellKind::F64 || ci9.kind == CellKind::Bool ||
+                                         ci9.kind == CellKind::I32 || ci9.kind == CellKind::I128 || ci9.kind == CellKind::F32;
+                    const std::string slot9 = i < (int)em.slotPtr.size() ? em.slotPtr[(size_t)i] : std::string();
+                    const std::string key9 = slot9.size() > 1 ? Emitter::stripCopySuffix(slot9.substr(1)) : std::string();
+                    const bool alias9 = i < (int)fsIt9->second.inAlias.size() && fsIt9->second.inAlias[(size_t)i];
+                    if (pm9.output || pm9.paramFuncValue || pm9.paramRepSnap || !scalar9 || alias9 ||
+                        slot9.size() < 3 || slot9[0] != '%' || slot9[1] != 's' ||
+                        em.ssaForwardKeys.count(key9) || em.constCellBySym.count(key9))
+                        tcoOk9 = false;
+                }
+                for (size_t i9 = (size_t)fn->params.size(); tcoOk9 && i9 < em.slotPtr.size(); ++i9) {
+                    const std::string& slot9 = em.slotPtr[i9];
+                    if (slot9.size() >= 3 && slot9[0] == '%' && slot9[1] == 's' &&
+                        em.ssaForwardKeys.count(Emitter::stripCopySuffix(slot9.substr(1))))
+                        tcoOk9 = false;
+                }
+                if (tcoOk9) {
+                    em.tcoLabel = em.freshLabel() + "TCO";
+                    em.tcoEntryFacts = em.snapFacts();
+                    em.tcoEntryFp = em.flatPiecesState;
+                    em.tcoEntryTag = em.regTagBySym;
+                    em.tcoEntryPayload = em.regPayloadBySym;
+                    em.tcoEntryTuple = em.tupleElemFacts;
+                    for (size_t i9 = (size_t)fn->params.size(); i9 < em.slotPtr.size(); ++i9) {
+                        const std::string& slot9 = em.slotPtr[i9];
+                        if (slot9.size() >= 3 && slot9[0] == '%' && slot9[1] == 's')
+                            em.tcoZeroSlots.push_back((int)i9);
+                    }
+                    em.line("br label %" + em.tcoLabel);
+                    em.block(em.tcoLabel);
+                    // 帧槽 SSA 前向在回边上失效：体内读点一律 load 槽（新实参/清零值），杜绝入口 SSA 跨迭代冒充
+                    for (const std::string& slot9 : em.slotPtr)
+                        if (slot9.size() >= 3 && slot9[0] == '%' && slot9[1] == 's')
+                            em.ssaForwardBySym.erase(Emitter::stripCopySuffix(slot9.substr(1)));
+                }
+            }
         }
 
         void collectCovered(const ParsedFile& pf, std::vector<char>& coveredStmt,
@@ -345,7 +418,7 @@ namespace rp::cli {
                 em.ir += em.symOf(pf.fileId, fi);
                 em.ir += "(" + sig + ") {\nentry:\n";
                 beginFunc(em, fi, &fn);
-                if (fn.bodyBegin >= 0) em.emitStmtRange(fn.bodyBegin, fn.bodyEnd);
+                if (fn.bodyBegin >= 0) em.emitStmtRange(fn.bodyBegin, fn.bodyEnd, true);
                 else emitLegacyBody(em, system, pf, fi, callsByFunc, varsByFunc, coveredVars, coveredCalls);
                 if (!em.retLabel.empty()) {
                     em.line("br label %" + em.retLabel);

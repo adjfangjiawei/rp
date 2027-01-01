@@ -526,6 +526,16 @@ namespace rp::cli {
             static void mergeFactMaps(auto& a, const auto& b);
             // 分支汇合：两侧一致才保留（与编译期长度的汇合纪律一致）
             CellFacts mergeFacts(CellFacts a, const CellFacts& b);
+            // TCO（尾位置自递归转回边循环）：tcoLabel 非空当且仅当当前函数已在 beginFunc 备回边头（纯标量原生 ABI）；
+            // stmtTailCtx/tailCallRootExpr 由 emitStmtRange 逐句设置并在嵌套区间存恢复，调用点门见 emitCallT（CodegenCallEmit.cpp）
+            std::string tcoLabel;
+            std::vector<int> tcoZeroSlots;
+            CellFacts tcoEntryFacts;
+            FlatPiecesState tcoEntryFp;
+            std::unordered_map<std::string, std::string> tcoEntryTag, tcoEntryPayload;
+            std::unordered_map<std::string, std::vector<std::pair<int, std::string>>> tcoEntryTuple;
+            bool stmtTailCtx = false;
+            int tailCallRootExpr = -1;
             TVal makeBytesFromParts(const std::string& p, const std::string& off, const std::string& len, const std::string& ownText, int aux);
             TVal tupleElemTVal(const TVal& t, const TupleShape& sh, size_t i);
             TVal buildTupleT(const std::vector<TVal>& elems, const TupleShape& sh);
@@ -815,6 +825,8 @@ namespace rp::cli {
             bool inlineFuncConstOf(const Expr& e, std::pair<int, int>& out) const;
             bool callSitesAllInlineFoldable(int fi);
             TVal emitDirectUserCall(const Expr& e, int eidx, std::vector<std::string>* outPtrs, const CallSite& cs);
+            bool tryEmitTcoRestart(const Expr& e, int eidx);
+            void emitTcoRestart(const FunctionDecl& fn, long long sigKey, const std::vector<TVal>& paramArgT);
             TVal emitConversionCallT(const Expr& e, const std::string& canon);
             TVal emitBuiltinCallT(const Expr& e, const std::string& last);
             TVal emitUserCallT(const Expr& e, int eidx, std::vector<std::string>* outPtrs);
@@ -841,7 +853,7 @@ namespace rp::cli {
             void copyInShadows(const Stmt& s);
             std::vector<char> stmtDone;
             int litGlobalCtr = 0;
-            void emitStmtRange(int b, int e);
+            void emitStmtRange(int b, int e, bool tail = false);
             void emitPrintRegTagRun(const std::string& key, int count);  // 寄存器 tag 连打分派：tag 只判一次，各选项块内连打 count 遍（单次 print 走 PrintStmt 同形分派）
             void emitI64Decimal(const std::string& iv, const std::string& Lexit);  // i64 值十进制直打输出缓冲：寄存器除数循环逐位取商直拷数字字节，出口块 Lexit 由调用方开启
             int regTagPrintRun(int i, int e, std::string& keyOut);  // 连续 print 同一寄存器 tag 变量的折叠游程（<2 返回 0）

@@ -22,10 +22,66 @@ namespace rp::cli {
                 return emitConversionCallT(e, canon);
             if (single && isExprBuiltinName(last))
                 return emitBuiltinCallT(e, last);
+            // 尾位置自递归（TCO）：优先于参数代入内联——自内联一层只挡回边、无收益（纯标量帧槽，无堆存储参与）
+            if (outPtrs == nullptr && eidx >= 0 && eidx == tailCallRootExpr && tryEmitTcoRestart(e, eidx))
+                return makeNoneT();
             // 参数代入内联：结果为 none 的语句位调用走代入发射（其余回退普通调用）
             if (outPtrs == nullptr && singleTypeOf(eidx) == "none" && tryEmitInlineCall(e, eidx))
                 return makeNoneT();
             return emitUserCallT(e, eidx, outPtrs);
+        }
+
+        bool Emitter::tryEmitTcoRestart(const Expr& e, int eidx) {
+            (void)eidx;
+            if (!stmtTailCtx || tcoLabel.empty() || !inlineStack.empty() || curEnc < 0) return false;
+            if (e.callSite < 0 || e.callSite >= (int)pf->calls.size()) return false;
+            const CallSite& cs9 = pf->calls[(size_t)e.callSite];
+            if (cs9.viaFuncStored || cs9.targetFile != fileId || cs9.targetFunc != curEnc) return false;
+            for (const int ai9 : e.args)
+                if (ai9 >= 0 && ai9 < (int)pf->exprs.size() && pf->exprs[(size_t)ai9].movedFrom) return false;  // moved 置 none 须经普通调用收尾（finishUserCall）
+            const FunctionDecl& fn9 = functionAt(*sys, cs9.targetFile, cs9.targetFunc);
+            const long long sigKey9 = ((long long)cs9.targetFile << 32) | (unsigned int)cs9.targetFunc;
+            if (!sigNativeAbiFor(symOf(cs9.targetFile, cs9.targetFunc), fn9)) return false;
+            const int np9 = (int)fn9.params.size();
+            std::vector<TVal> paramArgT9((size_t)np9);
+            std::vector<int> argExprOfParam9((size_t)np9, -1);
+            std::vector<char> hasArgT9((size_t)np9, 0);
+            std::vector<std::string> paramPtr9((size_t)np9);
+            std::vector<char> argUsed9(e.args.size(), 0);
+            bindUserCallArgs(e, fn9, &cs9, sigKey9, true, paramArgT9, argExprOfParam9, hasArgT9, paramPtr9, argUsed9);
+            emitTcoRestart(fn9, sigKey9, paramArgT9);
+            return true;
+        }
+
+        void Emitter::emitTcoRestart(const FunctionDecl& fn, long long sigKey, const std::vector<TVal>& paramArgT) {
+            // 实参先全求值（bind 已发射、转换在回边前同块完成）再逐槽回填：回填序不影响求值结果
+            const int np = (int)fn.params.size();
+            std::vector<std::pair<std::string, std::string>> vals9;
+            for (int i = 0; i < np; ++i) {
+                const CellInfo ii9 = sigInfoOf(sigKey, false, i);
+                TVal cv9 = convertNativeToInfo(paramArgT[(size_t)i], ii9);
+                vals9.emplace_back(tyForInfo(ii9), cv9.v);
+            }
+            // 回边事实 = 函数头快照（新帧语义的编译期镜像）：长度/省/标签寄存器/元组事实复位；
+            // 本地槽运行时清零、形参槽写入新值，帧槽前向失效（防入口 SSA 跨迭代冒充）
+            restoreFacts(tcoEntryFacts);
+            flatPiecesState = tcoEntryFp;
+            regTagBySym = tcoEntryTag;
+            regPayloadBySym = tcoEntryPayload;
+            tupleElemFacts = tcoEntryTuple;
+            lastCallOutPtrs.clear();
+            lastCallOutInfos.clear();
+            for (const int zi9 : tcoZeroSlots) {
+                const CellInfo& ci9 = curSlotInfo[(size_t)zi9];
+                line("store " + tyForInfo(ci9) + " " + zeroTextForInfo(ci9) + ", ptr " + slotPtr[(size_t)zi9]);
+                ssaForwardBySym.erase(stripCopySuffix(slotPtr[(size_t)zi9].substr(1)));
+            }
+            for (int i = 0; i < np; ++i) {
+                line("store " + vals9[(size_t)i].first + " " + vals9[(size_t)i].second + ", ptr " + slotPtr[(size_t)i]);
+                ssaForwardBySym.erase(stripCopySuffix(slotPtr[(size_t)i].substr(1)));
+            }
+            line("br label %" + tcoLabel);
+            block(freshLabel());
         }
 
         // 转换调用（int/float/str/hex-*/binary-*/base-*）：原生快路径或带类型戳的运行时转换

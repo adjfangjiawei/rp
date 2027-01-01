@@ -209,6 +209,7 @@ namespace rp::cli {
 
         void Emitter::emitSwitch(const Stmt& s) {
             const int nc = (int)s.cases.size();
+            const bool tailHere9 = stmtTailCtx;  // TCO: switch 在函数尾位时，非 fallthrough case 的尾句可转回边
             if (nc == 0) return;
             FlatPiecesEmitter(*this).prepareSwitch(s);  // F: switch 前快照（case 体三片先物化）
             const FlatPiecesState fpPre = flatPiecesState;
@@ -279,7 +280,7 @@ namespace rp::cli {
                             flatPiecesState = fpPre;
                             regTagBySym = savedTag;
                             regPayloadBySym = savedPayload;
-                            emitStmtRange(s.cases[(size_t)ci].begin, s.cases[(size_t)ci].end);
+                            emitStmtRange(s.cases[(size_t)ci].begin, s.cases[(size_t)ci].end, tailHere9 && !s.cases[(size_t)ci].fallthrough);
                             bodyEndTags.push_back(regTagBySym);
                             bodyEndPayloads.push_back(regPayloadBySym);
                             bodyEndBlocks.push_back(curBlock);  // case 体末块：phi 前驱须为实际前驱块（体内嵌套控制流时不同于 bodyL）
@@ -383,7 +384,7 @@ namespace rp::cli {
                 block(bodyL[(size_t)ci]);
                 restoreFacts(snapPre);
                 flatPiecesState = fpPre;
-                emitStmtRange(s.cases[(size_t)ci].begin, s.cases[(size_t)ci].end);
+                emitStmtRange(s.cases[(size_t)ci].begin, s.cases[(size_t)ci].end, tailHere9 && !s.cases[(size_t)ci].fallthrough);
                 mergedFacts = mergeFacts(mergedFacts, snapFacts());
                 if (s.cases[(size_t)ci].fallthrough && ci + 1 < nc) br(bodyL[(size_t)ci + 1]);
                 else br(Lend);
