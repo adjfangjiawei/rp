@@ -1,5 +1,6 @@
 #include "CodegenEmitter.h"
 #include "FlatPieces.h"
+#include "LiteralSource.h"
 
 // Emitter 方法定义：调用与参数传递（类声明在 CodegenEmitter.h）。
 
@@ -152,6 +153,7 @@ namespace rp::cli {
             std::vector<std::string> savedSlotPtr = slotPtr;
             const CellFacts savedFacts = snapFacts();
             const FlatPiecesState savedFp = flatPiecesState;
+            const LiteralSourceState savedLit = litSourceState;
             flatPiecesState = FlatPiecesState();  // F: 内联体独立跟踪，返回后恢复调用方状态
             const std::string endLabel = freshLabel();
             inlineStack.push_back(fr);
@@ -179,6 +181,7 @@ namespace rp::cli {
                 restoreFacts(mergeFacts(savedFacts, cur));
             }
             flatPiecesState = savedFp;
+            LiteralSourceEmitter(*this).restoreDropChanged(savedLit);  // 内联体写格不冒充调用方来源
             return true;
         }
 

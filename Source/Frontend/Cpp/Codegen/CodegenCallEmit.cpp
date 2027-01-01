@@ -747,6 +747,7 @@ namespace rp::cli {
 
         Emitter::TVal Emitter::finishUserCall(const Expr& e, const FunctionDecl& fn, long long sigKey, bool nativeAbi,
                                               const std::vector<std::string>& paramPtr, std::vector<std::string>* outPtrs) {
+            litSourceState.byPtr.clear();  // 调用后别名/输出形参可能改写实参格：字面量来源整表失效
             const int np = (int)fn.params.size();
             for (size_t j = 0; j < e.args.size(); ++j) {
                 const Expr& ae = pf->exprs[(size_t)e.args[j]];

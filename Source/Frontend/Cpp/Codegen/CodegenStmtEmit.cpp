@@ -1,5 +1,6 @@
 #include "CodegenEmitter.h"
 #include "FlatPieces.h"
+#include "LiteralSource.h"
 #include "CodegenKindsInternal.h"
 #include <cstdlib>
 
@@ -116,7 +117,9 @@ namespace rp::cli {
             if (s.cond >= 0) { TVal cvT = emitValueT(s.cond); c = truthyT(cvT, s.cond); }
             const CellFacts snapPre = snapFacts();
             const FlatPiecesState fpPre = flatPiecesState;
+            const LiteralSourceState litPre = litSourceState;  // 来源跟踪：分支前快照（汇合见 mergeIf）
             FlatPiecesState fpElse;
+            LiteralSourceState litElse;
             const auto savedTagPre = regTagBySym;
             const auto savedPayloadPre = regPayloadBySym;
             const std::string LpreBlock = curBlock;
@@ -128,6 +131,7 @@ namespace rp::cli {
             emitStmtRange(s.thenBegin, s.thenEnd, tailHere);
             const CellFacts snapT = snapFacts();
             const FlatPiecesState fpThen = flatPiecesState;
+            const LiteralSourceState litThen = litSourceState;
             const auto thenTag = regTagBySym;
             const auto thenPayload = regPayloadBySym;
             const std::string LtEndBlock = curBlock;
@@ -139,12 +143,14 @@ namespace rp::cli {
             if (hasElse) {
                 restoreFacts(snapPre);
                 flatPiecesState = fpPre;  // F: else 支从分支前状态重新发射
+                litSourceState = litPre;
                 regTagBySym = savedTagPre;
                 regPayloadBySym = savedPayloadPre;
                 block(Le);
                 emitStmtRange(s.elseBegin, s.elseEnd, tailHere);
                 const CellFacts snapE = snapFacts();
                 fpElse = flatPiecesState;
+                litElse = litSourceState;
                 elseTag = regTagBySym;
                 elsePayload = regPayloadBySym;
                 LeEndBlock = curBlock;
@@ -192,6 +198,7 @@ namespace rp::cli {
                     }
                 }
             }
+            LiteralSourceEmitter(*this).mergeIf(litPre, litThen, hasElse ? &litElse : nullptr, LtEndBlock, LeEndBlock, LpreBlock);
             restoreFacts(merged);
             FlatPiecesEmitter(*this).mergeBranch(fpPre, fpThen, hasElse ? &fpElse : nullptr);
         }

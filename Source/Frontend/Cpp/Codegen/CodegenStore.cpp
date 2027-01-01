@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "LiteralSource.h"
 
 // Emitter 方法定义：格子读写与字符串/字节所有权（类声明在 CodegenEmitter.h）。
 
@@ -336,6 +337,7 @@ namespace rp::cli {
 
         Emitter::TVal Emitter::storeInlineText(const std::string& ptr, const CellInfo& info, const std::string& text) {
             const std::string nn = std::to_string(info.inlineLen + (info.inlineTerm ? 1 : 0));
+            if (info.kind == CellKind::Str) litSourceState.byPtr.erase(ptr);  // 本次直写先失效旧来源，下方按文本重新登记
             if (info.inlineTerm) termGone("termadd:store-storeInlineText");  // 补零覆盖 \0 槽
             // 已知文本写入内联格：字面量去重存一份全局，memcpy 实际内容、其余补零到格宽
             if (text.empty()) {
@@ -346,6 +348,15 @@ namespace rp::cli {
                 const std::string mc = fresh();
                 line(mc + " = call ptr @memcpy(ptr " + ptr + ", ptr @" + sym + ", i64 " +
                      std::to_string(text.size()) + ")");
+                if (info.kind == CellKind::Str) {
+                    // 字面量来源登记：池首指针即本格内容来源，后续比较读点直读池（LiteralSource）
+                    const std::string pp = fresh();
+                    line(pp + " = getelementptr inbounds i8, ptr @" + sym + ", i64 0");
+                    LiteralSourceState::Entry en;
+                    en.ptr = pp;
+                    en.len = (long long)text.size();
+                    litSourceState.byPtr.emplace(ptr, en);
+                }
                 if ((long long)text.size() < info.inlineLen) {
                     const std::string gp0 = fresh();
                     line(gp0 + " = getelementptr inbounds i8, ptr " + ptr + ", i64 " +
@@ -368,6 +379,7 @@ namespace rp::cli {
 
         Emitter::TVal Emitter::storeTyped(const std::string& ptr, const TVal& val, const CellInfo& target, int valExpr, bool borrow) {
             const std::string ty = tyForInfo(target);
+            if (target.kind != CellKind::Str) LiteralSourceEmitter(*this).erasePtr(ptr);  // 来源跟踪只属 string 格
             if (target.kind == CellKind::Dyn) {
                 if (val.isDyn()) {
                     storeTo(ptr, val.v, typeNeedsCopy(valExpr), valExpr);
@@ -385,7 +397,10 @@ namespace rp::cli {
             if (target.kind == CellKind::Tagged) return storeTagged(ptr, val, target, valExpr);
             TVal sv = convertNativeToInfo(val, target);
             if (target.kind == CellKind::Bytes && target.inlineLen >= 0) return storeBytesInline(ptr, sv, val, target, valExpr);
-            if (target.kind == CellKind::Str) return storeStrTyped(ptr, sv, val, target, valExpr);
+            if (target.kind == CellKind::Str) {
+                LiteralSourceEmitter(*this).noteStoreTypedStr(ptr, val, valExpr);  // 字面量来源登记（写入前，三片/物化写另有清除点）
+                return storeStrTyped(ptr, sv, val, target, valExpr);
+            }
             if (target.kind == CellKind::Bytes) {
                 if (borrow) {
                     const std::string nt = fresh();

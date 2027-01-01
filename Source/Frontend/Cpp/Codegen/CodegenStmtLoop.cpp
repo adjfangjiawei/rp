@@ -1,5 +1,6 @@
 #include "CodegenEmitter.h"
 #include "FlatPieces.h"
+#include "LiteralSource.h"
 #include "CodegenKindsInternal.h"
 #include <cstdlib>
 
@@ -117,6 +118,7 @@ namespace rp::cli {
                 if (rp::modules::stmtIsOnce(s)) { emitStmtRange(s.thenBegin, s.thenEnd); FlatPiecesEmitter(*this).mergeLoopTop(true, true); return; }  // while{} 只跑一遍：introLocals 已建格，体内直走一遍
                 if (s.cond < 0) { FlatPiecesEmitter(*this).mergeLoopTop(true, true); return; }
                 const CellFacts snapPre = snapFacts();
+                const LiteralSourceState litPreW = litSourceState;
                 const std::string Lhead = freshLabel(), Lbody = freshLabel(), Lexit = freshLabel();
                 br(Lhead);
                 block(Lhead);
@@ -126,11 +128,13 @@ namespace rp::cli {
                 block(Lbody);
                 // 回边事实只失效循环内被写格（写集外格跨轮不变、长度事实保留）；不可判形态整批清空见 helper
                 clearLoopCarriedFacts(s.thenBegin, s.thenEnd);
+                litSourceState.byPtr.clear();  // 来源跟踪：循环体入口整表失效（回边携带的登记不可信，体内赋值重新登记）
                 emitStmtRange(s.thenBegin, s.thenEnd);
                 const CellFacts snapBody = snapFacts();
                 br(Lhead);
                 block(Lexit);
                 restoreFacts(mergeFacts(snapPre, snapBody));
+                LiteralSourceEmitter(*this).restoreDropChanged(litPreW);
                 FlatPiecesEmitter(*this).mergeLoopTop(true);
                 return;
             }
@@ -154,6 +158,7 @@ namespace rp::cli {
             const int nseg = (int)std::min(s.rangeDirs.size(), ends.size() > 0 ? ends.size() - 1 : 0);
             for (int si = 0; si < nseg; ++si) {
                 const CellFacts snapSeg = snapFacts();
+                const LiteralSourceState litSegW = litSourceState;
                 const bool toRight = s.rangeDirs[(size_t)si] == 'R';
                 const std::string& segStart = toRight ? ends[(size_t)si] : ends[(size_t)si + 1];
                 const std::string& segEnd = toRight ? ends[(size_t)si + 1] : ends[(size_t)si];
@@ -187,11 +192,13 @@ namespace rp::cli {
                 block(Lbody);
                 storeTo(varPtr, cur, true, -1, true);
                 clearLoopCarriedFacts(s.thenBegin, s.thenEnd);
+                litSourceState.byPtr.clear();  // 来源跟踪：循环体入口整表失效（同普通 while）
                 emitStmtRange(s.thenBegin, s.thenEnd);
                 {
                     const CellFacts snapSegBody = snapFacts();
                     restoreFacts(mergeFacts(snapSeg, snapSegBody));
                 }
+                LiteralSourceEmitter(*this).restoreDropChanged(litSegW);
                 FlatPiecesEmitter(*this).mergeLoopTop(false);
                 brIf(up, Linc, Ldec);
                 block(Linc);
@@ -213,6 +220,7 @@ namespace rp::cli {
             if (nc == 0) return;
             FlatPiecesEmitter(*this).prepareSwitch(s);  // F: switch 前快照（case 体三片先物化）
             const FlatPiecesState fpPre = flatPiecesState;
+            const LiteralSourceState litPreS = litSourceState;  // 来源跟踪：switch 前快照
             {   // typed switch(整型操作数寄存器直发): 操作数与各 case 字面量均为单类型 int-64 时,
                 // 操作数 SSA 寄存器直入 LLVM switch 分派(操作数变量零存储: SSA 直传读点代入寄存器值),
                 // case 体与事实汇合纪律同旧路径; 重复常量回退 typed icmp 测试链。
@@ -249,6 +257,7 @@ namespace rp::cli {
                         std::vector<std::unordered_map<std::string, std::string>> bodyEndTags;
                         std::vector<std::unordered_map<std::string, std::string>> bodyEndPayloads;
                         std::vector<std::string> bodyEndBlocks;
+                        std::vector<LiteralSourceState> litEnds;
                         bool hasFall = false;
                         for (const auto& sc : s.cases) if (sc.fallthrough) hasFall = true;
                         std::string Lnomatch = Lpre;
@@ -278,11 +287,13 @@ namespace rp::cli {
                             block(bodyL[(size_t)ci]);
                             restoreFacts(snapPre);
                             flatPiecesState = fpPre;
+                            litSourceState = litPreS;
                             regTagBySym = savedTag;
                             regPayloadBySym = savedPayload;
                             emitStmtRange(s.cases[(size_t)ci].begin, s.cases[(size_t)ci].end, tailHere9 && !s.cases[(size_t)ci].fallthrough);
                             bodyEndTags.push_back(regTagBySym);
                             bodyEndPayloads.push_back(regPayloadBySym);
+                            litEnds.push_back(litSourceState);
                             bodyEndBlocks.push_back(curBlock);  // case 体末块：phi 前驱须为实际前驱块（体内嵌套控制流时不同于 bodyL）
                             mergedFacts = mergeFacts(mergedFacts, snapFacts());
                             if (s.cases[(size_t)ci].fallthrough && ci + 1 < nc) br(bodyL[(size_t)ci + 1]);
@@ -334,7 +345,11 @@ namespace rp::cli {
                                     regPayloadBySym[k] = ph;
                                 }
                             }
-                        } else { regTagBySym = savedTag; regPayloadBySym = savedPayload; }
+                        LiteralSourceEmitter(*this).mergeSwitch(litPreS, litEnds, bodyEndBlocks, Lnomatch);
+                        } else { regTagBySym = savedTag; regPayloadBySym = savedPayload;
+                            litSourceState = litPreS;  // fallthrough 汇合不建 phi：只保留与各 case 同值的条目
+                            for (const auto& le9 : litEnds) LiteralSourceEmitter(*this).intersectWith(le9);
+                        }
                         restoreFacts(mergedFacts);
                         FlatPiecesEmitter(*this).mergeSwitch(fpPre);  // F: 汇合（体内新建条目丢弃）
                         return;
@@ -380,16 +395,21 @@ namespace rp::cli {
             }
             block(testL[(size_t)nc]);
             br(Lend);
+            std::vector<LiteralSourceState> litEndsG;
             for (int ci = 0; ci < nc; ++ci) {
                 block(bodyL[(size_t)ci]);
                 restoreFacts(snapPre);
                 flatPiecesState = fpPre;
+                litSourceState = litPreS;
                 emitStmtRange(s.cases[(size_t)ci].begin, s.cases[(size_t)ci].end, tailHere9 && !s.cases[(size_t)ci].fallthrough);
                 mergedFacts = mergeFacts(mergedFacts, snapFacts());
+                litEndsG.push_back(litSourceState);
                 if (s.cases[(size_t)ci].fallthrough && ci + 1 < nc) br(bodyL[(size_t)ci + 1]);
                 else br(Lend);
             }
             block(Lend);
+            litSourceState = litPreS;  // 通用路径无 phi 汇合：只保留与各 case 同值的条目
+            for (const auto& le9 : litEndsG) LiteralSourceEmitter(*this).intersectWith(le9);
             restoreFacts(mergedFacts);
             FlatPiecesEmitter(*this).mergeSwitch(fpPre);  // F: 汇合（体内新建条目丢弃）
         }

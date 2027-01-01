@@ -488,6 +488,7 @@ namespace rp::cli {
         }
 
         void FlatPiecesEmitter::storeByteToBuf(const std::string& buf, const std::string& iraw, const std::string& byteOp) {
+            em_.litSourceState.byPtr.clear();  // 补丁写缓冲：字面量来源一律失效（保守）
             const std::string eb = em_.fresh();
             em_.line(eb + " = getelementptr inbounds i8, ptr " + buf + ", i64 " + iraw);
             em_.line("store i8 " + byteOp + ", ptr " + eb);
@@ -593,6 +594,7 @@ namespace rp::cli {
         bool FlatPiecesEmitter::createSlice(const std::string& key, int baseExprIdx, const Describe& d,
                                             bool doStoreByte, const std::string& iraw, const std::string& byteOp,
                                             const std::string* knownText) {
+            em_.litSourceState.byPtr.clear();  // 建切片写缓冲：来源失效（保守）
             const Expr& baseNameE = em_.pf->exprs[(size_t)baseExprIdx];
             const std::string cellPtr = em_.addrOfName(baseNameE);
             if (cellPtr.empty() || d.baseLen < 0) return false;
@@ -624,6 +626,7 @@ namespace rp::cli {
         }
 
         bool FlatPiecesEmitter::stackMaterializePieces(const std::string& key) {
+            em_.litSourceState.byPtr.clear();  // 物化写栈缓冲：来源失效（保守）
             FlatEntry* cur = entryOf(key);
             if (!cur) return false;
             if (cur->kind == FlatEntry::Kind::StackSlice) return true;  // 已栈物化（HeapSlice 已整删，禁上堆） 非 * 开头变量永远不能持有堆存储。
@@ -962,6 +965,7 @@ namespace rp::cli {
         }
 
         bool FlatPiecesEmitter::snapshotAliasEntry(const VarStmt& st) {
+            em_.litSourceState.byPtr.clear();  // 别名快照改写跟踪：来源失效（保守）
             if (!em_.pf || st.valueKind != VarValueKind::Ref || st.valueParts.size() != 1) return false;
             const std::string& srcName = st.valueParts[0];
             FlatEntry* src = nullptr;
@@ -1051,7 +1055,8 @@ namespace rp::cli {
         }
 
         void FlatPiecesEmitter::prepareControlFlow(const Stmt& s, int mode) {
-            // mode: 0=loop 1=branch 2=switch
+            // mode: 0=loop 1=branch 2=switch（本函数只物化 FlatPieces 跟踪条目，非跟踪槽来源登记由 hasEntry 门隔离，不在此清）
+
             if (!em_.pf) return;
             std::unordered_map<std::string, int> writeSample, readSample;
             collectLoopBranchNames(s, mode == 0, writeSample, readSample, mode == 2);

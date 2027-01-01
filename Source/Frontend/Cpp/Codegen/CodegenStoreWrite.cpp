@@ -1,5 +1,6 @@
 #include "CodegenEmitter.h"
 #include "FlatPieces.h"
+#include "LiteralSource.h"
 
 // Emitter 方法定义：写入目标格（storeTo 家族与下标写）（类声明在 CodegenEmitter.h）。
 
@@ -133,6 +134,7 @@ namespace rp::cli {
         }
 
         void Emitter::storeTo(const std::string& ptr, const std::string& val, bool needCopy, int valExpr, bool noStrRef) {
+            LiteralSourceEmitter(*this).erasePtr(ptr);  // 无类型写入一律失效来源登记（保守兜底）
             // 原生格（静态单类型）：动态值转换后按原生类型存储（值语义副本规则同动态格）
             {
                 CellInfo tinfo = infoForPtr(ptr);
@@ -282,6 +284,7 @@ namespace rp::cli {
             const Expr& base = pf->exprs[(size_t)e.a];
             if (base.kind != ExprKind::Name && base.kind != ExprKind::DotIndex) return false;
             const std::string ptr = addrOfName(base);
+            if (infoForPtr(ptr).kind == CellKind::Str) LiteralSourceEmitter(*this).erasePtr(ptr);  // 下标写改字节：字面量来源失效
             if (ptr.empty()) return false;
             CellInfo info = infoForPtr(ptr);
             if (!info.native()) return false;

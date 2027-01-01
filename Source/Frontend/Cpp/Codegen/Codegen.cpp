@@ -81,6 +81,7 @@ namespace rp::cli {
             em.repTotalRegByExpr.clear();
             em.repCtrSlot.clear();
             em.flatPiecesState = FlatPiecesState();  // F: 函数体发射入口清空跟踪（SSA 不跨体沿用）
+            em.litSourceState = LiteralSourceState();
             em.tcoLabel.clear();
             em.tcoZeroSlots.clear();
             em.stmtTailCtx = false;

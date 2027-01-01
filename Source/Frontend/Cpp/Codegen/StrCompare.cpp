@@ -562,18 +562,22 @@ namespace rp::cli {
                 em_.line(eq + " = icmp eq i64 " + d + ", 0");
                 return eq;
             }
-            // 1..7 字节逐字节读：掩码宽读会越界读出逻辑尾部之后，不可取
-            std::string acc = "0";
-            for (long long i = 0; i < len; ++i) {
-                const std::string xa = load("i8", gep(pa, i)), xb = load("i8", gep(pb, i));
-                const std::string d = em_.fresh();
-                em_.line(d + " = xor i8 " + xa + ", " + xb);
+            // 1..7 字节首尾重叠宽读（4..7 用 i32、2..3 用 i16、1 用 i8）：覆盖 [0,len) 且永不越界
+            const char* wty = len >= 4 ? "i32" : (len >= 2 ? "i16" : "i8");
+            const long long wlen = len >= 4 ? 4 : (len >= 2 ? 2 : 1);
+            const std::string ha = load(wty, pa), hb = load(wty, pb);
+            std::string d = em_.fresh();
+            em_.line(d + " = xor " + wty + " " + ha + ", " + hb);
+            if (len > wlen) {
+                const std::string ta = load(wty, gep(pa, len - wlen)), tb = load(wty, gep(pb, len - wlen));
+                const std::string d2 = em_.fresh();
+                em_.line(d2 + " = xor " + wty + " " + ta + ", " + tb);
                 const std::string o = em_.fresh();
-                em_.line(o + " = or i8 " + acc + ", " + d);
-                acc = o;
+                em_.line(o + " = or " + wty + " " + d + ", " + d2);
+                d = o;
             }
             const std::string eq = em_.fresh();
-            em_.line(eq + " = icmp eq i8 " + acc + ", 0");
+            em_.line(eq + " = icmp eq " + wty + " " + d + ", 0");
             return eq;
         }
 
@@ -634,6 +638,21 @@ namespace rp::cli {
                 const RepFacts ra = repFactsOf(a, ai), rb = repFactsOf(b, bi);
                 std::string eq;
                 bool done = false;
+                // 字面量来源替代：名字读点若有在册来源（登记于 LiteralSource）则直读字面量池，
+                // 免经格缓冲往返；长度须与登记一致，虚拟重复侧与 FlatPieces 跟踪变量不替代。
+                const auto subProv = [&](int eidx, std::string& p, const std::string& l, bool virt) {
+                    if (virt || eidx < 0 || eidx >= (int)em_.pf->exprs.size()) return;
+                    const Expr& ae = em_.pf->exprs[(size_t)eidx];
+                    if (ae.kind != ExprKind::Name && ae.kind != ExprKind::DotIndex) return;
+                    if (FlatPiecesEmitter(em_).hasEntry(eidx)) return;
+                    long long cl = -1;
+                    if (!Emitter::parseConstLen(l, cl) || cl < 0) return;
+                    const std::string slot = em_.addrOfName(ae);
+                    const auto it = em_.litSourceState.byPtr.find(slot);
+                    if (it != em_.litSourceState.byPtr.end() && it->second.len == cl) p = it->second.ptr;
+                };
+                if (a.kind == CellKind::Str) subProv(ai, pa, la, ra.virt);
+                if (b.kind == CellKind::Str) subProv(bi, pb, lb, rb.virt);
                 if (ra.virt && rb.virt)
                     done = emitBothVirtualEq(pa, la, pb, lb, ra, rb, eq);
                 else if (ra.virt)
