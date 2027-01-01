@@ -510,7 +510,7 @@ namespace rp::cli {
             em_.brIf(cc, Ld, Lb);
             em_.block(Lb);
             const std::string rem = em_.fresh();
-            em_.line(rem + " = sub i64 " + totalOp + ", " + f);
+            em_.line(rem + " = sub nsw i64 " + totalOp + ", " + f);
             const std::string c2 = em_.fresh();
             em_.line(c2 + " = icmp ult i64 " + rem + ", " + f);
             const std::string take = em_.fresh();
@@ -519,7 +519,7 @@ namespace rp::cli {
             em_.line(doff + " = getelementptr inbounds i8, ptr " + dst + ", i64 " + f);
             em_.line(em_.fresh() + " = call ptr @memcpy(ptr " + doff + ", ptr " + dst + ", i64 " + take + ")");
             const std::string nf = em_.fresh();
-            em_.line(nf + " = add i64 " + f + ", " + take);
+            em_.line(nf + " = add nsw i64 " + f + ", " + take);
             em_.line("store i64 " + nf + ", ptr " + slot);
             em_.br(Lh);
             em_.block(Ld);
