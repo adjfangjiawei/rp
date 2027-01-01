@@ -454,6 +454,11 @@ namespace rp::cli {
             long long k = 0;
             if (!evalConstIndex(e.b, k, 0)) return false;
             if (k < 0 || (unsigned long long)k >= content.size()) return false;
+            if (em_.singleTypeOf(e.a) == "bytes") {
+                // bytes 常量下标读折叠为整数字面量(print 98 形态, 与 string 单字符折叠同口径)
+                out = em_.makeLiteralT(BasicKind::Int, std::to_string((unsigned char)content[(size_t)k]), 0.0, false, "", "", "int-64");
+                return true;
+            }
             const std::string ch(1, content[(size_t)k]);
             const std::string sym = em_.litSymFor(em_.fileId, 'S', 0, ch, false);
             out = em_.makeLiteralT(BasicKind::String, "", 0.0, false, ch, sym, "string");

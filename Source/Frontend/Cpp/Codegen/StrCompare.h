@@ -30,7 +30,8 @@ namespace rp::cli {
             // 运行期比较：按 code（CmpOp 0..5）发射，out 为 i1 SSA 名（或 "true"/"false"）；字段不可得返回 false。
             bool emitCompare(const Emitter::TVal& a, int ai, const Emitter::TVal& b, int bi, int code, std::string& out);
             // 静态下标读折叠（emitValueTIndex 发射操作数之前调用）：基底字节内容与下标
-            // 编译期已知时折成单字符字面量（print "h" 形态），不发射操作数、不物化。
+            // 编译期已知时，string 折成单字符字面量（print "h" 形态）、bytes 折成
+            // 整数字面量（print 98 形态），不发射操作数、不物化。
             // 静态越界由 ExprCheck 先行拒绝（下标超出范围），此处不折仅作兜底。
             bool tryEmitConstIndex(const Expr& indexExpr, Emitter::TVal& out);
 

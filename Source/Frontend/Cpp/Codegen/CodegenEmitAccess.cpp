@@ -86,8 +86,8 @@ namespace rp::cli {
             const std::string ta = singleTypeOf(e.a);
             const std::string tb = singleTypeOf(e.b);
             if ((ta == "string" || ta == "bytes" || ta == "tuple") && parseTypeName(tb).kind == TKind::Int) {
-                if (ta == "string") {
-                    // 静态下标读折叠：基底内容与下标编译期已知 → 单字符字面量（StrCompareEmitter，与比较折叠同口径；操作数不发射）
+                if (ta == "string" || ta == "bytes") {
+                    // 静态下标读折叠：基底内容与下标编译期已知 → 单字符/整数值字面量（StrCompareEmitter，与比较折叠同口径；操作数不发射）
                     StrCompareEmitter strCmp(*this);
                     TVal folded;
                     if (strCmp.tryEmitConstIndex(e, folded)) return folded;
