@@ -75,40 +75,15 @@ namespace rp::cli {
             const std::string p = extractField("%rp.Bytes", t.v, 0);
             const std::string off = extractField("%rp.Bytes", t.v, 1);
             const std::string len = extractField("%rp.Bytes", t.v, 2);
-            const std::string nb = fresh();
+            // 已删链路（2026-12-29）：原 malloc 发射整链已删，落点保留崩溃桩——到达即编译器崩溃，禁恢复。
             heapGone("heapadd:copyBytesNative");
-            line(nb + " = call ptr @malloc(i64 " + len + ")");
-            const std::string nz = fresh(), Lmv = freshLabel(), Lend = freshLabel();
-            line(nz + " = icmp ne i64 " + len + ", 0");
-            brIf(nz, Lmv, Lend);
-            block(Lmv);
-            line("call ptr @memcpy(ptr " + nb + ", ptr " + p + ", i64 " + len + ")");
-            br(Lend);
-            block(Lend);
-            TVal r = makeBytesFromParts(nb, off, len, "1", 1);
-            freshTypedBytes.insert(r.v);
-            return r;
         }
 
         Emitter::TVal Emitter::heapCopyStringNative(const TVal& t) {
             const std::string p = extractField("%rp.Str", t.v, 0);
             const std::string len = t.lenVal.empty() ? "0" : t.lenVal;
-            const std::string sz = fresh(), base = fresh(), bufp = fresh();
-            line(sz + " = add nsw i64 " + len + ", 8");
+            // 已删链路（2026-12-29）：原 malloc 发射整链已删，落点保留崩溃桩——到达即编译器崩溃，禁恢复。
             heapGone("heapadd:heapCopyString");
-            line(base + " = call ptr @malloc(i64 " + sz + ")");
-            line("store i64 1, ptr " + base);
-            line(bufp + " = getelementptr inbounds i8, ptr " + base + ", i64 8");
-            const std::string nz = fresh(), Lmv = freshLabel(), Lend = freshLabel();
-            line(nz + " = icmp ne i64 " + len + ", 0");
-            brIf(nz, Lmv, Lend);
-            block(Lmv);
-            line("call ptr @memcpy(ptr " + bufp + ", ptr " + p + ", i64 " + len + ")");
-            br(Lend);
-            block(Lend);
-            TVal r = makeStrFromParts(bufp, len, 1);
-            freshTypedStr.insert(r.v);
-            return r;
         }
 
         Emitter::TVal Emitter::escapeCopyNative(TVal t) {

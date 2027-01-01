@@ -227,75 +227,16 @@ namespace rp::cli {
         Emitter::TVal Emitter::concatStrT(const TVal& a, const TVal& b, int ea, int eb) {
             std::string pa, la, ka, pb, lb, kb;
             if (!strFieldsOf(a, ea, pa, la, ka) || !strFieldsOf(b, eb, pb, lb, kb)) return TVal{};
-            const std::string tot = fresh(), sz = fresh(), base = fresh(), bufp = fresh();
-            line(tot + " = add nsw i64 " + la + ", " + lb);
+            // 已删链路（2026-12-29）：原 malloc 发射整链已删，落点保留崩溃桩——到达即编译器崩溃，禁恢复。
             termGone("termadd:concatStrT-tail0");
-            line(sz + " = add nsw i64 " + tot + ", 9");  // +8 堆头 + 末尾 \0（长度由运行期决定时才有）
             heapGone("heapadd:concatStrT");
-            line(base + " = call ptr @malloc(i64 " + sz + ")");
-            line("store i64 1, ptr " + base);
-            line(bufp + " = getelementptr inbounds i8, ptr " + base + ", i64 8");
-            const std::string Lca = freshLabel(), Lsa = freshLabel(), Lcb = freshLabel(), Ljoin = freshLabel();
-            const std::string za = fresh(), zb = fresh();
-            line(za + " = icmp eq i64 " + la + ", 0");
-            brIf(za, Lsa, Lca);
-            block(Lca);
-            line("call ptr @memcpy(ptr " + bufp + ", ptr " + pa + ", i64 " + la + ")");
-            br(Lsa);
-            block(Lsa);
-            const std::string dst = fresh();
-            line(dst + " = getelementptr inbounds i8, ptr " + bufp + ", i64 " + la);
-            line(zb + " = icmp eq i64 " + lb + ", 0");
-            brIf(zb, Ljoin, Lcb);
-            block(Lcb);
-            line("call ptr @memcpy(ptr " + dst + ", ptr " + pb + ", i64 " + lb + ")");
-            br(Ljoin);
-            block(Ljoin);
-            { const std::string zp = fresh(); line(zp + " = getelementptr inbounds i8, ptr " + bufp + ", i64 " + tot); line("store i8 0, ptr " + zp); }
-            // 新产操作数临时值在拷贝后释放（所有权不滞留为泄漏）
-            decrefFreshStrOperand(a, pa, ka);
-            if (b.v != a.v) decrefFreshStrOperand(b, pb, kb);
-            TVal r = makeStrFromParts(bufp, tot, 1);
-            freshTypedStr.insert(r.v);
-            return r;
         }
 
         Emitter::TVal Emitter::concatBytesT(const TVal& a, const TVal& b, int ea, int eb) {
             std::string pa, oa, la, pb, ob, lb;
             if (!bytesFieldsOf(a, ea, pa, oa, la) || !bytesFieldsOf(b, eb, pb, ob, lb)) return TVal{};
-            const std::string tot = fresh(), nb = fresh();
-            line(tot + " = add nsw i64 " + la + ", " + lb);
+            // 已删链路（2026-12-29）：原 malloc 发射整链已删，落点保留崩溃桩——到达即编译器崩溃，禁恢复。
             heapGone("heapadd:concatBytesT");
-            line(nb + " = call ptr @malloc(i64 " + tot + ")");
-            const std::string Lca = freshLabel(), Lsa = freshLabel(), Lcb = freshLabel(), Ljoin = freshLabel();
-            const std::string ea2 = fresh(), srcA = fresh(), eb2 = fresh(), srcB = fresh(), za = fresh(), zb = fresh();
-            line(ea2 + " = add nsw i64 " + oa + ", 0");
-            line(srcA + " = getelementptr inbounds i8, ptr " + pa + ", i64 " + ea2);
-            line(za + " = icmp eq i64 " + la + ", 0");
-            brIf(za, Lsa, Lca);
-            block(Lca);
-            line("call ptr @memcpy(ptr " + nb + ", ptr " + srcA + ", i64 " + la + ")");
-            br(Lsa);
-            block(Lsa);
-            const std::string dst = fresh();
-            line(dst + " = getelementptr inbounds i8, ptr " + nb + ", i64 " + la);
-            line(eb2 + " = add nsw i64 " + ob + ", 0");
-            line(srcB + " = getelementptr inbounds i8, ptr " + pb + ", i64 " + eb2);
-            line(zb + " = icmp eq i64 " + lb + ", 0");
-            brIf(zb, Ljoin, Lcb);
-            block(Lcb);
-            line("call ptr @memcpy(ptr " + dst + ", ptr " + srcB + ", i64 " + lb + ")");
-            br(Ljoin);
-            block(Ljoin);
-            // 新产操作数拷贝后释放：原生临时直放；旧路径 通用值盒 bytes 临时登记于 freshStr
-            // （binopCall/deepcopy 产自有缓冲，借用视图不登记），基址恒为 malloc 指针
-            if (freshTypedBytes.count(a.v) || (a.isDyn() && freshStr.count(a.v)))
-                line("call void @free(ptr " + pa + ")");
-            if (b.v != a.v && (freshTypedBytes.count(b.v) || (b.isDyn() && freshStr.count(b.v))))
-                line("call void @free(ptr " + pb + ")");
-            TVal r = makeBytesFromParts(nb, "0", tot, "1", 1);
-            freshTypedBytes.insert(r.v);
-            return r;
         }
 
         // 已删路径（不得恢复）：typed 字符串重复发射旧链（repeatStrT，malloc 倍增 memcpy 循环 +

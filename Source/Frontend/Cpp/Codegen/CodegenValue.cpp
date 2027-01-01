@@ -318,41 +318,8 @@ namespace rp::cli {
         }
 
         std::string Emitter::fastStringConcat(const std::string& av, const std::string& bv) {
-            const std::string pa = fresh(), la = fresh(), pb = fresh(), lb = fresh(), tot = fresh(), buf = fresh();
-            dynGone<void>("dyn-line-emit");
-            dynGone<void>("dyn-line-emit");
-            dynGone<void>("dyn-line-emit");
-            dynGone<void>("dyn-line-emit");
-            line(tot + " = add nsw i64 " + la + ", " + lb);
-            const std::string sz = fresh(), base = fresh(), bufp = fresh();
-            line(sz + " = add nsw i64 " + tot + ", 8");
+            // 已删链路（2026-12-29）：原 malloc 发射整链已删，落点保留崩溃桩——到达即编译器崩溃，禁恢复。
             heapGone("heapadd:fastStringConcat");
-            line(base + " = call ptr @malloc(i64 " + sz + ")");
-            line("store i64 1, ptr " + base);
-            line(bufp + " = getelementptr inbounds i8, ptr " + base + ", i64 8");
-            const std::string Lca = fresh(), Lsa = fresh(), Lcb = fresh(), Ljoin = fresh(), za = fresh(), zb = fresh();
-            line(za + " = icmp eq i64 " + la + ", 0");
-            line("br i1 " + za + ", label " + Lsa + ", label " + Lca);
-            block(Lca.substr(1));
-            line("call ptr @memcpy(ptr " + bufp + ", ptr " + pa + ", i64 " + la + ")");
-            line("br label " + Lsa);
-            block(Lsa.substr(1));
-            const std::string dst = fresh();
-            line(dst + " = getelementptr inbounds i8, ptr " + bufp + ", i64 " + la);
-            line(zb + " = icmp eq i64 " + lb + ", 0");
-            line("br i1 " + zb + ", label " + Ljoin + ", label " + Lcb);
-            block(Lcb.substr(1));
-            line("call ptr @memcpy(ptr " + dst + ", ptr " + pb + ", i64 " + lb + ")");
-            line("br label " + Ljoin);
-            block(Ljoin.substr(1));
-            const std::string t0 = fresh(), t1 = fresh(), t2 = fresh();
-            dynGone<void>("dyn-line-emit");
-            dynGone<void>("dyn-line-emit");
-            const std::string t1b = fresh();
-            dynGone<void>("dyn-line-emit");
-            dynGone<void>("dyn-line-emit");
-            freshStr.insert(t2);
-            return t2;
         }
 
         bool Emitter::literalStringOf(int idx, std::string& out) const {
