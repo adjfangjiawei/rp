@@ -27,40 +27,8 @@ namespace rp::cli {
             return result < 0 ? 10 : result;
         }
 
-        bool Emitter::isStrAdd(int idx) const {
-            if (idx < 0 || idx >= (int)pf->exprs.size()) return false;
-            const Expr& e = pf->exprs[(size_t)idx];
-            return e.kind == ExprKind::Binary && (BinOp)e.op == BinOp::Add && isStringTypeSet(e.a) && isStringTypeSet(e.b);
-        }
-
-        bool Emitter::isStrArrow(int idx) const {
-            if (idx < 0 || idx >= (int)pf->exprs.size()) return false;
-            const Expr& e = pf->exprs[(size_t)idx];
-            return e.kind == ExprKind::ArrowSeg && e.arrowRun == "\xE2\x86\x91";
-        }
-
-        std::string Emitter::measureStrLen(int idx) {
-            const auto cit = lenOfCache.find(idx);
-            if (cit != lenOfCache.end()) return cit->second;
-            const Expr& e = pf->exprs[(size_t)idx];
-            std::string r;
-            if (isStrAdd(idx)) {
-                const std::string la = measureStrLen(e.a), lb = measureStrLen(e.b);
-                r = fresh();
-                line(r + " = add nsw i64 " + la + ", " + lb);
-            } else if (isStrArrow(idx) && e.b >= 0 && isStringTypeSet(e.a) && isStringTypeSet(e.b)) {
-                const std::string la = measureStrLen(e.a), lb = measureStrLen(e.b);
-                r = fresh();
-                line(r + " = add nsw i64 " + la + ", " + lb);
-            } else {
-                const std::string v = emitValue(idx);
-                leafValOf[idx] = v;
-                r = fresh();
-                dynGone<void>("dyn-line-emit");
-            }
-            lenOfCache[idx] = r;
-            return r;
-        }
+        // 已删路径（不得恢复）：measureStrLen 运行期量长 + isStrAdd/isStrArrow 拼接目标直写链
+        // 已整链删除；字符串长度只取编译期事实（O(0)），拼接值走 typed 直存。
 
         // 超有符号 i128 的整数 (如 frombase 超界值 2^127): 按有符号位宽分 i64 块存入整数常量区——
         // 两块 i64 只够有符号 128 位 (高块位模式 >= 2^63 时该块值已超出 i64 最大值, 须进位第三块),
@@ -204,24 +172,9 @@ namespace rp::cli {
                             line(c + " = icmp ne i64 " + len + ", 0");
                             return c;
                         }
-                        // 末路兜底（编译期长度执法下不应到达）：以首字节判空
-                        const std::string p = extractField("%rp.Str", t.v, 0);
-                        const std::string nz = fresh();
-                        line(nz + " = icmp ne ptr " + p + ", null");
-                        const std::string pred0 = curBlock;
-                        const std::string Lb = freshLabel(), Ld = freshLabel();
-                        brIf(nz, Lb, Ld);
-                        block(Lb);
-                        const std::string ep = fresh(), byte = fresh(), nb = fresh();
-                        line(ep + " = getelementptr inbounds i8, ptr " + p + ", i64 0");
-                        line(byte + " = load i8, ptr " + ep);
-                        line(nb + " = icmp ne i8 " + byte + ", 0");
-                        const std::string predB = curBlock;
-                        br(Ld);
-                        block(Ld);
-                        const std::string res = fresh();
-                        line(res + " = phi i1 [ " + nb + ", %" + predB + " ], [ false, %" + pred0 + " ]");
-                        return res;
+                        // 长度必须编译期可判定（O(0)）：无长度事实即正式编译错误。
+                        // 原首字节判空兜底属运行期定长（\0 起始串误判）已彻底删除，不得恢复。
+                        return lenUndecidable();
                     }
                     case CellKind::Bytes: {
                         const std::string len = extractField("%rp.Bytes", t.v, 2);
@@ -276,7 +229,9 @@ namespace rp::cli {
             if (!strFieldsOf(a, ea, pa, la, ka) || !strFieldsOf(b, eb, pb, lb, kb)) return TVal{};
             const std::string tot = fresh(), sz = fresh(), base = fresh(), bufp = fresh();
             line(tot + " = add nsw i64 " + la + ", " + lb);
+            termGone("termadd:concatStrT-tail0");
             line(sz + " = add nsw i64 " + tot + ", 9");  // +8 堆头 + 末尾 \0（长度由运行期决定时才有）
+            heapGone("heapadd:concatStrT");
             line(base + " = call ptr @malloc(i64 " + sz + ")");
             line("store i64 1, ptr " + base);
             line(bufp + " = getelementptr inbounds i8, ptr " + base + ", i64 8");
@@ -310,6 +265,7 @@ namespace rp::cli {
             if (!bytesFieldsOf(a, ea, pa, oa, la) || !bytesFieldsOf(b, eb, pb, ob, lb)) return TVal{};
             const std::string tot = fresh(), nb = fresh();
             line(tot + " = add nsw i64 " + la + ", " + lb);
+            heapGone("heapadd:concatBytesT");
             line(nb + " = call ptr @malloc(i64 " + tot + ")");
             const std::string Lca = freshLabel(), Lsa = freshLabel(), Lcb = freshLabel(), Ljoin = freshLabel();
             const std::string ea2 = fresh(), srcA = fresh(), eb2 = fresh(), srcB = fresh(), za = fresh(), zb = fresh();

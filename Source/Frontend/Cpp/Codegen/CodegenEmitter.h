@@ -241,6 +241,9 @@ namespace rp::cli {
             int counter = 0;
             int labelCtr = 0;
             std::vector<std::string> slotPtr; // 槽号 -> 指针 SSA 名（%sN / 输出参数的入参 ptr）
+            std::unordered_map<std::string, std::string> snapSlotByKey;  // 虚拟重复快照槽：变量格指针键 -> %sn*（假变长，beginFunc 清）
+            std::unordered_map<int, std::string> repTotalRegByExpr;      // ArrowSeg 下标 -> 运行期总份数寄存器（同函数内）
+            std::string repCtrSlot;                                     // 流式重复打印循环计数格（懒分配，入口提升）
             mutable bool scrUsed = false;     // %scr 临时槽被引用才在入口块补 alloca（未用则零占用）
             size_t scrPos = 0;                // 入口块起始插入点（finishScr 回填）
             std::unordered_map<std::string, long long> constIntByKey;  // 格/槽键 -> 唯一字面量赋值常量（内容折叠用）
@@ -252,6 +255,15 @@ namespace rp::cli {
                 std::string text;
                 std::string typeName;
                 int fileId = 0;
+            };
+            struct ConstCellScan {  // kindsConstCells 各阶段共享扫描状态（写计数/污染集/顺序追踪表）
+                std::unordered_map<std::string, int> writeCnt;
+                std::unordered_set<std::string> bad, globalKeys;
+                std::unordered_map<std::string, ConstCellVal> curVal;
+                long long seqCtr = 0;
+                std::unordered_map<std::string, long long> lastWriteSeq, lastReadSeq, firstReadSeq, fwdFirstWriteSeq, fwdLastWriteSeq;
+                std::unordered_set<std::string> seqTaint, fwdTaint;
+                std::unordered_map<std::string, int> fwdFile;
             };
             std::unordered_map<std::string, ConstCellVal> constCellBySym;  // 格符号（去 $copy 后缀）-> 编译期常量值（全局格）
             std::unordered_set<std::string> ssaForwardKeys;  // SSA 直传准入键（去 $copy 后缀的格符号，kindsConstCells 判定）
@@ -266,7 +278,7 @@ namespace rp::cli {
                 std::string typeName;   // 单类型名（Dyn 时空）
                 long long inlineLen = -1;  // kind==Str 且 >=0：内容编译期已知，按内容字节数内联 [N x i8] 存放（无指针/伴随格、无终止符）
                 bool nulTerm = false;      // kind==Str 且 inlineLen<0：长度编译期不可决定且读取点之前声明过别的变量，自有存储末尾带 \0
-                bool inlineTerm = false;   // kind==Str 且 inlineLen>=0：内联格带尾随 \0 槽（格宽 inlineLen+1；读点长度不唯一时扫 \0，第 8 篇）
+                bool inlineTerm = false;   // kind==Str 且 inlineLen>=0：内联格带尾随 \0 槽（格宽 inlineLen+1；仅供借用传递与 C 字符串接口收尾，rp 长度只取编译期事实，禁扫描定长）
                 TupleShape shape;       // kind==Tuple 时有效
                 std::string unionTypes; // kind==UnionCompact 时有效：逗号分隔的成员规范类型名（payload 定长、tag 为成员码：0 none/3 int/4 float/5 string）
                 std::vector<std::string> tagAlts; // kind==Tagged 时：字面量来源集（格内 1B 下标即序；读点 select 池格）
@@ -297,8 +309,9 @@ namespace rp::cli {
                 std::vector<TupleShape> inShapes;
                 std::vector<char> inAlias;   // 输入参数只读别名（ptr 形参直指调用方格，无拷贝槽）
                 std::vector<long long> inInlineLens;  // 输入字符串内联内容宽（-1 无；签名只带种类时靠此定格宽）
-                std::vector<char> inInlineTerms;      // 输入字符串借终止符格（格宽 = 内容宽 + 1B \0 槽，读点扫描）
+                std::vector<char> inInlineTerms;      // 输入字符串借终止符格（格宽 = 内容宽 + 1B \0 槽；长度取编译期事实）
                 std::vector<std::vector<std::string>> inTagAlts; // 输入 Tagged 参数的字面量来源集（空 = 非 tag）
+                std::vector<char> inRepSnap;   // 输入参数运行期虚重复：签名尾随隐藏 i64 快照参数（规范 3.2）
                 std::vector<CellKind> outKinds;
                 std::vector<std::string> outTypes;
                 std::vector<TupleShape> outShapes;
@@ -318,6 +331,15 @@ namespace rp::cli {
             // aux：string 所有权（0=字面量/共享 1=堆引用计数 2=变量自有存储 3=参数借入）/ bytes own
             // （0=借入 1=堆自有）；未知 -1。%rp.Str 只存指针（第 8 篇）：长度不入格，
             // 由 lenVal 携带（常量文本 = 编译期已知长度，SSA = 动态值字段5），ExprCheck 注解兜底。
+            // 流式重复发射策略（假变长打印 sink）：Direct=逐份直打；Chunked=指数倍增分块（块内倍增建块+整块发射+余数一次）
+            struct RepPlan {
+                enum class Mode { Direct, Chunked };
+                Mode mode = Mode::Direct;
+                long long blockCopies = 1;  // 块份数 B（2 的幂，建块拷贝次数 = ceil(log2 B)+1）
+                long long blockBytes = 0;   // B*baseLen（<=8192）
+                long long minFactor = 8;    // 启用倍增的最小总份数（静态直接判定；运行期发射比较回落）
+            };
+            RepPlan analyzeRepeat(long long baseLen, long long staticFactor) const;  // staticFactor<0=运行期未知
             struct TVal {
                 CellKind kind = CellKind::Dyn;
                 std::string typeName;
@@ -327,6 +349,8 @@ namespace rp::cli {
                 int aux = -1;
                 std::string lenVal;
                 long long modBound = 0;  // 已知 0<=v<modBound（random 界归约事实，供 print 单数字直写判定；0=未知）
+                std::string repTotal;    // 运行期虚重复值携带的总份数 SSA（内联形参读点取用；静态份数时为空、走 lenVal）
+                long long repBase = -1;  // 虚重复值基底长（>=0 时打印拦截可按基底+总份数流式直打）
                 bool isDyn() const { return kind == CellKind::Dyn; }
             };
             std::unordered_map<std::string, TVal> ssaForwardBySym;  // 格符号 -> 当前 SSA 值（同函数直传域：写点登记、读点代入，须在 TVal 定义后）
@@ -342,6 +366,7 @@ namespace rp::cli {
             // cellLen：格 ptr -> 编译期已知长度。跨函数读全局格无事实（aux=-1，逃逸时按长度转堆副本）。
             std::unordered_map<std::string, int> cellProv;
             std::unordered_map<std::string, long long> cellLen;
+            std::unordered_map<std::string, long long> cellStrLen;  // 并集紧凑格字符串成员的编译期长度事实：非字符串成员写不擦（汇合取交），与 cellLen（全体写一致长度）分开维护
             std::unordered_set<std::string> unionFreshZero;  // UnionCompact 全局格新鲜零集：zeroinitializer 建格后未被存入（并入 CellFacts 流事实，汇合取交、循环回边失效）
             bool inTopInit = false;  // emitModuleTopInit 事件期（rpInit 发射中）
             // 临时元组 SSA -> 各元素 (aux, lenVal)：buildTupleT 与 Dyn 元组转换时登记
@@ -364,6 +389,7 @@ namespace rp::cli {
             struct InlineFrame {
                 int enc = -1;
                 std::unordered_map<int, TVal> params;  // 形参槽号 -> 已求值实参
+                std::unordered_map<int, std::pair<int, int>> funcConst;  // 函数值形参槽号 -> 常量候选 (file,func)
             };
             std::vector<InlineFrame> inlineStack;
             std::unordered_map<long long, char> inlineEligCache;  // (fid<<32|fi) -> 内联资格（0/1）
@@ -448,6 +474,16 @@ namespace rp::cli {
                 std::fprintf(stderr, "internal error: deleted generic-value path reached: %s\n", what);
                 std::abort();
             }
+            // 尾槽探针：任何给用户字符串预留尾随 \0 槽的落点到达即崩溃并报站点名；逐个放行某落点时删对应 termGone 调用
+            [[noreturn]] static void termGone(const char* what) {
+                std::fprintf(stderr, "internal error: string terminator slot requested: %s\n", what);
+                std::abort();
+            }
+            // 堆分配探针：任何发射堆分配(malloc)的落点到达即崩溃并报站点名；修复/放行某落点时删对应 heapGone 调用
+            [[noreturn]] static void heapGone(const char* what) {
+                std::fprintf(stderr, "internal error: heap allocation emission requested: %s\n", what);
+                std::abort();
+            }
             // 栈上字符串长度严格 O(0)、必须编译期可判定：不可决定即正式编译错误（main 打印并返回 1，非崩溃桩）
             [[noreturn]] static std::string lenUndecidable() {
                 throw std::runtime_error("字符串长度编译期不可决定");
@@ -476,9 +512,11 @@ namespace rp::cli {
             int provOf(const std::string& ptr) const;
             // 格长度事实：运行期长度文本为常量优先，其次表达式编译期注解，最后失效
             void setCellLen(const std::string& ptr, const std::string& lenText, int valExpr);
+            void setCellStrLen(const std::string& ptr, const std::string& lenText, int valExpr);
             struct CellFacts {
                 std::unordered_map<std::string, int> prov;
                 std::unordered_map<std::string, long long> len;
+                std::unordered_map<std::string, long long> slen;
                 std::unordered_set<std::string> freshZero;
             };
             CellFacts snapFacts() const;
@@ -504,9 +542,9 @@ namespace rp::cli {
             std::string typedInt64Val(const TVal& t, int exprIdx);
             bool strFieldsOf(const TVal& t, int exprIdx, std::string& p, std::string& len, std::string& knd);
             bool bytesFieldsOf(const TVal& t, int exprIdx, std::string& p, std::string& off, std::string& len);
-            // 内联格无长度事实时的有界扫描：自字节 0 起至多 max 字节找 \0（内容较短时其后均为零填充；
-            // 内容 == 格宽时以格宽为界停），结果即实际内容长度。合法读取点通常有编译期长度事实，
-            // 扫描只是事实缺失时的兜底（len() 本身在未知长度点已被编译层拒绝，不走到这里）。
+            // 字符串长度严格 O(0)：内联格/并集格读点只取编译期长度事实（cellLen/cellStrLen），
+            // 无事实即 lenUndecidable 正式编译错误。运行期扫描定长路径（对 \0 扫描求长）已彻底删除，
+            // 含内嵌 \0 的串长度只认编译期事实。
             TVal loadTyped(const std::string& ptr, const CellInfo& info);
             CellInfo infoForPtr(const std::string& ptr);
             TVal copyForStoreNative(const TVal& t, const CellInfo& info);
@@ -528,6 +566,11 @@ namespace rp::cli {
             void computeKinds();
             void kindsConstTable();
             void kindsConstCells();
+            void kindsConstBadScan(ConstCellScan& st);  // 阶段一：全局键收集与 bad 污染标记
+            void kindsConstAdmitFinal(const ConstCellScan& st);  // 终值准入：顺序终值入常量格
+            void kindsConstAdmitRepeat();  // 重复打印常量字符串准入（P11）
+            void kindsConstAdmitForward(const ConstCellScan& st);  // SSA 直传准入
+            void kindsConstRegTag();  // 寄存器 tag 变量准入
             void kindsKnownContent(std::map<std::string, Acc>& cells, std::map<std::string, Acc>& slots, std::map<std::string, Acc>& paramIn,
                                      std::map<std::string, std::vector<std::pair<bool, std::string>>>& nameKeys, std::set<std::pair<bool, std::string>>& indexBases,
                                      std::vector<Edge>& edges);
@@ -704,19 +747,8 @@ namespace rp::cli {
             std::string idxRaw(const std::string& idxVal);
             // 表达式子树是否读到 ptr 所在变量（直写时源先于目标扩容/递减求值，读到目标则放弃直写走通用路径）
             bool exprReadsPtr(int idx, const std::string& ptr);
-            // 递归直写（拼接形态）：先量出总长（叶子操作数只发射一次并缓存 SSA 值），按总长扩容目标存储，
-            // 再把表达式的每个源段直接写入目标存储对应偏移——嵌套拼接不产生中间堆缓冲。
-            // 重复形态直写分支已随重复发射旧链整链删除（命中走 dynGone），不得恢复。
-            // 叶子为普通表达式（变量、字面量、调用结果等），经 emitValue 取值。
-            std::unordered_map<int, std::string> leafValOf, lenOfCache;
-            bool isStrAdd(int idx) const;
-            bool isStrArrow(int idx) const;
-            std::string measureStrLen(int idx);
-            // 写入是否全为常量字节存储（字面量叶子<=32B 的整宽写，拼接递归组合）：
-            // 叶子值已在量长阶段缓存为 SSA，二次直写不重复求值（调用与变量读只在量长阶段发生一次）。
-            bool writeInlineOnly(int idx) const;
-            void writeStrInto(int idx, const std::string& buf, const std::string& off);
-            bool tryDestStringInline(int rhs, const std::string& dst, const CellInfo& info);
+            // 拼接直写目标内联格的运行期量长路径（measureStrLen/writeStrInto/tryDestStringInline）已整链删除：
+            // 长度一律编译期事实（O(0)），拼接初值走下方 typed 直存。
             void storeToExpr(int idx, const std::string& val, int valExpr = -1);
             // ---- 原生求值层：静态单类型表达式走原生 SSA（只有值本身）----
             std::string singleTypeOf(int ix) const;
@@ -725,6 +757,10 @@ namespace rp::cli {
             std::string intConstAreaValue(const std::string& intText);  // 超有符号 i128 的整数按有符号位宽分 i64 块存入整数常量区, 返回载入合成的 i128 位模式 SSA
             std::string truthyT(const TVal& t, int exprIdx);
             std::string int64OfT(const TVal& t, int exprIdx);
+            std::string snapSlotFor(const std::string& key);
+            std::string snapPtrOf(int exprIdx);
+            void storeSnapVal(const std::string& key, const std::string& val);
+            std::string loadSnapVal(const std::string& key);
             std::string i128OfT(const TVal& t);
             std::string f64OfT(const TVal& t);
             // 原生字符串运算消费新产临时值后释放其缓冲：原生临时（kind 恒 1）直减，
@@ -738,9 +774,25 @@ namespace rp::cli {
             void clearLoopCarriedFacts(int begin, int end);
             TVal emitBinaryT(int idx, const Expr& e);
             TVal emitCompareT(int idx, const Expr& e);
+            // 布尔表达式化简器（&&/||、!、布尔比较共用，实现在 CodegenEmit.cpp）：
+            // 字面量恒等/湮灭、纯表达式重复/互补消除、与字面量布尔比较、双重否定。
+            // 按短路求值义务保留或跳过操作数发射，不改变求值次数与快照事实。
+            bool boolLiteralOf(int idx, bool& out, int depth) const;
+            bool boolExprPure(int idx, int depth) const;
+            bool boolExprStructEq(int x, int y, int depth) const;
+            TVal asBoolT(const TVal& t, int exprIdx);
+            TVal negateBoolT(const TVal& t, int exprIdx);
+            bool trySimplifyBoolBinary(int idx, const Expr& e, TVal& out);
+            bool trySimplifyBoolCompare(int idx, const Expr& e, TVal& out);
             bool storeNativeIndexWrite(const Expr& e, const TVal& val, int valExpr);
             TVal emitValueT(int idx);
             TVal emitValueTCore(int idx);
+            TVal emitValueTLiteral(int idx, const Expr& e);
+            TVal emitValueTName(int idx, const Expr& e);
+            TVal emitValueTUnary(int idx, const Expr& e);
+            TVal emitValueTAssign(int idx, const Expr& e);
+            TVal emitValueTArrowChain(int idx, const Expr& e);
+            TVal emitValueTArrowSeg(int idx, const Expr& e);
             TVal loadPoolViewT(const Expr& ex, const std::string& ptr);
             TVal emitValueTDotIndex(int idx, const Expr& e);
             TVal emitValueTIndex(int idx, const Expr& e);
@@ -754,8 +806,13 @@ namespace rp::cli {
             TVal emitForeignDefaultT(int targetFile, int exprIdx);
             TVal emitCallT(const Expr& e, int eidx, std::vector<std::string>* outPtrs);
             bool tryEmitInlineCall(const Expr& e, int eidx);
+            bool tryEmitInlineCallFor(const Expr& e, int eidx, const CallSite& cs);
             bool inlineEligible(int fi);
             bool inlineParamOf(const Expr& e, TVal& out) const;
+            bool inlineArgPure(int root) const;
+            bool inlineFuncConstOf(const Expr& e, std::pair<int, int>& out) const;
+            bool callSitesAllInlineFoldable(int fi);
+            TVal emitDirectUserCall(const Expr& e, int eidx, std::vector<std::string>* outPtrs, const CallSite& cs);
             TVal emitConversionCallT(const Expr& e, const std::string& canon);
             TVal emitBuiltinCallT(const Expr& e, const std::string& last);
             TVal emitUserCallT(const Expr& e, int eidx, std::vector<std::string>* outPtrs);
@@ -770,6 +827,14 @@ namespace rp::cli {
             TVal finishUserCall(const Expr& e, const FunctionDecl& fn, long long sigKey, bool nativeAbi, const std::vector<std::string>& paramPtr, std::vector<std::string>* outPtrs);
             std::string emitCall(const Expr& e, int eidx, std::vector<std::string>* outPtrs);
             void emitVarStmtByIndex(int vi);
+            std::string varStmtValue(const VarStmt& st);
+            void storeVarInit(const VarStmt& st, int vi, const std::string& ptr);
+            bool storeVarInitRefRep(const VarStmt& st, int vi, const std::string& ptr);
+            bool storeVarInitSsaForward(const VarStmt& st, int vi, const std::string& skey);
+            bool storeVarInitRegTag(const VarStmt& st, int vi, const std::string& skey);
+            bool storeVarInitAddrBind(const VarStmt& st, const std::string& ptr);
+            void emitVarStmtImportBind(const VarStmt& st, int vi);
+            void emitVarStmtPrivate(const VarStmt& st, int vi);
             void detachFreshForCellLoad(const std::string& v);
             void copyInShadows(const Stmt& s);
             std::vector<char> stmtDone;
@@ -779,6 +844,21 @@ namespace rp::cli {
             void emitI64Decimal(const std::string& iv, const std::string& Lexit);  // i64 值十进制直打输出缓冲：寄存器除数循环逐位取商直拷数字字节，出口块 Lexit 由调用方开启
             int regTagPrintRun(int i, int e, std::string& keyOut);  // 连续 print 同一寄存器 tag 变量的折叠游程（<2 返回 0）
             void emitStmt(const Stmt& s);
+            // PrintStmt 分段拦截（原 emitStmt 内联段，返回 true=已发射；定义见 CodegenStmtPrint*.cpp）
+            bool emitPrintRepeatLit(const Stmt& s);
+            bool emitPrintRep(const Stmt& s);
+            std::string printRepBasePtr(const TVal& tv);
+            std::string printRepDirectPtr(int ei, long long baseLen);
+            void printRepLoop(const std::string& basePtr, long long baseLen, const std::string& totalOp);
+            bool emitPrintTypeOfTag(const Stmt& s);
+            bool emitPrintConcat(const Stmt& s);
+            bool emitPrintSingleString(const Stmt& s);
+            bool emitPrintKnownInt(const Stmt& s);
+            bool emitPrintRegTag(const Stmt& s);
+            bool emitPrintUnionCell(const Stmt& s);
+            bool emitPrintSingleInt(const Stmt& s);
+            bool emitPrintBool(const Stmt& s);
+            bool emitPrintKnownFloat(const Stmt& s);
             void emitDestructure(const Stmt& s);
             void emitIf(const Stmt& s);
             void emitWhile(const Stmt& s);

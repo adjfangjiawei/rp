@@ -80,8 +80,10 @@ namespace rp::cli {
         std::string Emitter::tyForInfo(const CellInfo& info) {
             if (info.kind == CellKind::Dyn) return dynGone<std::string>("tyForInfo-dyn");  // 极严重(已删路径): 动态格类型原为通用值盒, 已删, 命中即崩溃
             if (info.kind == CellKind::Tuple) return info.shape.llvmTy;
-            if ((info.kind == CellKind::Str || info.kind == CellKind::Bytes) && info.inlineLen >= 0)
+            if ((info.kind == CellKind::Str || info.kind == CellKind::Bytes) && info.inlineLen >= 0) {
+                if (info.inlineTerm) termGone("termadd:tyForInfo-width");
                 return "[" + std::to_string(info.inlineLen + (info.inlineTerm ? 1 : 0)) + " x i8]";
+            }
             if (info.kind == CellKind::UnionCompact)
                 return "[" + std::to_string(info.inlineLen + 1) + " x i8]";  // payload + 尾随 1B tag
             if (info.kind == CellKind::Tagged) return "i8";  // 来源选择位：格内只存 1B 字面量下标
@@ -122,11 +124,23 @@ namespace rp::cli {
             cellLen.erase(ptr);
         }
 
-        Emitter::CellFacts Emitter::snapFacts() const { return CellFacts{cellProv, cellLen, unionFreshZero}; }
+        void Emitter::setCellStrLen(const std::string& ptr, const std::string& lenText, int valExpr) {
+            // 并集格字符串成员长度：只由字符串写登记/失效，非字符串成员写不擦（见 storeUnionCompact）
+            long long cl = -1;
+            if (parseConstLen(lenText, cl)) { cellStrLen[ptr] = cl; return; }
+            if (valExpr >= 0) {
+                const long long L = exprStrLen(valExpr);
+                if (L >= 0) { cellStrLen[ptr] = L; return; }
+            }
+            cellStrLen.erase(ptr);
+        }
+
+        Emitter::CellFacts Emitter::snapFacts() const { return CellFacts{cellProv, cellLen, cellStrLen, unionFreshZero}; }
 
         void Emitter::restoreFacts(const CellFacts& f) {
             cellProv = f.prov;
             cellLen = f.len;
+            cellStrLen = f.slen;
             unionFreshZero = f.freshZero;
         }
 
@@ -141,6 +155,7 @@ namespace rp::cli {
         Emitter::CellFacts Emitter::mergeFacts(CellFacts a, const CellFacts& b) {
             mergeFactMaps(a.prov, b.prov);
             mergeFactMaps(a.len, b.len);
+            mergeFactMaps(a.slen, b.slen);
             for (auto it = a.freshZero.begin(); it != a.freshZero.end();)
                 if (!b.freshZero.count(*it)) it = a.freshZero.erase(it); else ++it;  // 新鲜零汇合取交：任一侧写过即不再新鲜
             return a;

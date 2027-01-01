@@ -77,6 +77,15 @@ namespace rp::modules {
             }
             e.typeSet = result;
             e.strLen = seqLenOfExpr(pf, idx, env, fid);
+            {
+                const std::optional<KnownSeq> rks = knownSeqOfExpr(pf, idx, env, fid);
+                if (e.repBase < 0 && rks && rks->repBase >= 0) {
+                    e.repBase = rks->repBase;
+                    e.repFactor = rks->repRuntime ? -1 : rks->repFactor;
+                    e.repRuntime = rks->repRuntime;
+                    e.repCountParam = rks->repCountParam;
+                }
+            }
             e.strMaxLen = e.strLen >= 0 ? e.strLen : maxKnownStrLenOfExpr(pf, idx, fid, 0, &env);
             {
                 const std::vector<std::optional<KnownSeq>> es = elemSeqsOfExpr(pf, idx, env, fid);
@@ -261,6 +270,10 @@ namespace rp::modules {
         // 第 8 篇通则：栈上变量不能进行变长操作。↑ 段恒写回左操作数（与语句/表达式位置
         // 无关）：单名栈上变量被 ↑ 段写回、且变量类型含字符串/bytes 时编译期报错。
         // 字面量/临时值左操作数、定长数值变量、重赋值覆盖均不受影响。
+        bool isRepeatForm = hasRight && groups.size() == 1 && groups[0].first == 'u' && groups[0].second == 1;  // 裸 ↑（无次数）不豁免
+        if (isRepeatForm && hasRight) {
+            for (const std::string& m : right) if (parseTypeName(m).kind != TKind::Int) isRepeatForm = false;
+        }
         if (leftE && isStackNameVar(*leftE) &&
             nameUsedAfterLoc(pf, *leftE, e.location) &&
             !heapKeysByFile[(size_t)fid].count(keyOfExpr(*leftE, fid))) {
@@ -271,7 +284,7 @@ namespace rp::modules {
                 const TKind tk = parseTypeName(m).kind;
                 if (tk == TKind::String || tk == TKind::Bytes) varLen = true;
             }
-            if (grow && varLen)
+            if (grow && varLen && !isRepeatForm)
                 throw Error(e.location, "栈上变量不能进行变长操作: '" + leftE->parts[0] + "'（第 8 篇）");
         }
         for (const auto& [ch, k] : groups) {
@@ -343,6 +356,15 @@ namespace rp::modules {
                 now = std::move(out);
             } else {
                 now = checkPairs(op, now, right, leftE, rightE, e.location);
+            }
+        }
+        {
+            const std::optional<KnownSeq> rkArrow = knownSeqArrow(pf, idx, env, fid);
+            if (e.repBase < 0 && rkArrow && rkArrow->repBase >= 0) {  // 仅首次检查回填（二次检查时 env 已含写回序列，复算会二次复合）
+                e.repBase = rkArrow->repBase;
+                e.repFactor = rkArrow->repRuntime ? -1 : rkArrow->repFactor;
+                e.repRuntime = rkArrow->repRuntime;
+                e.repCountParam = rkArrow->repCountParam;
             }
         }
         result = now;
@@ -474,6 +496,13 @@ namespace rp::modules {
                 // 计算，格内也绝无长度元数据）；算不出由 requireNameStrLen 统一判错
                 // （第 8 篇长度元数据不得绑定）。
                 if (!e.args.empty()) requireNameStrLen(pf, e.args[0], env, fid, "取 len");
+                // 非名表达式（运行期次数的 return 调用结果等）长度不可编译期决定：len 读点报错（规范 3.16/B1）
+                if (!e.args.empty() && e.args[0] >= 0 && e.args[0] < (int)pf.exprs.size() &&
+                    pf.exprs[(size_t)e.args[0]].kind == ExprKind::Call) {
+                    const std::optional<KnownSeq> lks9 = knownSeqOfExpr(pf, e.args[0], env, fid);
+                    if (lks9 && lks9->repRuntime)
+                        noteLenErr(e.location, "取 len需要编译期已知长度: 栈字符串长度不可编译期决定（运行期次数的假变长值）");
+                }
                 for (const std::string& m : as)
                     if (parseTypeName(m).kind != TKind::String && parseTypeName(m).kind != TKind::Bytes)
                         throw Error(e.location, "类型不同");
@@ -635,8 +664,14 @@ namespace rp::modules {
             if (pi >= 0 && cs->targetFile >= 0 && cs->targetFile < (int)parSeqs.size() &&
                 cs->targetFunc >= 0 && cs->targetFunc < (int)parSeqs[(size_t)cs->targetFile].size() &&
                 pi < (int)parSeqs[(size_t)cs->targetFile][(size_t)cs->targetFunc].size()) {
-                joinSeqFact(parSeqs[(size_t)cs->targetFile][(size_t)cs->targetFunc][(size_t)pi],
-                            knownSeqOfExpr(pf, e.args[ai], env, fid));
+                const std::optional<KnownSeq> aks9 = knownSeqOfExpr(pf, e.args[ai], env, fid);
+                joinSeqFact(parSeqs[(size_t)cs->targetFile][(size_t)cs->targetFunc][(size_t)pi], aks9);
+                if (aks9 && aks9->repRuntime && aks9->repBase >= 0 && !fn.params[(size_t)pi].output) {
+                    // 运行期虚重复实参：标记形参走描述符长度字段快照穿透（被调帧入口还原，规范 3.2）
+                    FuncParam& tpm9 = pfOf(cs->targetFile).functions[(size_t)cs->targetFunc].params[(size_t)pi];
+                    tpm9.paramRepSnap = true;
+                    tpm9.paramRepBase = (tpm9.paramRepBase < 0 || tpm9.paramRepBase == aks9->repBase) ? aks9->repBase : -2;
+                }
                 joinIntFact(parInts[(size_t)cs->targetFile][(size_t)cs->targetFunc][(size_t)pi],
                             knownIntOfExpr(pf, e.args[ai], env, fid));
                 joinElemFact(parElems[(size_t)cs->targetFile][(size_t)cs->targetFunc][(size_t)pi],
@@ -715,8 +750,14 @@ namespace rp::modules {
                 if (cand.first >= 0 && cand.first < (int)parSeqs.size() &&
                     cand.second >= 0 && cand.second < (int)parSeqs[(size_t)cand.first].size() &&
                     pi < (int)parSeqs[(size_t)cand.first][(size_t)cand.second].size()) {
-                    joinSeqFact(parSeqs[(size_t)cand.first][(size_t)cand.second][(size_t)pi],
-                                knownSeqOfExpr(pf, e.args[ai], env, fid));
+                    const std::optional<KnownSeq> aks9 = knownSeqOfExpr(pf, e.args[ai], env, fid);
+                    joinSeqFact(parSeqs[(size_t)cand.first][(size_t)cand.second][(size_t)pi], aks9);
+                    if (aks9 && aks9->repRuntime && aks9->repBase >= 0 && !fn.params[(size_t)pi].output) {
+                        // 运行期虚重复实参：标记形参走描述符长度字段快照穿透（被调帧入口还原，规范 3.2）
+                        FuncParam& tpm9 = pfOf(cand.first).functions[(size_t)cand.second].params[(size_t)pi];
+                        tpm9.paramRepSnap = true;
+                        tpm9.paramRepBase = (tpm9.paramRepBase < 0 || tpm9.paramRepBase == aks9->repBase) ? aks9->repBase : -2;
+                    }
                     joinIntFact(parInts[(size_t)cand.first][(size_t)cand.second][(size_t)pi],
                                 knownIntOfExpr(pf, e.args[ai], env, fid));
                     joinElemFact(parElems[(size_t)cand.first][(size_t)cand.second][(size_t)pi],

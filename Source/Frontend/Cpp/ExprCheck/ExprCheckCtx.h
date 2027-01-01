@@ -148,6 +148,14 @@ namespace rp::modules {
             PerfParamFacts collectParamFacts(int targetFile, int targetFunc, int pi);
             void noteParamBorrowHint(int targetFile, int targetFunc, int pi, long long maxLen);
             void applyTaggedDecisions();
+            void applyDeadWrites();  // 死写消除：未被读取即被无条件覆写的语句标 dead（发射/累积跳过）
+            struct DeadScan { std::set<std::string> reads; std::set<std::string> writes; bool barrier = false; };
+            std::string deadNormKey(const std::map<std::string, std::string>& aliasT, const std::string& k0);
+            std::string deadRootKeyOf(ParsedFile& pf2, int fid2, int idx);
+            DeadScan deadScanExpr(ParsedFile& pf, int fid, int root, const std::map<std::string, std::string>& aliasT);
+            std::set<std::string> deadTaintedKeys(ParsedFile& pf, int fid, const std::vector<int>& varStmtIdx, const std::map<std::string, std::string>& aliasT);
+            bool applyDeadWritesRefine(ParsedFile& pf, const std::set<int>& cand, const std::vector<int>& varStmtIdx, std::vector<std::vector<int>>& unitExprsOut, std::map<int, int>& exprUnitOut);
+            void applyDeadWritesRebind(ParsedFile& pf, int fid, const std::map<std::string, std::string>& aliasT, const std::vector<int>& varStmtIdx, const std::vector<std::vector<int>>& unitExprs, const std::map<int, int>& exprUnit, const std::set<std::string>& taintedKeys);
             void refineCallTargets();
             void checkRecursionForm();
             TypeSet checkPairs(BinOpX op, const TypeSet& la, const TypeSet& rb, const Expr* L, const Expr* R, const Location& loc);

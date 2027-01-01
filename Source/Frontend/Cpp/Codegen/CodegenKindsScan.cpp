@@ -32,8 +32,25 @@ namespace rp::cli {
                     if (onlySB && !kv.second.strInlineBad) {
                         CellInfo r = infoForType(onlyB ? "bytes" : "string");
                         r.inlineLen = std::max(kv.second.inlineLen, kv.second.bytesInlineLen);
-                        if (!onlyB) r.inlineTerm = kv.second.needsTerminator;  // 池格带 \0 槽（发射时 termPoolSyms 查）
+                        if (!onlyB) r.inlineTerm = kv.second.needsTerminator;
+                        if (r.inlineTerm) termGone("termadd:scan35-pool-inlineTerm");
                         if (r.inlineLen > 0) cellInfoBySym[kv.first] = r;
+                    }
+                }
+            }
+            // 输出参数槽预加宽：初值 "none" 恒占先行 4 字节（被调体内首次赋值前可读），槽宽取赋值最大长与 4 的较大者
+            for (int fid = 0; fid < filePathsSize(); ++fid) {
+                const ParsedFile& pf2 = sys->file(sys->filePaths()[(size_t)fid]).parsed;
+                for (int fi = 0; fi < (int)pf2.functions.size(); ++fi) {
+                    const FunctionDecl& fn2 = pf2.functions[(size_t)fi];
+                    for (int pi = 0; pi < (int)fn2.params.size(); ++pi) {
+                        if (!fn2.params[(size_t)pi].output) continue;
+                        const std::string sk = slotKeyOf(fid, fi, pi);
+                        const auto sit = slots.find(sk);
+                        if (sit != slots.end() && sit->second.types.size() == 1 &&
+                            normalizeTypeName(*sit->second.types.begin()) == "string" &&
+                            !sit->second.strInlineBad && sit->second.inlineLen >= 0)
+                            sit->second.inlineLen = std::max(sit->second.inlineLen, 4LL);
                     }
                 }
             }
@@ -54,8 +71,15 @@ namespace rp::cli {
                         CellInfo ci;
                         ci.kind = CellKind::Str;
                         ci.typeName = "string";
-                        ci.inlineLen = pm.paramBorrowMaxLen;
-                        ci.inlineTerm = true;
+                        if (pm.paramBorrowMaxLen >= 0) {
+                            // 调用点最大长已知：槽宽取最大值、不带尾槽（逻辑长由读点事实给出，同 scan83 口径）
+                            ci.inlineLen = pm.paramBorrowMaxLen;
+                            ci.inlineTerm = false;
+                        } else {
+                            // 最大长不可知（运行期虚重复等）：描述符槽（快照经隐藏参数穿透，读点流式）
+                            ci.inlineLen = -1;
+                            ci.inlineTerm = false;
+                        }
                         ci.nulTerm = false;
                         slotInfoByKey[slotKeyOf(fid, fi, pi)] = ci;
                     }
@@ -79,8 +103,15 @@ namespace rp::cli {
                         CellInfo ci;
                         ci.kind = CellKind::Str;
                         ci.typeName = "string";
-                        ci.inlineLen = pm.paramOwnMaxLen;
-                        ci.inlineTerm = true;
+                        if (pit->second.strInlineBad || pit->second.inlineLen < 0) {
+                            // 调用点内容未知：唯一长不可定的物化参数仍走尾槽桩（禁裸扫描读）
+                            ci.inlineLen = pm.paramOwnMaxLen;
+                            ci.inlineTerm = true;
+                            termGone("termadd:scan83-ownparam-slot");
+                        }
+                        // 调用点内容全已知（长度可各异）：槽宽取最大已知长、不带尾槽，逻辑长由读点逐点事实给出
+                        ci.inlineLen = std::max(pm.paramOwnMaxLen, pit->second.inlineLen);
+                        ci.inlineTerm = false;
                         ci.nulTerm = false;
                         slotInfoByKey[sk] = ci;
                     }
@@ -97,7 +128,6 @@ namespace rp::cli {
                     ci.inlineLen = -1;
                     return ci;
                 };
-                std::set<std::string> allAltTexts;
                 for (int fid = 0; fid < filePathsSize(); ++fid) {
                     const ParsedFile& pf2 = sys->file(sys->filePaths()[(size_t)fid]).parsed;
                     for (int fi = 0; fi < (int)pf2.functions.size(); ++fi) {
@@ -106,7 +136,6 @@ namespace rp::cli {
                             const FuncParam& pm = fn2.params[(size_t)pi];
                             if (!pm.paramTagged || pm.output || pm.paramTagAlts.size() < 2 || pm.paramFuncStored) continue;
                             slotInfoByKey[slotKeyOf(fid, fi, pi)] = taggedInfo(pm.paramTagAlts);
-                            allAltTexts.insert(pm.paramTagAlts.begin(), pm.paramTagAlts.end());
                         }
                     }
                     for (const VarStmt& vs : pf2.variables) {
@@ -121,26 +150,17 @@ namespace rp::cli {
                             if (!sym.empty() && sym[0] == '@') sym = sym.substr(1);
                             if (!sym.empty()) cellInfoBySym[sym] = ci;
                         }
-                        // 寄存器 tag 变量的来源文本不带 \0 槽：其读点仅 print 按 tag 直打池文本精确长度，无扫描读
-                        bool skipTerm = false;
-                        if (!isLocalish(vs.binding)) {
-                            std::string sym2 = cellSymOf(vs.binding, vs.cellScope, vs.cellFile, vs.cellBlock,
-                                                         vs.cellName, vs.enclosingFunc);
-                            if (!sym2.empty() && sym2[0] == '@') sym2 = sym2.substr(1);
-                            skipTerm = !sym2.empty() && regTagKeys.count(stripCopySuffix(sym2)) > 0;
-                        }
-                        if (!skipTerm) allAltTexts.insert(vs.taggedAlts.begin(), vs.taggedAlts.end());
+                        // tagged 格按 tag 下标直读池文本精确长度，来源池不加 \0 槽：
+                        // 尾槽只许 cellTerminator 标记格（最大长已知、唯一长未知、打印/传参类读点），见下方 inlineTerm 口径
                     }
                 }
-                // 来源池格带 \0 槽：任一文件发射 select 时 litSymFor 声明即含终止符（扫描读安全）。
-                for (int fid = 0; fid < filePathsSize(); ++fid)
-                    for (const std::string& t : allAltTexts)
-                        termPoolSyms.insert(litPooledSymbol(fid, t, false));
+                // 注：tagged 来源池不进 termPoolSyms（读点按 tag 下标取精确长度，无扫描读）；
+                // \0 尾槽仅许 cellTerminator 标记格（最大长已知、唯一长未知、打印/传参类读点），由下方 inlineTerm 条目进池。
             }
             for (const auto& kv : cellInfoBySym)
                 if (kv.second.kind == CellKind::Str && kv.second.inlineTerm &&
                     kv.first.find("rpS$") != std::string::npos)
-                    termPoolSyms.insert(kv.first);  // litSymFor 发射带 \0 槽的池格常量
+                    { termGone("termadd:scan-termPool-insert"); termPoolSyms.insert(kv.first); }  // litSymFor 发射带 \0 槽的池格常量
             // 函数值存储槽（FuncAddrAnalyzer 多候选定案）：格/槽恒按 通用值盒 动态形存放
             // （tag 8 + 跳转地址字段 4），不得被类型扫描收窄为 none/tagged 等标量形——
             // 写入侧函数值构造与经槽位间接调用都按动态形读写。
@@ -243,8 +263,10 @@ namespace rp::cli {
                     sig.inInlineLens.assign((size_t)np, -1);
                     sig.inInlineTerms.assign((size_t)np, 0);
                     sig.inTagAlts.assign((size_t)np, {});
+                    sig.inRepSnap.assign((size_t)np, 0);
                     for (int pi = 0; pi < np; ++pi) {
                         if (fn.params[(size_t)pi].output) continue;
+                        if (fn.params[(size_t)pi].paramRepSnap) sig.inRepSnap[(size_t)pi] = 1;
                         const auto it2 = paramIn.find(slotKeyOf(fid, fi, pi));
                         const CellInfo ci2 = it2 == paramIn.end() ? CellInfo{} : promote(it2->second);
                         // 前端 PerfEval 决策（Tagged）：只传 1B 来源选择位——以别名指针
@@ -266,8 +288,15 @@ namespace rp::cli {
                                 normalizeTypeName(*it2->second.types.begin()) == "string";
                             if (pm.paramOwnMaxLen >= 0 && !pm.paramTagged && !pm.paramBorrowTerminated && strParamOwn) {
                                 sig.inAlias[(size_t)pi] = 1;
-                                sig.inInlineLens[(size_t)pi] = pm.paramOwnMaxLen;
-                                sig.inInlineTerms[(size_t)pi] = 1;
+                                if (it2->second.strInlineBad || it2->second.inlineLen < 0) {
+                                    sig.inInlineLens[(size_t)pi] = pm.paramOwnMaxLen;
+                                    sig.inInlineTerms[(size_t)pi] = 1;
+                                    termGone("termadd:sig259-ownparam");
+                                }
+                                // 调用点全已知（长度可各异）：签名宽取最大已知长、不带尾槽（逻辑长走读点事实），
+                                // 调用方临时格由 paramOwnMaxLen 独立强制构造，与尾槽标志无关
+                                sig.inInlineLens[(size_t)pi] = std::max(pm.paramOwnMaxLen, it2->second.inlineLen);
+                                sig.inInlineTerms[(size_t)pi] = 0;
                                 continue;
                             }
                         }
@@ -279,10 +308,11 @@ namespace rp::cli {
                             const long long borrowMax = pm.paramBorrowMaxLen;
                             const bool strParam = it2 != paramIn.end() && it2->second.types.size() == 1 &&
                                 normalizeTypeName(*it2->second.types.begin()) == "string";
-                            if (borrowTerm && strParam && !writtenSlotKeys.count(slotKeyOf(fid, fi, pi))) {
+                            if (borrowTerm && strParam && borrowMax >= 0 && !writtenSlotKeys.count(slotKeyOf(fid, fi, pi))) {
+                                // 调用点最大长已知：别名借格、格宽取最大值、不带尾槽（逻辑长走读点事实，同 sig259 口径）
                                 sig.inAlias[(size_t)pi] = 1;
                                 sig.inInlineLens[(size_t)pi] = borrowMax;
-                                sig.inInlineTerms[(size_t)pi] = 1;
+                                sig.inInlineTerms[(size_t)pi] = 0;
                                 continue;
                             }
                         }
@@ -308,7 +338,13 @@ namespace rp::cli {
                             sig.outShapes[(size_t)pi] = ci.shape;
                         } else {
                             const auto it = paramIn.find(slotKeyOf(fid, fi, pi));
-                            CellInfo ci = it == paramIn.end() ? CellInfo{} : promote(it->second);
+                            CellInfo ci;
+                            if (it != paramIn.end()) ci = promote(it->second);
+                            else {
+                                // 无调用点事实（定义后从未被调用的函数形参）：退回槽位扫描定型，免 Dyn 签名崩溃整程序
+                                const auto sit3 = slotInfoByKey.find(slotKeyOf(fid, fi, pi));
+                                if (sit3 != slotInfoByKey.end()) ci = sit3->second;
+                            }
                             if (ci.kind == CellKind::UnionCompact) ci = CellInfo{};
                             sig.inKinds[(size_t)pi] = ci.kind;
                             sig.inTypes[(size_t)pi] = ci.typeName;
@@ -574,6 +610,7 @@ namespace rp::cli {
                         CellInfo r = infoForType("string");
                         r.inlineLen = a.inlineLen;
                         r.inlineTerm = a.needsTerminator;
+                        if (r.inlineTerm) termGone("termadd:scan565-collapsed-inlineTerm");
                         return r;
                     }
                     return ci;
@@ -604,6 +641,7 @@ namespace rp::cli {
                     CellInfo r = infoForType("string");
                     r.inlineLen = a.inlineLen;
                     r.inlineTerm = a.needsTerminator;
+                    if (r.inlineTerm) termGone("termadd:scan595-onlySB-inlineTerm");
                     return r;
                 }
             }
@@ -684,9 +722,9 @@ namespace rp::cli {
                 // 内容恒定已知字符串按字节数内联存放、末尾无 \0（08 篇：编译期已知字面量长度
                 // 非运行时元数据）；长度编译期不可决定者末尾必带 \0——包括末尾变量，
                 // 不得靠栈底/RSP 位置定长（后端优化与寄存器溢出会破坏位置假设）
-                if (tn == "string" && !a.strInlineBad && a.inlineLen > 0) { info.inlineLen = a.inlineLen; info.inlineTerm = a.needsTerminator; }
+                if (tn == "string" && !a.strInlineBad && a.inlineLen > 0) { info.inlineLen = a.inlineLen; info.inlineTerm = a.needsTerminator; if (info.inlineTerm) termGone("termadd:scan676-acc-inlineTerm"); }
                 else if (tn == "bytes" && !a.strInlineBad && a.bytesInlineLen > 0) info.inlineLen = a.bytesInlineLen;
-                else if (tn == "string") info.nulTerm = true;
+                else if (tn == "string") { info.nulTerm = true; termGone("termadd:scan678-nulTerm-stamp"); }
                 return info;
             }
 
@@ -705,6 +743,7 @@ namespace rp::cli {
                 if (pi < (int)s.inInlineLens.size()) info.inlineLen = s.inInlineLens[(size_t)pi];
                 if (pi < (int)s.inInlineTerms.size() && s.inInlineTerms[(size_t)pi]) {
                     info.inlineTerm = true;
+                    termGone("termadd:scan-sigInfoOf-inlineTerm");
                     info.nulTerm = false;
                 }
                 if (pi < (int)s.inTagAlts.size()) info.tagAlts = s.inTagAlts[(size_t)pi];
@@ -713,12 +752,15 @@ namespace rp::cli {
         }
 
         bool Emitter::sigIsNativeAbi(const long long key, const FunctionDecl& fn) {
-            if (fn.funcAddrStoredTarget) return dynGone<bool>("funcaddr-stored-sig");  // 极严重(已删路径): 存储形态函数签名原统一走通用值盒, 已删, 命中即崩溃  // 存储形态槽位的可能目标：统一 通用值盒 签名供间接调用
+            // 存储形态目标（funcAddrStoredTarget）按其 FnSig 定型：逐点常量折叠后经直调进入，
+            // 统一值盒签名已删不再复活；折叠不了的间接调用在发射点落旧路径桩，与此处无关
             if (fn.params.empty()) return false;
             const auto it = fnSigByKey.find(key);
             if (it == fnSigByKey.end()) return false;
             const FnSig& s = it->second;
             for (size_t pi = 0; pi < fn.params.size(); ++pi) {
+                // 常量化函数值参数不进签名（不落格、不传操作数），不参与原生 ABI 判定
+                if (!fn.params[pi].output && fn.params[pi].paramFuncValue && fn.params[pi].paramFuncConstFile >= 0) continue;
                 const CellKind k = fn.params[pi].output ? s.outKinds[pi] : s.inKinds[pi];
                 if (k == CellKind::Dyn) return false;
             }
@@ -726,13 +768,15 @@ namespace rp::cli {
         }
 
         bool Emitter::sigNativeAbiFor(const std::string& sym, const FunctionDecl& fn) {
-            if (fn.funcAddrStoredTarget) return dynGone<bool>("funcaddr-stored-sig");  // 极严重(已删路径): 存储形态函数签名原统一走通用值盒, 已删, 命中即崩溃  // 存储形态槽位的可能目标：统一 通用值盒 签名供间接调用
+            // 同 sigIsNativeAbi：存储目标按 FnSig 定型（折叠直调），不复活值盒签名
             if (fn.params.empty()) return false;
             const auto it = fnSigBySym.find(sym);
             if (it == fnSigBySym.end()) return false;
             const FnSig& sg = it->second;
             if (sg.inKinds.size() != fn.params.size()) return false;
             for (size_t i = 0; i < fn.params.size(); ++i) {
+                // 常量化函数值参数不进签名（不落格、不传操作数），不参与原生 ABI 判定
+                if (!fn.params[i].output && fn.params[i].paramFuncValue && fn.params[i].paramFuncConstFile >= 0) continue;
                 const CellKind k = fn.params[i].output ? sg.outKinds[i] : sg.inKinds[i];
                 if (k == CellKind::Dyn) return false;
             }

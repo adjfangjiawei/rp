@@ -1,0 +1,228 @@
+#include "CodegenEmitter.h"
+#include "CodegenKindsInternal.h"
+#include <cstdlib>
+
+// Emitter 方法定义：语句发射（类声明在 CodegenEmitter.h）。
+
+namespace rp::cli {
+    namespace detail {
+
+
+        void Emitter::emitStmt(const Stmt& s) {
+            if (s.dead) return;  // 编译期可决定死分支内的语句不发射（表达式未被检查）
+            switch (s.kind) {
+                case StmtKind::ReturnStmt:
+                    if (!retLabel.empty()) {
+                        line("br label %" + retLabel);
+                        block(freshLabel());   // 返回后的不可达续块，承接其后语句
+                    }
+                    return;
+                case StmtKind::DeleteStmt: {
+                    // 释放变量堆指针并置 none（登记保留，再赋值重新分配；未绑定则无事发生）
+                    if (s.expr >= 0 && s.expr < (int)pf->exprs.size()) {
+                        const std::string ptr = addrOfName(pf->exprs[(size_t)s.expr]);
+                        if (!ptr.empty()) {
+                            // 只释放自有拷贝缓冲：bytes(6)/tuple(7) 经 deepcopy 必为新缓冲；
+                            // 字符串(5)仅自有（field2==1）时递减引用归零释放，字面量与共享别名不动
+                            const std::string v = dynGone<std::string>("loadFrom");
+                            const std::string tg = fresh(), c6 = fresh(), c7 = fresh(), cor = fresh();
+                            const std::string Lok = freshLabel(), Ldone = freshLabel();
+                            dynGone<void>("dyn-line-emit");
+                            line(c6 + " = icmp eq i64 " + tg + ", 6");
+                            line(c7 + " = icmp eq i64 " + tg + ", 7");
+                            line(cor + " = or i1 " + c6 + ", " + c7);
+                            brIf(cor, Lok, Ldone);
+                            block(Lok);
+                            const std::string dp = fresh();
+                            dynGone<void>("dyn-line-emit");
+                            line("call void @free(ptr " + dp + ")");
+                            br(Ldone);
+                            block(Ldone);
+                            emitStrDecrefVal(v);
+                            storeTo(ptr, noneVal(), true, -1, true);
+                        }
+                    }
+                    return;
+                }
+                case StmtKind::VarDeclStmt:
+                case StmtKind::UniqueStmt:
+                    if (s.varIndex >= 0) emitVarStmtByIndex(s.varIndex);
+                    return;
+                case StmtKind::ExprStmt:
+                case StmtKind::BindStmt:
+                    if (s.expr >= 0) (void)emitValueT(s.expr);
+                    return;
+                case StmtKind::PrintStmt: {
+                    if (emitPrintRepeatLit(s)) return;
+                    if (emitPrintRep(s)) return;
+                    if (emitPrintTypeOfTag(s)) return;
+                    if (emitPrintConcat(s)) return;
+                    if (emitPrintSingleString(s)) return;
+                    if (emitPrintKnownInt(s)) return;
+                    if (emitPrintRegTag(s)) return;
+                    if (emitPrintUnionCell(s)) return;
+                    if (emitPrintSingleInt(s)) return;
+                    if (emitPrintBool(s)) return;
+                    if (emitPrintKnownFloat(s)) return;
+                    dynGone<void>("print-dyn");  // 极严重(已删路径): 其余静态类型打印原走通用值盒, 已删, 待 typed 重写
+                    return;
+                }
+                case StmtKind::DestructureStmt: emitDestructure(s); return;
+                case StmtKind::IfStmt: emitIf(s); return;
+                case StmtKind::WhileStmt: emitWhile(s); return;
+                case StmtKind::SwitchStmt: emitSwitch(s); return;
+            }
+        }
+
+        void Emitter::emitDestructure(const Stmt& s) {
+            if (s.expr < 0 || s.expr >= (int)pf->exprs.size()) return;
+            const Expr& root = pf->exprs[(size_t)s.expr];
+            if (root.kind == ExprKind::Call) {
+                std::vector<std::string> ptrs;
+                (void)emitCall(root, s.expr, &ptrs);
+                const CallSite* cs = (root.callSite >= 0 && root.callSite < (int)pf->calls.size())
+                    ? &pf->calls[(size_t)root.callSite] : nullptr;
+                if (cs && cs->targetFunc >= 0 && cs->targetFile >= 0) {
+                    const FunctionDecl& fn = functionAt(*sys, cs->targetFile, cs->targetFunc);
+                    size_t oi = 0;
+                    for (size_t i = 0; i < fn.params.size(); ++i) {
+                        if (!fn.params[i].output) continue;
+                        if (oi < s.destructureNames.size() && i < ptrs.size() && !ptrs[i].empty()) {
+                            std::string dv;
+                            if (oi < lastCallOutInfos.size() && lastCallOutInfos[oi].native())
+                                dv = dynGone<std::string>("packToDyn");
+                            else dv = dynGone<std::string>("loadFrom");
+                            storeToExpr(s.destructureNames[oi], dv);
+                        }
+                        ++oi;
+                    }
+                }
+                return;
+            }
+            const std::string v = emitValue(s.expr);
+            for (size_t i = 0; i < s.destructureNames.size(); ++i) {
+                const std::string ev = dynGone<std::string>("callRt");
+                storeToExpr(s.destructureNames[i], ev);
+            }
+        }
+
+        void Emitter::emitIf(const Stmt& s) {
+            copyInShadows(s);
+            emitStmtRange(s.initBegin, s.initEnd);
+            std::string c = "true";
+            if (s.cond >= 0) { TVal cvT = emitValueT(s.cond); c = truthyT(cvT, s.cond); }
+            const CellFacts snapPre = snapFacts();
+            const auto savedTagPre = regTagBySym;
+            const auto savedPayloadPre = regPayloadBySym;
+            const std::string LpreBlock = curBlock;
+            const std::string Lt = freshLabel(), Le = freshLabel(), Lend = freshLabel();
+            const bool hasElse = s.elseBegin >= 0 && s.elseEnd > s.elseBegin;
+            brIf(c, Lt, hasElse ? Le : Lend);
+            block(Lt);
+            emitStmtRange(s.thenBegin, s.thenEnd);
+            const CellFacts snapT = snapFacts();
+            const auto thenTag = regTagBySym;
+            const auto thenPayload = regPayloadBySym;
+            const std::string LtEndBlock = curBlock;
+            br(Lend);
+            CellFacts merged;
+            std::unordered_map<std::string, std::string> elseTag;
+            std::unordered_map<std::string, std::string> elsePayload;
+            std::string LeEndBlock;
+            if (hasElse) {
+                restoreFacts(snapPre);
+                regTagBySym = savedTagPre;
+                regPayloadBySym = savedPayloadPre;
+                block(Le);
+                emitStmtRange(s.elseBegin, s.elseEnd);
+                const CellFacts snapE = snapFacts();
+                elseTag = regTagBySym;
+                elsePayload = regPayloadBySym;
+                LeEndBlock = curBlock;
+                br(Lend);
+                merged = mergeFacts(snapT, snapE);
+            } else {
+                merged = mergeFacts(snapT, snapPre);
+            }
+            block(Lend);
+            {
+                // 寄存器 tag 汇合：tag 码全程活在寄存器，汇合块 phi（前驱 = 条件前块/then 末块[/else 末块]），无静态格、无拷贝
+                std::set<std::string> allKeys;
+                for (const auto& kv : savedTagPre) allKeys.insert(kv.first);
+                for (const auto& kv : thenTag) allKeys.insert(kv.first);
+                for (const auto& kv : elseTag) allKeys.insert(kv.first);
+                for (const std::string& k : allKeys) {
+                    const std::string preV = savedTagPre.count(k) ? savedTagPre.at(k) : "0";
+                    const std::string thenV = thenTag.count(k) ? thenTag.at(k) : preV;
+                    const std::string elseV = elseTag.count(k) ? elseTag.at(k) : preV;
+                    if (thenV == preV && (!hasElse || elseV == preV)) { regTagBySym[k] = preV; continue; }
+                    const std::string ph = fresh();
+                    std::string inc;
+                    if (hasElse) inc = "[ " + thenV + ", %" + LtEndBlock + " ], [ " + elseV + ", %" + LeEndBlock + " ]";
+                    else inc = "[ " + preV + ", %" + LpreBlock + " ], [ " + thenV + ", %" + LtEndBlock + " ]";
+                    line(ph + " = phi i64 " + inc);
+                    regTagBySym[k] = ph;
+                }
+                // kind3 载荷汇合：与 tag 同汇合点 phi（前驱与 tag phi 一致），未写分支沿汇合前载荷；tag 非 kind3 时载荷不可达
+                {
+                    std::set<std::string> allPKeys;
+                    for (const auto& kv : savedPayloadPre) allPKeys.insert(kv.first);
+                    for (const auto& kv : thenPayload) allPKeys.insert(kv.first);
+                    for (const auto& kv : elsePayload) allPKeys.insert(kv.first);
+                    for (const std::string& k : allPKeys) {
+                        const std::string preV = savedPayloadPre.count(k) ? savedPayloadPre.at(k) : "0";
+                        const std::string thenV = thenPayload.count(k) ? thenPayload.at(k) : preV;
+                        const std::string elseV = elsePayload.count(k) ? elsePayload.at(k) : preV;
+                        if (thenV == preV && (!hasElse || elseV == preV)) { regPayloadBySym[k] = preV; continue; }
+                        const std::string ph = fresh();
+                        std::string inc;
+                        if (hasElse) inc = "[ " + thenV + ", %" + LtEndBlock + " ], [ " + elseV + ", %" + LeEndBlock + " ]";
+                        else inc = "[ " + preV + ", %" + LpreBlock + " ], [ " + thenV + ", %" + LtEndBlock + " ]";
+                        line(ph + " = phi i64 " + inc);
+                        regPayloadBySym[k] = ph;
+                    }
+                }
+            }
+            restoreFacts(merged);
+        }
+
+        // 循环体入口事实失效：只失效体内被写格（回边携带），写集外格的 cellLen/cellProv 跨轮保留；
+        // 体内出现调用/解构等不可判形态时整批清空（保守旧口径）。
+        void Emitter::clearLoopCarriedFacts(int begin, int end) {
+            if (!pf || begin < 0 || end <= begin) { cellProv.clear(); cellLen.clear(); cellStrLen.clear(); unionFreshZero.clear(); return; }
+            std::unordered_set<std::string> written;
+            bool blanket = false;
+            std::unordered_set<int> seen;
+            std::vector<int> stack;
+            for (int si = begin; si < end && si < (int)pf->stmts.size() && !blanket; ++si) {
+                const Stmt& st = pf->stmts[(size_t)si];
+                if (st.kind == StmtKind::DestructureStmt) { blanket = true; break; }
+                if (st.expr >= 0) stack.push_back(st.expr);
+                if (st.cond >= 0) stack.push_back(st.cond);
+                while (!stack.empty() && !blanket) {
+                    int ei = stack.back(); stack.pop_back();
+                    if (ei < 0 || ei >= (int)pf->exprs.size() || !seen.insert(ei).second) continue;
+                    const Expr& e = pf->exprs[(size_t)ei];
+                    if (e.kind == ExprKind::Call) { blanket = true; break; }
+                    auto noteTarget = [&](int tIdx) {
+                        if (tIdx < 0 || tIdx >= (int)pf->exprs.size()) { blanket = true; return; }
+                        const Expr& t = pf->exprs[(size_t)tIdx];
+                        if (t.kind == ExprKind::Name || t.kind == ExprKind::DotIndex) {
+                            const std::string ptr = addrOfName(t);
+                            if (!ptr.empty()) written.insert(ptr); else blanket = true;
+                        } else blanket = true;
+                    };
+                    if (e.kind == ExprKind::Assign) noteTarget(e.a);
+                    else if (e.kind == ExprKind::ArrowSeg && e.a >= 0) noteTarget(e.a);
+                    else if (e.kind == ExprKind::Binary && (BinOp)e.op == BinOp::Append && e.a >= 0) noteTarget(e.a);
+                    if (e.a >= 0) stack.push_back(e.a);
+                    if (e.b >= 0) stack.push_back(e.b);
+                    for (int ai : e.args) stack.push_back(ai);
+                }
+            }
+            if (blanket) { cellProv.clear(); cellLen.clear(); cellStrLen.clear(); unionFreshZero.clear(); return; }
+            for (const auto& ptr : written) { cellProv.erase(ptr); cellLen.erase(ptr); cellStrLen.erase(ptr); unionFreshZero.erase(ptr); }
+        }
+
+    }  // namespace detail
+}  // namespace rp::cli

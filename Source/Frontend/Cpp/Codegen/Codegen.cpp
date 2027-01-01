@@ -52,6 +52,9 @@ namespace rp::cli {
             if (em.pf) em.stmtDone.assign(em.pf->stmts.size(), 0);
             em.curEnc = encFunc;
             em.counter = 0;
+            em.snapSlotByKey.clear();
+            em.repTotalRegByExpr.clear();
+            em.repCtrSlot.clear();
             em.labelCtr = 0;
             em.retLabel = fn ? em.freshLabel() + "R" : std::string();
             int maxSlot = 0;
@@ -70,6 +73,7 @@ namespace rp::cli {
             em.curSlotInfo.assign((size_t)maxSlot, Emitter::CellInfo{});
             em.cellProv.clear();
             em.cellLen.clear();
+            em.cellStrLen.clear();
             em.tupleElemFacts.clear();
             for (int i = 0; i < maxSlot; ++i) {
                 Emitter::CellInfo ci;
@@ -82,6 +86,7 @@ namespace rp::cli {
                     if (sit2 != em.slotInfoByKey.end() && ci.kind == CellKind::Str && sit2->second.inlineLen >= 0) {
                         ci.inlineLen = sit2->second.inlineLen;
                         ci.inlineTerm = sit2->second.inlineTerm;
+                        if (ci.inlineTerm) em.termGone("termadd:beginFunc-copy-inlineTerm");
                         if (ci.inlineTerm) ci.nulTerm = false;
                     }
                 }
@@ -137,11 +142,67 @@ namespace rp::cli {
             }
             if (fn) {
                 for (int i = 0; i < (int)fn->params.size(); ++i) {
-                    if (fn->params[(size_t)i].output || isAliasParam(i)) continue;
+                    if (fn->params[(size_t)i].output) {
+                        // 输出参数初值：入口先写系统字面量 "none"（首次赋值前读得此值，规范 §1）；
+                        // 输出槽形态随签名：描述符槽存池指针描述符，内联槽拷 4 字节
+                        const Emitter::CellInfo& oci = em.curSlotInfo[(size_t)i];
+                        const std::string& oslot = em.slotPtr[(size_t)i];
+                        if (!oslot.empty() && (oci.kind == CellKind::Str || oci.kind == CellKind::Bytes)) {
+                            const bool isBytes = oci.kind == CellKind::Bytes;
+                            const std::string sym = em.litSymFor(em.fileId, 't', 0, "none", isBytes);
+                            const std::string src = em.fresh();
+                            em.line(src + " = getelementptr inbounds [4 x i8], ptr @" + sym + ", i64 0, i64 0");
+                            if (oci.inlineLen >= 4) {
+                                const std::string dst = em.fresh();
+                                em.line(dst + " = getelementptr inbounds [" + std::to_string(oci.inlineLen) + " x i8], ptr " + oslot + ", i64 0, i64 0");
+                                em.line(em.fresh() + " = call ptr @memcpy(ptr " + dst + ", ptr " + src + ", i64 4)");
+                            } else if (!isBytes) {
+                                const std::string desc = em.fresh();
+                                em.line(desc + " = insertvalue %rp.Str zeroinitializer, ptr " + src + ", 0");
+                                em.line("store %rp.Str " + desc + ", ptr " + oslot);
+                            } else {
+                                const Emitter::TVal dv = em.makeBytesFromParts(src, "0", "4", "0", 0);
+                                em.line("store %rp.Bytes " + dv.v + ", ptr " + oslot);
+                            }
+                            em.cellLen[oslot] = 4;
+                        }
+                        continue;
+                    }
+                    {
+                        // 运行期虚重复形参：隐藏寄存器参数载快照总份数，落形参快照槽（规范 3.2）
+                        int hr9 = 0;
+                        for (int j9 = 0; j9 < i; ++j9)
+                            if (!fn->params[(size_t)j9].output && fn->params[(size_t)j9].paramRepSnap) ++hr9;
+                        if (fn->params[(size_t)i].paramRepSnap && !em.slotPtr[(size_t)i].empty())
+                            em.storeSnapVal(em.slotPtr[(size_t)i], "%aR" + std::to_string(hr9));
+                    }
+                    if (isAliasParam(i)) {
+                        // 别名形参：槽即调用方格指针，登记最大宽为长度事实（独立体读点折叠通道；
+                        // 逐调用点精确长度在内联帧由实参值给出，与槽宽事实无关）
+                        const Emitter::CellInfo& aci = em.curSlotInfo[(size_t)i];
+                        if (!em.slotPtr[(size_t)i].empty() && (aci.kind == CellKind::Str || aci.kind == CellKind::Bytes) && aci.inlineLen >= 0)
+                            em.cellLen[em.slotPtr[(size_t)i]] = aci.inlineLen;
+                        continue;
+                    }
                     if (em.slotPtr[(size_t)i].empty()) continue;  // 常量化函数值参数等未分配槽位：入参不落格
                     if (nativeAbi) {
                         Emitter::TVal av = em.makeNativeT(em.sigInfoOf(sigKey, false, i), "%a" + std::to_string(i), 3);
-                        em.storeTyped(em.slotPtr[(size_t)i], av, em.curSlotInfo[(size_t)i], -1, false);
+                        const Emitter::CellInfo& pci = em.curSlotInfo[(size_t)i];
+                        if ((pci.kind == CellKind::Str || pci.kind == CellKind::Bytes) && pci.inlineLen >= 0) {
+                            // 形参内联定宽槽：入参描述符只传字节指针（虚重复实参指向基底），按槽宽整块拷入槽首；
+                            // 逻辑长度走读点 cellLen 事实（与参数规划最大长同源），Str 描述符本身无长度字段
+                            std::string srcPtr = em.extractField(av.ty == "%rp.Bytes" ? "%rp.Bytes" : "%rp.Str", av.v, 0);
+                            if (av.ty == "%rp.Bytes") {
+                                const std::string off = em.extractField("%rp.Bytes", av.v, 1);
+                                const std::string gp2 = em.fresh();
+                                em.line(gp2 + " = getelementptr inbounds i8, ptr " + srcPtr + ", i64 " + off);
+                                srcPtr = gp2;
+                            }
+                            const std::string dst = em.fresh();
+                            em.line(dst + " = getelementptr inbounds [" + std::to_string(pci.inlineLen) + " x i8], ptr " + em.slotPtr[(size_t)i] + ", i64 0, i64 0");
+                            em.line(em.fresh() + " = call ptr @memcpy(ptr " + dst + ", ptr " + srcPtr + ", i64 " + std::to_string(pci.inlineLen) + ")");
+                            em.cellLen[em.slotPtr[(size_t)i]] = pci.inlineLen;
+                        } else em.storeTyped(em.slotPtr[(size_t)i], av, em.curSlotInfo[(size_t)i], -1, false);
                     } else em.storeInputParam(em.slotPtr[(size_t)i], "%a" + std::to_string(i));
                 }
             }
@@ -218,13 +279,42 @@ namespace rp::cli {
                                  const std::unordered_set<int>& coveredVars, const std::unordered_set<int>& coveredCalls) {
             for (int fi = 0; fi < (int)pf.functions.size(); ++fi) {
                 const FunctionDecl& fn = pf.functions[(size_t)fi];
+                // 从未被引用的函数不发射定义（无直调、无存储候选、非导出、非嵌套）：其形参
+                // 无任何调用点事实、签名不可定型（Dyn 桩会崩溃整程序）；死定义无运行时职责
+                if (!fn.exported && fn.parentFunc < 0) {
+                    // 引用扫描须跨文件：跨文件直调/函数值引用在本文件 pf.calls 中不可见（误跳过致链接未定义符号）
+                    bool referenced9 = false;
+                    for (int fid9 = 0; fid9 < (int)system.filePaths().size() && !referenced9; ++fid9) {
+                        const ParsedFile& pf9 = system.file(system.filePaths()[(size_t)fid9]).parsed;
+                        for (const CallSite& cs9 : pf9.calls) {
+                            if (cs9.targetFile == pf.fileId && cs9.targetFunc == fi) { referenced9 = true; break; }
+                            for (const auto& cd9 : cs9.viaFuncCands)
+                                if (cd9.first == pf.fileId && cd9.second == fi) { referenced9 = true; break; }
+                            if (referenced9) break;
+                        }
+                        if (!referenced9) {
+                            for (const Expr& ex9 : pf9.exprs) {
+                                if (ex9.funcRefFile == pf.fileId && ex9.funcRefFunc == fi) { referenced9 = true; break; }
+                                if (ex9.funcSlotConstFile == pf.fileId && ex9.funcSlotConstFunc == fi) { referenced9 = true; break; }
+                            }
+                        }
+                    }
+                    if (!referenced9) continue;
+                    // 全部调用点逐点折叠内联（规范 3.12/3.13）：定义体永不经普通调用进入，
+                    // 且多候选函数值签名为 Dyn、硬发定义必崩——跳过定义，折叠站点直达被调者。
+                    // 存储候选（funcAddrStoredTarget）同样适用：其全部到达站点（直调与候选穿透）
+                    // 逐点折叠时定义永不被进入（fn312 形态）；任一站点不可折叠则照常发定义定型
+                    if (em.callSitesAllInlineFoldable(fi)) continue;
+                }
                 const char* linkage = fn.parentFunc >= 0 ? "define internal void @" : (fn.exported ? "define void @" : "define hidden void @");
                 const long long fsigKey = ((long long)pf.fileId << 32) | (unsigned int)fi;
                 const bool nativeAbi = em.sigIsNativeAbi(fsigKey, fn);
                 const auto fsigIt = em.fnSigByKey.find(fsigKey);
                 std::string sig;
                 for (size_t pi = 0; pi < fn.params.size(); ++pi) {
-                    if (pi) sig += ", ";
+                    // 常量化函数值参数不进签名（与声明/调用同序跳过）
+                    if (!fn.params[pi].output && fn.params[pi].paramFuncValue && fn.params[pi].paramFuncConstFile >= 0) continue;
+                    if (!sig.empty()) sig += ", ";
                     if (!fn.params[pi].output && fsigIt != em.fnSigByKey.end() &&
                         pi < fsigIt->second.inAlias.size() && fsigIt->second.inAlias[pi])
                         sig += "ptr %a" + std::to_string(pi);
@@ -233,6 +323,17 @@ namespace rp::cli {
                         const std::string ty = em.tyForInfo(ci);
                         sig += fn.params[pi].output ? ty + "* %a" + std::to_string(pi) : ty + " %a" + std::to_string(pi);
                     } else sig += fn.params[pi].output ? "ptr %a" + std::to_string(pi) : em.dynGone<std::string>("fn-sig-dyn-param") + std::to_string(pi);
+                }
+                {
+                    // 运行期虚重复形参：签名尾随隐藏 i64 快照参数（寄存器穿透，规范 3.2）
+                    int hr9 = 0;
+                    for (size_t pi = 0; pi < fn.params.size(); ++pi) {
+                        if (fn.params[pi].output) continue;
+                        if (fsigIt != em.fnSigByKey.end() && pi < fsigIt->second.inRepSnap.size() && fsigIt->second.inRepSnap[pi]) {
+                            if (!sig.empty()) sig += ", ";
+                            sig += "i64 %aR" + std::to_string(hr9++);
+                        }
+                    }
                 }
                 for (const auto& ci : em.capturesByKey[fsigKey]) {
                     if (!sig.empty()) sig += ", ";

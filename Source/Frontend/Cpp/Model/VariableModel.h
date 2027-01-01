@@ -82,6 +82,9 @@ namespace rp::modules {
         int valueImportRec = -1;
         long long knownStrLen = -1;          // Ref/BasicLit 取值编译期已知长度（-1 = 未知；代码生成原生落格用，ExprCheck 回填）
         long long strMaxLen = -1;            // 该赋值最大长度（唯一长未知、最大长已知时按最大宽定格用，ExprCheck 回填）
+        long long repBase = -1;              // 右值虚重复溯源：基底长（-1 = 非虚重复右值；ExprCheck 回填）
+        long long repFactor = -1;            // 静态总份数（repRuntime 时无效）
+        bool repRuntime = false;             // 总份数含运行期次数
         int slot = -1;                       // Local/Param/LoopLocal/InitLocal 时语句格槽号（绑定期分配，Codegen 用）
         int ownerFunc = -1;                  // Local 系：槽的属主函数下标（-1 = enclosingFunc 同层兜底；捕获写外层时为属主）
         int valueSlot = -1;                  // valueBinding 为 Local 系时的来源槽号

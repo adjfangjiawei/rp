@@ -236,114 +236,8 @@ namespace rp::cli {
             return false;
         }
 
-        bool Emitter::writeInlineOnly(int idx) const {
-            if (idx < 0 || idx >= (int)pf->exprs.size()) return false;
-            std::string lit;
-            if (literalStringOf(idx, lit)) return lit.size() <= 32;
-            const Expr& e = pf->exprs[(size_t)idx];
-            if (isStrAdd(idx)) return writeInlineOnly(e.a) && writeInlineOnly(e.b);
-            if (isStrArrow(idx) && e.b >= 0 && isStringTypeSet(e.a) && isStringTypeSet(e.b))
-                return writeInlineOnly(e.a) && writeInlineOnly(e.b);
-            return false;
-        }
-
-        void Emitter::writeStrInto(int idx, const std::string& buf, const std::string& off) {
-            const Expr& e = pf->exprs[(size_t)idx];
-            if (isStrAdd(idx) || (isStrArrow(idx) && e.b >= 0 && isStringTypeSet(e.a) && isStringTypeSet(e.b))) {
-                writeStrInto(e.a, buf, off);
-                const std::string la = lenOfCache[e.a];
-                const std::string off2 = fresh();
-                line(off2 + " = add nsw i64 " + off + ", " + la);
-                writeStrInto(e.b, buf, off2);
-                return;
-            }
-            {   // 字面量源段：编译期已知字节直接整宽存入目标存储（<=32B），
-                // 免 memcpy 调用与长度守卫；与逐字节拷贝等价（常量字节照抄）。
-                std::string lit;
-                if (literalStringOf(idx, lit) && lit.size() <= 32) {
-                    const std::string base = fresh();
-                    line(base + " = getelementptr inbounds i8, ptr " + buf + ", i64 " + off);
-                    size_t pos = 0;
-                    while (pos < lit.size()) {
-                        const size_t rem = lit.size() - pos;
-                        const size_t chunk = rem >= 16 ? 16 : rem >= 8 ? 8 : rem >= 4 ? 4 : rem >= 2 ? 2 : 1;
-                        std::string dp = base;
-                        if (pos) {
-                            dp = fresh();
-                            line(dp + " = getelementptr inbounds i8, ptr " + base + ", i64 " + std::to_string(pos));
-                        }
-                        if (chunk == 1) {
-                            line("store i8 " + std::to_string((unsigned char)lit[pos]) + ", ptr " + dp);
-                        } else {
-                            unsigned __int128 v = 0;
-                            for (size_t i = 0; i < chunk; ++i)
-                                v |= (unsigned __int128)(unsigned char)lit[pos + i] << (8 * i);
-                            std::string vs;
-                            unsigned __int128 t = v;
-                            if (t == 0) vs = "0";
-                            while (t) { vs.push_back(char('0' + (int)(t % 10))); t /= 10; }
-                            std::reverse(vs.begin(), vs.end());
-                            line("store i" + std::to_string(chunk * 8) + " " + vs + ", ptr " + dp + ", align 1");
-                        }
-                        pos += chunk;
-                    }
-                    return;
-                }
-            }
-            const std::string v = leafValOf[idx];
-            const std::string pa = fresh(), len = fresh();
-            dynGone<void>("dyn-line-emit");
-            const std::string dstp = fresh();
-            line(dstp + " = getelementptr inbounds i8, ptr " + buf + ", i64 " + off);
-            const std::string nz = fresh();
-            const std::string Lmv = freshLabel(), LmvEnd = freshLabel();
-            line(nz + " = icmp ne i64 " + lenOfCache[idx] + ", 0");
-            brIf(nz, Lmv, LmvEnd);
-            block(Lmv);
-            line("call ptr @memcpy(ptr " + dstp + ", ptr " + pa + ", i64 " + lenOfCache[idx] + ")");
-            br(LmvEnd);
-            block(LmvEnd);
-        }
-
-        // 定长内联格的拼接直写：结果直接写进格内存储，不生成临时堆/arena 缓冲（重复形态已整链删除）
-        bool Emitter::tryDestStringInline(int rhs, const std::string& dst, const CellInfo& info) {
-            if (rhs < 0 || rhs >= (int)pf->exprs.size()) return false;
-            if (!(isStrAdd(rhs) || isStrArrow(rhs))) return false;
-            if (isStrArrow(rhs)) {
-                // 重复形态（接整数计数/无右自重复）直写旧链已整链删除，命中即崩溃桩（永不恢复）
-                const Expr& ae0 = pf->exprs[(size_t)rhs];
-                if (!(ae0.b >= 0 && isStringTypeSet(ae0.a) && isStringTypeSet(ae0.b)))
-                    return dynGone<bool>("repeatStrT");
-            }
-            const Expr& e = pf->exprs[(size_t)rhs];
-            if (exprReadsPtr(e.a, dst) || (e.b >= 0 && exprReadsPtr(e.b, dst))) return false;
-            const std::string nn = std::to_string(info.inlineLen);
-            leafValOf.clear(); lenOfCache.clear();
-            const std::string tot = measureStrLen(rhs);
-            const std::string buf = fresh();
-            line(buf + " = getelementptr inbounds [" + nn + " x i8], ptr " + dst + ", i64 0, i64 0");
-            const std::string cLe = fresh(), cNz = fresh(), Lok = freshLabel(), Lwr = freshLabel(), Lzero = freshLabel(), Lend = freshLabel();
-            line(cLe + " = icmp ule i64 " + tot + ", " + nn);
-            line(cNz + " = icmp ne i64 " + tot + ", 0");
-            brIf(cLe, Lok, Lend);
-            block(Lok);
-            brIf(cNz, Lwr, Lzero);
-            block(Lwr);
-            writeStrInto(rhs, buf, "0");
-            br(Lzero);
-            block(Lzero);
-            { const std::string rem = fresh(), zp = fresh(), mc = fresh();
-              line(rem + " = sub nsw i64 " + nn + ", " + tot);
-              line(zp + " = getelementptr inbounds i8, ptr " + buf + ", i64 " + tot);
-              line(mc + " = call ptr @memset(ptr " + zp + ", i32 0, i64 " + rem + ")"); }
-            br(Lend);
-            block(Lend);
-            for (const auto& kv : leafValOf)
-                if (freshStr.count(kv.second)) emitStrDecrefVal(kv.second);
-            cellProv[dst] = 2;
-            setCellLen(dst, tot, rhs);
-            return true;
-        }
+        // 已删路径（不得恢复）：writeInlineOnly/writeStrInto/tryDestStringInline 拼接目标直写链
+        // 已整链删除（叶子运行期量长 measureStrLen 同批删除）；拼接初值走 typed 直存。
 
         void Emitter::storeToExpr(int idx, const std::string& val, int valExpr) {
             if (idx < 0 || idx >= (int)pf->exprs.size()) return;
@@ -396,6 +290,7 @@ namespace rp::cli {
                         line(newLen + " = select i1 " + cLen + ", i64 " + idx1 + ", i64 " + llen);
                         line(tot + " = add nsw i64 " + newOff + ", " + newLen);
                         const std::string nb = fresh(), zsz = fresh();
+                        heapGone("heapadd:storeToExpr-indexWrite");
                         line(nb + " = call ptr @malloc(i64 " + tot + ")");
                         line(zsz + " = icmp ne i64 " + tot + ", 0");
                         const std::string Lz1 = freshLabel(), Lz2 = freshLabel(), Lcp = freshLabel(), Lsk = freshLabel();

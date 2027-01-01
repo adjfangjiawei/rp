@@ -94,6 +94,20 @@ namespace rp::cli {
             if (L > a.bytesInlineLen) a.bytesInlineLen = L;
         }
 
+        void KnownState::noteRepAssign(Emitter::Acc& a, const std::pair<bool, std::string>& dk, const Expr& ve) {
+            // 虚拟重复赋值（假变长）：格内只存基底字节，格宽按基底长定型；静态份数时确切长度为基底×份数
+            if (ve.repBase > a.inlineLen) a.inlineLen = ve.repBase;
+            if (!ve.repRuntime && ve.repFactor >= 0) noteExactStrLen(dk, ve.repBase * ve.repFactor);
+            else if (ve.repRuntime) { const std::string k = dstKeyOf(dk); exactStrLen.erase(k); exactStrLenBad.insert(k); }
+        }
+
+        void KnownState::noteRepAssignBytes(Emitter::Acc& a, const Expr& ve) {
+            if (ve.repBase > a.inlineLen) a.inlineLen = ve.repBase;
+            if (a.bytesInlineLen < 0) a.bytesInlineLen = ve.repBase;
+            else if (a.bytesInlineLen != ve.repBase) a.bytesLenVaries = true;
+            if (ve.repBase > a.bytesInlineLen) a.bytesInlineLen = ve.repBase;
+        }
+
         void KnownState::noteBytesAssignLen(Emitter::Acc& a, bool haveConst, long long L) {
             // 已知长度的 bytes 赋值（bytes(s) 等）：格宽取最大长度，长度不一记 bytesLenVaries
             if (!haveConst || L < 0) { a.strInlineBad = true; return; }

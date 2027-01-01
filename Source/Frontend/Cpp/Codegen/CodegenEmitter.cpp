@@ -63,6 +63,25 @@ namespace rp::cli {
             emitOutAppendI8(v8);
         }
 
+        Emitter::RepPlan Emitter::analyzeRepeat(long long baseLen, long long staticFactor) const {
+            // 指数倍增分析器：总份数 F、基底长 m。直打需 F 次整份拷贝发射；分块倍增需
+            // ceil(log2 B)+1 次建块 memcpy + ceil(F/B) 次整块发射 + 余数至多 1 次，发射次数与份数脱钩。
+            // 阈值 8：F<8 时直打的拷贝总字节与调用次数都已很小，倍增的前置分支/暂存反而多余；
+            // F>=8 起倍增的发射次数至少减半，且 F 越大收益越大（如 m=5,F=1001：1001 次直打 vs 约 12 次）。
+            // 块字节上限 8192：暂存块是单个入口提升 alloca，控制在输出缓冲(64KiB)量级以下；
+            // m>4096 时两份都放不进块（B<2），倍增建块无从谈起，回落直打。
+            RepPlan plan;
+            if (baseLen <= 0) return plan;
+            long long bc = 1;
+            while (bc <= 4096 / baseLen) bc *= 2;  // 最大 2^k 使 bc*baseLen<=8192 且不溢出
+            plan.blockCopies = bc;
+            plan.blockBytes = bc * baseLen;
+            if (bc < 2) return plan;
+            if (staticFactor >= 0 && staticFactor < plan.minFactor) return plan;  // 静态已知小份数直打
+            plan.mode = RepPlan::Mode::Chunked;  // 运行期未知：发射 >=minFactor 比较，小份数回落直打循环
+            return plan;
+        }
+
         void Emitter::emitOutBytes(const std::string& ptrVal, const std::string& lenVal) {
             // 冷热分离：调用点仅内联快路径——检查 pos+len<=65536，满足时寄存器 memcpy 直入 buf+pos
             // 并推进光标（分支权重 !9101 标记快路径 likely）；不满足（缓冲溢出/超长）全部转冷慢路径
@@ -130,6 +149,7 @@ namespace rp::cli {
             (void)tagLetter; (void)idx;  // 符号按文本确定性命名（与分类器自由函数同公式），tag/idx 仅来路
             const std::string sym = litPooledSymbol(file, text, isBytes);
             if (declaredSyms.insert(sym).second) {
+                if (termPoolSyms.count(sym)) termGone("termadd:pool-emit-litSymFor");
                 pending += "@" + sym + (isBytes ? " = private global " : " = private global ") +
                            (termPoolSyms.count(sym) ? llvmBytesConstantTerm(text) : llvmBytesConstant(text)) + "\n";
             }

@@ -48,6 +48,7 @@ namespace rp::modules {
         tP2 = clk::now();
         ectx.runCheckIterations(rootEvents);
         if (ectx.pendingLenErr) throw *ectx.pendingLenErr;
+        ectx.applyDeadWrites();  // 死写消除（先于 tag 决策：死写不入来源集与计价）
         ectx.applyTaggedDecisions();  // 格级表示决策（PerfEval 计价后回填 taggedAlts，后端只执行）
 
         tP3 = clk::now();

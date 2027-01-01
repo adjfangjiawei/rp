@@ -98,6 +98,15 @@ namespace rp::cli {
                 r.lenVal = t.lenVal;
                 return r;
             }
+            if ((tg.kind == TKind::String || tg.kind == TKind::Bytes) && tc.kind == tg.kind) {
+                // 字符串/字节描述符存入内联格：描述符本身直通（长度走 lenVal 事实），
+                // 字节拷贝由 storeStrTyped/storeBytesInline 按事实长度执行，不在此展开
+                TVal r = makeNativeT(info, t.v, t.aux);
+                r.lenVal = t.lenVal;
+                r.repBase = t.repBase;
+                r.repTotal = t.repTotal;
+                return r;
+            }
             if (tg.kind == TKind::Int) {
                 if (tc.kind == TKind::Int) return makeNativeT(info, castIntTo(t.v, t.ty, ty), t.aux);
                 if (tc.kind == TKind::Float) {
@@ -317,6 +326,7 @@ namespace rp::cli {
             line(tot + " = add nsw i64 " + la + ", " + lb);
             const std::string sz = fresh(), base = fresh(), bufp = fresh();
             line(sz + " = add nsw i64 " + tot + ", 8");
+            heapGone("heapadd:fastStringConcat");
             line(base + " = call ptr @malloc(i64 " + sz + ")");
             line("store i64 1, ptr " + base);
             line(bufp + " = getelementptr inbounds i8, ptr " + base + ", i64 8");

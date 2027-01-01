@@ -20,6 +20,8 @@ namespace rp::cli {
             static void noteStrAssign(Emitter::Acc& a, bool haveConst, const std::string& text);
             static void noteBytesAssign(Emitter::Acc& a, bool haveConst, const std::string& text);
             static void noteBytesAssignLen(Emitter::Acc& a, bool haveConst, long long L);
+            void noteRepAssign(Emitter::Acc& a, const std::pair<bool, std::string>& dk, const Expr& ve);
+            static void noteRepAssignBytes(Emitter::Acc& a, const Expr& ve);
             long long lenOfPF(const ParsedFile& pf2, int fid, int idx, int depth);
 
         private:

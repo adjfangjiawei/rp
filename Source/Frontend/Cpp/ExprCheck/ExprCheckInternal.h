@@ -231,9 +231,15 @@ namespace rp::modules {
             long long lo = 0;
             long long hi = -1;
             bool hasBytes = false;
+            long long repBase = -1;    // 假变长溯源：基底长（-1 = 非虚拟重复结果）
+            long long repFactor = -1;  // 静态总份数（repRuntime 时无效）
+            bool repRuntime = false;   // 总份数含运行期次数：|V| 不可判定，但基底+快照可流式消费
+            int repCountParam = -1;    // 运行期次数来源形参下标（return 溯源传播用，-1 = 不可追）
+            bool multiKnown = false;   // 全部汇合路/调用点长度编译期已知但可各异（逐点折叠）；seqLenOf 为 -1
             std::vector<unsigned char> bytes;
             bool operator==(const KnownSeq& o) const {
-                return lo == o.lo && hi == o.hi && hasBytes == o.hasBytes && bytes == o.bytes;
+                return lo == o.lo && hi == o.hi && hasBytes == o.hasBytes && bytes == o.bytes &&
+                   repBase == o.repBase && repFactor == o.repFactor && repRuntime == o.repRuntime && repCountParam == o.repCountParam && multiKnown == o.multiKnown;
             }
         };
 
@@ -252,6 +258,8 @@ namespace rp::modules {
             std::unordered_set<std::string> deadSeqs;    // 本层已删 base 的键：回退查询须挡住、合并回全局格时须扣除
             // deadInts/deadElemSeqs 同上（ints/elemSeqs 的覆盖层删除标记），声明见上
             std::unordered_set<std::string> deadTypeOf;
+            std::unordered_set<std::string> addrValKeys;   // 本层登记为 getaddress 地址值持有者的键（打印读点拒绝）
+            std::unordered_set<std::string> addrValDead;   // 本层已清除（挡 base 的登记），同 deadSeqs 覆盖层口径
             TypeSet& operator[](const std::string& k) {
                 auto it = types.find(k);
                 if (it != types.end()) return it->second;
@@ -350,6 +358,17 @@ namespace rp::modules {
                 e = e->base;
             }
             return std::nullopt;
+        }
+
+        inline bool chainAddrVal(const TypeEnv& env, const std::string& key) {
+            if (key.empty()) return false;
+            const TypeEnv* e = &env;
+            while (e) {
+                if (e->addrValDead.count(key)) return false;
+                if (e->addrValKeys.count(key)) return true;
+                e = e->base;
+            }
+            return false;
         }
 
         inline void seqErase(TypeEnv& env, const std::string& key) {
@@ -560,7 +579,7 @@ namespace rp::modules {
                 }
 
         inline long long seqLenOf(const KnownSeq& ks) {
-            return ks.hi - ks.lo + 1; }
+            return (ks.repRuntime || ks.multiKnown) ? -1 : ks.hi - ks.lo + 1; }
 
         // 拼接（含 ←←← 追加的运行时值）：两边皆知才知；内容皆知则内容相接，否则仅长度
         inline std::optional<KnownSeq> concatSeqs(const std::optional<KnownSeq>& a, const std::optional<KnownSeq>& b) {

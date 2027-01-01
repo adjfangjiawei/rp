@@ -76,6 +76,7 @@ namespace rp::cli {
             const std::string off = extractField("%rp.Bytes", t.v, 1);
             const std::string len = extractField("%rp.Bytes", t.v, 2);
             const std::string nb = fresh();
+            heapGone("heapadd:copyBytesNative");
             line(nb + " = call ptr @malloc(i64 " + len + ")");
             const std::string nz = fresh(), Lmv = freshLabel(), Lend = freshLabel();
             line(nz + " = icmp ne i64 " + len + ", 0");
@@ -94,6 +95,7 @@ namespace rp::cli {
             const std::string len = t.lenVal.empty() ? "0" : t.lenVal;
             const std::string sz = fresh(), base = fresh(), bufp = fresh();
             line(sz + " = add nsw i64 " + len + ", 8");
+            heapGone("heapadd:heapCopyString");
             line(base + " = call ptr @malloc(i64 " + sz + ")");
             line("store i64 1, ptr " + base);
             line(bufp + " = getelementptr inbounds i8, ptr " + base + ", i64 8");
@@ -169,7 +171,8 @@ namespace rp::cli {
             if (!((info.kind == CellKind::Str || info.kind == CellKind::Bytes) && info.inlineLen >= 0) && info.kind != CellKind::UnionCompact)
                 line(t + " = load " + ty + ", ptr " + ptr);
             if (info.kind == CellKind::Str && info.inlineLen >= 0) {
-                const std::string nn = std::to_string(info.inlineLen + (info.inlineTerm ? 1 : 0));  // GEP 按分配宽（含 \0 槽）；扫描界仍用 inlineLen
+                const std::string nn = std::to_string(info.inlineLen + (info.inlineTerm ? 1 : 0));
+                if (info.inlineTerm) termGone("termadd:store-loadTyped-gep");  // GEP 按分配宽（含 \0 槽）；扫描界仍用 inlineLen
                 const std::string gp = fresh();
                 line(gp + " = getelementptr inbounds [" + nn + " x i8], ptr " + ptr + ", i64 0, i64 0");
                 const std::string ins = fresh();
@@ -261,7 +264,9 @@ namespace rp::cli {
                     const std::string gp = fresh();
                     line(gp + " = getelementptr inbounds i8, ptr " + ptr + ", i64 0");
                     const auto lit3 = cellLen.find(ptr);
-                    const std::string slen = lit3 != cellLen.end() ? std::to_string(lit3->second) : lenUndecidable();
+                    const auto lit3s = cellStrLen.find(ptr);
+                    const std::string slen = lit3 != cellLen.end() ? std::to_string(lit3->second)
+                        : (lit3s != cellStrLen.end() ? std::to_string(lit3s->second) : lenUndecidable());
                     const std::string s4 = fresh();
                     line(s4 + " = select i1 " + cs + ", ptr " + gp + ", ptr null");
                     f4 = s4;
@@ -355,7 +360,8 @@ namespace rp::cli {
         }
 
         Emitter::TVal Emitter::storeInlineText(const std::string& ptr, const CellInfo& info, const std::string& text) {
-            const std::string nn = std::to_string(info.inlineLen + (info.inlineTerm ? 1 : 0));  // 补零覆盖 \0 槽
+            const std::string nn = std::to_string(info.inlineLen + (info.inlineTerm ? 1 : 0));
+            if (info.inlineTerm) termGone("termadd:store-storeInlineText");  // 补零覆盖 \0 槽
             // 已知文本写入内联格：字面量去重存一份全局，memcpy 实际内容、其余补零到格宽
             if (text.empty()) {
                 const std::string mc = fresh();
@@ -435,7 +441,7 @@ namespace rp::cli {
 
         // 紧凑并集格写（storeTyped 的 UnionCompact 分支）
         Emitter::TVal Emitter::storeUnionCompact(const std::string& ptr, const TVal& val, const CellInfo& target, int valExpr, bool borrow) {
-            // 紧凑并集格写：payload 按成员形态写、尾随 tag 写成员码；字符串内容零填充至 payload（读端扫描定长依赖此约定）
+            // 紧凑并集格写：payload 按成员形态写、尾随 tag 写成员码；字符串内容零填充至 payload（读端长度只取编译期 cellLen/cellStrLen 事实，禁扫描定长）
             const long long payload = target.inlineLen;
             const std::string payS = std::to_string(payload);
             if (val.kind == CellKind::None && inTopInit && unionFreshZero.count(ptr)) {
@@ -484,6 +490,7 @@ namespace rp::cli {
                 line("store i8 " + tag8 + ", ptr " + tagp);
                 br(Ljoin);
                 block(Ljoin);
+                cellStrLen.erase(ptr);  // dyn value: string-member length fact invalid
                 cellProv.erase(ptr);
                 return val;
             }
@@ -497,6 +504,7 @@ namespace rp::cli {
                     line("store " + llvmBytesConstant(padded) + ", ptr " + ptr);
                     alen = std::to_string(text.size());
                     setCellLen(ptr, alen, -1);
+                    setCellStrLen(ptr, alen, -1);
                 } else {
                     std::string sp = extractField("%rp.Str", val.v, 0);
                     alen = val.lenVal;
@@ -507,6 +515,7 @@ namespace rp::cli {
                     if (alen.empty()) alen = payS;
                     long long cl = -1;
                     if (parseConstLen(alen, cl) && cl > payload) alen = payS;
+                    const std::string alenFact = alen;  // compile-time length text before SSA clamp overwrites alen
                     { const std::string isNull = fresh();
                       line(isNull + " = icmp eq ptr " + sp + ", null");
                       const std::string spG = fresh();
@@ -529,6 +538,7 @@ namespace rp::cli {
                             line(mc + " = call ptr @memset(ptr " + zp + ", i32 0, i64 " + std::to_string(payload - cl) + ")");
                         }
                         setCellLen(ptr, alen, valExpr);
+                        setCellStrLen(ptr, alen, valExpr);
                     } else {
                         const std::string rem = fresh();
                         line(rem + " = sub nsw i64 " + payS + ", " + alen);
@@ -536,6 +546,7 @@ namespace rp::cli {
                         line(zp + " = getelementptr inbounds i8, ptr " + ptr + ", i64 " + alen);
                         const std::string mc = fresh();
                         line(mc + " = call ptr @memset(ptr " + zp + ", i32 0, i64 " + rem + ")");
+                        if (parseConstLen(alenFact, cl)) { setCellLen(ptr, alenFact, valExpr); setCellStrLen(ptr, alenFact, valExpr); }
                     }
                 }
                 line("store i8 5, ptr " + tagp);
@@ -641,7 +652,8 @@ namespace rp::cli {
                 // 内容恒定已知格：按字节数直接写内容（分类器保证每次写入都是同长已知内容；
                 // 求值失败兜底按已知长度 memcpy，语义不变）
                 const std::string nn = std::to_string(target.inlineLen);
-                const std::string nnA = std::to_string(target.inlineLen + (target.inlineTerm ? 1 : 0));  // 分配宽（含 \0 槽）；拷贝钳界仍用 nn
+                const std::string nnA = std::to_string(target.inlineLen + (target.inlineTerm ? 1 : 0));
+                if (target.inlineTerm) termGone("termadd:store-storeStrTyped-width");  // 分配宽（含 \0 槽）；拷贝钳界仍用 nn
                 if (val.kind == CellKind::None || (val.isDyn() && val.v == "zeroinitializer")) {
                     const std::string mc = fresh();
                     line(mc + " = call ptr @memset(ptr " + ptr + ", i32 0, i64 " + nnA + ")");
@@ -754,6 +766,7 @@ namespace rp::cli {
                 cellLen.erase(ptr);
                 return sv;
             }
+            if (sv.aux == 0 && target.nulTerm) termGone("termadd:store-nulTerm-heapcopy");
             if ((sv.aux == -1 && !sv.isDyn()) || (sv.aux == 0 && target.nulTerm)) {
                 // 借入源：目标有 companion 时拷入自有存储，否则按堆副本存（逃逸）；
                 // 目标需要末尾 \0 时字面量借入无尾随空间（只读字面量区会越界），同样走拷贝

@@ -55,6 +55,10 @@ namespace rp::modules::exprcheck {
         void classifyNameSource(ParsedFile& pf, int fid, const Expr& e, SlotInfo& dst, CollectOut& out);
         void collect(bool filterLive, CollectOut& out);
         void propagate(CollectOut& out);
+        void analyzePreCollect();
+        bool tryMarkFuncValue(const CollectOut& out, const std::map<std::string, std::pair<int, int>>& constOf, ParsedFile& pf, int fid, Expr& ae);
+        void analyzeMarkFuncValues(const CollectOut& out, const std::map<std::string, std::pair<int, int>>& constOf);
+        void analyzeSlotCalls(const CollectOut& out, const std::map<std::string, std::pair<int, int>>& constOf, std::map<std::string, std::vector<std::pair<int, int>>>& storedOf);
         bool viaContributions(CollectOut& out, bool filterLive);  // 经槽位调用把实参计入候选参数；返回本轮集合是否有增长
 
         SlotInfo& ensureSlotAt(CollectOut& out, const std::string& key, bool isParam,

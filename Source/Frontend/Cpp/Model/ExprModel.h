@@ -85,7 +85,12 @@ namespace rp::modules {
         // ---- 检查回填（ExprCheck.cpp，只在内存）----
         std::vector<std::string> typeSet;  // 静态类型集（排序去重后的类型名）
         bool dead = false;           // 所在 if 分支编译期可决定且未被检查（typeSet 空；CodegenKinds 跳过空 typeSet 的判坏）
-        long long strLen = -1;             // 编译期已知字符串长度（-1 = 未知；栈上/静态字符串格不存运行时长度，读出长度须由此算出，第 8 篇）
+        long long strLen = -1;
+        long long repBase = -1;           // 虚拟重复基底长（-1 = 非虚拟值；假变长规范，ExprCheck 回填）
+        long long repFactor = -1;         // 虚拟重复静态总份数（repRuntime 时 -1）
+        bool repRuntime = false;          // 总份数含运行期次数快照
+        int repCountParam = -1;           // 运行期次数来源形参下标（return 传播用，ExprCheck 回填）
+        // 编译期已知字符串长度（-1 = 未知；栈上/静态字符串格不存运行时长度，读出长度须由此算出，第 8 篇）
         long long strMaxLen = -1;          // 编译期已知最大字符串长度（-1 = 未知；唯一长未知时按最大宽定格，ExprCheck 回填）
         std::vector<long long> strElemLens;  // 元组值各元素编译期已知长度（-1 = 未知，与元素序对齐）
         struct PairInfo {
@@ -196,6 +201,8 @@ namespace rp::modules {
         bool paramBorrowTerminated = false;  // ExprCheck PerfEval 回填：输入字符串参数可借终止符缓冲（只读打印类）
         long long paramBorrowMaxLen = -1;    // 借用统一最大内容长度（全部调用点实参最大）
         long long paramOwnMaxLen = -1;       // ExprCheck PerfEval 回填：物化参数自有格最大内容宽（写参/存入等，全部调用点实参最大）
+        bool paramRepSnap = false;           // ExprCheck 回填：调用点实参含运行期虚重复，快照经描述符长度字段穿透（规范 3.2）
+        long long paramRepBase = -1;         // 对应基底长（多调用点不一致置 -2）
         bool paramTagged = false;              // ExprCheck PerfEval 回填：参数走来源 tag 表示（只读、实参同组字面量来源）
         std::vector<std::string> paramTagAlts;  // Tagged 字面量序（按 tag 下标）
         // 函数值形态（FuncAddrAnalyzer 回填）：该参数只接收函数值时二选一——

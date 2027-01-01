@@ -286,33 +286,7 @@ namespace rp::modules::exprcheck {
     }
 
     void FuncAddrAnalyzer::analyze() {
-        // ---- 预收集（不按存活过滤）：经槽位调用的候选边先写入 CallSite，
-        // 使存活集构建（ExprCheckCtx::liveFunctions 的 BFS）能沿存储边到达目标函数。
-        CollectOut pre;
-        collect(false, pre);
-        for (int fid = 0; fid < (int)ctx_.fileCount(); ++fid) {
-            ParsedFile& pf = ctx_.pfOf(fid);
-            for (Expr& e : pf.exprs) {
-                if (!isViaCallHead(e)) continue;
-                CallSite& cs = pf.calls[(size_t)e.callSite];
-                if (cs.targetFunc >= 0) continue;
-                HeadSlot hs = resolveHead(fid, e.parts[0], e.encFunc, e.seg, e.blockId);
-                if (!hs.found) continue;
-                const std::string key = slotKeyOfHead(hs, fid, e);
-                const SlotInfo* s = slotOf(pre, key);
-                if (!s || s->cands.empty()) continue;
-                cs.viaFuncCands.assign(s->cands.begin(), s->cands.end());
-            }
-            for (CallSite& cs : pf.calls) {
-                if (cs.exprIndex >= 0 || cs.targetFunc >= 0 || cs.parts.size() != 1) continue;
-                HeadSlot hs = resolveHead(fid, cs.parts[0], cs.enclosingFunc, cs.segment, cs.blockId);
-                if (!hs.found) continue;
-                const std::string key = paramKeyOf(fid, hs.paramFunc, hs.paramIdx);
-                const SlotInfo* s = slotOf(pre, hs.isParam ? key : ctx_.keyOfVarLhs(pf.variables[(size_t)hs.varIdx], fid));
-                if (!s || s->cands.empty()) continue;
-                cs.viaFuncCands.assign(s->cands.begin(), s->cands.end());
-            }
-        }
+        analyzePreCollect();
         (void)ctx_.liveFunctions();  // 存活集在此构建（含预收集的经槽位边）
 
         // ---- 定案收集（只认存活实例化）与三路决策
@@ -360,26 +334,61 @@ namespace rp::modules::exprcheck {
                 }
             }
         }
+        analyzeMarkFuncValues(out, constOf);
+        analyzeSlotCalls(out, constOf, storedOf);
+    }
 
-        // ---- 合法函数值位置标记（名字读）：来源可解析为函数、且目标槽纯函数形态时标记 funcValue
-        const auto tryMark = [&](ParsedFile& pf, int fid, Expr& ae) -> bool {
-            if (ae.kind != ExprKind::Name || ae.parts.size() != 1) return false;
-            if (ae.funcValue) return true;
-            if (ae.funcRefFile >= 0) { ae.funcValue = true; return true; }
-            if (ae.bindKind == VarBinding::Unresolved || ae.bindFuncOnly || ae.bindModule) return false;
-            const std::string sk = ctx_.keyOfExpr(ae, fid);
-            const SlotInfo* s = slotOf(out, sk);
-            if (!slotPure(s)) return false;
-            ae.funcValue = true;
-            const auto cit = constOf.find(sk);
-            if (cit != constOf.end()) {
-                ae.funcSlotConstFile = cit->second.first;
-                ae.funcSlotConstFunc = cit->second.second;
-            } else {
-                ae.funcSlotStored = true;
+    void FuncAddrAnalyzer::analyzePreCollect() {
+        // ---- 预收集（不按存活过滤）：经槽位调用的候选边先写入 CallSite，
+        // 使存活集构建（ExprCheckCtx::liveFunctions 的 BFS）能沿存储边到达目标函数。
+        CollectOut pre;
+        collect(false, pre);
+        for (int fid = 0; fid < (int)ctx_.fileCount(); ++fid) {
+            ParsedFile& pf = ctx_.pfOf(fid);
+            for (Expr& e : pf.exprs) {
+                if (!isViaCallHead(e)) continue;
+                CallSite& cs = pf.calls[(size_t)e.callSite];
+                if (cs.targetFunc >= 0) continue;
+                HeadSlot hs = resolveHead(fid, e.parts[0], e.encFunc, e.seg, e.blockId);
+                if (!hs.found) continue;
+                const std::string key = slotKeyOfHead(hs, fid, e);
+                const SlotInfo* s = slotOf(pre, key);
+                if (!s || s->cands.empty()) continue;
+                cs.viaFuncCands.assign(s->cands.begin(), s->cands.end());
             }
-            return true;
-        };
+            for (CallSite& cs : pf.calls) {
+                if (cs.exprIndex >= 0 || cs.targetFunc >= 0 || cs.parts.size() != 1) continue;
+                HeadSlot hs = resolveHead(fid, cs.parts[0], cs.enclosingFunc, cs.segment, cs.blockId);
+                if (!hs.found) continue;
+                const std::string key = paramKeyOf(fid, hs.paramFunc, hs.paramIdx);
+                const SlotInfo* s = slotOf(pre, hs.isParam ? key : ctx_.keyOfVarLhs(pf.variables[(size_t)hs.varIdx], fid));
+                if (!s || s->cands.empty()) continue;
+                cs.viaFuncCands.assign(s->cands.begin(), s->cands.end());
+            }
+        }
+    }
+
+    bool FuncAddrAnalyzer::tryMarkFuncValue(const CollectOut& out, const std::map<std::string, std::pair<int, int>>& constOf, ParsedFile& pf, int fid, Expr& ae) {
+        if (ae.kind != ExprKind::Name || ae.parts.size() != 1) return false;
+        if (ae.funcValue) return true;
+        if (ae.funcRefFile >= 0) { ae.funcValue = true; return true; }
+        if (ae.bindKind == VarBinding::Unresolved || ae.bindFuncOnly || ae.bindModule) return false;
+        const std::string sk = ctx_.keyOfExpr(ae, fid);
+        const SlotInfo* s = slotOf(out, sk);
+        if (!slotPure(s)) return false;
+        ae.funcValue = true;
+        const auto cit = constOf.find(sk);
+        if (cit != constOf.end()) {
+            ae.funcSlotConstFile = cit->second.first;
+            ae.funcSlotConstFunc = cit->second.second;
+        } else {
+            ae.funcSlotStored = true;
+        }
+        return true;
+    }
+
+    void FuncAddrAnalyzer::analyzeMarkFuncValues(const CollectOut& out, const std::map<std::string, std::pair<int, int>>& constOf) {
+        const auto& live = ctx_.liveFunctions();
         // 参数缺省表达式
         for (int fid = 0; fid < (int)ctx_.fileCount(); ++fid) {
             ParsedFile& pf = ctx_.pfOf(fid);
@@ -390,7 +399,7 @@ namespace rp::modules::exprcheck {
                     const FuncParam& pm = fn.params[(size_t)pi];
                     if (!slotPure(slotOf(out, paramKeyOf(fid, fi, pi)))) continue;
                     if (pm.hasDefault && pm.defaultExpr >= 0 && pm.defaultExpr < (int)pf.exprs.size())
-                        (void)tryMark(pf, fid, pf.exprs[(size_t)pm.defaultExpr]);
+                        (void)tryMarkFuncValue(out, constOf, pf, fid, pf.exprs[(size_t)pm.defaultExpr]);
                 }
             }
         }
@@ -401,7 +410,7 @@ namespace rp::modules::exprcheck {
                 if (vs.valueKind != VarValueKind::Expr || vs.exprIndex < 0 ||
                     vs.exprIndex >= (int)pf.exprs.size()) continue;
                 if (!slotPure(slotOf(out, ctx_.keyOfVarLhs(vs, fid)))) continue;
-                (void)tryMark(pf, fid, pf.exprs[(size_t)vs.exprIndex]);
+                (void)tryMarkFuncValue(out, constOf, pf, fid, pf.exprs[(size_t)vs.exprIndex]);
             }
         }
         // 赋值表达式右值（目标槽纯函数时由 codegen 按函数值落格）
@@ -414,7 +423,7 @@ namespace rp::modules::exprcheck {
                 if (tgt.kind != ExprKind::Name || tgt.bindKind == VarBinding::Unresolved) continue;
                 const std::string tk = ctx_.keyOfExpr(tgt, fid);
                 if (!slotPure(slotOf(out, tk))) continue;
-                if (!tryMark(pf, fid, pf.exprs[(size_t)e.b])) continue;
+                if (!tryMarkFuncValue(out, constOf, pf, fid, pf.exprs[(size_t)e.b])) continue;
                 const auto cit = constOf.find(tk);
                 if (cit != constOf.end()) {
                     e.funcSlotConstFile = cit->second.first;
@@ -424,7 +433,9 @@ namespace rp::modules::exprcheck {
                 }
             }
         }
+    }
 
+    void FuncAddrAnalyzer::analyzeSlotCalls(const CollectOut& out, const std::map<std::string, std::pair<int, int>>& constOf, std::map<std::string, std::vector<std::pair<int, int>>>& storedOf) {
         // ---- 经槽位调用定案：常量化改写直达 / 存储记录候选 / 不确定报错
         const auto noFuncError = [&](const Location& loc, const std::string& name, int encFunc, bool paren) -> Error {
             if (encFunc < 0)
@@ -440,6 +451,7 @@ namespace rp::modules::exprcheck {
                     throw Error(loc, "嵌套函数 '" + cf.name + "' 不能经函数值传递调用（捕获环境未支持）");
             }
         };
+        const auto& live = ctx_.liveFunctions();
         for (int fid = 0; fid < (int)ctx_.fileCount(); ++fid) {
             ParsedFile& pf = ctx_.pfOf(fid);
             for (Expr& e : pf.exprs) {
@@ -560,17 +572,18 @@ namespace rp::modules::exprcheck {
                     if (e.args[j] < 0 || e.args[j] >= (int)pf.exprs.size()) continue;
                     Expr& ae = pf.exprs[(size_t)e.args[j]];
                     if (cs.viaFuncStored) {
-                        (void)tryMark(pf, fid, ae);
+                        (void)tryMarkFuncValue(out, constOf, pf, fid, ae);
                         continue;
                     }
                     if (cs.targetFunc < 0) continue;
                     const int pi = j < e.callArgParams.size() ? e.callArgParams[j] : -1;
                     if (pi < 0) continue;
                     if (!slotPure(slotOf(out, paramKeyOf(cs.targetFile, cs.targetFunc, pi)))) continue;
-                    (void)tryMark(pf, fid, ae);
+                    (void)tryMarkFuncValue(out, constOf, pf, fid, ae);
                 }
             }
         }
     }
+
 
 }  // namespace rp::modules::exprcheck
