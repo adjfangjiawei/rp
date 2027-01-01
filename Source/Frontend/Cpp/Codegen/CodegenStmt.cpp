@@ -831,6 +831,24 @@ namespace rp::cli {
                             return;
                         }
                     }
+                    if (s.expr >= 0 && s.expr < (int)pf->exprs.size() && singleTypeOf(s.expr) == "float-64") {
+                        // typed print(编译期已知 float-64): 字面量/常量格/立即数折叠表达式的值是
+                        // 立即数文本，解析后按规范最短往返写法（formatDoubleDisplay）逐字符立即数直发
+                        // + 换行（零堆/栈/静态，如 print 3.5、print 7/2）；运行时 SSA 值不在此列，
+                        // 仍走下方 print-dyn 桩待运行时浮点打印重写。
+                        TVal tvf = emitValueT(s.expr);
+                        if (tvf.ty == "double" && !tvf.v.empty() && tvf.v[0] != '%') {
+                            char* endp = nullptr;
+                            const double fv = std::strtod(tvf.v.c_str(), &endp);
+                            if (endp == tvf.v.c_str() + tvf.v.size()) {
+                                const std::string text = formatDoubleDisplay(fv);
+                                for (const char ch : text)
+                                    emitOutAppendI8(std::to_string((unsigned char)ch));
+                                emitOutAppendI8("10");
+                                return;
+                            }
+                        }
+                    }
                     dynGone<void>("print-dyn");  // 极严重(已删路径): 其余静态类型打印原走通用值盒, 已删, 待 typed 重写
                     return;
                 }

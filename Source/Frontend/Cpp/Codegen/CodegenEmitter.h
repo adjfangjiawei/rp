@@ -155,6 +155,21 @@ namespace rp::cli {
             }
             return out;
         }
+        // 打印显示形态（规范 02「打印取最短往返写法」）：先按 15 位有效数字写出，读回与原值完全
+        // 一致就用之，否则按 17 位；整数形后补 .0，指数形原样（inf/nan 原样）。算法与 ExprCheck
+        // 的 floatRepr 同口径。注意 formatDoubleIr 是 IR 字面量形态（%.17g 精确值），不可当显示
+        // 文本：0.1 经它会印成 0.10000000000000001，规格要求 0.1。
+        inline std::string formatDoubleDisplay(double v) {
+            char buf[64];
+            std::snprintf(buf, sizeof(buf), "%.15g", v);
+            std::string out = buf;
+            if (std::strtod(buf, nullptr) != v) {
+                std::snprintf(buf, sizeof(buf), "%.17g", v);
+                out = buf;
+            }
+            if (out.find_first_of(".eEin") != std::string::npos) return out;
+            return out + ".0";
+        }
         inline bool splitI128Text(const std::string& text, uint64_t& lo, uint64_t& hi) {
             lo = 0; hi = 0;
             if (text.empty()) return false;

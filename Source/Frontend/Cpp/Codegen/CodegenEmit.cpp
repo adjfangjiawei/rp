@@ -114,6 +114,39 @@ namespace rp::cli {
                 };
                 if (!numOk(lt) || !numOk(rt2)) return packFallback(op == BinOp::Add ? 0 : op == BinOp::Sub ? 1 : op == BinOp::Mul ? 2 : 4);
                 const CellInfo rinfo = infoForType(tr);
+                if (tyForInfo(rinfo) == "double") {
+                    // 立即数浮点运算静态折叠（结果 float-64）：两侧值均为编译期立即数文本
+                    // （字面量/常量格）时在编译期按 IEEE double 运算出立即数结果，不发 fdiv SSA——
+                    // 打印端据此把编译期已知浮点值逐字符静态直发（如 print 7/2 的 3.5）。
+                    // 任一侧为寄存器 SSA（运行时值）不折、仍发 fop（裸 fdiv = divsd 不安全除法，
+                    // 无除零检查调用，结果由硬件 IEEE 语义给出，不预设有限）。编译期能定的除法
+                    // 非有限结果（除数为 0、商溢出）按规范在编译期报错，不折成立即数、也不留给
+                    // 运行时路径发 fdiv；其余运算的非有限结果不折、仍走运行时运算。
+                    const auto immDoubleOf = [](const TVal& t, double& out) -> bool {
+                        if (t.isDyn() || t.v.empty() || t.v[0] == '%') return false;
+                        if (t.ty != "double" && t.ty != "float" && t.ty != "i32" && t.ty != "i64" && t.ty != "i128") return false;
+                        char* endp = nullptr;
+                        out = std::strtod(t.v.c_str(), &endp);
+                        if (endp != t.v.c_str() + t.v.size()) return false;
+                        if (t.ty == "float") out = (double)(float)out;  // 按 fpext 语义先落 float 宽
+                        return true;
+                    };
+                    double av = 0.0, bv = 0.0;
+                    if (immDoubleOf(lt, av) && immDoubleOf(rt2, bv) && std::isfinite(av) && std::isfinite(bv)) {
+                        if (op == BinOp::DivReal && bv == 0.0)
+                            throw rp::modules::Error(
+                                e.b >= 0 && e.b < (int)pf->exprs.size() ? pf->exprs[(size_t)e.b].location : e.location,
+                                "除数为 0");
+                        const double res = op == BinOp::Add ? av + bv : op == BinOp::Sub ? av - bv :
+                                           op == BinOp::Mul ? av * bv : av / bv;
+                        if (!std::isfinite(res)) {
+                            if (op == BinOp::DivReal)
+                                throw rp::modules::Error(e.location, "浮点数超出范围");
+                        } else {
+                            return makeNativeT(rinfo, formatDoubleIr(res));
+                        }
+                    }
+                }
                 const char* fop = op == BinOp::Add ? "fadd" : op == BinOp::Sub ? "fsub" : op == BinOp::Mul ? "fmul" : "fdiv";
                 const std::string r = fresh();
                 line(r + " = " + std::string(fop) + " double " + f64OfT(lt) + ", " + f64OfT(rt2));
@@ -310,6 +343,12 @@ namespace rp::cli {
                                 const std::string x = fresh();
                                 line(x + " = sub nsw i128 0, " + i128OfT(at));
                                 return makeNativeT(rinfo, castIntTo(x, "i128", tyForInfo(rinfo)));
+                            }
+                            if (tr == "float-64" && at.ty == "double" && !at.v.empty() && at.v[0] != '%') {
+                                char* endp = nullptr;
+                                const double fv0 = std::strtod(at.v.c_str(), &endp);
+                                if (endp == at.v.c_str() + at.v.size() && std::isfinite(fv0))
+                                    return makeNativeT(rinfo, formatDoubleIr(-fv0));
                             }
                             const std::string x = fresh();
                             line(x + " = fneg " + at.ty + " " + at.v);
