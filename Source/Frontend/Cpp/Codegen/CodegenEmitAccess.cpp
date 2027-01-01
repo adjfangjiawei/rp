@@ -100,15 +100,10 @@ namespace rp::cli {
                 };
                 if (iraw.empty()) return packIdxFallback();
                 if (ta == "string") {
-                    std::string p, len, k;
-                    if (!strFieldsOf(bt, e.a, p, len, k)) return packIdxFallback();
-                    const std::string ep = fresh(), byte = fresh(), buf = fresh();
-                    line(ep + " = getelementptr inbounds i8, ptr " + p + ", i64 " + iraw);
-                    line(byte + " = load i8, ptr " + ep);
+                    // 运行期下标读落点: 恒探针 abort。原 malloc(1) 拷贝草图已删——定版不走堆分配:
+                    // 已知内容在上方折叠为字面量, 运行期按寄存器偏移池/描述符指针直读消费,
+                    // 不物化单字符对象(见优化文档 A/B/C 定版)。
                     heapGone("heapadd:indexReadChar");
-                    line(buf + " = call ptr @malloc(i64 1)");
-                    line("store i8 " + byte + ", ptr " + buf);
-                    return makeStrFromParts(buf, "1", 0);
                 }
                 if (ta == "bytes") {
                     std::string p, off, len;

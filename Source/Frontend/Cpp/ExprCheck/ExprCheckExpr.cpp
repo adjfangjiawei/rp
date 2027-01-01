@@ -103,11 +103,19 @@ namespace rp::modules {
         for (const std::string& m : is)
             if (!isIntType(m)) throw Error(e.location, "类型不同");
         {
-            long long lit = 0;
-            if (e.b >= 0 && e.b < (int)pf.exprs.size() && parseLitInt(pf.exprs[(size_t)e.b], lit)) {
-                const std::optional<KnownSeq> ks = e.a >= 0 ? knownSeqOfExpr(pf, e.a, env, fid) : std::nullopt;
-                if (ks && (lit < ks->lo || lit > ks->hi))
-                    throw Error(pf.exprs[(size_t)e.b].location, "下标超出范围");
+            // 编译期越界检查（尽力而为）：字面量直判，其余用 intRangeOfExpr 范围判定——
+            // 范围全在界外才报错；范围与界重叠判定不了即放行（运行期未定义行为，不做运行期检查）。
+            const std::optional<KnownSeq> ks = e.a >= 0 ? knownSeqOfExpr(pf, e.a, env, fid) : std::nullopt;
+            if (ks && e.b >= 0 && e.b < (int)pf.exprs.size()) {
+                long long lit = 0;
+                bool oob = false;
+                if (parseLitInt(pf.exprs[(size_t)e.b], lit)) {
+                    oob = lit < ks->lo || lit > ks->hi;
+                } else {
+                    const auto ir = intRangeOfExpr(pf, e.b, env, fid);
+                    oob = ir && (ir->second < ks->lo || ir->first > ks->hi);
+                }
+                if (oob) throw Error(pf.exprs[(size_t)e.b].location, "下标超出范围");
             }
         }
         if (e.a >= 0 && isNativeBoundName(pf, e.a, fid) && e.b >= 0) {
