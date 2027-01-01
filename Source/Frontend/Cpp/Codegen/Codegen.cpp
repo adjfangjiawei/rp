@@ -56,6 +56,7 @@ namespace rp::cli {
             em.snapSlotByKey.clear();
             em.repTotalRegByExpr.clear();
             em.repCtrSlot.clear();
+            em.flatPiecesState = FlatPiecesState();  // F: 函数体发射入口清空跟踪（SSA 不跨体沿用）
             em.labelCtr = 0;
             em.retLabel = fn ? em.freshLabel() + "R" : std::string();
             int maxSlot = 0;

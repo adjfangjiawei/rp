@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "FlatPieces.h"
 
 // Emitter 方法定义：调用与参数传递（类声明在 CodegenEmitter.h）。
 
@@ -128,7 +129,8 @@ namespace rp::cli {
                 else if (argExprOfParam[(size_t)i] >= 0) v = emitValueT(argExprOfParam[(size_t)i]);
                 else if (pm.hasDefault && pm.defaultExpr >= 0) v = emitForeignDefaultT(fileId, pm.defaultExpr);
                 else v = makeNoneT();
-                if (argExprOfParam[(size_t)i] >= 0 && v.repTotal.empty()) {
+                if (argExprOfParam[(size_t)i] >= 0 && v.repTotal.empty() &&
+                    !FlatPiecesEmitter(*this).hasEntry(argExprOfParam[(size_t)i])) {  // F: 跟踪切片实参不盖重复基底章
                     // 实参为名/格载运行期虚重复时快照在调用方槽/寄存器表：随别名值穿透（规范 3.11 直达链）
                     const int aei9 = argExprOfParam[(size_t)i];
                     const auto itr9 = repTotalRegByExpr.find(aei9);
@@ -149,6 +151,8 @@ namespace rp::cli {
             std::vector<CellInfo> savedSlotInfo = curSlotInfo;
             std::vector<std::string> savedSlotPtr = slotPtr;
             const CellFacts savedFacts = snapFacts();
+            const FlatPiecesState savedFp = flatPiecesState;
+            flatPiecesState = FlatPiecesState();  // F: 内联体独立跟踪，返回后恢复调用方状态
             const std::string endLabel = freshLabel();
             inlineStack.push_back(fr);
             curEnc = fi;
@@ -174,6 +178,7 @@ namespace rp::cli {
                 CellFacts cur = snapFacts();
                 restoreFacts(mergeFacts(savedFacts, cur));
             }
+            flatPiecesState = savedFp;
             return true;
         }
 

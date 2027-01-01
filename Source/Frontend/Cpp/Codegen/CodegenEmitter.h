@@ -18,6 +18,7 @@
 #include <unordered_set>
 
 #include "ModuleInternal.h"
+#include "FlatPiecesState.h"
 
 namespace rp::cli {
     namespace detail {
@@ -353,6 +354,7 @@ namespace rp::cli {
                 long long repBase = -1;  // 虚重复值基底长（>=0 时打印拦截可按基底+总份数流式直打）
                 bool isDyn() const { return kind == CellKind::Dyn; }
             };
+            FlatPiecesState flatPiecesState;  // F: FlatPieces 跟踪状态（类见 FlatPieces.h，逻辑全在 FlatPieces.cpp）
             std::unordered_map<std::string, TVal> ssaForwardBySym;  // 格符号 -> 当前 SSA 值（同函数直传域：写点登记、读点代入，须在 TVal 定义后）
             struct RegTagOption { int kind = 0; std::string text; };  // 寄存器 tag 选项：kind 0 none / 1 string 字面量文本 / 2 int 字面量文本 / 3 运行时 int-64（载荷 SSA 走 regPayloadBySym）；码 = 选项下标（≤2bit）
             std::unordered_set<std::string> regTagKeys;  // 寄存器 tag 变量键（零存储：值选项码直入寄存器，准入见 kindsConstCells 寄存器 tag 准入）

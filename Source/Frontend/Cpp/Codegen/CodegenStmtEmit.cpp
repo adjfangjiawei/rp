@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "FlatPieces.h"
 #include "CodegenKindsInternal.h"
 #include <cstdlib>
 
@@ -53,6 +54,7 @@ namespace rp::cli {
                     if (s.expr >= 0) (void)emitValueT(s.expr);
                     return;
                 case StmtKind::PrintStmt: {
+                    if (FlatPiecesEmitter(*this).tryPrintPieces(s)) return;  // F: 跟踪变量切片/三片直打
                     if (emitPrintRepeatLit(s)) return;
                     if (emitPrintRep(s)) return;
                     if (emitPrintTypeOfTag(s)) return;
@@ -107,11 +109,14 @@ namespace rp::cli {
         }
 
         void Emitter::emitIf(const Stmt& s) {
+            FlatPiecesEmitter(*this).prepareBranch(s);  // F: 分支体内写在入口预物化
             copyInShadows(s);
             emitStmtRange(s.initBegin, s.initEnd);
             std::string c = "true";
             if (s.cond >= 0) { TVal cvT = emitValueT(s.cond); c = truthyT(cvT, s.cond); }
             const CellFacts snapPre = snapFacts();
+            const FlatPiecesState fpPre = flatPiecesState;
+            FlatPiecesState fpElse;
             const auto savedTagPre = regTagBySym;
             const auto savedPayloadPre = regPayloadBySym;
             const std::string LpreBlock = curBlock;
@@ -121,6 +126,7 @@ namespace rp::cli {
             block(Lt);
             emitStmtRange(s.thenBegin, s.thenEnd);
             const CellFacts snapT = snapFacts();
+            const FlatPiecesState fpThen = flatPiecesState;
             const auto thenTag = regTagBySym;
             const auto thenPayload = regPayloadBySym;
             const std::string LtEndBlock = curBlock;
@@ -131,11 +137,13 @@ namespace rp::cli {
             std::string LeEndBlock;
             if (hasElse) {
                 restoreFacts(snapPre);
+                flatPiecesState = fpPre;  // F: else 支从分支前状态重新发射
                 regTagBySym = savedTagPre;
                 regPayloadBySym = savedPayloadPre;
                 block(Le);
                 emitStmtRange(s.elseBegin, s.elseEnd);
                 const CellFacts snapE = snapFacts();
+                fpElse = flatPiecesState;
                 elseTag = regTagBySym;
                 elsePayload = regPayloadBySym;
                 LeEndBlock = curBlock;
@@ -184,6 +192,7 @@ namespace rp::cli {
                 }
             }
             restoreFacts(merged);
+            FlatPiecesEmitter(*this).mergeBranch(fpPre, fpThen, hasElse ? &fpElse : nullptr);
         }
 
         // 循环体入口事实失效：只失效体内被写格（回边携带），写集外格的 cellLen/cellProv 跨轮保留；

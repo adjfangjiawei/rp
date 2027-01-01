@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "FlatPieces.h"
 
 // Emitter 方法定义：写入目标格（storeTo 家族与下标写）（类声明在 CodegenEmitter.h）。
 
@@ -357,6 +358,10 @@ namespace rp::cli {
                 return true;
             }
             if (info.kind == CellKind::Str) {
+                {   // F: 虚拟重复视图下标写分派（FlatPieces 类：短串栈物化/长串三片/堆物化）
+                    FlatPiecesEmitter fpW(*this);
+                    if (fpW.tryPatchWrite(e, val, valExpr, iraw)) return true;
+                }
                 if (info.inlineLen >= 0) {
                     // 内联格（含池格）直写：可判定越界由检查器报错，判定不了是未定义行为（同 bytes 内联口径）
                     const std::string nn = std::to_string(info.inlineLen);

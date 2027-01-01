@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "FlatPieces.h"
 #include "CodegenKindsInternal.h"
 #include <cstdlib>
 
@@ -19,6 +20,7 @@ namespace rp::cli {
                         storeTo(slotAt(pf->variables[(size_t)iit->second].slot), noneVal());
                 }
             }
+            FlatPiecesEmitter(*this).prepareLoop(s);  // F: 进循环前物化（体内写预堆化/三片读物化）
             const bool isRange = s.rangeEnds.size() >= 2 && !s.rangeDirs.empty();
             if (!isRange) {
                 // P12 静态分析门（数值累加循环）：计数器字面量初值 + 每轮恰减 1 + 条件前置 >0 → 趟数编译期可算；
@@ -112,8 +114,8 @@ namespace rp::cli {
                         }
                     }
                 }
-                if (rp::modules::stmtIsOnce(s)) { emitStmtRange(s.thenBegin, s.thenEnd); return; }  // while{} 只跑一遍：introLocals 已建格，体内直走一遍
-                if (s.cond < 0) return;
+                if (rp::modules::stmtIsOnce(s)) { emitStmtRange(s.thenBegin, s.thenEnd); FlatPiecesEmitter(*this).mergeLoopTop(true, true); return; }  // while{} 只跑一遍：introLocals 已建格，体内直走一遍
+                if (s.cond < 0) { FlatPiecesEmitter(*this).mergeLoopTop(true, true); return; }
                 const CellFacts snapPre = snapFacts();
                 const std::string Lhead = freshLabel(), Lbody = freshLabel(), Lexit = freshLabel();
                 br(Lhead);
@@ -129,6 +131,7 @@ namespace rp::cli {
                 br(Lhead);
                 block(Lexit);
                 restoreFacts(mergeFacts(snapPre, snapBody));
+                FlatPiecesEmitter(*this).mergeLoopTop(true);
                 return;
             }
             std::vector<std::string> ends;
@@ -189,6 +192,7 @@ namespace rp::cli {
                     const CellFacts snapSegBody = snapFacts();
                     restoreFacts(mergeFacts(snapSeg, snapSegBody));
                 }
+                FlatPiecesEmitter(*this).mergeLoopTop(false);
                 brIf(up, Linc, Ldec);
                 block(Linc);
                 storeTo(rcur, binopCall(0, cur, dynGone<std::string>("intConstText")), true, -1, true);
@@ -198,6 +202,7 @@ namespace rp::cli {
                 br(Lhead);
                 block(Lnext);
             }
+            FlatPiecesEmitter(*this).mergeLoopTop(true);
             br(Lexit);
             block(Lexit);
         }
@@ -205,6 +210,8 @@ namespace rp::cli {
         void Emitter::emitSwitch(const Stmt& s) {
             const int nc = (int)s.cases.size();
             if (nc == 0) return;
+            FlatPiecesEmitter(*this).prepareSwitch(s);  // F: switch 前快照（case 体三片先物化）
+            const FlatPiecesState fpPre = flatPiecesState;
             {   // typed switch(整型操作数寄存器直发): 操作数与各 case 字面量均为单类型 int-64 时,
                 // 操作数 SSA 寄存器直入 LLVM switch 分派(操作数变量零存储: SSA 直传读点代入寄存器值),
                 // case 体与事实汇合纪律同旧路径; 重复常量回退 typed icmp 测试链。
@@ -269,6 +276,7 @@ namespace rp::cli {
                         for (int ci = 0; ci < nc; ++ci) {
                             block(bodyL[(size_t)ci]);
                             restoreFacts(snapPre);
+                            flatPiecesState = fpPre;
                             regTagBySym = savedTag;
                             regPayloadBySym = savedPayload;
                             emitStmtRange(s.cases[(size_t)ci].begin, s.cases[(size_t)ci].end);
@@ -327,6 +335,7 @@ namespace rp::cli {
                             }
                         } else { regTagBySym = savedTag; regPayloadBySym = savedPayload; }
                         restoreFacts(mergedFacts);
+                        FlatPiecesEmitter(*this).mergeSwitch(fpPre);  // F: 汇合（体内新建条目丢弃）
                         return;
                     }
                 }
@@ -373,6 +382,7 @@ namespace rp::cli {
             for (int ci = 0; ci < nc; ++ci) {
                 block(bodyL[(size_t)ci]);
                 restoreFacts(snapPre);
+                flatPiecesState = fpPre;
                 emitStmtRange(s.cases[(size_t)ci].begin, s.cases[(size_t)ci].end);
                 mergedFacts = mergeFacts(mergedFacts, snapFacts());
                 if (s.cases[(size_t)ci].fallthrough && ci + 1 < nc) br(bodyL[(size_t)ci + 1]);
@@ -380,6 +390,7 @@ namespace rp::cli {
             }
             block(Lend);
             restoreFacts(mergedFacts);
+            FlatPiecesEmitter(*this).mergeSwitch(fpPre);  // F: 汇合（体内新建条目丢弃）
         }
 
         void Emitter::emitI64Decimal(const std::string& iv, const std::string& Lexit) {

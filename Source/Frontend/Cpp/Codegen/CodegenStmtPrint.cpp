@@ -106,7 +106,17 @@ namespace rp::cli {
                         return true;
                     }
                 }
-                if (pe9.repBase >= 0 && pe9.kind == ExprKind::Name) {
+                bool fpSlice = false;
+                {   // F: 内联形参实参已是全长切片（已知文本折叠/物化值 lenVal>基底长）时不按基底重复直打
+                    TVal ovx;
+                    if (pe9.kind == ExprKind::Name && inlineParamOf(pe9, ovx) && ovx.repBase < 0 &&
+                        (ovx.ty == "%rp.Str" || ovx.ty == "%rp.Bytes")) {
+                        long long ll = -1;
+                        try { ll = std::stoll(ovx.lenVal); } catch (...) { ll = -1; }
+                        if (ll > pe9.repBase) fpSlice = true;
+                    }
+                }
+                if (!fpSlice && pe9.repBase >= 0 && pe9.kind == ExprKind::Name) {
                     if (pe9.repRuntime && snapPtrOf(s.expr).empty()) {
                         TVal ov8;
                         if (!(inlineParamOf(pe9, ov8) && !ov8.repTotal.empty())) dynGone<void>("rep-snap-missing");

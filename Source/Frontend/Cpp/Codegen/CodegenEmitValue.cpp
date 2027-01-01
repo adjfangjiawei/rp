@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "FlatPieces.h"
 #include "StrCompare.h"
 #include <stdexcept>
 
@@ -91,6 +92,10 @@ namespace rp::cli {
             if (e.bindModule) return dynGone<TVal>("makeDynT");
             TVal ov;
             if (inlineParamOf(e, ov)) return ov;  // 参数代入内联：形参读直取实参值
+            {   // F: FlatPieces 跟踪变量读点（切片直取；三片先物化）
+                TVal ftv;
+                if (FlatPiecesEmitter(*this).valueOfName(idx, e, ftv)) return ftv;
+            }
             const std::string ptr = addrOfName(e);
             if (!ptr.empty()) {
                 TVal tv = loadPoolViewT(e, ptr);

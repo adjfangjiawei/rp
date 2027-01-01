@@ -154,9 +154,8 @@ namespace rp::modules {
                     } else {
                         const std::string key = keyOfExpr(e, fid);
                         if (!key.empty()) {
-                            std::fprintf(stderr, "internal error: string terminator slot requested: termadd:ec592-printclass\n"); std::abort();
-                            for (VarStmt& vs : pf.variables)
-                                if (keyOfVarLhs(vs, fid) == key) vs.cellTerminator = true;
+                            // 终止槽通路已整链删除（kinds 侧 termadd 桩为既有口径）：打印类读点不再标记不中止，
+                            // 虚拟重复/已知长度走各自事实流式消费（F 修复：运行期下标写后打印不误杀编译器）
                             return;
                         }
                     }

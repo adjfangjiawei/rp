@@ -1,4 +1,5 @@
 #include "IndexAccess.h"
+#include "FlatPieces.h"
 
 namespace rp::cli {
     namespace detail {
@@ -14,6 +15,7 @@ namespace rp::cli {
             if (iraw.empty()) return "";
             const long long bl = repeatBaseLen(base, baseExprIdx);
             if (bl < 0) return iraw;
+            if (FlatPiecesEmitter(em_).hasEntry(baseExprIdx)) return iraw;  // F: 跟踪切片(栈/堆)按直偏移读, 不取模基底
             if (bl == 0) return iraw;  // 空基底总长恒 0：任意下标皆未定行为（总则），不做除零取模
             const std::string r = em_.fresh();
             em_.line(r + " = srem i64 " + iraw + ", " + std::to_string(bl));

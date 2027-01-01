@@ -1,4 +1,5 @@
 #include "StrCompare.h"
+#include "FlatPieces.h"
 
 #include <cctype>
 #include <numeric>
@@ -160,6 +161,7 @@ namespace rp::cli {
                     return false;
                 case ExprKind::Name:
                     if (e.parts.size() != 1) return false;
+                    if (FlatPiecesEmitter(em_).knownTextOfName(idx, out)) return true;  // F: 三片/切片已知文本
                     return resolveVarByName(e.parts[0], e, depth, out);
                 case ExprKind::Binary: {
                     if ((BinOp)e.op != BinOp::Add || e.a < 0 || e.b < 0) return false;
@@ -248,6 +250,7 @@ namespace rp::cli {
 
         StrCompareEmitter::RepFacts StrCompareEmitter::repFactsOf(const Emitter::TVal& t, int exprIdx) {
             RepFacts fr;
+            if (FlatPiecesEmitter(em_).hasEntry(exprIdx)) return fr;  // F: 跟踪变量按切片比较，不走虚拟图案
             long long bl = t.repBase;
             if (bl < 0 && em_.pf && exprIdx >= 0 && exprIdx < (int)em_.pf->exprs.size())
                 bl = em_.pf->exprs[(size_t)exprIdx].repBase;
