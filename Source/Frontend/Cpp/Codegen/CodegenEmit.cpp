@@ -194,12 +194,14 @@ namespace rp::cli {
                     line(t + " = icmp " + std::string(pred) + " i128 " + i128OfT(a) + ", " + i128OfT(b));
                 } else if (!a.isDyn() && !b.isDyn() && ca2 == TKind::Float && cb2 == TKind::Float) {
                     const std::string ad = f64OfT(a), bd = f64OfT(b);
-                    const std::string flt = fresh(), feq = fresh(), o1 = fresh(), ord = fresh();
-                    line(flt + " = fcmp olt double " + ad + ", " + bd);
-                    line(feq + " = fcmp oeq double " + ad + ", " + bd);
-                    line(o1 + " = select i1 " + flt + ", i64 -1, i64 1");
-                    line(ord + " = select i1 " + feq + ", i64 0, i64 " + o1);
-                    t = cmpFromOrd(code, ord);
+                    // 单对直比，禁一律三路展开：按运算符直发单个 fcmp 谓词（与 clang 对
+                    // ==/!=/</>/<=/>= 的映射一致：oeq/une/olt/ogt/ole/oge，NaN 参与时仅 != 为真）。
+                    // 原三路序（olt+oeq+select 求 ord 再 icmp）在 -O0 下无优化遍回收，一次比较
+                    // 膨胀为两发 fcmp+select 链（浮点除循环例每轮多 11 条指令），且 NaN 被误判为
+                    // 大于一切（ord 默认取 1）。链式比较每对直发后由 acc 的 and 串联，不需 ord。
+                    const char* fpred = code == 0 ? "oeq" : code == 1 ? "une" : code == 2 ? "olt" : code == 3 ? "ogt" : code == 4 ? "ole" : "oge";
+                    t = fresh();
+                    line(t + " = fcmp " + std::string(fpred) + " double " + ad + ", " + bd);
                 } else if (!a.isDyn() && !b.isDyn() &&
                            (a.kind == CellKind::Str || a.kind == CellKind::Bytes) && a.kind == b.kind) {
                     std::string pa, la, pb, lb;
@@ -764,16 +766,13 @@ namespace rp::cli {
                     t = fresh();
                     line(t + " = icmp " + pred + " i64 " + alo2 + ", " + blo2);
                 } else if (isFloat64TypeSet(e.args[i]) && isFloat64TypeSet(e.args[i + 1])) {
-                    // float-64 直算：fcmp 出 ord 再落码，与 rt.cmp 浮点路（含 NaN）逐项一致
-                    const std::string ad = fresh(), bd = fresh(), flt = fresh(), feq = fresh();
-                    const std::string o1 = fresh(), ord = fresh();
+                    // float-64 直算：按运算符直发单个 fcmp 谓词（oeq/une/olt/ogt/ole/oge），禁三路展开（同 emitCompareT）
+                    const std::string ad = fresh(), bd = fresh();
                     dynGone<void>("dyn-line-emit");
                     dynGone<void>("dyn-line-emit");
-                    line(flt + " = fcmp olt double " + ad + ", " + bd);
-                    line(feq + " = fcmp oeq double " + ad + ", " + bd);
-                    line(o1 + " = select i1 " + flt + ", i64 -1, i64 1");
-                    line(ord + " = select i1 " + feq + ", i64 0, i64 " + o1);
-                    t = cmpFromOrd(code, ord);
+                    const char* fpred = code == 0 ? "oeq" : code == 1 ? "une" : code == 2 ? "olt" : code == 3 ? "ogt" : code == 4 ? "ole" : "oge";
+                    t = fresh();
+                    line(t + " = fcmp " + std::string(fpred) + " double " + ad + ", " + bd);
                 } else if ((isStringTypeSet(e.args[i]) && isStringTypeSet(e.args[i + 1])) ||
                            (isBytesTypeSet(e.args[i]) && isBytesTypeSet(e.args[i + 1]))) {
                     // string/bytes 直算：minlen memcmp + 长度破平，与 rt.cmp strpath 逐项一致
