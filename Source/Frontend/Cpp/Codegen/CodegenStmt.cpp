@@ -243,6 +243,25 @@ namespace rp::cli {
                         return;
                     }
                 }
+                if (st.valueKind == VarValueKind::TrueLit || st.valueKind == VarValueKind::FalseLit) {
+                    // 布尔字面量赋值 typed 直存：与 BasicLit 同路拦截于通用路径之前——原漏拦截，
+                    // 分支/循环内写（b=false）绕过 SSA 直传与紧凑并集路由后落 stmtValue 通用路径
+                    // 触发 tagConst 桩（bool_loop 等）。原生格（含 Tagged/Bool）经 makeBoolT 成
+                    // TVal 后 storeTyped 原生存（打印按值选 true/false 字面量）；非原生格才装箱（已删路径）。
+                    const CellInfo infB = infoForPtr(ptr);
+                    const bool plainNativeB = infB.kind == CellKind::Tagged || infB.kind == CellKind::Bool || infB.kind == CellKind::I32 || infB.kind == CellKind::I64 || infB.kind == CellKind::I128 || infB.kind == CellKind::F32 || infB.kind == CellKind::F64 || infB.kind == CellKind::Str || infB.kind == CellKind::Bytes;
+                    TVal tv = makeBoolT(st.valueKind == VarValueKind::TrueLit ? "true" : "false");
+                    if (plainNativeB) {
+                        if (tv.isDyn()) {
+                            std::fprintf(stderr, "internal error: boxed bool literal for native cell\n");
+                            std::abort();
+                        }
+                        storeTyped(ptr, tv, infB, -1);
+                        return;
+                    }
+                    storeTo(ptr, dynGone<std::string>("packToDyn"), false, -1);
+                    return;
+                }
                 if (st.valueKind == VarValueKind::BasicLit) {
                     // 按字面量类型直写(极其严重bug修复): 原经 stmtValue()->litConst 无条件装进 通用值盒
                     // 再由 storeTo 拆回原生格。现字面量经 makeLiteralT 按其类型成 TVal: 原生格直接
