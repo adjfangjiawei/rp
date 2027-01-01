@@ -1,5 +1,6 @@
 #include "CodegenEmitter.h"
 #include "StrCompare.h"
+#include "LiteralSource.h"
 
 // Emitter 方法定义：调用与参数传递（类声明在 CodegenEmitter.h）。
 
@@ -453,6 +454,7 @@ namespace rp::cli {
                 if (i) tys += ", ";
                 tys += fn.params[(size_t)i].output ? "ptr" : dynGone<std::string>("sig-types-dyn");
             }
+            LiteralSourceEmitter(*this).materializeEligibleGlobals();  // 调用前物化资格全局格（被调方可能读到缓冲）
             line("call void (" + tys + ") " + fp + "(" + sig + ")");
             return finishUserCall(e, fn, sigKey, false, paramPtr, outPtrs);
         }
@@ -505,6 +507,7 @@ namespace rp::cli {
                 }
             }
             const std::string sig = buildUserCallSig(e, fn, sigKey, nativeAbi, paramArgT, argExprOfParam, paramPtr);
+            LiteralSourceEmitter(*this).materializeEligibleGlobals();  // 调用前物化资格全局格（被调方可能读到缓冲）
             line("call void @" + sym + "(" + sig + ")");
             return finishUserCall(e, fn, sigKey, nativeAbi, paramPtr, outPtrs);
         }
@@ -747,7 +750,14 @@ namespace rp::cli {
 
         Emitter::TVal Emitter::finishUserCall(const Expr& e, const FunctionDecl& fn, long long sigKey, bool nativeAbi,
                                               const std::vector<std::string>& paramPtr, std::vector<std::string>* outPtrs) {
-            litSourceState.byPtr.clear();  // 调用后别名/输出形参可能改写实参格：字面量来源整表失效
+            {   // 调用后失效：全局格被调方可能读写（资格格已在调用前物化、缓冲新鲜）；非资格条目整清；
+                // 资格局部格被调方不可达（扫描规则排除形参/取址/实参形态），条目保留，读点仍直取池。
+                auto& lmp = litSourceState.byPtr;
+                for (auto it = lmp.begin(); it != lmp.end();) {
+                    const bool keepLocal = !it->first.empty() && it->first[0] != '@' && litEligible(it->first);
+                    if (keepLocal) ++it; else it = lmp.erase(it);
+                }
+            }
             const int np = (int)fn.params.size();
             for (size_t j = 0; j < e.args.size(); ++j) {
                 const Expr& ae = pf->exprs[(size_t)e.args[j]];

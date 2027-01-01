@@ -122,6 +122,7 @@ namespace rp::cli {
                 const std::string Lhead = freshLabel(), Lbody = freshLabel(), Lexit = freshLabel();
                 br(Lhead);
                 block(Lhead);
+                LiteralSourceEmitter(*this).clearLoopCarried(s.thenBegin, s.thenEnd);  // 循环头：体内被写格条目回边不可信，条件读点退回缓冲
                 TVal cvT = emitValueT(s.cond);
                 const std::string c = truthyT(cvT, s.cond);
                 brIf(c, Lbody, Lexit);

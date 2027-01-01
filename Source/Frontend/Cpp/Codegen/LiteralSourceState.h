@@ -1,5 +1,6 @@
 #pragma once
 
+#include <set>
 #include <string>
 #include <unordered_map>
 
@@ -17,6 +18,7 @@ namespace rp::cli {
             struct Entry {
                 std::string ptr;         // 字面量池首指针 SSA（i8*，getelementptr 结果）
                 long long len = -1;      // 已知内容字节数（与比较读点长度事实核对）
+                std::set<std::string> syms;  // 来源池符号集（直接条目单符号；phi 条目为各分支池符号并集，供指针比较门禁）
                 bool same(const Entry& o) const { return ptr == o.ptr && len == o.len; }
             };
             std::unordered_map<std::string, Entry> byPtr;  // 格（slotPtr/全局符号）-> 来源条目

@@ -53,6 +53,19 @@ namespace rp::cli {
                 if (rit != regTagBySym.end()) { TVal r; r.kind = CellKind::I64; r.typeName = "int-64"; r.ty = "i64"; r.v = rit->second; return r; }  // 寄存器 tag 变量读：取 tag 寄存器（print 按 tag 分派直打）
             }
             CellInfo info = infoForPtr(ptr);
+            if (info.kind == CellKind::Str && info.inlineLen >= 0) {
+                const auto lit2 = litSourceState.byPtr.find(ptr);
+                if (lit2 != litSourceState.byPtr.end()) {
+                    // 字面量来源在册：描述符直指字面量池（池字节与登记长即格逻辑内容；
+                    // 缓冲在条目存续期可陈旧——资格格写点不物化，非资格格写点已全物化，二者经本口皆正确）
+                    const std::string ins = fresh();
+                    line(ins + " = insertvalue %rp.Str zeroinitializer, ptr " + lit2->second.ptr + ", 0");
+                    TVal r; r.kind = CellKind::Str; r.typeName = "string"; r.ty = "%rp.Str";
+                    r.v = ins; r.aux = 2;
+                    r.lenVal = std::to_string(lit2->second.len);
+                    return r;
+                }
+            }
             if (info.native()) return loadTyped(ptr, info);
             const std::string t = fresh();
             dynGone<void>("dyn-line-emit");

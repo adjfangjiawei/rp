@@ -339,39 +339,61 @@ namespace rp::cli {
             const std::string nn = std::to_string(info.inlineLen + (info.inlineTerm ? 1 : 0));
             if (info.kind == CellKind::Str) litSourceState.byPtr.erase(ptr);  // 本次直写先失效旧来源，下方按文本重新登记
             if (info.inlineTerm) termGone("termadd:store-storeInlineText");  // 补零覆盖 \0 槽
-            // 已知文本写入内联格：字面量去重存一份全局，memcpy 实际内容、其余补零到格宽
-            if (text.empty()) {
-                const std::string mc = fresh();
-                line(mc + " = call ptr @memset(ptr " + ptr + ", i32 0, i64 " + nn + ")");
-            } else {
+            // 资格格惰性直写：内容只经比较/len/拷贝读点观察（LiteralSource 文件级扫描判定），写点不物化到缓冲，
+            // 读点描述符直取池指针；缓冲在条目存续期可陈旧，失效点由资格规则逐项排除。其余格现状全物化不变。
+            const bool lazySkip = info.kind == CellKind::Str && !text.empty() && litEligible(ptr);
+            std::string poolGp;
+            if (lazySkip) {
                 const std::string sym = litSymFor(fileId, 't', litGlobalCtr++, text, false);
-                const std::string mc = fresh();
-                line(mc + " = call ptr @memcpy(ptr " + ptr + ", ptr @" + sym + ", i64 " +
-                     std::to_string(text.size()) + ")");
-                if (info.kind == CellKind::Str) {
-                    // 字面量来源登记：池首指针即本格内容来源，后续比较读点直读池（LiteralSource）
-                    const std::string pp = fresh();
-                    line(pp + " = getelementptr inbounds i8, ptr @" + sym + ", i64 0");
-                    LiteralSourceState::Entry en;
-                    en.ptr = pp;
-                    en.len = (long long)text.size();
-                    litSourceState.byPtr.emplace(ptr, en);
-                }
-                if ((long long)text.size() < info.inlineLen) {
-                    const std::string gp0 = fresh();
-                    line(gp0 + " = getelementptr inbounds i8, ptr " + ptr + ", i64 " +
-                         std::to_string(text.size()));
-                    const std::string ms = fresh();
-                    line(ms + " = call ptr @memset(ptr " + gp0 + ", i32 0, i64 " +
-                         std::to_string(info.inlineLen - (long long)text.size()) + ")");
+                poolGp = fresh();
+                line(poolGp + " = getelementptr inbounds i8, ptr @" + sym + ", i64 0");
+                LiteralSourceState::Entry en;
+                en.ptr = poolGp;
+                en.len = (long long)text.size();
+                en.syms.insert(sym);
+                litSourceState.byPtr.emplace(ptr, en);
+            }
+            // 已知文本写入内联格：字面量去重存一份全局，memcpy 实际内容、其余补零到格宽
+            if (!lazySkip) {
+                if (text.empty()) {
+                    const std::string mc = fresh();
+                    line(mc + " = call ptr @memset(ptr " + ptr + ", i32 0, i64 " + nn + ")");
+                } else {
+                    const std::string sym = litSymFor(fileId, 't', litGlobalCtr++, text, false);
+                    const std::string mc = fresh();
+                    line(mc + " = call ptr @memcpy(ptr " + ptr + ", ptr @" + sym + ", i64 " +
+                         std::to_string(text.size()) + ")");
+                    if (info.kind == CellKind::Str) {
+                        // 字面量来源登记：池首指针即本格内容来源，后续比较读点直读池（LiteralSource）
+                        const std::string pp = fresh();
+                        line(pp + " = getelementptr inbounds i8, ptr @" + sym + ", i64 0");
+                        LiteralSourceState::Entry en;
+                        en.ptr = pp;
+                        en.len = (long long)text.size();
+                        en.syms.insert(sym);
+                        litSourceState.byPtr.emplace(ptr, en);
+                    }
+                    if ((long long)text.size() < info.inlineLen) {
+                        const std::string gp0 = fresh();
+                        line(gp0 + " = getelementptr inbounds i8, ptr " + ptr + ", i64 " +
+                             std::to_string(text.size()));
+                        const std::string ms = fresh();
+                        line(ms + " = call ptr @memset(ptr " + gp0 + ", i32 0, i64 " +
+                             std::to_string(info.inlineLen - (long long)text.size()) + ")");
+                    }
                 }
             }
             cellProv[ptr] = 2;
             setCellLen(ptr, std::to_string(text.size()), -1);
-            const std::string gp = fresh();
-            line(gp + " = getelementptr inbounds [" + nn + " x i8], ptr " + ptr + ", i64 0, i64 0");
             const std::string ins = fresh();
-            line(ins + " = insertvalue %rp.Str zeroinitializer, ptr " + gp + ", 0");
+            if (lazySkip) {
+                // 返回值描述符直指池（即时值与格逻辑内容同源）
+                line(ins + " = insertvalue %rp.Str zeroinitializer, ptr " + poolGp + ", 0");
+            } else {
+                const std::string gp = fresh();
+                line(gp + " = getelementptr inbounds [" + nn + " x i8], ptr " + ptr + ", i64 0, i64 0");
+                line(ins + " = insertvalue %rp.Str zeroinitializer, ptr " + gp + ", 0");
+            }
             TVal rv; rv.kind = CellKind::Str; rv.typeName = "string"; rv.ty = "%rp.Str";
             rv.v = ins; rv.aux = 2; rv.lenVal = std::to_string(text.size());
             return rv;

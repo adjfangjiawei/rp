@@ -659,6 +659,65 @@ namespace rp::cli {
                     done = emitVirtVsDynEq(pa, la, pb, lb, ra, eq);
                 else if (rb.virt)
                     done = emitVirtVsDynEq(pb, lb, pa, la, rb, eq);
+                if (!done) {
+                    // 指针相等快捷路：双边池背书（字面量/在册来源/声明级已知文本）且同已知长时，
+                    // 池符号相等即内容相等（litSymFor 按 (file,text) 去重；注册表验双边符号文本单射后
+                    // icmp ptr 足够，省全部字节加载）。门禁不过回落原字节路径。
+                    const auto poolSymsOf = [&](int eidx, long long expectLen, std::set<std::string>& out) {
+                        if (eidx < 0 || eidx >= (int)em_.pf->exprs.size()) return false;
+                        const Expr& ae = em_.pf->exprs[(size_t)eidx];
+                        if (ae.kind == ExprKind::Literal) {
+                            if (ae.basicKind != BasicKind::String) return false;
+                            if ((long long)ae.textValue.size() != expectLen) return false;
+                            out.insert(em_.litSymFor(em_.fileId, 'e', eidx, ae.textValue, false));
+                            return true;
+                        }
+                        if (ae.kind == ExprKind::Name || ae.kind == ExprKind::DotIndex) {
+                            if (FlatPiecesEmitter(em_).hasEntry(eidx)) return false;
+                            const std::string slot = em_.addrOfName(ae);
+                            if (!slot.empty()) {
+                                const auto it = em_.litSourceState.byPtr.find(slot);
+                                if (it != em_.litSourceState.byPtr.end() && !it->second.syms.empty() &&
+                                    it->second.len == expectLen) {
+                                    out = it->second.syms;
+                                    return true;
+                                }
+                            }
+                            // 声明级已知文本兜底（resolveKnownText：声明文本+全文件唯一写，与 tryEmitKnownString 同证据面）
+                            std::string kt;
+                            if (knownTextOf(eidx, kt) && (long long)kt.size() == expectLen) {
+                                out.insert(em_.litSymFor(em_.fileId, 'e', eidx, kt, false));
+                                return true;
+                            }
+                            return false;
+                        }
+                        return false;
+                    };
+                    long long cla = -1, clb = -1;
+                    std::set<std::string> symA, symB;
+                    if (a.kind == CellKind::Str && b.kind == CellKind::Str && !ra.virt && !rb.virt &&
+                        Emitter::parseConstLen(la, cla) && Emitter::parseConstLen(lb, clb) &&
+                        cla >= 1 && cla == clb &&
+                        poolSymsOf(ai, cla, symA) && poolSymsOf(bi, clb, symB)) {
+                        std::set<std::string> allSyms = symA;
+                        allSyms.insert(symB.begin(), symB.end());
+                        std::set<std::string> allTexts;
+                        bool gateOk = true;
+                        for (const std::string& sm : allSyms) {
+                            const auto tit = em_.litPoolText.find(sm);
+                            if (tit == em_.litPoolText.end()) { gateOk = false; break; }
+                            if (!allTexts.insert(tit->second).second) { gateOk = false; break; }
+                        }
+                        if (gateOk) {
+                            if (pa == pb) { eq = "true"; done = true; }
+                            else {
+                                eq = em_.fresh();
+                                em_.line(eq + " = icmp eq ptr " + pa + ", " + pb);
+                                done = true;
+                            }
+                        }
+                    }
+                }
                 if (!done) eq = emitEq(pa, la, pb, lb, !ra.virt && !rb.virt);
                 if (code == 0) {
                     out = eq;

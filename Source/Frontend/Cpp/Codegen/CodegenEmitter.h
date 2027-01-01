@@ -357,6 +357,8 @@ namespace rp::cli {
             };
             FlatPiecesState flatPiecesState;  // F: FlatPieces 跟踪状态（类见 FlatPieces.h，逻辑全在 FlatPieces.cpp）
             LiteralSourceState litSourceState;  // 字面量来源跟踪（类见 LiteralSource.h，逻辑全在 LiteralSource.cpp）
+            std::unordered_map<std::string, std::string> litPoolText;  // 池符号→文本注册表（litSymFor 登记，指针比较门禁）
+            std::unordered_map<const ParsedFile*, std::unordered_set<std::string>> litEligByPf;  // 资格格集按文件缓存
             std::unordered_map<std::string, TVal> ssaForwardBySym;  // 格符号 -> 当前 SSA 值（同函数直传域：写点登记、读点代入，须在 TVal 定义后）
             struct RegTagOption { int kind = 0; std::string text; };  // 寄存器 tag 选项：kind 0 none / 1 string 字面量文本 / 2 int 字面量文本 / 3 运行时 int-64（载荷 SSA 走 regPayloadBySym）；码 = 选项下标（≤2bit）
             std::unordered_set<std::string> regTagKeys;  // 寄存器 tag 变量键（零存储：值选项码直入寄存器，准入见 kindsConstCells 寄存器 tag 准入）
@@ -695,6 +697,8 @@ namespace rp::cli {
             // ---- 基本构造 ----
             // 原生格直读（静态单类型：只有值本身）
             TVal loadNameTyped(const std::string& ptr);
+            bool litEligible(const std::string& ptr);  // 字面量来源资格格查询（LiteralSource.cpp，文件级扫描缓存 litEligByPf）
+            void litComputeEligible();                 // 资格格预扫描（beginFunc 时按 pf 懒计算）
             TVal constCellTVal(const ConstCellVal& rec);  // 常量格记录 -> TVal（读点代入）
             // 表达式静态类型可能含 string（含未知/空类型集）时才发引用计数增减；
             // 自有字符串以字段 2==1 标记、字符指针前 8 字节存引用计数，字面量/静态/共享值恒跳过。

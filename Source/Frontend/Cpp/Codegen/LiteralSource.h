@@ -34,6 +34,16 @@ namespace rp::cli {
                              const std::vector<std::string>& endBlocks, const std::string& blkNoMatch);
             // 回到 saved 并丢弃其后被改动的条目（循环出口/内联边界纪律）
             void restoreDropChanged(const LiteralSourceState& saved);
+            // 循环头失效：体内被写格的条目在条件求值期不可信（回边值≠循环前值），镜像 clearLoopCarriedFacts
+            void clearLoopCarried(int begin, int end);
+            // 资格查：该格全部访问形态合规（文件级预扫描判定，见 LiteralSource.cpp litComputeEligible）
+            bool isEligible(const std::string& ptr);
+            // 物化一条登记到格缓冲（memcpy 池→缓冲 + 补零到格宽）
+            void materializeEntry(const std::string& ptr, const LiteralSourceState::Entry& en);
+            // 物化当前图中全部资格格（FlatPieces 写入点整清前调用）
+            void materializeEligible();
+            // 物化资格全局格（用户调用发射前调用：被调方可能读到缓冲）
+            void materializeEligibleGlobals();
             // 只保留与 o 同值的条目（fallthrough/通用 switch 保守汇合）
             void intersectWith(const LiteralSourceState& o);
 

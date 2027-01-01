@@ -154,6 +154,7 @@ namespace rp::cli {
                            (termPoolSyms.count(sym) ? llvmBytesConstantTerm(text) : llvmBytesConstant(text)) + "\n";
             }
             litByText[key] = sym;
+            litPoolText[sym] = text;  // 池符号→文本注册（StrCompare 指针比较门禁验单射用）
             return sym;
         }
 
