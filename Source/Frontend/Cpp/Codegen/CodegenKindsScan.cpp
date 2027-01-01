@@ -256,6 +256,10 @@ namespace rp::cli {
                 const ParsedFile& pf2 = sys->file(sys->filePaths()[(size_t)fid]).parsed;
                 for (int fi = 0; fi < (int)pf2.functions.size(); ++fi) {
                     const FunctionDecl& fn = pf2.functions[(size_t)fi];
+                    // 无嵌套子函数守卫：有嵌套定义才可能捕获本函数形参（捕获写路径不在 writtenSlotKeys 内）
+                    bool hasNested9 = false;
+                    for (const FunctionDecl& gf9 : pf2.functions)
+                        if (gf9.parentFunc == fi) { hasNested9 = true; break; }
                     FnSig sig;
                     const int np = (int)fn.params.size();
                     sig.inKinds.assign((size_t)np, CellKind::Dyn);
@@ -321,6 +325,15 @@ namespace rp::cli {
                             ci2.kind != CellKind::I32 && ci2.kind != CellKind::I128 && ci2.kind != CellKind::F32 &&
                             ci2.kind != CellKind::Tuple) continue;
                         if (writtenSlotKeys.count(slotKeyOf(fid, fi, pi))) continue;
+                        {
+                            // 纯标量寄存器值传放行（2026-12-29）：未写、无嵌套捕获时走原生 ABI
+                            // 寄存器签名（签名 ty %aN + 调用点寄存器值），不再默认指针别名 ABI。
+                            // 非* 开头变量永远不能持有堆存储（本条为栈/寄存器标量，无堆）。
+                            const bool scalarReg9 = ci2.kind == CellKind::I64 || ci2.kind == CellKind::F64 ||
+                                                    ci2.kind == CellKind::Bool || ci2.kind == CellKind::I32 ||
+                                                    ci2.kind == CellKind::I128 || ci2.kind == CellKind::F32;
+                            if (scalarReg9 && !hasNested9) continue;
+                        }
                         sig.inAlias[(size_t)pi] = 1;
                     }
                     sig.outKinds.assign((size_t)np, CellKind::Dyn);
