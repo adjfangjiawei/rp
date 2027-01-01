@@ -22,14 +22,14 @@ namespace rp::cli {
             std::string patchByteOp;   // PatchByte: i8 SSA 文本
         };
 
-        // 被跟踪字符串变量的当前值描述（三选一）：
-        // StackSlice: 方案 A 短串物化——当前函数栈帧私有缓冲（len<=64），后续写直写缓冲；
-        // HeapSlice: 全量物化堆缓冲（长串二次写/循环/分支准备/运行期总量）；
+        // 被跟踪字符串变量的当前值描述（二选一，恒栈禁堆）：
+        // StackSlice: 当前函数栈帧私有缓冲物化（总长已知<=64 定长 alloca；长串二次写/循环/
+        //   分支准备/运行期总量变长 alloca），后续写直写缓冲；
         // Pieces: 长串单点补丁三片视图（零分配，前端符号表描述，消费时流式发射）。
         struct FlatEntry {
-            enum class Kind { StackSlice, HeapSlice, Pieces } kind = Kind::Pieces;
-            std::string bufPtr;       // Stack/Heap: 切片首指针 SSA
-            std::string totalOp;      // Stack/Heap: 总长操作数（常量数字串或 SSA 名）
+            enum class Kind { StackSlice, Pieces } kind = Kind::Pieces;
+            std::string bufPtr;       // StackSlice: 栈缓冲首指针 SSA
+            std::string totalOp;      // StackSlice: 总长操作数（常量数字串或 SSA 名）
             long long totalConst = -1;
             bool hasKnownText = false;  // 编译期已知全字节内容（≤1MB 折叠上限内）
             std::string knownText;
