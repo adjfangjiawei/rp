@@ -420,6 +420,46 @@ namespace rp::cli {
             return true;
         }
 
+        bool StrCompareEmitter::evalConstIndex(int idx, long long& out, int depth) {
+            if (depth > 16 || idx < 0 || !em_.pf || idx >= (int)em_.pf->exprs.size()) return false;
+            if (em_.constIntOf(idx, out)) return true;
+            const Expr& e = em_.pf->exprs[(size_t)idx];
+            if (e.kind == ExprKind::Unary && e.op == (uint8_t)UnOp::Neg && e.a >= 0) {
+                long long v = 0;
+                if (!evalConstIndex(e.a, v, depth + 1) || v == LLONG_MIN) return false;
+                out = -v;
+                return true;
+            }
+            if (e.kind != ExprKind::Binary || e.a < 0 || e.b < 0) return false;
+            long long x = 0, y = 0;
+            if (!evalConstIndex(e.a, x, depth + 1) || !evalConstIndex(e.b, y, depth + 1)) return false;
+            __int128 r = 0;
+            switch ((BinOp)e.op) {
+                case BinOp::Add: r = (__int128)x + y; break;
+                case BinOp::Sub: r = (__int128)x - y; break;
+                case BinOp::Mul: r = (__int128)x * y; break;
+                case BinOp::DivInt: if (y == 0) return false; r = (__int128)x / y; break;
+                case BinOp::Mod: if (y == 0) return false; r = (__int128)x % y; break;
+                default: return false;
+            }
+            if (r < (__int128)LLONG_MIN || r > (__int128)LLONG_MAX) return false;
+            out = (long long)r;
+            return true;
+        }
+
+        bool StrCompareEmitter::tryEmitConstIndex(const Expr& e, Emitter::TVal& out) {
+            if (!em_.pf || e.a < 0 || e.b < 0) return false;
+            std::string content;
+            if (!resolveKnownText(e.a, 0, content)) return false;
+            long long k = 0;
+            if (!evalConstIndex(e.b, k, 0)) return false;
+            if (k < 0 || (unsigned long long)k >= content.size()) return false;
+            const std::string ch(1, content[(size_t)k]);
+            const std::string sym = em_.litSymFor(em_.fileId, 'S', 0, ch, false);
+            out = em_.makeLiteralT(BasicKind::String, "", 0.0, false, ch, sym, "string");
+            return true;
+        }
+
         void StrCompareEmitter::ensureBcmpDecl() {
             // 不用 @llvm.bcmp 内建：LLVM 20.1.8 的 SelectionDAG 不降级该内建（llc 实测留
             // 未定义符号 llvm.bcmp.p0.p0.i64，链接必失败），改用普通 bcmp 库调用（glibc 导出）。

@@ -29,6 +29,10 @@ namespace rp::cli {
             bool tryEmitDecidable(int cmpIdx, const Expr& e, Emitter::TVal& out);
             // 运行期比较：按 code（CmpOp 0..5）发射，out 为 i1 SSA 名（或 "true"/"false"）；字段不可得返回 false。
             bool emitCompare(const Emitter::TVal& a, int ai, const Emitter::TVal& b, int bi, int code, std::string& out);
+            // 静态下标读折叠（emitValueTIndex 发射操作数之前调用）：基底字节内容与下标
+            // 编译期已知时折成单字符字面量（print "h" 形态），不发射操作数、不物化。
+            // 静态越界由 ExprCheck 先行拒绝（下标超出范围），此处不折仅作兜底。
+            bool tryEmitConstIndex(const Expr& indexExpr, Emitter::TVal& out);
 
           private:
             Emitter& em_;
@@ -36,6 +40,8 @@ namespace rp::cli {
             bool resolveVarByName(const std::string& name, const Expr& read, int depth, std::string& out);
             bool varWrittenElsewhere(const std::string& name) const;
             bool samePureVarRead(int x, int y) const;
+            // 常量下标求值：整数字面量与 +-*/% 常量表达式（溢出 i64 / 除零不折）
+            bool evalConstIndex(int idx, long long& out, int depth);
             static int knownOrd(const std::string& a, const std::string& b);
             std::string emitInlineShortEq(const std::string& pa, const std::string& pb, long long len);
             std::string emitBcmpEq(const std::string& pa, const std::string& pb, const std::string& n);
