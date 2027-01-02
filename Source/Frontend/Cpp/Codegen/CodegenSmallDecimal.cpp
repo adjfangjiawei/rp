@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "OutEmitter.h"
 #include "LiteralEmitter.h"
 #include "ValueEmitter.h"
 #include "PrintEmitter.h"
@@ -141,7 +142,7 @@ namespace rp::cli {
                     base = sc;
                     em_.outSymGuard = true;  // 块内数字块分支全程豁免逃逸处理，提交点在尾部统一登记
                 } else {
-                    if (!em_.outPosGuard && !em_.outSymGuard) { em_.outSymSync(); em_.outSymInvalidate(); }
+                    if (!em_.outPosGuard && !em_.outSymGuard) { OutEmitter(em_).outSymSync(); em_.outSymInvalidate(); }
                     const std::string cur = em_.fresh(), sum = em_.fresh(), sum2 = em_.fresh(), fits = em_.fresh();
                     em_.line(cur + " = load i64, ptr @.rp.outcur, align 8");
                     em_.line(sum + " = add nsw i64 " + cur + ", " + lenNum);
@@ -395,7 +396,7 @@ namespace rp::cli {
                     base = sc;
                     em_.outSymGuard = true;
                 } else {
-                    if (!em_.outPosGuard && !em_.outSymGuard) { em_.outSymSync(); em_.outSymInvalidate(); }
+                    if (!em_.outPosGuard && !em_.outSymGuard) { OutEmitter(em_).outSymSync(); em_.outSymInvalidate(); }
                     const std::string cur = em_.fresh(), sum = em_.fresh(), sum2 = em_.fresh(), fits = em_.fresh();
                     em_.line(cur + " = load i64, ptr @.rp.outcur, align 8");
                     em_.line(sum + " = add nsw i64 " + cur + ", " + lenTot);
@@ -506,7 +507,7 @@ namespace rp::cli {
 
         void PrintEmitter::emitPrintRegTagRun(const std::string& key, int count) {
             // 寄存器 tag 连打分派（与 PrintStmt 单次分派同形）：tag 只判一次，各选项块内值连打 count 遍（每遍带换行）
-            if (!em_.outPosGuard && !em_.outSymGuard) { em_.outSymSync(); em_.outSymInvalidate(); }  // 分派块内送货自全局起算（switch 多路汇合不沿用符号）
+            if (!em_.outPosGuard && !em_.outSymGuard) { OutEmitter(em_).outSymSync(); em_.outSymInvalidate(); }  // 分派块内送货自全局起算（switch 多路汇合不沿用符号）
             const auto& opts = em_.regTagOptions[key];
             const std::string tagv = em_.regTagBySym[key];
             const std::string pvI = em_.regPayloadBySym.count(key) ? em_.regPayloadBySym[key] : "0";  // kind3 int 载荷寄存器
@@ -523,9 +524,9 @@ namespace rp::cli {
                     const std::string gp = em_.fresh();
                     em_.line(gp + " = getelementptr inbounds [" + std::to_string(op.text.size()) +
                          " x i8], ptr @" + sym + ", i64 0, i64 0");
-                    em_.emitOutBytes(gp, std::to_string(op.text.size()));
+                    OutEmitter(em_).emitOutBytes(gp, std::to_string(op.text.size()));
                 } else if (op.kind == 2) {
-                    em_.emitOutTextChunk(op.text);
+                    OutEmitter(em_).emitOutTextChunk(op.text);
                 } else if (op.kind == 3) {
                     const std::string Lcont = em_.freshLabel();
                     emitI64Decimal(pvI, Lcont, true);
@@ -533,9 +534,9 @@ namespace rp::cli {
                 } else {
                     const std::string ngp = em_.fresh();
                     em_.line(ngp + " = getelementptr inbounds [4 x i8], ptr @.rp.s.none, i64 0, i64 0");
-                    em_.emitOutBytes(ngp, "4");
+                    OutEmitter(em_).emitOutBytes(ngp, "4");
                 }
-                if (op.kind != 3) em_.emitOutTextChunk("\n");  // kind3 换行已并入打包送货
+                if (op.kind != 3) OutEmitter(em_).emitOutTextChunk("\n");  // kind3 换行已并入打包送货
             };
             for (size_t oi = 0; oi < opts.size(); ++oi) {
                 em_.block(optL[oi]);

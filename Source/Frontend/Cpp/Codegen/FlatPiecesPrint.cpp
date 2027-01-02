@@ -1,3 +1,4 @@
+#include "OutEmitter.h"
 #include "LiteralEmitter.h"
 #include "ValueEmitter.h"
 #include "PrintEmitter.h"
@@ -33,13 +34,13 @@ namespace rp::cli {
                 em_.line(em_.fresh() + " = call ptr @memcpy(ptr " + src + ", ptr " + src + ", i64 0)");
                 // 上行占位删除：三段打印第一段为基底偏移处直写输出缓冲（见下 emitOutBytes）
                 em_.ir.pop_back();
-                em_.emitOutBytes(src, std::to_string(first));
+                OutEmitter(em_).emitOutBytes(src, std::to_string(first));
                 rem -= first;
             }
             const long long full = bl > 0 ? rem / bl : 0;
             if (full > 0) PrintEmitter(em_).printRepLoop(basePtr, bl, std::to_string(full));
             const long long tail = bl > 0 ? rem % bl : 0;
-            if (tail > 0) em_.emitOutBytes(basePtr, std::to_string(tail));
+            if (tail > 0) OutEmitter(em_).emitOutBytes(basePtr, std::to_string(tail));
         }
 
         void FlatPiecesEmitter::printEntryValue(const FlatEntry& en) {
@@ -51,16 +52,16 @@ namespace rp::cli {
                         const std::string gp = em_.fresh();
                         em_.line(gp + " = getelementptr inbounds [" + std::to_string(pc.text.size()) +
                                  " x i8], ptr @" + sym + ", i64 0, i64 0");
-                        em_.emitOutBytes(gp, std::to_string(pc.len));
+                        OutEmitter(em_).emitOutBytes(gp, std::to_string(pc.len));
                     } else if (pc.kind == FlatPiece::Kind::PatchByte) {
-                        em_.emitOutAppendByte(pc.patchByteOp);  // 单字节：光标编译期已知直落位，否则一次判定
+                        OutEmitter(em_).emitOutAppendByte(pc.patchByteOp);  // 单字节：光标编译期已知直落位，否则一次判定
                     } else {
                         printRepeatSlice(pc);
                     }
                 }
                 return;
             }
-            if (!en.bufPtr.empty() && en.totalOp != "0") em_.emitOutBytes(en.bufPtr, en.totalOp);
+            if (!en.bufPtr.empty() && en.totalOp != "0") OutEmitter(em_).emitOutBytes(en.bufPtr, en.totalOp);
         }
 
         bool FlatPiecesEmitter::tryPrintPieces(const Stmt& s) {
@@ -71,7 +72,7 @@ namespace rp::cli {
                 FlatEntry* en = entryOf(key);
                 if (!en) return false;
                 printEntryValue(*en);
-                em_.emitOutTextChunk("\n");
+                OutEmitter(em_).emitOutTextChunk("\n");
                 return true;
             }
             if (e.kind == ExprKind::ArrowSeg && e.arrowRun == kUpRun && e.b >= 0 && e.a >= 0 &&
@@ -84,7 +85,7 @@ namespace rp::cli {
                 FlatEntry* en = entryOf(key);
                 if (!en) { Emitter::dynGone<void>("slowpath-flat-print-noentry"); return false; }  // 慢路径桩：重复打印基底无跟踪条目走通用打印路径
                 for (long long r = 0; r <= cnt; ++r) printEntryValue(*en);
-                em_.emitOutTextChunk("\n");
+                OutEmitter(em_).emitOutTextChunk("\n");
                 return true;
             }
             return false;

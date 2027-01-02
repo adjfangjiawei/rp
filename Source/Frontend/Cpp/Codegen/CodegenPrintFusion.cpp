@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "OutEmitter.h"
 #include "StmtEmitter.h"
 #include "ValueEmitter.h"
 #include "PrintEmitter.h"
@@ -216,7 +217,7 @@ namespace rp::cli {
             // 简单赋值按原序原样发出（转发登记随之更新，后续 payload 取发射期真实转发值）；一次容量判定（静态光标
             // 免判定直落）+ 一次游标写回贯穿整段。准入判定见 printFusionRunSteps（overlay 与发射期状态的对应由本函数
             // 同口径重导出保证，不符即崩溃桩，禁静默降级）。
-            if (!em_.outPosGuard && !em_.outSymGuard) { em_.outSymSync(); em_.outSymInvalidate(); }  // 融合段自全局游标起算口径不变（段内自持偏移链）
+            if (!em_.outPosGuard && !em_.outSymGuard) { OutEmitter(em_).outSymSync(); em_.outSymInvalidate(); }  // 融合段自全局游标起算口径不变（段内自持偏移链）
             std::vector<FusionItem> items;
             long long staticLen = 0;
             // 发射期镜像：中间简单赋值若未在 ssaForwardBySym 登记转发事实（文本类），payload 分类退回编译期字节；
@@ -343,7 +344,7 @@ namespace rp::cli {
                     if (useStack) slackAfter = stackCapVal - (worstSoFar + (long long)it.bytes.size());
                     else if (entryStaticVal >= 0) slackAfter = 65536 - entryStaticVal - (worstSoFar + (long long)it.bytes.size());
                     if (slackAfter < 0) slackAfter = 0;
-                    em_.emitOutImmStores(it.bytes, pos, bufPtr, bufTy, slackAfter);
+                    OutEmitter(em_).emitOutImmStores(it.bytes, pos, bufPtr, bufTy, slackAfter);
                     pos = addPos(pos, std::to_string(it.bytes.size()));
                     worstSoFar += (long long)it.bytes.size();
                 } else {

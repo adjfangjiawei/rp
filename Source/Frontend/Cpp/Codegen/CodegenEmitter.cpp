@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "OutEmitter.h"
 #include "LiteralEmitter.h"
 
 // Emitter 方法定义：发射器基础件（行生成/字面量全局/运行时调用封装）（类声明在 CodegenEmitter.h）。
@@ -14,7 +15,7 @@ namespace rp::cli {
             outTailPos.clear(); outTailStoreLine.clear();  // 尾直写候选随其后任何发射失效（融合发射自身在末行后置位，不受影响）
             // 合并器：任何外部发射行之前先把待落位已知文本整段落位（游标写回至逻辑值），保证时序；
             // 自身落位发射期以 outPosGuard 豁免（flushOutPending 内部调用本函数）
-            if (!outPosGuard && (!outPending.empty() || !outPendingUnknown.empty())) flushOutPending();
+            if (!outPosGuard && (!outPending.empty() || !outPendingUnknown.empty())) OutEmitter(*this).flushOutPending();
             // 符号游标逃逸：脏游标遇到会读/写全局游标的外部行（非良性调用/刷出/运行时追加/直写游标）必须先写回——
             // 本行尚未落位、文本位置仍在当前块，写回 store 直接行前追加；直写游标行落位后符号作废。
             // 良性集合同下方静态扫描（@llvm./memcpy 等不触碰输出缓冲）。
@@ -30,7 +31,7 @@ namespace rp::cli {
                     if (!okCall) esc = true;
                 }
                 if (esc) {
-                    outSymSync();
+                    OutEmitter(*this).outSymSync();
                     if (escOutcur) outSymInvalidate();
                 }
             }
@@ -75,7 +76,7 @@ namespace rp::cli {
         }
 
         void Emitter::block(const std::string& name) {
-            if (!outPosGuard && (!outPending.empty() || !outPendingUnknown.empty())) flushOutPending();  // 进块前先落位（控制流的另一侧不认合并器缓冲）
+            if (!outPosGuard && (!outPending.empty() || !outPendingUnknown.empty())) OutEmitter(*this).flushOutPending();  // 进块前先落位（控制流的另一侧不认合并器缓冲）
             if (!outSymGuard && !outPosGuard && outSymValid) {
                 // 符号游标跨块：仅当本块名在 outSymDom（前驱 br/brIf 登记的支配块）中才保留符号表达式；
                 // 其余情形先写回再失效——标签尚未落位，且 br() 钩子通常已在终止行前写回；
@@ -117,7 +118,7 @@ namespace rp::cli {
             // 再登记本块支配的后继块名——后继 block() 命中登记才可沿用符号表达式（合并块另行失效）。
             if (!outSymGuard && !outPosGuard && outSymValid) {
                 if (outPosStatic) { outSymCur = std::to_string(outPosStaticVal); outSymLo = outSymHi = outPosStaticVal; }
-                if (outSymDirty) outSymSync();
+                if (outSymDirty) OutEmitter(*this).outSymSync();
                 outSymDom = {target};
             }
             line("br label %" + target);
@@ -126,7 +127,7 @@ namespace rp::cli {
         void Emitter::brIf(const std::string& cond, const std::string& t, const std::string& f) {
             if (!outSymGuard && !outPosGuard && outSymValid) {
                 if (outPosStatic) { outSymCur = std::to_string(outPosStaticVal); outSymLo = outSymHi = outPosStaticVal; }
-                if (outSymDirty) outSymSync();
+                if (outSymDirty) OutEmitter(*this).outSymSync();
                 outSymDom = {t, f};
             }
             line("br i1 " + cond + ", label %" + t + ", label %" + f);
@@ -218,11 +219,11 @@ namespace rp::cli {
             ir.swap(out);
         }
 
-        void Emitter::finishScr() {
+        void OutEmitter::finishScr() {
             // 本函数全部 alloca 统一提升到入口块：循环体/分支内 alloca 每执行一次新占一份栈空间、返回前不释放
             // （例19 调用实参临时格 200 万轮压栈段错误），提升后临时格复用、原执行点的 store 不动
             {
-                const std::string rest = ir.substr(scrPos);
+                const std::string rest = em_.ir.substr(em_.scrPos);
                 std::string kept;
                 std::string hoisted;
                 size_t p = 0;
@@ -237,11 +238,11 @@ namespace rp::cli {
                         kept.append(line);
                     p = eol;
                 }
-                if (!hoisted.empty()) ir = ir.substr(0, scrPos) + hoisted + kept;
+                if (!hoisted.empty()) em_.ir = em_.ir.substr(0, em_.scrPos) + hoisted + kept;
             }
-            if (!scrUsed) return;
-            scrUsed = false;
-            dynGone<void>("finishScr-scr-slot");  // 极严重(已删路径): 共享临时槽原为通用值盒形态, 已删, 命中即崩溃
+            if (!em_.scrUsed) return;
+            em_.scrUsed = false;
+            em_.dynGone<void>("finishScr-scr-slot");  // 极严重(已删路径): 共享临时槽原为通用值盒形态, 已删, 命中即崩溃
         }
         std::string LiteralEmitter::litSymFor(int file, char tagLetter, int idx, const std::string& text, bool isBytes) {
             // 字面量池按内容去重：同文本/同形态只存一份全局（tag/编号只是命名来路）

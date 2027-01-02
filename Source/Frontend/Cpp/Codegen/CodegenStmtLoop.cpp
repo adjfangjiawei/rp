@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "OutEmitter.h"
 #include "StmtEmitter.h"
 #include "ValueEmitter.h"
 #include "StoreEmitter.h"
@@ -297,7 +298,7 @@ namespace rp::cli {
                         bool uniq = true;
                         for (const auto& v : cvText) if (!seenC.insert(v).second) uniq = false;
                         if (uniq) {
-                            if (!em_.outPosGuard && !em_.outSymGuard) { em_.outSymSync(); em_.outSymInvalidate(); }  // switch 多路分派前同步全局游标（各 case 自全局起算）
+                            if (!em_.outPosGuard && !em_.outSymGuard) { OutEmitter(em_).outSymSync(); em_.outSymInvalidate(); }  // switch 多路分派前同步全局游标（各 case 自全局起算）
                             em_.line("switch i64 " + ovT.v + ", label %" + Lend + " [");
                             for (int ci = 0; ci < nc; ++ci)
                                 em_.line("i64 " + cvText[(size_t)ci] + ", label %" + bodyL[(size_t)ci]);

@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "OutEmitter.h"
 #include "LiteralEmitter.h"
 #include "ValueEmitter.h"
 #include "PrintEmitter.h"
@@ -42,8 +43,8 @@ namespace rp::cli {
                             em_.line(gp + " = getelementptr inbounds [" + std::to_string(text.size()) +
                                  " x i8], ptr @" + sym + ", i64 0, i64 0");
                             for (long long ri = 0; ri <= cnt; ++ri)
-                                em_.emitOutBytes(gp, std::to_string(text.size()));  // 同一池指针寄存器直参 memcpy 入缓冲（短段直拷）
-                            em_.emitOutTextChunk("\n");
+                                OutEmitter(em_).emitOutBytes(gp, std::to_string(text.size()));  // 同一池指针寄存器直参 memcpy 入缓冲（短段直拷）
+                            OutEmitter(em_).emitOutTextChunk("\n");
                             return true;
                         }
                     }
@@ -89,7 +90,7 @@ namespace rp::cli {
                         }
                     }
                     printRepLoop(basePtr, pe9.repBase, total);
-                    em_.emitOutTextChunk("\n");
+                    OutEmitter(em_).emitOutTextChunk("\n");
                     return true;
                 }
                 if (pe9.kind == ExprKind::Name && pe9.repBase < 0) {
@@ -106,7 +107,7 @@ namespace rp::cli {
                             total = std::to_string(tl / ovi.repBase);
                         }
                         printRepLoop(basePtr, ovi.repBase, total);
-                        em_.emitOutTextChunk("\n");
+                        OutEmitter(em_).emitOutTextChunk("\n");
                         return true;
                     }
                 }
@@ -135,7 +136,7 @@ namespace rp::cli {
                     }
                     else total = std::to_string(pe9.repFactor);
                     printRepLoop(basePtr, pe9.repBase, total);
-                    em_.emitOutTextChunk("\n");
+                    OutEmitter(em_).emitOutTextChunk("\n");
                     return true;
                 }
                 if (pe9.repBase >= 0 && pe9.kind == ExprKind::Call) {
@@ -151,7 +152,7 @@ namespace rp::cli {
                         else em_.dynGone<void>("rep-call-snap");
                     } else total9 = std::to_string(pe9.repFactor);
                     printRepLoop(basePtr, pe9.repBase, total9);
-                    em_.emitOutTextChunk("\n");
+                    OutEmitter(em_).emitOutTextChunk("\n");
                     return true;
                 }
             }
@@ -286,7 +287,7 @@ namespace rp::cli {
             // 指数倍增分析器决策（analyzeRepeat）：小份数直打；大份数分块倍增——
             // 先在暂存块内以 O(log B) 次 memcpy 建好 B 份重复块，再整块发射（份数/块 次发射 + 余数一次），
             // 发射次数由份数 F 降为 F/B 量级；运行期份数未知时先与阈值比较，小份数回落直打循环。
-            const RepPlan plan = em_.analyzeRepeat(baseLen, lit ? tvv : -1);
+            const RepPlan plan = OutEmitter(em_).analyzeRepeat(baseLen, lit ? tvv : -1);
             auto directLoop = [&]() {
                 if (em_.repCtrSlot.empty()) {
                     em_.repCtrSlot = "%rpc0";
@@ -302,7 +303,7 @@ namespace rp::cli {
                 em_.line(cc + " = icmp ult i64 " + iv + ", " + totalOp);
                 em_.line("br i1 " + cc + ", label %" + Lb + ", label %" + Ld);
                 em_.block(Lb);
-                em_.emitOutBytes(basePtr, std::to_string(baseLen));
+                OutEmitter(em_).emitOutBytes(basePtr, std::to_string(baseLen));
                 const std::string iv2 = em_.fresh();
                 em_.line(iv2 + " = load i64, ptr " + em_.repCtrSlot);
                 const std::string iv3 = em_.fresh();
@@ -313,7 +314,7 @@ namespace rp::cli {
             };
             if (plan.mode == RepPlan::Mode::Direct) {
             if (lit && tvv >= 0 && tvv <= 4096) {
-                for (long long ri = 0; ri < tvv; ++ri) em_.emitOutBytes(basePtr, std::to_string(baseLen));
+                for (long long ri = 0; ri < tvv; ++ri) OutEmitter(em_).emitOutBytes(basePtr, std::to_string(baseLen));
             } else directLoop();
             return;
             }
@@ -349,7 +350,7 @@ namespace rp::cli {
             em_.line(cc + " = icmp uge i64 " + iv + ", " + std::to_string(buildCopies));
             em_.line("br i1 " + cc + ", label %" + Lb + ", label %" + Ld);
             em_.block(Lb);
-            em_.emitOutBytes(scrPtr, std::to_string(chunkBytes));
+            OutEmitter(em_).emitOutBytes(scrPtr, std::to_string(chunkBytes));
             const std::string iv2 = em_.fresh();
             em_.line(iv2 + " = load i64, ptr " + em_.repCtrSlot);
             const std::string iv3 = em_.fresh();
@@ -367,7 +368,7 @@ namespace rp::cli {
             em_.block(Lr);
             const std::string rl = em_.fresh();
             em_.line(rl + " = mul nsw i64 " + rv + ", " + std::to_string(baseLen));
-            em_.emitOutBytes(scrPtr, rl);
+            OutEmitter(em_).emitOutBytes(scrPtr, rl);
             em_.br(Ldone2);
             em_.block(Ldone2);
             };
@@ -409,7 +410,7 @@ namespace rp::cli {
                                 const std::string Ljoin = em_.freshLabel(), Ldef = em_.freshLabel();
                                 std::vector<std::string> optL(opts.size());
                                 for (auto& x : optL) x = em_.freshLabel();
-                                if (!em_.outPosGuard && !em_.outSymGuard) { em_.outSymSync(); em_.outSymInvalidate(); }  // switch 多路分派前同步全局游标（各选项自全局起算）
+                                if (!em_.outPosGuard && !em_.outSymGuard) { OutEmitter(em_).outSymSync(); em_.outSymInvalidate(); }  // switch 多路分派前同步全局游标（各选项自全局起算）
                                 em_.line("switch i64 " + tagv + ", label %" + Ldef + " [");
                                 for (size_t oi = 0; oi < opts.size(); ++oi)
                                     em_.line("i64 " + std::to_string(oi) + ", label %" + optL[oi]);
@@ -424,16 +425,16 @@ namespace rp::cli {
                                     const std::string gp = em_.fresh();
                                     em_.line(gp + " = getelementptr inbounds [" + std::to_string(tlen) +
                                          " x i8], ptr @" + tsym + ", i64 0, i64 0");
-                                    em_.emitOutBytes(gp, std::to_string(tlen));
+                                    OutEmitter(em_).emitOutBytes(gp, std::to_string(tlen));
                                     em_.br(Ljoin);
                                 }
                                 em_.block(Ldef);
                                 { const std::string gp = em_.fresh();
                                   em_.line(gp + " = getelementptr inbounds [4 x i8], ptr @.rp.s.none, i64 0, i64 0");
-                                  em_.emitOutBytes(gp, "4"); }
+                                  OutEmitter(em_).emitOutBytes(gp, "4"); }
                                 em_.br(Ljoin);
                                 em_.block(Ljoin);
-                                em_.emitOutTextChunk("\n");
+                                OutEmitter(em_).emitOutTextChunk("\n");
                                 return true;
                             }
                         }
@@ -469,12 +470,12 @@ namespace rp::cli {
                     parts.emplace_back(pp, ll);
                 }
                 if (!okAll) { em_.dynGone<void>("slowpath-print-segmented-fallback"); return false; }  // 慢路径桩：分段 typed 打印字段查通失败整体退回后续拦截（通用打印）
-                for (const auto& pr : parts) em_.emitOutBytes(pr.first, pr.second);
+                for (const auto& pr : parts) OutEmitter(em_).emitOutBytes(pr.first, pr.second);
                 { const std::string nls = LiteralEmitter(em_).litSymFor(em_.fileId, 't', em_.litGlobalCtr++, "\n", false);
                   const std::string nlp = em_.fresh();
                   em_.line(nlp + " = getelementptr inbounds [1 x i8], ptr @" + nls + ", i64 0, i64 0");
                   const std::string nw = em_.fresh();
-                  em_.emitOutBytes(nlp, "1"); }
+                  OutEmitter(em_).emitOutBytes(nlp, "1"); }
                 return true;
             }
             return false;
