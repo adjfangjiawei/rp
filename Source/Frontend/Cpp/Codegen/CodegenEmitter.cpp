@@ -5,9 +5,9 @@
 namespace rp::cli {
     namespace detail {
 
-        std::string Emitter::fresh() { return "%t" + std::to_string(counter++); }
+        std::string EmitterCore::fresh() { return "%t" + std::to_string(counter++); }
 
-        std::string Emitter::freshLabel() { return "L" + std::to_string(labelCtr++); }
+        std::string EmitterCore::freshLabel() { return "L" + std::to_string(labelCtr++); }
 
         void Emitter::line(const std::string& s) {
             outTailPos.clear(); outTailStoreLine.clear();  // 尾直写候选随其后任何发射失效（融合发射自身在末行后置位，不受影响）
@@ -103,7 +103,7 @@ namespace rp::cli {
             curBlock = name; ir.append(name); ir.append(":\n");
         }
 
-        bool Emitter::irReplaceFrom(const std::string& from, const std::string& to, size_t pos) {
+        bool EmitterCore::irReplaceFrom(const std::string& from, const std::string& to, size_t pos) {
             if (pos > ir.size()) return false;
             const size_t at = ir.find(from, pos);
             if (at == std::string::npos) return false;
@@ -131,7 +131,7 @@ namespace rp::cli {
             line("br i1 " + cond + ", label %" + t + ", label %" + f);
         }
 
-        std::string Emitter::slotAt(int slot) const {
+        std::string EmitterCore::slotAt(int slot) const {
             if (slot >= 0 && slot < (int)slotPtr.size() && !slotPtr[(size_t)slot].empty())
                 return slotPtr[(size_t)slot];
             scrUsed = true;
@@ -149,7 +149,7 @@ namespace rp::cli {
             }
         }
 
-        void Emitter::outSymInvalidate() {
+        void EmitterOut::outSymInvalidate() {
             outSymValid = false;
             outSymCur.clear();
             outSymLo = outSymHi = 0;

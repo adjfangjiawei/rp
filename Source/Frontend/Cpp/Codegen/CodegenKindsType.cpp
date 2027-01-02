@@ -5,7 +5,7 @@
 namespace rp::cli {
     namespace detail {
 
-        int Emitter::tyBits(const std::string& ty) {
+        int EmitterKinds::tyBits(const std::string& ty) {
             if (ty == "i1") return 1;
             if (ty == "i8") return 8;
             if (ty == "i32" || ty == "float") return 32;
@@ -27,7 +27,7 @@ namespace rp::cli {
             return dynGone<std::string>("llvmTy-unknown");  // 极严重(已删路径): 未知类型原回退通用值盒, 已删, 命中即崩溃
         }
 
-        CellKind Emitter::kindForType(const std::string& name) {
+        CellKind EmitterKinds::kindForType(const std::string& name) {
             const TInfo ti = parseTypeName(name);
             if (ti.kind == TKind::None) return CellKind::None;
             if (ti.kind == TKind::Bool) return CellKind::Bool;
@@ -39,7 +39,7 @@ namespace rp::cli {
             return CellKind::Dyn;
         }
 
-        Emitter::TupleShape Emitter::shapeFromElemTypes(const std::vector<std::string>& elemTypes, bool& ok) {
+        TupleShape Emitter::shapeFromElemTypes(const std::vector<std::string>& elemTypes, bool& ok) {
             TupleShape sh;
             ok = !elemTypes.empty() && elemTypes.size() <= 64;
             if (!ok) return sh;
@@ -58,7 +58,7 @@ namespace rp::cli {
             return sh;
         }
 
-        Emitter::CellInfo Emitter::infoForType(const std::string& nameIn) {
+        CellInfo EmitterKinds::infoForType(const std::string& nameIn) {
             CellInfo info;
             const std::string name = normalizeTypeName(nameIn);
             const TInfo ti = parseTypeName(name);
@@ -68,7 +68,7 @@ namespace rp::cli {
             return info;
         }
 
-        Emitter::CellInfo Emitter::tupleInfo(const TupleShape& sh) {
+        CellInfo EmitterKinds::tupleInfo(const TupleShape& sh) {
             CellInfo info;
             if (sh.empty()) return info;
             info.kind = CellKind::Tuple;
@@ -90,7 +90,7 @@ namespace rp::cli {
             return llvmTyForType(info.typeName, TupleShape{});
         }
 
-        std::string Emitter::zeroTextForInfo(const CellInfo& info) {
+        std::string EmitterKinds::zeroTextForInfo(const CellInfo& info) {
             switch (info.kind) {
                 case CellKind::None: return "0";
                 case CellKind::Bool: return "false";
@@ -103,13 +103,13 @@ namespace rp::cli {
             }
         }
 
-        bool Emitter::parseConstLen(const std::string& t, long long& out) {
+        bool EmitterKinds::parseConstLen(const std::string& t, long long& out) {
             if (t.empty() || t.find_first_not_of("0123456789") != std::string::npos) return false;
             try { out = std::stoll(t); } catch (...) { return false; }
             return true;
         }
 
-        int Emitter::provOf(const std::string& ptr) const {
+        int EmitterKinds::provOf(const std::string& ptr) const {
             const auto it = cellProv.find(ptr);
             return it == cellProv.end() ? -1 : it->second;
         }
@@ -135,16 +135,16 @@ namespace rp::cli {
             cellStrLen.erase(ptr);
         }
 
-        Emitter::CellFacts Emitter::snapFacts() const { return CellFacts{cellProv, cellLen, cellStrLen, unionFreshZero}; }
+        CellFacts EmitterKinds::snapFacts() const { return CellFacts{cellProv, cellLen, cellStrLen, unionFreshZero}; }
 
-        void Emitter::restoreFacts(const CellFacts& f) {
+        void EmitterKinds::restoreFacts(const CellFacts& f) {
             cellProv = f.prov;
             cellLen = f.len;
             cellStrLen = f.slen;
             unionFreshZero = f.freshZero;
         }
 
-        void Emitter::mergeFactMaps(auto& a, const auto& b) {
+        void EmitterKinds::mergeFactMaps(auto& a, const auto& b) {
             for (auto it = a.begin(); it != a.end();) {
                 const auto jt = b.find(it->first);
                 if (jt == b.end() || jt->second != it->second) { Emitter::dynGone<void>("slowpath-facts-merge-drop"); it = a.erase(it); }  // 慢路径桩：汇合侧事实缺失/不一致丢弃来源/长度事实
@@ -152,7 +152,7 @@ namespace rp::cli {
             }
         }
 
-        Emitter::CellFacts Emitter::mergeFacts(CellFacts a, const CellFacts& b) {
+        CellFacts EmitterKinds::mergeFacts(CellFacts a, const CellFacts& b) {
             mergeFactMaps(a.prov, b.prov);
             mergeFactMaps(a.len, b.len);
             mergeFactMaps(a.slen, b.slen);
@@ -161,7 +161,7 @@ namespace rp::cli {
             return a;
         }
 
-        bool Emitter::isPlainNativeType(const std::string& name) {
+        bool EmitterKinds::isPlainNativeType(const std::string& name) {
             if (name == "none" || name == "bool" || name == "string" || name == "bytes" || name == "tuple" ||
                 name == "int-32" || name == "int-64" || name == "int-128" || name == "float-32" || name == "float-64")
                 return true;
@@ -176,7 +176,7 @@ namespace rp::cli {
             return false;
         }
 
-        std::string Emitter::stripCopySuffix(std::string sym) {
+        std::string EmitterKinds::stripCopySuffix(std::string sym) {
             for (const char* suf : {"$ik", "$k"}) {
                 const size_t p = sym.rfind(suf);
                 if (p != std::string::npos && p + std::string(suf).size() < sym.size() &&
@@ -186,7 +186,7 @@ namespace rp::cli {
             return sym;
         }
 
-        std::string Emitter::shapeSigOf(const TupleShape& sh) {
+        std::string EmitterKinds::shapeSigOf(const TupleShape& sh) {
             std::string k;
             for (const std::string& t : sh.elemTypes) { if (!k.empty()) k += ","; k += t; }
             return k;
