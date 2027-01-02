@@ -1,0 +1,329 @@
+#include "CodegenEmitter.h"
+#include "KindsEmitter.h"
+#include "OutEmitter.h"
+#include "StmtEmitter.h"
+#include "ValueEmitter.h"
+#include "PrintEmitter.h"
+#include "CodegenKindsInternal.h"
+#include <cstdlib>
+#include <climits>
+#include <cmath>
+
+// PrintEmitter 方法定义：连续 print 融合运行判定与镜像分类（类声明在 PrintEmitter.h；自 CodegenPrintFusion.cpp 拆出）。
+
+
+namespace rp::cli {
+    namespace detail {
+
+        int PrintEmitter::printFusionRunSteps(const std::function<bool(int, FusionAct&)>& stepAt, int begin) {
+            // 连续 print 融合准入（步骤序列抽象：stepAt(p, act) 取序列第 p 步，语句序与顶层事件序共用本判定）：
+            // 自 begin 起的步骤串中，print payload 全为小整数直打（名转发 modBound / random 字面量界）或静态文本
+            //（字面量串 / 转发字面量串（已知文本直发同口径）/ 转发整数字面量），payload 之间的简单赋值
+            //（ExprStmt 赋值 / VarDeclStmt / 顶层 VarStmt 事件）只更新 overlay 转发态后继续成段（发射期按原序
+            // 原样发出，见 emitPrintFusionSteps）；至少各含一个小整数段与一个文本段、最坏总长（含 +8 过冲余量）
+            // <=65536，且静态光标段逻辑游标+最坏总长不越界——返回接受步数（止于最后一个接受的 print 步）。
+            // 名转发在进入本函数前尚未登记的情形（如 a=random(100) 未发射），自 begin 向前回溯连续简单赋值步
+            // 预演 overlay 至 begin 处再正式判定；回溯途中遇任何非简单前步即止。
+            if (begin < 0) return 0;
+            KindsEmitter(em_).computeKinds();
+            struct FusionOv { int kind = 3; long long bound = 0; std::string bytes; };  // 0=小整数界 1=字符串文本 2=整数字面量文本 3=未知
+            std::unordered_map<std::string, FusionOv> overlay;
+            const auto rhsOv = [&](int ei) -> FusionOv {
+                FusionOv bad;
+                if (ei < 0 || ei >= (int)em_.pf->exprs.size()) return bad;
+                const Expr& re = em_.pf->exprs[(size_t)ei];
+                if (re.kind == ExprKind::Literal && re.basicKind == BasicKind::String) return {1, 0, re.textValue + "\n"};
+                if (re.kind == ExprKind::Literal && re.basicKind == BasicKind::Int) return {2, 0, re.intText + "\n"};
+                if (re.kind == ExprKind::Call && !re.parts.empty() && re.parts.back() == "random" &&
+                    re.args.size() == 1 && re.args[0] >= 0 && re.args[0] < (int)em_.pf->exprs.size()) {
+                    long long bv = 0;
+                    if (em_.constIntOf(re.args[0], bv) && bv >= 1 && bv <= 100000000) return {0, bv, ""};
+                    return bad;
+                }
+                if (re.kind == ExprKind::Name) {
+                    const std::string p2 = ValueEmitter(em_).addrOfName(re);
+                    if (!p2.empty() && p2[0] == '@') {
+                        const auto it = overlay.find(em_.stripCopySuffix(p2.substr(1)));
+                        if (it != overlay.end()) return it->second;
+                    }
+                    return bad;
+                }
+                return bad;
+            };
+            // 简单赋值语句 -> (目标键, overlay 值) 解析（理解不了返回 false）
+            const auto parseMidStmt = [&](const Stmt& s, std::string& dstKey, FusionOv& ov) -> bool {
+                ov = FusionOv{};
+                dstKey.clear();
+                if (s.kind == StmtKind::ExprStmt && s.expr >= 0 && s.expr < (int)em_.pf->exprs.size()) {
+                    const Expr& ae = em_.pf->exprs[(size_t)s.expr];
+                    if (ae.kind == ExprKind::Assign && ae.a >= 0 && ae.b >= 0 &&
+                        ae.a < (int)em_.pf->exprs.size() && em_.pf->exprs[(size_t)ae.a].kind == ExprKind::Name) {
+                        const std::string tp = ValueEmitter(em_).addrOfName(em_.pf->exprs[(size_t)ae.a]);
+                        if (!tp.empty() && tp[0] == '@') {
+                            dstKey = em_.stripCopySuffix(tp.substr(1));
+                            ov = rhsOv(ae.b);
+                            return true;
+                        }
+                    }
+                } else if (s.kind == StmtKind::VarDeclStmt && s.varIndex >= 0 &&
+                           s.varIndex < (int)em_.pf->variables.size()) {
+                    const VarStmt& vs = em_.pf->variables[(size_t)s.varIndex];
+                    const auto dk = dstOfVar(vs, em_.fileId);
+                    if (dk.first && !dk.second.empty()) {
+                        dstKey = em_.stripCopySuffix(dk.second);
+                        if (vs.valueKind == VarValueKind::BasicLit && vs.basicKind == BasicKind::String)
+                            ov = {1, 0, vs.textValue + "\n"};
+                        else if (vs.valueKind == VarValueKind::BasicLit && vs.basicKind == BasicKind::Int)
+                            ov = {2, 0, vs.intText + "\n"};
+                        else if (vs.valueKind == VarValueKind::Expr)
+                            ov = rhsOv(vs.exprIndex);
+                        return true;
+                    }
+                }
+                return false;
+            };
+            // 顶层 VarStmt 赋值事件 -> (目标键, overlay 值) 解析（同口径）
+            const auto parseMidVar = [&](int vi, std::string& dstKey, FusionOv& ov) -> bool {
+                ov = FusionOv{};
+                dstKey.clear();
+                if (vi < 0 || vi >= (int)em_.pf->variables.size()) return false;
+                const VarStmt& vs = em_.pf->variables[(size_t)vi];
+                const auto dk = dstOfVar(vs, em_.fileId);
+                if (!dk.first || dk.second.empty()) return false;
+                dstKey = em_.stripCopySuffix(dk.second);
+                if (vs.valueKind == VarValueKind::BasicLit && vs.basicKind == BasicKind::String)
+                    ov = {1, 0, vs.textValue + "\n"};
+                else if (vs.valueKind == VarValueKind::BasicLit && vs.basicKind == BasicKind::Int)
+                    ov = {2, 0, vs.intText + "\n"};
+                else if (vs.valueKind == VarValueKind::Expr)
+                    ov = rhsOv(vs.exprIndex);
+                return true;
+            };
+            const auto parseStepMid = [&](const FusionAct& act, std::string& dstKey, FusionOv& ov) -> bool {
+                if (act.type == 2) return parseMidVar(act.idx, dstKey, ov);
+                if (act.type == 1) return parseMidStmt(em_.pf->stmts[(size_t)act.idx], dstKey, ov);
+                return false;
+            };
+            const auto applyOv = [&](const std::string& key, const FusionOv& ov) {
+                if (ov.kind == 3) overlay.erase(key); else overlay[key] = ov;
+            };
+            const auto stmtStepOk = [&](int idx) -> bool {
+                if (idx < 0 || idx >= (int)em_.pf->stmts.size()) return false;
+                const Stmt& s = em_.pf->stmts[(size_t)idx];
+                if (s.enclosingFunc != em_.curEnc || s.dead) return false;
+                if (rp::modules::stmtSpanEnd(em_.pf->stmts, idx) != idx + 1) return false;
+                if (idx < (int)em_.stmtDone.size() && em_.stmtDone[(size_t)idx]) return false;
+                return true;
+            };
+            const auto varStepOk = [&](int vi) -> bool {
+                if (vi < 0 || vi >= (int)em_.pf->variables.size()) return false;
+                return em_.pf->variables[(size_t)vi].enclosingFunc == em_.curEnc;
+            };
+            // 预演：自 begin 向前回溯连续简单赋值步（上限 64），收集后正序应用累积 overlay 到 begin 处
+            //（逆序应用会让更早的赋值覆盖较新的转发事实）
+            {
+                std::vector<std::pair<std::string, FusionOv>> prelude;
+                for (int p = begin - 1, guard = 0; p >= 0 && guard < 64; --p, ++guard) {
+                    FusionAct act;
+                    if (!stepAt(p, act)) break;
+                    if (act.type == 1 && !stmtStepOk(act.idx)) break;
+                    if (act.type == 2 && !varStepOk(act.idx)) break;
+                    std::string dk2; FusionOv ov2;
+                    if (!parseStepMid(act, dk2, ov2)) break;
+                    prelude.emplace_back(dk2, ov2);
+                }
+                for (auto it = prelude.rbegin(); it != prelude.rend(); ++it) applyOv(it->first, it->second);
+            }
+            long long worst = 8;  // 过冲余量与各送货下界同口径
+            int texts = 0, ints = 0, accepted = 0;
+            for (int p = begin;; ++p) {
+                FusionAct act;
+                if (!stepAt(p, act)) break;
+                if (act.type == 9) break;
+                if (act.type == 1 || act.type == 2) {
+                    // 语句间简单赋值：overlay 更新后继续成段（发射期按原序原样发出）
+                    if (act.type == 1 && !stmtStepOk(act.idx)) break;
+                    if (act.type == 2 && !varStepOk(act.idx)) break;
+                    std::string dstKey; FusionOv ov;
+                    if (!parseStepMid(act, dstKey, ov)) break;
+                    applyOv(dstKey, ov);
+                    continue;
+                }
+                if (act.type != 0 || !stmtStepOk(act.idx)) break;
+                const Stmt& s = em_.pf->stmts[(size_t)act.idx];
+                if (s.expr < 0 || s.expr >= (int)em_.pf->exprs.size()) break;
+                const Expr& pe = em_.pf->exprs[(size_t)s.expr];
+                long long add = 0;
+                bool isText = false;
+                if (pe.kind == ExprKind::Literal && pe.basicKind == BasicKind::String &&
+                    em_.singleTypeOf(s.expr) == "string") {
+                    isText = true;
+                    add = (long long)pe.textValue.size() + 1;
+                } else if (pe.kind == ExprKind::Name) {
+                    TVal ovp;
+                    if (em_.inlineParamOf(pe, ovp)) break;
+                    const std::string ptr = ValueEmitter(em_).addrOfName(pe);
+                    if (ptr.empty() || ptr[0] != '@') break;
+                    const std::string key = em_.stripCopySuffix(ptr.substr(1));
+                    const auto oit = overlay.find(key);
+                    if (oit != overlay.end()) {
+                        const FusionOv& ov = oit->second;
+                        if (ov.kind == 3) break;
+                        if (ov.kind == 0) {
+                            if (parseTypeName(em_.singleTypeOf(s.expr)).kind != TKind::Int) break;
+                            add = tierDigitsOfBound(ov.bound) + 1;
+                        } else if (ov.kind == 1) {
+                            if (em_.singleTypeOf(s.expr) != "string") break;
+                            isText = true;
+                            add = (long long)ov.bytes.size();
+                        } else {  // kind==2：转发整数字面量，打印字节即字面量文本+换行
+                            if (parseTypeName(em_.singleTypeOf(s.expr)).kind != TKind::Int) break;
+                            isText = true;
+                            add = (long long)ov.bytes.size();
+                        }
+                    } else {
+                        const auto fit = em_.ssaForwardBySym.find(key);
+                        if (fit == em_.ssaForwardBySym.end()) break;
+                        const TVal& fv = fit->second;
+                        if (parseTypeName(em_.singleTypeOf(s.expr)).kind == TKind::Int &&
+                            (fv.ty == "i32" || fv.ty == "i64") && !fv.v.empty() &&
+                            fv.modBound >= 1 && fv.modBound <= 100000000) {
+                            add = tierDigitsOfBound(fv.modBound) + 1;
+                        } else if (em_.singleTypeOf(s.expr) == "string" && fv.ty == "%rp.Str" &&
+                                   fv.litTextKnown && fv.lenVal == std::to_string(fv.litText.size())) {
+                            isText = true;
+                            add = (long long)fv.litText.size() + 1;
+                        } else break;
+                    }
+                } else if (pe.kind == ExprKind::Call && !pe.parts.empty() && pe.parts.back() == "random" &&
+                           pe.args.size() == 1 && pe.args[0] >= 0 && pe.args[0] < (int)em_.pf->exprs.size() &&
+                           parseTypeName(em_.singleTypeOf(s.expr)).kind == TKind::Int) {
+                    const Expr& ae = em_.pf->exprs[(size_t)pe.args[0]];
+                    long long bv = 0;
+                    if (ae.kind != ExprKind::Literal || ae.basicKind != BasicKind::Int ||
+                        !em_.constIntOf(pe.args[0], bv) || bv < 1 || bv > 100000000) break;
+                    add = tierDigitsOfBound(bv) + 1;
+                } else break;
+                worst += add;
+                if (worst > 65536) break;
+                if (isText) ++texts; else ++ints;
+                accepted = p - begin + 1;
+            }
+            if (texts < 1 || ints < 1 || accepted < 2) return 0;
+            if (em_.outPosStatic && em_.outPosStaticVal + worst > 65536) return 0;  // 静态光标超容段走合并器分段落位
+            return accepted;
+        }
+
+        FusionMirror PrintEmitter::fusionMirrorRhs(const FusionMirrorMap& mirror, int ei) {
+            FusionMirror bad;
+            if (ei < 0 || ei >= (int)em_.pf->exprs.size()) return bad;
+            const Expr& re = em_.pf->exprs[(size_t)ei];
+            if (re.kind == ExprKind::Literal && re.basicKind == BasicKind::String) return {1, re.textValue + "\n"};
+            if (re.kind == ExprKind::Literal && re.basicKind == BasicKind::Int) return {2, re.intText + "\n"};
+            if (re.kind == ExprKind::Name) {
+                const std::string p2 = ValueEmitter(em_).addrOfName(re);
+                if (!p2.empty() && p2[0] == '@') {
+                    const auto it = mirror.find(em_.stripCopySuffix(p2.substr(1)));
+                    if (it != mirror.end()) return it->second;
+                }
+            }
+            return bad;
+        }
+
+        void PrintEmitter::fusionMirrorApplyStmt(FusionMirrorMap& mirror, const Stmt& ms) {
+            std::string dstKey;
+            FusionMirror mv;
+            bool understood = false;
+            if (ms.kind == StmtKind::ExprStmt && ms.expr >= 0 && ms.expr < (int)em_.pf->exprs.size()) {
+                const Expr& ae = em_.pf->exprs[(size_t)ms.expr];
+                if (ae.kind == ExprKind::Assign && ae.a >= 0 && ae.b >= 0 &&
+                    ae.a < (int)em_.pf->exprs.size() && em_.pf->exprs[(size_t)ae.a].kind == ExprKind::Name) {
+                    const std::string tp = ValueEmitter(em_).addrOfName(em_.pf->exprs[(size_t)ae.a]);
+                    if (!tp.empty() && tp[0] == '@') {
+                        dstKey = em_.stripCopySuffix(tp.substr(1));
+                        mv = fusionMirrorRhs(mirror, ae.b);
+                        understood = true;
+                    }
+                }
+            } else if (ms.kind == StmtKind::VarDeclStmt && ms.varIndex >= 0 &&
+                       ms.varIndex < (int)em_.pf->variables.size()) {
+                const VarStmt& vs = em_.pf->variables[(size_t)ms.varIndex];
+                const auto dk = dstOfVar(vs, em_.fileId);
+                if (dk.first && !dk.second.empty()) {
+                    dstKey = em_.stripCopySuffix(dk.second);
+                    if (vs.valueKind == VarValueKind::BasicLit && vs.basicKind == BasicKind::String)
+                        mv = {1, vs.textValue + "\n"};
+                    else if (vs.valueKind == VarValueKind::BasicLit && vs.basicKind == BasicKind::Int)
+                        mv = {2, vs.intText + "\n"};
+                    else if (vs.valueKind == VarValueKind::Expr)
+                        mv = fusionMirrorRhs(mirror, vs.exprIndex);
+                    understood = true;
+                }
+            }
+            if (understood) if (mv.kind == 3) mirror.erase(dstKey); else mirror[dstKey] = mv;
+        }
+
+        void PrintEmitter::fusionMirrorApplyVar(FusionMirrorMap& mirror, int vi) {
+            if (vi < 0 || vi >= (int)em_.pf->variables.size()) return;
+            const VarStmt& vs = em_.pf->variables[(size_t)vi];
+            const auto dk = dstOfVar(vs, em_.fileId);
+            if (!dk.first || dk.second.empty()) return;
+            const std::string dstKey = em_.stripCopySuffix(dk.second);
+            FusionMirror mv;
+            if (vs.valueKind == VarValueKind::BasicLit && vs.basicKind == BasicKind::String)
+                mv = {1, vs.textValue + "\n"};
+            else if (vs.valueKind == VarValueKind::BasicLit && vs.basicKind == BasicKind::Int)
+                mv = {2, vs.intText + "\n"};
+            else if (vs.valueKind == VarValueKind::Expr)
+                mv = fusionMirrorRhs(mirror, vs.exprIndex);
+            if (mv.kind == 3) mirror.erase(dstKey); else mirror[dstKey] = mv;
+        }
+
+        void PrintEmitter::classifyFusionItem(const Stmt& s, const FusionMirrorMap& mirror, FusionItem& it) {
+            // payload 分类与 printFusionRunSteps 的 overlay 同口径：转发登记/发射期镜像/字面量直调三处，
+            // 均不合即崩溃桩（禁静默降级）。
+            const Expr& pe = em_.pf->exprs[(size_t)s.expr];
+            if (pe.kind == ExprKind::Literal && pe.basicKind == BasicKind::String) {
+                it.isText = true;
+                it.bytes = pe.textValue + "\n";
+            } else if (pe.kind == ExprKind::Name) {
+                const std::string ptr = ValueEmitter(em_).addrOfName(pe);
+                const std::string key = em_.stripCopySuffix(ptr.substr(1));
+                bool classified = false;
+                const auto fit = em_.ssaForwardBySym.find(key);
+                if (fit != em_.ssaForwardBySym.end()) {
+                    const TVal& fv = fit->second;
+                    if ((fv.ty == "i32" || fv.ty == "i64") && fv.modBound >= 1 && fv.modBound <= 100000000 &&
+                        parseTypeName(em_.singleTypeOf(s.expr)).kind == TKind::Int) {
+                        computeSmallDecimal(fv.v, fv.ty, fv.modBound, it.word, it.lenNum, it.storeTy);
+                    it.worstDigits = exactDigitsOfBound(fv.modBound);
+                        classified = true;
+                    } else if (fv.litTextKnown && fv.lenVal == std::to_string(fv.litText.size())) {
+                        it.isText = true;
+                        it.bytes = fv.litText + "\n";
+                        classified = true;
+                    } else if ((fv.ty == "i32" || fv.ty == "i64") && !fv.v.empty() && fv.v[0] != '%') {
+                        it.isText = true;
+                        it.bytes = fv.v + "\n";  // 转发整数字面量（立即数文本直打）
+                        classified = true;
+                    }
+                }
+                if (!classified) {
+                    const auto mit = mirror.find(key);
+                    if (mit != mirror.end()) {
+                        it.isText = true;
+                        it.bytes = mit->second.bytes;
+                        classified = true;
+                    }
+                }
+                if (!classified) em_.dynGone<void>("slowpath-printfusion-classify");  // 分类与发射状态不符：崩溃桩禁静默降级
+            } else {  // random 字面量界直调：求值取界事实（与 emitPrintSingleInt 表达式路同口径）
+                TVal tv = ValueEmitter(em_).emitValueT(s.expr);
+                computeSmallDecimal(tv.v, tv.ty, tv.modBound, it.word, it.lenNum, it.storeTy);
+                it.worstDigits = exactDigitsOfBound(tv.modBound);
+            }
+        }
+
+
+    }  // namespace detail
+}  // namespace rp::cli
