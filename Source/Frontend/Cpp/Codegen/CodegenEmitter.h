@@ -279,38 +279,20 @@ namespace rp::cli {
             // 原生字符串运算消费新产临时值后释放其缓冲：原生临时（kind 恒 1）直减，
             // 已删旧路径临时（freshStr 登记）按运行时 kind==1 条件递减——
             // 拷贝完成后所有权不滞留，否则循环内每轮泄漏一份（030 篇值语义即时释放）。
-            void clearLoopCarriedFacts(int begin, int end);
             // 循环写集扫描（clearLoopCarriedFacts 与 emitWhile 直传失效共用）：返回被写格 ptr 集，blanket=不可判形态（调用/解构/未知目标）
-            std::unordered_set<std::string> loopWrittenPtrs(int begin, int end, int& mode);  // mode: 0 精确写集 / 1 含调用（调用只可写全局格与实参格）/ 2 硬整批（目标不可分辨）
             // 布尔表达式化简器（&&/||、!、布尔比较共用，实现在 CodegenEmit.cpp）：
             // 字面量恒等/湮灭、纯表达式重复/互补消除、与字面量布尔比较、双重否定。
             // 按短路求值义务保留或跳过操作数发射，不改变求值次数与快照事实。
             // ---- 调用原生层：单类型签名走原生参数/输出传递，其余回退动态 ABI ----
             // 函数值实参求值（FuncAddrAnalyzer 定案后）：目标参数常量化时不传地址（零值）；
             // 存储形态时构造 tag+跳转地址（直指函数用其地址，来源槽存储形态读格、常量形态用其目标）。
-            void emitVarStmtByIndex(int vi);
-            std::string varStmtValue(const VarStmt& st);
-            void storeVarInit(const VarStmt& st, int vi, const std::string& ptr);
-            bool storeVarInitRefRep(const VarStmt& st, int vi, const std::string& ptr);
-            bool storeVarInitSsaForward(const VarStmt& st, int vi, const std::string& skey);
-            bool storeVarInitRegTag(const VarStmt& st, int vi, const std::string& skey);
-            bool storeVarInitAddrBind(const VarStmt& st, const std::string& ptr);
-            void emitVarStmtImportBind(const VarStmt& st, int vi);
-            void emitVarStmtPrivate(const VarStmt& st, int vi);
-            void copyInShadows(const Stmt& s);
             std::string binopCall(int code, const std::string& a, const std::string& b, int mode = 0);
             void kindsConstAdmitFinal(const ConstCellScan& st);  // 终值准入：顺序终值入常量格
             void kindsConstAdmitForward(const ConstCellScan& st);  // SSA 直传准入
             void kindsConstBadScan(ConstCellScan& st);  // 阶段一：全局键收集与 bad 污染标记
             void kindsConstRegTag();  // 寄存器 tag 变量准入
             CellInfo sigInfoOf(const long long key, bool output, int pi);
-            void emitStmtRange(int b, int e, bool tail = false);
-            void emitStmt(const Stmt& s);
             // PrintStmt 分段拦截（原 emitStmt 内联段，返回 true=已发射；定义见 CodegenStmtPrint*.cpp）
-            void emitDestructure(const Stmt& s);
-            void emitIf(const Stmt& s);
-            void emitWhile(const Stmt& s);
-            void emitSwitch(const Stmt& s);
         };
     }  // namespace detail
 }  // namespace rp::cli

@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "StmtEmitter.h"
 #include "ValueEmitter.h"
 #include "PrintEmitter.h"
 #include "CodegenKindsInternal.h"
@@ -227,13 +228,13 @@ namespace rp::cli {
                 if (act.type == 1) {
                     // 语句间简单赋值：按原序发出（登记转发态供后续 payload 读取）
                     const Stmt& s = em_.pf->stmts[(size_t)act.idx];
-                    if (s.kind == StmtKind::VarDeclStmt && s.varIndex >= 0) em_.emitVarStmtByIndex(s.varIndex);
-                    else em_.emitStmt(s);
+                    if (s.kind == StmtKind::VarDeclStmt && s.varIndex >= 0) StmtEmitter(em_).emitVarStmtByIndex(s.varIndex);
+                    else StmtEmitter(em_).emitStmt(s);
                     fusionMirrorApplyStmt(mirror, s);
                     continue;
                 }
                 if (act.type == 2) {
-                    em_.emitVarStmtByIndex(act.idx);
+                    StmtEmitter(em_).emitVarStmtByIndex(act.idx);
                     fusionMirrorApplyVar(mirror, act.idx);
                     continue;
                 }

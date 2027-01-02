@@ -16,6 +16,7 @@
 
 #include "ModuleInternal.h"
 #include "CodegenEmitter.h"
+#include "StmtEmitter.h"
 #include "ValueEmitter.h"
 #include "CallEmitter.h"
 #include "PrintEmitter.h"
@@ -386,7 +387,7 @@ namespace rp::cli {
                 em.ir += em.symOf(pf.fileId, fi);
                 em.ir += "(" + sig + ") {\nentry:\n";
                 beginFunc(em, fi, &fn);
-                if (fn.bodyBegin >= 0) em.emitStmtRange(fn.bodyBegin, fn.bodyEnd, true);
+                if (fn.bodyBegin >= 0) StmtEmitter(em).emitStmtRange(fn.bodyBegin, fn.bodyEnd, true);
                 else emitLegacyBody(em, system, pf, fi, callsByFunc, varsByFunc, coveredVars, coveredCalls);
                 if (!em.retLabel.empty()) {
                     em.line("br label %" + em.retLabel);
@@ -484,10 +485,10 @@ namespace rp::cli {
                                 continue;
                             }
                         }
-                        em.emitStmt(pf.stmts[(size_t)ev.idx]);
+                        StmtEmitter(em).emitStmt(pf.stmts[(size_t)ev.idx]);
                     }
                     else if (ev.kind == 1) emitLegacyCall(em, system, pf.calls[(size_t)ev.idx]);
-                    else em.emitVarStmtByIndex(ev.idx);
+                    else StmtEmitter(em).emitVarStmtByIndex(ev.idx);
                 }
                 em.inTopInit = false;
                 em.flushOutPending(true);  // rpInit 收尾确定点：待落位已知文本池直写（跳过缓冲搬运），其后即全缓冲尾刷

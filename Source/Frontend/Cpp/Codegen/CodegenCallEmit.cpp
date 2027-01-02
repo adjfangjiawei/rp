@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "StmtEmitter.h"
 #include "ValueEmitter.h"
 #include "CallEmitter.h"
 #include "StoreEmitter.h"
@@ -661,16 +662,16 @@ namespace rp::cli {
             return em_.dynGone<std::string>("packToDyn");
         }
 
-        void Emitter::copyInShadows(const Stmt& s) {
+        void StmtEmitter::copyInShadows(const Stmt& s) {
             for (const InitShadowInfo& info : s.initShadows) {
-                if (info.shadowRec < 0 || info.shadowRec >= (int)pf->variables.size()) continue;
-                const std::string dst = slotAt(pf->variables[(size_t)info.shadowRec].slot);
-                std::string v = noneVal();
-                if (isLocalish(info.outerKind)) v = dynGone<std::string>("loadFrom");
+                if (info.shadowRec < 0 || info.shadowRec >= (int)em_.pf->variables.size()) continue;
+                const std::string dst = em_.slotAt(em_.pf->variables[(size_t)info.shadowRec].slot);
+                std::string v = em_.noneVal();
+                if (isLocalish(info.outerKind)) v = em_.dynGone<std::string>("loadFrom");
                 else if (info.outerKind == VarBinding::BlockGlobal || info.outerKind == VarBinding::TrueGlobal)
-                    v = dynGone<std::string>("loadFrom");
-                StoreEmitter(*this).storeTo(dst, v);
-                if (StoreEmitter(*this).infoForPtr(dst).native()) detachFreshForCellLoad(v);
+                    v = em_.dynGone<std::string>("loadFrom");
+                StoreEmitter(em_).storeTo(dst, v);
+                if (StoreEmitter(em_).infoForPtr(dst).native()) em_.detachFreshForCellLoad(v);
             }
         }
 

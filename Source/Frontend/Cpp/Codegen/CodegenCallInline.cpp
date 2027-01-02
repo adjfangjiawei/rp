@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "StmtEmitter.h"
 #include "ValueEmitter.h"
 #include "CallEmitter.h"
 #include "FlatPieces.h"
@@ -170,7 +171,7 @@ namespace rp::cli {
             }
             for (int si = fn.bodyBegin; si < fn.bodyEnd && si < (int)em_.stmtDone.size(); ++si)
                 em_.stmtDone[(size_t)si] = 0;
-            em_.emitStmtRange(fn.bodyBegin, fn.bodyEnd);
+            StmtEmitter(em_).emitStmtRange(fn.bodyBegin, fn.bodyEnd);
             em_.line("br label %" + endLabel);
             em_.block(endLabel);
             em_.inlineStack.pop_back();
