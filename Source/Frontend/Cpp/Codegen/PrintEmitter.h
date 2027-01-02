@@ -44,8 +44,8 @@ namespace rp::cli {
             void emitDecimalPacked(const std::string& iv, const std::string& wty, const std::string& Lexit, bool withNewline);
             void emitDecimalSmall(const std::string& iv, const std::string& wty, long long bound, const std::string& Lexit, bool withNewline);
             void emitDecimalSmallSigned(const std::string& iv, const std::string& wty, long long absBound, const std::string& Lexit, bool withNewline);  // 有符号窄界直打：|v|<=absBound<=99999999，绝对值拆位+负号覆盖位
-            void computeSmallDecimal(const std::string& iv0, const std::string& wty, long long bound, std::string& wordOut, std::string& lenNumOut, std::string& storeTyOut);  // 小整数拆位计算段（两/四位数打包+位数）
-            void computeSmallDecimal2(const std::string& uv, std::string& word, std::string& lenNum);  // bound<=100 两位数档（storeTy 由分派填 i16）
+            void computeSmallDecimal(const std::string& iv0, const std::string& wty, long long bound, std::string& wordOut, std::string& lenNumOut, std::string& storeTyOut, bool cleanTwo = false);  // 小整数拆位计算段（两/四位数打包+位数）；cleanTwo=融合专用洁净两位数包
+            void computeSmallDecimal2(const std::string& uv, std::string& word, std::string& lenNum, bool cleanTwo);  // bound<=100 两位数档（storeTy 由分派填 i16）
             void computeSmallDecimal45(const std::string& uv, long long bound, std::string& word, std::string& lenNum, std::string& storeTy);  // bound<=100000 四/五位数档
             void computeSmallDecimal8(const std::string& uv, long long bound, std::string& word, std::string& lenNum, std::string& storeTy);  // bound<=100000000 八位数档
             std::string packFourDigits(const std::string& x);  // 四位数字零填充打包（低字节=首位数字，≤8 位档与四/五位档共用）

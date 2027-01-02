@@ -157,6 +157,8 @@ namespace rp::cli {
             std::string sd;
             std::string hashBase;  // 哈希步加数：与状态步同源前态——两常数在哈希侧编译期合并为一步（kMix）
             const long long kMix = (long long)((unsigned long long)(-7046029288634856825LL) + (unsigned long long)(-6884282663029611473LL));
+            std::string s1;
+            bool hashDone = false;  // 线程化路自发 s1（哈希链接力），统一发射跳过
             if (em_.rngOnce) {
                 // 无状态播种：全文件唯一 random 调用点且顶层直线恰执行一次（Codegen.cpp scanRngOnce），
                 // .rp.rng 本模块无后续读者——种子直取寄存器，load/icmp/select/store 全省、全局随修剪消失；
@@ -166,24 +168,22 @@ namespace rp::cli {
                 hashBase = baseS;
                 sd = baseS;
             } else if (em_.rngThread) {
-                // 线程化（scanRngThread：全部位点顶层直线恰各一次）：状态 SSA 接力——首位点 rdtsc 播种，
-                // 其后位点复用上一位点的状态寄存器（同一步常数、同状态语义），无 load/store、无重复 rdtsc，
-                // @.rp.rng 无发射点引用（随按需裁剪消失）。哈希步自前态直加合并常数、与状态步并行，
-                // 状态加法仅在仍有后续位点时发出（最后位点状态无人读取，省一条加法）
+                // 线程化（scanRngThread：全部位点顶层直线恰各一次）：哈希输入 SSA 接力——首位点 rdtsc 播种后
+                // s1=种子+kMix，其后位点 s1=上一位点 s1+步常数（与旧状态接力逐位点恒等：状态每步+S、哈希为状态+kMix，
+                // 故哈希输入链亦每步+S），每位点只发一条哈希加法、无 load/store、无重复 rdtsc，
+                // @.rp.rng 无发射点引用（随按需裁剪消失）；非最后位点才把 s1 登记为接力值
                 if (em_.rngThreadState.empty()) {
                     const std::string baseS = em_.fresh();
                     em_.line(baseS + " = call i64 @llvm.readcyclecounter()");
-                    hashBase = baseS;
+                    s1 = em_.fresh();
+                    em_.line(s1 + " = add i64 " + baseS + ", " + std::to_string(kMix));  // 首位点合并哈希步（同下方统一发射口径）
                 } else {
-                    hashBase = em_.rngThreadState;
+                    s1 = em_.fresh();
+                    em_.line(s1 + " = add i64 " + em_.rngThreadState + ", -7046029288634856825");  // splitmix 步常数加在哈希链上（无 nsw：全域加法防毒化）
                 }
-                if (em_.rngThreadRemain > 1) {
-                    sd = em_.fresh();
-                    em_.line(sd + " = add i64 " + hashBase + ", -7046029288634856825");  // splitmix 步常数（同状态语义）
-                    em_.rngThreadState = sd;
-                } else {
-                    sd = hashBase;
-                }
+                hashDone = true;
+                sd = s1;
+                if (em_.rngThreadRemain > 1) em_.rngThreadState = s1;
                 if (em_.rngThreadRemain > 0) --em_.rngThreadRemain;
             } else {
                 const std::string oldS = em_.fresh();
@@ -199,8 +199,10 @@ namespace rp::cli {
                 em_.line(sd + " = add i64 " + hashBase + ", -7046029288634856825");  // 0x9E3779B97F4A7C15（splitmix 步常数；无 nsw：全域加法防毒化）
                 em_.line("store i64 " + sd + ", ptr @.rp.rng, align 8");
             }
-            const std::string s1 = em_.fresh();
-            em_.line(s1 + " = add i64 " + hashBase + ", " + std::to_string(kMix));  // 0x9E3779B97F4A7C15+0xA0761D6478BD642F（编译期合并；无 nsw：全域加法防毒化）
+            if (!hashDone) {
+                s1 = em_.fresh();
+                em_.line(s1 + " = add i64 " + hashBase + ", " + std::to_string(kMix));  // 0x9E3779B97F4A7C15+0xA0761D6478BD642F（编译期合并；无 nsw：全域加法防毒化）
+            }
             const std::string e1 = em_.fresh();
             em_.line(e1 + " = zext i64 " + s1 + " to i128");
             const std::string pr = em_.fresh();

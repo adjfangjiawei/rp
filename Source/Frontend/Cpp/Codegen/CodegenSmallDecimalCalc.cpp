@@ -16,7 +16,7 @@ namespace rp::cli {
     namespace detail {
 
         void PrintEmitter::computeSmallDecimal(const std::string& iv0, const std::string& wty, long long bound,
-                                          std::string& wordOut, std::string& lenNumOut, std::string& storeTyOut) {
+                                          std::string& wordOut, std::string& lenNumOut, std::string& storeTyOut, bool cleanTwo) {
             // 小整数拆位计算段（emitDecimalSmall 与连续 print 融合送货共用）：值域 0<=v<bound<=100000000 由调用方
             // modBound 事实保证；bound<=100 两位数、<=10000 四位数、<=100000 五位数（万位+零填充四位数）、
             // 余八位数（高低双四位数零填充打包 + icmp 树定长，零查表）。
@@ -24,9 +24,15 @@ namespace rp::cli {
             std::string uv = iv0;
             if (wty == "i32") { uv = em_.fresh(); em_.line(uv + " = zext i32 " + iv0 + " to i64"); }
             std::string lenNum, word, storeTy;
-            if (bound <= 100) {
-                computeSmallDecimal2(uv, word, lenNum);
-                storeTy = "i16";  // 一位数时第二字节落游标外（零字节），后续输出/换行覆盖
+            if (bound <= 10) {
+                // 一位数档：v<bound<=10 恒一位，word=uv+48 仅低字节（高字节恒零），len 恒 1 以立即数表示
+                word = em_.fresh();
+                em_.line(word + " = add nsw i64 " + uv + ", 48");
+                lenNum = "1";
+                storeTy = "i16";
+            } else if (bound <= 100) {
+                computeSmallDecimal2(uv, word, lenNum, cleanTwo);
+                storeTy = "i16";  // 一位数时第二字节落游标外，后续输出/换行覆盖
             } else if (bound <= 100000) {
                 computeSmallDecimal45(uv, bound, word, lenNum, storeTy);
             } else {
@@ -68,7 +74,7 @@ namespace rp::cli {
             return p3v;
         }
 
-        void PrintEmitter::computeSmallDecimal2(const std::string& uv, std::string& word, std::string& lenNum) {
+        void PrintEmitter::computeSmallDecimal2(const std::string& uv, std::string& word, std::string& lenNum, bool cleanTwo) {
             // bound<=100 两位数档：商/个位直拼，短值首字节回退个位、长度 1
             const std::string q1 = em_.fresh(), tens = em_.fresh(), t10 = em_.fresh(), ones = em_.fresh();
             const std::string hc1 = em_.fresh(), hc0 = em_.fresh(), hc0s = em_.fresh(), is2 = em_.fresh(), fc = em_.fresh(), z2 = em_.fresh(), ln1 = em_.fresh();
@@ -79,10 +85,17 @@ namespace rp::cli {
             em_.line(hc1 + " = add nsw i64 " + tens + ", 48");
             em_.line(hc0 + " = add nsw i64 " + ones + ", 48");
             em_.line(is2 + " = icmp ne i64 " + tens + ", 0");
-            em_.line(fc + " = select i1 " + is2 + ", i64 " + hc1 + ", i64 " + hc0);  // 一位数时首字节是个数字符
             em_.line(hc0s + " = shl i64 " + hc0 + ", 8");
-            word = em_.fresh();
-            em_.line(word + " = or i64 " + fc + ", " + hc0s);
+            if (cleanTwo) {
+                // 融合送货专用洁净包：两位数时 hc1|hc0s；一位数时取个位数单字节（高字节恒零），换行可直接或进包尾字节（构包仍三条）
+                em_.line(fc + " = or i64 " + hc1 + ", " + hc0s);
+                word = em_.fresh();
+                em_.line(word + " = select i1 " + is2 + ", i64 " + fc + ", i64 " + hc0);
+            } else {
+                em_.line(fc + " = select i1 " + is2 + ", i64 " + hc1 + ", i64 " + hc0);  // 一位数时首字节是个数字符
+                word = em_.fresh();
+                em_.line(word + " = or i64 " + fc + ", " + hc0s);
+            }
             em_.line(z2 + " = zext i1 " + is2 + " to i64");
             em_.line(ln1 + " = add nsw i64 " + z2 + ", 1");
             lenNum = ln1;
@@ -184,7 +197,7 @@ namespace rp::cli {
             // 值域已知非负小整数直打（调用方以 modBound 事实保证 0<=v<bound<=100000000）：拆位计算见 computeSmallDecimal，
             // 本函数只做一次边界判定送货（缓冲协议与 emitDecimalPacked 同口径，慢路先 outflush 再直存）。
             std::string word, lenNum, storeTy;
-            computeSmallDecimal(iv0, wty, bound, word, lenNum, storeTy);
+            computeSmallDecimal(iv0, wty, bound, word, lenNum, storeTy, true);  // cleanTwo：两位数档洁净包供扩宽融合
             std::string lenTot = lenNum;
             if (withNewline) {
                 lenTot = em_.fresh();
@@ -227,15 +240,24 @@ namespace rp::cli {
                 return gp;
             };
             if (withNewline && storeTy == "i16" && bound <= 10) {
-                // 一位数档掩码融合换行（bound<=10 时 len 恒 1；word 高字节为重复个位数，掩码清零后置换行字节，i16 一次写两字节）。
+                // 一位数档融合换行（bound<=10 时 len 恒 1、word=uv+48 仅低字节，高字节恒零，直接或入换行字节，i16 一次写两字节）。
                 // 容量：两条送货路守卫均含 lenTot+8B 过冲余量，i16 存储终点不超 base+lenTot+8。
-                const std::string masked = em_.fresh();
-                em_.line(masked + " = and i64 " + word + ", 255");
                 const std::string withNl = em_.fresh();
-                em_.line(withNl + " = or i64 " + masked + ", 2560");
+                em_.line(withNl + " = or i64 " + word + ", 2560");
                 const std::string tw16 = em_.fresh();
                 em_.line(tw16 + " = trunc i64 " + withNl + " to i16");
                 em_.line("store i16 " + tw16 + ", ptr " + gepAtS(base) + ", align 1");
+            } else if (withNewline && storeTy == "i16" && bound <= 100) {
+                // 两位数档扩宽融合（洁净包高位恒零）：换行左移 len*8 并入 word，扩宽 i32 一次写三字节；容量同上守卫 lenTot+8 覆盖
+                const std::string shW = em_.fresh();
+                em_.line(shW + " = shl i64 " + lenNum + ", 3");
+                const std::string nlW = em_.fresh();
+                em_.line(nlW + " = shl i64 10, " + shW);
+                const std::string withNlW = em_.fresh();
+                em_.line(withNlW + " = or i64 " + word + ", " + nlW);
+                const std::string tw32W = em_.fresh();
+                em_.line(tw32W + " = trunc i64 " + withNlW + " to i32");
+                em_.line("store i32 " + tw32W + ", ptr " + gepAtS(base) + ", align 1");
             } else {
                 const std::string tw = (storeTy == "i64") ? word : em_.fresh();
                 if (tw != word) em_.line(tw + " = trunc i64 " + word + " to " + storeTy);
@@ -273,7 +295,7 @@ namespace rp::cli {
             em_.line(absV + " = select i1 " + isNegC + ", i64 " + negV + ", i64 " + iv);
             em_.line(signVal + " = zext i1 " + isNegC + " to i64");
             std::string word, lenNum, storeTy;
-            computeSmallDecimal(absV, "i64", absBound + 1, word, lenNum, storeTy);
+            computeSmallDecimal(absV, "i64", absBound + 1, word, lenNum, storeTy, true);  // cleanTwo 同上
             const std::string lenDig = em_.fresh();
             em_.line(lenDig + " = add nsw i64 " + lenNum + ", " + signVal);
             std::string lenTot = lenDig;
@@ -321,18 +343,17 @@ namespace rp::cli {
             const std::string dpos = em_.fresh();
             em_.line(dpos + " = add nsw i64 " + base + ", " + signVal);
             // 换行前向融合（同融合送货有符号项口径）：相对数字包起点左移 len*8 并入 word 一次定宽存储；
-            // i16 档仅一位数掩码融合、i32 四位数档扩宽 i64。容量由上方两条守卫路的 lenTot(+sign)+8B 余量覆盖
+            // i16 档仅一位数融合（word 高字节恒零）、i32 四位数档扩宽 i64。容量由上方两条守卫路的 lenTot(+sign)+8B 余量覆盖
             //（存储终点 base+sign+宽 <= base+lenTot+8：len>=1 且宽<=8），符号游标界 symWorstS 已含负号位。
             const long long worstDigS = exactDigitsOfBound(absBound + 1);
             const long long sW = (storeTy == "i64") ? (worstDigS < 8 ? 8 : 0)  // 八位数档数字包已满 8B，换行无处安放（位移将达 64），不融合
                                  : (storeTy == "i32") ? (worstDigS == 4 ? 8 : 4)
+                                 : (storeTy == "i16" && worstDigS == 2) ? 4  // 两位数档洁净包高位恒零，扩宽 i32 并入
                                  : (storeTy == "i16" && worstDigS == 1) ? 2 : 0;
             const bool fuseNlS = withNewline && sW > 0;
             if (fuseNlS && sW == 2) {
-                const std::string masked = em_.fresh();
-                em_.line(masked + " = and i64 " + word + ", 255");
                 const std::string withNl = em_.fresh();
-                em_.line(withNl + " = or i64 " + masked + ", 2560");
+                em_.line(withNl + " = or i64 " + word + ", 2560");
                 const std::string tw16 = em_.fresh();
                 em_.line(tw16 + " = trunc i64 " + withNl + " to i16");
                 em_.line("store i16 " + tw16 + ", ptr " + gepAtS(dpos) + ", align 1");

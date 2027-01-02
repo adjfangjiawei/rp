@@ -21,22 +21,23 @@ entry:
   %t16 = add nsw i64 %t13, 48
   %t17 = add nsw i64 %t15, 48
   %t19 = icmp ne i64 %t13, 0
-  %t20 = select i1 %t19, i64 %t16, i64 %t17
   %t18 = shl i64 %t17, 8
-  %t23 = or i64 %t20, %t18
+  %t20 = or i64 %t16, %t18
+  %t23 = select i1 %t19, i64 %t20, i64 %t17
   %t21 = zext i1 %t19 to i64
   %t22 = add nsw i64 %t21, 1
-  %t26 = trunc i64 %t23 to i16
-  %t27 = getelementptr inbounds [32 x i8], ptr %t25, i64 0, i64 0
-  store i16 %t26, ptr %t27, align 1
-  %t28 = add nsw i64 %t22, 1
-  %t29 = getelementptr inbounds [32 x i8], ptr %t25, i64 0, i64 %t22
-  store i8 10, ptr %t29
-  %t30 = getelementptr inbounds [32 x i8], ptr %t25, i64 0, i64 %t28
-  store i128 3229552879326286277040170344, ptr %t30, align 1
-  %t31 = add nsw i64 %t28, 12
-  %t32 = getelementptr inbounds [32 x i8], ptr %t25, i64 0, i64 0
-  %t33 = call i64 asm sideeffect "syscall", "={rax},0,{rdi},{rsi},{rdx},~{rcx},~{r11},~{memory}"(i64 1, i64 1, ptr %t32, i64 %t31)
+  %t26 = shl i64 %t22, 3
+  %t27 = shl i64 10, %t26
+  %t28 = or i64 %t23, %t27
+  %t29 = trunc i64 %t28 to i32
+  %t30 = getelementptr inbounds [32 x i8], ptr %t25, i64 0, i64 0
+  store i32 %t29, ptr %t30, align 1
+  %t31 = add nsw i64 %t22, 1
+  %t32 = getelementptr inbounds [32 x i8], ptr %t25, i64 0, i64 %t31
+  store i128 3229552879326286277040170344, ptr %t32, align 1
+  %t33 = add nsw i64 %t31, 12
+  %t34 = getelementptr inbounds [32 x i8], ptr %t25, i64 0, i64 0
+  %t35 = call i64 asm sideeffect "syscall", "={rax},0,{rdi},{rsi},{rdx},~{rcx},~{r11},~{memory}"(i64 1, i64 1, ptr %t34, i64 %t33)
   %__exit60 = call i64 asm sideeffect "syscall", "={rax},0,{rdi},~{rcx},~{r11}"(i64 60, i64 0)
   unreachable
 }

@@ -382,7 +382,7 @@ namespace rp::cli {
                     const TVal& fv = fit->second;
                     if ((fv.ty == "i32" || fv.ty == "i64") && fv.modBound >= 1 && fv.modBound <= 100000000 &&
                         parseTypeName(em_.singleTypeOf(s.expr)).kind == TKind::Int) {
-                        computeSmallDecimal(fv.v, fv.ty, fv.modBound, it.word, it.lenNum, it.storeTy);
+                        computeSmallDecimal(fv.v, fv.ty, fv.modBound, it.word, it.lenNum, it.storeTy, true);  // cleanTwo：融合洁净包（尾换行扩宽并入）
                     it.worstDigits = exactDigitsOfBound(fv.modBound);
                         classified = true;
                     } else if ((fv.ty == "i32" || fv.ty == "i64") && !fv.v.empty() && fv.v[0] == '%' &&
@@ -396,7 +396,7 @@ namespace rp::cli {
                         em_.line(isn + " = icmp slt i64 " + ivv + ", 0");
                         em_.line(av0 + " = select i1 " + isn + ", i64 " + nv0 + ", i64 " + ivv);
                         em_.line(sgn + " = zext i1 " + isn + " to i64");
-                        computeSmallDecimal(av0, "i64", fv.absBound + 1, it.word, it.lenNum, it.storeTy);
+                        computeSmallDecimal(av0, "i64", fv.absBound + 1, it.word, it.lenNum, it.storeTy, true);
                         it.worstDigits = exactDigitsOfBound(fv.absBound + 1);
                         it.isSigned = true;
                         it.signVal = sgn;
@@ -433,7 +433,7 @@ namespace rp::cli {
                 if (!classified) em_.dynGone<void>("slowpath-printfusion-classify");  // 分类与发射状态不符：崩溃桩禁静默降级
             } else {  // random 字面量界直调：求值取界事实（与 emitPrintSingleInt 表达式路同口径）
                 TVal tv = ValueEmitter(em_).emitValueT(s.expr);
-                computeSmallDecimal(tv.v, tv.ty, tv.modBound, it.word, it.lenNum, it.storeTy);
+                computeSmallDecimal(tv.v, tv.ty, tv.modBound, it.word, it.lenNum, it.storeTy, true);
                 it.worstDigits = exactDigitsOfBound(tv.modBound);
             }
         }

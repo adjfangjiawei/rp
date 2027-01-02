@@ -168,19 +168,18 @@ namespace rp::cli {
                     em_.line("store i8 45, ptr " + gepAtF(pos));
                     const std::string dpos = addPos(pos, it.signVal);
                     // 换行前向融合（有符号项）：换行相对数字包起点（dpos）左移 len*8 并入 word 一次定宽存储
-                    //（负号位在包外单独落位，位移不含 signVal）。i16 档仅一位数掩码融合（同尾换行口径）、
+                    // （负号位在包外单独落位，位移不含 signVal）。i16 档仅一位数融合（word 高字节恒零，同尾换行口径）、
                     // i32 四位数档扩宽 i64。准入：动态模式由全段总量守卫覆盖过冲；静态/栈模式复核
                     // worstSoFar+负号位+存储宽<=容量，不足走原数字+单独换行存储。
                     const long long capS = useStack ? stackCapVal : (entryStaticVal >= 0 ? 65536 - entryStaticVal : -1);
                     const long long sW = (it.storeTy == "i64") ? (it.worstDigits < 8 ? 8 : 0)  // 八位数档数字包已满 8B，换行无处安放（位移将达 64），不融合
                                          : (it.storeTy == "i32") ? (it.worstDigits == 4 ? 8 : 4)
+                                         : (it.storeTy == "i16" && it.worstDigits == 2) ? 4  // 两位数档洁净包高位恒零，扩宽 i32 并入
                                          : (it.storeTy == "i16" && it.worstDigits == 1) ? 2 : 0;
                     const bool fuseNlS = sW > 0 && (capS < 0 || worstSoFar + 1 + sW <= capS);
                     if (fuseNlS && sW == 2) {
-                        const std::string masked = em_.fresh();
-                        em_.line(masked + " = and i64 " + it.word + ", 255");
                         const std::string withNl = em_.fresh();
-                        em_.line(withNl + " = or i64 " + masked + ", 2560");
+                        em_.line(withNl + " = or i64 " + it.word + ", 2560");
                         const std::string tw16 = em_.fresh();
                         em_.line(tw16 + " = trunc i64 " + withNl + " to i16");
                         em_.line("store i16 " + tw16 + ", ptr " + gepAtF(dpos) + ", align 1");
@@ -204,7 +203,9 @@ namespace rp::cli {
                         em_.line("store " + it.storeTy + " " + tw + ", ptr " + gepAtF(dpos) + ", align 1");
                         em_.line("store i8 10, ptr " + gepAtF(addPos(dpos, it.lenNum)));
                     }
-                    pos = addPos(addPos(dpos, it.lenNum), "1");  // dpos 已含负号位移，推进只剩位数+换行（勿再叠加 signVal）
+                    long long lvS = 0;
+                    if (litNumOf(it.lenNum, lvS)) pos = addPos(dpos, std::to_string(lvS + 1));
+                    else pos = addPos(addPos(dpos, it.lenNum), "1");  // dpos 已含负号位移，推进只剩位数+换行（勿再叠加 signVal）
                     worstSoFar += it.worstDigits + 2;
                 } else {
                     // 换行+后随文本融合：本项换行与下一文本项拼成后缀常量，左移 len*8 后与数字包 OR，
@@ -325,21 +326,20 @@ namespace rp::cli {
                         // 与数字一次定宽存储（i64 档同宽不增落点，i32 档仅 worstDigits<4 时换行仍在 i32 内、
                         // worstDigits==4 时扩宽 i64 存储使换行落第 5 字节，容量仍由下方 capTail 复核）。
                         // 准入：基址已知（栈/静态）且 physical 宽度在已证明容量内；数字 word 在入选档位
-                        // 高位字节为零（零填充打包/右移补零），相或不污染。八位数档不入；两位档仅一位数
-                        // （worstDigits==1，len 恒 1）掩码融合（高字节为重复个位数，须先清零再置换行字节）。
+                        // 高位字节为零（零填充打包/右移补零；两位档为融合洁净包，一位数时高字节恒零），
+                        // 相或不污染。八位数档不入；i16 两位数档扩宽 i32（容量由 tailW 复核）。
                         bool tailNl = false;
                         const long long capTail = useStack ? stackCapVal : (entryStaticVal >= 0 ? 65536 - entryStaticVal : 0);
                         const long long tailW = (it.storeTy == "i64" && it.worstDigits < 8) ? 8
                                                 : (it.storeTy == "i32" && it.worstDigits < 4) ? 4
                                                 : (it.storeTy == "i32" && it.worstDigits == 4) ? 8  // i32 四位数档：换行落第 5 字节，扩宽 i64 一次并入
-                                                : (it.storeTy == "i16" && it.worstDigits == 1) ? 2 : 0;  // i16 一位数档：掩码低字节后并入换行（len 恒 1）
+                                                : (it.storeTy == "i16" && it.worstDigits == 2) ? 4  // i16 两位数档：洁净包高位恒零，扩宽 i32 并入换行
+                                                : (it.storeTy == "i16" && it.worstDigits == 1) ? 2 : 0;  // i16 一位数档：并入换行（len 恒 1、word 高字节恒零）
                         if (capTail > 0 && tailW > 0 && worstSoFar + tailW <= capTail) {
                             if (tailW == 2) {
-                                // i16 一位数档掩码融合：word 低字节为个位数、高字节为重复个位数——清零后置换行字节，i16 一次写两字节
-                                const std::string masked = em_.fresh();
-                                em_.line(masked + " = and i64 " + it.word + ", 255");
+                                // i16 一位数档融合：word=uv+48 仅低字节（len 恒 1），直接置换行字节，i16 一次写两字节
                                 const std::string withNl = em_.fresh();
-                                em_.line(withNl + " = or i64 " + masked + ", 2560");
+                                em_.line(withNl + " = or i64 " + it.word + ", 2560");
                                 const std::string tw16 = em_.fresh();
                                 em_.line(tw16 + " = trunc i64 " + withNl + " to i16");
                                 em_.line("store i16 " + tw16 + ", ptr " + gepAtF(pos) + ", align 1");
@@ -358,9 +358,9 @@ namespace rp::cli {
                                     em_.line("store i32 " + tw32 + ", ptr " + gepAtF(pos) + ", align 1");
                                 }
                             }
-                            const std::string one = em_.fresh();
-                            em_.line(one + " = add nsw i64 " + it.lenNum + ", 1");
-                            pos = addPos(pos, one);
+                            long long lvT = 0;
+                            if (litNumOf(it.lenNum, lvT)) pos = addPos(pos, std::to_string(lvT + 1));
+                            else { const std::string one = em_.fresh(); em_.line(one + " = add nsw i64 " + it.lenNum + ", 1"); pos = addPos(pos, one); }
                             worstSoFar += it.worstDigits + 1;
                             tailNl = true;
                         }
@@ -368,10 +368,10 @@ namespace rp::cli {
                             const std::string tw = (it.storeTy == "i64") ? it.word : em_.fresh();
                             if (tw != it.word) em_.line(tw + " = trunc i64 " + it.word + " to " + it.storeTy);
                             em_.line("store " + it.storeTy + " " + tw + ", ptr " + gepAtF(pos) + ", align 1");
-                            const std::string one = em_.fresh();
-                            em_.line(one + " = add nsw i64 " + it.lenNum + ", 1");
                             em_.line("store i8 10, ptr " + gepAtF(addPos(pos, it.lenNum)));
-                            pos = addPos(pos, one);
+                            long long lvN = 0;
+                            if (litNumOf(it.lenNum, lvN)) pos = addPos(pos, std::to_string(lvN + 1));
+                            else { const std::string one = em_.fresh(); em_.line(one + " = add nsw i64 " + it.lenNum + ", 1"); pos = addPos(pos, one); }
                             worstSoFar += it.worstDigits + 1;
                         }
                     }
