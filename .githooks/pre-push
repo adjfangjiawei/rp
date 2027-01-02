@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 推送前自动本地校验：远端 GitHub Actions 已关停（额度有限），改由本地校验把关。
-# 运行 Tests/local_check.sh——用现成 rpc 比对五份封板 IR 与金标准，并运行 golden 核对预期输出（不构建），漂移/不符即拒绝推送。
+# 运行 Tests/local_check.sh——用现成 rpc 比对六份封板 IR 与金标准，并运行 golden 核对预期输出（不构建），漂移/不符即拒绝推送。
 # 一次性启用（本克隆执行一次即可）：git config core.hooksPath .githooks
 set -uo pipefail
 

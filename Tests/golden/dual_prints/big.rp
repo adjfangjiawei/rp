@@ -1,0 +1,11 @@
+x = random(50000) + 100000000
+
+y = x * 3 + 7
+
+print "big1="
+
+print x
+
+print ", big2="
+
+print y

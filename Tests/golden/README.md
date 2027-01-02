@@ -83,11 +83,25 @@
 - `signed_head_prints/check.sh`：校验脚本（口径同 random_prints；运行测试按预期形态校验
   有符号行，不把随机值当作固定字节比对）。
 
+## dual_prints
+
+- `dual_prints/big.rp`：`x=random(50000)+100000000`、`y=x*3+7` 后打印 `big1=`、x、`, big2=`、y
+  ——覆盖精确区间事实（x、y 恒正恒 9 位）驱动的 9~16 位双寄存器档、前端魔数乘法拆 `10^8`、融合跨界后缀精确宽度尾字。
+- `dual_prints/big.golden.ll`：金标准 IR（161 行）。其形态即封板基准：裸 `_start`
+  入口、`[48 x i8]` 栈缓冲（逻辑长 34B，round16 余量 14B 大于双寄存器过冲上限 6B 故不补档），无全局缓冲/游标、无
+  查表、无单独换行/符号字节存储；`10^8` 拆分走 `mul i128` ×12379400392853802749、`lshr 90` 取商再乘减得余数
+  （无 `udiv/urem 100000000`）；x 后缀 `"\n, big2=\n"` 前 7 字节拼入第二字、余 2 字节以 `store i16 2621`
+  精确收尾（无 i64 整写重叠），y 尾换行常数并入第二字，全段六次宽存储一次内联 syscall 写出并 `sys_exit(60)`。
+- `dual_prints/big.expected`：运行测试的预期输出形态（`big1=` 行、x 为 `100000000..100049999`、`, big2=` 行、
+  y 为 `300000007..300149997` 且满足 `y=3x+7`）。
+- `dual_prints/check.sh`：校验脚本（口径同 signed_head_prints；运行测试按预期形态校验两行随机数与恒等关系，
+  不把随机值当作固定字节比对）。
+
 ## 本地校验（推送门）
 
 远端 CI 已关停（Actions 额度有限，push 不再触发任何 workflow），每次推送前必须自动校验：
 
-- `Tests/local_check.sh`：直接用现成 rpc（`Build/bin/rpc`/`build/bin/rpc`，或 `RPC=` 指定）跑五份封板 `check.sh`：逐行比对生成 IR 与金标准，并把每份封板例子完整链接运行、核对预期输出；任一漂移/不符即非零退出（不构建 rpc 本身，不测 golden 之外的程序）。
+- `Tests/local_check.sh`：直接用现成 rpc（`Build/bin/rpc`/`build/bin/rpc`，或 `RPC=` 指定）跑六份封板 `check.sh`：逐行比对生成 IR 与金标准，并把每份封板例子完整链接运行、核对预期输出；任一漂移/不符即非零退出（不构建 rpc 本身，不测 golden 之外的程序）。
 - 启用推送钩子（每克隆一次）：`git config core.hooksPath .githooks`，之后每次 `git push` 自动执行上述校验，失败拒绝推送。
 - 构建由开发者自行控制：先把 rpc 构建好再校验，本地校验不负责编译编译器（默认构建曾导致头文件变动/中断残留近乎整体重编，去除）；找不到现成 rpc 时脚本以 exit 2 中止并提示先构建。
 
