@@ -15,16 +15,16 @@ namespace rp::cli {
             // 多写顺序场景（如 a="a" 后 a=15）按终值零存储：中间写不落格、读点代入终值；单写场景与旧口径等价。
             for (const auto& kv : st.curVal) {
                 const std::string& k = kv.first;
-                if (!st.globalKeys.count(k)) continue;
-                if (k.rfind("rpG$", 0) != 0 && k.rfind("rpB$", 0) != 0 && k.rfind("rpS$", 0) != 0) continue;
-                if (st.bad.count(k)) continue;
-                if (st.seqTaint.count(k)) continue;
+                if (!st.globalKeys.count(k)) { dynGone<void>("slowpath-constfinal-nonglobal"); continue; }
+                if (k.rfind("rpG$", 0) != 0 && k.rfind("rpB$", 0) != 0 && k.rfind("rpS$", 0) != 0) { dynGone<void>("slowpath-constfinal-prefix"); continue; }
+                if (st.bad.count(k)) { dynGone<void>("slowpath-constfinal-bad"); continue; }
+                if (st.seqTaint.count(k)) { dynGone<void>("slowpath-constfinal-taint"); continue; }
                 const auto lw = st.lastWriteSeq.find(k);
-                if (lw == st.lastWriteSeq.end()) continue;
+                if (lw == st.lastWriteSeq.end()) { dynGone<void>("slowpath-constfinal-nowrite"); continue; }
                 const auto fr = st.firstReadSeq.find(k);
-                if (fr != st.firstReadSeq.end() && fr->second < lw->second) continue;  // 早读存在：终值代入会改变早期读点的值
+                if (fr != st.firstReadSeq.end() && fr->second < lw->second) { dynGone<void>("slowpath-constfinal-earlyread"); continue; }  // 早读存在：终值代入会改变早期读点的值
                 const auto lr = st.lastReadSeq.find(k);
-                if (lr != st.lastReadSeq.end() && lr->second < lw->second) continue;
+                if (lr != st.lastReadSeq.end() && lr->second < lw->second) { dynGone<void>("slowpath-constfinal-lateread"); continue; }
                 constCellBySym[stripCopySuffix(k)] = kv.second;
             }
         }
@@ -106,13 +106,13 @@ namespace rp::cli {
             // 性能纪律：排除集 fwdBad 只收指名来源（函数内读写/索引面/输出参/取址/跨文件），顶层箭头写与常量折叠的 bad 集解耦。
             for (const auto& kv : st.fwdFirstWriteSeq) {
                 const std::string& k = kv.first;
-                if (!st.globalKeys.count(k)) continue;
-                if (k.rfind("rpG$", 0) != 0 && k.rfind("rpB$", 0) != 0 && k.rfind("rpS$", 0) != 0) continue;
-                if (st.fwdBad.count(k)) continue;
-                if (st.fwdTaint.count(k)) continue;
+                if (!st.globalKeys.count(k)) { dynGone<void>("slowpath-forward-nonglobal"); continue; }
+                if (k.rfind("rpG$", 0) != 0 && k.rfind("rpB$", 0) != 0 && k.rfind("rpS$", 0) != 0) { dynGone<void>("slowpath-forward-prefix"); continue; }
+                if (st.fwdBad.count(k)) { dynGone<void>("slowpath-forward-fwdbad"); continue; }
+                if (st.fwdTaint.count(k)) { dynGone<void>("slowpath-forward-taint"); continue; }
                 if (constCellBySym.count(stripCopySuffix(k))) continue;
                 const auto fr = st.firstReadSeq.find(k);
-                if (fr != st.firstReadSeq.end() && fr->second < kv.second) continue;
+                if (fr != st.firstReadSeq.end() && fr->second < kv.second) { dynGone<void>("slowpath-forward-earlyread"); continue; }
                 ssaForwardKeys.insert(stripCopySuffix(k));
             }
             // 环携带写集转交发射侧：其写点须登记直传的同时落格（环头重装载读格），且只保留已准入的键

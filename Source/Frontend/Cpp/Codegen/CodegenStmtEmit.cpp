@@ -217,12 +217,12 @@ namespace rp::cli {
             std::unordered_set<int> seen;
             std::vector<int> stack;
             auto noteTarget = [&](int tIdx) {
-                if (tIdx < 0 || tIdx >= (int)pf->exprs.size()) { mode = 2; return; }
+                if (tIdx < 0 || tIdx >= (int)pf->exprs.size()) { dynGone<void>("slowpath-loop-target-range"); mode = 2; return; }  // 慢路径桩：循环写目标越界不可分辨
                 const Expr& t = pf->exprs[(size_t)tIdx];
                 if (t.kind == ExprKind::Name || t.kind == ExprKind::DotIndex) {
                     const std::string ptr = addrOfName(t);
-                    if (!ptr.empty()) written.insert(ptr); else mode = 2;
-                } else mode = 2;
+                    if (!ptr.empty()) written.insert(ptr); else { dynGone<void>("slowpath-loop-target-unresolved"); mode = 2; }
+                } else { dynGone<void>("slowpath-loop-target-form"); mode = 2; }
             };
             for (int si = begin; si < end && si < (int)pf->stmts.size() && mode < 2; ++si) {
                 const Stmt& st = pf->stmts[(size_t)si];
@@ -235,6 +235,7 @@ namespace rp::cli {
                     if (ei < 0 || ei >= (int)pf->exprs.size() || !seen.insert(ei).second) continue;
                     const Expr& e = pf->exprs[(size_t)ei];
                     if (e.kind == ExprKind::Call) {
+                        dynGone<void>("slowpath-loop-call");  // 慢路径桩：循环体内调用使全局格事实/直传失效（无调用点物化/失效精化前禁静默降级）
                         if (mode < 1) mode = 1;
                         // 调用实参根格（↑ 写回在调用点 writeback 处理，此处登记防调用前读点冒充上一轮值）：
                         for (const int ai : e.args) {
@@ -264,7 +265,7 @@ namespace rp::cli {
         void Emitter::clearLoopCarriedFacts(int begin, int end) {
             int mode = 0;
             const std::unordered_set<std::string> written = loopWrittenPtrs(begin, end, mode);
-            if (mode >= 2) { cellProv.clear(); cellLen.clear(); cellStrLen.clear(); unionFreshZero.clear(); return; }
+            if (mode >= 2) { dynGone<void>("slowpath-loop-facts-blanket"); cellProv.clear(); cellLen.clear(); cellStrLen.clear(); unionFreshZero.clear(); return; }  // 慢路径桩（不可达兜底，遭遇点已在 loopWrittenPtrs 崩溃）
             for (const auto& ptr : written) { cellProv.erase(ptr); cellLen.erase(ptr); cellStrLen.erase(ptr); unionFreshZero.erase(ptr); }
             if (mode == 1) {
                 for (auto it = cellProv.begin(); it != cellProv.end();) it = (!it->first.empty() && it->first[0] == '@') ? cellProv.erase(it) : std::next(it);

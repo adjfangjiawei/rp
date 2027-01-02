@@ -592,6 +592,7 @@ namespace rp::cli {
                 // 虚拟重复值的描述符基底可能短于逻辑长度：内联读会越出基底分配
                 // （O2 passes 按全局尺寸判 poison 并删后续代码），回退 bcmp（与旧 memcmp 路同容忍度）
                 if (ca <= 16 && allowInline) return emitInlineShortEq(pa, pb, ca);
+                Emitter::dynGone<void>("slowpath-strcompare-long-bcmp");  // 慢路径桩：长串/不允许内联时走指针或+bcmp，命中即崩溃
                 const std::string pe = em_.fresh();
                 em_.line(pe + " = icmp eq ptr " + pa + ", " + pb);
                 const std::string ce = emitBcmpEq(pa, pb, la);
@@ -601,6 +602,7 @@ namespace rp::cli {
             }
             // 运行期长度：先廉价整型检查（长度等 + 同指针皆可短路内容比较），
             // 内容比较长度取 min 以保无条件 bcmp 不越界（与旧 memcmp 路同法）
+            Emitter::dynGone<void>("slowpath-strcompare-runtime-len");  // 慢路径桩：运行期长走 min+bcmp 通用比较，命中即崩溃
             const std::string le = em_.fresh();
             em_.line(le + " = icmp eq i64 " + la + ", " + lb);
             const std::string pe = em_.fresh();
@@ -727,6 +729,7 @@ namespace rp::cli {
                 }
                 return true;
             }
+            Emitter::dynGone<void>("slowpath-strcompare-order-generic");  // 慢路径桩：序比较走 memcmp 三路通用展开，命中即崩溃
             // 序比较：保留旧三路序语义（memcmp 符号 + 长度破平），逐项与原路径一致
             const std::string lalt = em_.fresh(), minlen = em_.fresh(), m = em_.fresh();
             const std::string meq = em_.fresh(), leneq = em_.fresh();

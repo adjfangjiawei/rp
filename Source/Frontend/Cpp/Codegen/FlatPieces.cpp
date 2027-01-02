@@ -609,11 +609,11 @@ namespace rp::cli {
             }
             const Expr& baseNameE = em_.pf->exprs[(size_t)baseExprIdx];
             const std::string cellPtr = em_.addrOfName(baseNameE);
-            if (cellPtr.empty() || d.baseLen < 0) return false;
+            if (cellPtr.empty() || d.baseLen < 0) { Emitter::dynGone<void>("slowpath-flat-slice-unresolved"); return false; }  // 慢路径桩：切片基底格不可分辨，拒绝跟踪走旧通道
             // 定长门：总长必须编译期已知且有界（运行期总量无法定长 alloca，拒绝跟踪走旧通道）
-            if (d.totalConst <= 0 || d.totalConst > kStackMaterializeMaxF) return false;
+            if (d.totalConst <= 0 || d.totalConst > kStackMaterializeMaxF) { Emitter::dynGone<void>("slowpath-flat-slice-runtime-total"); return false; }  // 慢路径桩：总长运行期/超上限，定长门拒绝走旧通道
             std::string p, lenOp;
-            if (!viewBasePtr(baseExprIdx, cellPtr, p, lenOp)) return false;
+            if (!viewBasePtr(baseExprIdx, cellPtr, p, lenOp)) { Emitter::dynGone<void>("slowpath-flat-slice-baseptr"); return false; }  // 慢路径桩：基底指针不可得，拒绝跟踪走旧通道
             FlatEntry en;
             {
                 const std::string alloc = em_.fresh();
@@ -785,7 +785,7 @@ namespace rp::cli {
             const std::string& name = baseE.parts[0];
             const ScanFlags fl = scanVar(name, indexExpr.location.line);
             if (fl.hard || fl.whole || fl.arrowValue) return false;  // afterRhs/switchWrite 已放行：补丁后拷贝经读点物化、switch 体写等价直线（入口预物化）
-            if (fl.heapReq) return false;  // 逃逸（元组/Return）场景：栈缓冲不可逃逸且禁上堆，拒绝跟踪走旧通道 非 * 开头变量永远不能持有堆存储。
+            if (fl.heapReq) { Emitter::dynGone<void>("slowpath-flat-escape-heapreq"); return false; }  // 慢路径桩：逃逸场景栈缓冲不可逃逸且禁上堆，拒绝跟踪走旧通道
             if (fl.loopWrite || fl.branchWrite) return false;  // 控制流入口准备负责
             Describe d = describeRepeatVar(baseE);
             if (!d.ok) return false;
@@ -856,6 +856,7 @@ namespace rp::cli {
                 return createSlice(key, indexExpr.a, d, true, iraw, byteOp, knownPtr);
             }
             // 总长运行期未知（含空串）：无法定长 alloca，拒绝跟踪走旧通道（禁运行期尺寸栈分配、禁上堆） 非 * 开头变量永远不能持有堆存储。
+            Emitter::dynGone<void>("slowpath-flat-write-runtime-total");  // 慢路径桩：总长运行期未知（含空串）拒绝跟踪走旧通道，命中即崩溃
             return false;
         }
 
@@ -925,7 +926,7 @@ namespace rp::cli {
                 const Expr& baseE = em_.pf->exprs[(size_t)e.a];
                 if (baseE.kind != ExprKind::Name || baseE.parts.size() != 1) return false;
                 long long cnt = 0;
-                if (!em_.constIntOfExpr(e.b, cnt) || cnt < 0 || cnt + 1 > kArrowPrintCopiesMax) return false;
+                if (!em_.constIntOfExpr(e.b, cnt) || cnt < 0 || cnt + 1 > kArrowPrintCopiesMax) { Emitter::dynGone<void>("slowpath-flat-print-copies"); return false; }  // 慢路径桩：print 根 ↑ 份数非常量/超上限，回落旧打印路径
                 const std::string key = cellKeyOf(baseE);
                 FlatEntry* en = entryOf(key);
                 if (!en) return false;
@@ -942,7 +943,7 @@ namespace rp::cli {
             const std::string key = cellKeyOf(e);
             FlatEntry* en = entryOf(key);
             if (!en) return false;
-            if (en->kind == FlatEntry::Kind::Pieces && !stackMaterializePieces(key)) return false;
+            if (en->kind == FlatEntry::Kind::Pieces && !stackMaterializePieces(key)) { Emitter::dynGone<void>("slowpath-flat-materialize-fail"); return false; }  // 慢路径桩：三片物化失败走旧通道读格
             en = entryOf(key);
             if (!en || en->bufPtr.empty()) return false;
             out = em_.makeStrFromParts(en->bufPtr, en->totalOp, 2);  // 栈自有缓冲（aux=2；禁上堆） 非 * 开头变量永远不能持有堆存储。

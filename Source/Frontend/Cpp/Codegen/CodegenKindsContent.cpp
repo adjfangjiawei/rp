@@ -191,7 +191,7 @@ namespace rp::cli {
                 if (kv.second.strInlineBad || kv.second.inlineLen <= 0) continue;
                 Acc& sa = slots[kv.first];
                 // 入口按参数定长从实参缓冲拷入：实参长必须与格宽相等（不等回退指针槽+伴随）
-                if (sa.inlineLen != kv.second.inlineLen) sa.strInlineBad = true;
+                if (sa.inlineLen != kv.second.inlineLen) { dynGone<void>("slowpath-param-inline-len-mismatch"); sa.strInlineBad = true; }  // 慢路径桩：参数定长格与实参长不等才整格标坏
             }
         }
 

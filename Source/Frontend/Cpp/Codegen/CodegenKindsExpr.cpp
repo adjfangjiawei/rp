@@ -256,7 +256,7 @@ namespace rp::cli {
                         const auto dk = resolveName(pf2.exprs[(size_t)e.b], fid);
                         if (dk == leftKey) {
                             Acc* a = accFor(cells, slots, dk.first, dk.second);
-                            if (a && !e.dead) { a->bad = true; a->arrowSameCell = true; }
+                            if (a && !e.dead) { Emitter::dynGone<void>("slowpath-arrow-samecell-reread"); a->bad = true; a->arrowSameCell = true; }  // 慢路径桩：左写回与右操作数同格，旧路径逐步重读需动态格
                         }
                     }
                 }

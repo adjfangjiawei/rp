@@ -273,11 +273,11 @@ namespace rp::cli {
                 }
                 case StmtKind::DeleteStmt:
                     walkIdx(s.expr);
-                    if (!assignNamedUnknown(s.deleteName)) taintedFuncs.insert(curTouch);
+                    if (!assignNamedUnknown(s.deleteName)) { Emitter::dynGone<void>("slowpath-form-scan-delete-target"); taintedFuncs.insert(curTouch); }  // 慢路径桩：删除目标不可分辨才整函数污点
                     break;
                 case StmtKind::BindStmt:
                     walkIdx(s.expr);
-                    if (!assignNamedUnknown(s.bindName)) taintedFuncs.insert(curTouch);
+                    if (!assignNamedUnknown(s.bindName)) { Emitter::dynGone<void>("slowpath-form-scan-bind-target"); taintedFuncs.insert(curTouch); }  // 慢路径桩：绑定目标不可分辨才整函数污点
                     break;
                 default:
                     walkIdx(s.expr);

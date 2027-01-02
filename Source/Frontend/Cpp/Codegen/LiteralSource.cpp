@@ -144,7 +144,7 @@ namespace rp::cli {
         void LiteralSourceEmitter::scanLoopWritten(int begin, int end, std::unordered_set<std::string>& written, bool& blanket) {
             written.clear();
             blanket = false;
-            if (!em_.pf || begin < 0 || end <= begin) { blanket = true; return; }
+            if (!em_.pf || begin < 0 || end <= begin) { Emitter::dynGone<void>("slowpath-lit-loop-range"); return; }
             std::unordered_set<int> seen;
             std::vector<int> stack;
             // delete/bind 按目标名定位声明格计入写集（同名多记录全部入集，过近似安全）；解构按目标表达式归属。
@@ -166,13 +166,13 @@ namespace rp::cli {
             };
             for (int si = begin; si < end && si < (int)em_.pf->stmts.size(); ++si) {
                 const Stmt& st = em_.pf->stmts[(size_t)si];
-                if (st.kind == StmtKind::DeleteStmt) { if (!resolveNamePtrs(st.deleteName, written)) blanket = true; }
-                else if (st.kind == StmtKind::BindStmt) { if (!resolveNamePtrs(st.bindName, written)) blanket = true; }
+                if (st.kind == StmtKind::DeleteStmt) { if (!resolveNamePtrs(st.deleteName, written)) Emitter::dynGone<void>("slowpath-lit-loop-delete-target"); }
+                else if (st.kind == StmtKind::BindStmt) { if (!resolveNamePtrs(st.bindName, written)) Emitter::dynGone<void>("slowpath-lit-loop-bind-target"); }
                 else if (st.kind == StmtKind::DestructureStmt) {
                     for (const int tn : st.destructureNames) {
-                        if (tn < 0 || tn >= (int)em_.pf->exprs.size()) { blanket = true; continue; }
+                        if (tn < 0 || tn >= (int)em_.pf->exprs.size()) { Emitter::dynGone<void>("slowpath-lit-loop-destructure-range"); continue; }
                         const std::string tp = em_.addrOfName(em_.pf->exprs[(size_t)tn]);
-                        if (!tp.empty()) written.insert(tp); else blanket = true;
+                        if (!tp.empty()) written.insert(tp); else Emitter::dynGone<void>("slowpath-lit-loop-destructure-target");
                     }
                 }
                 if ((st.kind == StmtKind::VarDeclStmt || st.kind == StmtKind::UniqueStmt) && st.varIndex >= 0 && st.varIndex < (int)em_.pf->variables.size()) {
@@ -183,10 +183,10 @@ namespace rp::cli {
                     if (!vs.addrAliased) {
                         if (vs.form == VarForm::ImportBind) {
                             // 导入绑定目标即源格，按普通全局格路解析（同资格扫描）；源格身份不出才是 blanket 来源
-                            if (vs.binding == VarBinding::Unresolved || vs.cellName.empty()) blanket = true;
+                            if (vs.binding == VarBinding::Unresolved || vs.cellName.empty()) Emitter::dynGone<void>("slowpath-lit-loop-importbind-unresolved");
                             else {
                                 tp = em_.cellOf(vs.binding, vs.cellScope, vs.cellFile, vs.cellBlock, vs.cellName, vs.enclosingFunc);
-                                if (tp.empty()) blanket = true;
+                                if (tp.empty()) Emitter::dynGone<void>("slowpath-lit-loop-importbind-cell");
                             }
                         }
                         else if (vs.form == VarForm::ExternDecl) { /* 不写 */ }
@@ -195,14 +195,14 @@ namespace rp::cli {
                                  vs.binding == VarBinding::TrueGlobal || vs.binding == VarBinding::LiteralGlobal) {
                             const std::string nm = !vs.cellName.empty() ? vs.cellName : vs.name;
                             tp = em_.cellOf(vs.binding, vs.cellScope, vs.cellFile, vs.cellBlock, nm, vs.enclosingFunc);
-                        } else blanket = true;
+                        } else Emitter::dynGone<void>("slowpath-lit-loop-decl-binding");
                     }
                     if (vs.valueKind == VarValueKind::Expr && vs.exprIndex >= 0) stack.push_back(vs.exprIndex);
                     if (vs.addrTargetExpr >= 0) stack.push_back(vs.addrTargetExpr);
                     if (vs.addrAliased || vs.form == VarForm::ExternDecl) { /* 别名绑定/外部声明不写目标格 */ }
-                    else if (isUnique || vs.addrBind) { if (!tp.empty()) written.insert(tp); else blanket = true; }
+                    else if (isUnique || vs.addrBind) { if (!tp.empty()) written.insert(tp); else Emitter::dynGone<void>("slowpath-lit-loop-unique-target"); }
                     else if (!tp.empty()) written.insert(tp);
-                    else blanket = true;
+                    else Emitter::dynGone<void>("slowpath-lit-loop-decl-target");
                 }
                 if (st.expr >= 0) stack.push_back(st.expr);
                 if (st.cond >= 0) stack.push_back(st.cond);
@@ -210,14 +210,14 @@ namespace rp::cli {
                     int ei = stack.back(); stack.pop_back();
                     if (ei < 0 || ei >= (int)em_.pf->exprs.size() || !seen.insert(ei).second) continue;
                     const Expr& e = em_.pf->exprs[(size_t)ei];
-                    if (e.kind == ExprKind::Call) blanket = true;  // 调用可能写全局：只标记不中断（写集须走完整体供抑制集/头 phi 判定）
+                    if (e.kind == ExprKind::Call) Emitter::dynGone<void>("slowpath-lit-loop-call");  // 调用可能写全局：只标记不中断（写集须走完整体供抑制集/头 phi 判定）
                     auto noteTarget = [&](int tIdx) {
-                        if (tIdx < 0 || tIdx >= (int)em_.pf->exprs.size()) { blanket = true; return; }
+                        if (tIdx < 0 || tIdx >= (int)em_.pf->exprs.size()) { Emitter::dynGone<void>("slowpath-lit-loop-target-range"); return; }
                         const Expr& tg = em_.pf->exprs[(size_t)tIdx];
                         if (tg.kind == ExprKind::Name || tg.kind == ExprKind::DotIndex) {
                             const std::string ptr = em_.addrOfName(tg);
-                            if (!ptr.empty()) written.insert(ptr); else blanket = true;
-                        } else blanket = true;
+                            if (!ptr.empty()) written.insert(ptr); else Emitter::dynGone<void>("slowpath-lit-loop-target-unresolved");
+                        } else Emitter::dynGone<void>("slowpath-lit-loop-target-form");
                     };
                     if (e.kind == ExprKind::Assign) noteTarget(e.a);
                     else if (e.kind == ExprKind::ArrowSeg && e.a >= 0) noteTarget(e.a);
@@ -391,7 +391,7 @@ namespace rp::cli {
                     std::string p = em.addrOfName(e);
                     // 名字表达无法归属到任何格（函数名/未绑定名）时整文件放弃资格——此处是唯一整文件放弃点，
                     // 来源=该名字本身不可归属；一切可归属的写/读一律按格记账（见 walkVarDecl/walkStmt 各路径）
-                    if (p.empty()) unresolved = true;
+                    if (p.empty()) { Emitter::dynGone<void>("slowpath-lit-name-unresolved"); unresolved = true; }  // 慢路径桩：名字不可归属到格才整文件放弃资格，命中即崩溃
                     return p;
                 }
                 void noteExpr(const std::string& ptr, int func, int form, long long wlen, int depth) {

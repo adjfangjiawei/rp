@@ -29,20 +29,21 @@ namespace rp::cli {
             // 参数代入内联：结果为 none 的语句位调用走代入发射（其余回退普通调用）
             if (outPtrs == nullptr && singleTypeOf(eidx) == "none" && tryEmitInlineCall(e, eidx))
                 return makeNoneT();
+            dynGone<void>("slowpath-ordinary-call");  // 慢路径桩：普通调用发射（内联/TCO 未达，含值上下文调用），命中即崩溃
             return emitUserCallT(e, eidx, outPtrs);
         }
 
         bool Emitter::tryEmitTcoRestart(const Expr& e, int eidx) {
             (void)eidx;
-            if (!stmtTailCtx || tcoLabel.empty() || !inlineStack.empty() || curEnc < 0) return false;
-            if (e.callSite < 0 || e.callSite >= (int)pf->calls.size()) return false;
+            if (!stmtTailCtx || tcoLabel.empty() || !inlineStack.empty() || curEnc < 0) { dynGone<void>("slowpath-tco-context"); return false; }
+            if (e.callSite < 0 || e.callSite >= (int)pf->calls.size()) { dynGone<void>("slowpath-tco-callsite"); return false; }
             const CallSite& cs9 = pf->calls[(size_t)e.callSite];
-            if (cs9.viaFuncStored || cs9.targetFile != fileId || cs9.targetFunc != curEnc) return false;
+            if (cs9.viaFuncStored || cs9.targetFile != fileId || cs9.targetFunc != curEnc) { dynGone<void>("slowpath-tco-target"); return false; }
             for (const int ai9 : e.args)
-                if (ai9 >= 0 && ai9 < (int)pf->exprs.size() && pf->exprs[(size_t)ai9].movedFrom) return false;  // moved 置 none 须经普通调用收尾（finishUserCall）
+                if (ai9 >= 0 && ai9 < (int)pf->exprs.size() && pf->exprs[(size_t)ai9].movedFrom) { dynGone<void>("slowpath-tco-movedarg"); return false; }  // moved 置 none 须经普通调用收尾（finishUserCall）
             const FunctionDecl& fn9 = functionAt(*sys, cs9.targetFile, cs9.targetFunc);
             const long long sigKey9 = ((long long)cs9.targetFile << 32) | (unsigned int)cs9.targetFunc;
-            if (!sigNativeAbiFor(symOf(cs9.targetFile, cs9.targetFunc), fn9)) return false;
+            if (!sigNativeAbiFor(symOf(cs9.targetFile, cs9.targetFunc), fn9)) { dynGone<void>("slowpath-tco-abi"); return false; }
             const int np9 = (int)fn9.params.size();
             std::vector<TVal> paramArgT9((size_t)np9);
             std::vector<int> argExprOfParam9((size_t)np9, -1);
@@ -417,6 +418,7 @@ namespace rp::cli {
                     return emitDirectUserCall(e, eidx9, outPtrs, cs2);
                 }
             }
+            dynGone<void>("slowpath-call-indirect-stored");  // 慢路径桩：存储形态间接调用（折叠解析失败），命中即崩溃
             const auto& cand0 = cs.viaFuncCands[0];
             const FunctionDecl& fn = functionAt(*sys, cand0.first, cand0.second);
             const std::string sym = symOf(cand0.first, cand0.second);
@@ -464,6 +466,7 @@ namespace rp::cli {
                 ? &pf->calls[(size_t)e.callSite] : nullptr;
             if (cs && cs->viaFuncStored) return emitViaFuncStoredCall(e, *cs, outPtrs);
             if (!cs || cs->targetFunc < 0 || cs->targetFile < 0) {
+                dynGone<void>("slowpath-call-unresolved");  // 慢路径桩：调用目标未解析静默求值实参后丢弃，命中即崩溃
                 for (const int ai : e.args) (void)emitValueT(ai);
                 return makeNoneT();
             }

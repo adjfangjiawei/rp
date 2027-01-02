@@ -137,6 +137,7 @@ namespace rp::cli {
                     for (const std::string& et : bt.shape.elemTypes)
                         if (!isPlainNativeType(et) || et == "tuple" || et != bt.shape.elemTypes[0]) sameType = false;
                     if (sameType) {
+                        dynGone<void>("slowpath-tuple-runtime-index");  // 慢路径桩：元组运行期下标走 select 链通用展开，命中即崩溃
                         const std::string adj = fresh(), neg = fresh(), nn = fresh();
                         line(neg + " = icmp slt i64 " + iraw + ", 0");
                         line(nn + " = add nsw i64 " + iraw + ", " + std::to_string(n));

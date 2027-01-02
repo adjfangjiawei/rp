@@ -389,7 +389,7 @@ namespace rp::cli {
             if (e.kind == ExprKind::Binary && (BinOp)e.op == BinOp::Add && e.a >= 0 && e.b >= 0) {
                 std::string L, R;
                 if (!constStringOfExpr(e.a, L) || !constStringOfExpr(e.b, R)) return false;
-                if (L.size() + R.size() > kFoldStrMax) return false;
+                if (L.size() + R.size() > kFoldStrMax) { dynGone<void>("slowpath-fold-cap-value"); return false; }  // 慢路径桩：编译期折叠超上限回退运行时路径
                 out = L + R;
                 return true;
             }
@@ -404,7 +404,7 @@ namespace rp::cli {
                 if (constIntOfExpr(e.b, n)) {
                     if (n < 0) return false;
                     const __int128 tot = (__int128)base.size() * (n + 1);
-                    if (tot > (__int128)kFoldStrMax) return false;
+                    if (tot > (__int128)kFoldStrMax) { dynGone<void>("slowpath-fold-cap-value-rep"); return false; }  // 慢路径桩：重复折叠超上限回退运行时路径
                     out.clear();
                     for (long long i = 0; i <= n; ++i) out += base;
                     return true;

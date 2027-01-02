@@ -484,6 +484,7 @@ namespace rp::cli {
                                 if (keys.empty()) unresolvedT = true;
                             }
                             if (unresolvedT) {
+                                Emitter::dynGone<void>("slowpath-named-target-unresolved");  // 慢路径桩：Bind/Delete/Destructure 目标不可分辨才整批失效，命中即崩溃
                                 for (const auto& kv2 : this->st.curVal) { noteErase(kv2.first); noteEraseF(kv2.first); }
                                 this->st.curVal.clear();
                                 return;
@@ -554,7 +555,7 @@ namespace rp::cli {
                         const Expr& e = pf2.exprs[(size_t)idx];
                         if (e.kind == ExprKind::Name) {
                             const auto dk = resolveName(e, fid);
-                            if (dk.first && !dk.second.empty()) noteErase(dk.second);
+                            if (dk.first && !dk.second.empty()) { Emitter::dynGone<void>("slowpath-topcall-arg-read"); noteErase(dk.second); }  // 慢路径桩：顶层调用实参读污染常量域，命中即崩溃
                             return;
                         }
                         scanReads(e.a, depth + 1);
@@ -684,7 +685,7 @@ namespace rp::cli {
                     // 直传格顶层写不落内存存储，函数体读点只能装载格内存；若该格被任一函数读过却仍准入直传，
                     // 函数将读到未落格的旧值。放宽的前提是调用点物化机制（写点登记在调用前强制落格并擦除），
                     // 该机制不存在前此行不可收窄；局部槽键另受 kindsConstAdmitForward 全局键限定不入准入域。
-                    if (e.kind == ExprKind::Name && e.encFunc >= 0) { markBad(keyOf(e, fid)); markBadF(keyOf(e, fid)); }
+                    if (e.kind == ExprKind::Name && e.encFunc >= 0) { Emitter::dynGone<void>("slowpath-func-name-touch"); }  // 慢路径桩：函数内触碰格子使直传/常量域失效（零存储直传无调用点物化，见上注释）；命中即崩溃，禁静默降级
                     if (e.kind == ExprKind::Assign && e.a >= 0 && e.a < (int)pf2.exprs.size()) {
                         const Expr& tgt = pf2.exprs[(size_t)e.a];
                         // 简单名顶层赋值由阶段二顺序追踪按终值接管，不再整键排除；索引基与函数内赋值仍排除

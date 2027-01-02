@@ -449,6 +449,7 @@ namespace rp::cli {
                 }
                 if (elemPtr.empty()) return false;
                 // 动态下标写异型元组：按元素实际类型分派不可行，退回旧路径（已发射下标表达式，改走旧写路径会重复副作用，故此处按首元素类型存）
+                dynGone<void>("slowpath-tuple-write-hetero");  // 慢路径桩：动态下标写异型元组退回旧路径按首元素类型存，命中即崩溃
                 storeTyped(elemPtr, val, infoForType(info.shape.elemTypes[0]), valExpr);
                 return true;
             }

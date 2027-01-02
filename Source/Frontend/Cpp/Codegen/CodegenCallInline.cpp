@@ -10,21 +10,21 @@ namespace rp::cli {
 
         // 参数代入内联发射：实参先求值一次，函数体在被调帧下直接发射，形参读取实参寄存器值
         bool Emitter::tryEmitInlineCall(const Expr& e, int eidx) {
-            if (!pf || e.callSite < 0 || e.callSite >= (int)pf->calls.size()) return false;
+            if (!pf || e.callSite < 0 || e.callSite >= (int)pf->calls.size()) { dynGone<void>("slowpath-inline-callsite"); return false; }  // 慢路径桩：调用站点不可索引
             return tryEmitInlineCallFor(e, eidx, pf->calls[(size_t)e.callSite]);
         }
 
         // 参数代入内联（显式目标版）：逐点折叠解析后的直调（3.12/3.13，如 cb(v) 经帧绑定
         // 解析为 inc）以解析后 CallSite 试内联——原站点 targetFunc 未定、走原版必拒
         bool Emitter::tryEmitInlineCallFor(const Expr& e, int eidx, const CallSite& cs) {
-            if (!pf) return false;
-            if (cs.targetFunc < 0 || cs.targetFile != fileId) return false;
+            if (!pf) { dynGone<void>("slowpath-inline-nopf"); return false; }
+            if (cs.targetFunc < 0 || cs.targetFile != fileId) { dynGone<void>("slowpath-inline-target"); return false; }  // 慢路径桩：间接/跨文件调用不内联
             const int fi = cs.targetFunc;
-            if (fi < 0 || fi >= (int)pf->functions.size()) return false;
-            if ((int)inlineStack.size() >= 3) return false;
+            if (fi < 0 || fi >= (int)pf->functions.size()) { dynGone<void>("slowpath-inline-targetrange"); return false; }
+            if ((int)inlineStack.size() >= 3) { dynGone<void>("slowpath-inline-depth"); return false; }  // 慢路径桩：内联帧深超限
             for (const InlineFrame& fr : inlineStack)
-                if (fr.enc == fi) return false;
-            if (!inlineEligible(fi)) return false;
+                if (fr.enc == fi) { dynGone<void>("slowpath-inline-recursive"); return false; }  // 慢路径桩：递归调用不内联
+            if (!inlineEligible(fi)) { dynGone<void>("slowpath-inline-ineligible"); return false; }  // 慢路径桩：内联资格门拒绝（谓词内部各门由本桩兜底）
             const FunctionDecl& fn = pf->functions[(size_t)fi];
             const int np = (int)fn.params.size();
             // 实参纯净性：子树含调用/赋值/箭头时快照求值与普通调用的次序不可等同，回退
@@ -50,7 +50,7 @@ namespace rp::cli {
                 return false;
             };
             for (const int ai : e.args)
-                if (subtreeImpure(ai)) return false;
+                if (subtreeImpure(ai)) { dynGone<void>("slowpath-inline-impurearg"); return false; }  // 慢路径桩：实参子树含调用/赋值/箭头
             // 实参引用的全局名若被函数体直写，快照值与逐点读格不同，回退普通调用
             {
                 std::set<std::string> argNames, bodyWNames;
@@ -96,7 +96,7 @@ namespace rp::cli {
                         }
                     }
                     for (const std::string& nm : argNames)
-                        if (bodyWNames.count(nm)) return false;
+                        if (bodyWNames.count(nm)) { dynGone<void>("slowpath-inline-globalwrite"); return false; }  // 慢路径桩：实参全局名被函数体直写
                 }
             }
             std::vector<int> argExprOfParam((size_t)np, -1);
@@ -117,7 +117,7 @@ namespace rp::cli {
                 if (ae9 < 0 && pm.hasDefault && pm.defaultExpr >= 0) ae9 = pm.defaultExpr;
                 std::pair<int, int> fc9;
                 if (ae9 < 0 || ae9 >= (int)pf->exprs.size() ||
-                    !inlineFuncConstOf(pf->exprs[(size_t)ae9], fc9)) return false;
+                    !inlineFuncConstOf(pf->exprs[(size_t)ae9], fc9)) { dynGone<void>("slowpath-inline-funcparam"); return false; }  // 慢路径桩：函数值实参非常量候选
             }
             InlineFrame fr;
             fr.enc = fi;

@@ -383,6 +383,7 @@ namespace rp::cli {
                     }
                 }
             }
+            dynGone<void>("slowpath-switch-old-path");  // 慢路径桩：typed switch 未达（操作数/常量非 int-64 或多表达式 case）回退旧 icmp 测试链，命中即崩溃
             const std::string ov = s.expr >= 0 ? emitValue(s.expr) : std::string(noneVal());
             std::vector<std::string> bodyL((size_t)nc), testL((size_t)nc + 1);
             for (auto& x : bodyL) x = freshLabel();

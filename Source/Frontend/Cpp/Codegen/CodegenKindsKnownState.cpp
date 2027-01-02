@@ -14,7 +14,7 @@ namespace rp::cli {
             if (e.kind == ExprKind::Binary && (BinOp)e.op == BinOp::Add && e.a >= 0 && e.b >= 0) {
                 std::string L, R;
                 if (!constStrPF(pf2, fid, e.a, L) || !constStrPF(pf2, fid, e.b, R)) return false;
-                if (L.size() + R.size() > Emitter::kFoldStrMax) return false;
+                if (L.size() + R.size() > Emitter::kFoldStrMax) { Emitter::dynGone<void>("slowpath-fold-cap-knownstate"); return false; }  // 慢路径桩：编译期折叠超上限回退运行时路径
                 out = L + R;
                 return true;
             }
@@ -45,7 +45,7 @@ namespace rp::cli {
                 if (haveN) {
                     if (n < 0) return false;
                     const __int128 tot = (__int128)base.size() * (n + 1);
-                    if (tot > (__int128)Emitter::kFoldStrMax) return false;
+                    if (tot > (__int128)Emitter::kFoldStrMax) { Emitter::dynGone<void>("slowpath-fold-cap-knownstate-rep"); return false; }  // 慢路径桩：重复折叠超上限回退运行时路径
                     out.clear();
                     for (long long i = 0; i <= n; ++i) out += base;
                     return true;
@@ -76,7 +76,7 @@ namespace rp::cli {
         void KnownState::noteStrAssign(Emitter::Acc& a, bool haveConst, const std::string& text) {
             // 格按全部赋值的最大内容长度一次定型（预分配、运行期不增长）：
             // 较短赋值只写自身内容、其余字节零填充
-            if (!haveConst) { a.strInlineBad = true; return; }
+            if (!haveConst) { Emitter::dynGone<void>("slowpath-string-assign-nonconst"); a.strInlineBad = true; return; }  // 慢路径桩：字符串非常量赋值整格取消内联资格
             const long long L = (long long)text.size();
             if (L > a.inlineLen) a.inlineLen = L;
         }
@@ -86,7 +86,7 @@ namespace rp::cli {
             // bytesInlineLen 记最大赋值长度；长度不一记 bytesLenVaries，当前长度由读点 cellLen 事实提供，
             // 扫描精化证明不了（存在长度不定的读点）时回退描述符格，不内联（见 kindsScanAndStamp）；
             // inlineLen 仍按最大长度更新，供混合 string/bytes 格走 string 最大长度口径（见 promote）
-            if (!haveConst) { a.strInlineBad = true; return; }
+            if (!haveConst) { Emitter::dynGone<void>("slowpath-bytes-assign-nonconst"); a.strInlineBad = true; return; }  // 慢路径桩：bytes 非常量赋值整格取消内联资格
             const long long L = (long long)text.size();
             if (L > a.inlineLen) a.inlineLen = L;
             if (a.bytesInlineLen < 0) a.bytesInlineLen = L;
@@ -110,7 +110,7 @@ namespace rp::cli {
 
         void KnownState::noteBytesAssignLen(Emitter::Acc& a, bool haveConst, long long L) {
             // 已知长度的 bytes 赋值（bytes(s) 等）：格宽取最大长度，长度不一记 bytesLenVaries
-            if (!haveConst || L < 0) { a.strInlineBad = true; return; }
+            if (!haveConst || L < 0) { Emitter::dynGone<void>("slowpath-bytes-assignlen-unknown"); a.strInlineBad = true; return; }  // 慢路径桩：bytes 长度不定整格取消内联资格
             if (L > a.inlineLen) a.inlineLen = L;
             if (a.bytesInlineLen < 0) a.bytesInlineLen = L;
             else if (a.bytesInlineLen != L) a.bytesLenVaries = true;

@@ -615,6 +615,7 @@ namespace rp::cli {
             if (a.bytesLenVaries && ci.kind == CellKind::Bytes && st.lenUncertainRead.count(key) &&
                 key.find("rpS$") == std::string::npos) {  // 池格（rpS$）恒内联：字面量存储单元不回退描述符
                 // 变长 bytes 且有读点长度不定：内联格无长度元数据，回退描述符格带运行时长度
+                dynGone<void>("slowpath-bytes-descriptor");  // 慢路径桩：变长 bytes 回退描述符格，命中即崩溃
                 return infoForType("bytes");
             }
             const auto colIt = st.collapsedType.find(key);
