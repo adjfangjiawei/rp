@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "StoreEmitter.h"
 #include "FlatPieces.h"
 #include "LiteralSource.h"
 #include "CodegenKindsInternal.h"
@@ -18,7 +19,7 @@ namespace rp::cli {
                 for (const std::string& nm : s.introLocals) {
                     const auto iit = aux.introLocalByKey.find(std::make_pair(s.enclosingFunc, nm));
                     if (iit != aux.introLocalByKey.end())
-                        storeTo(slotAt(pf->variables[(size_t)iit->second].slot), noneVal());
+                        StoreEmitter(*this).storeTo(slotAt(pf->variables[(size_t)iit->second].slot), noneVal());
                 }
             }
             const LiteralSourceState litPreLoop = litSourceState;
@@ -175,7 +176,7 @@ namespace rp::cli {
             if (varPtr.empty()) {
                 varPtr = fresh();
                 dynGone<void>("dyn-line-emit");
-                storeTo(varPtr, noneVal());
+                StoreEmitter(*this).storeTo(varPtr, noneVal());
             }
             const std::string rcur = fresh(), rstart = fresh(), rend = fresh();
             dynGone<void>("dyn-line-emit");
@@ -193,9 +194,9 @@ namespace rp::cli {
                 const std::string Lnext = freshLabel(), Linc = freshLabel(), Ldec = freshLabel();
                 br(Linit);
                 block(Linit);
-                storeTo(rcur, segStart, true, -1, true);
-                storeTo(rstart, segStart, true, -1, true);
-                storeTo(rend, segEnd, true, -1, true);
+                StoreEmitter(*this).storeTo(rcur, segStart, true, -1, true);
+                StoreEmitter(*this).storeTo(rstart, segStart, true, -1, true);
+                StoreEmitter(*this).storeTo(rend, segEnd, true, -1, true);
                 br(Lhead);
                 block(Lhead);
                 const std::string cur = dynGone<std::string>("loadFrom");
@@ -217,7 +218,7 @@ namespace rp::cli {
                 line(cont + " = or i1 " + t1 + ", " + t2);
                 brIf(cont, Lbody, Lnext);
                 block(Lbody);
-                storeTo(varPtr, cur, true, -1, true);
+                StoreEmitter(*this).storeTo(varPtr, cur, true, -1, true);
                 clearLoopCarriedFacts(s.thenBegin, s.thenEnd);
                 LiteralSourceEmitter(*this).clearLoopCarried(s.thenBegin, s.thenEnd);  // 来源跟踪：只失效体内被写格（迭代变量已由上方 storeTo 摘条目）；与普通 while 同纪律，禁整表失效
                 emitStmtRange(s.thenBegin, s.thenEnd);
@@ -229,10 +230,10 @@ namespace rp::cli {
                 FlatPiecesEmitter(*this).mergeLoopTop(false);
                 brIf(up, Linc, Ldec);
                 block(Linc);
-                storeTo(rcur, binopCall(0, cur, dynGone<std::string>("intConstText")), true, -1, true);
+                StoreEmitter(*this).storeTo(rcur, binopCall(0, cur, dynGone<std::string>("intConstText")), true, -1, true);
                 br(Lhead);
                 block(Ldec);
-                storeTo(rcur, binopCall(1, cur, dynGone<std::string>("intConstText")), true, -1, true);
+                StoreEmitter(*this).storeTo(rcur, binopCall(1, cur, dynGone<std::string>("intConstText")), true, -1, true);
                 br(Lhead);
                 block(Lnext);
             }

@@ -16,6 +16,7 @@
 
 #include "ModuleInternal.h"
 #include "CodegenEmitter.h"
+#include "StoreEmitter.h"
 #include "StrCompare.h"
 #include "Backend.h"
 #include "CodegenModuleInternal.h"
@@ -196,8 +197,8 @@ namespace rp::cli {
                             em.line(dst + " = getelementptr inbounds [" + std::to_string(pci.inlineLen) + " x i8], ptr " + em.slotPtr[(size_t)i] + ", i64 0, i64 0");
                             em.line(em.fresh() + " = call ptr @memcpy(ptr " + dst + ", ptr " + srcPtr + ", i64 " + std::to_string(pci.inlineLen) + ")");
                             em.cellLen[em.slotPtr[(size_t)i]] = pci.inlineLen;
-                        } else em.storeTyped(em.slotPtr[(size_t)i], av, em.curSlotInfo[(size_t)i], -1, false);
-                    } else em.storeInputParam(em.slotPtr[(size_t)i], "%a" + std::to_string(i));
+                        } else StoreEmitter(em).storeTyped(em.slotPtr[(size_t)i], av, em.curSlotInfo[(size_t)i], -1, false);
+                    } else StoreEmitter(em).storeInputParam(em.slotPtr[(size_t)i], "%a" + std::to_string(i));
                 }
             }
             em.setupPrivSlots(encFunc, fn);

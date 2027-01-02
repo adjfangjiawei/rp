@@ -1,5 +1,6 @@
 #include "FlatPieces.h"
 #include "CodegenEmitter.h"
+#include "StoreEmitter.h"
 #include "CodegenKindsInternal.h"
 #include <cstdlib>
 
@@ -170,7 +171,7 @@ namespace rp::cli {
                 }
                 CellInfo dstInfo;
                 bool haveDst = false;
-                if (ptr[0] == '@') { dstInfo = infoForPtr(ptr); haveDst = true; }
+                if (ptr[0] == '@') { dstInfo = StoreEmitter(*this).infoForPtr(ptr); haveDst = true; }
                 else if (isLocalish(st.binding) && st.slot >= 0 && st.slot < (int)curSlotInfo.size()) { dstInfo = curSlotInfo[(size_t)st.slot]; haveDst = true; }
                 if (!srcPtr.empty() && haveDst && (dstInfo.kind == CellKind::Str || dstInfo.kind == CellKind::Bytes)) {
                     if (!ptr.empty() && ptr[0] == '@') {
@@ -187,7 +188,7 @@ namespace rp::cli {
                                        ", align " + std::to_string(al2) + "\n";
                         }
                     }
-                    const CellInfo srcInfo = infoForPtr(srcPtr);
+                    const CellInfo srcInfo = StoreEmitter(*this).infoForPtr(srcPtr);
                     if (!srcPtr.empty() && srcPtr[0] == '@') {
                         // 全局源格同理强制声明（cellOf 的 ensureCell 对零存储格早返）
                         const std::string s3 = srcPtr.substr(1);
@@ -234,7 +235,7 @@ namespace rp::cli {
                         }
                     }
                     if (srcBase.empty() && (srcInfo.kind == CellKind::Str || srcInfo.kind == CellKind::Bytes)) {
-                        TVal sv = loadNameTyped(srcPtr);
+                        TVal sv = StoreEmitter(*this).loadNameTyped(srcPtr);
                         if (sv.ty == "%rp.Str") srcBase = extractField("%rp.Str", sv.v, 0);
                         else if (sv.ty == "%rp.Bytes") {
                             const std::string bp = extractField("%rp.Bytes", sv.v, 0);
@@ -358,7 +359,7 @@ namespace rp::cli {
                                           st.valueBinding == VarBinding::PrivateGlobal && st.valueOwnerFunc >= 0 ? st.valueOwnerFunc : st.enclosingFunc);
                         }
                         if (sptr.empty()) dynGone<void>("regtag-ref-dyn");
-                        TVal iv = loadNameTyped(sptr);
+                        TVal iv = StoreEmitter(*this).loadNameTyped(sptr);
                         if (iv.ty == "i64" && !iv.isDyn() && !iv.v.empty()) {
                             const auto& opts = regTagOptions[skey];
                             bool foundPay = false;
@@ -390,14 +391,14 @@ namespace rp::cli {
                     if (ae.kind == ExprKind::Literal && ae.basicKind == BasicKind::String) { text = ae.textValue; known = true; }
                 }
                 if (known) {
-                    const CellInfo inf = infoForPtr(ptr);
+                    const CellInfo inf = StoreEmitter(*this).infoForPtr(ptr);
                     if ((inf.kind == CellKind::Str || inf.kind == CellKind::Bytes) && inf.inlineLen > 0 &&
                         (long long)text.size() <= inf.inlineLen) {
-                        storeInlineText(ptr, inf, text);
+                        StoreEmitter(*this).storeInlineText(ptr, inf, text);
                         return true;
                     }
                     TVal tv = emitValueT(st.addrTargetExpr);
-                    storeTyped(ptr, tv, inf, st.addrTargetExpr);
+                    StoreEmitter(*this).storeTyped(ptr, tv, inf, st.addrTargetExpr);
                     return true;
                 }
             }
@@ -417,7 +418,7 @@ namespace rp::cli {
             }
             if (storeVarInitAddrBind(st, ptr)) return;
             {
-                const CellInfo inf = infoForPtr(ptr);
+                const CellInfo inf = StoreEmitter(*this).infoForPtr(ptr);
                 // Str/Bytes 内联格：已知文本直写格内并记长度事实（短写补零、事实=实际长度）；
                 // 只走 Str 分支会漏 BasicLit bytes 赋值：storeTo 以 valExpr=-1 落格抹掉长度事实，读点按格宽误读
                 if ((inf.kind == CellKind::Str || inf.kind == CellKind::Bytes) && inf.inlineLen > 0) {
@@ -438,14 +439,14 @@ namespace rp::cli {
                     else if (st.valueKind == VarValueKind::BasicLit &&
                              (st.basicKind == BasicKind::String || st.basicKind == BasicKind::Bytes)) { text = st.textValue; ok = true; }
                     if (ok && (long long)text.size() <= inf.inlineLen) {
-                        storeInlineText(ptr, inf, text);
+                        StoreEmitter(*this).storeInlineText(ptr, inf, text);
                         return;
                     }
                 }
             }
             // 拼接目标直写（tryDestStringInline 运行期量长路径）已删除：Expr 初值落下方 typed 直存
             {
-                const CellInfo infU = infoForPtr(ptr);
+                const CellInfo infU = StoreEmitter(*this).infoForPtr(ptr);
                 if (infU.kind == CellKind::UnionCompact) {
                     // 紧凑并集格初值：按字面量/表达式原生形态直存（none 写经 storeUnionCompact 新鲜零格消除零开销）
                     TVal tv;
@@ -458,7 +459,7 @@ namespace rp::cli {
                     else if (st.valueKind == VarValueKind::TrueLit) tv = makeBoolT("true");
                     else if (st.valueKind == VarValueKind::FalseLit) tv = makeBoolT("false");
                     else tv = makeNoneT();
-                    storeTyped(ptr, tv, infU, st.valueKind == VarValueKind::Expr ? st.exprIndex : -1);
+                    StoreEmitter(*this).storeTyped(ptr, tv, infU, st.valueKind == VarValueKind::Expr ? st.exprIndex : -1);
                     return;
                 }
             }
@@ -467,7 +468,7 @@ namespace rp::cli {
                 // 分支/循环内写（b=false）绕过 SSA 直传与紧凑并集路由后落 stmtValue 通用路径
                 // 触发 tagConst 桩（bool_loop 等）。原生格（含 Tagged/Bool）经 makeBoolT 成
                 // TVal 后 storeTyped 原生存（打印按值选 true/false 字面量）；非原生格才装箱（已删路径）。
-                const CellInfo infB = infoForPtr(ptr);
+                const CellInfo infB = StoreEmitter(*this).infoForPtr(ptr);
                 const bool plainNativeB = infB.kind == CellKind::Tagged || infB.kind == CellKind::Bool || infB.kind == CellKind::I32 || infB.kind == CellKind::I64 || infB.kind == CellKind::I128 || infB.kind == CellKind::F32 || infB.kind == CellKind::F64 || infB.kind == CellKind::Str || infB.kind == CellKind::Bytes;
                 TVal tv = makeBoolT(st.valueKind == VarValueKind::TrueLit ? "true" : "false");
                 if (plainNativeB) {
@@ -475,10 +476,10 @@ namespace rp::cli {
                         std::fprintf(stderr, "internal error: boxed bool literal for native cell\n");
                         std::abort();
                     }
-                    storeTyped(ptr, tv, infB, -1);
+                    StoreEmitter(*this).storeTyped(ptr, tv, infB, -1);
                     return;
                 }
-                storeTo(ptr, dynGone<std::string>("packToDyn"), false, -1);
+                StoreEmitter(*this).storeTo(ptr, dynGone<std::string>("packToDyn"), false, -1);
                 return;
             }
             if (st.valueKind == VarValueKind::BasicLit) {
@@ -486,7 +487,7 @@ namespace rp::cli {
                 // 再由 storeTo 拆回原生格。现字面量经 makeLiteralT 按其类型成 TVal: 原生格直接
                 // storeTyped 原生存(装箱往返消除, 发射指令只减不增, 编译后程序无运行期损失);
                 // 非原生格(Dyn/Tuple)才 packToDyn 装箱；Tagged 格经 storeTyped 分派 storeTagged 只写 1B 来源下标直引字面量池——装箱只对真动态格合法。
-                const CellInfo inf3 = infoForPtr(ptr);
+                const CellInfo inf3 = StoreEmitter(*this).infoForPtr(ptr);
                 const bool plainNative = inf3.kind == CellKind::Tagged || inf3.kind == CellKind::Bool || inf3.kind == CellKind::I32 || inf3.kind == CellKind::I64 || inf3.kind == CellKind::I128 || inf3.kind == CellKind::F32 || inf3.kind == CellKind::F64 || inf3.kind == CellKind::Str || inf3.kind == CellKind::Bytes;
                 std::string sym;
                 if (st.basicKind == BasicKind::String || st.basicKind == BasicKind::Bytes)
@@ -498,24 +499,24 @@ namespace rp::cli {
                         std::fprintf(stderr, "internal error: boxed literal for native cell\n");
                         std::abort();
                     }
-                    storeTyped(ptr, tv, inf3, -1);
+                    StoreEmitter(*this).storeTyped(ptr, tv, inf3, -1);
                     return;
                 }
-                storeTo(ptr, dynGone<std::string>("packToDyn"), false, -1);
+                StoreEmitter(*this).storeTo(ptr, dynGone<std::string>("packToDyn"), false, -1);
                 return;
             }
             if (st.valueKind == VarValueKind::Expr && st.exprIndex >= 0) {
                 // 类型化初值直存: 格种类编译期定为原生格时, 表达式值经 emitValueT 原生 SSA 直存,
                 // 不经已删通用值盒装箱 (stmtValue/emitValue 桩仅留真动态格); 不记录任何运行期类型。
-                const CellInfo infN = infoForPtr(ptr);
+                const CellInfo infN = StoreEmitter(*this).infoForPtr(ptr);
                 const bool plainNativeN = infN.kind == CellKind::Tagged || infN.kind == CellKind::Bool || infN.kind == CellKind::I32 || infN.kind == CellKind::I64 || infN.kind == CellKind::I128 || infN.kind == CellKind::F32 || infN.kind == CellKind::F64 || infN.kind == CellKind::Str || infN.kind == CellKind::Bytes;
                 if (plainNativeN) {
                     TVal tv = emitValueT(st.exprIndex);
-                    storeTyped(ptr, tv, infN, st.exprIndex);
+                    StoreEmitter(*this).storeTyped(ptr, tv, infN, st.exprIndex);
                     return;
                 }
             }
-            storeTo(ptr, varStmtValue(st), typeNeedsCopy(st.exprIndex), st.exprIndex);
+            StoreEmitter(*this).storeTo(ptr, varStmtValue(st), typeNeedsCopy(st.exprIndex), st.exprIndex);
         }
 
         void Emitter::emitVarStmtImportBind(const VarStmt& st, int vi) {

@@ -1,3 +1,4 @@
+#include "StoreEmitter.h"
 #include "FlatPieces.h"
 #include "StrCompare.h"
 #include "LiteralSource.h"
@@ -139,7 +140,7 @@ namespace rp::cli {
         bool FlatPiecesEmitter::viewBasePtr(int baseExprIdx, const std::string& cellPtr, std::string& p,
                                             std::string& lenOp) {
             if (cellPtr.empty()) { Emitter::dynGone<void>("slowpath-flat-slice-baseptr-empty"); return false; }  // 慢路径桩：视图基底格不可分辨拒绝跟踪（createSlice 调用点已先崩，此为内层兜底）
-            const Emitter::CellInfo ci = em_.infoForPtr(cellPtr);
+            const Emitter::CellInfo ci = StoreEmitter(em_).infoForPtr(cellPtr);
             if (ci.kind == CellKind::Str && ci.inlineLen >= 0) {
                 // 内联格：基字节就在格内直取（loadTyped 对终止槽格会 termGone、缺长度事实会 lenUndecidable）
                 p = em_.fresh();
@@ -154,7 +155,7 @@ namespace rp::cli {
                 }
                 return true;
             }
-            Emitter::TVal bt = em_.loadTyped(cellPtr, ci);
+            Emitter::TVal bt = StoreEmitter(em_).loadTyped(cellPtr, ci);
             std::string knd;
             if (!em_.strFieldsOf(bt, baseExprIdx, p, lenOp, knd)) return false;
             return !p.empty();

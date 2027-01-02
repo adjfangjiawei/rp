@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "StoreEmitter.h"
 #include "FlatPieces.h"
 #include "LiteralSource.h"
 #include "CodegenKindsInternal.h"
@@ -40,8 +41,8 @@ namespace rp::cli {
                             line("call void @free(ptr " + dp + ")");
                             br(Ldone);
                             block(Ldone);
-                            emitStrDecrefVal(v);
-                            storeTo(ptr, noneVal(), true, -1, true);
+                            StoreEmitter(*this).emitStrDecrefVal(v);
+                            StoreEmitter(*this).storeTo(ptr, noneVal(), true, -1, true);
                         }
                     }
                     return;
@@ -96,7 +97,7 @@ namespace rp::cli {
                             if (oi < lastCallOutInfos.size() && lastCallOutInfos[oi].native())
                                 dv = dynGone<std::string>("packToDyn");
                             else dv = dynGone<std::string>("loadFrom");
-                            storeToExpr(s.destructureNames[oi], dv);
+                            StoreEmitter(*this).storeToExpr(s.destructureNames[oi], dv);
                         }
                         ++oi;
                     }
@@ -106,7 +107,7 @@ namespace rp::cli {
             const std::string v = emitValue(s.expr);
             for (size_t i = 0; i < s.destructureNames.size(); ++i) {
                 const std::string ev = dynGone<std::string>("callRt");
-                storeToExpr(s.destructureNames[i], ev);
+                StoreEmitter(*this).storeToExpr(s.destructureNames[i], ev);
             }
         }
 

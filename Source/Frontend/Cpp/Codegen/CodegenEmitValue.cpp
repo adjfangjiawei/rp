@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "StoreEmitter.h"
 #include "FlatPieces.h"
 #include "StrCompare.h"
 #include <stdexcept>
@@ -173,7 +174,7 @@ namespace rp::cli {
                     TVal v = rv.funcRefFile >= 0 ? funcPtrConstT(rv.funcRefFile, rv.funcRefFunc)
                              : rv.funcSlotStored ? dynGone<TVal>("makeDynT")
                                                  : funcPtrConstT(rv.funcSlotConstFile, rv.funcSlotConstFunc);
-                    if (e.a >= 0) storeToExpr(e.a, v.v, e.b);
+                    if (e.a >= 0) StoreEmitter(*this).storeToExpr(e.a, v.v, e.b);
                     return v;
                 }
             }
@@ -186,7 +187,7 @@ namespace rp::cli {
                         TVal v = emitValueT(e.b);
                         TVal bt = v;
                         bt.lenVal = std::to_string(rv9.repBase);
-                        storeTyped(dst9, bt, infoForPtr(dst9), -1, false);
+                        StoreEmitter(*this).storeTyped(dst9, bt, StoreEmitter(*this).infoForPtr(dst9), -1, false);
                         const std::string dk9 = addrOfName(tg9);
                         if (rv9.repRuntime) {
                             const int srcRoot = rv9.kind == ExprKind::ArrowSeg ? rv9.a : e.b;
@@ -218,11 +219,11 @@ namespace rp::cli {
                                       ssaForwardKeys.count(stripCopySuffix(ptr0.substr(1))) > 0;
                     }
                     if (!ptr0.empty() && !tgt0Const) {
-                        const CellInfo inf0 = infoForPtr(ptr0);
+                        const CellInfo inf0 = StoreEmitter(*this).infoForPtr(ptr0);
                         std::string text;
                         if (inf0.kind == CellKind::Str && inf0.inlineLen > 0 &&
                             constStringOfExpr(e.b, text) && (long long)text.size() <= inf0.inlineLen) {
-                            return storeInlineText(ptr0, inf0, text);
+                            return StoreEmitter(*this).storeInlineText(ptr0, inf0, text);
                         }
                     }
                 }
@@ -239,7 +240,7 @@ namespace rp::cli {
                         if (ssaForwardKeys.count(skey)) {
                             ssaForwardBySym[skey] = v;  // SSA 直传：赋值登记寄存器值
                             // 环携带格必须同时落格：环头擦直传条目后条件重装载读格（落格是正确性下界，寄存器值仍供同轮后续读复用）
-                            if (fwdLoopWrittenKeys.count(skey)) storeTyped(ptr, v, infoForPtr(ptr), e.a);
+                            if (fwdLoopWrittenKeys.count(skey)) StoreEmitter(*this).storeTyped(ptr, v, StoreEmitter(*this).infoForPtr(ptr), e.a);
                             return v;
                         }
                         if (regTagKeys.count(skey)) {
@@ -278,15 +279,15 @@ namespace rp::cli {
                         }
                     }
                     if (!ptr.empty()) {
-                        CellInfo info = infoForPtr(ptr);
-                        if (info.native()) return storeTyped(ptr, v, info, e.b);
-                        storeTo(ptr, dynGone<std::string>("packToDyn"), typeNeedsCopy(e.b), e.b);
+                        CellInfo info = StoreEmitter(*this).infoForPtr(ptr);
+                        if (info.native()) return StoreEmitter(*this).storeTyped(ptr, v, info, e.b);
+                        StoreEmitter(*this).storeTo(ptr, dynGone<std::string>("packToDyn"), typeNeedsCopy(e.b), e.b);
                         return v;
                     }
                 } else if (tgt.kind == ExprKind::Index) {
                     if (storeNativeIndexWrite(tgt, v, e.b)) return v;
                 }
-                storeToExpr(e.a, dynGone<std::string>("packToDyn"), e.b);
+                StoreEmitter(*this).storeToExpr(e.a, dynGone<std::string>("packToDyn"), e.b);
             }
             return v;
         }

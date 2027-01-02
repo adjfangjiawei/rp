@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "StoreEmitter.h"
 #include "CodegenKindsInternal.h"
 #include <cstdlib>
 
@@ -239,7 +240,7 @@ namespace rp::cli {
                         break;
                     }
                 }
-                const CellInfo ci = infoForPtr(ptr);
+                const CellInfo ci = StoreEmitter(*this).infoForPtr(ptr);
                 if ((ci.kind == CellKind::Str || ci.kind == CellKind::Bytes) && ci.inlineLen >= 0) {
                     const std::string gp = fresh();
                     line(gp + " = getelementptr inbounds [" + std::to_string(ci.inlineLen) + " x i8], ptr " + ptr + ", i64 0, i64 0");

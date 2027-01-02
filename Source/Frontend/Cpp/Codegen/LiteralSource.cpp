@@ -1,3 +1,4 @@
+#include "StoreEmitter.h"
 #include "LiteralSource.h"
 
 #include <set>
@@ -355,7 +356,7 @@ namespace rp::cli {
             for (const auto& kv : sc.occ) {
                 const std::string& ptr = kv.first;
                 const std::vector<LitOcc>& v = kv.second;
-                const CellInfo ci = infoForPtr(ptr);
+                const CellInfo ci = StoreEmitter(*this).infoForPtr(ptr);
                 if (ci.kind != CellKind::Str || ci.inlineLen < 0) continue;
                 bool ok = true;
                 std::set<long long> lens;

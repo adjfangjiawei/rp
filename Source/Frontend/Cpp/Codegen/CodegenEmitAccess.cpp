@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "StoreEmitter.h"
 #include "StrCompare.h"
 #include "IndexAccess.h"
 #include <stdexcept>
@@ -49,7 +50,7 @@ namespace rp::cli {
             if (ex.bindKind == VarBinding::LiteralGlobal &&
                 ex.bindCellName.size() >= 5 && ex.bindCellName.rfind("LITM", 0) == 0 &&
                 (ex.bindCellName[4] == 'B' || ex.bindCellName[4] == 'S')) {
-                CellInfo info = infoForPtr(ptr);
+                CellInfo info = StoreEmitter(*this).infoForPtr(ptr);
                 if (info.kind == CellKind::Str || info.kind == CellKind::Bytes) {
                     const bool wantBytes = ex.bindCellName[4] == 'B';
                     const CellKind want = wantBytes ? CellKind::Bytes : CellKind::Str;
@@ -57,11 +58,11 @@ namespace rp::cli {
                         Emitter::dynGone<void>("slowpath-poolview-kind-fix");  // 慢路径桩：池格记录种类与绑定种类不符时按期望种类重解释装载
                         CellInfo v = infoForType(wantBytes ? "bytes" : "string");
                         v.inlineLen = info.inlineLen;
-                        return loadTyped(ptr, v);
+                        return StoreEmitter(*this).loadTyped(ptr, v);
                     }
                 }
             }
-            return loadNameTyped(ptr);
+            return StoreEmitter(*this).loadNameTyped(ptr);
         }
 
         Emitter::TVal Emitter::emitValueTDotIndex(int idx, const Expr& e) {
@@ -185,7 +186,7 @@ namespace rp::cli {
                     const std::string ep = fresh();
                     dynGone<void>("dyn-line-emit");
                     std::string dv;
-                    if (elems[(size_t)i].isDyn()) dv = emitStrEscapeCopy(elems[(size_t)i].v);
+                    if (elems[(size_t)i].isDyn()) dv = StoreEmitter(*this).emitStrEscapeCopy(elems[(size_t)i].v);
                     else dv = dynGone<std::string>("packToDyn");
                     dynGone<void>("dyn-line-emit");
                 }

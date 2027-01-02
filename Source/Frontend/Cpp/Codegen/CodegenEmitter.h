@@ -138,16 +138,7 @@ namespace rp::cli {
             TVal makeBytesFromParts(const std::string& p, const std::string& off, const std::string& len, const std::string& ownText, int aux);
             TVal tupleElemTVal(const TVal& t, const TupleShape& sh, size_t i);
             TVal buildTupleT(const std::vector<TVal>& elems, const TupleShape& sh);
-            void nativeStrIncrefPtr(const std::string& p);
-            void nativeStrDecrefPtrVal(const std::string& p);
-            void nativeStrIncrefPtrChecked(const std::string& p);
-            void nativeStrDecrefPtrValChecked(const std::string& p);
             // 覆写原生字符串格：仅当格事实为堆所有权（1）才递减旧值；未知事实漏放不误放 非 * 开头变量永远不能持有堆存储。
-            void nativeStrDecrefOld(const std::string& ptr);
-            void freeOldBytes(const std::string& ptr);
-            TVal copyBytesNative(const TVal& t);
-            TVal heapCopyStringNative(const TVal& t);
-            TVal escapeCopyNative(TVal t);
             TVal convertNativeToInfo(const TVal& t, const CellInfo& info);
             std::optional<TVal> nativeView(const TVal& t, int exprIdx);
             std::string typedInt64Val(const TVal& t, int exprIdx);
@@ -156,16 +147,7 @@ namespace rp::cli {
             // 字符串长度严格 O(0)：内联格/并集格读点只取编译期长度事实（cellLen/cellStrLen），
             // 无事实即 lenUndecidable 正式编译错误。运行期扫描定长路径（对 \0 扫描求长）已彻底删除，
             // 含内嵌 \0 的串长度只认编译期事实。
-            TVal loadTyped(const std::string& ptr, const CellInfo& info);
-            CellInfo infoForPtr(const std::string& ptr);
-            TVal copyForStoreNative(const TVal& t, const CellInfo& info);
             // 内容已知格直写：发常量存储 + 登记格事实，返回 %rp.Str 形态值（指针指向本格内容）
-            TVal storeInlineText(const std::string& ptr, const CellInfo& info, const std::string& text);
-            TVal storeTyped(const std::string& ptr, const TVal& val, const CellInfo& target, int valExpr = -1, bool borrow = false);
-            TVal storeUnionCompact(const std::string& ptr, const TVal& val, const CellInfo& target, int valExpr, bool borrow);
-            TVal storeStrTyped(const std::string& ptr, TVal sv, const TVal& val, const CellInfo& target, int valExpr);
-            TVal storeTagged(const std::string& ptr, const TVal& val, const CellInfo& target, int valExpr);
-            TVal storeBytesInline(const std::string& ptr, const TVal& sv, const TVal& val, const CellInfo& target, int valExpr);
             // ---- 静态种类计算（02 篇：每程序点只有编译期可能类型集）----
             // 汇总全程序对每格/每槽的全部赋值来源（变量语句、赋值表达式、调用实参、
             // 缺省值、输出参数回填、名字引用边、影子拷贝、删除置 none 等）与全部读取点
@@ -269,23 +251,16 @@ namespace rp::cli {
             void ensureFnDeclare(const std::string& sym, const FunctionDecl& fn);
             // ---- 基本构造 ----
             // 原生格直读（静态单类型：只有值本身）
-            TVal loadNameTyped(const std::string& ptr);
             bool litEligible(const std::string& ptr);  // 字面量来源资格格查询（LiteralSource.cpp，文件级扫描缓存 litEligByPf）
             void litComputeEligible();                 // 资格格预扫描（beginFunc 时按 pf 懒计算）
             TVal constCellTVal(const ConstCellVal& rec);  // 常量格记录 -> TVal（读点代入）
             // 表达式静态类型可能含 string（含未知/空类型集）时才发引用计数增减；
             // 自有字符串以字段 2==1 标记、字符指针前 8 字节存引用计数，字面量/静态/共享值恒跳过。
-            void emitStrIncref(const std::string& v);
-            void emitStrDecrefVal(const std::string& v);
-            void emitStrDecrefSlot(const std::string& ptr);
             // 字段 2==2 的值离开普通变量格（进堆上结构）前转成堆副本；其余值经 deepcopy 非 * 开头变量永远不能持有堆存储。
             // 原样返回（字段 2==1 时 deepcopy 已增引用），结果登记为新产值，调用方不再增减。
-            std::string emitStrEscapeCopy(const std::string& v);
-            void storeTo(const std::string& ptr, const std::string& val, bool needCopy = true, int valExpr = -1, bool noStrRef = false);
             // 输入参数落格：只有 bytes/tuple 需要自有副本（值语义），其余标签直存。
             // rt.deepcopy 是递归运行时函数，后端不内联，逐调用无条件调用会留在循环里；
             // 这里按实际标签只在 6/7 时调用，调用点不再预拷贝（副本只做一份）。
-            void storeInputParam(const std::string& ptr, const std::string& val);
             std::string truthy(const std::string& v);
             std::string boolFromCond(const std::string& c);
             // 静态类型不可能含 bytes/tuple 时 deepcopy 恒直通（见 @rp.rt.deepcopy），落格免调用。
@@ -328,7 +303,6 @@ namespace rp::cli {
             bool exprReadsPtr(int idx, const std::string& ptr);
             // 拼接直写目标内联格的运行期量长路径（measureStrLen/writeStrInto/tryDestStringInline）已整链删除：
             // 长度一律编译期事实（O(0)），拼接初值走下方 typed 直存。
-            void storeToExpr(int idx, const std::string& val, int valExpr = -1);
             // ---- 原生求值层：静态单类型表达式走原生 SSA（只有值本身）----
             TVal makeLiteralT(BasicKind bk, const std::string& intText, double fv, bool bv,
                               const std::string& text, const std::string& sym, const std::string& typeName);

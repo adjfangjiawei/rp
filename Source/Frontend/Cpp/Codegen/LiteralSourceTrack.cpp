@@ -1,3 +1,4 @@
+#include "StoreEmitter.h"
 // 字面量来源跟踪表维护（LiteralSourceEmitter）：写点登记、分支/循环汇合、头 phi 与物化。
 // 资格判定（Emitter::litEligible/litComputeEligible）在 LiteralSource.cpp。
 #include "LiteralSource.h"
@@ -311,7 +312,7 @@ namespace rp::cli {
                 if (it != mp.end() && it->second.len == ph.pre.len && !it->second.ptr.empty()) {
                     backVal = it->second.ptr;
                 } else { Emitter::dynGone<void>("slowpath-lit-headback-buffer");  // 慢路径桩：资格扫描保证不发生（体内末条目同长必在）：退格缓冲指针保 IR 合法
-                    const Emitter::CellInfo ci = em_.infoForPtr(ph.key);
+                    const Emitter::CellInfo ci = StoreEmitter(em_).infoForPtr(ph.key);
                     const long long nn = ci.inlineLen >= 0 ? ci.inlineLen + (ci.inlineTerm ? 1 : 0) : 0;
                     backVal = em_.fresh();
                     em_.line(backVal + " = getelementptr inbounds [" + std::to_string(nn) + " x i8], ptr " + ph.key + ", i64 0, i64 0");
@@ -324,7 +325,7 @@ namespace rp::cli {
         bool LiteralSourceEmitter::isEligible(const std::string& ptr) { return em_.litEligible(ptr); }
 
         void LiteralSourceEmitter::materializeEntry(const std::string& ptr, const LiteralSourceState::Entry& en) {
-            const Emitter::CellInfo ci = em_.infoForPtr(ptr);
+            const Emitter::CellInfo ci = StoreEmitter(em_).infoForPtr(ptr);
             if (ci.inlineLen < 0 || en.ptr.empty() || en.len < 0) { Emitter::dynGone<void>("slowpath-lit-materialize-skip"); return; }  // 慢路径桩：来源条目物化被静默跳过，缓冲与来源不一致
             if (en.len > 0) {
                 const std::string mc = em_.fresh();

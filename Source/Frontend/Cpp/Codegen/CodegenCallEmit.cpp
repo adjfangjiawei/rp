@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "StoreEmitter.h"
 #include "StrCompare.h"
 #include "LiteralSource.h"
 
@@ -353,7 +354,7 @@ namespace rp::cli {
                 if (base.kind == ExprKind::Name || base.kind == ExprKind::DotIndex) {
                     const std::string bp = addrOfName(base);
                     if (!bp.empty()) {
-                        CellInfo binfo = infoForPtr(bp);
+                        CellInfo binfo = StoreEmitter(*this).infoForPtr(bp);
                         if (binfo.kind == CellKind::Tuple) {
                             TVal it = emitValueT(ae.b);
                             const std::string iraw = int64OfT(it, ae.b);
@@ -385,7 +386,7 @@ namespace rp::cli {
                 const std::string ty = tyForInfo(oi);
                 line(tmp + " = alloca " + ty);
                 line("store " + ty + " " + zeroTextForInfo(oi) + ", ptr " + tmp);
-                storeTyped(tmp, v, oi, aidx);
+                StoreEmitter(*this).storeTyped(tmp, v, oi, aidx);
                 return tmp;
             }
             return addrOfArg(aidx);
@@ -406,7 +407,7 @@ namespace rp::cli {
                     if (base.kind == ExprKind::Name || base.kind == ExprKind::DotIndex) {
                         const std::string bp = addrOfName(base);
                         if (!bp.empty()) {
-                            CellInfo binfo = infoForPtr(bp);
+                            CellInfo binfo = StoreEmitter(*this).infoForPtr(bp);
                             if (binfo.kind == CellKind::Tuple) {
                                 TVal it = emitValueT(ae.b);
                                 const std::string iraw = int64OfT(it, ae.b);
@@ -438,7 +439,7 @@ namespace rp::cli {
                     const std::string ty = tyForInfo(oi);
                     line(tmp + " = alloca " + ty);
                     line("store " + ty + " " + zeroTextForInfo(oi) + ", ptr " + tmp);
-                    storeTyped(tmp, v, oi, aidx);
+                    StoreEmitter(*this).storeTyped(tmp, v, oi, aidx);
                     return tmp;
                 }
                 return addrOfArg(aidx);
@@ -472,15 +473,15 @@ namespace rp::cli {
                             line(tmp + " = alloca " + ty);
                             line("store " + ty + " " + zeroTextForInfo(oi) + ", ptr " + tmp);
                             if (pm.hasDefault && pm.defaultExpr >= 0)
-                                storeTyped(tmp, emitForeignDefaultT(cs->targetFile, pm.defaultExpr), oi);
+                                StoreEmitter(*this).storeTyped(tmp, emitForeignDefaultT(cs->targetFile, pm.defaultExpr), oi);
                             paramPtr[(size_t)i] = tmp;
                         } else {
                             const std::string tmp = fresh();
                             dynGone<void>("dyn-line-emit");
                             if (pm.hasDefault && pm.defaultExpr >= 0)
-                                storeTo(tmp, emitForeignDefault(cs->targetFile, pm.defaultExpr));
+                                StoreEmitter(*this).storeTo(tmp, emitForeignDefault(cs->targetFile, pm.defaultExpr));
                             else
-                                storeTo(tmp, noneVal());
+                                StoreEmitter(*this).storeTo(tmp, noneVal());
                             paramPtr[(size_t)i] = tmp;
                         }
                     }
@@ -533,7 +534,7 @@ namespace rp::cli {
                     const bool forceTemp = fn.params[(size_t)i].paramOwnMaxLen >= 0;
                     if (forceTemp) pp.clear();
                     if (!pp.empty()) {
-                        const CellInfo pi2 = infoForPtr(pp);
+                        const CellInfo pi2 = StoreEmitter(*this).infoForPtr(pp);
                         bool aliasOk = pi2.kind == ii.kind;
                         if (aliasOk && ii.kind == CellKind::Str && ii.inlineTerm) {
                             // 终止符借用：实参格须同宽，或自带 \0 槽且内容宽不超统一宽
@@ -550,7 +551,7 @@ namespace rp::cli {
                         const std::string ty = tyForInfo(ii);
                         line(pp + " = alloca " + ty);
                         line("store " + ty + " " + zeroTextForInfo(ii) + ", ptr " + pp);
-                        storeTyped(pp, paramArgT[(size_t)i], ii, aei);
+                        StoreEmitter(*this).storeTyped(pp, paramArgT[(size_t)i], ii, aei);
                     }
                     sig += "ptr " + pp;
                 }
@@ -593,7 +594,7 @@ namespace rp::cli {
                 const Expr& ae = pf->exprs[(size_t)e.args[j]];
                 if (ae.movedFrom) {
                     const std::string pp = addrOfName(ae);
-                    if (!pp.empty()) storeTo(pp, noneVal());
+                    if (!pp.empty()) StoreEmitter(*this).storeTo(pp, noneVal());
                 }
             }
             std::vector<int> outs;
@@ -608,7 +609,7 @@ namespace rp::cli {
             if (outs.empty()) return makeNoneT();
             if (outs.size() == 1) {
                 const CellInfo oi = sigInfoOf(sigKey, true, outs[0]);
-                if (oi.native()) return loadTyped(paramPtr[(size_t)outs[0]], oi);
+                if (oi.native()) return StoreEmitter(*this).loadTyped(paramPtr[(size_t)outs[0]], oi);
                 return dynGone<TVal>("makeDynT");
             }
             if (nativeAbi) {
@@ -624,7 +625,7 @@ namespace rp::cli {
                         const CellInfo oi = sigInfoOf(sigKey, true, oi2);
                         sh.elemTypes.push_back(oi.typeName);
                         sh.elemTys.push_back(tyForInfo(oi));
-                        elems.push_back(loadTyped(paramPtr[(size_t)oi2], oi));
+                        elems.push_back(StoreEmitter(*this).loadTyped(paramPtr[(size_t)oi2], oi));
                     }
                     sh.llvmTy = "{ ";
                     for (size_t i = 0; i < sh.elemTys.size(); ++i) {
@@ -643,7 +644,7 @@ namespace rp::cli {
                     const CellInfo oi = sigInfoOf(sigKey, true, pi);
                     std::string dv;
                     if (oi.native()) dv = dynGone<std::string>("packToDyn");
-                    else dv = emitStrEscapeCopy(dynGone<std::string>("loadFrom"));
+                    else dv = StoreEmitter(*this).emitStrEscapeCopy(dynGone<std::string>("loadFrom"));
                     const std::string ep = fresh();
                     dynGone<void>("dyn-line-emit");
                     dynGone<void>("dyn-line-emit");
@@ -666,8 +667,8 @@ namespace rp::cli {
                 if (isLocalish(info.outerKind)) v = dynGone<std::string>("loadFrom");
                 else if (info.outerKind == VarBinding::BlockGlobal || info.outerKind == VarBinding::TrueGlobal)
                     v = dynGone<std::string>("loadFrom");
-                storeTo(dst, v);
-                if (infoForPtr(dst).native()) detachFreshForCellLoad(v);
+                StoreEmitter(*this).storeTo(dst, v);
+                if (StoreEmitter(*this).infoForPtr(dst).native()) detachFreshForCellLoad(v);
             }
         }
 

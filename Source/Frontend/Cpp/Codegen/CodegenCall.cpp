@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "StoreEmitter.h"
 
 // Emitter 方法定义：调用与参数传递（类声明在 CodegenEmitter.h）。
 
@@ -45,48 +46,48 @@ namespace rp::cli {
             pending += std::string(fn.exported ? "declare void @" : "declare hidden void @") + sym + "(" + types + ")\n";
         }
 
-        void Emitter::storeInputParam(const std::string& ptr, const std::string& val) {
+        void StoreEmitter::storeInputParam(const std::string& ptr, const std::string& val) {
             {
                 CellInfo tinfo = infoForPtr(ptr);
                 if (tinfo.native()) {
-                    TVal in = convertNativeToInfo(dynGone<TVal>("makeDynT"), tinfo);
-                    if (freshStr.count(val)) {
-                        if (tinfo.kind == CellKind::Str) { in.aux = 1; freshTypedStr.insert(in.v); }
+                    TVal in = em_.convertNativeToInfo(em_.dynGone<TVal>("makeDynT"), tinfo);
+                    if (em_.freshStr.count(val)) {
+                        if (tinfo.kind == CellKind::Str) { in.aux = 1; em_.freshTypedStr.insert(in.v); }
                         if (tinfo.kind == CellKind::Bytes) {
-                            const std::string bp = extractField("%rp.Bytes", in.v, 0);
-                            const std::string bo = extractField("%rp.Bytes", in.v, 1);
-                            const std::string bl = extractField("%rp.Bytes", in.v, 2);
-                            in = makeBytesFromParts(bp, bo, bl, "1", 1);
-                            freshTypedBytes.insert(in.v);
+                            const std::string bp = em_.extractField("%rp.Bytes", in.v, 0);
+                            const std::string bo = em_.extractField("%rp.Bytes", in.v, 1);
+                            const std::string bl = em_.extractField("%rp.Bytes", in.v, 2);
+                            in = em_.makeBytesFromParts(bp, bo, bl, "1", 1);
+                            em_.freshTypedBytes.insert(in.v);
                         }
                     }
                     storeTyped(ptr, in, tinfo, -1, false);
                     return;
                 }
             }
-            if (!pf || !pf->hasExprLayer() || val == "zeroinitializer") { storeTo(ptr, val, false, -1, false); return; }
-            const std::string tg = fresh(), c6 = fresh(), c7 = fresh(), cor = fresh();
-            const std::string Lcopy = freshLabel(), Lstore = freshLabel(), Ljoin = freshLabel();
-            dynGone<void>("dyn-line-emit");
-            line(c6 + " = icmp eq i64 " + tg + ", 6");
-            line(c7 + " = icmp eq i64 " + tg + ", 7");
-            line(cor + " = or i1 " + c6 + ", " + c7);
-            brIf(cor, Lcopy, Lstore);
-            block(Lcopy);
-            const std::string v = dynGone<std::string>("callRt");
-            dynGone<void>("dyn-line-emit");
-            br(Ljoin);
-            block(Lstore);
+            if (!em_.pf || !em_.pf->hasExprLayer() || val == "zeroinitializer") { storeTo(ptr, val, false, -1, false); return; }
+            const std::string tg = em_.fresh(), c6 = em_.fresh(), c7 = em_.fresh(), cor = em_.fresh();
+            const std::string Lcopy = em_.freshLabel(), Lstore = em_.freshLabel(), Ljoin = em_.freshLabel();
+            em_.dynGone<void>("dyn-line-emit");
+            em_.line(c6 + " = icmp eq i64 " + tg + ", 6");
+            em_.line(c7 + " = icmp eq i64 " + tg + ", 7");
+            em_.line(cor + " = or i1 " + c6 + ", " + c7);
+            em_.brIf(cor, Lcopy, Lstore);
+            em_.block(Lcopy);
+            const std::string v = em_.dynGone<std::string>("callRt");
+            em_.dynGone<void>("dyn-line-emit");
+            em_.br(Ljoin);
+            em_.block(Lstore);
             storeTo(ptr, val, false, -1, false);
-            br(Ljoin);
-            block(Ljoin);
+            em_.br(Ljoin);
+            em_.block(Ljoin);
         }
 
         void Emitter::shiftWriteback(const Expr& e, const std::string& v) {
             if (e.a >= 0 && e.a < (int)pf->exprs.size()) {
                 const Expr& le = pf->exprs[(size_t)e.a];
                 if (le.kind == ExprKind::Name || le.kind == ExprKind::DotIndex || le.kind == ExprKind::Index)
-                    storeToExpr(e.a, v);
+                    StoreEmitter(*this).storeToExpr(e.a, v);
             }
         }
 
@@ -158,7 +159,7 @@ namespace rp::cli {
             if (le.kind == ExprKind::Name || le.kind == ExprKind::DotIndex) {
                 const std::string ptr = addrOfName(le);
                 if (!ptr.empty()) {
-                    CellInfo info = infoForPtr(ptr);
+                    CellInfo info = StoreEmitter(*this).infoForPtr(ptr);
                     if (info.native()) {
                         // SSA 直传写回（性能纪律：写点登记与赋值同口径，含箭头写回——旧路径只落格不登记）：
                         // 非环携带格登记后不落格（零存储格不建声明，落格即未定义值）；环携带格登记同时落格（环头重装载读格）
@@ -169,12 +170,12 @@ namespace rp::cli {
                                 if (!fwdLoopWrittenKeys.count(sk)) return;
                             }
                         }
-                        storeTyped(ptr, v, info, e.a);
+                        StoreEmitter(*this).storeTyped(ptr, v, info, e.a);
                         return;
                     }
                 }
             }
-            storeToExpr(e.a, dynGone<std::string>("packToDyn"));
+            StoreEmitter(*this).storeToExpr(e.a, dynGone<std::string>("packToDyn"));
         }
 
         // 已删路径（不得恢复）：旧 dyn 层箭头求值入口 emitArrowSeg 已整链删除（含其字符串
@@ -207,7 +208,7 @@ namespace rp::cli {
                 const std::string tmp = fresh();
                 dynGone<void>("dyn-line-emit");
                 const std::string iv2 = dynGone<std::string>("callRt");
-                storeTo(tmp, iv2);
+                StoreEmitter(*this).storeTo(tmp, iv2);
                 br(Ljoin);
                 block(Ljoin);
                 const std::string res = fresh();
@@ -217,7 +218,7 @@ namespace rp::cli {
             const std::string v = emitValue(idx);
             const std::string tmp = fresh();
             dynGone<void>("dyn-line-emit");
-            storeTo(tmp, v);
+            StoreEmitter(*this).storeTo(tmp, v);
             return tmp;
         }
 

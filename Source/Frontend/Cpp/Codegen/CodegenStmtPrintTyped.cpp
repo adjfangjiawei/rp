@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "StoreEmitter.h"
 #include "CodegenKindsInternal.h"
 #include <cstdlib>
 #include <climits>
@@ -257,7 +258,7 @@ namespace rp::cli {
                 if (!inlineParamOf(pf->exprs[(size_t)s.expr], ovp9)) {
                 computeKinds();
                 const std::string sptr = addrOfName(pf->exprs[(size_t)s.expr]);
-                unionCellPrint = !sptr.empty() && infoForPtr(sptr).kind == CellKind::UnionCompact;
+                unionCellPrint = !sptr.empty() && StoreEmitter(*this).infoForPtr(sptr).kind == CellKind::UnionCompact;
                 if (unionCellPrint && !sptr.empty() && sptr[0] == '@') {
                     // SSA 直传零存储：格型为流不敏感并集分类（旧写类型入集），当前值已在寄存器表登记时
                     // 不按并集格打印——登记值为已知长字符串则走下方单类型字符串路径直取字段0（载荷无 tag、无实际格）
