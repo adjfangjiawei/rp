@@ -398,10 +398,16 @@ namespace rp::cli {
 
         bool PrintEmitter::emitPrintKnownFloat(const Stmt& s) {
             if (s.expr >= 0 && s.expr < (int)em_.pf->exprs.size() && em_.singleTypeOf(s.expr) == "float-64") {
-                // typed print(编译期已知 float-64): 字面量/常量格/立即数折叠表达式的值是
-                // 立即数文本，解析后按规范最短往返写法（formatDoubleDisplay）逐字符立即数直发
-                // + 换行（零堆/栈/静态，如 print 3.5、print 7/2）；运行时 SSA 值不在此列， 非 * 开头变量永远不能持有堆存储。
-                // 仍走下方 print-dyn 桩待运行时浮点打印重写。
+                // typed print(编译期已知 float-64):
+                // 立即数分支: 字面量/常量格/立即数折叠表达式的值是立即数文本, 解析后按规范
+                // 最短往返写法（formatDoubleDisplay）逐字符立即数直发 + 换行（零堆/静态,
+                // 如 print 3.5、print 7/2）。
+                // 运行时分支: SSA double 值落 32B 栈缓冲, 以运行时 snprintf 按 %.15g 写出,
+                // strtod 往返与原值不相等时改 %.17g 重写（与 formatDoubleDisplay 同口径:
+                // inf/nan 往返必不等、同样复写 %.17g, 结果不变）; 串内无 '.'/'e'/'E'/'i'/'n'
+                // 时补 ".0"（整数形）, 再经 emitOutBytes 动态追加 + 换行。snprintf/strtod
+                // 声明与 %.15g/%.17g 格式串由运行时基座既有文本提供（按需收集随引用保留）,
+                // 调用点不新增运行时函数定义。
                 TVal tvf = ValueEmitter(em_).emitValueT(s.expr);
                 if (tvf.ty == "double" && !tvf.v.empty() && tvf.v[0] != '%') {
                     char* endp = nullptr;
@@ -411,6 +417,103 @@ namespace rp::cli {
                         OutEmitter(em_).emitOutTextChunk(text + "\n");
                         return true;
                     }
+                }
+                if (tvf.ty == "double" && !tvf.v.empty() && tvf.v[0] == '%') {
+                    const std::string buf = em_.fresh();
+                    em_.line(buf + " = alloca [32 x i8]");
+                    const std::string bufp = em_.fresh();
+                    em_.line(bufp + " = getelementptr inbounds [32 x i8], ptr " + buf + ", i64 0, i64 0");
+                    const std::string lenSlot = em_.fresh();
+                    em_.line(lenSlot + " = alloca i64");
+                    const std::string n15 = em_.fresh();
+                    em_.line(n15 + " = call i32 (ptr, i64, ptr, ...) @snprintf(ptr " + bufp + ", i64 32, ptr @.rp.s.fmt.g15, double " + tvf.v + ")");
+                    const std::string l15 = em_.fresh();
+                    em_.line(l15 + " = sext i32 " + n15 + " to i64");
+                    em_.line("store i64 " + l15 + ", ptr " + lenSlot);
+                    const std::string back = em_.fresh();
+                    em_.line(back + " = call double @strtod(ptr " + bufp + ", ptr null)");
+                    const std::string eq = em_.fresh();
+                    em_.line(eq + " = fcmp oeq double " + back + ", " + tvf.v);
+                    const std::string Lredo = em_.freshLabel(), Luse = em_.freshLabel();
+                    em_.brIf(eq, Luse, Lredo);
+                    em_.block(Lredo);
+                    const std::string n17 = em_.fresh();
+                    em_.line(n17 + " = call i32 (ptr, i64, ptr, ...) @snprintf(ptr " + bufp + ", i64 32, ptr @.rp.s.fmt.g17, double " + tvf.v + ")");
+                    const std::string l17 = em_.fresh();
+                    em_.line(l17 + " = sext i32 " + n17 + " to i64");
+                    em_.line("store i64 " + l17 + ", ptr " + lenSlot);
+                    em_.br(Luse);
+                    em_.block(Luse);
+                    const std::string len = em_.fresh();
+                    em_.line(len + " = load i64, ptr " + lenSlot);
+                    // 扫描缓冲串: 线性查找 '.'/'e'/'E'/'i'/'n'（判据同 formatDoubleDisplay 末尾的 find_first_of）
+                    const std::string iSlot = em_.fresh(), hasSlot = em_.fresh();
+                    em_.line(iSlot + " = alloca i64");
+                    em_.line(hasSlot + " = alloca i64");
+                    em_.line("store i64 0, ptr " + iSlot);
+                    em_.line("store i64 0, ptr " + hasSlot);
+                    const std::string Lh = em_.freshLabel(), Lb = em_.freshLabel(), Lhas = em_.freshLabel(), Lnext = em_.freshLabel(), LscanDone = em_.freshLabel();
+                    em_.br(Lh);
+                    em_.block(Lh);
+                    const std::string iv = em_.fresh();
+                    em_.line(iv + " = load i64, ptr " + iSlot);
+                    const std::string lend = em_.fresh();
+                    em_.line(lend + " = icmp uge i64 " + iv + ", " + len);
+                    em_.brIf(lend, LscanDone, Lb);
+                    em_.block(Lb);
+                    const std::string bp = em_.fresh();
+                    em_.line(bp + " = getelementptr inbounds [32 x i8], ptr " + buf + ", i64 0, i64 " + iv);
+                    const std::string ch = em_.fresh();
+                    em_.line(ch + " = load i8, ptr " + bp + ", align 1");
+                    std::string sp;
+                    const long long spChars[5] = {'.', 'e', 'E', 'i', 'n'};
+                    for (int ci = 0; ci < 5; ++ci) {
+                        const std::string ce = em_.fresh();
+                        em_.line(ce + " = icmp eq i8 " + ch + ", " + std::to_string(spChars[ci]));
+                        if (sp.empty()) sp = ce;
+                        else {
+                            const std::string orv = em_.fresh();
+                            em_.line(orv + " = or i1 " + sp + ", " + ce);
+                            sp = orv;
+                        }
+                    }
+                    em_.brIf(sp, Lhas, Lnext);
+                    em_.block(Lhas);
+                    em_.line("store i64 1, ptr " + hasSlot);
+                    em_.br(LscanDone);
+                    em_.block(Lnext);
+                    const std::string iv2 = em_.fresh();
+                    em_.line(iv2 + " = load i64, ptr " + iSlot);
+                    const std::string iv3 = em_.fresh();
+                    em_.line(iv3 + " = add nsw i64 " + iv2 + ", 1");
+                    em_.line("store i64 " + iv3 + ", ptr " + iSlot);
+                    em_.br(Lh);
+                    em_.block(LscanDone);
+                    const std::string has = em_.fresh();
+                    em_.line(has + " = load i64, ptr " + hasSlot);
+                    const std::string nohas = em_.fresh();
+                    em_.line(nohas + " = icmp eq i64 " + has + ", 0");
+                    const std::string Lapp = em_.freshLabel(), Ldone = em_.freshLabel();
+                    em_.brIf(nohas, Lapp, Ldone);
+                    em_.block(Lapp);
+                    const std::string bp1 = em_.fresh();
+                    em_.line(bp1 + " = getelementptr inbounds [32 x i8], ptr " + buf + ", i64 0, i64 " + len);
+                    em_.line("store i8 46, ptr " + bp1 + ", align 1");
+                    const std::string len1 = em_.fresh();
+                    em_.line(len1 + " = add nsw i64 " + len + ", 1");
+                    const std::string bp2 = em_.fresh();
+                    em_.line(bp2 + " = getelementptr inbounds [32 x i8], ptr " + buf + ", i64 0, i64 " + len1);
+                    em_.line("store i8 48, ptr " + bp2 + ", align 1");
+                    const std::string len2 = em_.fresh();
+                    em_.line(len2 + " = add nsw i64 " + len + ", 2");
+                    em_.line("store i64 " + len2 + ", ptr " + lenSlot);
+                    em_.br(Ldone);
+                    em_.block(Ldone);
+                    const std::string lenF = em_.fresh();
+                    em_.line(lenF + " = load i64, ptr " + lenSlot);
+                    OutEmitter(em_).emitOutBytes(bufp, lenF);
+                    OutEmitter(em_).emitOutTextChunk("\n");
+                    return true;
                 }
             }
             return false;
