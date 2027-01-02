@@ -26,7 +26,7 @@ namespace rp::cli {
             // 预演 overlay 至 begin 处再正式判定；回溯途中遇任何非简单前步即止。
             if (begin < 0) return 0;
             KindsEmitter(em_).computeKinds();
-            struct FusionOv { int kind = 3; long long bound = 0; std::string bytes; };  // 0=小整数界 1=字符串文本 2=整数字面量文本 3=未知 4=有符号小整数界（bound=absBound）
+            struct FusionOv { int kind = 3; long long bound = 0; std::string bytes; };  // 0=小整数界 1=字符串文本 2=整数字面量文本 3=未知 4=有符号小整数界（bound=absBound）5=动态bool
             std::unordered_map<std::string, FusionOv> overlay;
             // 区间求值（有符号窄界 overlay 用）：整数字面量/random 界/overlay 名/加减乘/取负，界域 |v|<=100000000；
             // 任一环节越界或不可解即未知（保守拒绝，与 rhsOv 既有准入叠加、不放松）
@@ -103,6 +103,7 @@ namespace rp::cli {
                     }
                     return bad;
                 }
+                if (em_.singleTypeOf(ei) == "bool") return {5, 0, ""};  // 动态 bool 转发（长度封顶 6B）
                 {   // 有符号窄界区间（random±常量等复合表达式）：非负归既有 kind0、跨零归 kind4（bound=absBound）
                     long long lo = 0, hi = 0;
                     if (evalIv(ei, 0, lo, hi) && lo >= -99999999 && hi <= 99999999) {
@@ -235,6 +236,9 @@ namespace rp::cli {
                         if (ov.kind == 0) {
                             if (parseTypeName(em_.singleTypeOf(s.expr)).kind != TKind::Int) break;
                             add = tierDigitsOfBound(ov.bound) + 1;
+                        } else if (ov.kind == 5) {
+                            if (em_.singleTypeOf(s.expr) != "bool") break;
+                            add = 6;  // 动态 bool：select 打包整行（最长 "false\n"）
                         } else if (ov.kind == 4) {
                             if (parseTypeName(em_.singleTypeOf(s.expr)).kind != TKind::Int) break;
                             add = tierDigitsOfBound(ov.bound + 1) + 2;  // 绝对值位数档 + 负号 + 换行
@@ -255,6 +259,9 @@ namespace rp::cli {
                             (fv.ty == "i32" || fv.ty == "i64") && !fv.v.empty() &&
                             fv.modBound >= 1 && fv.modBound <= 100000000) {
                             add = tierDigitsOfBound(fv.modBound) + 1;
+                        } else if (em_.singleTypeOf(s.expr) == "bool" && fv.ty == "i1" &&
+                                   !fv.v.empty() && fv.v[0] == '%') {
+                            add = 6;  // 动态 bool：select 打包整行（最长 "false\n"）
                         } else if (parseTypeName(em_.singleTypeOf(s.expr)).kind == TKind::Int &&
                                    (fv.ty == "i32" || fv.ty == "i64") && !fv.v.empty() && fv.v[0] == '%' &&
                                    fv.absBound >= 1 && fv.absBound <= 99999999) {
@@ -290,6 +297,7 @@ namespace rp::cli {
             const Expr& re = em_.pf->exprs[(size_t)ei];
             if (re.kind == ExprKind::Literal && re.basicKind == BasicKind::String) return {1, re.textValue + "\n"};
             if (re.kind == ExprKind::Literal && re.basicKind == BasicKind::Int) return {2, re.intText + "\n"};
+            if (em_.singleTypeOf(ei) == "bool") return {5, ""};  // 动态 bool 镜像（分类期按值 select 打包）
             if (re.kind == ExprKind::Name) {
                 const std::string p2 = ValueEmitter(em_).addrOfName(re);
                 if (!p2.empty() && p2[0] == '@') {
@@ -353,6 +361,15 @@ namespace rp::cli {
             // payload 分类与 printFusionRunSteps 的 overlay 同口径：转发登记/发射期镜像/字面量直调三处，
             // 均不合即崩溃桩（禁静默降级）。
             const Expr& pe = em_.pf->exprs[(size_t)s.expr];
+            const auto makeBoolItem = [&](const std::string& cond) {
+                it.word = em_.fresh();
+                em_.line(it.word + " = select i1 " + cond + ", i64 44651868788, i64 11430844457318");  // true/false packed with newline (little-endian)
+                it.lenNum = em_.fresh();
+                em_.line(it.lenNum + " = select i1 " + cond + ", i64 5, i64 6");
+                it.storeTy = "i64";
+                it.worstDigits = 5;
+                it.isBool = true;
+            };
             if (pe.kind == ExprKind::Literal && pe.basicKind == BasicKind::String) {
                 it.isText = true;
                 it.bytes = pe.textValue + "\n";
@@ -384,6 +401,12 @@ namespace rp::cli {
                         it.isSigned = true;
                         it.signVal = sgn;
                         classified = true;
+                    } else if (em_.singleTypeOf(s.expr) == "bool") {
+                        // 动态 bool（转发 i1 优先、其余取格载荷值）：整行打包立即数 select（同独立路口径）
+                        TVal bv = fit->second;
+                        if (!(bv.ty == "i1" && !bv.v.empty() && bv.v[0] == '%'))
+                            bv = ValueEmitter(em_).emitValueT(s.expr);
+                        if (bv.ty == "i1" && !bv.v.empty()) { makeBoolItem(bv.v); classified = true; }
                     } else if (fv.litTextKnown && fv.lenVal == std::to_string(fv.litText.size())) {
                         it.isText = true;
                         it.bytes = fv.litText + "\n";
@@ -397,9 +420,14 @@ namespace rp::cli {
                 if (!classified) {
                     const auto mit = mirror.find(key);
                     if (mit != mirror.end()) {
-                        it.isText = true;
-                        it.bytes = mit->second.bytes;
-                        classified = true;
+                        if (mit->second.kind == 5) {
+                            TVal bv = ValueEmitter(em_).emitValueT(s.expr);
+                            if (bv.ty == "i1" && !bv.v.empty()) { makeBoolItem(bv.v); classified = true; }
+                        } else {
+                            it.isText = true;
+                            it.bytes = mit->second.bytes;
+                            classified = true;
+                        }
                     }
                 }
                 if (!classified) em_.dynGone<void>("slowpath-printfusion-classify");  // 分类与发射状态不符：崩溃桩禁静默降级

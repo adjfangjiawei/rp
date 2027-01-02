@@ -309,8 +309,64 @@ namespace rp::cli {
 
         bool PrintEmitter::emitPrintBool(const Stmt& s) {
             if (s.expr >= 0 && s.expr < (int)em_.pf->exprs.size() && em_.singleTypeOf(s.expr) == "bool") {
-                // typed print(原生 bool): 值经 emitValueT 原生 i1 SSA, 真假分别直打系统常量 true/false + 换行
+                // typed print(原生 bool): 动态值经寄存器立即数 select 整行直打（零分支/零全局常量）
                 TVal tvb = ValueEmitter(em_).emitValueT(s.expr);
+                if (tvb.ty == "i1" && !tvb.v.empty() && tvb.v[0] == '%') {
+                    // 动态 bool 无分支直打：真值/假值整行文本（含换行）打包立即数经 select 选定后一次定宽存储，
+                    // 长度同步 select（5/6）。送货协议与 emitDecimalSmall 同口径：符号游标可证明容纳时免
+                    // load/容量判定（shi+6+8<=65536 定宽过冲余量），否则容量判定+慢路 outflush 后落位。
+                    // 常量 bool（v 为 true/false 字面量）不走此路，仍由下方分支路处理。
+                    const std::string wordB = em_.fresh(), lenB = em_.fresh();
+                    em_.line(wordB + " = select i1 " + tvb.v + ", i64 44651868788, i64 11430844457318");  // true/false packed with newline (little-endian)
+                    em_.line(lenB + " = select i1 " + tvb.v + ", i64 5, i64 6");
+                    const std::string lenTot = lenB;
+                    const long long symWorstS = 6;
+                    const long long symBestS = 5;
+                    const std::string LdoneB = em_.freshLabel();
+            std::string base;
+            bool symFastS = false;
+            {
+                std::string sc; long long slo = 0, shi = 0;
+                if (!em_.outPosGuard && !em_.outSymGuard && em_.outPending.empty() && em_.outPendingUnknown.empty() &&
+                    em_.outSymAcquire(sc, slo, shi) && shi + symWorstS + 8 <= 65536) {
+                    symFastS = true;
+                    base = sc;
+                    em_.outSymGuard = true;
+                } else {
+                    if (!em_.outPosGuard && !em_.outSymGuard) { OutEmitter(em_).outSymSync(); em_.outSymInvalidate(); }
+                    const std::string cur = em_.fresh(), sum = em_.fresh(), sum2 = em_.fresh(), fits = em_.fresh();
+                    em_.line(cur + " = load i64, ptr @.rp.outcur, align 8");
+                    em_.line(sum + " = add nsw i64 " + cur + ", " + lenTot);
+                    em_.line(sum2 + " = add nsw i64 " + sum + ", 8");
+                    em_.line(fits + " = icmp ule i64 " + sum2 + ", 65536");
+                    const std::string Lfast = em_.freshLabel(), Lslow = em_.freshLabel(), Ldeliver = em_.freshLabel();
+                    em_.brIf(fits, Lfast, Lslow);
+                    em_.block(Lfast);
+                    em_.br(Ldeliver);
+                    em_.block(Lslow);
+                    em_.line("call void @rp.rt.outflush()");
+                    em_.br(Ldeliver);
+                    em_.block(Ldeliver);
+                    base = em_.fresh();
+                    em_.line(base + " = phi i64 [ " + cur + ", %" + Lfast + " ], [ 0, %" + Lslow + " ]");
+                }
+            }
+                    const std::string gpB = em_.fresh();
+                    em_.line(gpB + " = getelementptr inbounds [65536 x i8], ptr @.rp.outbuf, i64 0, i64 " + base);
+                    em_.line("store i64 " + wordB + ", ptr " + gpB + ", align 1");
+                    const std::string newCur = em_.fresh();
+                    em_.line(newCur + " = add nsw i64 " + base + ", " + lenTot);
+                    if (symFastS) {
+                        em_.br(LdoneB);  // 守卫内终止（同 emitDecimalSmall 登记口径）：出口块唯一前驱即本块
+                        em_.outSymGuard = false;
+                        em_.outSymCommit(newCur, symBestS, symWorstS);
+                        em_.outSymDom = {LdoneB};
+                        em_.block(LdoneB);
+                        return true;
+                    }
+                    em_.line("store i64 " + newCur + ", ptr @.rp.outcur, align 8");
+                    return true;
+                }
                 if (tvb.ty == "i1" && !tvb.v.empty()) {
                     const std::string Lt = em_.freshLabel(), Lf = em_.freshLabel(), Lj = em_.freshLabel();
                     em_.brIf(tvb.v, Lt, Lf);

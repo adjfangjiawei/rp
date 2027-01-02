@@ -155,6 +155,12 @@ namespace rp::cli {
                     OutEmitter(em_).emitOutImmStores(it.bytes, pos, bufPtr, bufTy, slackAfter);
                     pos = addPos(pos, std::to_string(it.bytes.size()));
                     worstSoFar += (long long)it.bytes.size();
+                } else if (it.isBool) {
+                    // 动态 bool 送货：select 打包整行一次定宽存储（i64 8B；超出长度的尾字节为打包立即数零字节）。
+                    // 容量证明同有符号项口径：动态模式由总量链（含本项 len+1）+8B 守卫、静态/栈模式由准入最坏长（6）证明。
+                    em_.line("store i64 " + it.word + ", ptr " + gepAtF(pos) + ", align 1");
+                    pos = addPos(pos, it.lenNum);
+                    worstSoFar += 6;
                 } else if (it.isSigned) {
                     // 有符号小整数送货：负号字节先落位、数字包按 isNeg 偏移直存覆盖之（正数时偏移 0 正好覆写负号位）。
                     // 容量证明：动态模式由全段总量链（含本项 len+sign+1）+8B 守卫覆盖定宽存储过冲；静态/栈模式由
