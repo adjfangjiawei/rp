@@ -1,3 +1,4 @@
+#include "LiteralEmitter.h"
 #include "ValueEmitter.h"
 #include "StoreEmitter.h"
 // 字面量来源跟踪表维护（LiteralSourceEmitter）：写点登记、分支/循环汇合、头 phi 与物化。
@@ -21,7 +22,7 @@ namespace rp::cli {
                 LiteralSourceState::Entry en;
                 en.ptr = pp;
                 en.len = (long long)text.size();
-                en.syms.insert(em_.litSymFor(em_.fileId, 't', 0, text, false));  // 池符号登记（指针比较门禁）
+                en.syms.insert(LiteralEmitter(em_).litSymFor(em_.fileId, 't', 0, text, false));  // 池符号登记（指针比较门禁）
                 mp.emplace(ptr, en);
                 return;
             }
@@ -159,7 +160,7 @@ namespace rp::cli {
                     else if (vs.binding == VarBinding::PrivateGlobal || vs.binding == VarBinding::BlockGlobal ||
                              vs.binding == VarBinding::TrueGlobal || vs.binding == VarBinding::LiteralGlobal) {
                         const std::string cn = !vs.cellName.empty() ? vs.cellName : vs.name;
-                        tp = em_.cellOf(vs.binding, vs.cellScope, vs.cellFile, vs.cellBlock, cn, vs.enclosingFunc);
+                        tp = LiteralEmitter(em_).cellOf(vs.binding, vs.cellScope, vs.cellFile, vs.cellBlock, cn, vs.enclosingFunc);
                     }
                     if (!tp.empty()) { out.insert(tp); any = true; }
                 }
@@ -186,7 +187,7 @@ namespace rp::cli {
                             // 导入绑定目标即源格，按普通全局格路解析（同资格扫描）；源格身份不出才是 blanket 来源
                             if (vs.binding == VarBinding::Unresolved || vs.cellName.empty()) Emitter::dynGone<void>("slowpath-lit-loop-importbind-unresolved");
                             else {
-                                tp = em_.cellOf(vs.binding, vs.cellScope, vs.cellFile, vs.cellBlock, vs.cellName, vs.enclosingFunc);
+                                tp = LiteralEmitter(em_).cellOf(vs.binding, vs.cellScope, vs.cellFile, vs.cellBlock, vs.cellName, vs.enclosingFunc);
                                 if (tp.empty()) Emitter::dynGone<void>("slowpath-lit-loop-importbind-cell");
                             }
                         }
@@ -195,7 +196,7 @@ namespace rp::cli {
                         else if (vs.binding == VarBinding::PrivateGlobal || vs.binding == VarBinding::BlockGlobal ||
                                  vs.binding == VarBinding::TrueGlobal || vs.binding == VarBinding::LiteralGlobal) {
                             const std::string nm = !vs.cellName.empty() ? vs.cellName : vs.name;
-                            tp = em_.cellOf(vs.binding, vs.cellScope, vs.cellFile, vs.cellBlock, nm, vs.enclosingFunc);
+                            tp = LiteralEmitter(em_).cellOf(vs.binding, vs.cellScope, vs.cellFile, vs.cellBlock, nm, vs.enclosingFunc);
                         } else Emitter::dynGone<void>("slowpath-lit-loop-decl-binding");
                     }
                     if (vs.valueKind == VarValueKind::Expr && vs.exprIndex >= 0) stack.push_back(vs.exprIndex);
@@ -258,7 +259,7 @@ namespace rp::cli {
                 const bool isLocal = k.empty() || k[0] != '@';
                 const auto pit = preKeep.find(k);
                 const bool phiOk = pit != preKeep.end() && pit->second.len >= 0 && !pit->second.ptr.empty() &&
-                                   em_.litEligible(k) && (isLocal || !hi.blanket);
+                                   LiteralEmitter(em_).litEligible(k) && (isLocal || !hi.blanket);
                 if (phiOk) {
                     LitLoopHead::Phi ph;
                     ph.key = k;
@@ -277,7 +278,7 @@ namespace rp::cli {
                 } else {
                     if (pit != preKeep.end()) { Emitter::dynGone<void>("slowpath-lit-head-phi-degraded"); }  // 慢路径桩：头前条目存在但不可成头 phi 而丢弃
                     mp.erase(k);
-                    if (em_.litEligible(k)) { Emitter::dynGone<void>("slowpath-lit-head-nolazy"); em_.litNoLazy.insert(k); }  // 慢路径桩：头 phi 不可行整环强制物化（抑制集环后由 emitWhile 恢复）
+                    if (LiteralEmitter(em_).litEligible(k)) { Emitter::dynGone<void>("slowpath-lit-head-nolazy"); em_.litNoLazy.insert(k); }  // 慢路径桩：头 phi 不可行整环强制物化（抑制集环后由 emitWhile 恢复）
                 }
             }
             return hi;
@@ -323,7 +324,7 @@ namespace rp::cli {
             }
         }
 
-        bool LiteralSourceEmitter::isEligible(const std::string& ptr) { return em_.litEligible(ptr); }
+        bool LiteralSourceEmitter::isEligible(const std::string& ptr) { return LiteralEmitter(em_).litEligible(ptr); }
 
         void LiteralSourceEmitter::materializeEntry(const std::string& ptr, const LiteralSourceState::Entry& en) {
             const Emitter::CellInfo ci = StoreEmitter(em_).infoForPtr(ptr);
@@ -343,13 +344,13 @@ namespace rp::cli {
         void LiteralSourceEmitter::materializeEligible() {
             const auto snap = em_.litSourceState.byPtr;
             for (const auto& kv : snap)
-                if (em_.litEligible(kv.first)) materializeEntry(kv.first, kv.second);
+                if (LiteralEmitter(em_).litEligible(kv.first)) materializeEntry(kv.first, kv.second);
         }
 
         void LiteralSourceEmitter::materializeEligibleGlobals() {
             const auto snap = em_.litSourceState.byPtr;
             for (const auto& kv : snap)
-                if (!kv.first.empty() && kv.first[0] == '@' && em_.litEligible(kv.first)) materializeEntry(kv.first, kv.second);
+                if (!kv.first.empty() && kv.first[0] == '@' && LiteralEmitter(em_).litEligible(kv.first)) materializeEntry(kv.first, kv.second);
         }
 
     }  // namespace detail

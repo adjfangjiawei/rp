@@ -1,3 +1,4 @@
+#include "LiteralEmitter.h"
 #include "ValueEmitter.h"
 #include "StoreEmitter.h"
 #include "FlatPieces.h"
@@ -60,7 +61,7 @@ namespace rp::cli {
             {
                 LiteralSourceEmitter lse(em_);
                 for (auto& kv : em_.litSourceState.byPtr)
-                    if (kv.second.ptr == buf && em_.litEligible(kv.first)) { lse.materializeEntry(kv.first, kv.second); em_.litSourceState.byPtr.erase(kv.first); break; }
+                    if (kv.second.ptr == buf && LiteralEmitter(em_).litEligible(kv.first)) { lse.materializeEntry(kv.first, kv.second); em_.litSourceState.byPtr.erase(kv.first); break; }
             }
             const std::string eb = em_.fresh();
             em_.line(eb + " = getelementptr inbounds i8, ptr " + buf + ", i64 " + iraw);
@@ -172,7 +173,7 @@ namespace rp::cli {
                 LiteralSourceEmitter lse(em_);
                 const std::string cp0 = ValueEmitter(em_).addrOfName(em_.pf->exprs[(size_t)baseExprIdx]);
                 auto it = em_.litSourceState.byPtr.find(cp0);
-                if (it != em_.litSourceState.byPtr.end()) { if (em_.litEligible(cp0)) lse.materializeEntry(cp0, it->second); em_.litSourceState.byPtr.erase(it); }
+                if (it != em_.litSourceState.byPtr.end()) { if (LiteralEmitter(em_).litEligible(cp0)) lse.materializeEntry(cp0, it->second); em_.litSourceState.byPtr.erase(it); }
             }
             const Expr& baseNameE = em_.pf->exprs[(size_t)baseExprIdx];
             const std::string cellPtr = ValueEmitter(em_).addrOfName(baseNameE);
@@ -209,7 +210,7 @@ namespace rp::cli {
             {
                 LiteralSourceEmitter lse(em_);
                 auto it = em_.litSourceState.byPtr.find(key);
-                if (it != em_.litSourceState.byPtr.end()) { if (em_.litEligible(key)) lse.materializeEntry(key, it->second); em_.litSourceState.byPtr.erase(it); }
+                if (it != em_.litSourceState.byPtr.end()) { if (LiteralEmitter(em_).litEligible(key)) lse.materializeEntry(key, it->second); em_.litSourceState.byPtr.erase(it); }
             }
             FlatEntry* cur = entryOf(key);
             if (!cur) return false;
@@ -237,7 +238,7 @@ namespace rp::cli {
                 if (pc.kind == FlatPiece::Kind::PatchByte) {
                     em_.line("store i8 " + pc.patchByteOp + ", ptr " + dst);
                 } else if (pc.kind == FlatPiece::Kind::Raw) {
-                    const std::string sym = em_.litSymFor(em_.fileId, 't', 0, pc.text, false);
+                    const std::string sym = LiteralEmitter(em_).litSymFor(em_.fileId, 't', 0, pc.text, false);
                     const std::string gp = em_.fresh();
                     em_.line(gp + " = getelementptr inbounds [" + std::to_string(pc.text.size()) +
                              " x i8], ptr @" + sym + ", i64 0, i64 0");
@@ -245,7 +246,7 @@ namespace rp::cli {
                              ", i64 " + std::to_string(pc.len) + ")");
                 } else {
                     const long long bl = (long long)pc.text.size();
-                    const std::string sym = em_.litSymFor(em_.fileId, 't', 0, pc.text, false);
+                    const std::string sym = LiteralEmitter(em_).litSymFor(em_.fileId, 't', 0, pc.text, false);
                     const std::string basePtr = em_.fresh();
                     em_.line(basePtr + " = getelementptr inbounds [" + std::to_string(bl) +
                              " x i8], ptr @" + sym + ", i64 0, i64 0");

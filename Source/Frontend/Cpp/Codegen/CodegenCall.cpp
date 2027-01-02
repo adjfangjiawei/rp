@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "LiteralEmitter.h"
 #include "ValueEmitter.h"
 #include "CallEmitter.h"
 #include "StoreEmitter.h"
@@ -111,7 +112,7 @@ namespace rp::cli {
             if (e.bindKind == VarBinding::LiteralGlobal) {
                 const std::string& nm = !e.bindCellName.empty() ? e.bindCellName
                     : (e.parts.empty() ? std::string() : e.parts.back());
-                return em_.cellOf(e.bindKind, e.bindScope, e.bindFile, -1, nm, e.encFunc);
+                return LiteralEmitter(em_).cellOf(e.bindKind, e.bindScope, e.bindFile, -1, nm, e.encFunc);
             }
             if (e.bindKind == VarBinding::BlockGlobal || e.bindKind == VarBinding::TrueGlobal ||
                 e.bindKind == VarBinding::PrivateGlobal) {
@@ -119,7 +120,7 @@ namespace rp::cli {
                     : (e.parts.empty() ? std::string() : e.parts.back());
                 const int cf = e.bindKind == VarBinding::PrivateGlobal
                     ? (e.bindFile >= 0 ? e.bindFile : em_.fileId) : e.bindFile;
-                return em_.cellOf(e.bindKind, e.bindScope, cf, e.bindBlock, nm,
+                return LiteralEmitter(em_).cellOf(e.bindKind, e.bindScope, cf, e.bindBlock, nm,
                             e.bindKind == VarBinding::PrivateGlobal && e.bindOwnerFunc >= 0 ? e.bindOwnerFunc : e.encFunc);
             }
             return {};

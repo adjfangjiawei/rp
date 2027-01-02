@@ -1,5 +1,6 @@
 #include "FlatPieces.h"
 #include "CodegenEmitter.h"
+#include "LiteralEmitter.h"
 #include "StmtEmitter.h"
 #include "ValueEmitter.h"
 #include "CallEmitter.h"
@@ -41,7 +42,7 @@ namespace rp::cli {
                 for (int q = 0; q < (int)inputs.size(); ++q) {
                     const std::string& want = keys[(size_t)k][(size_t)q];
                     if (want.empty()) continue;
-                    const std::string sym = litSymFor(fileId, 't', litGlobalCtr++, want, false);
+                    const std::string sym = LiteralEmitter(*this).litSymFor(fileId, 't', litGlobalCtr++, want, false);
                     const std::string lit = dynGone<std::string>("litConst");
                     const std::string eq = fresh();
                     dynGone<void>("dyn-line-emit");
@@ -60,8 +61,8 @@ namespace rp::cli {
             for (const std::string& nm : names) {
                 const std::string base = privateCellSymbol(fileId, encFunc, nm);
                 for (int k = 0; k < nk; ++k) {
-                    ensureCell(base + "$k" + std::to_string(k), true);
-                    ensureCell(base + "$ik" + std::to_string(k), true, true);
+                    LiteralEmitter(*this).ensureCell(base + "$k" + std::to_string(k), true);
+                    LiteralEmitter(*this).ensureCell(base + "$ik" + std::to_string(k), true, true);
                 }
                 std::string ptr = "@" + base + "$k" + std::to_string(nk - 1);
                 std::string iptr = "@" + base + "$ik" + std::to_string(nk - 1);
@@ -95,7 +96,7 @@ namespace rp::cli {
                 em_.computeKinds();
                 const std::string sym = cellSymbol(st.binding, st.cellScope, st.cellFile, st.cellBlock, nm, em_.fileId, st.enclosingFunc);
                 if (!em_.constCellBySym.count(em_.stripCopySuffix(sym)))
-                    storeVarInit(st, vi, em_.cellOf(st.binding, st.cellScope, st.cellFile, st.cellBlock, nm, st.enclosingFunc));
+                    storeVarInit(st, vi, LiteralEmitter(em_).cellOf(st.binding, st.cellScope, st.cellFile, st.cellBlock, nm, st.enclosingFunc));
             }
             if (st.binding == VarBinding::LiteralGlobal) {
                 // 字面量绑定变量的整体赋值写入池格（别名声明已在上方 addrAliased 返回，不到此处）；
@@ -103,7 +104,7 @@ namespace rp::cli {
                 em_.computeKinds();
                 const std::string sym = cellSymbol(st.binding, st.cellScope, st.cellFile, st.cellBlock, st.cellName, em_.fileId, st.enclosingFunc);
                 if (!em_.constCellBySym.count(em_.stripCopySuffix(sym)))
-                    storeVarInit(st, vi, em_.cellOf(st.binding, st.cellScope, st.cellFile, st.cellBlock, st.cellName, st.enclosingFunc));
+                    storeVarInit(st, vi, LiteralEmitter(em_).cellOf(st.binding, st.cellScope, st.cellFile, st.cellBlock, st.cellName, st.enclosingFunc));
             }
         }
 
@@ -169,8 +170,8 @@ namespace rp::cli {
                     const std::string nm = !st.valueCellName.empty() ? st.valueCellName
                         : (st.valueParts.empty() ? std::string() : st.valueParts.back());
                     const int cf = st.valueBinding == VarBinding::PrivateGlobal ? em_.fileId : st.valueCellFile;
-                    const std::string sym2 = em_.cellSymOf(st.valueBinding, st.valueScope, cf, st.valueCellBlock, nm, st.enclosingFunc);
-                    if (!sym2.empty()) srcPtr = em_.cellOf(st.valueBinding, st.valueScope, cf, st.valueCellBlock, nm, st.enclosingFunc);
+                    const std::string sym2 = LiteralEmitter(em_).cellSymOf(st.valueBinding, st.valueScope, cf, st.valueCellBlock, nm, st.enclosingFunc);
+                    if (!sym2.empty()) srcPtr = LiteralEmitter(em_).cellOf(st.valueBinding, st.valueScope, cf, st.valueCellBlock, nm, st.enclosingFunc);
                 }
                 CellInfo dstInfo;
                 bool haveDst = false;
@@ -223,7 +224,7 @@ namespace rp::cli {
                             const std::string nm9 = !st.valueCellName.empty() ? st.valueCellName
                                 : (st.valueParts.empty() ? std::string() : st.valueParts.back());
                             const int cf9 = st.valueBinding == VarBinding::PrivateGlobal ? em_.fileId : st.valueCellFile;
-                            srcKey9 = {true, em_.cellSymOf(st.valueBinding, st.valueScope, cf9, st.valueCellBlock, nm9, st.enclosingFunc)};
+                            srcKey9 = {true, LiteralEmitter(em_).cellSymOf(st.valueBinding, st.valueScope, cf9, st.valueCellBlock, nm9, st.enclosingFunc)};
                         }
                         for (const VarStmt& sv9 : em_.pf->variables) {
                             if (sv9.valueKind != VarValueKind::BasicLit || sv9.enclosingFunc != st.enclosingFunc) continue;
@@ -232,7 +233,7 @@ namespace rp::cli {
                         }
                         if (litCnt9 == 1 && litVs9) {
                             const bool isB9 = litVs9->basicKind == BasicKind::Bytes;
-                            const std::string sym9 = em_.litSymFor(em_.fileId, 't', 0, litVs9->textValue, isB9);
+                            const std::string sym9 = LiteralEmitter(em_).litSymFor(em_.fileId, 't', 0, litVs9->textValue, isB9);
                             srcBase = em_.fresh();
                             em_.line(srcBase + " = getelementptr inbounds [" + std::to_string(litVs9->textValue.size()) + " x i8], ptr @" + sym9 + ", i64 0, i64 0");
                         }
@@ -279,7 +280,7 @@ namespace rp::cli {
                     if (st.valueKind == VarValueKind::BasicLit) {
                         std::string sym2;
                         if (st.basicKind == BasicKind::String || st.basicKind == BasicKind::Bytes)
-                            sym2 = em_.litSymFor(em_.fileId, 'v', vi, st.textValue, st.basicKind == BasicKind::Bytes);
+                            sym2 = LiteralEmitter(em_).litSymFor(em_.fileId, 'v', vi, st.textValue, st.basicKind == BasicKind::Bytes);
                         tv = ValueEmitter(em_).makeLiteralT(st.basicKind, st.intText, st.floatValue, st.boolValue, st.textValue, sym2, st.basicType);
                     } else if (st.valueKind == VarValueKind::Expr && st.exprIndex >= 0) tv = ValueEmitter(em_).emitValueT(st.exprIndex);
                     else if (st.valueKind == VarValueKind::TrueLit) tv = ValueEmitter(em_).makeBoolT("true");
@@ -353,12 +354,12 @@ namespace rp::cli {
                             : (st.valueParts.empty() ? std::string() : st.valueParts.back());
                         if (isLocalish(st.valueBinding)) sptr = em_.ptrOfLocalish(st.valueOwnerFunc, st.valueSlot);
                         else if (st.valueBinding == VarBinding::LiteralGlobal)
-                            sptr = em_.cellOf(st.valueBinding, st.valueScope, st.valueCellFile, -1, nm, st.enclosingFunc);
+                            sptr = LiteralEmitter(em_).cellOf(st.valueBinding, st.valueScope, st.valueCellFile, -1, nm, st.enclosingFunc);
                         else if (st.valueBinding == VarBinding::BlockGlobal || st.valueBinding == VarBinding::TrueGlobal ||
                                  st.valueBinding == VarBinding::PrivateGlobal) {
                             const int cf = st.valueBinding == VarBinding::PrivateGlobal
                                 ? (st.valueCellFile >= 0 ? st.valueCellFile : em_.fileId) : st.valueCellFile;
-                            sptr = em_.cellOf(st.valueBinding, st.valueScope, cf, st.valueCellBlock, nm,
+                            sptr = LiteralEmitter(em_).cellOf(st.valueBinding, st.valueScope, cf, st.valueCellBlock, nm,
                                           st.valueBinding == VarBinding::PrivateGlobal && st.valueOwnerFunc >= 0 ? st.valueOwnerFunc : st.enclosingFunc);
                         }
                         if (sptr.empty()) em_.dynGone<void>("regtag-ref-dyn");
@@ -456,7 +457,7 @@ namespace rp::cli {
                     if (st.valueKind == VarValueKind::BasicLit)
                         tv = ValueEmitter(em_).makeLiteralT(st.basicKind, st.intText, st.floatValue, st.boolValue, st.textValue,
                                           (st.basicKind == BasicKind::String || st.basicKind == BasicKind::Bytes)
-                                              ? em_.litSymFor(em_.fileId, 'v', vi, st.textValue, st.basicKind == BasicKind::Bytes) : std::string(),
+                                              ? LiteralEmitter(em_).litSymFor(em_.fileId, 'v', vi, st.textValue, st.basicKind == BasicKind::Bytes) : std::string(),
                                           st.basicType);
                     else if (st.valueKind == VarValueKind::Expr && st.exprIndex >= 0) tv = ValueEmitter(em_).emitValueT(st.exprIndex);
                     else if (st.valueKind == VarValueKind::TrueLit) tv = ValueEmitter(em_).makeBoolT("true");
@@ -494,7 +495,7 @@ namespace rp::cli {
                 const bool plainNative = inf3.kind == CellKind::Tagged || inf3.kind == CellKind::Bool || inf3.kind == CellKind::I32 || inf3.kind == CellKind::I64 || inf3.kind == CellKind::I128 || inf3.kind == CellKind::F32 || inf3.kind == CellKind::F64 || inf3.kind == CellKind::Str || inf3.kind == CellKind::Bytes;
                 std::string sym;
                 if (st.basicKind == BasicKind::String || st.basicKind == BasicKind::Bytes)
-                    sym = em_.litSymFor(em_.fileId, 'v', vi, st.textValue, st.basicKind == BasicKind::Bytes);
+                    sym = LiteralEmitter(em_).litSymFor(em_.fileId, 'v', vi, st.textValue, st.basicKind == BasicKind::Bytes);
                 TVal tv = ValueEmitter(em_).makeLiteralT(st.basicKind, st.intText, st.floatValue, st.boolValue, st.textValue, sym, st.basicType);
                 if (plainNative) {
                     if (tv.isDyn()) {
@@ -528,11 +529,11 @@ namespace rp::cli {
             const bool hasValue = st.valueKind != VarValueKind::NoneLit;
             if (st.binding == VarBinding::TrueGlobal) {
                 const std::string nm = !st.cellName.empty() ? st.cellName : st.name;
-                const std::string ptr = em_.cellOf(st.binding, st.cellScope, st.cellFile, st.cellBlock, nm, st.enclosingFunc);
+                const std::string ptr = LiteralEmitter(em_).cellOf(st.binding, st.cellScope, st.cellFile, st.cellBlock, nm, st.enclosingFunc);
                 if (hasValue) storeVarInit(st, vi, ptr);
             } else if (hasValue && st.binding == VarBinding::BlockGlobal) {
                 const std::string nm = !st.cellName.empty() ? st.cellName : st.name;
-                storeVarInit(st, vi, em_.cellOf(st.binding, st.cellScope, st.cellFile, st.cellBlock, nm, st.enclosingFunc));
+                storeVarInit(st, vi, LiteralEmitter(em_).cellOf(st.binding, st.cellScope, st.cellFile, st.cellBlock, nm, st.enclosingFunc));
             } else if (hasValue && isLocalish(st.binding)) {
                 storeVarInit(st, vi, em_.ptrOfLocalish(st.ownerFunc, st.slot));
             }
@@ -564,8 +565,8 @@ namespace rp::cli {
                 return;
             }
             if (st.form == VarForm::GlobalSemi || st.form == VarForm::GlobalAssign) {
-                em_.ensureCell(cellSym, true);
-                em_.ensureCell(cellSym + "$init", true, true);
+                LiteralEmitter(em_).ensureCell(cellSym, true);
+                LiteralEmitter(em_).ensureCell(cellSym + "$init", true, true);
                 const std::string g = em_.fresh(), c = em_.fresh();
                 const std::string Ldo = em_.freshLabel() + "d", Lskip = em_.freshLabel() + "s", Ljoin = em_.freshLabel() + "j";
                 em_.line(g + " = load i8, ptr @" + cellSym + "$init");
@@ -579,7 +580,7 @@ namespace rp::cli {
                 em_.br(Ljoin);
                 em_.block(Ljoin);
             } else {
-                em_.ensureCell(cellSym, true);
+                LiteralEmitter(em_).ensureCell(cellSym, true);
                 storeVarInit(st, vi, "@" + cellSym);
             }
             return;

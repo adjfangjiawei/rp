@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "LiteralEmitter.h"
 #include "StmtEmitter.h"
 #include "ValueEmitter.h"
 #include "CallEmitter.h"
@@ -16,7 +17,7 @@ namespace rp::cli {
             if (e.foldedBasic) {
                 std::string sym;
                 if (e.basicKind == BasicKind::String || e.basicKind == BasicKind::Bytes)
-                    sym = em_.litSymFor(em_.fileId, 'e', eidx, e.textValue, e.basicKind == BasicKind::Bytes);
+                    sym = LiteralEmitter(em_).litSymFor(em_.fileId, 'e', eidx, e.textValue, e.basicKind == BasicKind::Bytes);
                 for (const int ai : e.args) (void)ValueEmitter(em_).emitValueT(ai);
                 return ValueEmitter(em_).makeLiteralT(e.basicKind, e.intText, e.floatValue, e.boolValue, e.textValue, sym, e.basicType);
             }
@@ -275,7 +276,7 @@ namespace rp::cli {
                 } else {
                     const std::string& nm = !vs.cellName.empty() ? vs.cellName : vs.name;
                     const int cf = vs.binding == VarBinding::PrivateGlobal ? cs.viaFuncVarFile : vs.cellFile;
-                    cellPtr = em_.cellOf(vs.binding, vs.cellScope, cf, vs.cellBlock, nm,
+                    cellPtr = LiteralEmitter(em_).cellOf(vs.binding, vs.cellScope, cf, vs.cellBlock, nm,
                                      vs.binding == VarBinding::PrivateGlobal && vs.ownerFunc >= 0 ? vs.ownerFunc
                                                                                                    : vs.enclosingFunc);
                 }
@@ -588,7 +589,7 @@ namespace rp::cli {
                 // 资格局部格被调方不可达（扫描规则排除形参/取址/实参形态），条目保留，读点仍直取池。
                 auto& lmp = em_.litSourceState.byPtr;
                 for (auto it = lmp.begin(); it != lmp.end();) {
-                    const bool keepLocal = !it->first.empty() && it->first[0] != '@' && em_.litEligible(it->first);
+                    const bool keepLocal = !it->first.empty() && it->first[0] != '@' && LiteralEmitter(em_).litEligible(it->first);
                     if (keepLocal) ++it; else it = lmp.erase(it);
                 }
             }

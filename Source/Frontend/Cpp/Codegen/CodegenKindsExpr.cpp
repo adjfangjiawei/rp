@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "LiteralEmitter.h"
 #include <functional>
 #include <cstdlib>
 #include <cstdio>
@@ -134,7 +135,7 @@ namespace rp::cli {
                             const std::string nm = !vs.valueCellName.empty() ? vs.valueCellName
                                 : (vs.valueParts.empty() ? std::string() : vs.valueParts.back());
                             const int cf = vs.valueBinding == VarBinding::PrivateGlobal ? fid : vs.valueCellFile;
-                            const std::string sym = cellSymOf(vs.valueBinding, vs.valueScope, cf, vs.valueCellBlock, nm, vs.enclosingFunc);
+                            const std::string sym = LiteralEmitter(*this).cellSymOf(vs.valueBinding, vs.valueScope, cf, vs.valueCellBlock, nm, vs.enclosingFunc);
                             if (!sym.empty()) edges.push_back({dst.first, dst.second, true, sym});
                         } else addTypes(*a, {"none"});
                         break;
@@ -346,7 +347,7 @@ namespace rp::cli {
                             edges.push_back({dk.first, dk.second, false, slotKeyOf(fid, ov.enclosingFunc, ov.slot)});
                     } else if (info.outerKind == VarBinding::BlockGlobal ||
                                info.outerKind == VarBinding::TrueGlobal) {
-                        const std::string sym = cellSymOf(info.outerKind, info.outerScope, info.outerFile,
+                        const std::string sym = LiteralEmitter(*this).cellSymOf(info.outerKind, info.outerScope, info.outerFile,
                                                            info.outerBlock, info.outerCellName, st.enclosingFunc);
                         if (!sym.empty()) edges.push_back({dk.first, dk.second, true, sym});
                     } else {

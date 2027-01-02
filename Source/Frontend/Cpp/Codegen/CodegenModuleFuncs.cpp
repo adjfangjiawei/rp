@@ -16,6 +16,7 @@
 
 #include "ModuleInternal.h"
 #include "CodegenEmitter.h"
+#include "LiteralEmitter.h"
 #include "StmtEmitter.h"
 #include "ValueEmitter.h"
 #include "CallEmitter.h"
@@ -148,7 +149,7 @@ namespace rp::cli {
                         const std::string& oslot = em.slotPtr[(size_t)i];
                         if (!oslot.empty() && (oci.kind == CellKind::Str || oci.kind == CellKind::Bytes)) {
                             const bool isBytes = oci.kind == CellKind::Bytes;
-                            const std::string sym = em.litSymFor(em.fileId, 't', 0, "none", isBytes);
+                            const std::string sym = LiteralEmitter(em).litSymFor(em.fileId, 't', 0, "none", isBytes);
                             const std::string src = em.fresh();
                             em.line(src + " = getelementptr inbounds [4 x i8], ptr @" + sym + ", i64 0, i64 0");
                             if (oci.inlineLen >= 4) {

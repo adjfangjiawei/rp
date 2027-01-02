@@ -1,3 +1,4 @@
+#include "LiteralEmitter.h"
 #include "ValueEmitter.h"
 #include "PrintEmitter.h"
 #include "FlatPieces.h"
@@ -16,7 +17,7 @@ namespace rp::cli {
             if (pc.len <= 0) return;
             const long long bl = (long long)pc.text.size();
             if (bl <= 0) return;
-            const std::string sym = em_.litSymFor(em_.fileId, 't', 0, pc.text, false);
+            const std::string sym = LiteralEmitter(em_).litSymFor(em_.fileId, 't', 0, pc.text, false);
             const std::string basePtr = em_.fresh();
             em_.line(basePtr + " = getelementptr inbounds [" + std::to_string(bl) +
                      " x i8], ptr @" + sym + ", i64 0, i64 0");
@@ -46,7 +47,7 @@ namespace rp::cli {
                 for (const FlatPiece& pc : en.pieces) {
                     if (pc.len <= 0) continue;
                     if (pc.kind == FlatPiece::Kind::Raw) {
-                        const std::string sym = em_.litSymFor(em_.fileId, 't', 0, pc.text, false);
+                        const std::string sym = LiteralEmitter(em_).litSymFor(em_.fileId, 't', 0, pc.text, false);
                         const std::string gp = em_.fresh();
                         em_.line(gp + " = getelementptr inbounds [" + std::to_string(pc.text.size()) +
                                  " x i8], ptr @" + sym + ", i64 0, i64 0");
@@ -158,7 +159,7 @@ namespace rp::cli {
             {
                 LiteralSourceEmitter lse(em_);
                 auto it = em_.litSourceState.byPtr.find(tgtKey);
-                if (it != em_.litSourceState.byPtr.end()) { if (em_.litEligible(tgtKey)) lse.materializeEntry(tgtKey, it->second); em_.litSourceState.byPtr.erase(it); }
+                if (it != em_.litSourceState.byPtr.end()) { if (LiteralEmitter(em_).litEligible(tgtKey)) lse.materializeEntry(tgtKey, it->second); em_.litSourceState.byPtr.erase(it); }
             }
             if (src->kind == FlatEntry::Kind::Pieces) {
                 em_.flatPiecesState.byCell[tgtKey] = *src;  // 三片深拷贝（文本/补丁按值）；补丁字节 SSA 同片沿用

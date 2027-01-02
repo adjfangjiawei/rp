@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "LiteralEmitter.h"
 #include "ValueEmitter.h"
 #include "PrintEmitter.h"
 #include "StoreEmitter.h"
@@ -351,7 +352,7 @@ namespace rp::cli {
                                 em_.block(optL[oi]);
                                 const auto& op = opts[oi];
                                 if (op.kind == 1) {
-                                    const std::string sym = em_.litSymFor(em_.fileId, 't', 0, op.text, false);
+                                    const std::string sym = LiteralEmitter(em_).litSymFor(em_.fileId, 't', 0, op.text, false);
                                     const std::string gp = em_.fresh();
                                     em_.line(gp + " = getelementptr inbounds [" + std::to_string(op.text.size()) +
                                          " x i8], ptr @" + sym + ", i64 0, i64 0");

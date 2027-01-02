@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "LiteralEmitter.h"
 #include "ValueEmitter.h"
 #include "PrintEmitter.h"
 #include "StoreEmitter.h"
@@ -36,7 +37,7 @@ namespace rp::cli {
                             }
                         }
                         if (cnt >= 0 && cnt < 7 && !text.empty()) {  // 总份数>=8 走下方假变长拦截的分块倍增发射
-                            const std::string sym = em_.litSymFor(em_.fileId, 't', 0, text, false);
+                            const std::string sym = LiteralEmitter(em_).litSymFor(em_.fileId, 't', 0, text, false);
                             const std::string gp = em_.fresh();
                             em_.line(gp + " = getelementptr inbounds [" + std::to_string(text.size()) +
                                  " x i8], ptr @" + sym + ", i64 0, i64 0");
@@ -173,7 +174,7 @@ namespace rp::cli {
             const Expr& be = em_.pf->exprs[(size_t)ei];
             if (be.kind == ExprKind::Literal && be.basicKind == BasicKind::String) {
                 if ((long long)be.textValue.size() != baseLen) return "";
-                const std::string sym = em_.litSymFor(em_.fileId, 't', 0, be.textValue, false);
+                const std::string sym = LiteralEmitter(em_).litSymFor(em_.fileId, 't', 0, be.textValue, false);
                 const std::string gp = em_.fresh();
                 em_.line(gp + " = getelementptr inbounds [" + std::to_string(be.textValue.size()) + " x i8], ptr @" + sym + ", i64 0, i64 0");
                 return gp;
@@ -191,7 +192,7 @@ namespace rp::cli {
                     const auto cit = em_.constCellBySym.find(em_.stripCopySuffix(ptr.substr(1)));
                     if (cit != em_.constCellBySym.end() && cit->second.bk == BasicKind::String &&
                         (long long)cit->second.text.size() == baseLen) {
-                        const std::string sym = em_.litSymFor(em_.fileId, 't', 0, cit->second.text, false);
+                        const std::string sym = LiteralEmitter(em_).litSymFor(em_.fileId, 't', 0, cit->second.text, false);
                         const std::string gp = em_.fresh();
                         em_.line(gp + " = getelementptr inbounds [" + std::to_string(cit->second.text.size()) + " x i8], ptr @" + sym + ", i64 0, i64 0");
                         return gp;
@@ -221,7 +222,7 @@ namespace rp::cli {
                             const std::string nm = !vs.valueCellName.empty() ? vs.valueCellName
                                 : (vs.valueParts.empty() ? std::string() : vs.valueParts.back());
                             const int cf = vs.valueBinding == VarBinding::PrivateGlobal ? em_.fileId : vs.valueCellFile;
-                            const std::string sym = em_.cellSymOf(vs.valueBinding, vs.valueScope, cf, vs.valueCellBlock, nm, vs.enclosingFunc);
+                            const std::string sym = LiteralEmitter(em_).cellSymOf(vs.valueBinding, vs.valueScope, cf, vs.valueCellBlock, nm, vs.enclosingFunc);
                             if (!sym.empty()) {
                                 bool handled = false;
                                 for (int xi = 0; xi < (int)em_.pf->exprs.size(); ++xi) {
@@ -257,7 +258,7 @@ namespace rp::cli {
                     for (size_t ai2 = 0; ai2 < ci.tagAlts.size(); ++ai2) {
                         const std::string& alt = ci.tagAlts[ai2];
                         if ((long long)alt.size() != baseLen) return "";
-                        const std::string sym = em_.litSymFor(em_.fileId, 't', 0, alt, false);
+                        const std::string sym = LiteralEmitter(em_).litSymFor(em_.fileId, 't', 0, alt, false);
                         const std::string gp = em_.fresh();
                         em_.line(gp + " = getelementptr inbounds [" + std::to_string(alt.size()) + " x i8], ptr @" + sym + ", i64 0, i64 0");
                         if (ai2 == 0) selPtr = gp;
@@ -469,7 +470,7 @@ namespace rp::cli {
                 }
                 if (!okAll) { em_.dynGone<void>("slowpath-print-segmented-fallback"); return false; }  // 慢路径桩：分段 typed 打印字段查通失败整体退回后续拦截（通用打印）
                 for (const auto& pr : parts) em_.emitOutBytes(pr.first, pr.second);
-                { const std::string nls = em_.litSymFor(em_.fileId, 't', em_.litGlobalCtr++, "\n", false);
+                { const std::string nls = LiteralEmitter(em_).litSymFor(em_.fileId, 't', em_.litGlobalCtr++, "\n", false);
                   const std::string nlp = em_.fresh();
                   em_.line(nlp + " = getelementptr inbounds [1 x i8], ptr @" + nls + ", i64 0, i64 0");
                   const std::string nw = em_.fresh();

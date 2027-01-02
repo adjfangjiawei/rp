@@ -1,5 +1,6 @@
 // Emitter 方法定义：强类型落格族（storeTyped 家族：inline 文本/UnionCompact/Tagged/Str）。
 #include "CodegenEmitter.h"
+#include "LiteralEmitter.h"
 #include "ValueEmitter.h"
 #include "StoreEmitter.h"
 #include "LiteralSource.h"
@@ -13,10 +14,10 @@ namespace rp::cli {
             if (info.inlineTerm) em_.termGone("termadd:store-storeInlineText");  // 补零覆盖 \0 槽
             // 资格格惰性直写：内容只经比较/len/拷贝读点观察（LiteralSource 文件级扫描判定），写点不物化到缓冲，
             // 读点描述符直取池指针；缓冲在条目存续期可陈旧，失效点由资格规则逐项排除。其余格现状全物化不变。
-            const bool lazySkip = info.kind == CellKind::Str && !text.empty() && em_.litEligible(ptr) && !em_.litNoLazy.count(ptr);
+            const bool lazySkip = info.kind == CellKind::Str && !text.empty() && LiteralEmitter(em_).litEligible(ptr) && !em_.litNoLazy.count(ptr);
             std::string poolGp;
             if (lazySkip) {
-                const std::string sym = em_.litSymFor(em_.fileId, 't', em_.litGlobalCtr++, text, false);
+                const std::string sym = LiteralEmitter(em_).litSymFor(em_.fileId, 't', em_.litGlobalCtr++, text, false);
                 poolGp = em_.fresh();
                 em_.line(poolGp + " = getelementptr inbounds i8, ptr @" + sym + ", i64 0");
                 LiteralSourceState::Entry en;
@@ -31,7 +32,7 @@ namespace rp::cli {
                     const std::string mc = em_.fresh();
                     em_.line(mc + " = call ptr @memset(ptr " + ptr + ", i32 0, i64 " + nn + ")");
                 } else {
-                    const std::string sym = em_.litSymFor(em_.fileId, 't', em_.litGlobalCtr++, text, false);
+                    const std::string sym = LiteralEmitter(em_).litSymFor(em_.fileId, 't', em_.litGlobalCtr++, text, false);
                     const std::string mc = em_.fresh();
                     em_.line(mc + " = call ptr @memcpy(ptr " + ptr + ", ptr @" + sym + ", i64 " +
                          std::to_string(text.size()) + ")");
@@ -283,7 +284,7 @@ namespace rp::cli {
                     if (target.tagAlts[i] == text) {
                         em_.line("store i8 " + std::to_string(i) + ", ptr " + ptr);
                         em_.cellProv[ptr] = 0;
-                        const std::string sym = em_.litSymFor(em_.fileId, 't', 0, text, false);
+                        const std::string sym = LiteralEmitter(em_).litSymFor(em_.fileId, 't', 0, text, false);
                         const std::string gp = em_.fresh();
                         em_.line(gp + " = getelementptr inbounds [" + std::to_string(text.size()) +
                              " x i8], ptr @" + sym + ", i64 0, i64 0");
@@ -295,7 +296,7 @@ namespace rp::cli {
                 const std::string sp = ValueEmitter(em_).extractField("%rp.Str", val.v, 0);
                 std::string tag = "0";
                 for (size_t i = 1; i < target.tagAlts.size(); ++i) {
-                    const std::string sym = em_.litSymFor(em_.fileId, 't', 0, target.tagAlts[i], false);
+                    const std::string sym = LiteralEmitter(em_).litSymFor(em_.fileId, 't', 0, target.tagAlts[i], false);
                     const std::string gp = em_.fresh(), eq = em_.fresh(), tg = em_.fresh();
                     em_.line(gp + " = getelementptr inbounds [" + std::to_string(target.tagAlts[i].size()) +
                          " x i8], ptr @" + sym + ", i64 0, i64 0");
@@ -312,7 +313,7 @@ namespace rp::cli {
                 const std::string ln = em_.dynGone<std::string>("dynField");
                 std::string tag = "0";
                 for (size_t i = 1; i < target.tagAlts.size(); ++i) {
-                    const std::string sym = em_.litSymFor(em_.fileId, 't', 0, target.tagAlts[i], false);
+                    const std::string sym = LiteralEmitter(em_).litSymFor(em_.fileId, 't', 0, target.tagAlts[i], false);
                     const std::string gp = em_.fresh(), eq = em_.fresh(), tg = em_.fresh();
                     em_.line(gp + " = getelementptr inbounds [" + std::to_string(target.tagAlts[i].size()) +
                          " x i8], ptr @" + sym + ", i64 0, i64 0");

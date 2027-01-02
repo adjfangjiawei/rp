@@ -1,3 +1,4 @@
+#include "LiteralEmitter.h"
 #include "ValueEmitter.h"
 #include "StoreEmitter.h"
 #include "LiteralSource.h"
@@ -13,12 +14,6 @@ namespace rp::cli {
     namespace detail {
 
 
-        bool Emitter::litEligible(const std::string& ptr) {
-            if (!pf || ptr.empty()) return false;
-            if (litEligByPf.find(pf) == litEligByPf.end()) litComputeEligible();
-            const auto it = litEligByPf.find(pf);
-            return it != litEligByPf.end() && it->second.count(ptr) > 0;
-        }
 
         namespace {
 
@@ -176,7 +171,7 @@ namespace rp::cli {
                             if (vs.binding == VarBinding::Unresolved || vs.cellName.empty()) unresolved = true;
                             else {
                                 const std::string nm = vs.cellName;
-                                tp = em.cellOf(vs.binding, vs.cellScope, vs.cellFile, vs.cellBlock, nm, vs.enclosingFunc);
+                                tp = LiteralEmitter(em).cellOf(vs.binding, vs.cellScope, vs.cellFile, vs.cellBlock, nm, vs.enclosingFunc);
                                 if (tp.empty()) unresolved = true;
                             }
                         }
@@ -185,7 +180,7 @@ namespace rp::cli {
                         else if (vs.binding == VarBinding::PrivateGlobal || vs.binding == VarBinding::BlockGlobal ||
                                  vs.binding == VarBinding::TrueGlobal || vs.binding == VarBinding::LiteralGlobal) {
                             const std::string nm = !vs.cellName.empty() ? vs.cellName : vs.name;
-                            tp = em.cellOf(vs.binding, vs.cellScope, vs.cellFile, vs.cellBlock, nm, vs.enclosingFunc);
+                            tp = LiteralEmitter(em).cellOf(vs.binding, vs.cellScope, vs.cellFile, vs.cellBlock, nm, vs.enclosingFunc);
                         } else unresolved = true;
                     }
                     if (vs.valueKind == VarValueKind::Expr && vs.exprIndex >= 0)
@@ -306,7 +301,7 @@ namespace rp::cli {
                                 else if (vs.binding == VarBinding::PrivateGlobal || vs.binding == VarBinding::BlockGlobal ||
                                          vs.binding == VarBinding::TrueGlobal || vs.binding == VarBinding::LiteralGlobal) {
                                     const std::string cn = !vs.cellName.empty() ? vs.cellName : vs.name;
-                                    tp = em.cellOf(vs.binding, vs.cellScope, vs.cellFile, vs.cellBlock, cn, vs.enclosingFunc);
+                                    tp = LiteralEmitter(em).cellOf(vs.binding, vs.cellScope, vs.cellFile, vs.cellBlock, cn, vs.enclosingFunc);
                                 }
                                 if (!tp.empty()) break;
                             }
@@ -332,32 +327,39 @@ namespace rp::cli {
 
         }  // namespace
 
-        void Emitter::litComputeEligible() {
+        bool LiteralEmitter::litEligible(const std::string& ptr) {
+            if (!em_.pf || ptr.empty()) return false;
+            if (em_.litEligByPf.find(em_.pf) == em_.litEligByPf.end()) litComputeEligible();
+            const auto it = em_.litEligByPf.find(em_.pf);
+            return it != em_.litEligByPf.end() && it->second.count(ptr) > 0;
+        }
+
+        void LiteralEmitter::litComputeEligible() {
             std::unordered_set<std::string> result;
-            litEligByPf[pf] = result;  // 先占位防重入（扫描中 addrOfName/infoForPtr 不发射，仅作保险）
-            if (!pf) return;
-            computeKinds();
-            LitScan sc{*this};
-            const int n = (int)pf->stmts.size();
+            em_.litEligByPf[em_.pf] = result;  // 先占位防重入（扫描中 addrOfName/infoForPtr 不发射，仅作保险）
+            if (!em_.pf) return;
+            em_.computeKinds();
+            LitScan sc{em_};
+            const int n = (int)em_.pf->stmts.size();
             {   // 文件级变量初值不在 stmts 表（rpInit 按变量表逐条发射）：未与语句登记关联的变量先行补记一次写形态
                 std::unordered_set<int> linked;
-                for (const Stmt& st2 : pf->stmts)
+                for (const Stmt& st2 : em_.pf->stmts)
                     if ((st2.kind == StmtKind::VarDeclStmt || st2.kind == StmtKind::UniqueStmt) && st2.varIndex >= 0)
                         linked.insert(st2.varIndex);
-                for (int vi2 = 0; vi2 < (int)pf->variables.size(); ++vi2)
+                for (int vi2 = 0; vi2 < (int)em_.pf->variables.size(); ++vi2)
                     if (!linked.count(vi2))
-                        sc.walkVarDecl(vi2, pf->variables[(size_t)vi2].enclosingFunc, 0, false);
+                        sc.walkVarDecl(vi2, em_.pf->variables[(size_t)vi2].enclosingFunc, 0, false);
             }
             for (int si = 0; si < n;) {
                 sc.walkStmt(si, 0);
-                const int ne = stmtSpanEnd(pf->stmts, si);
+                const int ne = stmtSpanEnd(em_.pf->stmts, si);
                 si = ne > si ? ne : si + 1;
             }
             if (sc.unresolved) return;
             for (const auto& kv : sc.occ) {
                 const std::string& ptr = kv.first;
                 const std::vector<LitOcc>& v = kv.second;
-                const CellInfo ci = StoreEmitter(*this).infoForPtr(ptr);
+                const CellInfo ci = StoreEmitter(em_).infoForPtr(ptr);
                 if (ci.kind != CellKind::Str || ci.inlineLen < 0) continue;
                 bool ok = true;
                 std::set<long long> lens;
@@ -443,7 +445,7 @@ namespace rp::cli {
                 if (!ok) continue;
                 result.insert(ptr);
             }
-            litEligByPf[pf] = result;
+            em_.litEligByPf[em_.pf] = result;
         }
 
     }  // namespace detail

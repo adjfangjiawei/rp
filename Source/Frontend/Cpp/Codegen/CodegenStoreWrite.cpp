@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "LiteralEmitter.h"
 #include "ValueEmitter.h"
 #include "StoreEmitter.h"
 #include "FlatPieces.h"
@@ -48,7 +49,7 @@ namespace rp::cli {
             if (!ptr.empty() && ptr[0] == '@') {
                 em_.computeKinds();
                 const auto cit = em_.constCellBySym.find(em_.stripCopySuffix(ptr.substr(1)));
-                if (cit != em_.constCellBySym.end()) return em_.constCellTVal(cit->second);
+                if (cit != em_.constCellBySym.end()) return LiteralEmitter(em_).constCellTVal(cit->second);
                 const auto fit = em_.ssaForwardBySym.find(em_.stripCopySuffix(ptr.substr(1)));
                 if (fit != em_.ssaForwardBySym.end()) return fit->second;  // SSA 直传：读点取写点寄存器值
                 const auto rit = em_.regTagBySym.find(em_.stripCopySuffix(ptr.substr(1)));

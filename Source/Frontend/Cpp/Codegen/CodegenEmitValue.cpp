@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "LiteralEmitter.h"
 #include "ValueEmitter.h"
 #include "CallEmitter.h"
 #include "StoreEmitter.h"
@@ -87,7 +88,7 @@ namespace rp::cli {
         TVal ValueEmitter::emitValueTLiteral(int idx, const Expr& e) {
             std::string sym;
             if (e.basicKind == BasicKind::String || e.basicKind == BasicKind::Bytes)
-                sym = em_.litSymFor(em_.fileId, 'e', idx, e.textValue, e.basicKind == BasicKind::Bytes);
+                sym = LiteralEmitter(em_).litSymFor(em_.fileId, 'e', idx, e.textValue, e.basicKind == BasicKind::Bytes);
             return makeLiteralT(e.basicKind, e.intText, e.floatValue, e.boolValue, e.textValue, sym, e.basicType);
         }
 

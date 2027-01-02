@@ -173,17 +173,9 @@ namespace rp::cli {
             // ---- 字面量常量文本 ----
             static const char* noneVal() { return "zeroinitializer"; }
             // 字符串/字节字面量全局（登记一次）；file 为归属文件号，tagLetter 'e' 表达式 / 'v' 变量
-            std::string litSymFor(int file, char tagLetter, int idx, const std::string& text, bool isBytes);
             // address(getaddress(字面量)) 的私有副本全局（逃逸分析判不可合并时用：不与池共享）
-            std::string litSymPrivateFor(int file, int idx, const std::string& text, bool isBytes);
             // LiteralGlobal 格名编码解析 -> 字面量全局符号（共享走池去重、私有走副本）
-            std::string litSymForEncoded(int file, const std::string& encName);
             // ---- 单元登记 ----
-            void ensureCell(const std::string& sym, bool owned, bool guard = false);
-            std::string cellSymOf(VarBinding kind, const std::string& scope, int cfile, int cblock,
-                                  const std::string& name, int encFunc);
-            std::string cellOf(VarBinding kind, const std::string& scope, int cfile, int cblock,
-                               const std::string& name, int encFunc);
             // 本函数全部调用点的实参类型 -> 份键枚举（跨文件扫描，缓存）
             const std::vector<std::vector<std::string>>& keysFor(int fid, int fi) {
                 const long long cacheKey = ((long long)fid << 32) | (unsigned int)fi;
@@ -235,9 +227,6 @@ namespace rp::cli {
             void ensureFnDeclare(const std::string& sym, const FunctionDecl& fn);
             // ---- 基本构造 ----
             // 原生格直读（静态单类型：只有值本身）
-            bool litEligible(const std::string& ptr);  // 字面量来源资格格查询（LiteralSource.cpp，文件级扫描缓存 litEligByPf）
-            void litComputeEligible();                 // 资格格预扫描（beginFunc 时按 pf 懒计算）
-            TVal constCellTVal(const ConstCellVal& rec);  // 常量格记录 -> TVal（读点代入）
             // 表达式静态类型可能含 string（含未知/空类型集）时才发引用计数增减；
             // 自有字符串以字段 2==1 标记、字符指针前 8 字节存引用计数，字面量/静态/共享值恒跳过。
             // 字段 2==2 的值离开普通变量格（进堆上结构）前转成堆副本；其余值经 deepcopy 非 * 开头变量永远不能持有堆存储。
@@ -275,7 +264,6 @@ namespace rp::cli {
             // 拼接直写目标内联格的运行期量长路径（measureStrLen/writeStrInto/tryDestStringInline）已整链删除：
             // 长度一律编译期事实（O(0)），拼接初值走下方 typed 直存。
             // ---- 原生求值层：静态单类型表达式走原生 SSA（只有值本身）----
-            std::string intConstAreaValue(const std::string& intText);  // 超有符号 i128 的整数按有符号位宽分 i64 块存入整数常量区, 返回载入合成的 i128 位模式 SSA
             // 原生字符串运算消费新产临时值后释放其缓冲：原生临时（kind 恒 1）直减，
             // 已删旧路径临时（freshStr 登记）按运行时 kind==1 条件递减——
             // 拷贝完成后所有权不滞留，否则循环内每轮泄漏一份（030 篇值语义即时释放）。

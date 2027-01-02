@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "LiteralEmitter.h"
 #include "ValueEmitter.h"
 #include <cstdlib>
 
@@ -35,7 +36,7 @@ namespace rp::cli {
         // 两块 i64 只够有符号 128 位 (高块位模式 >= 2^63 时该块值已超出 i64 最大值, 须进位第三块),
         // 故块数按符号位宽计 (ceil(129/64)=3), 每块都是合法 i64 值。返回由块合成的 i128 位模式 SSA
         // 供现有消费路径; 现有 print 按有符号 i128 读该位模式得负值是 print 的独立 bug, 本次不碰。
-        std::string Emitter::intConstAreaValue(const std::string& intText) {
+        std::string LiteralEmitter::intConstAreaValue(const std::string& intText) {
             uint64_t lo = 0, hi = 0;
             splitI128Text(intText.empty() ? "0" : intText, lo, hi);
             const bool neg = !intText.empty() && intText[0] == '-';
@@ -44,18 +45,18 @@ namespace rp::cli {
             const std::string ckey = std::to_string(lo) + ":" + std::to_string(hi) + (three ? ":3" : ":2");
             const std::string base = "rpCI$" + rp::modules::fnvHex(rp::modules::fnvMix(14695981039346656037ULL, std::string_view(ckey)));
             const std::string loSym = base + "$lo", hiSym = base + "$hi", topSym = base + "$top";
-            if (declaredSyms.insert(loSym).second) {
-                pending += "@" + loSym + " = private constant i64 " + std::to_string((long long)lo) + "\n";
-                pending += "@" + hiSym + " = private constant i64 " + std::to_string(limb1) + "\n";
-                if (three) pending += "@" + topSym + " = private constant i64 1\n";
+            if (em_.declaredSyms.insert(loSym).second) {
+                em_.pending += "@" + loSym + " = private constant i64 " + std::to_string((long long)lo) + "\n";
+                em_.pending += "@" + hiSym + " = private constant i64 " + std::to_string(limb1) + "\n";
+                if (three) em_.pending += "@" + topSym + " = private constant i64 1\n";
             }
-            const std::string l = fresh(), h = fresh(), le = fresh(), he = fresh(), hs = fresh(), r = fresh();
-            line(l + " = load i64, ptr @" + loSym);
-            line(h + " = load i64, ptr @" + hiSym);
-            line(le + " = zext i64 " + l + " to i128");
-            line(he + " = zext i64 " + h + " to i128");
-            line(hs + " = shl nsw i128 " + he + ", 64");
-            line(r + " = or i128 " + hs + ", " + le);
+            const std::string l = em_.fresh(), h = em_.fresh(), le = em_.fresh(), he = em_.fresh(), hs = em_.fresh(), r = em_.fresh();
+            em_.line(l + " = load i64, ptr @" + loSym);
+            em_.line(h + " = load i64, ptr @" + hiSym);
+            em_.line(le + " = zext i64 " + l + " to i128");
+            em_.line(he + " = zext i64 " + h + " to i128");
+            em_.line(hs + " = shl nsw i128 " + he + ", 64");
+            em_.line(r + " = or i128 " + hs + ", " + le);
             return r;
         }
 
@@ -89,7 +90,7 @@ namespace rp::cli {
                         const bool negTxt = !txt.empty() && txt[0] == '-';
                         const bool out128 = !negTxt ? (hi >> 63) != 0
                                                     : ((hi >> 63) == 0 && (hi != 0 || lo != 0));
-                        if (out128) return makeNativeT(info, em_.intConstAreaValue(txt));
+                        if (out128) return makeNativeT(info, LiteralEmitter(em_).intConstAreaValue(txt));
                     }
                     return makeNativeT(info, txt);
                 }
@@ -128,25 +129,25 @@ namespace rp::cli {
 
         // 编译期常量格记录 -> TVal (读点代入): 类型与值均编译期定, 不落格不读格;
         // 字符串/字节经字面量池取指针 (池格惰性发射, 无直读点时不入 IR)
-        Emitter::TVal Emitter::constCellTVal(const ConstCellVal& rec) {
+        TVal LiteralEmitter::constCellTVal(const ConstCellVal& rec) {
             switch (rec.bk) {
                 case BasicKind::Int:
-                    return ValueEmitter(*this).makeLiteralT(BasicKind::Int, rec.intText, 0.0, false, "", "",
+                    return ValueEmitter(em_).makeLiteralT(BasicKind::Int, rec.intText, 0.0, false, "", "",
                                         rec.typeName.empty() ? "int-64" : rec.typeName);
                 case BasicKind::Float:
-                    return ValueEmitter(*this).makeLiteralT(BasicKind::Float, "", rec.floatValue, false, "", "",
+                    return ValueEmitter(em_).makeLiteralT(BasicKind::Float, "", rec.floatValue, false, "", "",
                                         rec.typeName.empty() ? "float-64" : rec.typeName);
                 case BasicKind::Bool:
-                    return ValueEmitter(*this).makeLiteralT(BasicKind::Bool, "", 0.0, rec.boolValue, "", "", "bool");
+                    return ValueEmitter(em_).makeLiteralT(BasicKind::Bool, "", 0.0, rec.boolValue, "", "", "bool");
                 case BasicKind::String:
                 case BasicKind::Bytes: {
                     const bool isB = rec.bk == BasicKind::Bytes;
                     const std::string sym = litSymFor(rec.fileId, isB ? 'B' : 'S', 0, rec.text, isB);
-                    return ValueEmitter(*this).makeLiteralT(rec.bk, "", 0.0, false, rec.text, sym,
+                    return ValueEmitter(em_).makeLiteralT(rec.bk, "", 0.0, false, rec.text, sym,
                                         rec.typeName.empty() ? (isB ? "bytes" : "string") : rec.typeName);
                 }
                 default:
-                    return ValueEmitter(*this).makeLiteralT(BasicKind::None, "", 0.0, false, "", "", "none");
+                    return ValueEmitter(em_).makeLiteralT(BasicKind::None, "", 0.0, false, "", "", "none");
             }
         }
 

@@ -2,6 +2,7 @@
 // random/getaddress 各分支体；emitBuiltinCallT 本体（CodegenCallEmit.cpp）只剩
 // ord 静态折叠预分支、实参求值与分派。av/ai0 为预求值实参（求值序不变）。
 #include "CodegenEmitter.h"
+#include "LiteralEmitter.h"
 #include "ValueEmitter.h"
 #include "CallEmitter.h"
 #include "ModuleInternal.h"
@@ -14,7 +15,7 @@ namespace rp::cli {
             if (ai0 >= 0 && ai0 < (int)em_.pf->exprs.size()) {
                 const Expr& ae = em_.pf->exprs[(size_t)ai0];
                 if (ae.kind == ExprKind::Name && ae.bindModule) {
-                    const std::string sym = em_.litSymFor(em_.fileId, 't', em_.litGlobalCtr++, "module", false);
+                    const std::string sym = LiteralEmitter(em_).litSymFor(em_.fileId, 't', em_.litGlobalCtr++, "module", false);
                     return ValueEmitter(em_).makeLiteralT(BasicKind::String, "", 0.0, false, "module", sym, "string");
                 }
                 if (ae.typeSet.size() == 1) {
@@ -31,7 +32,7 @@ namespace rp::cli {
                     else if (tn == "tuple") sym = ".rp.s.tn.tuple";
                     else if (tn == "bigint") sym = ".rp.s.tn.bigint";
                     else if (tn == "bigfloat") sym = ".rp.s.tn.bigfloat";
-                    else sym = em_.litSymFor(em_.fileId, 't', em_.litGlobalCtr++, tn, false);
+                    else sym = LiteralEmitter(em_).litSymFor(em_.fileId, 't', em_.litGlobalCtr++, tn, false);
                     return ValueEmitter(em_).makeLiteralT(BasicKind::String, "", 0.0, false, tn, sym, "string");
                 }
             }
@@ -239,9 +240,9 @@ namespace rp::cli {
                 const Expr& ae = em_.pf->exprs[(size_t)ai0];
                 if (ae.kind == ExprKind::Name || ae.kind == ExprKind::DotIndex) ptr = ValueEmitter(em_).addrOfName(ae);
                 else if (ae.kind == ExprKind::Literal && ae.basicKind == BasicKind::String)
-                    ptr = "@" + em_.litSymFor(em_.fileId, 'a', em_.litGlobalCtr++, ae.textValue, false);
+                    ptr = "@" + LiteralEmitter(em_).litSymFor(em_.fileId, 'a', em_.litGlobalCtr++, ae.textValue, false);
                 else if (ae.kind == ExprKind::Literal && ae.basicKind == BasicKind::Bytes)
-                    ptr = "@" + em_.litSymFor(em_.fileId, 'a', em_.litGlobalCtr++, ae.textValue, true);
+                    ptr = "@" + LiteralEmitter(em_).litSymFor(em_.fileId, 'a', em_.litGlobalCtr++, ae.textValue, true);
             }
             if (!ptr.empty()) {
                 const std::string tok = em_.fresh();

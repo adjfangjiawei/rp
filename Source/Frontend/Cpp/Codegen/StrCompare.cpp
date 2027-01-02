@@ -1,3 +1,4 @@
+#include "LiteralEmitter.h"
 #include "ValueEmitter.h"
 #include "StrCompare.h"
 #include "StrCompareInternal.h"
@@ -238,7 +239,7 @@ namespace rp::cli {
             std::string text;
             if (!resolveKnownText(exprIdx, 0, text)) return false;
             const bool isBytes = em_.singleTypeOf(exprIdx) == "bytes";
-            const std::string sym = em_.litSymFor(em_.fileId, isBytes ? 'B' : 'S', 0, text, isBytes);
+            const std::string sym = LiteralEmitter(em_).litSymFor(em_.fileId, isBytes ? 'B' : 'S', 0, text, isBytes);
             out = ValueEmitter(em_).makeLiteralT(isBytes ? BasicKind::Bytes : BasicKind::String, "", 0.0, false, text, sym,
                                    isBytes ? "bytes" : "string");
             return true;
@@ -257,7 +258,7 @@ namespace rp::cli {
                 return true;
             }
             const std::string ch(1, content[(size_t)k]);
-            const std::string sym = em_.litSymFor(em_.fileId, 'S', 0, ch, false);
+            const std::string sym = LiteralEmitter(em_).litSymFor(em_.fileId, 'S', 0, ch, false);
             out = ValueEmitter(em_).makeLiteralT(BasicKind::String, "", 0.0, false, ch, sym, "string");
             return true;
         }
@@ -420,7 +421,7 @@ namespace rp::cli {
                         if (ae.kind == ExprKind::Literal) {
                             if (ae.basicKind != BasicKind::String) return false;
                             if ((long long)ae.textValue.size() != expectLen) return false;
-                            out.insert(em_.litSymFor(em_.fileId, 'e', eidx, ae.textValue, false));
+                            out.insert(LiteralEmitter(em_).litSymFor(em_.fileId, 'e', eidx, ae.textValue, false));
                             return true;
                         }
                         if (ae.kind == ExprKind::Name || ae.kind == ExprKind::DotIndex) {
@@ -437,7 +438,7 @@ namespace rp::cli {
                             // 声明级已知文本兜底（resolveKnownText：声明文本+全文件唯一写，与 tryEmitKnownString 同证据面）
                             std::string kt;
                             if (knownTextOf(eidx, kt) && (long long)kt.size() == expectLen) {
-                                out.insert(em_.litSymFor(em_.fileId, 'e', eidx, kt, false));
+                                out.insert(LiteralEmitter(em_).litSymFor(em_.fileId, 'e', eidx, kt, false));
                                 return true;
                             }
                             return false;

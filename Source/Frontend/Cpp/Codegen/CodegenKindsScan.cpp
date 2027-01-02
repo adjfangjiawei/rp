@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "LiteralEmitter.h"
 #include "KindsScanEmitter.h"
 #include "CodegenKindsScanState.h"
 #include "CodegenKindsInternal.h"
@@ -148,7 +149,7 @@ namespace rp::cli {
                             const int ow = vs.ownerFunc >= 0 ? vs.ownerFunc : vs.enclosingFunc;
                             em_.slotInfoByKey[slotKeyOf(fid, ow, vs.slot)] = ci;  // ow=-1 即顶层帧
                         } else {
-                            std::string sym = em_.cellSymOf(vs.binding, vs.cellScope, vs.cellFile, vs.cellBlock,
+                            std::string sym = LiteralEmitter(em_).cellSymOf(vs.binding, vs.cellScope, vs.cellFile, vs.cellBlock,
                                                         vs.cellName, vs.enclosingFunc);
                             if (!sym.empty() && sym[0] == '@') sym = sym.substr(1);
                             if (!sym.empty()) em_.cellInfoBySym[sym] = ci;
@@ -185,7 +186,7 @@ namespace rp::cli {
                         const std::string sk = slotKeyOf(fid, ow, vs.slot);
                         if (em_.slotInfoByKey.count(sk)) em_.slotInfoByKey[sk] = CellInfo{};
                     } else {
-                        std::string sym = em_.cellSymOf(vs.binding, vs.cellScope, vs.cellFile, vs.cellBlock,
+                        std::string sym = LiteralEmitter(em_).cellSymOf(vs.binding, vs.cellScope, vs.cellFile, vs.cellBlock,
                                                     vs.cellName, vs.enclosingFunc);
                         if (!sym.empty() && sym[0] == '@') sym = sym.substr(1);
                         if (!sym.empty()) {

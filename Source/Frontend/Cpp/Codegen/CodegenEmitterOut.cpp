@@ -1,6 +1,7 @@
 // Emitter 方法定义：输出子系统（符号游标 outSym*、合并器落位 flushOutPending、
 // emitOut* 送货族与 analyzeRepeat；原在 CodegenEmitter.cpp，类声明在 CodegenEmitter.h）。
 #include "CodegenEmitter.h"
+#include "LiteralEmitter.h"
 
 namespace rp::cli {
     namespace detail {
@@ -328,7 +329,7 @@ namespace rp::cli {
                     br(Ld);
                     block(Ld);
                 } else {
-                    const std::string symU = litSymFor(fileId, 't', 0, textU, false);
+                    const std::string symU = LiteralEmitter(*this).litSymFor(fileId, 't', 0, textU, false);
                     const std::string gpU = fresh();
                     line(gpU + " = getelementptr inbounds [" + std::to_string(textU.size()) + " x i8], ptr @" + symU + ", i64 0, i64 0");
                     emitOutBytes(gpU, std::to_string(textU.size()));
@@ -340,7 +341,7 @@ namespace rp::cli {
             outPosGuard = true;
             if (directFinal) {
                 if (outPendingStart > 0) line("call void @rp.rt.outflush()");  // 物理游标此刻恰为 outPendingStart
-                const std::string sym = litSymFor(fileId, 't', 0, outPending, false);
+                const std::string sym = LiteralEmitter(*this).litSymFor(fileId, 't', 0, outPending, false);
                 size_t off = 0;
                 while (off < outPending.size()) {
                     const size_t remain = outPending.size() - off;

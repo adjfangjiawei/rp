@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "LiteralEmitter.h"
 #include "ValueEmitter.h"
 #include "StoreEmitter.h"
 #include "LiteralSource.h"
@@ -127,7 +128,7 @@ namespace rp::cli {
                 std::string selPtr, selLen;
                 for (size_t i = 0; i < info.tagAlts.size(); ++i) {
                     const std::string& alt = info.tagAlts[i];
-                    const std::string sym = em_.litSymFor(em_.fileId, 't', 0, alt, false);
+                    const std::string sym = LiteralEmitter(em_).litSymFor(em_.fileId, 't', 0, alt, false);
                     const std::string gp = em_.fresh();
                     em_.line(gp + " = getelementptr inbounds [" + std::to_string(alt.size()) +
                          " x i8], ptr @" + sym + ", i64 0, i64 0");

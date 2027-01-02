@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "LiteralEmitter.h"
 #include "ValueEmitter.h"
 
 // Emitter 方法定义：值构造、转换与常量折叠（类声明在 CodegenEmitter.h）。
@@ -344,7 +345,7 @@ namespace rp::cli {
         }
 
         std::string ValueEmitter::foldedStringConst(const std::string& text) {
-            const std::string sym = em_.litSymFor(em_.fileId, 't', em_.litGlobalCtr++, text, false);
+            const std::string sym = LiteralEmitter(em_).litSymFor(em_.fileId, 't', em_.litGlobalCtr++, text, false);
             return em_.dynGone<std::string>("litConst");
         }
 
@@ -369,7 +370,7 @@ namespace rp::cli {
                         : (e.parts.empty() ? std::string() : e.parts.back());
                     const int cf = e.bindKind == VarBinding::PrivateGlobal
                         ? (e.bindFile >= 0 ? e.bindFile : em_.fileId) : e.bindFile;
-                    key = em_.cellSymOf(e.bindKind, e.bindScope, cf, e.bindBlock, nm, e.encFunc);
+                    key = LiteralEmitter(em_).cellSymOf(e.bindKind, e.bindScope, cf, e.bindBlock, nm, e.encFunc);
                 }
                 if (key.empty()) return false;
                 const auto it = em_.constIntByKey.find(key);
