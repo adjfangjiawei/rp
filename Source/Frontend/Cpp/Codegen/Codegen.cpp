@@ -536,7 +536,7 @@ namespace rp::cli {
         em.sys = &system;
         em.pf = &pf;
         em.fileId = pf.fileId;
-        em.outTopEntry = isEntry && forExecutable;
+        em.outTopEntry = isEntry && forExecutable && pf.directDeps.empty();  // 有导入模块时其 rpInit 可能先行打印污染起点光标，整程序单模块才可判定
         for (int fi = 0; fi < (int)pf.functions.size(); ++fi)
             em.ownSyms.insert(functionSymbol(system, pf.fileId, fi));
         em.computeKinds();
