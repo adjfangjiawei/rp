@@ -10,6 +10,9 @@ namespace rp::modules {
 
     namespace variables {
 
+        // 嵌套函数名查找（函数值绑定回退，定义在 VariablesResolverBind.cpp）
+        std::pair<int, int> nestedFuncMember(const ParsedFile& pf, int fid, int encFunc, const std::string& name);
+
         class VarResolver {
           public:
             explicit VarResolver(System& sys) : sys_(sys) {}
