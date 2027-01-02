@@ -13,7 +13,7 @@ namespace rp::cli {
 //    溢出刷新与超长直通转本文件冷慢路径函数（cold noinline，iovec alloca 只在其 entry 块）一次发齐）。
 //  - 零开销准入：本片各部分按用户侧引用可达性组装发射（runtimeDeclsText 判定，见 CodegenRuntime.cpp）；
 //    无调用点的慢路径定义不进 IR（iovec alloca 不落任何模块），无法预知的动态长度调用点一律带上。
-const char* kRtOutBuf = R"RPIR(@.rp.outbuf = private global [65536 x i8] zeroinitializer, align 16
+const char* kRtOutBuf = R"RPIR(@.rp.outbuf = private global [65536 x i8] zeroinitializer, align 64
 @.rp.outcur = private global i64 0, align 8
 )RPIR";
 const char* kRtRng = R"RPIR(@.rp.rng = private global i64 0, align 8
@@ -21,7 +21,7 @@ const char* kRtRng = R"RPIR(@.rp.rng = private global i64 0, align 8
 const char* kRtWritevDecl = R"RPIR(declare i64 @writev(i32, ptr, i32)
 )RPIR";
 const char* kRtOutflush = R"RPIR(
-define internal void @rp.rt.outflush() {
+define internal void @rp.rt.outflush() memory(readwrite, argmem: none, inaccessiblemem: none) nounwind {
   %len = load i64, ptr @.rp.outcur, align 8
   %nz = icmp ne i64 %len, 0
   br i1 %nz, label %go, label %done

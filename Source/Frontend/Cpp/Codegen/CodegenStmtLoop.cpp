@@ -592,18 +592,18 @@ namespace rp::cli {
             block(Ls2);
             const std::string pk2t = fresh();
             line(pk2t + " = trunc i64 " + pack2s + " to i32");
-            line("store i32 " + pk2t + ", ptr " + gepAt(pos1));
+            line("store i32 " + pk2t + ", ptr " + gepAt(pos1) + ", align 1");  // 运行期偏移：显式 align 1（假定对齐在严格架构可致 SIGBUS）
             br(La1);
             block(La1);
             line(pos2 + " = add nsw i64 " + pos1 + ", " + d2);
             line(c1n + " = icmp ne i64 " + d1 + ", 0");
             brIf(c1n, Ls1, La0);
             block(Ls1);
-            line("store i64 " + pack1s + ", ptr " + gepAt(pos2));
+            line("store i64 " + pack1s + ", ptr " + gepAt(pos2) + ", align 1");
             br(La0);
             block(La0);
             line(pos3 + " = add nsw i64 " + pos2 + ", " + d1);
-            line("store i64 " + pack0s + ", ptr " + gepAt(pos3));
+            line("store i64 " + pack0s + ", ptr " + gepAt(pos3) + ", align 1");
             std::string lenTot = lenNum;
             if (withNewline) {
                 const std::string posN = fresh(), lenTot1 = fresh();

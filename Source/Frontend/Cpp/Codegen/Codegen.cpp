@@ -82,6 +82,8 @@ namespace rp::cli {
             em.repCtrSlot.clear();
             em.flatPiecesState = FlatPiecesState();  // F: 函数体发射入口清空跟踪（SSA 不跨体沿用）
             em.litSourceState = LiteralSourceState();
+            if (!em.outPending.empty()) em.flushOutPending();  // 安全网（重置前）：上函数收尾应已落位（各 ret 路径的 line() 均先落位）
+            em.outPendingStart = 0;
             em.outPosStatic = !fn && em.outTopEntry;  // 仅入口模块 rpInit 入口光标=0（BSS 初值）可编译期判定；用户函数入口不可知
             em.outPosStaticVal = 0;
             em.outPosGuard = false;
@@ -499,6 +501,7 @@ namespace rp::cli {
                     else em.emitVarStmtByIndex(ev.idx);
                 }
                 em.inTopInit = false;
+                em.flushOutPending(true);  // rpInit 收尾确定点：待落位已知文本池直写（跳过缓冲搬运），其后即全缓冲尾刷
                 if (em.ir.find("@.rp.outbuf") != std::string::npos)
                     em.ir += "  call void @rp.rt.outflush()\n";  // 程序退出前写出全缓冲尾批（全缓冲架构的收尾刷新点）；全程无输出（缓冲未被引用）时尾刷为死路径，编译期判定跳过
                 em.finishScr();

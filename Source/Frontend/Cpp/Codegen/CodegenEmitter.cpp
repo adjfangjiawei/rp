@@ -10,11 +10,15 @@ namespace rp::cli {
         std::string Emitter::freshLabel() { return "L" + std::to_string(labelCtr++); }
 
         void Emitter::line(const std::string& s) {
+            // 合并器：任何外部发射行之前先把待落位已知文本整段落位（游标写回至逻辑值），保证时序；
+            // 自身落位发射期以 outPosGuard 豁免（flushOutPending 内部调用本函数）
+            if (!outPosGuard && !outPending.empty()) flushOutPending();
             // 编译期光标跟踪失效扫描：直线段内出现调用用户函数/直写 outcur/不可判定运行时送货调用即失效；
             // outflush 无条件清零、flush_and_append 常量长度可续算。emitOutKnownText 期以 guard 豁免。
             if (outPosStatic && !outPosGuard) {
                 if (s.find("@rp.rt.outflush") != std::string::npos) {
                     outPosStaticVal = 0;
+                    outPendingStart = 0;
                 } else if (s.find("@__rt_flush_and_append") != std::string::npos) {
                     long long v = -1;
                     const size_t pp = s.rfind(", i64 ");
@@ -26,7 +30,7 @@ namespace rp::cli {
                             try { v = std::stoll(tail); } catch (...) { v = -1; }
                         }
                     }
-                    if (v >= 0 && v <= 65536) outPosStaticVal = v;
+                    if (v >= 0 && v <= 65536) { outPosStaticVal = v; outPendingStart = v; }
                     else outPosStatic = false;
                 } else if (s.find("@.rp.outcur") != std::string::npos) {
                     outPosStatic = false;
@@ -42,6 +46,7 @@ namespace rp::cli {
         }
 
         void Emitter::block(const std::string& name) {
+            if (!outPosGuard && !outPending.empty()) flushOutPending();  // 进块前先落位（控制流的另一侧不认合并器缓冲）
             outPosStatic = false;  // 进控制流块即光标不可知（直线段判定在此终止）
             curBlock = name; ir += name + ":\n";
         }
@@ -97,10 +102,12 @@ namespace rp::cli {
             // 单个运行期字节（长度编译期已知为 1）：光标编译期已知时无条件落位并推进（零判定），
             // 不知时一次满界判定（同 emitOutAppendI8）。仅限单字节通道，禁止作已知文本逐字节送货。
             if (outPosStatic) {
+                flushOutPending();
                 outPosGuard = true;
                 if (outPosStaticVal >= 65536) {
                     line("call void @rp.rt.outflush()");
                     outPosStaticVal = 0;
+                    outPendingStart = 0;
                 }
                 const std::string slot = fresh();
                 line(slot + " = getelementptr inbounds [65536 x i8], ptr @.rp.outbuf, i64 0, i64 " + std::to_string(outPosStaticVal));
@@ -170,61 +177,111 @@ namespace rp::cli {
 
 
         bool Emitter::emitOutKnownText(const std::string& text) {
-            // 编译期已知文本 + 编译期已知光标：文本字节在编译期打包为整数立即数
-            //（如 print 10 → "10\n" 打包 0x0a3031），运行时直接 store 到已知缓冲偏移——
-            // 不建池、不 memcpy、不经后端常量折叠（-O0 与 -O2 同形）。65536 边界编译期切段，
-            // 触界处编译期插入 outflush 并写回光标常量；越界余量允许时尾段以宽一位的整字存储
-            //（多出的 0 字节落在游标外、由后续输出覆盖），恰贴边界时按 4/2/1 精确宽度落位。
-            // 零运行时判定、零菱形分支——杜绝逐字节 emitOutAppendI8 经后端尾复制整份翻倍的膨胀。
+            // 编译期已知文本入合并器：只入队不发射（游标逻辑值随入队推进），连续已知输出在编译器内存中
+            // 拼成整块，待落位时按 8 字节整字切分一次写出、游标只写回末值——消除逐句小粒度存储与
+            // 中间游标冗余写入（3→5→7→…），也不再依赖后端 DSE 猜测中间写已死。任何外部发射行/
+            // 控制块在 line()/block() 入口先行落位（见 flushOutPending），时序不变。65536 边界在
+            // 入队时编译期切段：填满段立即落位并插入 outflush。光标未知返回 false 走整段判定路径。
+            // 不变量：outPosStaticVal == outPendingStart + outPending.size()（逻辑游标含待落位字节）。
             if (!outPosStatic || text.empty() || outPosStaticVal < 0 || outPosStaticVal > 65536) return false;
             outPosGuard = true;
-            long long pos = outPosStaticVal;
-            size_t off = 0;
-            auto decVal = [](unsigned long long v, int width) {
-                // LLVM 词法会把 0x... 读作十六进制浮点，立即数以有符号十进制等值写出（同一字节打包）
-                long long sv = 0;
-                if (width == 8) sv = (long long)v;
-                else if (width == 4) sv = (long long)(int)(unsigned int)v;
-                else if (width == 2) sv = (long long)(short)(unsigned short)v;
-                else sv = (long long)(signed char)(unsigned char)v;
-                return std::to_string(sv);
-            };
-            while (off < text.size()) {
-                if (pos >= 65536) {
-                    line("call void @rp.rt.outflush()");
-                    pos = 0;
-                }
-                const long long space = 65536 - pos;
-                const long long remain = (long long)(text.size() - off);
-                const long long take = remain < space ? remain : space;
-                const long long segEnd = pos + take;
-                long long done = 0;
-                while (done < take) {
-                    const long long rem = take - done;
-                    int width = 1;
-                    long long adv = 1;
-                    if (rem >= 8) { width = 8; adv = 8; }
-                    else {
-                        const int needW = rem >= 5 ? 8 : (rem >= 3 ? 4 : 0);
-                        if (needW && segEnd + (needW - rem) <= 65536) { width = needW; adv = rem; }
-                        else if (rem >= 4) { width = 4; adv = 4; }
-                        else if (rem >= 2) { width = 2; adv = 2; }
-                    }
-                    unsigned long long pack = 0;
-                    for (long long bi = 0; bi < adv; ++bi)
-                        pack |= (unsigned long long)(unsigned char)text[off + (size_t)done + (size_t)bi] << (8 * bi);
-                    const std::string dst = fresh();
-                    line(dst + " = getelementptr inbounds [65536 x i8], ptr @.rp.outbuf, i64 0, i64 " + std::to_string(pos + done));
-                    line("store i" + std::to_string(width * 8) + " " + decVal(pack, width) + ", ptr " + dst);
-                    done += adv;
-                }
-                pos = segEnd;
-                off += (size_t)take;
-                line("store i64 " + std::to_string(pos) + ", ptr @.rp.outcur, align 8");
+            outPending += text;
+            outPosStaticVal += (long long)text.size();
+            while ((long long)outPending.size() > 65536 - outPendingStart) {
+                const long long take = 65536 - outPendingStart;
+                emitOutPendingStores(take);
+                line("store i64 65536, ptr @.rp.outcur, align 8");
+                line("call void @rp.rt.outflush()");
+                outPendingStart = 0;
+                outPosStaticVal -= 65536;
             }
             outPosGuard = false;
-            outPosStaticVal = pos;
             return true;
+        }
+
+        void Emitter::emitOutPendingStores(long long take) {
+            // 合并器落位发射（guard 期内调用）：待落位文本前 take 字节在编译期打包立即数直接写入
+            // 已知缓冲偏移（如 "10\n" → store i32 667697），满 8 字节整字切分；尾段宽一位整字存储
+            //（越界零字节落游标外）或恰贴 65536 时按精确宽度。每条 store 显式标注 align：由已知偏移
+            // 的最大公约对齐（不超过类型宽度）计算——省略 align 时 LLVM 按类型 ABI 对齐假设，
+            // 在非对齐偏移（如 11）上写 i64 会误报对齐、严格架构上触发 SIGBUS，故必须显式。
+            // 调用方须持 outPosGuard（自身发射不触发 line() 落位递归）。
+            long long done = 0;
+            const long long segEnd = outPendingStart + take;
+            while (done < take) {
+                const long long rem = take - done;
+                int width = 1;
+                long long adv = 1;
+                if (rem >= 8) { width = 8; adv = 8; }
+                else {
+                    const int needW = rem >= 5 ? 8 : (rem >= 3 ? 4 : 0);
+                    if (needW && segEnd + (needW - rem) <= 65536) { width = needW; adv = rem; }
+                    else if (rem >= 4) { width = 4; adv = 4; }
+                    else if (rem >= 2) { width = 2; adv = 2; }
+                }
+                unsigned long long pack = 0;
+                for (long long bi = 0; bi < adv; ++bi)
+                    pack |= (unsigned long long)(unsigned char)outPending[(size_t)done + (size_t)bi] << (8 * bi);
+                long long sv = 0;
+                if (width == 8) sv = (long long)pack;
+                else if (width == 4) sv = (long long)(int)(unsigned int)pack;
+                else if (width == 2) sv = (long long)(short)(unsigned short)pack;
+                else sv = (long long)(signed char)(unsigned char)pack;
+                const long long offset = outPendingStart + done;
+                int al = width;
+                while (al > 1 && offset % al != 0) al /= 2;
+                const std::string dst = fresh();
+                line(dst + " = getelementptr inbounds [65536 x i8], ptr @.rp.outbuf, i64 0, i64 " + std::to_string(offset));
+                line("store i" + std::to_string(width * 8) + " " + std::to_string(sv) + ", ptr " + dst + ", align " + std::to_string(al));
+                done += adv;
+            }
+            outPending.erase(0, (size_t)take);
+            outPendingStart += take;
+        }
+
+        void Emitter::flushOutPending(bool directFinal) {
+            // 合并器落位：缓冲既有内容时序在前。directFinal 仅 rpInit 收尾确定点使用（调用点已保证
+            // 其后即程序结束冲刷）：先冲出缓冲既有字节，再把待落位文本作为池常量整段（按 65536 分片）
+            // 直接 write(1, ptr, len)，跳过向 @.rp.outbuf 搬运与游标状态维护——与 C++ puts 同形；
+            // 其余落位走缓冲立即数存储、整段末尾写回一次游标（边界段除外，物理满格必须先写回再冲刷）。
+            if (outPending.empty()) return;
+            outPosGuard = true;
+            if (directFinal) {
+                if (outPendingStart > 0) line("call void @rp.rt.outflush()");  // 物理游标此刻恰为 outPendingStart
+                const std::string sym = litSymFor(fileId, 't', 0, outPending, false);
+                size_t off = 0;
+                while (off < outPending.size()) {
+                    const size_t remain = outPending.size() - off;
+                    const size_t take = remain > 65536 ? 65536 : remain;
+                    const std::string gp = fresh();
+                    line(gp + " = getelementptr inbounds [" + std::to_string(outPending.size()) + " x i8], ptr @" + sym + ", i64 0, i64 " + std::to_string(off));
+                    line(fresh() + " = call i64 @write(i32 1, ptr " + gp + ", i64 " + std::to_string(take) + ")");
+                    off += take;
+                }
+                outPending.clear();
+                outPosStaticVal = outPendingStart;
+                outPosGuard = false;
+                return;
+            }
+            while (!outPending.empty()) {
+                if (outPendingStart >= 65536) {
+                    line("store i64 65536, ptr @.rp.outcur, align 8");
+                    line("call void @rp.rt.outflush()");
+                    outPendingStart = 0;
+                    outPosStaticVal -= 65536;
+                    continue;
+                }
+                const long long space = 65536 - outPendingStart;
+                const long long take = (long long)outPending.size() < space ? (long long)outPending.size() : space;
+                emitOutPendingStores(take);
+                line("store i64 " + std::to_string(outPendingStart) + ", ptr @.rp.outcur, align 8");
+                if (!outPending.empty()) {
+                    line("call void @rp.rt.outflush()");
+                    outPendingStart = 0;
+                    outPosStaticVal -= 65536;
+                }
+            }
+            outPosGuard = false;
         }
 
         void Emitter::emitOutTextChunk(const std::string& text) {
