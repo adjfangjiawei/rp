@@ -276,5 +276,78 @@ namespace rp::cli {
             }
         }
 
+
+        inline void Emitter::emitStmtRange(int b, int e, bool tail) {
+            if (b < 0) return;
+            const bool savedTailCtx9 = stmtTailCtx;
+            const int savedTailRoot9 = tailCallRootExpr;
+            std::vector<int> direct9;
+            for (int i9 = b; i9 < e && i9 < (int)pf->stmts.size();) {
+                const int nx9 = rp::modules::stmtSpanEnd(pf->stmts, i9);
+                if (pf->stmts[(size_t)i9].enclosingFunc == curEnc && !pf->stmts[(size_t)i9].dead) direct9.push_back(i9);
+                i9 = nx9 > i9 ? nx9 : i9 + 1;
+            }
+            // 直接子节点迭代：嵌套语句由父语句发射负责，扁平逐个访问随深度指数重复（stmtDone 守卫仍保留）
+            for (int i = b; i < e && i < (int)pf->stmts.size();) {
+                const int nx = rp::modules::stmtSpanEnd(pf->stmts, i);
+                if (pf->stmts[(size_t)i].enclosingFunc != curEnc) { i = nx > i ? nx : i + 1; continue; }  // 嵌套函数体语句：只在本函数被调时发射
+                if (pf->stmts[(size_t)i].dead) { i = nx > i ? nx : i + 1; continue; }  // 编译期可决定死分支：不发射（表达式未被检查）
+                // 连续 print 同一寄存器 tag 变量折叠：只对 tag 寄存器判一次（各选项块内连打多遍）
+                if (pf->stmts[(size_t)i].kind == StmtKind::PrintStmt &&
+                    !(i < (int)stmtDone.size() && stmtDone[(size_t)i])) {
+                    std::string fkey;
+                    const int run = regTagPrintRun(i, e, fkey);
+                    if (run >= 2) {
+                        stmtTailCtx = false; tailCallRootExpr = -1;  // print 直打折叠不是尾调用点
+                        for (int j = i; j < i + run && j < (int)stmtDone.size(); ++j) stmtDone[(size_t)j] = 1;
+                        emitPrintRegTagRun(fkey, run);
+                        i += run;
+                        continue;
+                    }
+                }
+                // 连续 print 融合：小整数+静态文本段一次容量判定与一次游标写回（语句序步骤）
+                if (pf->stmts[(size_t)i].kind == StmtKind::PrintStmt &&
+                    !(i < (int)stmtDone.size() && stmtDone[(size_t)i])) {
+                    const auto stepAtR = [&](int p, FusionAct& act) -> bool {
+                        if (p < 0 || p >= e || p >= (int)pf->stmts.size()) return false;
+                        act.type = pf->stmts[(size_t)p].kind == StmtKind::PrintStmt ? 0 : 1;
+                        act.idx = p;
+                        return true;
+                    };
+                    const int frun = printFusionRunSteps(stepAtR, i);
+                    if (frun >= 2) {
+                        stmtTailCtx = false; tailCallRootExpr = -1;  // print 融合直打不是尾调用点
+                        for (int j = i; j < i + frun && j < (int)stmtDone.size(); ++j) stmtDone[(size_t)j] = 1;
+                        emitPrintFusionSteps(stepAtR, i, frun);
+                        i += frun;
+                        continue;
+                    }
+                }
+                if (!(i < (int)stmtDone.size() && stmtDone[(size_t)i])) {
+                    if (i < (int)stmtDone.size()) stmtDone[(size_t)i] = 1;
+                    // TCO 尾位置：本区间在尾部（tail）且其后直接子句仅剩裸 return（↑）时本句为函数尾位；
+                    // if/switch 分支据 stmtTailCtx 向下传递；根 call 语句登记尾调根表达式（仅裸 call 语句可转回边）
+                    bool effTail9 = tail;
+                    if (effTail9) {
+                        for (const int dj9 : direct9) {
+                            if (dj9 > i && pf->stmts[(size_t)dj9].kind != StmtKind::ReturnStmt) { effTail9 = false; break; }
+                        }
+                    }
+                    stmtTailCtx = effTail9;
+                    const Stmt& st9 = pf->stmts[(size_t)i];
+                    tailCallRootExpr = (effTail9 && st9.kind == StmtKind::ExprStmt && st9.expr >= 0 &&
+                                        st9.expr < (int)pf->exprs.size() && pf->exprs[(size_t)st9.expr].kind == ExprKind::Call)
+                                           ? st9.expr : -1;
+                    emitStmt(pf->stmts[(size_t)i]);
+                }
+                i = nx > i ? nx : i + 1;
+            }
+            stmtTailCtx = savedTailCtx9;
+            tailCallRootExpr = savedTailRoot9;
+        }
+
+        // 函数入口布格：输出参数格直接用入参 ptr，输入参数与局部一律新建格并清零
+
+
     }  // namespace detail
 }  // namespace rp::cli
