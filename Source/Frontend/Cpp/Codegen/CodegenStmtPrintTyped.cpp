@@ -430,15 +430,32 @@ namespace rp::cli {
                     em_.line(buf + " = alloca [32 x i8]");
                     const std::string bufp = em_.fresh();
                     em_.line(bufp + " = getelementptr inbounds [32 x i8], ptr " + buf + ", i64 0, i64 0");
-                    em_.line("store i64 " + word + ", ptr " + bufp + ", align 1");
-                    if (!word2.empty()) {
-                        const std::string bp2 = em_.fresh();
-                        em_.line(bp2 + " = getelementptr inbounds [32 x i8], ptr " + buf + ", i64 0, i64 8");
-                        em_.line("store i64 " + word2 + ", ptr " + bp2 + ", align 1");
+                    // 整行最坏长<=8 且单字整数部时与融合送货同口径合并单存（词高位恒零|后缀左移）
+                    const bool mergeOne = word2.empty() &&
+                        tierDigitsOfBound(fintQBound(tvf.fintHi, tvf.fintExp2)) + fintSufMax(tvf.fintExp2) <= 8;
+                    if (mergeOne) {
+                        long long lv0 = 0;
+                        std::string amt;
+                        if (!lenNum.empty() && lenNum.find_first_not_of("0123456789") == std::string::npos) {
+                            lv0 = std::stoll(lenNum);
+                            amt = std::to_string(lv0 * 8);
+                        } else { amt = em_.fresh(); em_.line(amt + " = shl i64 " + lenNum + ", 3"); }
+                        const std::string shSuf = em_.fresh();
+                        em_.line(shSuf + " = shl i64 " + sufWord + ", " + amt);
+                        const std::string fullW = em_.fresh();
+                        em_.line(fullW + " = or i64 " + word + ", " + shSuf);
+                        em_.line("store i64 " + fullW + ", ptr " + bufp + ", align 1");
+                    } else {
+                        em_.line("store i64 " + word + ", ptr " + bufp + ", align 1");
+                        if (!word2.empty()) {
+                            const std::string bp2 = em_.fresh();
+                            em_.line(bp2 + " = getelementptr inbounds [32 x i8], ptr " + buf + ", i64 0, i64 8");
+                            em_.line("store i64 " + word2 + ", ptr " + bp2 + ", align 1");
+                        }
+                        const std::string bpS = em_.fresh();
+                        em_.line(bpS + " = getelementptr inbounds [32 x i8], ptr " + buf + ", i64 0, i64 " + lenNum);
+                        em_.line("store i64 " + sufWord + ", ptr " + bpS + ", align 1");
                     }
-                    const std::string bpS = em_.fresh();
-                    em_.line(bpS + " = getelementptr inbounds [32 x i8], ptr " + buf + ", i64 0, i64 " + lenNum);
-                    em_.line("store i64 " + sufWord + ", ptr " + bpS + ", align 1");
                     const std::string tot = em_.fresh();
                     em_.line(tot + " = add nsw i64 " + lenNum + ", " + sufLen);
                     OutEmitter(em_).emitOutBytes(bufp, tot);

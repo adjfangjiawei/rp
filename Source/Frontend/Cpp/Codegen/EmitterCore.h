@@ -110,6 +110,7 @@ namespace rp::cli {
             std::string captureArgOf(const CaptureInfo& ci, int which);  // which 恒 0=格
             bool constIntOf(int ix, long long& out);
             void dceDeadStrInserts();  // 死字面量字符串聚合行消除（模块装配前按函数段计数删孤行）
+            void dceDeadPureOps();     // 死纯运算行消除（无引用纯运算行整段删除，迭代至不动点）
             void ensureDecimalTabs();  // 十进制位数查表惰性发射一份（pending，declaredSyms 防重）  // 寄存器打包十进制直发：打包寄存器整字直存输出缓冲，一次边界判定（出口块 Lexit 由调用方开启）  // i64 值十进制直打输出缓冲：寄存器除数循环逐位取商直拷数字字节，出口块 Lexit 由调用方开启
             int filePathsSize() const;
             bool inlineArgPure(int root) const;

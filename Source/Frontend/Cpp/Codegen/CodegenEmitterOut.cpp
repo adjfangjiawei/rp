@@ -249,30 +249,24 @@ namespace rp::cli {
         }
 
         void OutEmitter::emitOutImmStores(const std::string& bytes, const std::string& baseExpr, const std::string& bufPtr, const std::string& bufTy, long long slackAfter) {
-            // 已知字节整字立即数写入 bufPtr[baseExpr..]：满 16B 用 store i128，次之 i64 + 精确尾宽（i32/i16/i8）；
-            // 尾巴 3B/5..7B/9..15B 时若 slackAfter（调用方按最坏块尾偏移证明的缓冲余量）够放过冲字节，
-            // 分别用一条 i32/i64/i128 过冲写合并（尾字节填 0，落安全余量内、后被真实数据覆盖或从未读出）。baseExpr 为运行期偏移 SSA 名或
+            // 已知字节整字立即数写入 bufPtr[baseExpr..]：8B 一档 i64 存储 + 精确尾宽（i32/i16/i8）
+            // （全程通用寄存器标量整字，不经 i128/XMM 物化）；尾巴 3B/5..7B 时若 slackAfter
+            // （调用方按最坏块尾偏移证明的缓冲余量）够放过冲字节，分别用一条 i32/i64 过冲写合并
+            // （尾字节填 0，落安全余量内、后被真实数据覆盖或从未读出）。baseExpr 为运行期偏移 SSA 名或
             // 常量文本；运行期偏移一律 align 1（不可假设对齐）
             std::string dstBase;
             size_t off = 0;
             while (off < bytes.size()) {
                 const size_t rem = bytes.size() - off;
                 int width;
-                if (rem >= 16) width = 16;
-                else if (rem > 8 && slackAfter >= (long long)(16 - rem)) width = 16;
-                else if (rem >= 8) width = 8;
+                if (rem >= 8) width = 8;
                 else if (rem >= 5 && slackAfter >= (long long)(8 - rem)) width = 8;  // 5..7B 尾巴一条 i64 过冲合并
                 else if (rem >= 4) width = 4;
                 else if (rem == 3 && slackAfter >= 1) width = 4;                     // 3B 尾巴一条 i32 过冲合并
                 else if (rem >= 2) width = 2;
                 else width = 1;
                 const size_t nb = rem < (size_t)width ? rem : (size_t)width;
-                std::string valStr;
-                if (width == 16) {
-                    valStr = i128ToString(packBytesLE128(bytes, off, nb));
-                } else {
-                    valStr = std::to_string(signedForWidth(packBytesLE64(bytes, off, nb), width));
-                }
+                std::string valStr = std::to_string(signedForWidth(packBytesLE64(bytes, off, nb), width));
                 const std::string dst = em_.fresh();
                 if (off == 0) {
                     em_.line(dst + " = getelementptr inbounds " + bufTy + ", ptr " + bufPtr + ", i64 0, i64 " + baseExpr);

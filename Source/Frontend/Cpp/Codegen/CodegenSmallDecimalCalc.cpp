@@ -328,26 +328,34 @@ namespace rp::cli {
             long long pow5 = 1;
             for (long long i = 0; i < k; ++i) pow5 *= 5;
             const long long rcount = 1LL << k;
-            std::string curW, curL;
-            for (long long rv = rcount - 1; rv >= 0; --rv) {
+            std::vector<std::string> packs((size_t)rcount), lens((size_t)rcount);
+            bool uniformLen = true;
+            for (long long rv = 0; rv < rcount; ++rv) {
                 std::string digs = std::to_string(rv * pow5);
                 digs = std::string((size_t)(k - (long long)digs.size()), '0') + digs;
                 while (!digs.empty() && digs.back() == '0') digs.pop_back();
                 const std::string suf = digs.empty() ? ".0\n" : "." + digs + "\n";
                 unsigned long long pack = 0;
                 for (size_t bi = 0; bi < suf.size(); ++bi) pack |= (unsigned long long)(unsigned char)suf[bi] << (8 * bi);
-                const std::string packTxt = std::to_string(pack);
-                const std::string lenTxt = std::to_string(suf.size());
-                if (rv == rcount - 1) { curW = packTxt; curL = lenTxt; continue; }
+                packs[(size_t)rv] = std::to_string(pack);
+                lens[(size_t)rv] = std::to_string(suf.size());
+                if (lens[(size_t)rv] != lens[0]) uniformLen = false;
+            }
+            // 后缀长恒等（如 k=1 两档皆 ".x\n" 3B）时长度直接以常数计出，省整链 select
+            std::string curW = packs[(size_t)(rcount - 1)], curL = lens[(size_t)(rcount - 1)];
+            for (long long rv = rcount - 2; rv >= 0; --rv) {
                 const std::string ce = em_.fresh();
                 em_.line(ce + " = icmp eq i64 " + r + ", " + std::to_string(rv));
                 const std::string nw = em_.fresh();
-                em_.line(nw + " = select i1 " + ce + ", i64 " + packTxt + ", i64 " + curW);
-                const std::string nl = em_.fresh();
-                em_.line(nl + " = select i1 " + ce + ", i64 " + lenTxt + ", i64 " + curL);
-                curW = nw; curL = nl;
+                em_.line(nw + " = select i1 " + ce + ", i64 " + packs[(size_t)rv] + ", i64 " + curW);
+                curW = nw;
+                if (!uniformLen) {
+                    const std::string nl = em_.fresh();
+                    em_.line(nl + " = select i1 " + ce + ", i64 " + lens[(size_t)rv] + ", i64 " + curL);
+                    curL = nl;
+                }
             }
-            sufWordOut = curW; sufLenOut = curL;
+            sufWordOut = curW; sufLenOut = uniformLen ? lens[0] : curL;
         }
 
         void PrintEmitter::emitDecimalSmallDual(const std::string& iv0, const std::string& wty, long long bound, long long loBound,

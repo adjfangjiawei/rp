@@ -95,6 +95,7 @@ namespace rp::cli {
         ir += "%rp.Str = type { ptr }\n";
         ir += "%rp.Bytes = type { ptr, i64, i64, i64 }\n";
         em.dceDeadStrInserts();  // 死字面量聚合行先删，池修剪随后按引用回收
+        em.dceDeadPureOps();     // 死纯运算行消除（无引用纯运算链整行删除，同上池修剪随后）
         const std::string livePending = pruneDeadLitPools(em.pending, em.ir);
         const auto irT3 = irClk::now();
         ir += livePending;

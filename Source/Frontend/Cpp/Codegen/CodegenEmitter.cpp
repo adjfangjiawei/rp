@@ -220,6 +220,97 @@ namespace rp::cli {
             ir.swap(out);
         }
 
+        void EmitterCore::dceDeadPureOps() {
+            // 死纯运算行消除：`%tN = <纯运算> ...` 最近定义无后续使用命中（phi 名豁免）则整行删除，
+            // 链式死代码（死乘法的死操作数）迭代至不动点——典型形态：缩放浮点前端已用整数位运算
+            // 直拼显示文本后，源 sitofp/fmul 两条浮点行成孤行（省 XMM 跨域搬运）。纯运算集为
+            // 无副作用且运行期不陷阱的算术/移位/比较/转换/select/gep/extract/insertvalue；
+            // load/call/alloca 恒保留。def-use 顺序标记与 dceDeadStrInserts 同口径（同名复用取最近定义）。
+            static const char* pureOps[] = {"add", "sub", "mul", "udiv", "sdiv", "urem", "srem", "shl", "lshr", "ashr",
+                                            "and", "or", "xor", "trunc", "zext", "sext", "sitofp", "uitofp", "fptosi",
+                                            "fptoui", "fptrunc", "fpext", "fadd", "fsub", "fmul", "fdiv", "frem", "fneg",
+                                            "icmp", "fcmp", "select", "getelementptr", "bitcast", "addrspacecast",
+                                            "extractvalue", "insertvalue"};
+            for (;;) {
+                std::vector<size_t> cuts;
+                cuts.push_back(0);
+                for (size_t p = 0; p + 7 <= ir.size(); ++p)
+                    if ((p == 0 || ir[p - 1] == '\n') && ir.compare(p, 7, "define ") == 0) cuts.push_back(p);
+                cuts.push_back(ir.size());
+                std::string out;
+                out.reserve(ir.size());
+                bool changed = false;
+                const auto nameAt = [&](size_t pos, size_t e2) -> std::string {
+                    size_t q = pos + 2;
+                    while (q < e2 && ir[q] >= '0' && ir[q] <= '9') ++q;
+                    return (q > pos + 2) ? ir.substr(pos, q - pos) : std::string();
+                };
+                for (size_t ci = 0; ci + 1 < cuts.size(); ++ci) {
+                    const size_t segB = cuts[ci], segE = cuts[ci + 1];
+                    std::vector<std::pair<size_t, size_t>> lines;
+                    for (size_t p = segB; p < segE;) {
+                        size_t nl = ir.find('\n', p);
+                        if (nl == std::string::npos || nl > segE) nl = segE;
+                        lines.emplace_back(p, nl);
+                        p = nl + 1;
+                    }
+                    std::vector<char> live(lines.size(), 0);
+                    std::unordered_map<std::string, int> lastDef;
+                    std::unordered_set<std::string> phiNames;
+                    for (size_t li = 0; li < lines.size(); ++li) {
+                        const size_t lb = lines[li].first, le = lines[li].second;
+                        std::string defName;
+                        size_t defPos = std::string::npos;
+                        if (le - lb > 3 && ir[lb] == ' ' && ir[lb + 1] == ' ' && ir[lb + 2] == '%') {
+                            const std::string nm = nameAt(lb + 2, le);
+                            if (!nm.empty() && le - (lb + 2) - nm.size() >= 3 &&
+                                ir.compare(lb + 2 + nm.size(), 3, " = ") == 0) {
+                                defName = nm;
+                                defPos = lb + 2;
+                            }
+                        }
+                        const bool isPhi = ir.find(" = phi ", lb) < le;
+                        for (size_t p = lb; p < le; ++p) {
+                            if (ir[p] != '%' || p + 1 >= le || ir[p + 1] != 't') continue;
+                            if (p == defPos) continue;
+                            const std::string tok = nameAt(p, le);
+                            if (tok.empty()) continue;
+                            if (isPhi) phiNames.insert(tok);
+                            else {
+                                const auto it = lastDef.find(tok);
+                                if (it != lastDef.end()) live[(size_t)it->second] = 1;
+                            }
+                            p += tok.size() - 1;
+                        }
+                        if (!defName.empty()) lastDef[defName] = (int)li;
+                    }
+                    for (size_t li = 0; li < lines.size(); ++li) {
+                        const size_t lb = lines[li].first, le = lines[li].second;
+                        bool dead = false;
+                        if (!live[li] && le - lb > 5 && ir[lb] == ' ' && ir[lb + 1] == ' ' && ir[lb + 2] == '%') {
+                            const std::string nm = nameAt(lb + 2, le);
+                            const size_t q = lb + 2 + nm.size();
+                            if (!nm.empty() && !phiNames.count(nm) && le - q >= 5 &&
+                                ir.compare(q, 3, " = ") == 0) {
+                                size_t oe = q + 3;
+                                while (oe < le && ir[oe] >= 'a' && ir[oe] <= 'z') ++oe;
+                                const std::string op = ir.substr(q + 3, oe - (q + 3));
+                                for (const char* po : pureOps)
+                                    if (op == po) { dead = true; break; }
+                            }
+                        }
+                        if (dead) changed = true;
+                        else {
+                            out.append(ir, lb, le - lb);
+                            if (le < segE) out.push_back('\n');
+                        }
+                    }
+                }
+                ir.swap(out);
+                if (!changed) break;
+            }
+        }
+
         void OutEmitter::finishScr() {
             // 本函数全部 alloca 统一提升到入口块：循环体/分支内 alloca 每执行一次新占一份栈空间、返回前不释放
             // （例19 调用实参临时格 200 万轮压栈段错误），提升后临时格复用、原执行点的 store 不动

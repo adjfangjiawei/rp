@@ -34,10 +34,12 @@ entry:
   store i32 %t29, ptr %t30, align 1
   %t31 = add nsw i64 %t22, 1
   %t32 = getelementptr inbounds [32 x i8], ptr %t25, i64 0, i64 %t31
-  store i128 3229552879326286277040170344, ptr %t32, align 1
-  %t33 = add nsw i64 %t31, 12
-  %t34 = getelementptr inbounds [32 x i8], ptr %t25, i64 0, i64 0
-  %t35 = call i64 asm sideeffect "syscall", "={rax},0,{rdi},{rsi},{rdx},~{rcx},~{r11},~{memory}"(i64 1, i64 1, ptr %t34, i64 %t33)
+  store i64 7307101869085320552, ptr %t32, align 1
+  %t33 = getelementptr inbounds i8, ptr %t32, i64 8
+  store i32 175074412, ptr %t33, align 1
+  %t34 = add nsw i64 %t31, 12
+  %t35 = getelementptr inbounds [32 x i8], ptr %t25, i64 0, i64 0
+  %t36 = call i64 asm sideeffect "syscall", "={rax},0,{rdi},{rsi},{rdx},~{rcx},~{r11},~{memory}"(i64 1, i64 1, ptr %t35, i64 %t34)
   %__exit60 = call i64 asm sideeffect "syscall", "={rax},0,{rdi},~{rcx},~{r11}"(i64 60, i64 0)
   unreachable
 }

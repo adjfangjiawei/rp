@@ -58,7 +58,7 @@ namespace rp::cli {
             std::string pos;
             std::string bufPtr = "@.rp.outbuf", bufTy = "[65536 x i8]";
             bool useStack = false;
-            long long stackCapVal = 0;  // 栈缓冲容量（slackAfter 按最坏块尾偏移算，须含 i128 过冲余量）
+            long long stackCapVal = 0;  // 栈缓冲容量（slackAfter 按最坏块尾偏移算，须含定宽过冲余量）
             const long long entryStaticVal = em_.outPosStatic ? em_.outPosStaticVal : -1;
             if (em_.outPosStatic) {
                 // 栈缓冲复核（候选上限由顶层钩子覆盖证明给出，见 Codegen.cpp）：入口逻辑游标 0、无待落位文本、
@@ -231,14 +231,36 @@ namespace rp::cli {
                     pos = addPos(pos, it.lenNum);
                     worstSoFar += 6;
                 } else if (it.isScaledFloat) {
-                    // 缩放浮点送货：整数部数字包按 storeTy 落盘，小数后缀 select 包在数字尾以定宽 i64 落盘
-                    // （过冲零字节落游标外由后续项覆盖；容量：动态模式全段总量链含本项整行长 +8B 守卫、
-                    // 栈模式 cap 余量>=5B 补档、静态模式准入最坏长 +8B 覆盖）。推进以数字包起点为基：lenNum+sufLen。
-                    const std::string tw = (it.storeTy == "i64") ? it.word : em_.fresh();
-                    if (tw != it.word) em_.line(tw + " = trunc i64 " + it.word + " to " + it.storeTy);
-                    em_.line("store " + it.storeTy + " " + tw + ", ptr " + gepAtF(pos) + ", align 1");
-                    em_.line("store i64 " + it.sufWord + ", ptr " + gepAtF(addPos(pos, it.lenNum)) + ", align 1");
-                    pos = addPos(addPos(pos, it.lenNum), it.sufLen);
+                    // 缩放浮点送货：整行最坏长<=8 且单字整数部时，整数部词（高位字节恒零，各数字档布局
+                    // 保证）与小数后缀左移 lenNum*8 相或，一次 i64 定宽落盘——过冲<=4B（整行实际长>=4B），
+                    // 短于双存后缀的至多 5B 过冲，容量证明同口径不变（动态总量链 +8B 守卫、栈 cap 余量
+                    // 补档、静态准入最坏长 +8B）；其余按整数部窄存 + 后缀定宽 i64 双存。推进以数字包
+                    // 起点为基：pos 与 sufLen 皆字面量时常数并入基址（36+3→39 一条 add）。
+                    long long pv0 = 0, sv0 = 0;
+                    const bool litAdv = litNumOf(pos, pv0) && litNumOf(it.sufLen, sv0);
+                    std::string sufPos;
+                    if (it.word2.empty() && it.worstDigits + 1 <= 8) {
+                        long long lv0 = 0;
+                        std::string amt;
+                        if (litNumOf(it.lenNum, lv0)) amt = std::to_string(lv0 * 8);
+                        else { amt = em_.fresh(); em_.line(amt + " = shl i64 " + it.lenNum + ", 3"); }
+                        const std::string shSuf = em_.fresh();
+                        em_.line(shSuf + " = shl i64 " + it.sufWord + ", " + amt);
+                        const std::string fullW = em_.fresh();
+                        em_.line(fullW + " = or i64 " + it.word + ", " + shSuf);
+                        em_.line("store i64 " + fullW + ", ptr " + gepAtF(pos) + ", align 1");
+                    } else {
+                        sufPos = addPos(pos, it.lenNum);
+                        const std::string tw = (it.storeTy == "i64") ? it.word : em_.fresh();
+                        if (tw != it.word) em_.line(tw + " = trunc i64 " + it.word + " to " + it.storeTy);
+                        em_.line("store " + it.storeTy + " " + tw + ", ptr " + gepAtF(pos) + ", align 1");
+                        em_.line("store i64 " + it.sufWord + ", ptr " + gepAtF(sufPos) + ", align 1");
+                    }
+                    if (litAdv) pos = addPos(std::to_string(pv0 + sv0), it.lenNum);
+                    else {
+                        if (sufPos.empty()) sufPos = addPos(pos, it.lenNum);
+                        pos = addPos(sufPos, it.sufLen);
+                    }
                     worstSoFar += it.worstDigits + 1;
                 } else if (it.isSigned) {
                     // 有符号小整数送货：负号字节先落位、数字包按 isNeg 偏移直存覆盖之（正数时偏移 0 正好覆写负号位）。
