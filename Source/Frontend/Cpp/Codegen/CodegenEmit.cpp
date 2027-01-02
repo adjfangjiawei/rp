@@ -282,6 +282,24 @@ namespace rp::cli {
                               : (__int128)lt.absBound + rt2.absBound;
                           if (cand <= 99999999) r.absBound = (long long)cand;
                       }
+                      // 区间传播（加/减/乘精确 [lo,hi]，__int128 中间量；结果域超 +-4e18 或任一侧未知即弃，防 nsw 溢出误证）
+                      if (lt.ivKnown && rt2.ivKnown) {
+                          __int128 rlo = 0, rhi = 0;
+                          if (op == BinOp::Add) { rlo = (__int128)lt.ivLo + rt2.ivLo; rhi = (__int128)lt.ivHi + rt2.ivHi; }
+                          else if (op == BinOp::Sub) { rlo = (__int128)lt.ivLo - rt2.ivHi; rhi = (__int128)lt.ivHi - rt2.ivLo; }
+                          else {
+                              const __int128 ps[4] = {(__int128)lt.ivLo * rt2.ivLo, (__int128)lt.ivLo * rt2.ivHi, (__int128)lt.ivHi * rt2.ivLo, (__int128)lt.ivHi * rt2.ivHi};
+                              rlo = rhi = ps[0];
+                              for (const __int128 pv : ps) { if (pv < rlo) rlo = pv; if (pv > rhi) rhi = pv; }
+                          }
+                          const __int128 LIM = (__int128)4000000000000000000LL;
+                          if (rlo >= -LIM && rhi <= LIM) {
+                              r.ivKnown = true; r.ivLo = (long long)rlo; r.ivHi = (long long)rhi;
+                              if (r.ivLo >= 0) r.modBound = r.ivHi + 1;  // 非负区间同步登记 modBound（大档判定用）
+                              const __int128 am = (rlo < 0 && -rlo > rhi) ? -rlo : rhi;
+                              if (am <= 99999999 && (r.absBound == 0 || am < r.absBound)) r.absBound = (long long)am;  // 区间收紧对称界
+                          }
+                      }
                       return r; }
                 }
                 TVal pres = makeNativeT(rinfo, castIntTo(res, "i128", rty));

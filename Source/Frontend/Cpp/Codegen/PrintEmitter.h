@@ -48,6 +48,8 @@ namespace rp::cli {
             void computeSmallDecimal2(const std::string& uv, std::string& word, std::string& lenNum, bool cleanTwo);  // bound<=100 两位数档（storeTy 由分派填 i16）
             void computeSmallDecimal45(const std::string& uv, long long bound, std::string& word, std::string& lenNum, std::string& storeTy);  // bound<=100000 四/五位数档
             void computeSmallDecimal8(const std::string& uv, long long bound, std::string& word, std::string& lenNum, std::string& storeTy);  // bound<=100000000 八位数档
+            void computeSmallDecimalDual(const std::string& iv0, const std::string& wty, long long bound, long long loBound, std::string& wordOut, std::string& word2Out, std::string& lenNumOut, std::string& storeTyOut);  // 9~16 位双寄存器档（hi/lo 各八位包）
+            void emitDecimalSmallDual(const std::string& iv0, const std::string& wty, long long bound, long long loBound, const std::string& Lexit, bool withNewline);  // 双寄存器档独立送货（0<=v<bound<=10^16）
             std::string packFourDigits(const std::string& x);  // 四位数字零填充打包（低字节=首位数字，≤8 位档与四/五位档共用）
 
         private:

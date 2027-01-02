@@ -99,6 +99,7 @@ namespace rp::cli {
                           const long long svv = (long long)lo;
                           const long long av = (svv == LLONG_MIN) ? 0 : (svv < 0 ? -svv : svv);
                           r.absBound = (av <= 99999999) ? av : 0;
+                          r.ivKnown = true; r.ivLo = r.ivHi = svv;  // 字面量精确区间（单点）
                       }
                       return r; }
                 }

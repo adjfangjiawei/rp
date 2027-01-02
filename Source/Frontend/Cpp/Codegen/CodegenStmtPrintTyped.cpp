@@ -91,10 +91,14 @@ namespace rp::cli {
                         if (dec.empty()) {
                             const auto fit = em_.ssaForwardBySym.find(em_.stripCopySuffix(ptr.substr(1)));
                             if (fit != em_.ssaForwardBySym.end() && fit->second.ty == "i64" &&
-                                fit->second.modBound >= 1 && fit->second.modBound <= 100000000) {
-                                // 运行期小整数直打：值已界归约 <10000，两/四位数拆分一次送货（零通用 SWAR 长链）
+                                fit->second.modBound >= 1 && (fit->second.modBound <= 100000000 ||
+                                (fit->second.ivKnown && fit->second.ivLo >= 0 && fit->second.modBound <= 10000000000000000LL))) {
+                                // 运行期小整数直打：值已界归约，两/四位数拆分一次送货（零通用 SWAR 长链）；大档走双寄存器
                                 const std::string LdoneS = em_.freshLabel();
-                                emitDecimalSmall(fit->second.v, "i64", fit->second.modBound, LdoneS, true);
+                                if (fit->second.modBound > 100000000)
+                                    emitDecimalSmallDual(fit->second.v, "i64", fit->second.modBound, fit->second.ivLo, LdoneS, true);
+                                else
+                                    emitDecimalSmall(fit->second.v, "i64", fit->second.modBound, LdoneS, true);
                                 em_.block(LdoneS);
                                 return true;
                             }
@@ -260,9 +264,13 @@ namespace rp::cli {
                         (fwdIt->second.ty == "i32" || fwdIt->second.ty == "i64") && !fwdIt->second.v.empty();
                     const bool cellInt = iit != em_.cellInfoBySym.end() &&
                         (iit->second.kind == CellKind::I32 || iit->second.kind == CellKind::I64);
-                    if (fwdNativeInt && fwdIt->second.modBound >= 1 && fwdIt->second.modBound <= 100000000) {
+                    if (fwdNativeInt && fwdIt->second.modBound >= 1 && (fwdIt->second.modBound <= 100000000 ||
+                        (fwdIt->second.ivKnown && fwdIt->second.ivLo >= 0 && fwdIt->second.modBound <= 10000000000000000LL))) {
                         const std::string LdoneP2 = em_.freshLabel();
-                        emitDecimalSmall(fwdIt->second.v, fwdIt->second.ty, fwdIt->second.modBound, LdoneP2, true);  // 界归约小整数直打
+                        if (fwdIt->second.modBound > 100000000)
+                            emitDecimalSmallDual(fwdIt->second.v, fwdIt->second.ty, fwdIt->second.modBound, fwdIt->second.ivLo, LdoneP2, true);  // 双寄存器档直打
+                        else
+                            emitDecimalSmall(fwdIt->second.v, fwdIt->second.ty, fwdIt->second.modBound, LdoneP2, true);  // 界归约小整数直打
                         em_.block(LdoneP2);
                         return true;
                     }
@@ -282,9 +290,13 @@ namespace rp::cli {
                     // 非格名/非常量名: 表达式原生 SSA 值直打 (运算/调用/random 等), 类型编译期定死 int-64
                     TVal tvv = ValueEmitter(em_).emitValueT(s.expr);
                     if ((tvv.ty == "i32" || tvv.ty == "i64") && !tvv.v.empty() &&
-                        tvv.modBound >= 1 && tvv.modBound <= 100000000) {
+                        tvv.modBound >= 1 && (tvv.modBound <= 100000000 ||
+                        (tvv.ivKnown && tvv.ivLo >= 0 && tvv.modBound <= 10000000000000000LL))) {
                         const std::string LdoneP3 = em_.freshLabel();
-                        emitDecimalSmall(tvv.v, tvv.ty, tvv.modBound, LdoneP3, true);  // 界归约小整数直打（random/取模结果）
+                        if (tvv.modBound > 100000000)
+                            emitDecimalSmallDual(tvv.v, tvv.ty, tvv.modBound, tvv.ivLo, LdoneP3, true);  // 双寄存器档直打
+                        else
+                            emitDecimalSmall(tvv.v, tvv.ty, tvv.modBound, LdoneP3, true);  // 界归约小整数直打（random/取模结果）
                         em_.block(LdoneP3);
                         return true;
                     }

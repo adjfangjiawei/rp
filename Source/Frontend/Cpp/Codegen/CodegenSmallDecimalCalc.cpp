@@ -183,6 +183,7 @@ namespace rp::cli {
                 else em_.line(w + " = select i1 " + cmpByDigit[d] + ", i64 " + std::to_string(d) + ", i64 " + lenChain);
                 lenChain = w;
             }
+            if (lenChain.empty()) lenChain = "1";  // bound<=10 时无阈值级（恒一位），长度链以常数 1 计
             lenNum = lenChain;
             const std::string shb = em_.fresh(), shs = em_.fresh();
             em_.line(shb + " = sub nsw i64 8, " + lenNum);
@@ -190,6 +191,184 @@ namespace rp::cli {
             word = em_.fresh();
             em_.line(word + " = lshr i64 " + pack8 + ", " + shs);  // 低字节对齐首位数字
             storeTy = "i64";  // 八字节整字存（不足八位时高字节零，落送货 +8 余量内）
+        }
+
+
+        void PrintEmitter::computeSmallDecimalDual(const std::string& iv0, const std::string& wty, long long bound, long long loBound,
+                                              std::string& wordOut, std::string& word2Out, std::string& lenNumOut, std::string& storeTyOut) {
+            // 9~16 位数双寄存器档（1e8<bound<=1e16，调用方以区间事实保证 loBound<=v<bound、loBound>=0）：
+            // 一次定点除拆 hi/lo（各 <=8 位），低位零填充满包、高位八位包按位数右移对齐；word=高位包、word2=低位包。
+            // 精确位数（loBound 与 bound-1 同位数）时长度与移位全为编译期常数、零比较树；否则 select 按 hi 是否为零选包。
+            std::string uv = iv0;
+            if (wty == "i32") { uv = em_.fresh(); em_.line(uv + " = zext i32 " + iv0 + " to i64"); }
+            const std::string hi = em_.fresh(), lo = em_.fresh();
+            em_.line(hi + " = udiv i64 " + uv + ", 100000000");
+            em_.line(lo + " = urem i64 " + uv + ", 100000000");
+            const auto pack8Full = [&](const std::string& x) -> std::string {
+                // x<10^8 零填充八位包（同八位档双四位打包口径）
+                const std::string mq = em_.fresh(), hi4 = em_.fresh(), t4 = em_.fresh(), lo4 = em_.fresh();
+                em_.line(mq + " = mul nsw i64 " + x + ", 109951163");
+                em_.line(hi4 + " = lshr i64 " + mq + ", 40");
+                em_.line(t4 + " = mul nsw i64 " + hi4 + ", 10000");
+                em_.line(lo4 + " = sub nsw i64 " + x + ", " + t4);
+                const std::string pLo = packFourDigits(lo4), pHi = packFourDigits(hi4);
+                const std::string pLoS = em_.fresh(), pack = em_.fresh();
+                em_.line(pLoS + " = shl i64 " + pLo + ", 32");
+                em_.line(pack + " = or i64 " + pHi + ", " + pLoS);
+                return pack;
+            };
+            const auto packExact = [&](const std::string& x, long long digits) -> std::string {
+                // x 恰为 digits 位（1..8）：零填充包右移对齐首位数字（常数移位）
+                if (digits == 1) {
+                    const std::string c = em_.fresh();
+                    em_.line(c + " = add nsw i64 " + x + ", 48");
+                    return c;
+                }
+                if (digits <= 4) {
+                    std::string p = packFourDigits(x);
+                    if (digits < 4) {
+                        const std::string s = em_.fresh();
+                        em_.line(s + " = lshr i64 " + p + ", " + std::to_string((4 - digits) * 8));
+                        p = s;
+                    }
+                    return p;
+                }
+                std::string p = pack8Full(x);
+                if (digits < 8) {
+                    const std::string s = em_.fresh();
+                    em_.line(s + " = lshr i64 " + p + ", " + std::to_string((8 - digits) * 8));
+                    p = s;
+                }
+                return p;
+            };
+            const long long D = exactDigitsOfBound(bound - 1);
+            if (loBound >= 0 && exactDigitsOfValue(loBound) == D) {
+                // 统一表示：word=前 8 字节（高位包 | 低包左移 hiDigits*8）、word2=其余低位字节（右移对齐）
+                const long long hd = D - 8;
+                const std::string hiP = packExact(hi, hd);
+                const std::string loF = pack8Full(lo);
+                if (hd == 8) {
+                    wordOut = hiP; word2Out = loF;
+                } else {
+                    const std::string loS = em_.fresh();
+                    em_.line(loS + " = shl i64 " + loF + ", " + std::to_string(hd * 8));
+                    wordOut = em_.fresh();
+                    em_.line(wordOut + " = or i64 " + hiP + ", " + loS);
+                    word2Out = em_.fresh();
+                    em_.line(word2Out + " = lshr i64 " + loF + ", " + std::to_string((8 - hd) * 8));
+                }
+                lenNumOut = std::to_string(D);
+                storeTyOut = "i64x2";
+                return;
+            }
+            std::string hiWord, hiLen, hiTy, loWord, loLen, loTy;
+            computeSmallDecimal8(hi, (bound - 1) / 100000000 + 1, hiWord, hiLen, hiTy);
+            computeSmallDecimal8(lo, 100000000, loWord, loLen, loTy);
+            const std::string loFull = pack8Full(lo);
+            // 首字拼接：hiWord | (loFull << hiLen*8)（hiLen=8 时移位达 64，以 63 掩码 + select 清零路避毒化，同融合后缀口径）
+            const std::string sh64 = em_.fresh();
+            em_.line(sh64 + " = shl i64 " + hiLen + ", 3");
+            const std::string sh63 = em_.fresh();
+            em_.line(sh63 + " = and i64 " + sh64 + ", 63");
+            const std::string keep = em_.fresh();
+            em_.line(keep + " = icmp ne i64 " + sh64 + ", 64");
+            const std::string loS0 = em_.fresh();
+            em_.line(loS0 + " = shl i64 " + loFull + ", " + sh63);
+            const std::string loS = em_.fresh();
+            em_.line(loS + " = select i1 " + keep + ", i64 " + loS0 + ", i64 0");
+            const std::string wordHi = em_.fresh();
+            em_.line(wordHi + " = or i64 " + hiWord + ", " + loS);
+            const std::string ramt = em_.fresh();
+            em_.line(ramt + " = sub nsw i64 64, " + sh64);
+            const std::string word2Hi = em_.fresh();
+            em_.line(word2Hi + " = lshr i64 " + loFull + ", " + ramt);
+            const std::string hiPos = em_.fresh();
+            em_.line(hiPos + " = icmp ne i64 " + hi + ", 0");
+            wordOut = em_.fresh();
+            em_.line(wordOut + " = select i1 " + hiPos + ", i64 " + wordHi + ", i64 " + loWord);
+            word2Out = em_.fresh();
+            em_.line(word2Out + " = select i1 " + hiPos + ", i64 " + word2Hi + ", i64 0");
+            const std::string lenHi = em_.fresh();
+            em_.line(lenHi + " = add nsw i64 " + hiLen + ", 8");
+            lenNumOut = em_.fresh();
+            em_.line(lenNumOut + " = select i1 " + hiPos + ", i64 " + lenHi + ", i64 " + loLen);
+            storeTyOut = "i64x2";
+        }
+
+        void PrintEmitter::emitDecimalSmallDual(const std::string& iv0, const std::string& wty, long long bound, long long loBound,
+                                           const std::string& Lexit, bool withNewline) {
+            // 双寄存器档独立送货（0<=v<bound<=10^16，loBound<=v）：两次定宽 i64 写高/低包；精确位数且
+            // D<16 时换行以常数移位并入低包尾字节，D=16 或一般形态走单独换行写。
+            // 容量：符号游标界按 max 位数+8 过冲复核（物理 16B 落点在界内）、慢路按 cur+24<=65536 复核。
+            std::string word, word2, lenNum, storeTy;
+            computeSmallDecimalDual(iv0, wty, bound, loBound, word, word2, lenNum, storeTy);
+            const long long D = exactDigitsOfBound(bound - 1);
+            const bool exact = loBound >= 0 && exactDigitsOfValue(loBound) == D;
+            std::string lenTot = lenNum;
+            if (withNewline) {
+                lenTot = em_.fresh();
+                em_.line(lenTot + " = add nsw i64 " + lenNum + ", 1");
+            }
+            const long long symWorstS = D + (withNewline ? 1 : 0);
+            const long long symBestS = 1 + (withNewline ? 1 : 0);
+            std::string base;
+            bool symFastS = false;
+            {
+                std::string sc; long long slo = 0, shi = 0;
+                if (!em_.outPosGuard && !em_.outSymGuard && em_.outPending.empty() && em_.outPendingUnknown.empty() &&
+                    em_.outSymAcquire(sc, slo, shi) && shi + symWorstS + 8 <= 65536) {
+                    symFastS = true;
+                    base = sc;
+                    em_.outSymGuard = true;
+                } else {
+                    if (!em_.outPosGuard && !em_.outSymGuard) { OutEmitter(em_).outSymSync(); em_.outSymInvalidate(); }
+                    const std::string cur = em_.fresh(), sum = em_.fresh(), fits = em_.fresh();
+                    em_.line(cur + " = load i64, ptr @.rp.outcur, align 8");
+                    em_.line(sum + " = add nsw i64 " + cur + ", 24");  // 双字落点 16B + 8B 过冲余量
+                    em_.line(fits + " = icmp ule i64 " + sum + ", 65536");
+                    const std::string Lfast = em_.freshLabel(), Lslow = em_.freshLabel(), Ldeliver = em_.freshLabel();
+                    em_.brIf(fits, Lfast, Lslow);
+                    em_.block(Lfast);
+                    em_.br(Ldeliver);
+                    em_.block(Lslow);
+                    em_.line("call void @rp.rt.outflush()");
+                    em_.br(Ldeliver);
+                    em_.block(Ldeliver);
+                    base = em_.fresh();
+                    em_.line(base + " = phi i64 [ " + cur + ", %" + Lfast + " ], [ 0, %" + Lslow + " ]");
+                }
+            }
+            auto gepAtS = [&](const std::string& at) {
+                const std::string gp = em_.fresh();
+                em_.line(gp + " = getelementptr inbounds [65536 x i8], ptr @.rp.outbuf, i64 0, i64 " + at);
+                return gp;
+            };
+            const std::string pos8 = em_.fresh();
+            em_.line(pos8 + " = add nsw i64 " + base + ", 8");
+            em_.line("store i64 " + word + ", ptr " + gepAtS(base) + ", align 1");
+            if (withNewline && exact && D < 16) {
+                const std::string withNl = em_.fresh();
+                em_.line(withNl + " = or i64 " + word2 + ", " + i64ToString(10ULL << (8 * (D - 8))));
+                em_.line("store i64 " + withNl + ", ptr " + gepAtS(pos8) + ", align 1");
+            } else {
+                em_.line("store i64 " + word2 + ", ptr " + gepAtS(pos8) + ", align 1");
+                if (withNewline) {
+                    const std::string posN = em_.fresh();
+                    em_.line(posN + " = add nsw i64 " + base + ", " + lenNum);
+                    em_.line("store i8 10, ptr " + gepAtS(posN));
+                }
+            }
+            const std::string newCur = em_.fresh();
+            em_.line(newCur + " = add nsw i64 " + base + ", " + lenTot);
+            if (symFastS) {
+                em_.br(Lexit);
+                em_.outSymGuard = false;
+                em_.outSymCommit(newCur, symBestS, symWorstS);
+                em_.outSymDom = {Lexit};
+                return;
+            }
+            em_.line("store i64 " + newCur + ", ptr @.rp.outcur, align 8");
+            em_.br(Lexit);
         }
 
         void PrintEmitter::emitDecimalSmall(const std::string& iv0, const std::string& wty, long long bound,

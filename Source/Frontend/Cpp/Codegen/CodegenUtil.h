@@ -234,6 +234,9 @@ namespace rp::cli {
             return d;
         }
 
+        // 非负整数值本身的十进制位数（exactDigitsOfBound(v+1)；调用方须保证 v<10^18 防溢出）
+        inline long long exactDigitsOfValue(long long v) { return exactDigitsOfBound(v + 1); }
+
         inline std::string u128ToString(unsigned __int128 v) {
             if (v == 0) return "0";
             std::string t;

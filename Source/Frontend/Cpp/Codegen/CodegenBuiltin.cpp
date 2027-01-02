@@ -228,6 +228,7 @@ namespace rp::cli {
             TVal tv = ValueEmitter(em_).makeNativeT(em_.infoForType("int-64"), res);
             tv.modBound = e.args.size() == 2 ? 0 : bound;  // 范围值不在 [0,bound) 内, 不记界事实
             tv.absBound = (e.args.size() == 2 || bound < 1 || bound - 1 > 99999999) ? 0 : bound - 1;  // |v|<=bound-1（单参 [0,bound)）
+            tv.ivKnown = true; tv.ivLo = rangeLo; tv.ivHi = rangeLo + bound - 1;  // random 精确区间（单参 [0,bound)、两参 [a,b)）
             return tv;
         }
 
