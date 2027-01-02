@@ -41,9 +41,9 @@
 
 远端 CI 已关停（Actions 额度有限，push 不再触发任何 workflow），每次推送前必须自动校验：
 
-- `Tests/local_check.sh`：增量构建 rpc 后跑两份封板 `check.sh`，逐行比对生成 IR 与金标准——只验 IR 一致性，不验链接结果；任一漂移即非零退出。
+- `Tests/local_check.sh`：直接用现成 rpc（`Build/bin/rpc`/`build/bin/rpc`，或 `RPC=` 指定）跑两份封板 `check.sh`，逐行比对生成 IR 与金标准——只验 IR 一致性，不构建、不验链接结果；任一漂移即非零退出。
 - 启用推送钩子（每克隆一次）：`git config core.hooksPath .githooks`，之后每次 `git push` 自动执行上述校验，失败拒绝推送。
-- 环境变量 `RPC=` 可直接指定现成 rpc 跳过构建，`JOBS=` 控制构建并行度（默认 2，小内存环境勿加大）。无构建目录时脚本以 exit 2 中止并提示，不猜测环境路径。
+- 构建由开发者自行控制：先把 rpc 构建好再校验，本地校验不负责编译编译器（默认构建曾导致头文件变动/中断残留近乎整体重编，去除）；找不到现成 rpc 时脚本以 exit 2 中止并提示先构建。
 
 ## 裸入口准入（窄门）
 
