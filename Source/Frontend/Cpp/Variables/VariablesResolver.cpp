@@ -3,6 +3,8 @@
 #include "System.h"
 
 #include <bit>
+#include <chrono>
+#include <iostream>
 #include <climits>
 #include <queue>
 #include <set>
@@ -41,8 +43,12 @@ namespace rp::modules {
 
         // ---- 主遍：按执行处理序逐文件、逐块处理块顶层语句与函数定义点快照 ----
         std::unordered_map<int, int> topNextSlotByFile;   // 文件顶层初始化函数的槽位计数（语句内局部跨块续号）
+        static const bool timingV = std::getenv("RP_TIMING") != nullptr;
+        using vClk = std::chrono::steady_clock;
+        const auto vT0 = vClk::now();
         for (const std::filesystem::path& path : sys_.linkOrder())
             resolveTopFileMainPass(path, topNextSlotByFile);
+        const auto vT1 = vClk::now();
 
         checkExportedBlockUniqueness();
         buildExportedBlockIndex();
@@ -53,6 +59,9 @@ namespace rp::modules {
         resolveDeferredDottedExprs();
 
         checkFuncVarDeps();
+        if (timingV)
+            std::cerr << "计时 varresolver: mainPass=" << (long long)std::chrono::duration_cast<std::chrono::milliseconds>(vT1 - vT0).count()
+                      << "ms post=" << (long long)std::chrono::duration_cast<std::chrono::milliseconds>(vClk::now() - vT1).count() << "ms\n";
         }
 
         void VarResolver::resolveTopFileMainPass(const std::filesystem::path& pathToFile,
@@ -60,7 +69,11 @@ namespace rp::modules {
             ResolvedFile& file = sys_.resolvedFiles.at(pathToFile);
             ParsedFile& pf = file.parsed;
             const int fid = pf.fileId;
+            static const bool timingV2 = std::getenv("RP_TIMING") != nullptr;
+            using vClk = std::chrono::steady_clock;
+            const auto vT0 = vClk::now();
             analyzeAddrBind(pf);
+            const auto vT1 = vClk::now();
             int& topNextSlot = topNextSlotByFile[fid];
             std::unordered_set<int> ownedTopVars;
             std::vector<int> topStmtRoots;
@@ -69,6 +82,7 @@ namespace rp::modules {
             std::unordered_map<int, std::unordered_map<std::string, BlockBoundEntry>> blockBound;  // blockId -> 名 -> 归属/导入记录
             std::unordered_set<std::string> topModuleNames;   // seg\x1fname：已处理到的整模块导入名（顶层语句行走判模块值用）
             TopFileCtx tc{pf, file, fid, blockBound, topModuleNames, topNextSlot};
+            const auto vT2 = vClk::now();
             for (const TopEv& ev : events) {
                 ++curSeq;
                 if (ev.rank == 1) {   // 顶层语句根：语句内绑定（块变量同口径经 topLookup）
@@ -85,6 +99,10 @@ namespace rp::modules {
                 }
                 handleTopVarEvent(tc, file, pf.variables[(size_t)ev.idx], blockBound, topModuleNames);
             }
+            if (timingV2)
+                std::cerr << "计时 topfile: addrBind=" << (long long)std::chrono::duration_cast<std::chrono::milliseconds>(vT1 - vT0).count()
+                          << "ms collectEvents=" << (long long)std::chrono::duration_cast<std::chrono::milliseconds>(vT2 - vT1).count()
+                          << "ms walk=" << (long long)std::chrono::duration_cast<std::chrono::milliseconds>(vClk::now() - vT2).count() << "ms\n";
         }
 
         void VarResolver::collectTopStmtRoots(ParsedFile& pf, std::unordered_set<int>& ownedTopVars,

@@ -1,4 +1,7 @@
 #include "CodegenEmitter.h"
+
+#include <chrono>
+#include <iostream>
 #include <functional>
 #include <cstdlib>
 #include <cstdio>
@@ -578,10 +581,21 @@ namespace rp::cli {
             std::map<std::string, std::vector<std::pair<bool, std::string>>> nameKeys;
             std::set<std::pair<bool, std::string>> indexBases;
             std::vector<Edge> edges;
+            static const bool timingK = std::getenv("RP_TIMING") != nullptr;
+            using kClk = std::chrono::steady_clock;
+            const auto kT0 = kClk::now();
             kindsConstTable();
+            const auto kT1 = kClk::now();
             kindsConstCells();
+            const auto kT2 = kClk::now();
             kindsKnownContent(cells, slots, paramIn, nameKeys, indexBases, edges);
+            const auto kT3 = kClk::now();
             kindsScanAndStamp(cells, slots, paramIn);
+            if (timingK) {
+                const auto ms = [](kClk::time_point a, kClk::time_point b) { return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(b - a).count(); };
+                std::cerr << "计时 kinds: constTable=" << ms(kT0, kT1) << "ms constCells=" << ms(kT1, kT2) << "ms knownContent=" << ms(kT2, kT3)
+                          << "ms scanStamp=" << ms(kT3, kClk::now()) << "ms\n";
+            }
         }
 
         // 阶段二：编译期常量整数表（原 computeKinds 内联段）
@@ -651,15 +665,25 @@ namespace rp::cli {
         // 阶段二补：编译期常量格表（唯一写、无写回/逃逸、下标从不写、初值及传递转换均编译期可确定的全局格）
         // 命中格零存储：不落格声明、初始化不写、读点由 constCellTVal 代入常量（规则1/2 的发射层实现）
         void Emitter::kindsConstCells() {
+            static const bool timingK = std::getenv("RP_TIMING") != nullptr;
+            using kClk = std::chrono::steady_clock;
+            const auto msK = [](kClk::time_point a, kClk::time_point b) { return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(b - a).count(); };
+            const auto kT0 = kClk::now();
             ConstCellScan st;
             kindsConstBadScan(st);
+            const auto kT1 = kClk::now();
             ConstEvaluator ev{*this, st};
             ev.seqScan();
+            const auto kT2 = kClk::now();
             ev.topCallPollution();
+            const auto kT3 = kClk::now();
             kindsConstAdmitFinal(st);
             kindsConstAdmitRepeat();
             kindsConstAdmitForward(st);
             kindsConstRegTag();
+            if (timingK)
+                std::cerr << "计时 constCells: bad=" << msK(kT0, kT1) << "ms seq=" << msK(kT1, kT2) << "ms topPoll=" << msK(kT2, kT3)
+                          << "ms admit=" << msK(kT3, kClk::now()) << "ms\n";
         }
 
         void Emitter::kindsConstBadScan(ConstCellScan& st) {
