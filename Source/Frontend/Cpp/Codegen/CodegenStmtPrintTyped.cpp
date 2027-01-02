@@ -402,7 +402,10 @@ namespace rp::cli {
                 // 立即数分支: 字面量/常量格/立即数折叠表达式的值是立即数文本, 解析后按规范
                 // 最短往返写法（formatDoubleDisplay）逐字符立即数直发 + 换行（零堆/静态,
                 // 如 print 3.5、print 7/2）。
-                // 运行时分支: SSA double 值落 32B 栈缓冲, 以运行时 snprintf 按 %.15g 写出,
+                // 缩放分支（优先）: 带整数缩放事实（fint）且准入时整数部数字包 + 小数后缀
+                // select 包在 32B 栈缓冲拼行直发（值恰为源整数 * 2^exp2，十进制精确展开与
+                // %.15g 定点形一致，零 libc 调用）。
+                // 运行时分支: 其余 SSA double 值落 32B 栈缓冲, 以运行时 snprintf 按 %.15g 写出,
                 // strtod 往返与原值不相等时改 %.17g 重写（与 formatDoubleDisplay 同口径:
                 // inf/nan 往返必不等、同样复写 %.17g, 结果不变）; 串内无 '.'/'e'/'E'/'i'/'n'
                 // 时补 ".0"（整数形）, 再经 emitOutBytes 动态追加 + 换行。snprintf/strtod
@@ -417,6 +420,29 @@ namespace rp::cli {
                         OutEmitter(em_).emitOutTextChunk(text + "\n");
                         return true;
                     }
+                }
+                if (tvf.ty == "double" && !tvf.v.empty() && tvf.v[0] == '%' && tvf.fintKnown &&
+                    fintFactUsable(tvf.fintLo, tvf.fintHi, tvf.fintExp2)) {
+                    std::string word, word2, lenNum, storeTy, sufWord, sufLen;
+                    computeScaledFloatPayload(tvf.fintSrc, tvf.fintSrcTy, tvf.fintLo, tvf.fintHi, tvf.fintExp2,
+                                              word, word2, lenNum, storeTy, sufWord, sufLen);
+                    const std::string buf = em_.fresh();
+                    em_.line(buf + " = alloca [32 x i8]");
+                    const std::string bufp = em_.fresh();
+                    em_.line(bufp + " = getelementptr inbounds [32 x i8], ptr " + buf + ", i64 0, i64 0");
+                    em_.line("store i64 " + word + ", ptr " + bufp + ", align 1");
+                    if (!word2.empty()) {
+                        const std::string bp2 = em_.fresh();
+                        em_.line(bp2 + " = getelementptr inbounds [32 x i8], ptr " + buf + ", i64 0, i64 8");
+                        em_.line("store i64 " + word2 + ", ptr " + bp2 + ", align 1");
+                    }
+                    const std::string bpS = em_.fresh();
+                    em_.line(bpS + " = getelementptr inbounds [32 x i8], ptr " + buf + ", i64 0, i64 " + lenNum);
+                    em_.line("store i64 " + sufWord + ", ptr " + bpS + ", align 1");
+                    const std::string tot = em_.fresh();
+                    em_.line(tot + " = add nsw i64 " + lenNum + ", " + sufLen);
+                    OutEmitter(em_).emitOutBytes(bufp, tot);
+                    return true;
                 }
                 if (tvf.ty == "double" && !tvf.v.empty() && tvf.v[0] == '%') {
                     const std::string buf = em_.fresh();

@@ -346,17 +346,43 @@ namespace rp::cli {
                         }
                     }
                 }
+                const auto pow2ExpOf = [](const TVal& t, long long& e2) -> bool {
+                    if (t.isDyn() || t.v.empty() || t.v[0] == '%') return false;
+                    if (t.ty != "double" && t.ty != "float" && t.ty != "i32" && t.ty != "i64" && t.ty != "i128") return false;
+                    char* endp = nullptr;
+                    const double dv = std::strtod(t.v.c_str(), &endp);
+                    if (endp != t.v.c_str() + t.v.size() || !std::isfinite(dv) || dv <= 0) return false;
+                    int fe = 0;
+                    if (std::frexp(dv, &fe) != 0.5) return false;
+                    e2 = fe - 1;
+                    return e2 >= -30 && e2 <= 30;
+                };
+                const auto attachFint = [](TVal& res, const TVal& base, long long dExp) {
+                    if (!base.fintKnown || res.ty != "double" || res.v.empty() || res.v[0] != '%') return;
+                    res.fintKnown = true;
+                    res.fintExp2 = base.fintExp2 + dExp;
+                    res.fintSrc = base.fintSrc;
+                    res.fintSrcTy = base.fintSrcTy;
+                    res.fintLo = base.fintLo;
+                    res.fintHi = base.fintHi;
+                };
                 const char* fop = op == BinOp::Add ? "fadd" : op == BinOp::Sub ? "fsub" : op == BinOp::Mul ? "fmul" : "fdiv";
                 if (floatArith && lt.typeName == rt2.typeName && lt.typeName == tr && lt.ty == rt2.ty) {
                     // 浮点同类型直算：自身宽度运算，不升宽到 double 再回截（混合 int/float 的
                     // 除法结果类型 float-64 仍走下方 double 路，属规范定义行为）。
                     const std::string r = em_.fresh();
                     em_.line(r + " = " + std::string(fop) + " " + lt.ty + " " + lt.v + ", " + rt2.v);
-                    return makeNativeT(rinfo, r);
+                    TVal res = makeNativeT(rinfo, r);
+                    if (op == BinOp::Mul) { long long e2 = 0; if (pow2ExpOf(rt2, e2)) attachFint(res, lt, e2); else if (pow2ExpOf(lt, e2)) attachFint(res, rt2, e2); }
+                    else if (op == BinOp::DivReal) { long long e2 = 0; if (pow2ExpOf(rt2, e2)) attachFint(res, lt, -e2); }
+                    return res;
                 }
                 const std::string r = em_.fresh();
                 em_.line(r + " = " + std::string(fop) + " double " + f64OfT(lt) + ", " + f64OfT(rt2));
-                return makeNativeT(rinfo, castFloatTo(r, "double", KindsEmitter(em_).tyForInfo(rinfo)));
+                TVal res = makeNativeT(rinfo, castFloatTo(r, "double", KindsEmitter(em_).tyForInfo(rinfo)));
+                if (op == BinOp::Mul) { long long e2 = 0; if (pow2ExpOf(rt2, e2)) attachFint(res, lt, e2); else if (pow2ExpOf(lt, e2)) attachFint(res, rt2, e2); }
+                else if (op == BinOp::DivReal) { long long e2 = 0; if (pow2ExpOf(rt2, e2)) attachFint(res, lt, -e2); }
+                return res;
             }
             if (strConcat || appendStr) {
                 TVal r = concatStrT(lt, rt2, e.a, e.b);

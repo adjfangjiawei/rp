@@ -237,6 +237,17 @@ namespace rp::cli {
         // 非负整数值本身的十进制位数（exactDigitsOfBound(v+1)；调用方须保证 v<10^18 防溢出）
         inline long long exactDigitsOfValue(long long v) { return exactDigitsOfBound(v + 1); }
 
+        // 缩放浮点事实准入（值 = 源整数 * 2^exp2，源非负）：|源|<=10^12 时 sitofp 与 2 的幂缩放全精确、
+        // 精确十进制至多 15 位有效数字且量级 <10^15（%.15g 定点形与精确展开一致），exp2 限 [-3,3]。
+        inline bool fintFactUsable(long long lo, long long hi, long long exp2) {
+            return lo >= 0 && hi <= 1000000000000LL && exp2 >= -3 && exp2 <= 3;
+        }
+        inline long long fintQBound(long long hi, long long exp2) {  // 整数部值域上界+1（调用方保证 hi>=0、exp2 已准入）
+            return exp2 >= 0 ? ((hi << exp2) + 1) : ((hi >> (-exp2)) + 1);
+        }
+        inline long long fintQLo(long long lo, long long exp2) { return exp2 >= 0 ? (lo << exp2) : (lo >> (-exp2)); }
+        inline long long fintSufMax(long long exp2) { return exp2 >= 0 ? 3 : (-exp2 + 2); }  // 最长小数后缀字节（含换行）：".0\n"=3 .. ".125\n"=5
+
         inline std::string u128ToString(unsigned __int128 v) {
             if (v == 0) return "0";
             std::string t;

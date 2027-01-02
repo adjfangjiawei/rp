@@ -99,6 +99,8 @@ namespace rp::cli {
             if (t.ty == ty && tc.kind == tg.kind) {
                 TVal r = makeNativeT(info, t.v, t.aux);
                 r.lenVal = t.lenVal;
+                r.fintKnown = t.fintKnown; r.fintExp2 = t.fintExp2;
+                r.fintSrc = t.fintSrc; r.fintSrcTy = t.fintSrcTy; r.fintLo = t.fintLo; r.fintHi = t.fintHi;
                 return r;
             }
             if ((tg.kind == TKind::String || tg.kind == TKind::Bytes) && tc.kind == tg.kind) {
@@ -128,7 +130,12 @@ namespace rp::cli {
                 if (tc.kind == TKind::Int) {
                     const std::string x = em_.fresh();
                     em_.line(x + " = sitofp " + t.ty + " " + t.v + " to " + ty);
-                    return makeNativeT(info, x);
+                    TVal r = makeNativeT(info, x);
+                    if (t.ivKnown && (t.ty == "i32" || t.ty == "i64")) {  // sitofp 建档：值恰为源整数（准入在用点复核）
+                        r.fintKnown = true; r.fintExp2 = 0;
+                        r.fintSrc = t.v; r.fintSrcTy = t.ty; r.fintLo = t.ivLo; r.fintHi = t.ivHi;
+                    }
+                    return r;
                 }
                 if (tc.kind == TKind::Float) return makeNativeT(info, castFloatTo(t.v, t.ty, ty));
                 if (tc.kind == TKind::Bool) {

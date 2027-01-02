@@ -103,6 +103,8 @@ namespace rp::cli {
             long long modBound = 0;  // 已知 0<=v<modBound（random 界归约事实，供 print 单数字直写判定；0=未知）
             long long absBound = 0;  // 已知 |v|<=absBound<=99999999（字面量/random/算术对称传播；0=未知），供有符号窄界 print 判定
             bool ivKnown = false; long long ivLo = 0, ivHi = 0;  // 编译期精确区间 [ivLo, ivHi]（字面量/random/取负/加减乘无溢出传播；ivKnown 时有效）
+            bool fintKnown = false; long long fintExp2 = 0;  // 缩放浮点事实（fintKnown 时有效）：double 值恰为源整数 fintSrc * 2^fintExp2，源区间 [fintLo, fintHi]（sitofp 建档、乘除 2 的幂传播）
+            std::string fintSrc, fintSrcTy; long long fintLo = 0, fintHi = 0;
             std::string litText;       // 字面量字符串全文（litTextKnown 时有效；单类型字符串 print 已知文本直发判定）
             bool litTextKnown = false; // 编译期文本事实（makeLiteralT 字符串字面量置位；运行时字符串值永不置位）
             std::string repTotal;    // 运行期虚重复值携带的总份数 SSA（内联形参读点取用；静态份数时为空、走 lenVal）

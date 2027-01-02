@@ -302,6 +302,54 @@ namespace rp::cli {
             storeTyOut = "i64x2";
         }
 
+        void PrintEmitter::computeScaledFloatPayload(const std::string& srcV, const std::string& srcTy, long long lo, long long hi, long long exp2,
+                                              std::string& wordOut, std::string& word2Out, std::string& lenNumOut, std::string& storeTyOut,
+                                              std::string& sufWordOut, std::string& sufLenOut) {
+            // 缩放浮点载荷（值 = 源整数 * 2^exp2，准入已由 fintFactUsable 保证全精确）：
+            // 整数部 q 按二进制移位取（非负源 lshr/shl），数字包走既有小整数/双寄存器档；
+            // 小数后缀（含换行）exp2>=0 恒 ".0\n"，exp2=-k 由余数 r 选择：frac=r*5^k 按 k 位
+            // 零填充再去尾零拼 "."+frac+"\n"（r=0 时 ".0\n"），k<=3 共至多 8 档 select 链。
+            std::string n = srcV;
+            if (srcTy == "i32") { n = em_.fresh(); em_.line(n + " = zext i32 " + srcV + " to i64"); }
+            const long long k = exp2 < 0 ? -exp2 : 0;
+            const long long qBound = fintQBound(hi, exp2);
+            std::string q = n;
+            if (exp2 > 0) { q = em_.fresh(); em_.line(q + " = shl i64 " + n + ", " + std::to_string(exp2)); }
+            else if (exp2 < 0) { q = em_.fresh(); em_.line(q + " = lshr i64 " + n + ", " + std::to_string(k)); }
+            if (qBound <= 100000000) computeSmallDecimal(q, "i64", qBound, wordOut, lenNumOut, storeTyOut, true);
+            else computeSmallDecimalDual(q, "i64", qBound, fintQLo(lo, exp2), wordOut, word2Out, lenNumOut, storeTyOut);
+            if (k == 0) {
+                sufWordOut = "667694";  // ".0\n" 小端包: 46 | 48<<8 | 10<<16
+                sufLenOut = "3";
+                return;
+            }
+            const std::string r = em_.fresh();
+            em_.line(r + " = and i64 " + n + ", " + std::to_string((1LL << k) - 1));
+            long long pow5 = 1;
+            for (long long i = 0; i < k; ++i) pow5 *= 5;
+            const long long rcount = 1LL << k;
+            std::string curW, curL;
+            for (long long rv = rcount - 1; rv >= 0; --rv) {
+                std::string digs = std::to_string(rv * pow5);
+                digs = std::string((size_t)(k - (long long)digs.size()), '0') + digs;
+                while (!digs.empty() && digs.back() == '0') digs.pop_back();
+                const std::string suf = digs.empty() ? ".0\n" : "." + digs + "\n";
+                unsigned long long pack = 0;
+                for (size_t bi = 0; bi < suf.size(); ++bi) pack |= (unsigned long long)(unsigned char)suf[bi] << (8 * bi);
+                const std::string packTxt = std::to_string(pack);
+                const std::string lenTxt = std::to_string(suf.size());
+                if (rv == rcount - 1) { curW = packTxt; curL = lenTxt; continue; }
+                const std::string ce = em_.fresh();
+                em_.line(ce + " = icmp eq i64 " + r + ", " + std::to_string(rv));
+                const std::string nw = em_.fresh();
+                em_.line(nw + " = select i1 " + ce + ", i64 " + packTxt + ", i64 " + curW);
+                const std::string nl = em_.fresh();
+                em_.line(nl + " = select i1 " + ce + ", i64 " + lenTxt + ", i64 " + curL);
+                curW = nw; curL = nl;
+            }
+            sufWordOut = curW; sufLenOut = curL;
+        }
+
         void PrintEmitter::emitDecimalSmallDual(const std::string& iv0, const std::string& wty, long long bound, long long loBound,
                                            const std::string& Lexit, bool withNewline) {
             // 双寄存器档独立送货（0<=v<bound<=10^16，loBound<=v）：两次定宽 i64 写高/低包；精确位数且

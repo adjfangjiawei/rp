@@ -49,6 +49,9 @@ namespace rp::cli {
             void computeSmallDecimal45(const std::string& uv, long long bound, std::string& word, std::string& lenNum, std::string& storeTy);  // bound<=100000 四/五位数档
             void computeSmallDecimal8(const std::string& uv, long long bound, std::string& word, std::string& lenNum, std::string& storeTy);  // bound<=100000000 八位数档
             void computeSmallDecimalDual(const std::string& iv0, const std::string& wty, long long bound, long long loBound, std::string& wordOut, std::string& word2Out, std::string& lenNumOut, std::string& storeTyOut);  // 9~16 位双寄存器档（hi/lo 各八位包）
+            void computeScaledFloatPayload(const std::string& srcV, const std::string& srcTy, long long lo, long long hi, long long exp2,
+                                           std::string& wordOut, std::string& word2Out, std::string& lenNumOut, std::string& storeTyOut,
+                                           std::string& sufWordOut, std::string& sufLenOut);  // 缩放整数浮点载荷：整数部数字包 + 小数后缀 select 包（准入由调用方以 fintFactUsable 保证）
             void emitDecimalSmallDual(const std::string& iv0, const std::string& wty, long long bound, long long loBound, const std::string& Lexit, bool withNewline);  // 双寄存器档独立送货（0<=v<bound<=10^16）
             std::string packFourDigits(const std::string& x);  // 四位数字零填充打包（低字节=首位数字，≤8 位档与四/五位档共用）
 
