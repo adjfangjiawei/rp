@@ -775,15 +775,23 @@ namespace rp::cli {
             if (countOf("ret i32") != 1) return;
             const std::string tailRet = "  ret i32 0";
             if (body.size() < tailRet.size() || body.compare(body.size() - tailRet.size(), tailRet.size(), tailRet) != 0) return;
-            if (body.find(" alloca") != std::string::npos || body.find(" invoke") != std::string::npos ||
+            if (body.find(" invoke") != std::string::npos ||
                 body.find(" landingpad") != std::string::npos || body.find("%__exit60") != std::string::npos) return;
-            if (countOf("\n") > 40) return;
+            // alloca 允许：正文不含真实调用（下查内联 asm / rdtsc intrinsic），栈缓冲仅 align 1 访存，
+            // 裸入口 rsp 由内核对齐、LLVM 按帧布局发栈调整，正确性不依赖调用对齐约定
+            if (countOf("\n") > 400) return;
             for (size_t p = body.find(" call "); p != std::string::npos; p = body.find(" call ", p + 1)) {
                 const size_t lp = body.find('(', p);
                 if (lp == std::string::npos) return;
-                if (body.substr(p, lp - p).find(" asm ") == std::string::npos) return;  // 非 asm 调用：裸函数栈对齐风险，排除
+                const std::string callHead = body.substr(p, lp - p);
+                // 仅内联 asm 与 @llvm.readcyclecounter 入围：后者后端落 rdtsc 指令（无调用、无栈对齐需求）
+                if (callHead.find(" asm ") == std::string::npos && callHead.find("@llvm.readcyclecounter") == std::string::npos) return;
             }
-            if (ir.find("\ndeclare ") != std::string::npos) return;  // 残留外部声明 = 程序仍依赖 libc 面
+            for (size_t p = ir.find("\ndeclare "); p != std::string::npos; p = ir.find("\ndeclare ", p + 1)) {
+                const size_t at = ir.find('@', p + 9);
+                if (at == std::string::npos) return;
+                if (ir.compare(at, 6, "@llvm.") != 0) return;  // 非 intrinsic 的外部声明残留 = 程序仍依赖 libc 面
+            }
             long long mainRefs = 0;
             for (size_t p = ir.find("@main"); p != std::string::npos; p = ir.find("@main", p + 1)) ++mainRefs;
             if (mainRefs != 1) return;  // 别处引用 @main（保守排除）
