@@ -258,6 +258,12 @@ namespace rp::cli {
             bool outSyscallInline = false;      // 直写走内联 syscall（x86_64-linux 门控，Codegen.cpp 按后端三元组置位）；否则回退 libc @write
             bool outTopEntry = false;         // 本模块为可执行入口模块（rpInit 起点光标=0 的前提）
             bool rngOnce = false;             // 本文件唯一 random 调用点且顶层直线恰执行一次（scanRngOnce 判定）：种子无状态直取
+            std::string outTailPos;           // 顶层静态融合段收尾游标表达式（入口光标 0 时记录；其后任何发射行经 line() 即失效，尾刷改整段直写）
+            std::string outTailStoreLine;     // outTailPos 对应的 @.rp.outcur 写回行原文（尾直写时删除）
+            long long outStackCap = 0;        // 栈缓冲候选上限（顶层钩子覆盖证明后置位，融合内复核后由钩子清零）
+            std::string outStackBuf;          // 栈缓冲 alloca SSA 名（栈模式融合落位后记录，收尾直写）
+            std::string outStackTy;           // 栈缓冲数组类型文本（与 alloca 同）
+            std::string outStackPos;          // 栈模式融合段最终游标表达式（SSA 名或字面量）
             std::unordered_map<std::string, long long> constIntByKey;  // 格/槽键 -> 唯一字面量赋值常量（内容折叠用）
             struct ConstCellVal {  // 编译期常量格的值记录（零存储：不落格、读点代入；字段与 makeLiteralT 入参同口径）
                 BasicKind bk = BasicKind::None;
@@ -488,7 +494,8 @@ namespace rp::cli {
             bool emitOutKnownText(const std::string& text);  // 编译期已知文本入合并器缓冲（连续输出整段一次落位，65536 边界编译期切段），光标未知返回 false
             void flushOutPending(bool directFinal = false);  // 合并器落位：整段立即数存储+末尾一次写回游标；directFinal（rpInit 收尾确定点）改走池直写跳过缓冲
             void emitOutPendingStores(long long take);  // 合并器落位发射：前 take 字节立即数存储（显式对齐按已知偏移算）
-            void emitOutImmStores(const std::string& bytes, const std::string& baseExpr);  // 已知字节立即数整字写入 outbuf[baseExpr..]
+            void emitOutImmStores(const std::string& bytes, const std::string& baseExpr, const std::string& bufPtr = "@.rp.outbuf", const std::string& bufTy = "[65536 x i8]");  // 已知字节立即数整字写入 bufPtr[baseExpr..]
+            void emitDirectWrite(const std::string& bufPtr, const std::string& bufTy, const std::string& lenExpr);  // 缓冲整段一次直写（内联 syscall 门控同 flushOutPending 直写口径）
             void emitOutTextChunk(const std::string& text);  // 已知文本整段送货：光标已知直发，不知走 emitOutBytes 单次判定（禁逐字节）
             void finishScr();
             void dceDeadStrInserts();  // 死字面量字符串聚合行消除（模块装配前按函数段计数删孤行）

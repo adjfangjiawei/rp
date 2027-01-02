@@ -844,20 +844,49 @@ namespace rp::cli {
                 if (it.isText) staticLen += (long long)it.bytes.size();
                 items.push_back(it);
             }
-            std::string total = std::to_string(staticLen);
-            for (const auto& it : items) {
-                if (it.isText) continue;
-                const std::string one = fresh(), tot2 = fresh();
-                line(one + " = add nsw i64 " + it.lenNum + ", 1");
-                line(tot2 + " = add nsw i64 " + total + ", " + one);
-                total = tot2;
+            // 相邻静态文本段合并为整块字节流（12B 一次 i64+i32 而非逐段拆分双写）
+            for (size_t ii = 1; ii < items.size();) {
+                if (items[ii].isText && items[ii - 1].isText) {
+                    items[ii - 1].bytes += items[ii].bytes;
+                    items.erase(items.begin() + (long)ii);
+                } else ++ii;
             }
             std::string pos;
+            std::string bufPtr = "@.rp.outbuf", bufTy = "[65536 x i8]";
+            bool useStack = false;
+            const long long entryStaticVal = outPosStatic ? outPosStaticVal : -1;
             if (outPosStatic) {
+                // 栈缓冲复核（候选上限由顶层钩子覆盖证明给出，见 Codegen.cpp）：入口逻辑游标 0、无待落位文本、
+                // 最坏总长不超上限且本段在顶层入口函数——小缓冲 alloca 落位（finishScr 提升入口块），收尾整段直写
+                if (outStackCap > 0 && entryStaticVal == 0 && curEnc < 0 && outPending.empty() && outPendingUnknown.empty()) {
+                    long long worstLen = 0;
+                    for (const auto& it : items)
+                        worstLen += it.isText ? (long long)it.bytes.size() : ((it.storeTy == "i16" ? 2 : 4) + 1);
+                    if (worstLen <= outStackCap) {
+                        long long cap = (worstLen + 15) / 16 * 16;
+                        if (cap < 16) cap = 16;
+                        useStack = true;
+                        bufTy = "[" + std::to_string(cap) + " x i8]";
+                        const std::string sb = fresh();
+                        line(sb + " = alloca " + bufTy + ", align 16");
+                        bufPtr = sb;
+                        outStackBuf = sb;
+                        outStackTy = bufTy;
+                    }
+                }
                 // 静态光标直线落位：基址为编译期逻辑游标常量（首行发射先落静态 pending，二者一致），
-                // 容量已由 printFusionRunSteps 准入证明（逻辑游标+最坏总长<=65536）——免 load/判定/分支，顺次直存
-                pos = std::to_string(outPosStaticVal);
+                // 容量已由 printFusionRunSteps 准入证明（逻辑游标+最坏总长<=65536）——免 load/判定/分支，顺次直存；
+                // 静态段不算总长链（无容量判定消费，免死指令）
+                pos = std::to_string(entryStaticVal);
             } else {
+                std::string total = std::to_string(staticLen);
+                for (const auto& it : items) {
+                    if (it.isText) continue;
+                    const std::string one0 = fresh(), tot2 = fresh();
+                    line(one0 + " = add nsw i64 " + it.lenNum + ", 1");
+                    line(tot2 + " = add nsw i64 " + total + ", " + one0);
+                    total = tot2;
+                }
                 const std::string cur = fresh(), sum = fresh(), sum2 = fresh(), fits = fresh();
                 line(cur + " = load i64, ptr @.rp.outcur, align 8");
                 line(sum + " = add nsw i64 " + cur + ", " + total);
@@ -877,28 +906,54 @@ namespace rp::cli {
             }
             const auto gepAtF = [&](const std::string& at) {
                 const std::string gp = fresh();
-                line(gp + " = getelementptr inbounds [65536 x i8], ptr @.rp.outbuf, i64 0, i64 " + at);
+                line(gp + " = getelementptr inbounds " + bufTy + ", ptr " + bufPtr + ", i64 0, i64 " + at);
                 return gp;
+            };
+            const auto litNumOf = [](const std::string& x, long long& v) -> bool {
+                if (x.empty()) return false;
+                const size_t s0 = (x[0] == '-') ? 1 : 0;
+                if (s0 == x.size()) return false;
+                long long acc = 0;
+                for (size_t ci = s0; ci < x.size(); ++ci) {
+                    if (x[ci] < '0' || x[ci] > '9') return false;
+                    acc = acc * 10 + (x[ci] - '0');
+                }
+                v = (s0 ? -acc : acc);
+                return true;
+            };
+            // 偏移合成：基址 0 直接取增量表达式、双字面量编译期折叠（免 add 0 与字面量常量链）
+            const auto addPos = [&](const std::string& base, const std::string& delta) -> std::string {
+                long long bv = 0, dv = 0;
+                if (litNumOf(base, bv) && litNumOf(delta, dv)) return std::to_string(bv + dv);
+                if (base == "0") return delta;
+                const std::string np = fresh();
+                line(np + " = add nsw i64 " + base + ", " + delta);
+                return np;
             };
             for (const auto& it : items) {
                 if (it.isText) {
-                    emitOutImmStores(it.bytes, pos);
-                    const std::string np = fresh();
-                    line(np + " = add nsw i64 " + pos + ", " + std::to_string(it.bytes.size()));
-                    pos = np;
+                    emitOutImmStores(it.bytes, pos, bufPtr, bufTy);
+                    pos = addPos(pos, std::to_string(it.bytes.size()));
                 } else {
                     const std::string tw = fresh();
                     line(tw + " = trunc i64 " + it.word + " to " + it.storeTy);
                     line("store " + it.storeTy + " " + tw + ", ptr " + gepAtF(pos) + ", align 1");
-                    const std::string posN = fresh(), one = fresh(), np = fresh();
-                    line(posN + " = add nsw i64 " + pos + ", " + it.lenNum);
-                    line("store i8 10, ptr " + gepAtF(posN));
+                    const std::string one = fresh();
                     line(one + " = add nsw i64 " + it.lenNum + ", 1");
-                    line(np + " = add nsw i64 " + pos + ", " + one);
-                    pos = np;
+                    line("store i8 10, ptr " + gepAtF(addPos(pos, it.lenNum)));
+                    pos = addPos(pos, one);
                 }
             }
-            line("store i64 " + pos + ", ptr @.rp.outcur, align 8");
+            if (useStack) {
+                outStackPos = pos;  // 收尾整段直写在模块装配尾刷点以此为长度（无全局游标写回）
+            } else {
+                const std::string storeLine = "store i64 " + pos + ", ptr @.rp.outcur, align 8";
+                line(storeLine);
+                if (entryStaticVal == 0 && curEnc < 0) {  // entryStaticVal 为分支前捕获（写回行经 line() 后静态跟踪已失效）
+                    outTailPos = pos;  // 尾直写候选：入口光标 0 的顶层融合段，其后无任何发射时尾刷改整段直写并删本行
+                    outTailStoreLine = storeLine;
+                }
+            }
         }
 
         bool Emitter::emitPrintBool(const Stmt& s) {

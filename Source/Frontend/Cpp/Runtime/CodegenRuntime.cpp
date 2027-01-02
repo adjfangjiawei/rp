@@ -29,10 +29,11 @@ std::string runtimeDeclsText(const std::string& userTextA, const std::string& us
                         has("@.rp.outcur");
     const bool keepOutflush = refOutflush || refFlushAppend || refSlow;
     const bool keepBuf = refBuf || keepOutflush || refFlushAppend || refSlow;
+    const bool keepCur = has("@.rp.outcur") || keepOutflush || refFlushAppend || refSlow;  // 游标全局独立裁剪（尾直写后可无引用）
     const bool keepRng = has("@.rp.rng");
     const bool keepProf = has("!9101");
     return std::string(kRtPartBase) +
-           runtimePrintText(keepBuf, keepRng, keepOutflush, refFlushAppend, refSlow, keepProf) +
+           runtimePrintText(keepBuf, keepRng, keepOutflush, refFlushAppend, refSlow, keepProf, keepCur) +
            kRtPartValue + kRtPartConv;
 }
 

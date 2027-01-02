@@ -14,7 +14,8 @@ namespace rp::cli {
 //  - 零开销准入：本片各部分按用户侧引用可达性组装发射（runtimeDeclsText 判定，见 CodegenRuntime.cpp）；
 //    无调用点的慢路径定义不进 IR（iovec alloca 不落任何模块），无法预知的动态长度调用点一律带上。
 const char* kRtOutBuf = R"RPIR(@.rp.outbuf = private global [65536 x i8] zeroinitializer, align 64
-@.rp.outcur = private global i64 0, align 8
+)RPIR";
+const char* kRtOutCur = R"RPIR(@.rp.outcur = private global i64 0, align 8
 )RPIR";
 const char* kRtRng = R"RPIR(@.rp.rng = private global i64 0, align 8
 )RPIR";
@@ -80,11 +81,12 @@ const char* kRtProf = R"RPIR(
 !9101 = !{!"branch_weights", i32 2000, i32 1}
 )RPIR";
 
-std::string runtimePrintText(bool keepBuf, bool keepRng, bool keepOutflush, bool keepFlushAppend, bool keepSlow, bool keepProf) {
+std::string runtimePrintText(bool keepBuf, bool keepRng, bool keepOutflush, bool keepFlushAppend, bool keepSlow, bool keepProf, bool keepCur) {
     // 编译期可达性组装：判定依据见 CodegenRuntime.cpp 的 runtimeDeclsText；被裁剪部分不进 IR。
     // 全保留时与旧整片文本逐字一致（分块边界即旧文本的空行分隔处）。
     std::string out;
     if (keepBuf) out += kRtOutBuf;
+    if (keepCur) out += kRtOutCur;
     if (keepRng) out += kRtRng;
     if (keepSlow) out += kRtWritevDecl;
     if (keepOutflush) out += kRtOutflush;

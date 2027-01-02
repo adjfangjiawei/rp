@@ -10,6 +10,7 @@ namespace rp::cli {
         std::string Emitter::freshLabel() { return "L" + std::to_string(labelCtr++); }
 
         void Emitter::line(const std::string& s) {
+            outTailPos.clear(); outTailStoreLine.clear();  // 尾直写候选随其后任何发射失效（融合发射自身在末行后置位，不受影响）
             // 合并器：任何外部发射行之前先把待落位已知文本整段落位（游标写回至逻辑值），保证时序；
             // 自身落位发射期以 outPosGuard 豁免（flushOutPending 内部调用本函数）
             if (!outPosGuard && (!outPending.empty() || !outPendingUnknown.empty())) flushOutPending();
@@ -241,7 +242,7 @@ namespace rp::cli {
             outPendingStart += take;
         }
 
-        void Emitter::emitOutImmStores(const std::string& bytes, const std::string& baseExpr) {
+        void Emitter::emitOutImmStores(const std::string& bytes, const std::string& baseExpr, const std::string& bufPtr, const std::string& bufTy) {
             // 已知字节整字立即数写入 @.rp.outbuf[baseExpr..]：满 8B 整字 + 精确尾宽（i32/i16/i8，不越界过冲）；
             // baseExpr 为运行期偏移 SSA 名或常量文本（"0"）；运行期偏移一律 align 1（不可假设对齐）
             std::string dstBase;
@@ -259,13 +260,24 @@ namespace rp::cli {
                 else sv = (long long)(signed char)(unsigned char)pack;
                 const std::string dst = fresh();
                 if (off == 0) {
-                    line(dst + " = getelementptr inbounds [65536 x i8], ptr @.rp.outbuf, i64 0, i64 " + baseExpr);
+                    line(dst + " = getelementptr inbounds " + bufTy + ", ptr " + bufPtr + ", i64 0, i64 " + baseExpr);
                     dstBase = dst;
                 } else {
                     line(dst + " = getelementptr inbounds i8, ptr " + dstBase + ", i64 " + std::to_string(off));
                 }
                 line("store i" + std::to_string(width * 8) + " " + std::to_string(sv) + ", ptr " + dst + ", align 1");
                 off += (size_t)width;
+            }
+        }
+
+        void Emitter::emitDirectWrite(const std::string& bufPtr, const std::string& bufTy, const std::string& lenExpr) {
+            // 缓冲整段一次直写：与 flushOutPending 直写段同口径（x86_64-linux 内联 syscall，否则 @write 调用；丢弃返回值）
+            const std::string gp = fresh();
+            line(gp + " = getelementptr inbounds " + bufTy + ", ptr " + bufPtr + ", i64 0, i64 0");
+            if (outSyscallInline) {
+                line(fresh() + " = call i64 asm sideeffect \"syscall\", \"={rax},0,{rdi},{rsi},{rdx},~{rcx},~{r11},~{memory}\"(i64 1, i64 1, ptr " + gp + ", i64 " + lenExpr + ")");
+            } else {
+                line(fresh() + " = call i64 @write(i32 1, ptr " + gp + ", i64 " + lenExpr + ")");
             }
         }
 

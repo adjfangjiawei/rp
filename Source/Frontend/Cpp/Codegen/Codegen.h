@@ -15,6 +15,6 @@ namespace rp::cli {
     // 程序时为入口文件补 C 入口符号（编 .o/.so 时仅当入口文件有顶层调用才补）。
     std::string moduleIr(const rp::modules::System& system, const rp::modules::ResolvedFile& file, bool isEntry, bool forExecutable);
     std::string runtimeDeclsText(const std::string& userTextA, const std::string& userTextB);  // 运行时辅助 IR 文本（CodegenRt*.cpp 分片拼接；双串为用户侧已发射文本两段，Print 片慢路径按引用可达性裁剪）
-    std::string runtimePrintText(bool keepBuf, bool keepRng, bool keepOutflush, bool keepFlushAppend, bool keepSlow, bool keepProf);  // Print 分片按需组装（零开销准入：无引用部分不发射）
+    std::string runtimePrintText(bool keepBuf, bool keepRng, bool keepOutflush, bool keepFlushAppend, bool keepSlow, bool keepProf, bool keepCur);  // Print 分片按需组装（零开销准入：无引用部分不发射）
 
 }  // namespace rp::cli

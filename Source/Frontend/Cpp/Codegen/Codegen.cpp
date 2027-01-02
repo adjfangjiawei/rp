@@ -534,7 +534,12 @@ namespace rp::cli {
                             };
                             const int frun = em.printFusionRunSteps(stepAtT, (int)evi);
                             if (frun >= 2) {
+                                // 栈缓冲候选：融合段须覆盖其后全部事件（之后无任何发射行）、文件无函数定义
+                                //（无跨函数缓冲状态）；融合内再复核入口光标 0 与最坏总长上限
+                                if (em.outTopEntry && pf.functions.empty() && evi + (size_t)frun == events.size())
+                                    em.outStackCap = 4096;
                                 em.emitPrintFusionSteps(stepAtT, (int)evi, frun);
+                                em.outStackCap = 0;
                                 evi += (size_t)(frun - 1);
                                 continue;
                             }
@@ -546,8 +551,30 @@ namespace rp::cli {
                 }
                 em.inTopInit = false;
                 em.flushOutPending(true);  // rpInit 收尾确定点：待落位已知文本池直写（跳过缓冲搬运），其后即全缓冲尾刷
-                if (em.ir.find("@.rp.outbuf") != std::string::npos)
-                    em.ir += "  call void @rp.rt.outflush()\n";  // 程序退出前写出全缓冲尾批（全缓冲架构的收尾刷新点）；全程无输出（缓冲未被引用）时尾刷为死路径，编译期判定跳过
+                {
+                    // 尾直写：顶层静态融合段为程序唯一输出且入口光标 0 时，缓冲整段一次直写替代 outflush 调用
+                    //（全局缓冲变体删游标写回行；引用消失后 @.rp.outbuf/@.rp.outcur 与 @rp.rt.outflush 定义
+                    // 随运行时切片引用可达性裁剪一并消失）
+                    bool globalDirect = false;
+                    if (!em.outStackBuf.empty()) {
+                        const std::string sb = em.outStackBuf, sty = em.outStackTy, spos = em.outStackPos;
+                        em.emitDirectWrite(sb, sty, spos);
+                    } else if (!em.outTailPos.empty()) {
+                        const std::string tp = em.outTailPos, ts = em.outTailStoreLine;
+                        const size_t sp = em.ir.find(ts);
+                        if (sp != std::string::npos) {
+                            size_t lb = em.ir.rfind('\n', sp);
+                            lb = (lb == std::string::npos) ? 0 : lb + 1;
+                            size_t le = em.ir.find('\n', sp);
+                            le = (le == std::string::npos) ? em.ir.size() : le + 1;
+                            em.ir.erase(lb, le - lb);
+                        }
+                        em.emitDirectWrite("@.rp.outbuf", "[65536 x i8]", tp);
+                        globalDirect = true;
+                    }
+                    if (!globalDirect && em.ir.find("@.rp.outbuf") != std::string::npos)
+                        em.ir += "  call void @rp.rt.outflush()\n";  // 程序退出前写出全缓冲尾批（全缓冲架构的收尾刷新点）；全程无输出（缓冲未被引用）时尾刷为死路径，编译期判定跳过
+                }
                 em.finishScr();
                 if (intoMain) {
                     em.ir += "  ret i32 0\n}\n";  // @main 收尾：上方 flushOutPending(true)+尾刷已落位，直返 0

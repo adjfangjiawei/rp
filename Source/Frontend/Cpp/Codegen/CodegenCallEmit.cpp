@@ -311,13 +311,17 @@ namespace rp::cli {
                 }
                 if (bound <= 0) return dynGone<TVal>("makeDynT");  // 非字面量界: 待后续逐例重写
                 std::string sd;
+                bool sdMerged = false;
                 if (rngOnce) {
                     // 无状态播种：全文件唯一 random 调用点且顶层直线恰执行一次（Codegen.cpp scanRngOnce），
-                    // .rp.rng 本模块无后续读者——种子直取寄存器，load/icmp/select/store 全省、全局随修剪消失
+                    // .rp.rng 本模块无后续读者——种子直取寄存器，load/icmp/select/store 全省、全局随修剪消失；
+                    // wyhash 前两步加法常数编译期合并（状态值本无人读，合并后轨迹定义不变）
                     const std::string baseS = fresh();
                     line(baseS + " = call i64 @llvm.readcyclecounter()");
                     sd = fresh();
-                    line(sd + " = add i64 " + baseS + ", -7046029288634856825");  // 0x9E3779B97F4A7C15（splitmix 步常数；无 nsw：全域加法防毒化）
+                    const long long kMix = (long long)((unsigned long long)(-7046029288634856825LL) + (unsigned long long)(-6884282663029611473LL));
+                    line(sd + " = add i64 " + baseS + ", " + std::to_string(kMix));  // 0x9E3779B97F4A7C15+0xA0761D6478BD642F（无 nsw：全域加法防毒化）
+                    sdMerged = true;
                 } else {
                     const std::string oldS = fresh();
                     line(oldS + " = load i64, ptr @.rp.rng, align 8");
@@ -331,8 +335,8 @@ namespace rp::cli {
                     line(sd + " = add i64 " + baseS + ", -7046029288634856825");  // 0x9E3779B97F4A7C15（splitmix 步常数；无 nsw：全域加法防毒化）
                     line("store i64 " + sd + ", ptr @.rp.rng, align 8");
                 }
-                const std::string s1 = fresh();
-                line(s1 + " = add i64 " + sd + ", -6884282663029611473");  // 0xA0761D6478BD642F（加法常数；无 nsw 同上）
+                const std::string s1 = sdMerged ? sd : fresh();
+                if (!sdMerged) line(s1 + " = add i64 " + sd + ", -6884282663029611473");  // 0xA0761D6478BD642F（加法常数；无 nsw 同上）
                 const std::string e1 = fresh();
                 line(e1 + " = zext i64 " + s1 + " to i128");
                 const std::string pr = fresh();
