@@ -183,6 +183,18 @@ namespace rp::modules {
             size_t fileCount() const { return filePaths_.size(); }
 
             void checkVarStmt(ParsedFile& pf, VarStmt& vs, TypeEnv& env, int fid);
+            struct VarFacts {
+                std::optional<KnownSeq> ks;
+                std::optional<long long> iv;
+                std::vector<std::optional<KnownSeq>> elems;
+                bool hasElems = false;
+            };
+            TypeSet varStmtValueSet(ParsedFile& pf, VarStmt& vs, TypeEnv& env, int fid);
+            void varStmtCheckStackConcat(ParsedFile& pf, VarStmt& vs, TypeEnv& env, int fid, const TypeSet& vset);
+            VarFacts varStmtFacts(ParsedFile& pf, VarStmt& vs, TypeEnv& env, int fid);
+            void varStmtApplyEnv(ParsedFile& pf, VarStmt& vs, TypeEnv& env, int fid, const std::string& key, const TypeSet& vset, const VarFacts& f);
+            void varStmtCheckLiteralWidth(ParsedFile& pf, VarStmt& vs, const std::string& key, const TypeSet& vset, const VarFacts& f);
+            void varStmtCheckNativeStrLen(ParsedFile& pf, VarStmt& vs, TypeEnv& env, int fid, const std::string& key, const TypeSet& vset, const VarFacts& f);
             void checkStmtOne(ParsedFile& pf, int idx, TypeEnv& env, const WalkCtx& ctx);
             void checkIfStmt(ParsedFile& pf, int idx, TypeEnv& env, const WalkCtx& ctx);
             void checkWhileStmt(ParsedFile& pf, int idx, TypeEnv& env, const WalkCtx& ctx);
