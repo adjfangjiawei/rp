@@ -2,7 +2,7 @@
 name: test
 on:
   push:
-    paths: [Source/**, Library/**, Tests/**, docs/**, CMakeLists.txt, .github/workflows/test.yml]
+    paths: [Source/**, Library/**, Tests/**, docs/**, CMakeLists.txt, .github/workflows/test.yml, .github/apt-packages.txt]
   workflow_dispatch:
 permissions:
   contents: read
@@ -10,22 +10,63 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    env:
+      # 增量编译：ccache 编译器启动器（对象缓存按源文件内容命中，未改文件不重编）
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
     steps:
       - uses: actions/checkout@v5
+      # apt 依赖缓存：首次正常 apt-get 安装并把下载的 .deb 集收进缓存，此后命中只解包
+      # （免 apt-get update 与重复下载；清单 .github/apt-packages.txt 变则键失效重装）
+      - id: aptcache
+        uses: actions/cache@v4
+        with:
+          path: .apt-cache
+          key: ${{ runner.os }}-apt-${{ hashFiles('.github/apt-packages.txt') }}
+          restore-keys: |
+            ${{ runner.os }}-apt-
+      - id: ccachecache
+        uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: ${{ runner.os }}-ccache-${{ hashFiles('Source/**', 'Library/**', 'CMakeLists.txt') }}
+          restore-keys: |
+            ${{ runner.os }}-ccache-
+      - name: 安装依赖（缓存命中只解包，不 apt-get update）
+        run: |
+          if ls .apt-cache/*.deb >/dev/null 2>&1; then
+            sudo apt-get install -qy --no-install-recommends ./.apt-cache/*.deb || {
+              sudo apt-get update -q
+              sudo apt-get install -qy $(cat .github/apt-packages.txt)
+            }
+          else
+            sudo apt-get update -q
+            sudo apt-get install -qy $(cat .github/apt-packages.txt)
+            mkdir -p .apt-cache
+            sudo cp /var/cache/apt/archives/*.deb .apt-cache/ 2>/dev/null || true
+            sudo chown -R "$(id -un)" .apt-cache
+          fi
+          ccache --max-size=1G >/dev/null 2>&1 || true
+          ccache --show-stats || true
       - name: 构建
         run: |
-          sudo apt-get update -q && sudo apt-get install -qy llvm-dev libzstd-dev zlib1g-dev
           (cmake -S . -B Build && cmake --build Build --parallel) > build.log 2>&1 && tail -20 build.log || {
             tail -60 build.log
-            echo "::error::$(grep -iE 'error|错误' -A3 build.log | head -30 | cut -c1-300 | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g')"
+            echo "::error::$(grep -iE 'error|错误' -A3 build.log | head -30 | cut -c1-300 | sed ':a;N;$!ba;s/%/%25/g;s/\\n/%0A/g')"
             exit 1
           }
+      - name: ccache 统计
+        if: always()
+        run: |
+          ccache --show-stats || true
+          grep -E "compileable|cache miss|cache hit" build.log | tail -5 || true
       - name: 封板IR校验（literal_prints）
         run: Tests/golden/literal_prints/check.sh
       - name: 测试
         run: |
           ctest --test-dir Build --output-on-failure > test.log 2>&1 && tail test.log || {
             tail -100 test.log
-            echo "::error::$(grep -A3 失败 test.log | head -30 | cut -c1-300 | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g')"
+            echo "::error::$(grep -A3 失败 test.log | head -30 | cut -c1-300 | sed ':a;N;$!ba;s/%/%25/g;s/\\n/%0A/g')"
             exit 1
           }
