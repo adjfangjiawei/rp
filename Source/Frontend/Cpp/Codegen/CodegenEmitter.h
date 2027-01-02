@@ -494,7 +494,7 @@ namespace rp::cli {
             bool emitOutKnownText(const std::string& text);  // 编译期已知文本入合并器缓冲（连续输出整段一次落位，65536 边界编译期切段），光标未知返回 false
             void flushOutPending(bool directFinal = false);  // 合并器落位：整段立即数存储+末尾一次写回游标；directFinal（rpInit 收尾确定点）改走池直写跳过缓冲
             void emitOutPendingStores(long long take);  // 合并器落位发射：前 take 字节立即数存储（显式对齐按已知偏移算）
-            void emitOutImmStores(const std::string& bytes, const std::string& baseExpr, const std::string& bufPtr = "@.rp.outbuf", const std::string& bufTy = "[65536 x i8]");  // 已知字节立即数整字写入 bufPtr[baseExpr..]
+            void emitOutImmStores(const std::string& bytes, const std::string& baseExpr, const std::string& bufPtr = "@.rp.outbuf", const std::string& bufTy = "[65536 x i8]", long long slackAfter = 0);  // 已知字节立即数整字写入 bufPtr[baseExpr..]（slackAfter：块尾已证明可覆写余量，准许 9..15B 块 i128 过冲写）
             void emitDirectWrite(const std::string& bufPtr, const std::string& bufTy, const std::string& lenExpr);  // 缓冲整段一次直写（内联 syscall 门控同 flushOutPending 直写口径）
             void emitOutTextChunk(const std::string& text);  // 已知文本整段送货：光标已知直发，不知走 emitOutBytes 单次判定（禁逐字节）
             void finishScr();

@@ -854,6 +854,7 @@ namespace rp::cli {
             std::string pos;
             std::string bufPtr = "@.rp.outbuf", bufTy = "[65536 x i8]";
             bool useStack = false;
+            long long stackCapVal = 0;  // 栈缓冲容量（slackAfter 按最坏块尾偏移算，须含 i128 过冲余量）
             const long long entryStaticVal = outPosStatic ? outPosStaticVal : -1;
             if (outPosStatic) {
                 // 栈缓冲复核（候选上限由顶层钩子覆盖证明给出，见 Codegen.cpp）：入口逻辑游标 0、无待落位文本、
@@ -863,9 +864,10 @@ namespace rp::cli {
                     for (const auto& it : items)
                         worstLen += it.isText ? (long long)it.bytes.size() : ((it.storeTy == "i16" ? 2 : 4) + 1);
                     if (worstLen <= outStackCap) {
-                        long long cap = (worstLen + 15) / 16 * 16;
+                        long long cap = (worstLen + 9 + 15) / 16 * 16;  // +9：最坏块尾后仍留 i128 过冲余量（9..15B 块至多越 7B，+8 总余量）
                         if (cap < 16) cap = 16;
                         useStack = true;
+                        stackCapVal = cap;
                         bufTy = "[" + std::to_string(cap) + " x i8]";
                         const std::string sb = fresh();
                         line(sb + " = alloca " + bufTy + ", align 16");
@@ -930,10 +932,18 @@ namespace rp::cli {
                 line(np + " = add nsw i64 " + base + ", " + delta);
                 return np;
             };
+            long long worstSoFar = 0;  // 已送货项最坏累计长（运行期块尾偏移不超基址 + 本值，前缀取最坏）
             for (const auto& it : items) {
                 if (it.isText) {
-                    emitOutImmStores(it.bytes, pos, bufPtr, bufTy);
+                    // i128 过冲余量证明（slackAfter）：栈模式基址 0、静态模式基址 entryStaticVal 编译期已知，
+                    // 故块尾最坏偏移 = 基址 +worstSoFar+本块长，余量 = 容量 - 之；非静态模式游标运行期未知，余量 0
+                    long long slackAfter = 0;
+                    if (useStack) slackAfter = stackCapVal - (worstSoFar + (long long)it.bytes.size());
+                    else if (entryStaticVal >= 0) slackAfter = 65536 - entryStaticVal - (worstSoFar + (long long)it.bytes.size());
+                    if (slackAfter < 0) slackAfter = 0;
+                    emitOutImmStores(it.bytes, pos, bufPtr, bufTy, slackAfter);
                     pos = addPos(pos, std::to_string(it.bytes.size()));
+                    worstSoFar += (long long)it.bytes.size();
                 } else {
                     const std::string tw = fresh();
                     line(tw + " = trunc i64 " + it.word + " to " + it.storeTy);
@@ -942,6 +952,7 @@ namespace rp::cli {
                     line(one + " = add nsw i64 " + it.lenNum + ", 1");
                     line("store i8 10, ptr " + gepAtF(addPos(pos, it.lenNum)));
                     pos = addPos(pos, one);
+                    worstSoFar += (it.storeTy == "i16" ? 2 : 4) + 1;
                 }
             }
             if (useStack) {

@@ -242,22 +242,50 @@ namespace rp::cli {
             outPendingStart += take;
         }
 
-        void Emitter::emitOutImmStores(const std::string& bytes, const std::string& baseExpr, const std::string& bufPtr, const std::string& bufTy) {
-            // 已知字节整字立即数写入 @.rp.outbuf[baseExpr..]：满 8B 整字 + 精确尾宽（i32/i16/i8，不越界过冲）；
-            // baseExpr 为运行期偏移 SSA 名或常量文本（"0"）；运行期偏移一律 align 1（不可假设对齐）
+        void Emitter::emitOutImmStores(const std::string& bytes, const std::string& baseExpr, const std::string& bufPtr, const std::string& bufTy, long long slackAfter) {
+            // 已知字节整字立即数写入 bufPtr[baseExpr..]：满 16B 用 store i128，次之 i64 + 精确尾宽（i32/i16/i8）；
+            // 块长 9..15B 时若 slackAfter（调用方按最坏块尾偏移证明的缓冲余量）够放过冲字节，亦用一条 i128
+            // 过冲写（尾字节填 0，落安全余量内、后被真实数据覆盖或从未读出）。baseExpr 为运行期偏移 SSA 名或
+            // 常量文本；运行期偏移一律 align 1（不可假设对齐）
+            const auto u128dec = [](unsigned __int128 v) -> std::string {
+                if (v == 0) return "0";
+                std::string s;
+                while (v > 0) { s.push_back(char('0' + (int)(v % 10))); v /= 10; }
+                return std::string(s.rbegin(), s.rend());
+            };
+            const auto i128Str = [&](unsigned __int128 v) -> std::string {
+                if (v < ((unsigned __int128)1 << 127)) return u128dec(v);
+                return "-" + u128dec((unsigned __int128)0 - v);  // 2^128 - v（v≥2^127 时非零）
+            };
             std::string dstBase;
             size_t off = 0;
             while (off < bytes.size()) {
                 const size_t rem = bytes.size() - off;
-                const int width = rem >= 8 ? 8 : (rem >= 4 ? 4 : (rem >= 2 ? 2 : 1));
-                unsigned long long pack = 0;
-                for (int bi = 0; bi < width; ++bi)
-                    pack |= (unsigned long long)(unsigned char)bytes[off + (size_t)bi] << (8 * bi);
-                long long sv = 0;
-                if (width == 8) sv = (long long)pack;
-                else if (width == 4) sv = (long long)(int)(unsigned int)pack;
-                else if (width == 2) sv = (long long)(short)(unsigned short)pack;
-                else sv = (long long)(signed char)(unsigned char)pack;
+                int width;
+                if (rem >= 16) width = 16;
+                else if (rem > 8 && slackAfter >= (long long)(16 - rem)) width = 16;
+                else if (rem >= 8) width = 8;
+                else if (rem >= 4) width = 4;
+                else if (rem >= 2) width = 2;
+                else width = 1;
+                const size_t nb = rem < (size_t)width ? rem : (size_t)width;
+                std::string valStr;
+                if (width == 16) {
+                    unsigned __int128 pack = 0;
+                    for (size_t bi = 0; bi < nb; ++bi)
+                        pack |= (unsigned __int128)(unsigned char)bytes[off + bi] << (8 * bi);
+                    valStr = i128Str(pack);
+                } else {
+                    unsigned long long pack = 0;
+                    for (size_t bi = 0; bi < nb; ++bi)
+                        pack |= (unsigned long long)(unsigned char)bytes[off + bi] << (8 * bi);
+                    long long sv = 0;
+                    if (width == 8) sv = (long long)pack;
+                    else if (width == 4) sv = (long long)(int)(unsigned int)pack;
+                    else if (width == 2) sv = (long long)(short)(unsigned short)pack;
+                    else sv = (long long)(signed char)(unsigned char)pack;
+                    valStr = std::to_string(sv);
+                }
                 const std::string dst = fresh();
                 if (off == 0) {
                     line(dst + " = getelementptr inbounds " + bufTy + ", ptr " + bufPtr + ", i64 0, i64 " + baseExpr);
@@ -265,7 +293,7 @@ namespace rp::cli {
                 } else {
                     line(dst + " = getelementptr inbounds i8, ptr " + dstBase + ", i64 " + std::to_string(off));
                 }
-                line("store i" + std::to_string(width * 8) + " " + std::to_string(sv) + ", ptr " + dst + ", align 1");
+                line("store i" + std::to_string(width * 8) + " " + valStr + ", ptr " + dst + ", align 1");
                 off += (size_t)width;
             }
         }
@@ -307,7 +335,7 @@ namespace rp::cli {
                     br(Ld);
                     block(Ls);
                     line("call void @rp.rt.outflush()");
-                    emitOutImmStores(textU, "0");
+                    emitOutImmStores(textU, "0", "@.rp.outbuf", "[65536 x i8]", 65536 - (long long)textU.size());  // 空缓冲基址 0：块尾余量编译期已知
                     line("store i64 " + std::to_string(textU.size()) + ", ptr @.rp.outcur, align 8");
                     br(Ld);
                     block(Ld);

@@ -286,7 +286,7 @@ namespace rp::cli {
             }
             if (last == "random") {
                 if (av.empty()) return dynGone<TVal>("makeDynT");
-                // wyhash 步：状态 + splitmix 步常数 → 128 位乘法（mul）→ 高低折叠异或 → 界归约（urem）。
+                // wyhash 步：状态 + splitmix 步常数 → 128 位乘法（mul）→ 高低折叠异或 → 界归约（Lemire 高位映射）。
                 // 状态存 .rp.rng 并逐调用推进，首次调用以 readcyclecounter 播种（旧实现逐调用以 time(秒) 为种子，
                 // 同秒内多次调用恒等、循环内 random 失效）；单个 i64 运行期全局，无栈无堆。 非 * 开头变量永远不能持有堆存储。
                 long long bound = 0;
@@ -349,8 +349,14 @@ namespace rp::cli {
                 line(lo64 + " = trunc i128 " + pr + " to i64");
                 const std::string xr = fresh();
                 line(xr + " = xor i64 " + hi64 + ", " + lo64);
-                const std::string m = fresh();
-                line(m + " = urem i64 " + xr + ", " + std::to_string(bound));
+                // 界归约：Lemire 高位映射 hi64(x*bound)（128 位乘法取高半部分）——值域 [0,bound) 严格成立
+                //（x<=2^64-1 → x*bound < bound*2^64 → hi<=bound-1），无硬件除法；偏差与 urem 同量级
+                //（各值前像差 ≤1），同一种子流输出值与旧 urem 映射不同、分布类别不变
+                const std::string ext = fresh(), prod = fresh(), hihi = fresh(), m = fresh();
+                line(ext + " = zext i64 " + xr + " to i128");
+                line(prod + " = mul i128 " + ext + ", " + std::to_string(bound));
+                line(hihi + " = lshr i128 " + prod + ", 64");
+                line(m + " = trunc i128 " + hihi + " to i64");
                 const std::string res = (e.args.size() == 2 && rangeLo != 0) ? fresh() : m;
                 if (res != m) line(res + " = add nsw i64 " + m + ", " + std::to_string(rangeLo));
                 TVal tv = makeNativeT(infoForType("int-64"), res);
