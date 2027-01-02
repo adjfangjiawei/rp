@@ -434,6 +434,13 @@ namespace rp::cli {
             void emitTcoRestart(const FunctionDecl& fn, long long sigKey, const std::vector<TVal>& paramArgT);
             TVal emitConversionCallT(const Expr& e, const std::string& canon);
             TVal emitBuiltinCallT(const Expr& e, const std::string& last);
+            TVal emitBuiltinTypeT(const Expr& e, const std::vector<TVal>& av, int ai0);
+            TVal emitBuiltinLenT(const Expr& e, const std::vector<TVal>& av, int ai0);
+            TVal emitBuiltinOrdT(const Expr& e, const std::vector<TVal>& av, int ai0);
+            TVal emitBuiltinFromBaseT(const Expr& e, const std::vector<TVal>& av, int ai0);
+            TVal emitBuiltinToBaseT(const Expr& e, const std::vector<TVal>& av, int ai0);
+            TVal emitBuiltinRandomT(const Expr& e, const std::vector<TVal>& av, int ai0);
+            TVal emitBuiltinGetAddressT(const Expr& e, const std::vector<TVal>& av, int ai0);
             TVal emitUserCallT(const Expr& e, int eidx, std::vector<std::string>* outPtrs);
             TVal emitViaFuncStoredCall(const Expr& e, const CallSite& cs, std::vector<std::string>* outPtrs);
             // 函数值实参求值（FuncAddrAnalyzer 定案后）：目标参数常量化时不传地址（零值）；
