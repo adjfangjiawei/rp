@@ -324,7 +324,7 @@ namespace rp::cli {
             // i16 档仅一位数掩码融合、i32 四位数档扩宽 i64。容量由上方两条守卫路的 lenTot(+sign)+8B 余量覆盖
             //（存储终点 base+sign+宽 <= base+lenTot+8：len>=1 且宽<=8），符号游标界 symWorstS 已含负号位。
             const long long worstDigS = exactDigitsOfBound(absBound + 1);
-            const long long sW = (storeTy == "i64") ? 8
+            const long long sW = (storeTy == "i64") ? (worstDigS < 8 ? 8 : 0)  // 八位数档数字包已满 8B，换行无处安放（位移将达 64），不融合
                                  : (storeTy == "i32") ? (worstDigS == 4 ? 8 : 4)
                                  : (storeTy == "i16" && worstDigS == 1) ? 2 : 0;
             const bool fuseNlS = withNewline && sW > 0;

@@ -172,7 +172,7 @@ namespace rp::cli {
                     // i32 四位数档扩宽 i64。准入：动态模式由全段总量守卫覆盖过冲；静态/栈模式复核
                     // worstSoFar+负号位+存储宽<=容量，不足走原数字+单独换行存储。
                     const long long capS = useStack ? stackCapVal : (entryStaticVal >= 0 ? 65536 - entryStaticVal : -1);
-                    const long long sW = (it.storeTy == "i64") ? 8
+                    const long long sW = (it.storeTy == "i64") ? (it.worstDigits < 8 ? 8 : 0)  // 八位数档数字包已满 8B，换行无处安放（位移将达 64），不融合
                                          : (it.storeTy == "i32") ? (it.worstDigits == 4 ? 8 : 4)
                                          : (it.storeTy == "i16" && it.worstDigits == 1) ? 2 : 0;
                     const bool fuseNlS = sW > 0 && (capS < 0 || worstSoFar + 1 + sW <= capS);
