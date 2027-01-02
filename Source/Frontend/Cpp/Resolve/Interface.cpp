@@ -20,6 +20,7 @@
 // v9 相对 v8：.rpmod 增函数/调用两类记录（#18）。版本行与配置串同步升版（旧缓存靠新配置目录隔离）。
 // 声明与记录结构见 Interface.h；写入走 FsUtil 的原子写/配对写。
 #include "ModuleInternal.h"
+#include "InterfaceInternal.h"
 
 #include <bit>
 
@@ -29,85 +30,8 @@
 #include <unistd.h>
 
 namespace rp::modules {
+    using namespace interface_detail;
 
-namespace {
-
-        // ---- v15 二进制编解码原语：LEB128 varint / zigzag / 长度前缀字符串 ----
-        // 布局见 serializeInterface 头注释。读侧游标全程边界校验，任一越界/溢出即失败
-        // （回落重解析），与 v13 文本版“损坏即拒绝”语义一致。
-        inline void putUvarint(std::string& out, uint64_t v) {
-            do {
-                unsigned char b = (unsigned char)(v & 0x7fULL);
-                v >>= 7;
-                if (v) b = (unsigned char)(b | 0x80);
-                out.push_back((char)b);
-            } while (v);
-        }
-        inline void putZigzag(std::string& out, long long v) {
-            putUvarint(out, (uint64_t)((v << 1) ^ (v >> 63)));
-        }
-        inline void putStr(std::string& out, const std::string& s) {
-            putUvarint(out, (uint64_t)s.size());
-            out.append(s);
-        }
-        inline void putByte(std::string& out, unsigned char b) { out.push_back((char)b); }
-        inline uint64_t loadU64LE(const char* p) {
-            uint64_t v = 0;
-            for (int i = 7; i >= 0; --i) v = (v << 8) | (uint64_t)(unsigned char)p[i];
-            return v;
-        }
-        inline void putU64LE(std::string& out, uint64_t v) {
-            for (int i = 0; i < 8; ++i) out.push_back((char)((v >> (8 * i)) & 0xffULL));
-        }
-
-        struct BinCursor {
-            const char* p;
-            const char* end;
-            bool ok = true;
-            uint64_t uvarint() {
-                uint64_t v = 0;
-                for (int shift = 0; shift < 70; shift += 7) {
-                    if (p >= end) { ok = false; return 0; }
-                    const unsigned char b = (unsigned char)*p++;
-                    if (shift == 63 && b > 1) { ok = false; return 0; }  // 溢出 64 位（含续位）
-                    v |= (uint64_t)(b & 0x7f) << shift;
-                    if (!(b & 0x80)) return v;
-                }
-                ok = false;
-                return 0;
-            }
-            int uvarintInt() {
-                const uint64_t v = uvarint();
-                if (v > 2147483647ULL) { ok = false; return 0; }
-                return (int)v;
-            }
-            int zigzagInt() {
-                const uint64_t v = uvarint();
-                const long long s = (long long)((v >> 1) ^ (uint64_t)(-(long long)(v & 1ULL)));
-                if (s < -2147483648LL || s > 2147483647LL) { ok = false; return 0; }
-                return (int)s;
-            }
-            unsigned char byte() {
-                if (p >= end) { ok = false; return 0; }
-                return (unsigned char)*p++;
-            }
-            bool boolean() {
-                const unsigned char b = byte();
-                if (b > 1) ok = false;
-                return b != 0;
-            }
-            std::string str() {
-                const uint64_t len = uvarint();
-                if (!ok || len > (uint64_t)(end - p)) { ok = false; return {}; }
-                std::string s(p, (size_t)len);
-                p += len;
-                return s;
-            }
-            // 记录计数护栏：每条记录至少占 1 字节，计数大于剩余字节必为损坏（先于校验和拦住巨额预留）
-            bool countSane(uint64_t n) { return ok && n <= (uint64_t)(end - p); }
-        };
-
-}  // namespace
 
         // v19 二进制布局（两文件同头，尾随全文件 FNV-1a 64 校验和；v19 与 v18 布局一致，仅魔数升版）：
         //   魔数行 "rp-module-interface 19\n" / "rp-binding-data 19\n"
@@ -435,112 +359,5 @@ namespace {
                 return false;
             }
         }
-
-        std::map<std::string, CacheIndexEntry> readIndex(const std::filesystem::path& path) {
-            std::map<std::string, CacheIndexEntry> result;
-            std::string text;
-            if (!readTextFile(path, text)) return result;
-            // 手工按行/制表分段 + 手工十进制解析(旧 istringstream+stoull 每行构造流并分配):
-            // 字段数异常或数字非法跳过该行, 与旧 catch 后 continue 语义一致(含负号回绕)。
-            const auto parseLegacyULL = [](std::string_view field, unsigned long long& value) -> bool {
-                if (field.empty()) return false;
-                bool negative = false;
-                if (field[0] == '-') { negative = true; field.remove_prefix(1); }
-                else if (field[0] == '+') field.remove_prefix(1);
-                if (field.empty()) return false;
-                unsigned long long parsed = 0;
-                for (const char ch : field) {
-                    if (ch < '0' || ch > '9') return false;
-                    parsed = parsed * 10ULL + (unsigned long long)(ch - '0');
-                }
-                value = negative ? 0ULL - parsed : parsed;
-                return true;
-            };
-            const std::string_view whole(text);
-            size_t cursor = 0;
-            while (cursor < whole.size()) {
-                const size_t newline = whole.find('\n', cursor);
-                const std::string_view line = whole.substr(cursor, newline == std::string_view::npos ? std::string_view::npos : newline - cursor);
-                cursor = newline == std::string_view::npos ? whole.size() : newline + 1;
-                if (line.empty()) continue;
-                std::string_view fields[4];
-                size_t fieldCount = 0;
-                size_t begin = 0;
-                while (true) {
-                    const size_t tab = line.find('\t', begin);
-                    const std::string_view field = line.substr(begin, tab == std::string_view::npos ? std::string_view::npos : tab - begin);
-                    if (fieldCount >= 4) { fieldCount = 5; break; }
-                    fields[fieldCount++] = field;
-                    if (tab == std::string_view::npos) break;
-                    begin = tab + 1;
-                }
-                if (fieldCount != 4) continue;
-                unsigned long long size = 0, mtime = 0;
-                if (!parseLegacyULL(fields[2], size) || !parseLegacyULL(fields[3], mtime)) continue;
-                result[std::string(fields[0])] = {std::string(fields[1]), size, mtime};
-            }
-            return result;
-        }
-
-        void writeIndex(const std::filesystem::path& path, const std::map<std::string, CacheIndexEntry>& index) {
-            try {
-                FileLock lock(path.string() + ".lock");
-                std::map<std::string, CacheIndexEntry> merged = readIndex(path);  // 锁内合并，避免并发进程丢条目
-                for (const auto& [key, entry] : index) merged[key] = entry;
-                std::string text;
-                for (const auto& [key, entry] : merged) {
-                    text += key + "\t" + entry.content + "\t" + std::to_string(entry.size) + "\t" + std::to_string(entry.mtime) + "\n";
-                }
-                writeAtomicUnlocked(path, text);
-            } catch (...) {
-            }
-        }
-
-
-        // 缓存剪枝（按闲置时长）：接口文件名由 (内容哈希,stem) 派生，内容变更后的旧接口成孤儿，
-        // 长期运行下缓存目录只增不减。落盘轮次结束时扫一遍：未被现行索引引用、且在
-        // RP_MODULE_CACHE_PRUNE_DAYS 天（默认 30，<=0 关闭）内未被写过的 .rpmod 删除。
-        // 只在本次运行索引规模达阈值的轮次执行（小运行不为大缓存目录付扫描成本）；
-        // 年龄阈值同时保护并发进程刚写出、尚未进索引的文件。任何失败一律吞掉，绝不影响编译。
-
-        void pruneStaleInterfaces(size_t indexSize, const std::map<std::string, CacheIndexEntry>* loadedIndex) {
-            try {
-                if (indexSize < 256) return;
-                long days = 30;
-                if (const char* env = std::getenv("RP_MODULE_CACHE_PRUNE_DAYS"); env && *env) {
-                    char* end = nullptr;
-                    days = std::strtol(env, &end, 10);
-                    if (end == env) days = 30;
-                }
-                if (days <= 0) return;
-                if (days > 36500) days = 36500;
-                const std::filesystem::path dir = configCacheDir();
-                std::unordered_set<std::string> referenced;
-                // 索引已完整加载在内存时引用集即内存映射（免落盘后回读解析整份 index.tsv）；
-                // 未加载才回读（writeIndex 已把本轮条目合并落盘，回读结果即当前引用集）
-                const std::map<std::string, CacheIndexEntry> fresh = loadedIndex ? *loadedIndex : readIndex(dir / "index.tsv");
-                for (const auto& entry : fresh) {
-                    referenced.insert(interfaceFileName(entry.second.content, std::filesystem::path(entry.first).stem().string()));
-                    referenced.insert(bindingFileName(entry.second.content, std::filesystem::path(entry.first).stem().string()));
-                }
-                const auto cutoff = std::filesystem::file_time_type::clock::now() - std::chrono::hours(24 * days);
-                std::error_code error;
-                for (const std::filesystem::directory_entry& item : std::filesystem::directory_iterator(dir, error)) {
-                    const std::filesystem::path& path = item.path();
-                    if (path.extension() != ".rpmod" && path.extension() != ".bnd") continue;
-                    if (referenced.count(path.filename().string())) continue;
-                    std::error_code timeError;
-                    const auto written = std::filesystem::last_write_time(path, timeError);
-                    if (timeError || written >= cutoff) continue;
-                    std::error_code removeError;
-                    std::filesystem::remove(path, removeError);
-                }
-            } catch (...) {
-            }
-        }
-
-        // ---- 目录指纹与持久发现映射 ----
-        // 指纹只用 stat（文件名+size+mtime），不读文件内容。指纹不变时直接用持久映射
-        // （根名->声明文件）定位候选，不重扫目录、不 peek；指纹变化才重扫，且只 peek 模块声明行。
 
 }  // namespace rp::modules
