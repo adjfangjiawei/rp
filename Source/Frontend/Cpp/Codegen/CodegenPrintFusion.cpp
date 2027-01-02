@@ -146,15 +146,76 @@ namespace rp::cli {
             for (size_t ii = 0; ii < items.size(); ++ii) {
                 const auto& it = items[ii];
                 if (it.isText) {
-                    // i128 过冲余量证明（slackAfter）：栈模式基址 0、静态模式基址 entryStaticVal 编译期已知，
-                    // 故块尾最坏偏移 = 基址 +worstSoFar+本块长，余量 = 容量 - 之；非静态模式游标运行期未知，余量 0
-                    long long slackAfter = 0;
-                    if (useStack) slackAfter = stackCapVal - (worstSoFar + (long long)it.bytes.size());
-                    else if (entryStaticVal >= 0) slackAfter = 65536 - entryStaticVal - (worstSoFar + (long long)it.bytes.size());
-                    if (slackAfter < 0) slackAfter = 0;
-                    OutEmitter(em_).emitOutImmStores(it.bytes, pos, bufPtr, bufTy, slackAfter);
-                    pos = addPos(pos, std::to_string(it.bytes.size()));
-                    worstSoFar += (long long)it.bytes.size();
+                    // 头部合并（文本+有符号项）：文本与负号在编译期/寄存器内拼进数字包，一次 i64 加一次 i16
+                    // 非重叠写入，消掉文本常数、负号字节与数字包三处重叠存储。准入：L<=6（移位量 (L+sign)*8<=56，
+                    // 无 64 移位毒化）、L+worstDigits<=8（跨界字节至多 2B 由 i16 尾承载）、符号项换行已融合（sWm>0，
+                    // withNl 构法同符号项送货、入选档 word 高位恒零相或不污染）、物理落点 pos+10 在已证明容量内
+                    // （栈/静态基址已知；动态基址未知不合）。推进口径同符号项：dpos 已含负号位移，只加位数与换行。
+                    bool mergedHead = false;
+                    if (ii + 1 < items.size() && items[ii + 1].isSigned && !items[ii + 1].isBool) {
+                        const FusionItem& nx = items[ii + 1];
+                        const long long L = (long long)it.bytes.size();
+                        const long long sWm = (nx.storeTy == "i64") ? (nx.worstDigits < 8 ? 8 : 0)
+                                            : (nx.storeTy == "i32") ? (nx.worstDigits == 4 ? 8 : 4)
+                                            : (nx.storeTy == "i16" && nx.worstDigits == 2) ? 4
+                                            : (nx.storeTy == "i16" && nx.worstDigits == 1) ? 2 : 0;
+                        const long long capM = useStack ? stackCapVal : (entryStaticVal >= 0 ? 65536 - entryStaticVal : 0);
+                        if (L >= 1 && L <= 6 && sWm > 0 && L + nx.worstDigits <= 8 && capM > 0 && worstSoFar + 10 <= capM) {
+                            std::string withNlM;
+                            if (sWm == 2) {
+                                withNlM = em_.fresh();
+                                em_.line(withNlM + " = or i64 " + nx.word + ", 2560");
+                            } else {
+                                const std::string shM = em_.fresh();
+                                em_.line(shM + " = shl i64 " + nx.lenNum + ", 3");
+                                const std::string nlM = em_.fresh();
+                                em_.line(nlM + " = shl i64 10, " + shM);
+                                withNlM = em_.fresh();
+                                em_.line(withNlM + " = or i64 " + nx.word + ", " + nlM);
+                            }
+                            unsigned long long packM = 0;
+                            for (size_t bi = 0; bi < it.bytes.size(); ++bi)
+                                packM |= (unsigned long long)(unsigned char)it.bytes[bi] << (8 * bi);
+                            const std::string amt0 = em_.fresh();
+                            em_.line(amt0 + " = add nsw i64 " + nx.signVal + ", " + std::to_string(L));
+                            const std::string amt = em_.fresh();
+                            em_.line(amt + " = shl i64 " + amt0 + ", 3");
+                            const std::string shifted = em_.fresh();
+                            em_.line(shifted + " = shl i64 " + withNlM + ", " + amt);
+                            const std::string signTerm = em_.fresh();
+                            em_.line(signTerm + " = mul i64 " + nx.signVal + ", " + i64ToString(45ULL << (8 * L)));
+                            const std::string partM = em_.fresh();
+                            em_.line(partM + " = or i64 " + i64ToString(packM) + ", " + signTerm);
+                            const std::string mergedM = em_.fresh();
+                            em_.line(mergedM + " = or i64 " + partM + ", " + shifted);
+                            em_.line("store i64 " + mergedM + ", ptr " + gepAtF(pos) + ", align 1");
+                            const std::string ramt = em_.fresh();
+                            em_.line(ramt + " = sub nsw i64 64, " + amt);
+                            const std::string hiM = em_.fresh();
+                            em_.line(hiM + " = lshr i64 " + withNlM + ", " + ramt);
+                            const std::string hi16 = em_.fresh();
+                            em_.line(hi16 + " = trunc i64 " + hiM + " to i16");
+                            em_.line("store i16 " + hi16 + ", ptr " + gepAtF(addPos(pos, "8")) + ", align 1");
+                            const std::string dposM = addPos(addPos(pos, std::to_string(L)), nx.signVal);
+                            long long lvM = 0;
+                            if (litNumOf(nx.lenNum, lvM)) pos = addPos(dposM, std::to_string(lvM + 1));
+                            else pos = addPos(addPos(dposM, nx.lenNum), "1");
+                            worstSoFar += L + nx.worstDigits + 2;
+                            ++ii;  // 符号项已并入本段
+                            mergedHead = true;
+                        }
+                    }
+                    if (!mergedHead) {
+                        // i128 过冲余量证明（slackAfter）：栈模式基址 0、静态模式基址 entryStaticVal 编译期已知，
+                        // 故块尾最坏偏移 = 基址 +worstSoFar+本块长，余量 = 容量 - 之；非静态模式游标运行期未知，余量 0
+                        long long slackAfter = 0;
+                        if (useStack) slackAfter = stackCapVal - (worstSoFar + (long long)it.bytes.size());
+                        else if (entryStaticVal >= 0) slackAfter = 65536 - entryStaticVal - (worstSoFar + (long long)it.bytes.size());
+                        if (slackAfter < 0) slackAfter = 0;
+                        OutEmitter(em_).emitOutImmStores(it.bytes, pos, bufPtr, bufTy, slackAfter);
+                        pos = addPos(pos, std::to_string(it.bytes.size()));
+                        worstSoFar += (long long)it.bytes.size();
+                    }
                 } else if (it.isBool) {
                     // 动态 bool 送货：select 打包整行一次定宽存储（i64 8B；超出长度的尾字节为打包立即数零字节）。
                     // 容量证明同有符号项口径：动态模式由总量链（含本项 len+1）+8B 守卫、静态/栈模式由准入最坏长（6）证明。
