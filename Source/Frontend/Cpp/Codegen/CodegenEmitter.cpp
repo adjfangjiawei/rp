@@ -365,14 +365,8 @@ namespace rp::cli {
                     else if (rem >= 4) { width = 4; adv = 4; }
                     else if (rem >= 2) { width = 2; adv = 2; }
                 }
-                unsigned long long pack = 0;
-                for (long long bi = 0; bi < adv; ++bi)
-                    pack |= (unsigned long long)(unsigned char)outPending[(size_t)done + (size_t)bi] << (8 * bi);
-                long long sv = 0;
-                if (width == 8) sv = (long long)pack;
-                else if (width == 4) sv = (long long)(int)(unsigned int)pack;
-                else if (width == 2) sv = (long long)(short)(unsigned short)pack;
-                else sv = (long long)(signed char)(unsigned char)pack;
+                const unsigned long long pack = packBytesLE64(outPending, (size_t)done, (size_t)adv);
+                const long long sv = signedForWidth(pack, width);
                 const long long offset = outPendingStart + done;
                 int al = width;
                 while (al > 1 && offset % al != 0) al /= 2;
@@ -390,16 +384,6 @@ namespace rp::cli {
             // 尾巴 3B/5..7B/9..15B 时若 slackAfter（调用方按最坏块尾偏移证明的缓冲余量）够放过冲字节，
             // 分别用一条 i32/i64/i128 过冲写合并（尾字节填 0，落安全余量内、后被真实数据覆盖或从未读出）。baseExpr 为运行期偏移 SSA 名或
             // 常量文本；运行期偏移一律 align 1（不可假设对齐）
-            const auto u128dec = [](unsigned __int128 v) -> std::string {
-                if (v == 0) return "0";
-                std::string s;
-                while (v > 0) { s.push_back(char('0' + (int)(v % 10))); v /= 10; }
-                return std::string(s.rbegin(), s.rend());
-            };
-            const auto i128Str = [&](unsigned __int128 v) -> std::string {
-                if (v < ((unsigned __int128)1 << 127)) return u128dec(v);
-                return "-" + u128dec((unsigned __int128)0 - v);  // 2^128 - v（v≥2^127 时非零）
-            };
             std::string dstBase;
             size_t off = 0;
             while (off < bytes.size()) {
@@ -416,20 +400,9 @@ namespace rp::cli {
                 const size_t nb = rem < (size_t)width ? rem : (size_t)width;
                 std::string valStr;
                 if (width == 16) {
-                    unsigned __int128 pack = 0;
-                    for (size_t bi = 0; bi < nb; ++bi)
-                        pack |= (unsigned __int128)(unsigned char)bytes[off + bi] << (8 * bi);
-                    valStr = i128Str(pack);
+                    valStr = i128ToString(packBytesLE128(bytes, off, nb));
                 } else {
-                    unsigned long long pack = 0;
-                    for (size_t bi = 0; bi < nb; ++bi)
-                        pack |= (unsigned long long)(unsigned char)bytes[off + bi] << (8 * bi);
-                    long long sv = 0;
-                    if (width == 8) sv = (long long)pack;
-                    else if (width == 4) sv = (long long)(int)(unsigned int)pack;
-                    else if (width == 2) sv = (long long)(short)(unsigned short)pack;
-                    else sv = (long long)(signed char)(unsigned char)pack;
-                    valStr = std::to_string(sv);
+                    valStr = std::to_string(signedForWidth(packBytesLE64(bytes, off, nb), width));
                 }
                 const std::string dst = fresh();
                 if (off == 0) {
