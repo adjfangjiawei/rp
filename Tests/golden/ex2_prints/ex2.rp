@@ -1,0 +1,9 @@
+a = random(50000)
+b = random(500)
+print "a="
+print a
+print ", b="
+print b
+a = "ok"
+print "\nres="
+print a
