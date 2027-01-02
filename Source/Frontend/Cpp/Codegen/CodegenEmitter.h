@@ -253,6 +253,7 @@ namespace rp::cli {
             bool outPosGuard = false;         // emitOutKnownText 自身发射期间豁免 line() 失效扫描
             std::string outPending;             // 编译期已知待落位文本（连续 print 合并器缓冲）
             long long outPendingStart = 0;    // outPending[0] 在 @.rp.outbuf 中的落位偏移（物理已写前缀之后）
+            bool outSyscallInline = false;      // 直写走内联 syscall（x86_64-linux 门控，Codegen.cpp 按后端三元组置位）；否则回退 libc @write
             bool outTopEntry = false;         // 本模块为可执行入口模块（rpInit 起点光标=0 的前提）
             std::unordered_map<std::string, long long> constIntByKey;  // 格/槽键 -> 唯一字面量赋值常量（内容折叠用）
             struct ConstCellVal {  // 编译期常量格的值记录（零存储：不落格、读点代入；字段与 makeLiteralT 入参同口径）

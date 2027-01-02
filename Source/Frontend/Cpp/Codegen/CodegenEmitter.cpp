@@ -255,7 +255,15 @@ namespace rp::cli {
                     const size_t take = remain > 65536 ? 65536 : remain;
                     const std::string gp = fresh();
                     line(gp + " = getelementptr inbounds [" + std::to_string(outPending.size()) + " x i8], ptr @" + sym + ", i64 0, i64 " + std::to_string(off));
-                    line(fresh() + " = call i64 @write(i32 1, ptr " + gp + ", i64 " + std::to_string(take) + ")");
+                    if (outSyscallInline) {
+                        // 内联 syscall 直写（SYS_write=1）：rax=1、rdi=fd=1、rsi=buf、rdx=len；
+                        // "0" 把首入参（号）绑到输出寄存器 rax；syscall 破坏 rcx/r11 须声明 clobber。
+                        // 省 PLT/GOT 跳转与首次延迟绑定；与 libc write 同语义（本路径丢弃返回值）。
+                        // 门控外目标（macOS/Windows/ARM…）仍走 @write，保可移植性。
+                        line(fresh() + " = call i64 asm sideeffect \"syscall\", \"=r,0,{rdi},{rsi},{rdx},~{rcx},~{r11}\"(i64 1, i64 1, ptr " + gp + ", i64 " + std::to_string(take) + ")");
+                    } else {
+                        line(fresh() + " = call i64 @write(i32 1, ptr " + gp + ", i64 " + std::to_string(take) + ")");
+                    }
                     off += take;
                 }
                 outPending.clear();

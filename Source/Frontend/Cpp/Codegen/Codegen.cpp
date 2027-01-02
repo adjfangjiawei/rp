@@ -17,6 +17,7 @@
 #include "ModuleInternal.h"
 #include "CodegenEmitter.h"
 #include "StrCompare.h"
+#include "Backend.h"  // defaultTargetTriple()：直写 syscall 门控须跟后端真实代码生成三元组
 
 namespace rp::cli {
     namespace detail {
@@ -539,7 +540,13 @@ namespace rp::cli {
         em.sys = &system;
         em.pf = &pf;
         em.fileId = pf.fileId;
-        em.outTopEntry = isEntry && forExecutable && pf.directDeps.empty();  // 有导入模块时其 rpInit 可能先行打印污染起点光标，整程序单模块才可判定
+        em.outTopEntry = isEntry && forExecutable && pf.directDeps.empty();
+        {   // 直写内联 syscall 门控：必须跟后端真实代码生成三元组（RP_TARGET 环境/宿主默认）——
+            // --target 选项当前只进对象键、不改后端三元组（M6），若按 options.target 门控，
+            // 在非 x86_64 宿主上误选 x86 约束会让 llc 直接拒绝整模块。前门控同 Pipeline 解析口径。
+            const std::string bt = rp::backend::defaultTargetTriple();
+            em.outSyscallInline = bt.rfind("x86_64-", 0) == 0 && bt.find("-linux") != std::string::npos;
+        }  // 有导入模块时其 rpInit 可能先行打印污染起点光标，整程序单模块才可判定
         for (int fi = 0; fi < (int)pf.functions.size(); ++fi)
             em.ownSyms.insert(functionSymbol(system, pf.fileId, fi));
         em.computeKinds();
