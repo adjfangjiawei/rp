@@ -97,23 +97,6 @@
 - `dual_prints/check.sh`：校验脚本（口径同 signed_head_prints；运行测试按预期形态校验两行随机数与恒等关系，
   不把随机值当作固定字节比对）。
 
-## float_runtime_prints
-
-- `float_runtime_prints/frt.rp`：`x=float-64(random(1000))*0.123`、`y=x/7.0` 后打印
-  `f1=`、x、`, f2=`、y——×0.123 与 ÷7.0 均非 2 的幂，值无缩放整数事实，
-  覆盖运行时 float-64 打印口径（32B 栈缓冲 `%.15g`→`strtod` 往返→不等改 `%.17g`→
-  扫描查 `.eEin` 无命中补 `.0`→`emitOutBytes` 缓冲追加+换行），与缩放快路互为对照。
-- `float_runtime_prints/frt.golden.ll`：金标准 IR（268 行）。其形态即封板基准：
-  `@main` 入口（真实 libc 调用不入裸 `_start` 门）；种子经 Lemire 高位映射归约到界
-  1000，`sitofp`+`fmul 0.123`、`fdiv 7.0`；文本行经全局 `@.rp.outbuf/@.rp.outcur`
-  游标落位；两段运行时浮点块各自独立（%.15g 与 %.17g 两份格式常量
-  `@.rp.s.fmt.g15/g17`，`fcmp oeq` 不等重写，逐字节扫描检测 `.eEin`，整数形补 `.0`，
-  `memcpy` 追加或 `@__rt_write_slow` 慢路），收尾 `@rp.rt.outflush` 一次写出。
-- `float_runtime_prints/frt.expected`：运行测试的预期输出形态（`f1=` 行、x 为
-  `k*0.123`（k=0..999）的显示文本、`, f2=` 行、y 为 x/7 的显示文本）。
-- `float_runtime_prints/check.sh`：校验脚本（口径同 random_prints；运行测试按预期形态
-  校验两行浮点文本与 y*7≈x 恒等关系（容差覆盖显示往返），不把随机值当作固定字节比对）。
-
 ## 本地校验（推送门）
 
 远端 CI 已关停（Actions 额度有限，push 不再触发任何 workflow），每次推送前必须自动校验：
