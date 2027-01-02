@@ -109,6 +109,12 @@ namespace rp::cli {
             em.outPendingStart = 0;
             em.outPosStatic = !fn && em.outTopEntry;  // 仅入口模块 rpInit 入口光标=0（BSS 初值）可编译期判定；用户函数入口不可知
             em.outPosStaticVal = 0;
+            em.outSymGuard = false;
+            em.outSymDom.clear();
+            em.outSymDirty = false;
+            em.outSymTermPos = std::string::npos;
+            if (!fn && em.outTopEntry) { em.outSymValid = true; em.outSymCur = "0"; em.outSymLo = em.outSymHi = 0; }
+            else { em.outSymValid = false; em.outSymCur.clear(); em.outSymLo = em.outSymHi = 0; }
             em.outPosGuard = false;
             em.tcoLabel.clear();
             em.tcoZeroSlots.clear();

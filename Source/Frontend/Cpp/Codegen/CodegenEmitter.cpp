@@ -14,6 +14,25 @@ namespace rp::cli {
             // 合并器：任何外部发射行之前先把待落位已知文本整段落位（游标写回至逻辑值），保证时序；
             // 自身落位发射期以 outPosGuard 豁免（flushOutPending 内部调用本函数）
             if (!outPosGuard && (!outPending.empty() || !outPendingUnknown.empty())) flushOutPending();
+            // 符号游标逃逸：脏游标遇到会读/写全局游标的外部行（非良性调用/刷出/运行时追加/直写游标）必须先写回——
+            // 本行尚未落位、文本位置仍在当前块，写回 store 直接行前追加；直写游标行落位后符号作废。
+            // 良性集合同下方静态扫描（@llvm./memcpy 等不触碰输出缓冲）。
+            if (!outPosGuard && !outSymGuard && outSymValid && outSymDirty) {
+                bool esc = s.find("@rp.rt.outflush") != std::string::npos || s.find("@__rt_") != std::string::npos ||
+                           s.find("@.rp.outcur") != std::string::npos;
+                const bool escOutcur = s.find("@.rp.outcur") != std::string::npos;
+                if (!esc && s.find(" call ") != std::string::npos) {
+                    static const char* benign[] = {"@memcpy", "@memmove", "@memset", "@bcmp", "@llvm.",
+                                                   "@snprintf", "@strtod", "@strtoll", "@rand", "@pow", "@log", "@free", "@malloc"};
+                    bool okCall = false;
+                    for (const char* b : benign) if (s.find(b) != std::string::npos) { okCall = true; break; }
+                    if (!okCall) esc = true;
+                }
+                if (esc) {
+                    outSymSync();
+                    if (escOutcur) outSymInvalidate();
+                }
+            }
             // 编译期光标跟踪失效扫描：直线段内出现调用用户函数/直写 outcur/不可判定运行时送货调用即失效；
             // outflush 无条件清零、flush_and_append 常量长度可续算。emitOutKnownText 期以 guard 豁免。
             if (outPosStatic && !outPosGuard) {
@@ -43,13 +62,43 @@ namespace rp::cli {
                     if (!okCall) outPosStatic = false;
                 }
             }
+            const size_t linePos = ir.size();
             ir.append("  ");
             ir.append(s);
             ir.push_back('\n');
+            // 块终止行位记账：block() 迟到写回时插回终止行之前（直写 br 行绕过 br() 钩子时）；switch 续行保持首行位
+            if (s.rfind("br ", 0) == 0 || s.rfind("ret ", 0) == 0 || s.rfind("unreachable", 0) == 0 || s.rfind("switch ", 0) == 0)
+                outSymTermPos = linePos;
+            else if (!(outSymTermPos != std::string::npos && (s == "]" || s.rfind("i64 ", 0) == 0)))
+                outSymTermPos = std::string::npos;
         }
 
         void Emitter::block(const std::string& name) {
             if (!outPosGuard && (!outPending.empty() || !outPendingUnknown.empty())) flushOutPending();  // 进块前先落位（控制流的另一侧不认合并器缓冲）
+            if (!outSymGuard && !outPosGuard && outSymValid) {
+                // 符号游标跨块：仅当本块名在 outSymDom（前驱 br/brIf 登记的支配块）中才保留符号表达式；
+                // 其余情形先写回再失效——标签尚未落位，且 br() 钩子通常已在终止行前写回；
+                // 直写终止行绕过钩子时脏游标尚存，则插回终止行之前写回（落标签后位置非法）。
+                bool dom = false;
+                for (const auto& d : outSymDom) if (d == name) { dom = true; break; }
+                if (dom) {
+                    std::vector<std::string> rest;
+                    for (const auto& d : outSymDom) if (d != name) rest.push_back(d);
+                    outSymDom.swap(rest);
+                } else {
+                    if (outSymDirty) {
+                        const std::string storeLine = "  store i64 " + outSymCur + ", ptr @.rp.outcur, align 8\n";
+                        if (outSymTermPos != std::string::npos && outSymTermPos <= ir.size()) {
+                            ir.insert(outSymTermPos, storeLine);
+                            outSymTermPos += storeLine.size();
+                        } else {
+                            ir.append(storeLine);
+                        }
+                        outSymDirty = false;
+                    }
+                    outSymInvalidate();
+                }
+            }
             outPosStatic = false;  // 进控制流块即光标不可知（直线段判定在此终止）
             curBlock = name; ir.append(name); ir.append(":\n");
         }
@@ -62,9 +111,23 @@ namespace rp::cli {
             return true;
         }
 
-        void Emitter::br(const std::string& target) { line("br label %" + target); }
+        void Emitter::br(const std::string& target) {
+            // 块终止前符号处理（仍在当前块文本内）：静态精确游标物化为常量形式，脏游标先写回，
+            // 再登记本块支配的后继块名——后继 block() 命中登记才可沿用符号表达式（合并块另行失效）。
+            if (!outSymGuard && !outPosGuard && outSymValid) {
+                if (outPosStatic) { outSymCur = std::to_string(outPosStaticVal); outSymLo = outSymHi = outPosStaticVal; }
+                if (outSymDirty) outSymSync();
+                outSymDom = {target};
+            }
+            line("br label %" + target);
+        }
 
         void Emitter::brIf(const std::string& cond, const std::string& t, const std::string& f) {
+            if (!outSymGuard && !outPosGuard && outSymValid) {
+                if (outPosStatic) { outSymCur = std::to_string(outPosStaticVal); outSymLo = outSymHi = outPosStaticVal; }
+                if (outSymDirty) outSymSync();
+                outSymDom = {t, f};
+            }
             line("br i1 " + cond + ", label %" + t + ", label %" + f);
         }
 
@@ -79,7 +142,66 @@ namespace rp::cli {
             line("call void @rp.rt.outflush()");  // void 调用不得带 SSA 名
         }
 
+        void Emitter::outSymSync() {
+            if (outSymValid && outSymDirty) {
+                ir.append("  store i64 " + outSymCur + ", ptr @.rp.outcur, align 8\n");
+                outSymDirty = false;
+            }
+        }
+
+        void Emitter::outSymInvalidate() {
+            outSymValid = false;
+            outSymCur.clear();
+            outSymLo = outSymHi = 0;
+            outSymDirty = false;
+            outSymDom.clear();
+        }
+
+        bool Emitter::outSymAcquire(std::string& curExpr, long long& lo, long long& hi) {
+            if (!outSymValid) return false;
+            if (outPosStatic) {  // 精确模式以静态值为准刷新（合并器待落位字节计入逻辑游标，调用方须先落位再直存）
+                curExpr = std::to_string(outPosStaticVal);
+                lo = hi = outPosStaticVal;
+                return true;
+            }
+            if (outSymCur.empty()) return false;
+            curExpr = outSymCur;
+            lo = outSymLo;
+            hi = outSymHi;
+            return true;
+        }
+
+        void Emitter::outSymCommit(const std::string& newCur, long long addLo, long long addHi) {
+            if (outPosStatic) { outSymLo = outSymHi = outPosStaticVal; }
+            outSymLo += addLo;
+            outSymHi += addHi;
+            if (outSymLo < 0) outSymLo = 0;
+            if (outSymHi > 65536) outSymHi = 65536;
+            outSymCur = newCur;
+            outSymValid = true;
+            outSymDirty = true;
+            outPosStatic = false;  // 动态长度送货后精确跟踪终止（区间符号接力）
+            outSymDom.clear();
+        }
+
         void Emitter::emitOutAppendI8(const std::string& v8) {
+            {   // 符号游标快路：区间证明未满时以符号偏移直存并推进区间（免 load/游标写回/满界判定分支）；
+                // 不可证则同步写回并失效回退旧路径（旧路径逐字节不变）
+                std::string sc; long long slo = 0, shi = 0;
+                if (!outPosGuard && !outSymGuard && outPending.empty() && outPendingUnknown.empty() &&
+                    outSymAcquire(sc, slo, shi) && shi + 1 <= 65536) {
+                    outSymGuard = true;
+                    const std::string slot = fresh();
+                    line(slot + " = getelementptr inbounds [65536 x i8], ptr @.rp.outbuf, i64 0, i64 " + sc);
+                    line("store i8 " + v8 + ", ptr " + slot);
+                    const std::string nc = fresh();
+                    line(nc + " = add nsw i64 " + sc + ", 1");
+                    outSymGuard = false;
+                    outSymCommit(nc, 1, 1);
+                    return;
+                }
+                if (!outPosGuard && !outSymGuard) { outSymSync(); outSymInvalidate(); }
+            }
             // 缓冲区与光标为 .bss 静态（Runtime/CodegenRtPrint.cpp）：字节寄存器直存 buf+cursor 槽位，
             // 光标增至 65536（全缓冲满）才调 @rp.rt.outflush 一次 write 写出；换行不触发任何刷新
             const std::string cur = fresh();
@@ -145,6 +267,27 @@ namespace rp::cli {
         }
 
         void Emitter::emitOutBytes(const std::string& ptrVal, const std::string& lenVal) {
+            {   // 符号游标快路：常量长度且区间证明容纳时 memcpy 直落符号偏移（免 load/判定/慢路分支）；
+                // 动态长度/不可证则同步写回失效回退旧路径（旧路径逐字节不变）
+                long long clen = -1;
+                if (!lenVal.empty() && lenVal.find_first_not_of("0123456789") == std::string::npos) {
+                    try { clen = std::stoll(lenVal); } catch (...) { clen = -1; }
+                }
+                std::string sc; long long slo = 0, shi = 0;
+                if (clen >= 0 && !outPosGuard && !outSymGuard && outPending.empty() && outPendingUnknown.empty() &&
+                    outSymAcquire(sc, slo, shi) && shi + clen <= 65536) {
+                    outSymGuard = true;
+                    const std::string dst = fresh();
+                    line(dst + " = getelementptr inbounds [65536 x i8], ptr @.rp.outbuf, i64 0, i64 " + sc);
+                    line(fresh() + " = call ptr @memcpy(ptr " + dst + ", ptr " + ptrVal + ", i64 " + lenVal + ")");
+                    std::string nc = sc;
+                    if (clen > 0) { nc = fresh(); line(nc + " = add nsw i64 " + sc + ", " + lenVal); }
+                    outSymGuard = false;
+                    outSymCommit(nc, clen, clen);
+                    return;
+                }
+                if (!outPosGuard && !outSymGuard) { outSymSync(); outSymInvalidate(); }
+            }
             // 冷热分离：调用点仅内联快路径——检查 pos+len<=65536，满足时寄存器 memcpy 直入 buf+pos
             // 并推进光标（分支权重 !9101 标记快路径 likely）；不满足（缓冲溢出/超长）全部转冷慢路径
             // 运行时函数：常量短串(<=4096)走 @__rt_flush_and_append，动态长度与超长走 @__rt_write_slow
@@ -310,6 +453,9 @@ namespace rp::cli {
         }
 
         void Emitter::flushOutPending(bool directFinal) {
+            // 符号游标入口处理：动态脏游标先写回再失效（本函数落位段直读/直写全局游标）；
+            // 静态精确模式符号由 outPosStaticVal 刷新决定、落位自写全局，保持不动。
+            if (!outPosGuard && !outPosStatic) { outSymSync(); outSymInvalidate(); }
             // 合并器落位：缓冲既有内容时序在前。directFinal 仅 rpInit 收尾确定点使用（调用点已保证
             // 其后即程序结束冲刷）：先冲出缓冲既有字节，再把待落位文本作为池常量整段（按 65536 分片）
             // 直接 write(1, ptr, len)，跳过向 @.rp.outbuf 搬运与游标状态维护——与 C++ puts 同形；
@@ -406,6 +552,20 @@ namespace rp::cli {
             // 落位触发与静态段同口径（line()/block() 入口先行落位），时序不变。
             if (text.empty()) return;
             if (emitOutKnownText(text)) return;
+            {   // 符号区间快路：光标动态但区间证明容纳、无合并器待落文本时立即数整字直存符号偏移
+                // （过冲余量按区间上界证明：块尾最坏偏移 hi+len，余量 65536-(hi+len)>=0）
+                std::string sc; long long slo = 0, shi = 0;
+                if (!outPosGuard && !outSymGuard && outPending.empty() && outPendingUnknown.empty() &&
+                    outSymAcquire(sc, slo, shi) && shi + (long long)text.size() <= 65536) {
+                    outSymGuard = true;
+                    emitOutImmStores(text, sc, "@.rp.outbuf", "[65536 x i8]", 65536 - (shi + (long long)text.size()));
+                    const std::string nc = fresh();
+                    line(nc + " = add nsw i64 " + sc + ", " + std::to_string(text.size()));
+                    outSymGuard = false;
+                    outSymCommit(nc, (long long)text.size(), (long long)text.size());
+                    return;
+                }
+            }
             outPendingUnknown += text;
         }
 

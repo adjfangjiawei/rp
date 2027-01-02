@@ -405,6 +405,7 @@ namespace rp::cli {
                                 const std::string Ljoin = freshLabel(), Ldef = freshLabel();
                                 std::vector<std::string> optL(opts.size());
                                 for (auto& x : optL) x = freshLabel();
+                                if (!outPosGuard && !outSymGuard) { outSymSync(); outSymInvalidate(); }  // switch 多路分派前同步全局游标（各选项自全局起算）
                                 line("switch i64 " + tagv + ", label %" + Ldef + " [");
                                 for (size_t oi = 0; oi < opts.size(); ++oi)
                                     line("i64 " + std::to_string(oi) + ", label %" + optL[oi]);

@@ -339,6 +339,7 @@ namespace rp::cli {
                             const std::string Ljoin = freshLabel(), Ldef = freshLabel();
                             std::vector<std::string> optL(opts.size());
                             for (auto& x : optL) x = freshLabel();
+                            if (!outPosGuard && !outSymGuard) { outSymSync(); outSymInvalidate(); }  // switch 多路分派前同步全局游标（各选项自全局起算）
                             line("switch i64 " + tagv + ", label %" + Ldef + " [");
                             for (size_t oi = 0; oi < opts.size(); ++oi)
                                 line("i64 " + std::to_string(oi) + ", label %" + optL[oi]);
@@ -709,6 +710,7 @@ namespace rp::cli {
             // 简单赋值按原序原样发出（转发登记随之更新，后续 payload 取发射期真实转发值）；一次容量判定（静态光标
             // 免判定直落）+ 一次游标写回贯穿整段。准入判定见 printFusionRunSteps（overlay 与发射期状态的对应由本函数
             // 同口径重导出保证，不符即崩溃桩，禁静默降级）。
+            if (!outPosGuard && !outSymGuard) { outSymSync(); outSymInvalidate(); }  // 融合段自全局游标起算口径不变（段内自持偏移链）
             struct FusionItem {
                 bool isText = false;
                 std::string bytes;                    // 静态文本（含尾换行）

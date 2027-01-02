@@ -252,6 +252,16 @@ namespace rp::cli {
             bool outPosStatic = false;        // 当前直线段 @.rp.outcur 编译期已知（仅 rpInit 入口帧置位，直线累加）
             long long outPosStaticVal = 0;    // 已知光标值（0..65536）
             bool outPosGuard = false;         // emitOutKnownText 自身发射期间豁免 line() 失效扫描
+            // 符号化游标（直线段区间追踪）：动态长度送货后静态精确跟踪失效，改持 SSA 游标 + 绝对区间 [lo,hi]；
+            // 区间证明容纳时后续送货免 load/容量判定/写回（脏标记延迟落全局），任何逃逸（调用/刷出/块/分支）先写回。
+            bool outSymValid = false;         // 符号游标有效（当前块可达其表达式，支配关系由 outSymDom 佐证）
+            std::string outSymCur;            // 游标表达式（%tN 或十进制常量）；outPosStatic 时由 outPosStaticVal 刷新决定
+            long long outSymLo = 0;           // 游标区间下界（绝对偏移，恒 lo<=真实游标<=hi）
+            long long outSymHi = 0;           // 游标区间上界（hi+worst<=65536 时方可证明容纳并免判定）
+            bool outSymDirty = false;         // 全局 @.rp.outcur 落后于符号游标（为真时逃逸点必须先写回）
+            bool outSymGuard = false;         // 符号化送货自身发射期间豁免逃逸处理（内部块/分支不触发写回失效）
+            std::vector<std::string> outSymDom;  // 当前游标表达式已证明支配入口的块名（block() 命中才保留）
+            size_t outSymTermPos = std::string::npos;  // 最近块终止行在 ir 中的字节位（迟到写回插回其前；switch 续行保持首行位）
             std::string outPending;             // 编译期已知待落位文本（连续 print 合并器缓冲）
             long long outPendingStart = 0;    // outPending[0] 在 @.rp.outbuf 中的落位偏移（物理已写前缀之后）
             std::string outPendingUnknown;      // 光标未知时的已知文本缓冲（与静态段互斥；落位时整段一次池追加）
@@ -499,6 +509,10 @@ namespace rp::cli {
             void emitOutImmStores(const std::string& bytes, const std::string& baseExpr, const std::string& bufPtr = "@.rp.outbuf", const std::string& bufTy = "[65536 x i8]", long long slackAfter = 0);  // 已知字节立即数整字写入 bufPtr[baseExpr..]（slackAfter：块尾已证明可覆写余量，准许 9..15B 块 i128 过冲写）
             void emitDirectWrite(const std::string& bufPtr, const std::string& bufTy, const std::string& lenExpr);  // 缓冲整段一次直写（内联 syscall 门控同 flushOutPending 直写口径）
             void emitOutTextChunk(const std::string& text);  // 已知文本整段送货：光标已知直发，不知走 emitOutBytes 单次判定（禁逐字节）
+            void outSymSync();  // 符号游标脏则直写一条 store 回 @.rp.outcur 并清脏（不走 line()：调用方须处于目标块文本位置）
+            void outSymInvalidate();  // 同步后失效符号游标（全局游标已最新，后续送货从全局重建/走旧路径）
+            bool outSymAcquire(std::string& curExpr, long long& lo, long long& hi);  // 取当前符号游标（静态模式刷新为精确常量）；无效返回 false
+            void outSymCommit(const std::string& newCur, long long addLo, long long addHi);  // 动态送货登记：区间按 [addLo,addHi] 推进、置脏、静态精确跟踪转动态
             void finishScr();
             void dceDeadStrInserts();  // 死字面量字符串聚合行消除（模块装配前按函数段计数删孤行）
 

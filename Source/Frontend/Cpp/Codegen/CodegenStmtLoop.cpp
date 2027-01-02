@@ -294,6 +294,7 @@ namespace rp::cli {
                         bool uniq = true;
                         for (const auto& v : cvText) if (!seenC.insert(v).second) uniq = false;
                         if (uniq) {
+                            if (!outPosGuard && !outSymGuard) { outSymSync(); outSymInvalidate(); }  // switch 多路分派前同步全局游标（各 case 自全局起算）
                             line("switch i64 " + ovT.v + ", label %" + Lend + " [");
                             for (int ci = 0; ci < nc; ++ci)
                                 line("i64 " + cvText[(size_t)ci] + ", label %" + bodyL[(size_t)ci]);
@@ -560,21 +561,38 @@ namespace rp::cli {
             const std::string pack2s = shiftedPack(pack2, d2, 4);
             const std::string pack1s = shiftedPack(pack1, d1, 8);
             const std::string pack0s = shiftedPack(pack0, d0, 8);
-            const std::string cur = fresh(), sum = fresh(), sum2 = fresh(), fits = fresh();
-            line(cur + " = load i64, ptr @.rp.outcur, align 8");
-            line(sum + " = add nsw i64 " + cur + ", " + lenNum);
-            line(sum2 + " = add nsw i64 " + sum + ", " + std::to_string(8 + (withNewline ? 1 : 0)));
-            line(fits + " = icmp ule i64 " + sum2 + ", 65536");
-            const std::string Lfast = freshLabel(), Lslow = freshLabel(), Ldeliver = freshLabel();
-            brIf(fits, Lfast, Lslow);
-            block(Lfast);
-            br(Ldeliver);
-            block(Lslow);
-            line("call void @rp.rt.outflush()");
-            br(Ldeliver);
-            block(Ldeliver);
-            const std::string base = fresh();
-            line(base + " = phi i64 [ " + cur + ", %" + Lfast + " ], [ 0, %" + Lslow + " ]");
+            // 符号游标分流：区间证明容纳（最坏 20B（19 位数字+符号）+换行 + 8B 定宽过冲余量，同旧 sum2 口径）
+            // 时免 load/判定/phi，基址直取符号表达式；不可证则同步写回失效回退旧送货（旧路径逐字节不变）。
+            const long long symWorstP = 20 + (withNewline ? 1 : 0);
+            const long long symBestP = 1 + (withNewline ? 1 : 0);
+            std::string base;
+            bool symFastP = false;
+            {
+                std::string sc; long long slo = 0, shi = 0;
+                if (!outPosGuard && !outSymGuard && outPending.empty() && outPendingUnknown.empty() &&
+                    outSymAcquire(sc, slo, shi) && shi + symWorstP + 8 <= 65536) {
+                    symFastP = true;
+                    base = sc;
+                    outSymGuard = true;  // 块内数字块分支全程豁免逃逸处理，提交点在尾部统一登记
+                } else {
+                    if (!outPosGuard && !outSymGuard) { outSymSync(); outSymInvalidate(); }
+                    const std::string cur = fresh(), sum = fresh(), sum2 = fresh(), fits = fresh();
+                    line(cur + " = load i64, ptr @.rp.outcur, align 8");
+                    line(sum + " = add nsw i64 " + cur + ", " + lenNum);
+                    line(sum2 + " = add nsw i64 " + sum + ", " + std::to_string(8 + (withNewline ? 1 : 0)));
+                    line(fits + " = icmp ule i64 " + sum2 + ", 65536");
+                    const std::string Lfast = freshLabel(), Lslow = freshLabel(), Ldeliver = freshLabel();
+                    brIf(fits, Lfast, Lslow);
+                    block(Lfast);
+                    br(Ldeliver);
+                    block(Lslow);
+                    line("call void @rp.rt.outflush()");
+                    br(Ldeliver);
+                    block(Ldeliver);
+                    base = fresh();
+                    line(base + " = phi i64 [ " + cur + ", %" + Lfast + " ], [ 0, %" + Lslow + " ]");
+                }
+            }
             auto gepAt = [&](const std::string& at) {
                 const std::string gp = fresh();
                 line(gp + " = getelementptr inbounds [65536 x i8], ptr @.rp.outbuf, i64 0, i64 " + at);
@@ -612,6 +630,13 @@ namespace rp::cli {
             }
             const std::string newCur = fresh();
             line(newCur + " = add nsw i64 " + base + ", " + lenTot);
+            if (symFastP) {
+                br(Lexit);  // 守卫内终止（钩子跳过）：出口块支配由下方登记（Lexit 唯一前驱即定 newCur 的块）
+                outSymGuard = false;
+                outSymCommit(newCur, symBestP, symWorstP);
+                outSymDom = {Lexit};
+                return;
+            }
             line("store i64 " + newCur + ", ptr @.rp.outcur, align 8");
             br(Lexit);
         }
@@ -794,21 +819,37 @@ namespace rp::cli {
                 lenTot = fresh();
                 line(lenTot + " = add nsw i64 " + lenNum + ", 1");
             }
-            const std::string cur = fresh(), sum = fresh(), sum2 = fresh(), fits = fresh();
-            line(cur + " = load i64, ptr @.rp.outcur, align 8");
-            line(sum + " = add nsw i64 " + cur + ", " + lenTot);
-            line(sum2 + " = add nsw i64 " + sum + ", 8");
-            line(fits + " = icmp ule i64 " + sum2 + ", 65536");
-            const std::string Lfast = freshLabel(), Lslow = freshLabel(), Ldeliver = freshLabel();
-            brIf(fits, Lfast, Lslow);
-            block(Lfast);
-            br(Ldeliver);
-            block(Lslow);
-            line("call void @rp.rt.outflush()");
-            br(Ldeliver);
-            block(Ldeliver);
-            const std::string base = fresh();
-            line(base + " = phi i64 [ " + cur + ", %" + Lfast + " ], [ 0, %" + Lslow + " ]");
+            // 符号游标分流：界内最坏位数+换行+8B 定宽过冲余量可证明容纳时免 load/判定/phi（同 Packed 口径）。
+            const long long symWorstS = (bound <= 100 ? 2 : (bound <= 10000 ? 4 : (bound <= 100000 ? 5 : 8))) + (withNewline ? 1 : 0);
+            const long long symBestS = 1 + (withNewline ? 1 : 0);
+            std::string base;
+            bool symFastS = false;
+            {
+                std::string sc; long long slo = 0, shi = 0;
+                if (!outPosGuard && !outSymGuard && outPending.empty() && outPendingUnknown.empty() &&
+                    outSymAcquire(sc, slo, shi) && shi + symWorstS + 8 <= 65536) {
+                    symFastS = true;
+                    base = sc;
+                    outSymGuard = true;
+                } else {
+                    if (!outPosGuard && !outSymGuard) { outSymSync(); outSymInvalidate(); }
+                    const std::string cur = fresh(), sum = fresh(), sum2 = fresh(), fits = fresh();
+                    line(cur + " = load i64, ptr @.rp.outcur, align 8");
+                    line(sum + " = add nsw i64 " + cur + ", " + lenTot);
+                    line(sum2 + " = add nsw i64 " + sum + ", 8");
+                    line(fits + " = icmp ule i64 " + sum2 + ", 65536");
+                    const std::string Lfast = freshLabel(), Lslow = freshLabel(), Ldeliver = freshLabel();
+                    brIf(fits, Lfast, Lslow);
+                    block(Lfast);
+                    br(Ldeliver);
+                    block(Lslow);
+                    line("call void @rp.rt.outflush()");
+                    br(Ldeliver);
+                    block(Ldeliver);
+                    base = fresh();
+                    line(base + " = phi i64 [ " + cur + ", %" + Lfast + " ], [ 0, %" + Lslow + " ]");
+                }
+            }
             auto gepAtS = [&](const std::string& at) {
                 const std::string gp = fresh();
                 line(gp + " = getelementptr inbounds [65536 x i8], ptr @.rp.outbuf, i64 0, i64 " + at);
@@ -824,6 +865,13 @@ namespace rp::cli {
             }
             const std::string newCur = fresh();
             line(newCur + " = add nsw i64 " + base + ", " + lenTot);
+            if (symFastS) {
+                br(Lexit);  // 守卫内终止（同 Packed 登记口径）：出口块唯一前驱即本块
+                outSymGuard = false;
+                outSymCommit(newCur, symBestS, symWorstS);
+                outSymDom = {Lexit};
+                return;
+            }
             line("store i64 " + newCur + ", ptr @.rp.outcur, align 8");
             br(Lexit);
         }
@@ -895,6 +943,7 @@ namespace rp::cli {
 
         void Emitter::emitPrintRegTagRun(const std::string& key, int count) {
             // 寄存器 tag 连打分派（与 PrintStmt 单次分派同形）：tag 只判一次，各选项块内值连打 count 遍（每遍带换行）
+            if (!outPosGuard && !outSymGuard) { outSymSync(); outSymInvalidate(); }  // 分派块内送货自全局起算（switch 多路汇合不沿用符号）
             const auto& opts = regTagOptions[key];
             const std::string tagv = regTagBySym[key];
             const std::string pvI = regPayloadBySym.count(key) ? regPayloadBySym[key] : "0";  // kind3 int 载荷寄存器
