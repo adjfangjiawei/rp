@@ -718,7 +718,10 @@ namespace rp::cli {
                 long long worstDigits = 0;              // 界内最坏位数（容量核算；storeTy=i64 兼五/八位数须由此区分）
             };
             const auto digitsOfBound = [](long long b) -> long long {
-                return b <= 100 ? 2 : (b <= 10000 ? 4 : (b <= 100000 ? 5 : 8));
+                if (b <= 1) return 1;
+                long long maxv = b - 1, d = 1;
+                while (maxv >= 10) { maxv /= 10; ++d; }
+                return d;
             };
             std::vector<FusionItem> items;
             long long staticLen = 0;
@@ -961,7 +964,7 @@ namespace rp::cli {
                     // 换行+后随文本融合：本项换行与下一文本项拼成后缀常量，左移 len*8 后与数字包 OR，
                     // 一次拆宽存储（i64+i32/i64）同时落数字/换行/后随文本，消掉单独的 store i8 10 与文本段存储。
                     // 准入：数字与后缀同入 16B 组合（worstDigits+1+S<=16；worstDigits<8 时拆 i64 双路移位，
-                    // =8 时移位可达 64，以三选一掩码把低路贡献清零）、存储总宽（W+S 上取的存储档）在
+                    // =8 时移位可达 64，以单 select 把低路贡献清零）、存储总宽（W+S 上取的存储档）在
                     // 已证明容量内（worstSoFar+totW<=cap，口径同 slackAfter）；基址未知（动态模式）不合；
                     // 两位档（storeTy i16）不合：其数字包高位字节在长度不足时是数字字符（个位/零）而非零位，
                     // 与后缀相或会污染字节（掩码清零的代价高于收益），走原数字+单独换行存储。
@@ -1019,7 +1022,7 @@ namespace rp::cli {
                                 }
                             } else {
                                 // 八位数档：len 可为 8，shift 可达 64。左移计数先与 63 相与避免毒化，
-                                // 再以 (shift != 64) 的全一/全零掩码清掉低路贡献；此时后缀整体落在高路，
+                                // 再以单 select 在 shift==64 时把低路贡献清零；此时后缀整体落在高路，
                                 // 高路右移计数 64-shift 在 [0,56] 内合法。由此融合路径不再出现 i128 变量移位。
                                 const unsigned long long sufLo = (unsigned long long)suf;
                                 const unsigned long long sufHi = (unsigned long long)(suf >> 64);
@@ -1029,14 +1032,10 @@ namespace rp::cli {
                                 line(sh63 + " = and i64 " + sh64 + ", 63");
                                 const std::string keepCond = fresh();
                                 line(keepCond + " = icmp ne i64 " + sh64 + ", 64");
-                                const std::string keep = fresh();
-                                line(keep + " = zext i1 " + keepCond + " to i64");
-                                const std::string mask = fresh();
-                                line(mask + " = sub i64 0, " + keep);
                                 const std::string sufLoShifted0 = fresh();
                                 line(sufLoShifted0 + " = shl i64 " + i64decF(sufLo) + ", " + sh63);
                                 const std::string sufLoShifted = fresh();
-                                line(sufLoShifted + " = and i64 " + sufLoShifted0 + ", " + mask);
+                                line(sufLoShifted + " = select i1 " + keepCond + ", i64 " + sufLoShifted0 + ", i64 0");
                                 const std::string lo = fresh();
                                 line(lo + " = or i64 " + it.word + ", " + sufLoShifted);
                                 if (totW <= 4) {
@@ -1055,7 +1054,7 @@ namespace rp::cli {
                                             const std::string hiShifted0 = fresh();
                                             line(hiShifted0 + " = shl i64 " + i64decF(sufHi) + ", " + sh63);
                                             const std::string hiShifted = fresh();
-                                            line(hiShifted + " = and i64 " + hiShifted0 + ", " + mask);
+                                            line(hiShifted + " = select i1 " + keepCond + ", i64 " + hiShifted0 + ", i64 0");
                                             hi = fresh();
                                             line(hi + " = or i64 " + hiPart + ", " + hiShifted);
                                         }
@@ -1076,14 +1075,44 @@ namespace rp::cli {
                         }
                     }
                     if (!mergedNl) {
-                        const std::string tw = (it.storeTy == "i64") ? it.word : fresh();
-                        if (tw != it.word) line(tw + " = trunc i64 " + it.word + " to " + it.storeTy);
-                        line("store " + it.storeTy + " " + tw + ", ptr " + gepAtF(pos) + ", align 1");
-                        const std::string one = fresh();
-                        line(one + " = add nsw i64 " + it.lenNum + ", 1");
-                        line("store i8 10, ptr " + gepAtF(addPos(pos, it.lenNum)));
-                        pos = addPos(pos, one);
-                        worstSoFar += it.worstDigits + 1;
+                        // 尾换行前向融合：无后随文本合并时，把本项换行左移 len*8 并入数字 word，
+                        // 与数字一次定宽存储（i64 档同宽不增落点，i32 档仅 worstDigits<4 时换行仍在 i32 内）。
+                        // 准入：基址已知（栈/静态）且 physical 宽度在已证明容量内；数字 word 在入选档位
+                        // 高位字节为零（零填充打包/右移补零），相或不污染。八位数档/两位档不入，走单独换行。
+                        bool tailNl = false;
+                        const long long capTail = useStack ? stackCapVal : (entryStaticVal >= 0 ? 65536 - entryStaticVal : 0);
+                        const long long tailW = (it.storeTy == "i64" && it.worstDigits < 8) ? 8
+                                                : (it.storeTy == "i32" && it.worstDigits < 4) ? 4 : 0;
+                        if (capTail > 0 && tailW > 0 && worstSoFar + tailW <= capTail) {
+                            const std::string shTail = fresh();
+                            line(shTail + " = shl i64 " + it.lenNum + ", 3");
+                            const std::string nlShifted = fresh();
+                            line(nlShifted + " = shl i64 10, " + shTail);
+                            const std::string withNl = fresh();
+                            line(withNl + " = or i64 " + it.word + ", " + nlShifted);
+                            if (tailW == 8) {
+                                line("store i64 " + withNl + ", ptr " + gepAtF(pos) + ", align 1");
+                            } else {
+                                const std::string tw32 = fresh();
+                                line(tw32 + " = trunc i64 " + withNl + " to i32");
+                                line("store i32 " + tw32 + ", ptr " + gepAtF(pos) + ", align 1");
+                            }
+                            const std::string one = fresh();
+                            line(one + " = add nsw i64 " + it.lenNum + ", 1");
+                            pos = addPos(pos, one);
+                            worstSoFar += it.worstDigits + 1;
+                            tailNl = true;
+                        }
+                        if (!tailNl) {
+                            const std::string tw = (it.storeTy == "i64") ? it.word : fresh();
+                            if (tw != it.word) line(tw + " = trunc i64 " + it.word + " to " + it.storeTy);
+                            line("store " + it.storeTy + " " + tw + ", ptr " + gepAtF(pos) + ", align 1");
+                            const std::string one = fresh();
+                            line(one + " = add nsw i64 " + it.lenNum + ", 1");
+                            line("store i8 10, ptr " + gepAtF(addPos(pos, it.lenNum)));
+                            pos = addPos(pos, one);
+                            worstSoFar += it.worstDigits + 1;
+                        }
                     }
                 }
             }

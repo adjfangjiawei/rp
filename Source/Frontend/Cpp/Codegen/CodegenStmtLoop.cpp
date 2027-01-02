@@ -786,25 +786,27 @@ namespace rp::cli {
                 const std::string pLoS = fresh(), pack8 = fresh();
                 line(pLoS + " = shl i64 " + pLo + ", 32");
                 line(pack8 + " = or i64 " + pHi + ", " + pLoS);  // 低字节=首位数字：高四位组在前、低四位组在后
-                const std::string g7 = fresh(), g6 = fresh(), g5 = fresh(), g4v = fresh(), g3 = fresh(), g2 = fresh(), g1 = fresh();
-                line(g7 + " = icmp uge i64 " + uv + ", 10000000");
-                line(g6 + " = icmp uge i64 " + uv + ", 1000000");
-                line(g5 + " = icmp uge i64 " + uv + ", 100000");
-                line(g4v + " = icmp uge i64 " + uv + ", 10000");
-                line(g3 + " = icmp uge i64 " + uv + ", 1000");
-                line(g2 + " = icmp uge i64 " + uv + ", 100");
-                line(g1 + " = icmp uge i64 " + uv + ", 10");
-                const std::string w1 = fresh(), w2 = fresh(), w3 = fresh(), w4 = fresh(), w5 = fresh(), w6 = fresh(), w7 = fresh();
-                line(w1 + " = select i1 " + g1 + ", i64 2, i64 1");
-                line(w2 + " = select i1 " + g2 + ", i64 3, i64 " + w1);
-                line(w3 + " = select i1 " + g3 + ", i64 4, i64 " + w2);
-                line(w4 + " = select i1 " + g4v + ", i64 5, i64 " + w3);
-                line(w5 + " = select i1 " + g5 + ", i64 6, i64 " + w4);
-                line(w6 + " = select i1 " + g6 + ", i64 7, i64 " + w5);
-                line(w7 + " = select i1 " + g7 + ", i64 8, i64 " + w6);
-                lenNum = w7;
+                // 长度链按阈值逐级生成：阈值 >= bound 时 uv<bound 使该比较恒假，整级裁剪
+                //（如 bound=123456 时 >=1000000 与 >=10000000 两级不生成）。
+                const long long thrByDigit[9] = {0, 0, 10, 100, 1000, 10000, 100000, 1000000, 10000000};
+                std::string cmpByDigit[9];
+                for (int d = 8; d >= 2; --d) {
+                    if (thrByDigit[d] < bound) {
+                        cmpByDigit[d] = fresh();
+                        line(cmpByDigit[d] + " = icmp uge i64 " + uv + ", " + std::to_string(thrByDigit[d]));
+                    }
+                }
+                std::string lenChain;
+                for (int d = 2; d <= 8; ++d) {
+                    if (cmpByDigit[d].empty()) continue;
+                    const std::string w = fresh();
+                    if (lenChain.empty()) line(w + " = select i1 " + cmpByDigit[d] + ", i64 2, i64 1");
+                    else line(w + " = select i1 " + cmpByDigit[d] + ", i64 " + std::to_string(d) + ", i64 " + lenChain);
+                    lenChain = w;
+                }
+                lenNum = lenChain;
                 const std::string shb = fresh(), shs = fresh();
-                line(shb + " = sub nsw i64 8, " + w7);
+                line(shb + " = sub nsw i64 8, " + lenNum);
                 line(shs + " = shl i64 " + shb + ", 3");
                 word = fresh();
                 line(word + " = lshr i64 " + pack8 + ", " + shs);  // 低字节对齐首位数字
