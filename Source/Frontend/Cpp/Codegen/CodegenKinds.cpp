@@ -334,85 +334,87 @@ namespace rp::cli {
                 }
             }
 
+            // seqScan 顺序求值递归：原 std::function 递归 lambda 改成员函数，
+            // 免逐调用类型擦除分发；函数体与调用点逐字一致（initRec 仅 doVar 用，不入本函数）。
+            void seqApplyExpr(const ParsedFile& pf2, int fid, int idx, bool definite) {
+                if (idx < 0 || idx >= (int)pf2.exprs.size()) return;
+                if (pf2.exprs[(size_t)idx].dead) return;  // 死表达式不参与顺序求值
+                const Expr& e = pf2.exprs[(size_t)idx];
+                if (e.kind == ExprKind::Assign) {
+                    seqApplyExpr(pf2, fid, e.b, definite);
+                    if (e.a < 0 || e.a >= (int)pf2.exprs.size()) return;
+                    const Expr& tgt = pf2.exprs[(size_t)e.a];
+                    if (tgt.kind == ExprKind::Name) {
+                        const auto dk = resolveName(tgt, fid);
+                        if (!dk.first || dk.second.empty()) return;
+                        Rec r;
+                        if (definite && evalExpr(pf2, fid, e.b, r)) { this->st.curVal[dk.second] = r; noteWrite(dk.second); noteWriteAny(dk.second, fid); }
+                        else {
+                            this->st.curVal.erase(dk.second); noteErase(dk.second);
+                            if (definite) noteWriteAny(dk.second, fid);  // 不可评定写：运行期值存在（非常量）
+                            else noteEraseF(dk.second);                   // 条件写：值不确定
+                        }
+                    } else if (tgt.a >= 0 && tgt.a < (int)pf2.exprs.size()) {
+                        const auto dk = resolveName(pf2.exprs[(size_t)tgt.a], fid);
+                        if (dk.first && !dk.second.empty()) { this->st.curVal.erase(dk.second); noteErase(dk.second); noteEraseF(dk.second); }
+                    }
+                    return;
+                }
+                if (e.kind == ExprKind::ArrowSeg) {
+                    seqApplyExpr(pf2, fid, e.b, definite);
+                    if (e.a >= 0 && e.a < (int)pf2.exprs.size()) {
+                        const auto dk = resolveName(pf2.exprs[(size_t)e.a], fid);
+                        if (dk.first && !dk.second.empty()) {
+                            // 性能纪律：确定上下文的箭头写与确定赋值同等准入（noteWriteAny），禁止无条件污染（旧口径一律 noteEraseF，
+                            // 使 ↑/↓ 计数格永久退出直传域——已删除）；顺序值可评定时同步 ±delta，不可评定时仅顺序值失效、准入保留。
+                            // 非确定上下文（条件体）仍污染：汇合点无 phi，直传值会跨臂冒充。
+                            // 准入限单类型整型 Name 目标：字符串箭头的重复视图/补丁路径按格缓冲发射（GEP 基址），
+                            // 直传域零存储格无缓冲可指——该形态保留污染是构成性正确下界（指名来源），与整型计数格无关
+                            const Expr& te = pf2.exprs[(size_t)e.a];
+                            const bool intNameTarget = te.kind == ExprKind::Name && te.typeSet.size() == 1 &&
+                                te.typeSet[0].rfind("int-", 0) == 0;
+                            if (!definite || !intNameTarget) { this->st.curVal.erase(dk.second); noteErase(dk.second); noteEraseF(dk.second); }
+                            else {
+                                bool synced = false;
+                                const auto cvIt = this->st.curVal.find(dk.second);
+                                if (cvIt != this->st.curVal.end() && cvIt->second.bk == BasicKind::Int &&
+                                    (e.arrowRun == "\xE2\x86\x91" || e.arrowRun == "\xE2\x86\x93")) {
+                                    __int128 dv = 1, ov = 0;
+                                    bool dvOk = true;
+                                    if (e.b >= 0) { Rec rv; dvOk = evalExpr(pf2, fid, e.b, rv) && rv.bk == BasicKind::Int && toI128(rv, dv); }
+                                    if (dvOk && toI128(cvIt->second, ov)) {
+                                        Rec nr = cvIt->second;
+                                        nr.intText = strI128(e.arrowRun == "\xE2\x86\x91" ? ov + dv : ov - dv);
+                                        this->st.curVal[dk.second] = nr;
+                                        synced = true;
+                                    }
+                                }
+                                if (!synced) { this->st.curVal.erase(dk.second); noteErase(dk.second); }
+                                noteWrite(dk.second);
+                                noteWriteAny(dk.second, fid);
+                            }
+                        }
+                    }
+                    return;
+                }
+                if (e.kind == ExprKind::Name) {
+                    const auto dk = resolveName(e, fid);
+                    if (dk.first && !dk.second.empty()) {
+                        if (this->st.curVal.count(dk.second)) noteRead(dk.second, fid);
+                        else { noteRead(dk.second, fid); noteErase(dk.second); }  // 未定值读：污染该键
+                    }
+                    return;
+                }
+                seqApplyExpr(pf2, fid, e.a, definite);
+                seqApplyExpr(pf2, fid, e.b, definite);
+                for (const int ai : e.args) seqApplyExpr(pf2, fid, ai, definite);
+            }
+
             void seqScan() {
                 // 顺序扫描: 按顶层语句执行序求值 (后写覆盖前写), 结果存 initRec 供单写格零存储判定;
                 // 条件语句体内的写一律抹除当前值, 函数体内的读写已在上文 bad 扫描中排除
                 std::unordered_map<std::string, Rec> initRec;
                 {
-                    std::function<void(const ParsedFile&, int, int, bool)> applyExpr;
-                    applyExpr = [&](const ParsedFile& pf2, int fid, int idx, bool definite) {
-                        if (idx < 0 || idx >= (int)pf2.exprs.size()) return;
-                        if (pf2.exprs[(size_t)idx].dead) return;  // 死表达式不参与顺序求值
-                        const Expr& e = pf2.exprs[(size_t)idx];
-                        if (e.kind == ExprKind::Assign) {
-                            applyExpr(pf2, fid, e.b, definite);
-                            if (e.a < 0 || e.a >= (int)pf2.exprs.size()) return;
-                            const Expr& tgt = pf2.exprs[(size_t)e.a];
-                            if (tgt.kind == ExprKind::Name) {
-                                const auto dk = resolveName(tgt, fid);
-                                if (!dk.first || dk.second.empty()) return;
-                                Rec r;
-                                if (definite && evalExpr(pf2, fid, e.b, r)) { this->st.curVal[dk.second] = r; noteWrite(dk.second); noteWriteAny(dk.second, fid); }
-                                else {
-                                    this->st.curVal.erase(dk.second); noteErase(dk.second);
-                                    if (definite) noteWriteAny(dk.second, fid);  // 不可评定写：运行期值存在（非常量）
-                                    else noteEraseF(dk.second);                   // 条件写：值不确定
-                                }
-                            } else if (tgt.a >= 0 && tgt.a < (int)pf2.exprs.size()) {
-                                const auto dk = resolveName(pf2.exprs[(size_t)tgt.a], fid);
-                                if (dk.first && !dk.second.empty()) { this->st.curVal.erase(dk.second); noteErase(dk.second); noteEraseF(dk.second); }
-                            }
-                            return;
-                        }
-                        if (e.kind == ExprKind::ArrowSeg) {
-                            applyExpr(pf2, fid, e.b, definite);
-                            if (e.a >= 0 && e.a < (int)pf2.exprs.size()) {
-                                const auto dk = resolveName(pf2.exprs[(size_t)e.a], fid);
-                                if (dk.first && !dk.second.empty()) {
-                                    // 性能纪律：确定上下文的箭头写与确定赋值同等准入（noteWriteAny），禁止无条件污染（旧口径一律 noteEraseF，
-                                    // 使 ↑/↓ 计数格永久退出直传域——已删除）；顺序值可评定时同步 ±delta，不可评定时仅顺序值失效、准入保留。
-                                    // 非确定上下文（条件体）仍污染：汇合点无 phi，直传值会跨臂冒充。
-                                    // 准入限单类型整型 Name 目标：字符串箭头的重复视图/补丁路径按格缓冲发射（GEP 基址），
-                                    // 直传域零存储格无缓冲可指——该形态保留污染是构成性正确下界（指名来源），与整型计数格无关
-                                    const Expr& te = pf2.exprs[(size_t)e.a];
-                                    const bool intNameTarget = te.kind == ExprKind::Name && te.typeSet.size() == 1 &&
-                                        te.typeSet[0].rfind("int-", 0) == 0;
-                                    if (!definite || !intNameTarget) { this->st.curVal.erase(dk.second); noteErase(dk.second); noteEraseF(dk.second); }
-                                    else {
-                                        bool synced = false;
-                                        const auto cvIt = this->st.curVal.find(dk.second);
-                                        if (cvIt != this->st.curVal.end() && cvIt->second.bk == BasicKind::Int &&
-                                            (e.arrowRun == "\xE2\x86\x91" || e.arrowRun == "\xE2\x86\x93")) {
-                                            __int128 dv = 1, ov = 0;
-                                            bool dvOk = true;
-                                            if (e.b >= 0) { Rec rv; dvOk = evalExpr(pf2, fid, e.b, rv) && rv.bk == BasicKind::Int && toI128(rv, dv); }
-                                            if (dvOk && toI128(cvIt->second, ov)) {
-                                                Rec nr = cvIt->second;
-                                                nr.intText = strI128(e.arrowRun == "\xE2\x86\x91" ? ov + dv : ov - dv);
-                                                this->st.curVal[dk.second] = nr;
-                                                synced = true;
-                                            }
-                                        }
-                                        if (!synced) { this->st.curVal.erase(dk.second); noteErase(dk.second); }
-                                        noteWrite(dk.second);
-                                        noteWriteAny(dk.second, fid);
-                                    }
-                                }
-                            }
-                            return;
-                        }
-                        if (e.kind == ExprKind::Name) {
-                            const auto dk = resolveName(e, fid);
-                            if (dk.first && !dk.second.empty()) {
-                                if (this->st.curVal.count(dk.second)) noteRead(dk.second, fid);
-                                else { noteRead(dk.second, fid); noteErase(dk.second); }  // 未定值读：污染该键
-                            }
-                            return;
-                        }
-                        applyExpr(pf2, fid, e.a, definite);
-                        applyExpr(pf2, fid, e.b, definite);
-                        for (const int ai : e.args) applyExpr(pf2, fid, ai, definite);
-                    };
                     for (int fid = 0; fid < em.filePathsSize(); ++fid) {
                         const ParsedFile& pf2 = em.sys->file(em.sys->filePaths()[(size_t)fid]).parsed;
                         // 统一事件序：与 emitModuleTopInit 同序合并顶层变量事件与顶层语句事件。
@@ -502,7 +504,7 @@ namespace rp::cli {
                             const Stmt& st = pf2.stmts[(size_t)si];
                             if (st.dead) continue;  // 死语句不发射、不入顺序求值
                             if (st.kind == StmtKind::IfStmt || st.kind == StmtKind::WhileStmt || st.kind == StmtKind::SwitchStmt) {
-                                applyExpr(pf2, fid, st.cond, false);
+                                seqApplyExpr(pf2, fid, st.cond, false);
                                 const int send = stmtSpanEnd(pf2.stmts, si);
                                 const bool isWhile = st.kind == StmtKind::WhileStmt;
                                 // 性能纪律：While 体直属语句按确定写准入（正确性由发射侧环头/出口擦直传条目 + 环携带格写点强制落格保证），
@@ -521,7 +523,7 @@ namespace rp::cli {
                                         const auto dk = dstOfVar(pf2.variables[(size_t)ss.varIndex], fid);
                                         if (dk.first && !dk.second.empty()) { this->st.curVal.erase(dk.second); noteErase(dk.second); noteEraseF(dk.second); }
                                     }
-                                    if (ss.expr >= 0) applyExpr(pf2, fid, ss.expr, defHere);
+                                    if (ss.expr >= 0) seqApplyExpr(pf2, fid, ss.expr, defHere);
                                     if (ss.kind == StmtKind::BindStmt || ss.kind == StmtKind::DeleteStmt || ss.kind == StmtKind::DestructureStmt) eraseNamedTargets(ss);
                                     skipStmts.insert(sj);
                                 }
@@ -537,12 +539,12 @@ namespace rp::cli {
                                 doVar(st.varIndex);
                                 continue;
                             if (st.kind == StmtKind::BindStmt || st.kind == StmtKind::DeleteStmt || st.kind == StmtKind::DestructureStmt) {
-                            if (st.expr >= 0) applyExpr(pf2, fid, st.expr, true);
+                            if (st.expr >= 0) seqApplyExpr(pf2, fid, st.expr, true);
                             eraseNamedTargets(st);
                             continue;
                             }
                             }
-                            if (st.expr >= 0) applyExpr(pf2, fid, st.expr, true);
+                            if (st.expr >= 0) seqApplyExpr(pf2, fid, st.expr, true);
                         }
                     }
                 }
