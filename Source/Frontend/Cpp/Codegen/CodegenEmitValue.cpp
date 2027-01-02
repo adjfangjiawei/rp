@@ -153,7 +153,7 @@ namespace rp::cli {
                         // 取负按操作数自身类型直算（守卫已要求结果类型 == 操作数类型），不经 i128 往返。
                         const std::string x = em_.fresh();
                         em_.line(x + " = sub nsw " + at.ty + " 0, " + at.v);
-                        return makeNativeT(rinfo, x);
+                        { TVal r = makeNativeT(rinfo, x); r.absBound = at.absBound; return r; }
                     }
                     if (tr == "float-64" && at.ty == "double" && !at.v.empty() && at.v[0] != '%') {
                         char* endp = nullptr;

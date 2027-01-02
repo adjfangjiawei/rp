@@ -101,6 +101,7 @@ namespace rp::cli {
             int aux = -1;
             std::string lenVal;
             long long modBound = 0;  // 已知 0<=v<modBound（random 界归约事实，供 print 单数字直写判定；0=未知）
+            long long absBound = 0;  // 已知 |v|<=absBound<=99999999（字面量/random/算术对称传播；0=未知），供有符号窄界 print 判定
             std::string litText;       // 字面量字符串全文（litTextKnown 时有效；单类型字符串 print 已知文本直发判定）
             bool litTextKnown = false; // 编译期文本事实（makeLiteralT 字符串字面量置位；运行时字符串值永不置位）
             std::string repTotal;    // 运行期虚重复值携带的总份数 SSA（内联形参读点取用；静态份数时为空、走 lenVal）
@@ -128,6 +129,8 @@ namespace rp::cli {
             std::string bytes;                    // 静态文本（含尾换行）
             std::string word, lenNum, storeTy;    // 小整数 payload（computeSmallDecimal 产出）
             long long worstDigits = 0;              // 界内最坏位数（容量核算；storeTy=i64 兼五/六/七/八位数须由此区分）
+            bool isSigned = false;                    // 有符号小整数项：signVal 为 isNeg 的 zext 表达式（运行期 0/1）
+            std::string signVal;                    // 负号位移（送货期偏移）；worstDigits 为绝对值位数（不含负号）
         };
         struct FusionMirror { int kind = 3; std::string bytes; };  // 1=字符串文本 2=整数字面量文本（均含尾换行）
         using FusionMirrorMap = std::unordered_map<std::string, FusionMirror>;

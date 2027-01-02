@@ -225,6 +225,7 @@ namespace rp::cli {
             if (res != m) em_.line(res + " = add nsw i64 " + m + ", " + std::to_string(rangeLo));
             TVal tv = ValueEmitter(em_).makeNativeT(em_.infoForType("int-64"), res);
             tv.modBound = e.args.size() == 2 ? 0 : bound;  // 范围值不在 [0,bound) 内, 不记界事实
+            tv.absBound = (e.args.size() == 2 || bound < 1 || bound - 1 > 99999999) ? 0 : bound - 1;  // |v|<=bound-1（单参 [0,bound)）
             return tv;
         }
 

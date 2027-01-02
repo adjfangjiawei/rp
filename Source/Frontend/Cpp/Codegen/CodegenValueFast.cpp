@@ -94,7 +94,13 @@ namespace rp::cli {
                                                     : ((hi >> 63) == 0 && (hi != 0 || lo != 0));
                         if (out128) return makeNativeT(info, LiteralEmitter(em_).intConstAreaValue(txt));
                     }
-                    return makeNativeT(info, txt);
+                    { TVal r = makeNativeT(info, txt);
+                      if (ty != "i128") {
+                          const long long svv = (long long)lo;
+                          const long long av = (svv == LLONG_MIN) ? 0 : (svv < 0 ? -svv : svv);
+                          r.absBound = (av <= 99999999) ? av : 0;
+                      }
+                      return r; }
                 }
                 case BasicKind::Float: {
                     CellInfo info = em_.infoForType(typeName.empty() ? "float-64" : typeName);

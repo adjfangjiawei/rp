@@ -247,6 +247,87 @@ namespace rp::cli {
             em_.br(Lexit);
         }
 
+        void PrintEmitter::emitDecimalSmallSigned(const std::string& iv0, const std::string& wty, long long absBound,
+                                                  const std::string& Lexit, bool withNewline) {
+            // 有符号窄界小整数直打（调用方以 absBound 事实保证 |v|<=absBound<=99999999）：绝对值走
+            // computeSmallDecimal 无分支拆位（至多 8 位），负号字节先落位、数字包按 isNeg 偏移直存覆盖
+            // （正数偏移 0 正好覆写负号位），总长 = 位数+isNeg(+换行)；一次边界判定送货，缓冲协议与
+            // emitDecimalSmall 同口径（容量证明含负号位与定宽存储过冲余量）。
+            std::string iv = iv0;
+            if (wty == "i32") { iv = em_.fresh(); em_.line(iv + " = zext i32 " + iv0 + " to i64"); }
+            const std::string negV = em_.fresh(), isNegC = em_.fresh(), absV = em_.fresh(), signVal = em_.fresh();
+            em_.line(negV + " = sub nsw i64 0, " + iv);
+            em_.line(isNegC + " = icmp slt i64 " + iv + ", 0");
+            em_.line(absV + " = select i1 " + isNegC + ", i64 " + negV + ", i64 " + iv);
+            em_.line(signVal + " = zext i1 " + isNegC + " to i64");
+            std::string word, lenNum, storeTy;
+            computeSmallDecimal(absV, "i64", absBound + 1, word, lenNum, storeTy);
+            const std::string lenDig = em_.fresh();
+            em_.line(lenDig + " = add nsw i64 " + lenNum + ", " + signVal);
+            std::string lenTot = lenDig;
+            if (withNewline) {
+                const std::string lt1 = em_.fresh();
+                em_.line(lt1 + " = add nsw i64 " + lenDig + ", 1");
+                lenTot = lt1;
+            }
+            const long long symWorstS = tierDigitsOfBound(absBound + 1) + 1 + (withNewline ? 1 : 0);
+            const long long symBestS = 1 + (withNewline ? 1 : 0);
+            std::string base;
+            bool symFastS = false;
+            {
+                std::string sc; long long slo = 0, shi = 0;
+                if (!em_.outPosGuard && !em_.outSymGuard && em_.outPending.empty() && em_.outPendingUnknown.empty() &&
+                    em_.outSymAcquire(sc, slo, shi) && shi + symWorstS + 8 <= 65536) {
+                    symFastS = true;
+                    base = sc;
+                    em_.outSymGuard = true;
+                } else {
+                    if (!em_.outPosGuard && !em_.outSymGuard) { OutEmitter(em_).outSymSync(); em_.outSymInvalidate(); }
+                    const std::string cur = em_.fresh(), sum = em_.fresh(), sum2 = em_.fresh(), fits = em_.fresh();
+                    em_.line(cur + " = load i64, ptr @.rp.outcur, align 8");
+                    em_.line(sum + " = add nsw i64 " + cur + ", " + lenTot);
+                    em_.line(sum2 + " = add nsw i64 " + sum + ", 8");
+                    em_.line(fits + " = icmp ule i64 " + sum2 + ", 65536");
+                    const std::string Lfast = em_.freshLabel(), Lslow = em_.freshLabel(), Ldeliver = em_.freshLabel();
+                    em_.brIf(fits, Lfast, Lslow);
+                    em_.block(Lfast);
+                    em_.br(Ldeliver);
+                    em_.block(Lslow);
+                    em_.line("call void @rp.rt.outflush()");
+                    em_.br(Ldeliver);
+                    em_.block(Ldeliver);
+                    base = em_.fresh();
+                    em_.line(base + " = phi i64 [ " + cur + ", %" + Lfast + " ], [ 0, %" + Lslow + " ]");
+                }
+            }
+            auto gepAtS = [&](const std::string& at) {
+                const std::string gp = em_.fresh();
+                em_.line(gp + " = getelementptr inbounds [65536 x i8], ptr @.rp.outbuf, i64 0, i64 " + at);
+                return gp;
+            };
+            em_.line("store i8 45, ptr " + gepAtS(base));
+            const std::string dpos = em_.fresh();
+            em_.line(dpos + " = add nsw i64 " + base + ", " + signVal);
+            const std::string tw = (storeTy == "i64") ? word : em_.fresh();
+            if (tw != word) em_.line(tw + " = trunc i64 " + word + " to " + storeTy);
+            em_.line("store " + storeTy + " " + tw + ", ptr " + gepAtS(dpos) + ", align 1");
+            if (withNewline) {
+                const std::string posN = em_.fresh();
+                em_.line(posN + " = add nsw i64 " + dpos + ", " + lenNum);
+                em_.line("store i8 10, ptr " + gepAtS(posN));
+            }
+            const std::string newCur = em_.fresh();
+            em_.line(newCur + " = add nsw i64 " + base + ", " + lenTot);
+            if (symFastS) {
+                em_.br(Lexit);  // 守卫内终止（同 emitDecimalSmall 登记口径）：出口块唯一前驱即本块
+                em_.outSymGuard = false;
+                em_.outSymCommit(newCur, symBestS, symWorstS);
+                em_.outSymDom = {Lexit};
+                return;
+            }
+            em_.line("store i64 " + newCur + ", ptr @.rp.outcur, align 8");
+            em_.br(Lexit);
+        }
 
     }  // namespace detail
 }  // namespace rp::cli

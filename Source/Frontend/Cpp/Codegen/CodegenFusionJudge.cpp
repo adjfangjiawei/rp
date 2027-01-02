@@ -17,7 +17,7 @@ namespace rp::cli {
 
         int PrintEmitter::printFusionRunSteps(const std::function<bool(int, FusionAct&)>& stepAt, int begin) {
             // 连续 print 融合准入（步骤序列抽象：stepAt(p, act) 取序列第 p 步，语句序与顶层事件序共用本判定）：
-            // 自 begin 起的步骤串中，print payload 全为小整数直打（名转发 modBound / random 字面量界）或静态文本
+            // 自 begin 起的步骤串中，print payload 全为小整数直打（名转发 modBound / random 字面量界 / 有符号窄界 absBound 与区间 overlay）或静态文本
             //（字面量串 / 转发字面量串（已知文本直发同口径）/ 转发整数字面量），payload 之间的简单赋值
             //（ExprStmt 赋值 / VarDeclStmt / 顶层 VarStmt 事件）只更新 overlay 转发态后继续成段（发射期按原序
             // 原样发出，见 emitPrintFusionSteps）；至少各含一个小整数段与一个文本段、最坏总长（含 +8 过冲余量）
@@ -26,8 +26,63 @@ namespace rp::cli {
             // 预演 overlay 至 begin 处再正式判定；回溯途中遇任何非简单前步即止。
             if (begin < 0) return 0;
             KindsEmitter(em_).computeKinds();
-            struct FusionOv { int kind = 3; long long bound = 0; std::string bytes; };  // 0=小整数界 1=字符串文本 2=整数字面量文本 3=未知
+            struct FusionOv { int kind = 3; long long bound = 0; std::string bytes; };  // 0=小整数界 1=字符串文本 2=整数字面量文本 3=未知 4=有符号小整数界（bound=absBound）
             std::unordered_map<std::string, FusionOv> overlay;
+            // 区间求值（有符号窄界 overlay 用）：整数字面量/random 界/overlay 名/加减乘/取负，界域 |v|<=100000000；
+            // 任一环节越界或不可解即未知（保守拒绝，与 rhsOv 既有准入叠加、不放松）
+            const std::function<bool(int, int, long long&, long long&)> evalIv =
+                [&](int ei, int depth, long long& lo, long long& hi) -> bool {
+                if (ei < 0 || ei >= (int)em_.pf->exprs.size() || depth > 32) return false;
+                const Expr& e = em_.pf->exprs[(size_t)ei];
+                if (e.kind == ExprKind::Literal && e.basicKind == BasicKind::Int) {
+                    long long v = 0;
+                    if (!em_.constIntOf(ei, v)) return false;
+                    lo = hi = v;
+                    return true;
+                }
+                if (e.kind == ExprKind::Call && !e.parts.empty() && e.parts.back() == "random" &&
+                    e.args.size() == 1 && e.args[0] >= 0 && e.args[0] < (int)em_.pf->exprs.size()) {
+                    long long bv = 0;
+                    if (!em_.constIntOf(e.args[0], bv) || bv < 1 || bv > 100000000) return false;
+                    lo = 0; hi = bv - 1;
+                    return true;
+                }
+                if (e.kind == ExprKind::Name) {
+                    const std::string p2 = ValueEmitter(em_).addrOfName(e);
+                    if (!p2.empty() && p2[0] == '@') {
+                        const auto it = overlay.find(em_.stripCopySuffix(p2.substr(1)));
+                        if (it != overlay.end()) {
+                            const FusionOv& ov = it->second;
+                            if (ov.kind == 0) { lo = 0; hi = ov.bound - 1; return hi >= 0; }
+                            if (ov.kind == 4) { lo = -ov.bound; hi = ov.bound; return ov.bound >= 1; }
+                        }
+                    }
+                    return false;
+                }
+                if (e.kind == ExprKind::Unary && e.op == (uint8_t)UnOp::Neg) {
+                    long long alo = 0, ahi = 0;
+                    if (!evalIv(e.a, depth + 1, alo, ahi)) return false;
+                    lo = -ahi; hi = -alo;
+                    return true;
+                }
+                if (e.kind == ExprKind::Binary && (e.op == (uint8_t)BinOp::Add || e.op == (uint8_t)BinOp::Sub || e.op == (uint8_t)BinOp::Mul)) {
+                    long long alo = 0, ahi = 0, blo = 0, bhi = 0;
+                    if (!evalIv(e.a, depth + 1, alo, ahi) || !evalIv(e.b, depth + 1, blo, bhi)) return false;
+                    const BinOp bop = (BinOp)e.op;
+                    __int128 rlo = 0, rhi = 0;
+                    if (bop == BinOp::Add) { rlo = (__int128)alo + blo; rhi = (__int128)ahi + bhi; }
+                    else if (bop == BinOp::Sub) { rlo = (__int128)alo - bhi; rhi = (__int128)ahi - blo; }
+                    else {
+                        const __int128 ps[4] = {(__int128)alo * blo, (__int128)alo * bhi, (__int128)ahi * blo, (__int128)ahi * bhi};
+                        rlo = rhi = ps[0];
+                        for (const __int128 pv : ps) { if (pv < rlo) rlo = pv; if (pv > rhi) rhi = pv; }
+                    }
+                    if (rlo < -100000000 || rhi > 100000000) return false;
+                    lo = (long long)rlo; hi = (long long)rhi;
+                    return true;
+                }
+                return false;
+            };
             const auto rhsOv = [&](int ei) -> FusionOv {
                 FusionOv bad;
                 if (ei < 0 || ei >= (int)em_.pf->exprs.size()) return bad;
@@ -47,6 +102,14 @@ namespace rp::cli {
                         if (it != overlay.end()) return it->second;
                     }
                     return bad;
+                }
+                {   // 有符号窄界区间（random±常量等复合表达式）：非负归既有 kind0、跨零归 kind4（bound=absBound）
+                    long long lo = 0, hi = 0;
+                    if (evalIv(ei, 0, lo, hi) && lo >= -99999999 && hi <= 99999999) {
+                        if (lo >= 0) return {0, hi + 1, ""};
+                        const long long ab = (-lo > hi) ? -lo : hi;
+                        if (ab >= 1) return {4, ab, ""};
+                    }
                 }
                 return bad;
             };
@@ -172,6 +235,9 @@ namespace rp::cli {
                         if (ov.kind == 0) {
                             if (parseTypeName(em_.singleTypeOf(s.expr)).kind != TKind::Int) break;
                             add = tierDigitsOfBound(ov.bound) + 1;
+                        } else if (ov.kind == 4) {
+                            if (parseTypeName(em_.singleTypeOf(s.expr)).kind != TKind::Int) break;
+                            add = tierDigitsOfBound(ov.bound + 1) + 2;  // 绝对值位数档 + 负号 + 换行
                         } else if (ov.kind == 1) {
                             if (em_.singleTypeOf(s.expr) != "string") break;
                             isText = true;
@@ -189,6 +255,10 @@ namespace rp::cli {
                             (fv.ty == "i32" || fv.ty == "i64") && !fv.v.empty() &&
                             fv.modBound >= 1 && fv.modBound <= 100000000) {
                             add = tierDigitsOfBound(fv.modBound) + 1;
+                        } else if (parseTypeName(em_.singleTypeOf(s.expr)).kind == TKind::Int &&
+                                   (fv.ty == "i32" || fv.ty == "i64") && !fv.v.empty() && fv.v[0] == '%' &&
+                                   fv.absBound >= 1 && fv.absBound <= 99999999) {
+                            add = tierDigitsOfBound(fv.absBound + 1) + 2;  // 有符号窄界：绝对值位数档 + 负号 + 换行
                         } else if (em_.singleTypeOf(s.expr) == "string" && fv.ty == "%rp.Str" &&
                                    fv.litTextKnown && fv.lenVal == std::to_string(fv.litText.size())) {
                             isText = true;
@@ -297,6 +367,22 @@ namespace rp::cli {
                         parseTypeName(em_.singleTypeOf(s.expr)).kind == TKind::Int) {
                         computeSmallDecimal(fv.v, fv.ty, fv.modBound, it.word, it.lenNum, it.storeTy);
                     it.worstDigits = exactDigitsOfBound(fv.modBound);
+                        classified = true;
+                    } else if ((fv.ty == "i32" || fv.ty == "i64") && !fv.v.empty() && fv.v[0] == '%' &&
+                               fv.absBound >= 1 && fv.absBound <= 99999999 &&
+                               parseTypeName(em_.singleTypeOf(s.expr)).kind == TKind::Int) {
+                        // 有符号窄界：绝对值拆位（computeSmallDecimal 同口径）+ 负号覆盖位（送货期按 signVal 偏移）
+                        std::string ivv = fv.v;
+                        if (fv.ty == "i32") { ivv = em_.fresh(); em_.line(ivv + " = zext i32 " + fv.v + " to i64"); }
+                        const std::string nv0 = em_.fresh(), isn = em_.fresh(), av0 = em_.fresh(), sgn = em_.fresh();
+                        em_.line(nv0 + " = sub nsw i64 0, " + ivv);
+                        em_.line(isn + " = icmp slt i64 " + ivv + ", 0");
+                        em_.line(av0 + " = select i1 " + isn + ", i64 " + nv0 + ", i64 " + ivv);
+                        em_.line(sgn + " = zext i1 " + isn + " to i64");
+                        computeSmallDecimal(av0, "i64", fv.absBound + 1, it.word, it.lenNum, it.storeTy);
+                        it.worstDigits = exactDigitsOfBound(fv.absBound + 1);
+                        it.isSigned = true;
+                        it.signVal = sgn;
                         classified = true;
                     } else if (fv.litTextKnown && fv.lenVal == std::to_string(fv.litText.size())) {
                         it.isText = true;

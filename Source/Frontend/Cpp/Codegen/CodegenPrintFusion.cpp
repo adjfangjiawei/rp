@@ -66,7 +66,7 @@ namespace rp::cli {
                 if (em_.outStackCap > 0 && entryStaticVal == 0 && em_.curEnc < 0 && em_.outPending.empty() && em_.outPendingUnknown.empty()) {
                     long long worstLen = 0;
                     for (const auto& it : items)
-                        worstLen += it.isText ? (long long)it.bytes.size() : (it.worstDigits + 1);
+                        worstLen += it.isText ? (long long)it.bytes.size() : (it.worstDigits + (it.isSigned ? 2 : 1));
                     if (worstLen <= em_.outStackCap) {
                         long long cap = (worstLen + 4 + 15) / 16 * 16;  // 最坏总长后至少留 4B 余量再上取 16；具体过冲仍由 slackAfter 与融合 totW 按本 cap 复核，不足即窄写/不融合
                         if (cap < 16) cap = 16;
@@ -89,7 +89,13 @@ namespace rp::cli {
                 for (const auto& it : items) {
                     if (it.isText) continue;
                     const std::string one0 = em_.fresh(), tot2 = em_.fresh();
-                    em_.line(one0 + " = add nsw i64 " + it.lenNum + ", 1");
+                    if (it.isSigned) {
+                        const std::string osum = em_.fresh();
+                        em_.line(osum + " = add nsw i64 " + it.lenNum + ", " + it.signVal);
+                        em_.line(one0 + " = add nsw i64 " + osum + ", 1");
+                    } else {
+                        em_.line(one0 + " = add nsw i64 " + it.lenNum + ", 1");
+                    }
                     em_.line(tot2 + " = add nsw i64 " + total + ", " + one0);
                     total = tot2;
                 }
@@ -149,6 +155,20 @@ namespace rp::cli {
                     OutEmitter(em_).emitOutImmStores(it.bytes, pos, bufPtr, bufTy, slackAfter);
                     pos = addPos(pos, std::to_string(it.bytes.size()));
                     worstSoFar += (long long)it.bytes.size();
+                } else if (it.isSigned) {
+                    // 有符号小整数送货：负号字节先落位、数字包按 isNeg 偏移直存覆盖之（正数时偏移 0 正好覆写负号位）。
+                    // 容量证明：动态模式由全段总量链（含本项 len+sign+1）+8B 守卫覆盖定宽存储过冲；静态/栈模式由
+                    // printFusionRunSteps 最坏长（含负号位、起始 +8 过冲余量）证明——与 worstSoFar 同步推进。
+                    em_.line("store i8 45, ptr " + gepAtF(pos));
+                    const std::string dpos = addPos(pos, it.signVal);
+                    const std::string tw = (it.storeTy == "i64") ? it.word : em_.fresh();
+                    if (tw != it.word) em_.line(tw + " = trunc i64 " + it.word + " to " + it.storeTy);
+                    em_.line("store " + it.storeTy + " " + tw + ", ptr " + gepAtF(dpos) + ", align 1");
+                    em_.line("store i8 10, ptr " + gepAtF(addPos(dpos, it.lenNum)));
+                    const std::string oneS = em_.fresh();
+                    em_.line(oneS + " = add nsw i64 " + it.lenNum + ", " + it.signVal);
+                    pos = addPos(addPos(dpos, oneS), "1");
+                    worstSoFar += it.worstDigits + 2;
                 } else {
                     // 换行+后随文本融合：本项换行与下一文本项拼成后缀常量，左移 len*8 后与数字包 OR，
                     // 一次拆宽存储（i64+i32/i64）同时落数字/换行/后随文本，消掉单独的 store i8 10 与文本段存储。

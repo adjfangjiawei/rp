@@ -252,6 +252,17 @@ namespace rp::cli {
                         if (op == BinOp::Mod) rtv.modBound = kK;
                         else if (lt.modBound > 0) rtv.modBound = lt.modBound;
                     }
+                    // absBound 传播：|取余| < |除数| 且 <= |左值|；|整除| <= |左值|（非零整数除数）
+                    if (em_.constIntOf(e.b, kK) && kK != 0 && kK >= -100000000 && kK <= 100000000) {
+                        const long long kc = kK < 0 ? -kK : kK;
+                        if (op == BinOp::Mod) {
+                            long long cand = kc - 1;
+                            if (lt.absBound > 0 && lt.absBound < cand) cand = lt.absBound;
+                            rtv.absBound = cand;
+                        } else {
+                            rtv.absBound = lt.absBound;
+                        }
+                    }
                     return rtv;
                 } else {
                     // 加/减/乘按操作数自身类型直算（规范：运算两侧必须同类型）。
@@ -263,7 +274,15 @@ namespace rp::cli {
                     const std::string av = castIntTo(lt.v, lt.ty, wty), bv = castIntTo(rt2.v, rt2.ty, wty);
                     res = em_.fresh();
                     em_.line(res + " = " + std::string(iop) + " " + wty + " " + av + ", " + bv);
-                    return makeNativeT(rinfo, res);
+                    { TVal r = makeNativeT(rinfo, res);
+                      // absBound 对称传播（加/减取两界和、乘取两界积；超限或任一侧未知即未知，0=未知）
+                      if (lt.absBound > 0 && rt2.absBound > 0) {
+                          const __int128 cand = (op == BinOp::Mul)
+                              ? (__int128)lt.absBound * rt2.absBound
+                              : (__int128)lt.absBound + rt2.absBound;
+                          if (cand <= 99999999) r.absBound = (long long)cand;
+                      }
+                      return r; }
                 }
                 TVal pres = makeNativeT(rinfo, castIntTo(res, "i128", rty));
                 if (shiftConst) writebackT(e, pres);

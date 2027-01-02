@@ -266,6 +266,12 @@ namespace rp::cli {
                         em_.block(LdoneP2);
                         return true;
                     }
+                    if (fwdNativeInt && fwdIt->second.absBound >= 1 && fwdIt->second.absBound <= 99999999) {
+                        const std::string LdonePS = em_.freshLabel();
+                        emitDecimalSmallSigned(fwdIt->second.v, fwdIt->second.ty, fwdIt->second.absBound, LdonePS, true);  // 有符号窄界直打
+                        em_.block(LdonePS);
+                        return true;
+                    }
                     if (cellInt &&
                         !em_.constCellBySym.count(ikey) && (!em_.ssaForwardBySym.count(ikey) || fwdNativeInt)) { // 格须实际存在（常量已消除名不进此路）
                         if (fwdNativeInt) { iv = fwdIt->second.v; ivTy = fwdIt->second.ty; }
@@ -280,6 +286,13 @@ namespace rp::cli {
                         const std::string LdoneP3 = em_.freshLabel();
                         emitDecimalSmall(tvv.v, tvv.ty, tvv.modBound, LdoneP3, true);  // 界归约小整数直打（random/取模结果）
                         em_.block(LdoneP3);
+                        return true;
+                    }
+                    if ((tvv.ty == "i32" || tvv.ty == "i64") && !tvv.v.empty() &&
+                        tvv.absBound >= 1 && tvv.absBound <= 99999999) {
+                        const std::string LdoneP3S = em_.freshLabel();
+                        emitDecimalSmallSigned(tvv.v, tvv.ty, tvv.absBound, LdoneP3S, true);  // 有符号窄界直打（表达式值）
+                        em_.block(LdoneP3S);
                         return true;
                     }
                     if ((tvv.ty == "i32" || tvv.ty == "i64") && !tvv.v.empty()) { iv = tvv.v; ivTy = tvv.ty; }
