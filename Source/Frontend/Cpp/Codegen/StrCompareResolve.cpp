@@ -1,3 +1,4 @@
+#include "ValueEmitter.h"
 // 编译期已知文本解析（StrCompareEmitter 解析组）：变量/重复基底的已知文本回溯、
 // ord 常量与 RepFacts；附字面量池修剪（pruneDeadLitPools，原在 StrCompare.cpp）。
 // 比较发射组在 StrCompare.cpp，共享助手在 StrCompareInternal.h。
@@ -165,7 +166,7 @@ namespace rp::cli {
                     // (注解 repFactor 在变量基底形态下有双倍计算的历史口径, 只作兜底)
                     long long total = -1;
                     long long cnt = 0;
-                    if (em_.constIntOfExpr(e.b, cnt)) {
+                    if (ValueEmitter(em_).constIntOfExpr(e.b, cnt)) {
                         total = (long long)base.size() * (cnt < 0 ? 0 : cnt + 1);
                     } else if (e.strLen >= 0) {
                         total = e.strLen;

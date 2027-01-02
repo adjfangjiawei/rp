@@ -1,5 +1,6 @@
 // Emitter 方法定义：强类型落格族（storeTyped 家族：inline 文本/UnionCompact/Tagged/Str）。
 #include "CodegenEmitter.h"
+#include "ValueEmitter.h"
 #include "StoreEmitter.h"
 #include "LiteralSource.h"
 
@@ -88,7 +89,7 @@ namespace rp::cli {
             }
             if (target.kind == CellKind::UnionCompact) return storeUnionCompact(ptr, val, target, valExpr, borrow);
             if (target.kind == CellKind::Tagged) return storeTagged(ptr, val, target, valExpr);
-            TVal sv = em_.convertNativeToInfo(val, target);
+            TVal sv = ValueEmitter(em_).convertNativeToInfo(val, target);
             if (target.kind == CellKind::Bytes && target.inlineLen >= 0) return storeBytesInline(ptr, sv, val, target, valExpr);
             if (target.kind == CellKind::Str) {
                 LiteralSourceEmitter(em_).noteStoreTypedStr(ptr, val, valExpr);  // 字面量来源登记（写入前，三片/物化写另有清除点）
@@ -98,7 +99,7 @@ namespace rp::cli {
                 if (borrow) {
                     const std::string nt = em_.fresh();
                     em_.line(nt + " = insertvalue %rp.Bytes " + sv.v + ", i64 0, 3");
-                    TVal nv = em_.makeNativeT(target, nt, 0);
+                    TVal nv = ValueEmitter(em_).makeNativeT(target, nt, 0);
                     em_.line("store %rp.Bytes " + nv.v + ", ptr " + ptr);
                     return nv;
                 }
@@ -181,7 +182,7 @@ namespace rp::cli {
                 std::string text;
                 std::string alen;
                 TVal rv; rv.kind = CellKind::Str; rv.typeName = "string"; rv.ty = "%rp.Str"; rv.aux = 2;
-                if (valExpr >= 0 && em_.constStringOfExpr(valExpr, text) && (long long)text.size() <= payload) {
+                if (valExpr >= 0 && ValueEmitter(em_).constStringOfExpr(valExpr, text) && (long long)text.size() <= payload) {
                     std::string padded = text;
                     if ((long long)padded.size() < payload) padded.append((size_t)(payload - (long long)padded.size()), '\0');
                     em_.line("store " + llvmBytesConstant(padded) + ", ptr " + ptr);
@@ -189,7 +190,7 @@ namespace rp::cli {
                     em_.setCellLen(ptr, alen, -1);
                     em_.setCellStrLen(ptr, alen, -1);
                 } else {
-                    std::string sp = em_.extractField("%rp.Str", val.v, 0);
+                    std::string sp = ValueEmitter(em_).extractField("%rp.Str", val.v, 0);
                     alen = val.lenVal;
                     if (alen.empty() && valExpr >= 0) {
                         const long long L0 = em_.exprStrLen(valExpr);
@@ -262,7 +263,7 @@ namespace rp::cli {
                 return val;
             }
             if (val.kind == CellKind::I64 || val.kind == CellKind::I32 || val.kind == CellKind::I128) {
-                const std::string x = em_.castIntTo(val.v, val.ty, "i64");
+                const std::string x = ValueEmitter(em_).castIntTo(val.v, val.ty, "i64");
                 em_.line("store i64 " + x + ", ptr " + ptr);
                 em_.line("store i8 3, ptr " + tagp);
                 em_.cellProv.erase(ptr);
@@ -277,7 +278,7 @@ namespace rp::cli {
         TVal StoreEmitter::storeTagged(const std::string& ptr, const TVal& val, const CellInfo& target, int valExpr) {
             em_.cellLen.erase(ptr);
             std::string text;
-            if (valExpr >= 0 && em_.constStringOfExpr(valExpr, text)) {
+            if (valExpr >= 0 && ValueEmitter(em_).constStringOfExpr(valExpr, text)) {
                 for (size_t i = 0; i < target.tagAlts.size(); ++i) {
                     if (target.tagAlts[i] == text) {
                         em_.line("store i8 " + std::to_string(i) + ", ptr " + ptr);
@@ -286,12 +287,12 @@ namespace rp::cli {
                         const std::string gp = em_.fresh();
                         em_.line(gp + " = getelementptr inbounds [" + std::to_string(text.size()) +
                              " x i8], ptr @" + sym + ", i64 0, i64 0");
-                        return em_.makeStrFromParts(gp, std::to_string(text.size()), 0);
+                        return ValueEmitter(em_).makeStrFromParts(gp, std::to_string(text.size()), 0);
                     }
                 }
             }
             if (val.kind == CellKind::Str) {
-                const std::string sp = em_.extractField("%rp.Str", val.v, 0);
+                const std::string sp = ValueEmitter(em_).extractField("%rp.Str", val.v, 0);
                 std::string tag = "0";
                 for (size_t i = 1; i < target.tagAlts.size(); ++i) {
                     const std::string sym = em_.litSymFor(em_.fileId, 't', 0, target.tagAlts[i], false);
@@ -321,12 +322,12 @@ namespace rp::cli {
                 }
                 em_.line("store i8 " + tag + ", ptr " + ptr);
                 em_.cellProv[ptr] = 0;
-                return em_.makeStrFromParts(sp, ln, 0);
+                return ValueEmitter(em_).makeStrFromParts(sp, ln, 0);
             }
             // none 等兜底：tag 0（首来源），与前端“全部赋值已知字面量”事实不冲突的退化写零路径。
             em_.line("store i8 0, ptr " + ptr);
             em_.cellProv[ptr] = 0;
-            return em_.makeStrFromParts("null", "0", 0);
+            return ValueEmitter(em_).makeStrFromParts("null", "0", 0);
         }
 
         // 字符串格写（storeTyped 的 Str 分支；sv 为已转目标形态的值）
@@ -352,10 +353,10 @@ namespace rp::cli {
                 }
                 std::string text;
                 std::string alen;
-                if (valExpr >= 0 && em_.constStringOfExpr(valExpr, text) && (long long)text.size() <= target.inlineLen) {
+                if (valExpr >= 0 && ValueEmitter(em_).constStringOfExpr(valExpr, text) && (long long)text.size() <= target.inlineLen) {
                     return storeInlineText(ptr, target, text);
                 } else {
-                    const std::string sp = em_.extractField("%rp.Str", sv.v, 0);
+                    const std::string sp = ValueEmitter(em_).extractField("%rp.Str", sv.v, 0);
                     alen = sv.lenVal;
                     { long long cl0 = -1;
                       if (!alen.empty() && !em_.parseConstLen(alen, cl0)) {
@@ -404,7 +405,7 @@ namespace rp::cli {
             // 长度走编译期（sv.lenVal；空时用表达式注解补齐），所有权走格事实 cellProv：
             // aux=2 自有存储拷贝（无 companion 时转堆副本兜底）、aux=1/0 直接存（堆增引用、 非 * 开头变量永远不能持有堆存储。
             // 静态借用），aux=-1/3 按格事实/运行时 kind 字段分派（源格恒已知时编译期定案）。
-            const std::string p = em_.extractField("%rp.Str", sv.v, 0);
+            const std::string p = ValueEmitter(em_).extractField("%rp.Str", sv.v, 0);
             std::string len = sv.lenVal;
             if (len.empty() && valExpr >= 0) {
                 const long long L = em_.exprStrLen(valExpr);
@@ -493,7 +494,7 @@ namespace rp::cli {
             em_.line("store %rp.Str " + res + ", ptr " + ptr);
             em_.cellProv.erase(ptr);
             em_.setCellLen(ptr, len, valExpr);
-            TVal rv = em_.makeNativeT(target, res, resAux);
+            TVal rv = ValueEmitter(em_).makeNativeT(target, res, resAux);
             rv.lenVal = len;
             return rv;
         }

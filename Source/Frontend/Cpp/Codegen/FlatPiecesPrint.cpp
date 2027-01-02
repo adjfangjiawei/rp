@@ -1,3 +1,4 @@
+#include "ValueEmitter.h"
 #include "PrintEmitter.h"
 #include "FlatPieces.h"
 #include "StrCompare.h"
@@ -77,7 +78,7 @@ namespace rp::cli {
                 const Expr& baseE = em_.pf->exprs[(size_t)e.a];
                 if (baseE.kind != ExprKind::Name || baseE.parts.size() != 1) { Emitter::dynGone<void>("slowpath-flat-print-baseform"); return false; }  // 慢路径桩：重复打印基底非单名走通用打印路径
                 long long cnt = 0;
-                if (!em_.constIntOfExpr(e.b, cnt) || cnt < 0 || cnt + 1 > kArrowPrintCopiesMax) { Emitter::dynGone<void>("slowpath-flat-print-copies"); return false; }  // 慢路径桩：print 根 ↑ 份数非常量/超上限，回落旧打印路径
+                if (!ValueEmitter(em_).constIntOfExpr(e.b, cnt) || cnt < 0 || cnt + 1 > kArrowPrintCopiesMax) { Emitter::dynGone<void>("slowpath-flat-print-copies"); return false; }  // 慢路径桩：print 根 ↑ 份数非常量/超上限，回落旧打印路径
                 const std::string key = cellKeyOf(baseE);
                 FlatEntry* en = entryOf(key);
                 if (!en) { Emitter::dynGone<void>("slowpath-flat-print-noentry"); return false; }  // 慢路径桩：重复打印基底无跟踪条目走通用打印路径
@@ -98,7 +99,7 @@ namespace rp::cli {
             en = entryOf(key);
             if (!en) return false;
             if (en->bufPtr.empty()) { Emitter::dynGone<void>("slowpath-flat-value-nobuf"); return false; }  // 慢路径桩：已有条目无缓冲走旧通道读格
-            out = em_.makeStrFromParts(en->bufPtr, en->totalOp, 2);  // 栈自有缓冲（aux=2；禁上堆） 非 * 开头变量永远不能持有堆存储。
+            out = ValueEmitter(em_).makeStrFromParts(en->bufPtr, en->totalOp, 2);  // 栈自有缓冲（aux=2；禁上堆） 非 * 开头变量永远不能持有堆存储。
             out.lenVal = en->totalOp;
             out.repBase = -1;
             out.repTotal.clear();

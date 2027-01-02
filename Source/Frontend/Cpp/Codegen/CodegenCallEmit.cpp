@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "ValueEmitter.h"
 #include "CallEmitter.h"
 #include "StoreEmitter.h"
 #include "StrCompare.h"
@@ -15,8 +16,8 @@ namespace rp::cli {
                 std::string sym;
                 if (e.basicKind == BasicKind::String || e.basicKind == BasicKind::Bytes)
                     sym = em_.litSymFor(em_.fileId, 'e', eidx, e.textValue, e.basicKind == BasicKind::Bytes);
-                for (const int ai : e.args) (void)em_.emitValueT(ai);
-                return em_.makeLiteralT(e.basicKind, e.intText, e.floatValue, e.boolValue, e.textValue, sym, e.basicType);
+                for (const int ai : e.args) (void)ValueEmitter(em_).emitValueT(ai);
+                return ValueEmitter(em_).makeLiteralT(e.basicKind, e.intText, e.floatValue, e.boolValue, e.textValue, sym, e.basicType);
             }
             const std::string last = e.parts.empty() ? std::string() : e.parts.back();
             const bool single = e.parts.size() == 1;
@@ -27,10 +28,10 @@ namespace rp::cli {
                 return emitBuiltinCallT(e, last);
             // 尾位置自递归（TCO）：优先于参数代入内联——自内联一层只挡回边、无收益（纯标量帧槽，无堆存储参与）
             if (outPtrs == nullptr && eidx >= 0 && eidx == em_.tailCallRootExpr && tryEmitTcoRestart(e, eidx))
-                return em_.makeNoneT();
+                return ValueEmitter(em_).makeNoneT();
             // 参数代入内联：结果为 none 的语句位调用走代入发射（其余回退普通调用）
             if (outPtrs == nullptr && em_.singleTypeOf(eidx) == "none" && tryEmitInlineCall(e, eidx))
-                return em_.makeNoneT();
+                return ValueEmitter(em_).makeNoneT();
             em_.dynGone<void>("slowpath-ordinary-call");  // 慢路径桩：普通调用发射（内联/TCO 未达，含值上下文调用），命中即崩溃
             return emitUserCallT(e, eidx, outPtrs);
         }
@@ -63,7 +64,7 @@ namespace rp::cli {
             std::vector<std::pair<std::string, std::string>> vals9;
             for (int i = 0; i < np; ++i) {
                 const CellInfo ii9 = em_.sigInfoOf(sigKey, false, i);
-                TVal cv9 = em_.convertNativeToInfo(paramArgT[(size_t)i], ii9);
+                TVal cv9 = ValueEmitter(em_).convertNativeToInfo(paramArgT[(size_t)i], ii9);
                 vals9.emplace_back(em_.tyForInfo(ii9), cv9.v);
             }
             // 回边事实 = 函数头快照（新帧语义的编译期镜像）：长度/省/标签寄存器/元组事实复位；
@@ -91,13 +92,13 @@ namespace rp::cli {
         // 转换调用（int/float/str/hex-*/binary-*/base-*）：原生快路径或带类型戳的运行时转换
         TVal CallEmitter::emitConversionCallT(const Expr& e, const std::string& canon) {
             std::vector<TVal> av2;
-            for (const int ai : e.args) av2.push_back(em_.emitValueT(ai));
-            TVal v = av2.empty() ? em_.makeNoneT() : av2[0];
+            for (const int ai : e.args) av2.push_back(ValueEmitter(em_).emitValueT(ai));
+            TVal v = av2.empty() ? ValueEmitter(em_).makeNoneT() : av2[0];
             const CellInfo tinfo = em_.infoForType(canon);
             if (tinfo.native() && em_.isPlainNativeType(normalizeTypeName(canon)) && !v.isDyn()) {
                 const TKind vc = parseTypeName(v.typeName).kind;
                 if (vc == TKind::Int || vc == TKind::Float || vc == TKind::Bool || vc == TKind::None)
-                    return em_.convertNativeToInfo(v, tinfo);
+                    return ValueEmitter(em_).convertNativeToInfo(v, tinfo);
             }
             const long long ccode = typeCodeOf(canon);
             const auto stampCode = [&](const std::string& r) -> std::string {
@@ -126,15 +127,15 @@ namespace rp::cli {
                     StrCompareEmitter strCmp(em_);
                     std::string ot;
                     if (strCmp.knownTextOf(e.args[0], ot) && ot.size() == 1 && (unsigned char)ot[0] < 128)
-                        return em_.makeLiteralT(BasicKind::Int, std::to_string((unsigned char)ot[0]), 0.0, false, "", "", "int-64");
+                        return ValueEmitter(em_).makeLiteralT(BasicKind::Int, std::to_string((unsigned char)ot[0]), 0.0, false, "", "", "int-64");
                 }
                 const Expr& ae = em_.pf->exprs[(size_t)e.args[0]];
                 if (ae.kind == ExprKind::Index && ae.a >= 0 && ae.b >= 0 && em_.isStringTypeSet(ae.a) && em_.isInt64TypeSet(ae.b)) {
-                    TVal bv = em_.emitValueT(ae.a);
-                    TVal iv = em_.emitValueT(ae.b);
+                    TVal bv = ValueEmitter(em_).emitValueT(ae.a);
+                    TVal iv = ValueEmitter(em_).emitValueT(ae.b);
                     std::string pa, la2, ka;
-                    const std::string iraw = em_.int64OfT(iv, ae.b);
-                    if (!iraw.empty() && em_.strFieldsOf(bv, ae.a, pa, la2, ka)) {
+                    const std::string iraw = ValueEmitter(em_).int64OfT(iv, ae.b);
+                    if (!iraw.empty() && ValueEmitter(em_).strFieldsOf(bv, ae.a, pa, la2, ka)) {
                         const std::string ep = em_.fresh(), byte = em_.fresh(), bz = em_.fresh(), lt = em_.fresh();
                         em_.line(ep + " = getelementptr inbounds i8, ptr " + pa + ", i64 " + iraw);
                         em_.line(byte + " = load i8, ptr " + ep);
@@ -157,38 +158,38 @@ namespace rp::cli {
                         em_.block(Ljoin);
                         const std::string res = em_.fresh();
                         em_.line(res + " = phi i64 [ " + bz + ", %" + predF + " ], [ " + rlo + ", %" + predS + " ]");
-                        return em_.makeNativeT(em_.infoForType("int-64"), res);
+                        return ValueEmitter(em_).makeNativeT(em_.infoForType("int-64"), res);
                     }
-                    return em_.fromDynToInfo(em_.dynGone<TVal>("makeDynT"), em_.infoForType("int-64"));
+                    return ValueEmitter(em_).fromDynToInfo(em_.dynGone<TVal>("makeDynT"), em_.infoForType("int-64"));
                 }
             }
             std::vector<TVal> av;
-            for (const int ai : e.args) av.push_back(em_.emitValueT(ai));
+            for (const int ai : e.args) av.push_back(ValueEmitter(em_).emitValueT(ai));
             const auto A = [&](size_t i) -> TVal {
-                return i < av.size() ? av[i] : em_.makeNoneT();
+                return i < av.size() ? av[i] : ValueEmitter(em_).makeNoneT();
             };
             const auto Adyn = [&](size_t i) -> std::string { return em_.dynGone<std::string>("packToDyn"); };
             const int ai0 = e.args.empty() ? -1 : e.args[0];
             if (last == "str") {
                 if (!A(0).isDyn() && A(0).kind == CellKind::Str) return A(0);
-                return em_.fromDynToInfo(em_.dynGone<TVal>("makeDynT"), em_.infoForType("string"));
+                return ValueEmitter(em_).fromDynToInfo(em_.dynGone<TVal>("makeDynT"), em_.infoForType("string"));
             }
             if (last == "type") return emitBuiltinTypeT(e, av, ai0);
             if (last == "len") return emitBuiltinLenT(e, av, ai0);
             if (last == "number") return em_.dynGone<TVal>("makeDynT");
             if (last == "bytes") {
                 if (!A(0).isDyn() && A(0).kind == CellKind::Bytes) return A(0);
-                return em_.fromDynToInfo(em_.dynGone<TVal>("makeDynT"), em_.infoForType("bytes"));
+                return ValueEmitter(em_).fromDynToInfo(em_.dynGone<TVal>("makeDynT"), em_.infoForType("bytes"));
             }
             if (last == "bool") {
-                const std::string c = em_.truthyT(A(0), ai0);
-                if (!c.empty()) return em_.makeBoolT(c);
+                const std::string c = ValueEmitter(em_).truthyT(A(0), ai0);
+                if (!c.empty()) return ValueEmitter(em_).makeBoolT(c);
                 return em_.dynGone<TVal>("makeDynT");
             }
-            if (last == "chr") return em_.fromDynToInfo(em_.dynGone<TVal>("makeDynT"), em_.infoForType("string"));
+            if (last == "chr") return ValueEmitter(em_).fromDynToInfo(em_.dynGone<TVal>("makeDynT"), em_.infoForType("string"));
             if (last == "ord") return emitBuiltinOrdT(e, av, ai0);
-            if (last == "hex") return em_.fromDynToInfo(em_.dynGone<TVal>("makeDynT"), em_.infoForType("string"));
-            if (last == "bin") return em_.fromDynToInfo(em_.dynGone<TVal>("makeDynT"), em_.infoForType("string"));
+            if (last == "hex") return ValueEmitter(em_).fromDynToInfo(em_.dynGone<TVal>("makeDynT"), em_.infoForType("string"));
+            if (last == "bin") return ValueEmitter(em_).fromDynToInfo(em_.dynGone<TVal>("makeDynT"), em_.infoForType("string"));
             if (last == "frombase") return emitBuiltinFromBaseT(e, av, ai0);
             if (last == "tobase") return emitBuiltinToBaseT(e, av, ai0);
             if (last == "random") return emitBuiltinRandomT(e, av, ai0);
@@ -196,9 +197,9 @@ namespace rp::cli {
             if (last == "address") {
                 // 地址值原样返回；绑定穿透在变量绑定层完成（address(getaddress(目标)) 与目标同格）
                 if (!av.empty()) return A(0);
-                return em_.makeNoneT();
+                return ValueEmitter(em_).makeNoneT();
             }
-            return em_.makeNoneT();
+            return ValueEmitter(em_).makeNoneT();
         }
 
         // 用户函数调用：出参指针解析、实参绑定、原生 ABI/别名传参、返回值物化
@@ -212,7 +213,7 @@ namespace rp::cli {
         }
 
         TVal CallEmitter::funcArgValueT(const Expr& ae, const FuncParam& pm) {
-            if (pm.paramFuncConstFile >= 0) return em_.makeNoneT();  // 常量化参数：不进签名、不传操作数（被调体内调用已直达常量目标）
+            if (pm.paramFuncConstFile >= 0) return ValueEmitter(em_).makeNoneT();  // 常量化参数：不进签名、不传操作数（被调体内调用已直达常量目标）
             if (ae.funcRefFile >= 0) return funcPtrConstT(ae.funcRefFile, ae.funcRefFunc);
             if (ae.funcSlotStored) return em_.dynGone<TVal>("makeDynT");  // 来源槽存储形态：地址已在格内
             return funcPtrConstT(ae.funcSlotConstFile, ae.funcSlotConstFunc);
@@ -279,7 +280,7 @@ namespace rp::cli {
                 }
             }
             const std::string val = em_.dynGone<std::string>("loadFrom");
-            const std::string fp = em_.extractField(em_.dynGone<std::string>("extractField-dyn"), val, 4);
+            const std::string fp = ValueEmitter(em_).extractField(em_.dynGone<std::string>("extractField-dyn"), val, 4);
             std::string tys;
             for (int i = 0; i < np; ++i) {
                 if (i) tys += ", ";
@@ -296,8 +297,8 @@ namespace rp::cli {
             if (cs && cs->viaFuncStored) return emitViaFuncStoredCall(e, *cs, outPtrs);
             if (!cs || cs->targetFunc < 0 || cs->targetFile < 0) {
                 em_.dynGone<void>("slowpath-call-unresolved");  // 慢路径桩：调用目标未解析静默求值实参后丢弃，命中即崩溃
-                for (const int ai : e.args) (void)em_.emitValueT(ai);
-                return em_.makeNoneT();
+                for (const int ai : e.args) (void)ValueEmitter(em_).emitValueT(ai);
+                return ValueEmitter(em_).makeNoneT();
             }
             return emitDirectUserCall(e, eidx, outPtrs, *cs);
         }
@@ -310,7 +311,7 @@ namespace rp::cli {
             // 不可折叠再回退普通调用。诸门判定均在发射任何实参之前，试败无副作用
             if (outPtrs == nullptr && eidx >= 0 && cs->targetFile == em_.fileId && em_.singleTypeOf(eidx) == "none" &&
                 tryEmitInlineCallFor(e, eidx, csRef))
-                return em_.makeNoneT();
+                return ValueEmitter(em_).makeNoneT();
             const FunctionDecl& fn = functionAt(*em_.sys, cs->targetFile, cs->targetFunc);
             const std::string sym = em_.symOf(cs->targetFile, cs->targetFunc);
             em_.ensureFnDeclare(sym, fn);
@@ -327,7 +328,7 @@ namespace rp::cli {
             // 调用方打印读点据此流式（规范 3.15：快照随返回值在寄存器中传播）
             if (e.repRuntime && e.repCountParam >= 0 && e.repCountParam < np && argExprOfParam[(size_t)e.repCountParam] >= 0) {
                 const int cp9 = e.repCountParam;
-                const std::string cv9 = em_.int64OfT(paramArgT[(size_t)cp9], argExprOfParam[(size_t)cp9]);
+                const std::string cv9 = ValueEmitter(em_).int64OfT(paramArgT[(size_t)cp9], argExprOfParam[(size_t)cp9]);
                 if (!cv9.empty()) {
                     const std::string t1 = em_.fresh();
                     em_.line(t1 + " = add nsw i64 " + cv9 + ", 1");
@@ -347,18 +348,18 @@ namespace rp::cli {
         std::string CallEmitter::resolveUserOutPtr(int aidx, const CellInfo& oi, bool nativeAbi) {
             const Expr& ae = em_.pf->exprs[(size_t)aidx];
             if (ae.kind == ExprKind::Name || ae.kind == ExprKind::DotIndex) {
-                const std::string pp = em_.addrOfName(ae);
+                const std::string pp = ValueEmitter(em_).addrOfName(ae);
                 if (!pp.empty()) return pp;
             }
             if (nativeAbi && ae.kind == ExprKind::Index && ae.a >= 0 && ae.b >= 0) {
                 const Expr& base = em_.pf->exprs[(size_t)ae.a];
                 if (base.kind == ExprKind::Name || base.kind == ExprKind::DotIndex) {
-                    const std::string bp = em_.addrOfName(base);
+                    const std::string bp = ValueEmitter(em_).addrOfName(base);
                     if (!bp.empty()) {
                         CellInfo binfo = StoreEmitter(em_).infoForPtr(bp);
                         if (binfo.kind == CellKind::Tuple) {
-                            TVal it = em_.emitValueT(ae.b);
-                            const std::string iraw = em_.int64OfT(it, ae.b);
+                            TVal it = ValueEmitter(em_).emitValueT(ae.b);
+                            const std::string iraw = ValueEmitter(em_).int64OfT(it, ae.b);
                             if (!iraw.empty()) {
                                 const int n = (int)binfo.shape.elemTypes.size();
                                 const std::string adj = em_.fresh(), neg = em_.fresh(), nn = em_.fresh();
@@ -382,7 +383,7 @@ namespace rp::cli {
                 }
             }
             if (nativeAbi || oi.native()) {
-                TVal v = em_.emitValueT(aidx);
+                TVal v = ValueEmitter(em_).emitValueT(aidx);
                 const std::string tmp = em_.fresh();
                 const std::string ty = em_.tyForInfo(oi);
                 em_.line(tmp + " = alloca " + ty);
@@ -400,18 +401,18 @@ namespace rp::cli {
             const auto resolveOut = [&](int aidx, const CellInfo& oi) -> std::string {
                 const Expr& ae = em_.pf->exprs[(size_t)aidx];
                 if (ae.kind == ExprKind::Name || ae.kind == ExprKind::DotIndex) {
-                    const std::string pp = em_.addrOfName(ae);
+                    const std::string pp = ValueEmitter(em_).addrOfName(ae);
                     if (!pp.empty()) return pp;
                 }
                 if (nativeAbi && ae.kind == ExprKind::Index && ae.a >= 0 && ae.b >= 0) {
                     const Expr& base = em_.pf->exprs[(size_t)ae.a];
                     if (base.kind == ExprKind::Name || base.kind == ExprKind::DotIndex) {
-                        const std::string bp = em_.addrOfName(base);
+                        const std::string bp = ValueEmitter(em_).addrOfName(base);
                         if (!bp.empty()) {
                             CellInfo binfo = StoreEmitter(em_).infoForPtr(bp);
                             if (binfo.kind == CellKind::Tuple) {
-                                TVal it = em_.emitValueT(ae.b);
-                                const std::string iraw = em_.int64OfT(it, ae.b);
+                                TVal it = ValueEmitter(em_).emitValueT(ae.b);
+                                const std::string iraw = ValueEmitter(em_).int64OfT(it, ae.b);
                                 if (!iraw.empty()) {
                                     const int n = (int)binfo.shape.elemTypes.size();
                                     const std::string adj = em_.fresh(), neg = em_.fresh(), nn = em_.fresh();
@@ -435,7 +436,7 @@ namespace rp::cli {
                     }
                 }
                 if (nativeAbi || oi.native()) {
-                    TVal v = em_.emitValueT(aidx);
+                    TVal v = ValueEmitter(em_).emitValueT(aidx);
                     const std::string tmp = em_.fresh();
                     const std::string ty = em_.tyForInfo(oi);
                     em_.line(tmp + " = alloca " + ty);
@@ -455,14 +456,14 @@ namespace rp::cli {
                         const Expr& ae2 = em_.pf->exprs[(size_t)e.args[j]];
                         // 函数值实参：按目标参数形态传值（常量化参数传零值不存地址；存储形态传 tag+地址）
                         paramArgT[(size_t)pi] = ae2.funcValue ? funcArgValueT(ae2, fn.params[(size_t)pi])
-                                                             : em_.emitValueT(e.args[j]);
+                                                             : ValueEmitter(em_).emitValueT(e.args[j]);
                         hasArgT[(size_t)pi] = 1;
                         argExprOfParam[(size_t)pi] = e.args[j];
                     }
                 }
             }
             for (size_t j = 0; j < e.args.size(); ++j)
-                if (!argUsed[j]) (void)em_.emitValueT(e.args[j]);
+                if (!argUsed[j]) (void)ValueEmitter(em_).emitValueT(e.args[j]);
             for (int i = 0; i < np; ++i) {
                 const FuncParam& pm = fn.params[(size_t)i];
                 if (pm.output) {
@@ -491,7 +492,7 @@ namespace rp::cli {
                         paramArgT[(size_t)i] = nativeAbi ? emitForeignDefaultT(cs->targetFile, pm.defaultExpr)
                                                          : em_.dynGone<TVal>("makeDynT");
                     else
-                        paramArgT[(size_t)i] = em_.makeNoneT();
+                        paramArgT[(size_t)i] = ValueEmitter(em_).makeNoneT();
                     hasArgT[(size_t)i] = 1;
                 }
             }
@@ -509,8 +510,8 @@ namespace rp::cli {
                 const int aei2 = (pi2 >= 0 && pi2 < (int)argExprOfParam.size()) ? argExprOfParam[(size_t)pi2] : -1;
                 const auto itr2 = em_.repTotalRegByExpr.find(aei2);
                 if (itr2 != em_.repTotalRegByExpr.end()) return itr2->second;
-                if (aei2 >= 0 && !em_.snapPtrOf(aei2).empty())
-                    return em_.loadSnapVal(em_.addrOfName(em_.pf->exprs[(size_t)aei2]));
+                if (aei2 >= 0 && !ValueEmitter(em_).snapPtrOf(aei2).empty())
+                    return ValueEmitter(em_).loadSnapVal(ValueEmitter(em_).addrOfName(em_.pf->exprs[(size_t)aei2]));
                 if (at9.repBase < 0) return std::string("0");  // 本调用点实参非虚重复：快照载体无人消费（汇合读点已另行判定）
                 em_.dynGone<void>("rep-param-snap");
                 return std::string();
@@ -528,7 +529,7 @@ namespace rp::cli {
                     const int aei = argExprOfParam[(size_t)i];
                     if (aei >= 0 && aei < (int)em_.pf->exprs.size()) {
                         const Expr& ae = em_.pf->exprs[(size_t)aei];
-                        if (ae.kind == ExprKind::Name || ae.kind == ExprKind::DotIndex) pp = em_.addrOfName(ae);
+                        if (ae.kind == ExprKind::Name || ae.kind == ExprKind::DotIndex) pp = ValueEmitter(em_).addrOfName(ae);
                     }
                     // 物化参数（写参类）：别名指针只指向本调用的临时格（下方强制构造），
                     // 绝不直传实参格——被调帧写 t 只落临时格，副本语义与无条件写同理。
@@ -558,7 +559,7 @@ namespace rp::cli {
                 }
                 else if (nativeAbi) {
                     const CellInfo ii = em_.sigInfoOf(sigKey, false, i);
-                    TVal cv = em_.convertNativeToInfo(paramArgT[(size_t)i], ii);
+                    TVal cv = ValueEmitter(em_).convertNativeToInfo(paramArgT[(size_t)i], ii);
                     sig += em_.tyForInfo(ii) + " " + cv.v;
                 } else sig += em_.dynGone<std::string>("sig-arg-dyn") + em_.dynGone<std::string>("packToDyn");
             }
@@ -594,7 +595,7 @@ namespace rp::cli {
             for (size_t j = 0; j < e.args.size(); ++j) {
                 const Expr& ae = em_.pf->exprs[(size_t)e.args[j]];
                 if (ae.movedFrom) {
-                    const std::string pp = em_.addrOfName(ae);
+                    const std::string pp = ValueEmitter(em_).addrOfName(ae);
                     if (!pp.empty()) StoreEmitter(em_).storeTo(pp, em_.noneVal());
                 }
             }
@@ -607,7 +608,7 @@ namespace rp::cli {
                 em_.lastCallOutInfos.push_back(em_.sigInfoOf(sigKey, true, oi2));
             }
             if (outPtrs) *outPtrs = paramPtr;
-            if (outs.empty()) return em_.makeNoneT();
+            if (outs.empty()) return ValueEmitter(em_).makeNoneT();
             if (outs.size() == 1) {
                 const CellInfo oi = em_.sigInfoOf(sigKey, true, outs[0]);
                 if (oi.native()) return StoreEmitter(em_).loadTyped(paramPtr[(size_t)outs[0]], oi);
@@ -634,7 +635,7 @@ namespace rp::cli {
                         sh.llvmTy += sh.elemTys[i];
                     }
                     sh.llvmTy += " }";
-                    return em_.buildTupleT(elems, sh);
+                    return ValueEmitter(em_).buildTupleT(elems, sh);
                 }
             }
             {

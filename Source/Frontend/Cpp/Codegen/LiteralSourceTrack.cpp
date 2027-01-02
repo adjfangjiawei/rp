@@ -1,3 +1,4 @@
+#include "ValueEmitter.h"
 #include "StoreEmitter.h"
 // 字面量来源跟踪表维护（LiteralSourceEmitter）：写点登记、分支/循环汇合、头 phi 与物化。
 // 资格判定（Emitter::litEligible/litComputeEligible）在 LiteralSource.cpp。
@@ -14,9 +15,9 @@ namespace rp::cli {
             mp.erase(ptr);  // 本次写入先失效，登记成功才重新入表
             if (!em_.pf || valExpr < 0 || valExpr >= (int)em_.pf->exprs.size()) return;
             std::string text;
-            if (em_.constStringOfExpr(valExpr, text)) {
+            if (ValueEmitter(em_).constStringOfExpr(valExpr, text)) {
                 if (val.kind != CellKind::Str) return;
-                const std::string pp = em_.extractField("%rp.Str", val.v, 0);
+                const std::string pp = ValueEmitter(em_).extractField("%rp.Str", val.v, 0);
                 LiteralSourceState::Entry en;
                 en.ptr = pp;
                 en.len = (long long)text.size();
@@ -26,7 +27,7 @@ namespace rp::cli {
             }
             const Expr& ae = em_.pf->exprs[(size_t)valExpr];
             if (ae.kind == ExprKind::Name || ae.kind == ExprKind::DotIndex) {
-                const std::string src = em_.addrOfName(ae);
+                const std::string src = ValueEmitter(em_).addrOfName(ae);
                 const auto it = mp.find(src);
                 if (it != mp.end()) mp.emplace(ptr, it->second);  // 同内容拷贝：来源同指针有效
             }
@@ -171,7 +172,7 @@ namespace rp::cli {
                 else if (st.kind == StmtKind::DestructureStmt) {
                     for (const int tn : st.destructureNames) {
                         if (tn < 0 || tn >= (int)em_.pf->exprs.size()) { Emitter::dynGone<void>("slowpath-lit-loop-destructure-range"); continue; }
-                        const std::string tp = em_.addrOfName(em_.pf->exprs[(size_t)tn]);
+                        const std::string tp = ValueEmitter(em_).addrOfName(em_.pf->exprs[(size_t)tn]);
                         if (!tp.empty()) written.insert(tp); else Emitter::dynGone<void>("slowpath-lit-loop-destructure-target");
                     }
                 }
@@ -215,7 +216,7 @@ namespace rp::cli {
                         if (tIdx < 0 || tIdx >= (int)em_.pf->exprs.size()) { Emitter::dynGone<void>("slowpath-lit-loop-target-range"); return; }
                         const Expr& tg = em_.pf->exprs[(size_t)tIdx];
                         if (tg.kind == ExprKind::Name || tg.kind == ExprKind::DotIndex) {
-                            const std::string ptr = em_.addrOfName(tg);
+                            const std::string ptr = ValueEmitter(em_).addrOfName(tg);
                             if (!ptr.empty()) written.insert(ptr); else Emitter::dynGone<void>("slowpath-lit-loop-target-unresolved");
                         } else Emitter::dynGone<void>("slowpath-lit-loop-target-form");
                     };

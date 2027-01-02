@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "ValueEmitter.h"
 #include "PrintEmitter.h"
 #include "CodegenKindsInternal.h"
 #include <cstdlib>
@@ -36,7 +37,7 @@ namespace rp::cli {
                     return bad;
                 }
                 if (re.kind == ExprKind::Name) {
-                    const std::string p2 = em_.addrOfName(re);
+                    const std::string p2 = ValueEmitter(em_).addrOfName(re);
                     if (!p2.empty() && p2[0] == '@') {
                         const auto it = overlay.find(em_.stripCopySuffix(p2.substr(1)));
                         if (it != overlay.end()) return it->second;
@@ -53,7 +54,7 @@ namespace rp::cli {
                     const Expr& ae = em_.pf->exprs[(size_t)s.expr];
                     if (ae.kind == ExprKind::Assign && ae.a >= 0 && ae.b >= 0 &&
                         ae.a < (int)em_.pf->exprs.size() && em_.pf->exprs[(size_t)ae.a].kind == ExprKind::Name) {
-                        const std::string tp = em_.addrOfName(em_.pf->exprs[(size_t)ae.a]);
+                        const std::string tp = ValueEmitter(em_).addrOfName(em_.pf->exprs[(size_t)ae.a]);
                         if (!tp.empty() && tp[0] == '@') {
                             dstKey = em_.stripCopySuffix(tp.substr(1));
                             ov = rhsOv(ae.b);
@@ -157,7 +158,7 @@ namespace rp::cli {
                 } else if (pe.kind == ExprKind::Name) {
                     TVal ovp;
                     if (em_.inlineParamOf(pe, ovp)) break;
-                    const std::string ptr = em_.addrOfName(pe);
+                    const std::string ptr = ValueEmitter(em_).addrOfName(pe);
                     if (ptr.empty() || ptr[0] != '@') break;
                     const std::string key = em_.stripCopySuffix(ptr.substr(1));
                     const auto oit = overlay.find(key);
@@ -520,7 +521,7 @@ namespace rp::cli {
             if (re.kind == ExprKind::Literal && re.basicKind == BasicKind::String) return {1, re.textValue + "\n"};
             if (re.kind == ExprKind::Literal && re.basicKind == BasicKind::Int) return {2, re.intText + "\n"};
             if (re.kind == ExprKind::Name) {
-                const std::string p2 = em_.addrOfName(re);
+                const std::string p2 = ValueEmitter(em_).addrOfName(re);
                 if (!p2.empty() && p2[0] == '@') {
                     const auto it = mirror.find(em_.stripCopySuffix(p2.substr(1)));
                     if (it != mirror.end()) return it->second;
@@ -537,7 +538,7 @@ namespace rp::cli {
                 const Expr& ae = em_.pf->exprs[(size_t)ms.expr];
                 if (ae.kind == ExprKind::Assign && ae.a >= 0 && ae.b >= 0 &&
                     ae.a < (int)em_.pf->exprs.size() && em_.pf->exprs[(size_t)ae.a].kind == ExprKind::Name) {
-                    const std::string tp = em_.addrOfName(em_.pf->exprs[(size_t)ae.a]);
+                    const std::string tp = ValueEmitter(em_).addrOfName(em_.pf->exprs[(size_t)ae.a]);
                     if (!tp.empty() && tp[0] == '@') {
                         dstKey = em_.stripCopySuffix(tp.substr(1));
                         mv = fusionMirrorRhs(mirror, ae.b);
@@ -586,7 +587,7 @@ namespace rp::cli {
                 it.isText = true;
                 it.bytes = pe.textValue + "\n";
             } else if (pe.kind == ExprKind::Name) {
-                const std::string ptr = em_.addrOfName(pe);
+                const std::string ptr = ValueEmitter(em_).addrOfName(pe);
                 const std::string key = em_.stripCopySuffix(ptr.substr(1));
                 bool classified = false;
                 const auto fit = em_.ssaForwardBySym.find(key);
@@ -617,7 +618,7 @@ namespace rp::cli {
                 }
                 if (!classified) em_.dynGone<void>("slowpath-printfusion-classify");  // 分类与发射状态不符：崩溃桩禁静默降级
             } else {  // random 字面量界直调：求值取界事实（与 emitPrintSingleInt 表达式路同口径）
-                TVal tv = em_.emitValueT(s.expr);
+                TVal tv = ValueEmitter(em_).emitValueT(s.expr);
                 computeSmallDecimal(tv.v, tv.ty, tv.modBound, it.word, it.lenNum, it.storeTy);
                 it.worstDigits = exactDigitsOfBound(tv.modBound);
             }

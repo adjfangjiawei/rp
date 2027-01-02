@@ -1,3 +1,4 @@
+#include "ValueEmitter.h"
 #include "StrCompare.h"
 #include "StrCompareInternal.h"
 #include "FlatPieces.h"
@@ -198,7 +199,7 @@ namespace rp::cli {
                 case 5: res = ord >= 0; break;
                 default: return false;
             }
-            out = em_.makeBoolT(res ? "true" : "false");
+            out = ValueEmitter(em_).makeBoolT(res ? "true" : "false");
             return true;
         }
 
@@ -238,7 +239,7 @@ namespace rp::cli {
             if (!resolveKnownText(exprIdx, 0, text)) return false;
             const bool isBytes = em_.singleTypeOf(exprIdx) == "bytes";
             const std::string sym = em_.litSymFor(em_.fileId, isBytes ? 'B' : 'S', 0, text, isBytes);
-            out = em_.makeLiteralT(isBytes ? BasicKind::Bytes : BasicKind::String, "", 0.0, false, text, sym,
+            out = ValueEmitter(em_).makeLiteralT(isBytes ? BasicKind::Bytes : BasicKind::String, "", 0.0, false, text, sym,
                                    isBytes ? "bytes" : "string");
             return true;
         }
@@ -252,12 +253,12 @@ namespace rp::cli {
             if (k < 0 || (unsigned long long)k >= content.size()) return false;
             if (em_.singleTypeOf(e.a) == "bytes") {
                 // bytes 常量下标读折叠为整数字面量(print 98 形态, 与 string 单字符折叠同口径)
-                out = em_.makeLiteralT(BasicKind::Int, std::to_string((unsigned char)content[(size_t)k]), 0.0, false, "", "", "int-64");
+                out = ValueEmitter(em_).makeLiteralT(BasicKind::Int, std::to_string((unsigned char)content[(size_t)k]), 0.0, false, "", "", "int-64");
                 return true;
             }
             const std::string ch(1, content[(size_t)k]);
             const std::string sym = em_.litSymFor(em_.fileId, 'S', 0, ch, false);
-            out = em_.makeLiteralT(BasicKind::String, "", 0.0, false, ch, sym, "string");
+            out = ValueEmitter(em_).makeLiteralT(BasicKind::String, "", 0.0, false, ch, sym, "string");
             return true;
         }
 
@@ -372,10 +373,10 @@ namespace rp::cli {
             std::string pa, la, pb, lb;
             if (a.kind == CellKind::Str) {
                 std::string ka, kb;
-                if (!em_.strFieldsOf(a, ai, pa, la, ka) || !em_.strFieldsOf(b, bi, pb, lb, kb)) return false;
+                if (!ValueEmitter(em_).strFieldsOf(a, ai, pa, la, ka) || !ValueEmitter(em_).strFieldsOf(b, bi, pb, lb, kb)) return false;
             } else if (a.kind == CellKind::Bytes) {
                 std::string oa, ob, pa0, pb0;
-                if (!em_.bytesFieldsOf(a, ai, pa0, oa, la) || !em_.bytesFieldsOf(b, bi, pb0, ob, lb)) return false;
+                if (!ValueEmitter(em_).bytesFieldsOf(a, ai, pa0, oa, la) || !ValueEmitter(em_).bytesFieldsOf(b, bi, pb0, ob, lb)) return false;
                 pa = em_.fresh();
                 pb = em_.fresh();
                 em_.line(pa + " = getelementptr inbounds i8, ptr " + pa0 + ", i64 " + oa);
@@ -397,7 +398,7 @@ namespace rp::cli {
                     if (FlatPiecesEmitter(em_).hasEntry(eidx)) return;
                     long long cl = -1;
                     if (!Emitter::parseConstLen(l, cl) || cl < 0) return;
-                    const std::string slot = em_.addrOfName(ae);
+                    const std::string slot = ValueEmitter(em_).addrOfName(ae);
                     const auto it = em_.litSourceState.byPtr.find(slot);
                     if (it != em_.litSourceState.byPtr.end() && it->second.len == cl) p = it->second.ptr;
                 };
@@ -424,7 +425,7 @@ namespace rp::cli {
                         }
                         if (ae.kind == ExprKind::Name || ae.kind == ExprKind::DotIndex) {
                             if (FlatPiecesEmitter(em_).hasEntry(eidx)) return false;
-                            const std::string slot = em_.addrOfName(ae);
+                            const std::string slot = ValueEmitter(em_).addrOfName(ae);
                             if (!slot.empty()) {
                                 const auto it = em_.litSourceState.byPtr.find(slot);
                                 if (it != em_.litSourceState.byPtr.end() && !it->second.syms.empty() &&
@@ -495,7 +496,7 @@ namespace rp::cli {
             em_.line(seq + " = and i1 " + meq + ", " + leneq);
             em_.line(o1 + " = select i1 " + slt + ", i64 -1, i64 1");
             em_.line(ord + " = select i1 " + seq + ", i64 0, i64 " + o1);
-            out = em_.cmpFromOrd(code, ord);
+            out = ValueEmitter(em_).cmpFromOrd(code, ord);
             return true;
         }
 

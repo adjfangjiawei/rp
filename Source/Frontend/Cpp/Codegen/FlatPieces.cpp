@@ -1,3 +1,4 @@
+#include "ValueEmitter.h"
 #include "FlatPieces.h"
 #include "StrCompare.h"
 #include "LiteralSource.h"
@@ -33,7 +34,7 @@ namespace rp::cli {
                 Emitter::TVal ov;
                 if (em_.inlineParamOf(e, ov)) return "";  // 内联形参无自有格，禁止 addrOfName 落 %scr
             }
-            const std::string p = em_.addrOfName(e);
+            const std::string p = ValueEmitter(em_).addrOfName(e);
             if (p.empty()) return "";
             if (p[0] == '@') return Emitter::stripCopySuffix(p.substr(1));
             return p;
@@ -109,7 +110,7 @@ namespace rp::cli {
             const Expr& seg = *initE;
             long long cnt = 0;
             long long copies = -1;
-            if (em_.constIntOfExpr(seg.b, cnt))
+            if (ValueEmitter(em_).constIntOfExpr(seg.b, cnt))
                 copies = cnt < 0 ? 0 : cnt + 1;
             {
                 StrCompareEmitter sc(em_);
@@ -272,7 +273,7 @@ namespace rp::cli {
                         const int ei = (int)(&e - &pf->exprs[0]);
                         if (printRoots.count(ei)) {
                             long long cc = 0;
-                            if (e.b < 0 || !em_.constIntOfExpr(e.b, cc) || cc < 0) fl.arrowValue = true;
+                            if (e.b < 0 || !ValueEmitter(em_).constIntOfExpr(e.b, cc) || cc < 0) fl.arrowValue = true;
                         } else if (!childIdxs.count(ei)) {
                             fl.whole = true;  // 语句写回形态
                         } else {

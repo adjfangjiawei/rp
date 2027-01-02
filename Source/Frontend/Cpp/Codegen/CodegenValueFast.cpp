@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "ValueEmitter.h"
 #include <cstdlib>
 
 // Emitter 方法定义：快速路径与拼接/重复（类声明在 CodegenEmitter.h）。
@@ -58,14 +59,14 @@ namespace rp::cli {
             return r;
         }
 
-        Emitter::TVal Emitter::makeLiteralT(BasicKind bk, const std::string& intText, double fv, bool bv, const std::string& text, const std::string& sym, const std::string& typeName) {
+        TVal ValueEmitter::makeLiteralT(BasicKind bk, const std::string& intText, double fv, bool bv, const std::string& text, const std::string& sym, const std::string& typeName) {
             switch (bk) {
                 case BasicKind::Bool: return makeBoolT(bv ? "true" : "false");
                 case BasicKind::Int: {
-                    CellInfo info = infoForType(typeName.empty() ? "int-64" : typeName);
+                    CellInfo info = em_.infoForType(typeName.empty() ? "int-64" : typeName);
                     if (!info.native() || parseTypeName(info.typeName).kind != TKind::Int)
-                        return dynGone<TVal>("makeDynT");
-                    const std::string ty = tyForInfo(info);
+                        return em_.dynGone<TVal>("makeDynT");
+                    const std::string ty = em_.tyForInfo(info);
                     const std::string txt = intText.empty() ? "0" : intText;
                     // 按字面量自身类型长度直发(极其严重bug修复): 原一律先物化 i128 常量再 trunc 到目标宽度,
                     // 装不下靠截断掩盖——rp 有 int-32/64/128 之分, 长度判定应在编译期完成(解析器
@@ -88,19 +89,19 @@ namespace rp::cli {
                         const bool negTxt = !txt.empty() && txt[0] == '-';
                         const bool out128 = !negTxt ? (hi >> 63) != 0
                                                     : ((hi >> 63) == 0 && (hi != 0 || lo != 0));
-                        if (out128) return makeNativeT(info, intConstAreaValue(txt));
+                        if (out128) return makeNativeT(info, em_.intConstAreaValue(txt));
                     }
                     return makeNativeT(info, txt);
                 }
                 case BasicKind::Float: {
-                    CellInfo info = infoForType(typeName.empty() ? "float-64" : typeName);
+                    CellInfo info = em_.infoForType(typeName.empty() ? "float-64" : typeName);
                     if (!info.native() || parseTypeName(info.typeName).kind != TKind::Float)
-                        return dynGone<TVal>("makeDynT");
-                    const std::string ty = tyForInfo(info);
+                        return em_.dynGone<TVal>("makeDynT");
+                    const std::string ty = em_.tyForInfo(info);
                     std::string v = formatDoubleIr(fv);
                     if (ty == "float") {
-                        v = fresh();
-                        line(v + " = fptrunc double " + formatDoubleIr(fv) + " to float");
+                        v = em_.fresh();
+                        em_.line(v + " = fptrunc double " + formatDoubleIr(fv) + " to float");
                     }
                     return makeNativeT(info, v);
                 }
@@ -130,59 +131,59 @@ namespace rp::cli {
         Emitter::TVal Emitter::constCellTVal(const ConstCellVal& rec) {
             switch (rec.bk) {
                 case BasicKind::Int:
-                    return makeLiteralT(BasicKind::Int, rec.intText, 0.0, false, "", "",
+                    return ValueEmitter(*this).makeLiteralT(BasicKind::Int, rec.intText, 0.0, false, "", "",
                                         rec.typeName.empty() ? "int-64" : rec.typeName);
                 case BasicKind::Float:
-                    return makeLiteralT(BasicKind::Float, "", rec.floatValue, false, "", "",
+                    return ValueEmitter(*this).makeLiteralT(BasicKind::Float, "", rec.floatValue, false, "", "",
                                         rec.typeName.empty() ? "float-64" : rec.typeName);
                 case BasicKind::Bool:
-                    return makeLiteralT(BasicKind::Bool, "", 0.0, rec.boolValue, "", "", "bool");
+                    return ValueEmitter(*this).makeLiteralT(BasicKind::Bool, "", 0.0, rec.boolValue, "", "", "bool");
                 case BasicKind::String:
                 case BasicKind::Bytes: {
                     const bool isB = rec.bk == BasicKind::Bytes;
                     const std::string sym = litSymFor(rec.fileId, isB ? 'B' : 'S', 0, rec.text, isB);
-                    return makeLiteralT(rec.bk, "", 0.0, false, rec.text, sym,
+                    return ValueEmitter(*this).makeLiteralT(rec.bk, "", 0.0, false, rec.text, sym,
                                         rec.typeName.empty() ? (isB ? "bytes" : "string") : rec.typeName);
                 }
                 default:
-                    return makeLiteralT(BasicKind::None, "", 0.0, false, "", "", "none");
+                    return ValueEmitter(*this).makeLiteralT(BasicKind::None, "", 0.0, false, "", "", "none");
             }
         }
 
-        std::string Emitter::truthyT(const TVal& t, int exprIdx) {
+        std::string ValueEmitter::truthyT(const TVal& t, int exprIdx) {
             if (!t.isDyn()) {
                 switch (t.kind) {
                     case CellKind::Bool: return t.v;
                     case CellKind::None: return "false";
                     case CellKind::I32: case CellKind::I64: case CellKind::I128: {
-                        const std::string c = fresh();
-                        line(c + " = icmp ne " + t.ty + " " + t.v + ", 0");
+                        const std::string c = em_.fresh();
+                        em_.line(c + " = icmp ne " + t.ty + " " + t.v + ", 0");
                         return c;
                     }
                     case CellKind::F32: case CellKind::F64: {
-                        const std::string c = fresh();
-                        line(c + " = fcmp une " + t.ty + " " + t.v + ", 0.000000e+00");
+                        const std::string c = em_.fresh();
+                        em_.line(c + " = fcmp une " + t.ty + " " + t.v + ", 0.000000e+00");
                         return c;
                     }
                     case CellKind::Str: {
                         std::string len = t.lenVal;
                         if (len.empty() && exprIdx >= 0) {
-                            const long long L = exprStrLen(exprIdx);
+                            const long long L = em_.exprStrLen(exprIdx);
                             if (L >= 0) len = std::to_string(L);
                         }
                         if (!len.empty()) {
-                            const std::string c = fresh();
-                            line(c + " = icmp ne i64 " + len + ", 0");
+                            const std::string c = em_.fresh();
+                            em_.line(c + " = icmp ne i64 " + len + ", 0");
                             return c;
                         }
                         // 长度必须编译期可判定（O(0)）：无长度事实即正式编译错误。
                         // 原首字节判空兜底属运行期定长（\0 起始串误判）已彻底删除，不得恢复。
-                        return lenUndecidable();
+                        return em_.lenUndecidable();
                     }
                     case CellKind::Bytes: {
                         const std::string len = extractField("%rp.Bytes", t.v, 2);
-                        const std::string c = fresh();
-                        line(c + " = icmp ne i64 " + len + ", 0");
+                        const std::string c = em_.fresh();
+                        em_.line(c + " = icmp ne i64 " + len + ", 0");
                         return c;
                     }
                     default: return "";
@@ -191,12 +192,12 @@ namespace rp::cli {
             return truthyExpr(exprIdx, t.v);
         }
 
-        std::string Emitter::int64OfT(const TVal& t, int exprIdx) {
+        std::string ValueEmitter::int64OfT(const TVal& t, int exprIdx) {
             if (!t.isDyn()) {
                 if (parseTypeName(t.typeName).kind == TKind::Int) return castIntTo(t.v, t.ty, "i64");
                 if (t.kind == CellKind::Bool) {
-                    const std::string x = fresh();
-                    line(x + " = zext i1 " + t.v + " to i64");
+                    const std::string x = em_.fresh();
+                    em_.line(x + " = zext i1 " + t.v + " to i64");
                     return x;
                 }
                 if (t.kind == CellKind::None) return "0";
@@ -205,41 +206,41 @@ namespace rp::cli {
             return typedInt64Val(t, exprIdx);
         }
 
-        std::string Emitter::i128OfT(const TVal& t) {
+        std::string ValueEmitter::i128OfT(const TVal& t) {
             if (t.ty == "i128") return t.v;
             if (t.ty == "i1") {
-                const std::string x = fresh();
-                line(x + " = zext i1 " + t.v + " to i128");
+                const std::string x = em_.fresh();
+                em_.line(x + " = zext i1 " + t.v + " to i128");
                 return x;
             }
             return castIntTo(t.v, t.ty, "i128");
         }
 
-        std::string Emitter::f64OfT(const TVal& t) {
+        std::string ValueEmitter::f64OfT(const TVal& t) {
             if (t.ty == "double") return t.v;
             if (t.ty == "float") {
-                const std::string x = fresh();
-                line(x + " = fpext float " + t.v + " to double");
+                const std::string x = em_.fresh();
+                em_.line(x + " = fpext float " + t.v + " to double");
                 return x;
             }
-            const std::string x = fresh();
-            line(x + " = sitofp " + t.ty + " " + t.v + " to double");
+            const std::string x = em_.fresh();
+            em_.line(x + " = sitofp " + t.ty + " " + t.v + " to double");
             return x;
         }
 
-        Emitter::TVal Emitter::concatStrT(const TVal& a, const TVal& b, int ea, int eb) {
+        TVal ValueEmitter::concatStrT(const TVal& a, const TVal& b, int ea, int eb) {
             std::string pa, la, ka, pb, lb, kb;
             if (!strFieldsOf(a, ea, pa, la, ka) || !strFieldsOf(b, eb, pb, lb, kb)) return TVal{};
             // 已删链路（2026-12-29）：原 malloc 发射整链已删，落点保留崩溃桩——到达即编译器崩溃，禁恢复。
-            termGone("termadd:concatStrT-tail0");
-            heapGone("heapadd:concatStrT");
+            em_.termGone("termadd:concatStrT-tail0");
+            em_.heapGone("heapadd:concatStrT");
         }
 
-        Emitter::TVal Emitter::concatBytesT(const TVal& a, const TVal& b, int ea, int eb) {
+        TVal ValueEmitter::concatBytesT(const TVal& a, const TVal& b, int ea, int eb) {
             std::string pa, oa, la, pb, ob, lb;
             if (!bytesFieldsOf(a, ea, pa, oa, la) || !bytesFieldsOf(b, eb, pb, ob, lb)) return TVal{};
             // 已删链路（2026-12-29）：原 malloc 发射整链已删，落点保留崩溃桩——到达即编译器崩溃，禁恢复。
-            heapGone("heapadd:concatBytesT");
+            em_.heapGone("heapadd:concatBytesT");
         }
 
         // 已删路径（不得恢复）：typed 字符串重复发射旧链（repeatStrT，malloc 倍增 memcpy 循环 +

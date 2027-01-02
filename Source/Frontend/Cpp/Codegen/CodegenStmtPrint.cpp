@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "ValueEmitter.h"
 #include "PrintEmitter.h"
 #include "StoreEmitter.h"
 #include "CodegenKindsInternal.h"
@@ -27,7 +28,7 @@ namespace rp::cli {
                         if (rbe.kind == ExprKind::Literal && rbe.basicKind == BasicKind::String) text = rbe.textValue;
                         else if (rbe.kind == ExprKind::Name) {
                             TVal ovr;
-                            const std::string rptr = em_.inlineParamOf(rbe, ovr) ? std::string() : em_.addrOfName(rbe);
+                            const std::string rptr = em_.inlineParamOf(rbe, ovr) ? std::string() : ValueEmitter(em_).addrOfName(rbe);
                             if (!rptr.empty() && rptr[0] == '@') {
                                 em_.computeKinds();
                                 const auto cit = em_.constCellBySym.find(em_.stripCopySuffix(rptr.substr(1)));
@@ -61,15 +62,15 @@ namespace rp::cli {
                     std::string total;
                     if (pe9.b < 0) {
                         if (pe9.repRuntime) {
-                            const std::string pk = em_.addrOfName(em_.pf->exprs[(size_t)pe9.a]);
-                            const std::string pv = pk.empty() ? std::string("1") : em_.loadSnapVal(pk);
+                            const std::string pk = ValueEmitter(em_).addrOfName(em_.pf->exprs[(size_t)pe9.a]);
+                            const std::string pv = pk.empty() ? std::string("1") : ValueEmitter(em_).loadSnapVal(pk);
                             const std::string t2 = em_.fresh();
                             em_.line(t2 + " = mul nsw i64 " + pv + ", 2");
                             total = t2;
                         } else total = std::to_string(pe9.repFactor);
                     } else if (pe9.repRuntime) {
-                        TVal ct = em_.emitValueT(pe9.b);
-                        const std::string cv = em_.int64OfT(ct, pe9.b);
+                        TVal ct = ValueEmitter(em_).emitValueT(pe9.b);
+                        const std::string cv = ValueEmitter(em_).int64OfT(ct, pe9.b);
                         const std::string t1 = em_.fresh();
                         em_.line(t1 + " = add nsw i64 " + cv + ", 1");
                         const std::string t2 = em_.fresh();
@@ -82,8 +83,8 @@ namespace rp::cli {
                     if (lb9.kind == ExprKind::Name) {
                         TVal ovb;
                         if (!em_.inlineParamOf(lb9, ovb)) {
-                            const std::string lk = em_.addrOfName(lb9);
-                            if (!lk.empty()) em_.storeSnapVal(lk, total);
+                            const std::string lk = ValueEmitter(em_).addrOfName(lb9);
+                            if (!lk.empty()) ValueEmitter(em_).storeSnapVal(lk, total);
                         }
                     }
                     printRepLoop(basePtr, pe9.repBase, total);
@@ -119,7 +120,7 @@ namespace rp::cli {
                     }
                 }
                 if (!fpSlice && pe9.repBase >= 0 && pe9.kind == ExprKind::Name) {
-                    if (pe9.repRuntime && em_.snapPtrOf(s.expr).empty()) {
+                    if (pe9.repRuntime && ValueEmitter(em_).snapPtrOf(s.expr).empty()) {
                         TVal ov8;
                         if (!(em_.inlineParamOf(pe9, ov8) && !ov8.repTotal.empty())) em_.dynGone<void>("rep-snap-missing");
                     }
@@ -129,7 +130,7 @@ namespace rp::cli {
                     if (pe9.repRuntime) {
                         TVal ov9;
                         if (em_.inlineParamOf(pe9, ov9) && !ov9.repTotal.empty()) total = ov9.repTotal;
-                        else total = em_.loadSnapVal(em_.addrOfName(pe9));
+                        else total = ValueEmitter(em_).loadSnapVal(ValueEmitter(em_).addrOfName(pe9));
                     }
                     else total = std::to_string(pe9.repFactor);
                     printRepLoop(basePtr, pe9.repBase, total);
@@ -137,7 +138,7 @@ namespace rp::cli {
                     return true;
                 }
                 if (pe9.repBase >= 0 && pe9.kind == ExprKind::Call) {
-                    TVal lt = em_.emitValueT(s.expr);
+                    TVal lt = ValueEmitter(em_).emitValueT(s.expr);
                     const std::string basePtr = printRepBasePtr(lt);
                     std::string total9;
                     if (pe9.repRuntime) {
@@ -145,7 +146,7 @@ namespace rp::cli {
                         // 内联形态则读结果临时格快照槽；皆无则诚实崩溃
                         const auto itr9 = em_.repTotalRegByExpr.find(s.expr);
                         if (itr9 != em_.repTotalRegByExpr.end()) total9 = itr9->second;
-                        else if (!em_.snapPtrOf(s.expr).empty()) total9 = em_.loadSnapVal(em_.addrOfName(em_.pf->exprs[(size_t)s.expr]));
+                        else if (!ValueEmitter(em_).snapPtrOf(s.expr).empty()) total9 = ValueEmitter(em_).loadSnapVal(ValueEmitter(em_).addrOfName(em_.pf->exprs[(size_t)s.expr]));
                         else em_.dynGone<void>("rep-call-snap");
                     } else total9 = std::to_string(pe9.repFactor);
                     printRepLoop(basePtr, pe9.repBase, total9);
@@ -156,10 +157,10 @@ namespace rp::cli {
             return false;
         }
         std::string PrintEmitter::printRepBasePtr(const TVal& tv) {
-            if (tv.ty == "%rp.Str") return em_.extractField("%rp.Str", tv.v, 0);
+            if (tv.ty == "%rp.Str") return ValueEmitter(em_).extractField("%rp.Str", tv.v, 0);
             if (tv.ty == "%rp.Bytes") {
-                const std::string bp = em_.extractField("%rp.Bytes", tv.v, 0);
-                const std::string bo = em_.extractField("%rp.Bytes", tv.v, 1);
+                const std::string bp = ValueEmitter(em_).extractField("%rp.Bytes", tv.v, 0);
+                const std::string bo = ValueEmitter(em_).extractField("%rp.Bytes", tv.v, 1);
                 const std::string gp = em_.fresh();
                 em_.line(gp + " = getelementptr inbounds i8, ptr " + bp + ", i64 " + bo);
                 return gp;
@@ -183,7 +184,7 @@ namespace rp::cli {
                     if (em_.inlineParamOf(be, ov) && (ov.ty == "%rp.Str" || ov.ty == "%rp.Bytes"))
                         return printRepBasePtr(ov);
                 }
-                std::string ptr = em_.addrOfName(be);
+                std::string ptr = ValueEmitter(em_).addrOfName(be);
                 if (ptr.empty()) return "";
                 em_.computeKinds();
                 if (ptr[0] == '@') {
@@ -271,7 +272,7 @@ namespace rp::cli {
                 }
                 return "";
             }
-            TVal tv = em_.emitValueT(ei);
+            TVal tv = ValueEmitter(em_).emitValueT(ei);
             if (tv.ty == "%rp.Str" || tv.ty == "%rp.Bytes") return printRepBasePtr(tv);
             return "";
         }
@@ -396,7 +397,7 @@ namespace rp::cli {
                     tpe.args.size() == 1 && tpe.args[0] >= 0 && tpe.args[0] < (int)em_.pf->exprs.size()) {
                     const Expr& tae = em_.pf->exprs[(size_t)tpe.args[0]];
                     if (tae.kind == ExprKind::Name) {
-                        const std::string tptr = em_.addrOfName(tae);
+                        const std::string tptr = ValueEmitter(em_).addrOfName(tae);
                         if (!tptr.empty() && tptr[0] == '@') {
                             em_.computeKinds();
                             const std::string tkey = em_.stripCopySuffix(tptr.substr(1));
@@ -461,9 +462,9 @@ namespace rp::cli {
                 std::vector<std::pair<std::string, std::string>> parts;
                 bool okAll = true;
                 for (const int ei : segs) {
-                    TVal tv = em_.emitValueT(ei);
+                    TVal tv = ValueEmitter(em_).emitValueT(ei);
                     std::string pp, ll, kk;
-                    if (!em_.strFieldsOf(tv, ei, pp, ll, kk)) { okAll = false; break; }
+                    if (!ValueEmitter(em_).strFieldsOf(tv, ei, pp, ll, kk)) { okAll = false; break; }
                     parts.emplace_back(pp, ll);
                 }
                 if (!okAll) { em_.dynGone<void>("slowpath-print-segmented-fallback"); return false; }  // 慢路径桩：分段 typed 打印字段查通失败整体退回后续拦截（通用打印）

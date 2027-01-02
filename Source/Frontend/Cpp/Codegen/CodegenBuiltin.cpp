@@ -2,6 +2,7 @@
 // random/getaddress 各分支体；emitBuiltinCallT 本体（CodegenCallEmit.cpp）只剩
 // ord 静态折叠预分支、实参求值与分派。av/ai0 为预求值实参（求值序不变）。
 #include "CodegenEmitter.h"
+#include "ValueEmitter.h"
 #include "CallEmitter.h"
 #include "ModuleInternal.h"
 #include "StrCompare.h"
@@ -14,7 +15,7 @@ namespace rp::cli {
                 const Expr& ae = em_.pf->exprs[(size_t)ai0];
                 if (ae.kind == ExprKind::Name && ae.bindModule) {
                     const std::string sym = em_.litSymFor(em_.fileId, 't', em_.litGlobalCtr++, "module", false);
-                    return em_.makeLiteralT(BasicKind::String, "", 0.0, false, "module", sym, "string");
+                    return ValueEmitter(em_).makeLiteralT(BasicKind::String, "", 0.0, false, "module", sym, "string");
                 }
                 if (ae.typeSet.size() == 1) {
                     const std::string& tn = ae.typeSet[0];
@@ -31,31 +32,31 @@ namespace rp::cli {
                     else if (tn == "bigint") sym = ".rp.s.tn.bigint";
                     else if (tn == "bigfloat") sym = ".rp.s.tn.bigfloat";
                     else sym = em_.litSymFor(em_.fileId, 't', em_.litGlobalCtr++, tn, false);
-                    return em_.makeLiteralT(BasicKind::String, "", 0.0, false, tn, sym, "string");
+                    return ValueEmitter(em_).makeLiteralT(BasicKind::String, "", 0.0, false, tn, sym, "string");
                 }
             }
-            return em_.fromDynToInfo(em_.dynGone<TVal>("makeDynT"), em_.infoForType("string"));
+            return ValueEmitter(em_).fromDynToInfo(em_.dynGone<TVal>("makeDynT"), em_.infoForType("string"));
         }
 
         TVal CallEmitter::emitBuiltinLenT(const Expr& e, const std::vector<TVal>& av, int ai0) {
             const auto A = [&](size_t i) -> TVal {
-                return i < av.size() ? av[i] : em_.makeNoneT();
+                return i < av.size() ? av[i] : ValueEmitter(em_).makeNoneT();
             };
             std::string p, len, k, off;
-            if (em_.strFieldsOf(A(0), ai0, p, len, k) && !len.empty())
-                return em_.makeNativeT(em_.infoForType("int-64"), len);
-            if (em_.bytesFieldsOf(A(0), ai0, p, off, len) && !len.empty())
-                return em_.makeNativeT(em_.infoForType("int-64"), len);
-            if (em_.isInt64TypeSet(ai0) || em_.isFloat64TypeSet(ai0)) return em_.makeNativeT(em_.infoForType("int-64"), "0");
-            return em_.fromDynToInfo(em_.dynGone<TVal>("makeDynT"), em_.infoForType("int-64"));
+            if (ValueEmitter(em_).strFieldsOf(A(0), ai0, p, len, k) && !len.empty())
+                return ValueEmitter(em_).makeNativeT(em_.infoForType("int-64"), len);
+            if (ValueEmitter(em_).bytesFieldsOf(A(0), ai0, p, off, len) && !len.empty())
+                return ValueEmitter(em_).makeNativeT(em_.infoForType("int-64"), len);
+            if (em_.isInt64TypeSet(ai0) || em_.isFloat64TypeSet(ai0)) return ValueEmitter(em_).makeNativeT(em_.infoForType("int-64"), "0");
+            return ValueEmitter(em_).fromDynToInfo(em_.dynGone<TVal>("makeDynT"), em_.infoForType("int-64"));
         }
 
         TVal CallEmitter::emitBuiltinOrdT(const Expr& e, const std::vector<TVal>& av, int ai0) {
             const auto A = [&](size_t i) -> TVal {
-                return i < av.size() ? av[i] : em_.makeNoneT();
+                return i < av.size() ? av[i] : ValueEmitter(em_).makeNoneT();
             };
             std::string p, len, k;
-            if (em_.strFieldsOf(A(0), ai0, p, len, k)) {
+            if (ValueEmitter(em_).strFieldsOf(A(0), ai0, p, len, k)) {
                 const CellInfo rinfo = em_.infoForType("int-64");
                 const std::string emp = em_.fresh(), Lzero = em_.freshLabel(), Lgo = em_.freshLabel();
                 const std::string Lfast = em_.freshLabel(), Lslow = em_.freshLabel(), Ljoin = em_.freshLabel();
@@ -80,19 +81,19 @@ namespace rp::cli {
                 em_.block(Ljoin);
                 const std::string res = em_.fresh();
                 em_.line(res + " = phi i64 [ 0, %" + Lzero + " ], [ " + bz + ", %" + predF + " ], [ " + rlo + ", %" + predS + " ]");
-                return em_.makeNativeT(rinfo, res);
+                return ValueEmitter(em_).makeNativeT(rinfo, res);
             }
-            return em_.fromDynToInfo(em_.dynGone<TVal>("makeDynT"), em_.infoForType("int-64"));
+            return ValueEmitter(em_).fromDynToInfo(em_.dynGone<TVal>("makeDynT"), em_.infoForType("int-64"));
         }
 
         TVal CallEmitter::emitBuiltinFromBaseT(const Expr& e, const std::vector<TVal>& av, int ai0) {
             const auto A = [&](size_t i) -> TVal {
-                return i < av.size() ? av[i] : em_.makeNoneT();
+                return i < av.size() ? av[i] : ValueEmitter(em_).makeNoneT();
             };
             std::string b64 = "10";
             std::string codeDyn;
             if (av.size() > 1) {
-                const std::string b1 = em_.int64OfT(A(1), e.args.size() > 1 ? e.args[1] : -1);
+                const std::string b1 = ValueEmitter(em_).int64OfT(A(1), e.args.size() > 1 ? e.args[1] : -1);
                 if (!b1.empty()) {
                     b64 = b1;
                     codeDyn = em_.fresh();
@@ -116,14 +117,14 @@ namespace rp::cli {
 
         TVal CallEmitter::emitBuiltinToBaseT(const Expr& e, const std::vector<TVal>& av, int ai0) {
             const auto A = [&](size_t i) -> TVal {
-                return i < av.size() ? av[i] : em_.makeNoneT();
+                return i < av.size() ? av[i] : ValueEmitter(em_).makeNoneT();
             };
             std::string b64 = "10";
             if (av.size() > 1) {
-                const std::string b1 = em_.int64OfT(A(1), e.args.size() > 1 ? e.args[1] : -1);
+                const std::string b1 = ValueEmitter(em_).int64OfT(A(1), e.args.size() > 1 ? e.args[1] : -1);
                 b64 = b1.empty() ? em_.dynGone<std::string>("dynField") : b1;
             }
-            return em_.fromDynToInfo(em_.dynGone<TVal>("makeDynT"), em_.infoForType("string"));
+            return ValueEmitter(em_).fromDynToInfo(em_.dynGone<TVal>("makeDynT"), em_.infoForType("string"));
         }
 
         TVal CallEmitter::emitBuiltinRandomT(const Expr& e, const std::vector<TVal>& av, int ai0) {
@@ -221,14 +222,14 @@ namespace rp::cli {
             em_.line(m + " = trunc i128 " + hihi + " to i64");
             const std::string res = (e.args.size() == 2 && rangeLo != 0) ? em_.fresh() : m;
             if (res != m) em_.line(res + " = add nsw i64 " + m + ", " + std::to_string(rangeLo));
-            TVal tv = em_.makeNativeT(em_.infoForType("int-64"), res);
+            TVal tv = ValueEmitter(em_).makeNativeT(em_.infoForType("int-64"), res);
             tv.modBound = e.args.size() == 2 ? 0 : bound;  // 范围值不在 [0,bound) 内, 不记界事实
             return tv;
         }
 
         TVal CallEmitter::emitBuiltinGetAddressT(const Expr& e, const std::vector<TVal>& av, int ai0) {
             const auto A = [&](size_t i) -> TVal {
-                return i < av.size() ? av[i] : em_.makeNoneT();
+                return i < av.size() ? av[i] : ValueEmitter(em_).makeNoneT();
             };
             // 取单元地址：只是普通地址值（i64 记号），不穿透；穿透只经 address(...) 绑定（第 8 篇）。
             // 操作数为临时表达式（转换结果等）时无单元可指，取其已求值的值——
@@ -236,7 +237,7 @@ namespace rp::cli {
             std::string ptr;
             if (ai0 >= 0 && ai0 < (int)em_.pf->exprs.size()) {
                 const Expr& ae = em_.pf->exprs[(size_t)ai0];
-                if (ae.kind == ExprKind::Name || ae.kind == ExprKind::DotIndex) ptr = em_.addrOfName(ae);
+                if (ae.kind == ExprKind::Name || ae.kind == ExprKind::DotIndex) ptr = ValueEmitter(em_).addrOfName(ae);
                 else if (ae.kind == ExprKind::Literal && ae.basicKind == BasicKind::String)
                     ptr = "@" + em_.litSymFor(em_.fileId, 'a', em_.litGlobalCtr++, ae.textValue, false);
                 else if (ae.kind == ExprKind::Literal && ae.basicKind == BasicKind::Bytes)
@@ -245,10 +246,10 @@ namespace rp::cli {
             if (!ptr.empty()) {
                 const std::string tok = em_.fresh();
                 em_.line(tok + " = ptrtoint ptr " + ptr + " to i64");
-                return em_.makeNativeT(em_.infoForType("int-64"), tok);
+                return ValueEmitter(em_).makeNativeT(em_.infoForType("int-64"), tok);
             }
             if (!av.empty()) return A(0);
-            return em_.makeNoneT();
+            return ValueEmitter(em_).makeNoneT();
         }
 
     }  // namespace detail

@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "ValueEmitter.h"
 #include "PrintEmitter.h"
 #include "FlatPieces.h"
 #include "LiteralSource.h"
@@ -483,7 +484,7 @@ namespace rp::cli {
                 const Expr& pe = em_.pf->exprs[(size_t)st.expr];
                 if (pe.kind != ExprKind::Name) return "";
                 { TVal ovr; if (em_.inlineParamOf(pe, ovr)) return ""; }  // 内联形参无格键、快检跳过（addrOfName 空槽会污染 %scr）
-                const std::string ptr = em_.addrOfName(pe);
+                const std::string ptr = ValueEmitter(em_).addrOfName(pe);
                 if (ptr.empty() || ptr[0] != '@') return "";
                 const std::string key = em_.stripCopySuffix(ptr.substr(1));
                 if (!em_.regTagOptions.count(key) || !em_.regTagBySym.count(key)) return "";

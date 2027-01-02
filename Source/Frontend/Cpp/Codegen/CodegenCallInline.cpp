@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "ValueEmitter.h"
 #include "CallEmitter.h"
 #include "FlatPieces.h"
 #include "LiteralSource.h"
@@ -123,21 +124,21 @@ namespace rp::cli {
             InlineFrame fr;
             fr.enc = fi;
             for (size_t j = 0; j < e.args.size(); ++j)
-                if (!argUsed[j]) (void)em_.emitValueT(e.args[j]);
+                if (!argUsed[j]) (void)ValueEmitter(em_).emitValueT(e.args[j]);
             for (int i = 0; i < np; ++i) {
                 const FuncParam& pm = fn.params[(size_t)i];
                 TVal v;
-                if (pm.paramFuncValue && !pm.output) v = em_.makeNoneT();  // 函数值形参不求值实参：被调者由 fr.funcConst 逐点绑定承载（门已验常量可解析）；funcRef 实参名无格可读，求值必崩（fn312 多候选形态）
-                else if (argExprOfParam[(size_t)i] >= 0) v = em_.emitValueT(argExprOfParam[(size_t)i]);
+                if (pm.paramFuncValue && !pm.output) v = ValueEmitter(em_).makeNoneT();  // 函数值形参不求值实参：被调者由 fr.funcConst 逐点绑定承载（门已验常量可解析）；funcRef 实参名无格可读，求值必崩（fn312 多候选形态）
+                else if (argExprOfParam[(size_t)i] >= 0) v = ValueEmitter(em_).emitValueT(argExprOfParam[(size_t)i]);
                 else if (pm.hasDefault && pm.defaultExpr >= 0) v = emitForeignDefaultT(em_.fileId, pm.defaultExpr);
-                else v = em_.makeNoneT();
+                else v = ValueEmitter(em_).makeNoneT();
                 if (argExprOfParam[(size_t)i] >= 0 && v.repTotal.empty() &&
                     !FlatPiecesEmitter(em_).hasEntry(argExprOfParam[(size_t)i])) {  // F: 跟踪切片实参不盖重复基底章
                     // 实参为名/格载运行期虚重复时快照在调用方槽/寄存器表：随别名值穿透（规范 3.11 直达链）
                     const int aei9 = argExprOfParam[(size_t)i];
                     const auto itr9 = em_.repTotalRegByExpr.find(aei9);
                     if (itr9 != em_.repTotalRegByExpr.end()) v.repTotal = itr9->second;
-                    else if (!em_.snapPtrOf(aei9).empty()) v.repTotal = em_.loadSnapVal(em_.addrOfName(em_.pf->exprs[(size_t)aei9]));
+                    else if (!ValueEmitter(em_).snapPtrOf(aei9).empty()) v.repTotal = ValueEmitter(em_).loadSnapVal(ValueEmitter(em_).addrOfName(em_.pf->exprs[(size_t)aei9]));
                     if (v.repBase < 0 && em_.pf->exprs[(size_t)aei9].repBase >= 0) v.repBase = em_.pf->exprs[(size_t)aei9].repBase;
                 }
                 if (pm.paramFuncValue && !pm.output) {

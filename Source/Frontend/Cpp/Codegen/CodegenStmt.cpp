@@ -1,5 +1,6 @@
 #include "FlatPieces.h"
 #include "CodegenEmitter.h"
+#include "ValueEmitter.h"
 #include "CallEmitter.h"
 #include "StoreEmitter.h"
 #include "CodegenKindsInternal.h"
@@ -119,11 +120,11 @@ namespace rp::cli {
                         if (re.funcValue) {
                             if (st.funcSlotConstFile >= 0) return noneVal();
                             if (re.funcRefFile >= 0) return CallEmitter(*this).funcPtrConstT(re.funcRefFile, re.funcRefFunc).v;
-                            if (re.funcSlotStored) return emitValue(st.exprIndex);
+                            if (re.funcSlotStored) return ValueEmitter(*this).emitValue(st.exprIndex);
                             return CallEmitter(*this).funcPtrConstT(re.funcSlotConstFile, re.funcSlotConstFunc).v;
                         }
                     }
-                    return st.exprIndex >= 0 ? emitValue(st.exprIndex) : std::string(noneVal());
+                    return st.exprIndex >= 0 ? ValueEmitter(*this).emitValue(st.exprIndex) : std::string(noneVal());
                 }
                 case VarValueKind::Ref: {
                     if (isLocalish(st.valueBinding)) {
@@ -237,10 +238,10 @@ namespace rp::cli {
                     }
                     if (srcBase.empty() && (srcInfo.kind == CellKind::Str || srcInfo.kind == CellKind::Bytes)) {
                         TVal sv = StoreEmitter(*this).loadNameTyped(srcPtr);
-                        if (sv.ty == "%rp.Str") srcBase = extractField("%rp.Str", sv.v, 0);
+                        if (sv.ty == "%rp.Str") srcBase = ValueEmitter(*this).extractField("%rp.Str", sv.v, 0);
                         else if (sv.ty == "%rp.Bytes") {
-                            const std::string bp = extractField("%rp.Bytes", sv.v, 0);
-                            const std::string bo = extractField("%rp.Bytes", sv.v, 1);
+                            const std::string bp = ValueEmitter(*this).extractField("%rp.Bytes", sv.v, 0);
+                            const std::string bo = ValueEmitter(*this).extractField("%rp.Bytes", sv.v, 1);
                             srcBase = fresh();
                             line(srcBase + " = getelementptr inbounds i8, ptr " + bp + ", i64 " + bo);
                         }
@@ -252,14 +253,14 @@ namespace rp::cli {
                             line(dst + " = getelementptr inbounds [" + std::to_string(dstInfo.inlineLen) + " x i8], ptr " + ptr + ", i64 0, i64 0");
                             line(fresh() + " = call ptr @memcpy(ptr " + dst + ", ptr " + srcBase + ", i64 " + std::to_string(st.repBase) + ")");
                         } else if (dstInfo.kind == CellKind::Str) {
-                            TVal dv = makeStrFromParts(srcBase, std::to_string(totLen), 2);
+                            TVal dv = ValueEmitter(*this).makeStrFromParts(srcBase, std::to_string(totLen), 2);
                             line("store %rp.Str " + dv.v + ", ptr " + ptr);
                         } else {
-                            TVal dv = makeBytesFromParts(srcBase, "0", std::to_string(totLen), "0", 0);
+                            TVal dv = ValueEmitter(*this).makeBytesFromParts(srcBase, "0", std::to_string(totLen), "0", 0);
                             line("store %rp.Bytes " + dv.v + ", ptr " + ptr);
                         }
-                        if (st.repRuntime) storeSnapVal(ptr, loadSnapVal(srcPtr));
-                        else storeSnapVal(ptr, std::to_string(std::max(st.repFactor, 0LL)));
+                        if (st.repRuntime) ValueEmitter(*this).storeSnapVal(ptr, ValueEmitter(*this).loadSnapVal(srcPtr));
+                        else ValueEmitter(*this).storeSnapVal(ptr, std::to_string(std::max(st.repFactor, 0LL)));
                         if (!st.repRuntime) cellLen[ptr] = totLen;
                         return true;
                     }
@@ -278,11 +279,11 @@ namespace rp::cli {
                         std::string sym2;
                         if (st.basicKind == BasicKind::String || st.basicKind == BasicKind::Bytes)
                             sym2 = litSymFor(fileId, 'v', vi, st.textValue, st.basicKind == BasicKind::Bytes);
-                        tv = makeLiteralT(st.basicKind, st.intText, st.floatValue, st.boolValue, st.textValue, sym2, st.basicType);
-                    } else if (st.valueKind == VarValueKind::Expr && st.exprIndex >= 0) tv = emitValueT(st.exprIndex);
-                    else if (st.valueKind == VarValueKind::TrueLit) tv = makeBoolT("true");
-                    else if (st.valueKind == VarValueKind::FalseLit) tv = makeBoolT("false");
-                    else tv = makeNoneT();
+                        tv = ValueEmitter(*this).makeLiteralT(st.basicKind, st.intText, st.floatValue, st.boolValue, st.textValue, sym2, st.basicType);
+                    } else if (st.valueKind == VarValueKind::Expr && st.exprIndex >= 0) tv = ValueEmitter(*this).emitValueT(st.exprIndex);
+                    else if (st.valueKind == VarValueKind::TrueLit) tv = ValueEmitter(*this).makeBoolT("true");
+                    else if (st.valueKind == VarValueKind::FalseLit) tv = ValueEmitter(*this).makeBoolT("false");
+                    else tv = ValueEmitter(*this).makeNoneT();
                     ssaForwardBySym[skey] = tv;
                     return true;
                 }
@@ -334,7 +335,7 @@ namespace rp::cli {
                         st.exprIndex < (int)pf->exprs.size()) {
                         // 运行时 int-64 写/初值（分支影子声明 a=random(10)、a=n+0，或 a=random(10) 初值）：
                         // 右值必须真正求值，载荷取其 i64 SSA、tag 置 kind3 选项码（穷举不可达初值时无 kind3 选项、code 留 0 由汇合 phi 覆盖）
-                        TVal iv = emitValueT(st.exprIndex);
+                        TVal iv = ValueEmitter(*this).emitValueT(st.exprIndex);
                         if (iv.ty == "i64" && !iv.isDyn() && !iv.v.empty()) {
                             const auto& opts = regTagOptions[skey];
                             bool foundPay = false;
@@ -398,7 +399,7 @@ namespace rp::cli {
                         StoreEmitter(*this).storeInlineText(ptr, inf, text);
                         return true;
                     }
-                    TVal tv = emitValueT(st.addrTargetExpr);
+                    TVal tv = ValueEmitter(*this).emitValueT(st.addrTargetExpr);
                     StoreEmitter(*this).storeTyped(ptr, tv, inf, st.addrTargetExpr);
                     return true;
                 }
@@ -425,7 +426,7 @@ namespace rp::cli {
                 if ((inf.kind == CellKind::Str || inf.kind == CellKind::Bytes) && inf.inlineLen > 0) {
                     std::string text;
                     bool ok = false;
-                    if (st.valueKind == VarValueKind::Expr && st.exprIndex >= 0 && constStringOfExpr(st.exprIndex, text)) ok = true;
+                    if (st.valueKind == VarValueKind::Expr && st.exprIndex >= 0 && ValueEmitter(*this).constStringOfExpr(st.exprIndex, text)) ok = true;
                     else if (st.addrBind && st.addrTargetExpr >= 0 && st.addrTargetExpr < (int)pf->exprs.size()) {
                         // address(getaddress(字面量)) 逃逸绑自身格：初值即目标字面量文本，直写格内
                         // （求值 address() 表达式只能得到地址值，拷贝路径会漏掉文本本体）
@@ -452,14 +453,14 @@ namespace rp::cli {
                     // 紧凑并集格初值：按字面量/表达式原生形态直存（none 写经 storeUnionCompact 新鲜零格消除零开销）
                     TVal tv;
                     if (st.valueKind == VarValueKind::BasicLit)
-                        tv = makeLiteralT(st.basicKind, st.intText, st.floatValue, st.boolValue, st.textValue,
+                        tv = ValueEmitter(*this).makeLiteralT(st.basicKind, st.intText, st.floatValue, st.boolValue, st.textValue,
                                           (st.basicKind == BasicKind::String || st.basicKind == BasicKind::Bytes)
                                               ? litSymFor(fileId, 'v', vi, st.textValue, st.basicKind == BasicKind::Bytes) : std::string(),
                                           st.basicType);
-                    else if (st.valueKind == VarValueKind::Expr && st.exprIndex >= 0) tv = emitValueT(st.exprIndex);
-                    else if (st.valueKind == VarValueKind::TrueLit) tv = makeBoolT("true");
-                    else if (st.valueKind == VarValueKind::FalseLit) tv = makeBoolT("false");
-                    else tv = makeNoneT();
+                    else if (st.valueKind == VarValueKind::Expr && st.exprIndex >= 0) tv = ValueEmitter(*this).emitValueT(st.exprIndex);
+                    else if (st.valueKind == VarValueKind::TrueLit) tv = ValueEmitter(*this).makeBoolT("true");
+                    else if (st.valueKind == VarValueKind::FalseLit) tv = ValueEmitter(*this).makeBoolT("false");
+                    else tv = ValueEmitter(*this).makeNoneT();
                     StoreEmitter(*this).storeTyped(ptr, tv, infU, st.valueKind == VarValueKind::Expr ? st.exprIndex : -1);
                     return;
                 }
@@ -471,7 +472,7 @@ namespace rp::cli {
                 // TVal 后 storeTyped 原生存（打印按值选 true/false 字面量）；非原生格才装箱（已删路径）。
                 const CellInfo infB = StoreEmitter(*this).infoForPtr(ptr);
                 const bool plainNativeB = infB.kind == CellKind::Tagged || infB.kind == CellKind::Bool || infB.kind == CellKind::I32 || infB.kind == CellKind::I64 || infB.kind == CellKind::I128 || infB.kind == CellKind::F32 || infB.kind == CellKind::F64 || infB.kind == CellKind::Str || infB.kind == CellKind::Bytes;
-                TVal tv = makeBoolT(st.valueKind == VarValueKind::TrueLit ? "true" : "false");
+                TVal tv = ValueEmitter(*this).makeBoolT(st.valueKind == VarValueKind::TrueLit ? "true" : "false");
                 if (plainNativeB) {
                     if (tv.isDyn()) {
                         std::fprintf(stderr, "internal error: boxed bool literal for native cell\n");
@@ -493,7 +494,7 @@ namespace rp::cli {
                 std::string sym;
                 if (st.basicKind == BasicKind::String || st.basicKind == BasicKind::Bytes)
                     sym = litSymFor(fileId, 'v', vi, st.textValue, st.basicKind == BasicKind::Bytes);
-                TVal tv = makeLiteralT(st.basicKind, st.intText, st.floatValue, st.boolValue, st.textValue, sym, st.basicType);
+                TVal tv = ValueEmitter(*this).makeLiteralT(st.basicKind, st.intText, st.floatValue, st.boolValue, st.textValue, sym, st.basicType);
                 if (plainNative) {
                     if (tv.isDyn()) {
                         // 极其严重bug: 原生格字面量仍被装进 通用值盒——立即崩溃, 不得静默发射装箱往返 IR
@@ -512,7 +513,7 @@ namespace rp::cli {
                 const CellInfo infN = StoreEmitter(*this).infoForPtr(ptr);
                 const bool plainNativeN = infN.kind == CellKind::Tagged || infN.kind == CellKind::Bool || infN.kind == CellKind::I32 || infN.kind == CellKind::I64 || infN.kind == CellKind::I128 || infN.kind == CellKind::F32 || infN.kind == CellKind::F64 || infN.kind == CellKind::Str || infN.kind == CellKind::Bytes;
                 if (plainNativeN) {
-                    TVal tv = emitValueT(st.exprIndex);
+                    TVal tv = ValueEmitter(*this).emitValueT(st.exprIndex);
                     StoreEmitter(*this).storeTyped(ptr, tv, infN, st.exprIndex);
                     return;
                 }

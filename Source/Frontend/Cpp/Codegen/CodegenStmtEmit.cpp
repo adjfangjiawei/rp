@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "ValueEmitter.h"
 #include "CallEmitter.h"
 #include "PrintEmitter.h"
 #include "StoreEmitter.h"
@@ -25,7 +26,7 @@ namespace rp::cli {
                 case StmtKind::DeleteStmt: {
                     // 释放变量堆指针并置 none（登记保留，再赋值重新分配；未绑定则无事发生） 非 * 开头变量永远不能持有堆存储。
                     if (s.expr >= 0 && s.expr < (int)pf->exprs.size()) {
-                        const std::string ptr = addrOfName(pf->exprs[(size_t)s.expr]);
+                        const std::string ptr = ValueEmitter(*this).addrOfName(pf->exprs[(size_t)s.expr]);
                         if (!ptr.empty()) {
                             // 只释放自有拷贝缓冲：bytes(6)/tuple(7) 经 deepcopy 必为新缓冲；
                             // 字符串(5)仅自有（field2==1）时递减引用归零释放，字面量与共享别名不动
@@ -55,7 +56,7 @@ namespace rp::cli {
                     return;
                 case StmtKind::ExprStmt:
                 case StmtKind::BindStmt:
-                    if (s.expr >= 0) (void)emitValueT(s.expr);
+                    if (s.expr >= 0) (void)ValueEmitter(*this).emitValueT(s.expr);
                     return;
                 case StmtKind::PrintStmt: {
                     if (PrintEmitter(*this).emitPrintKnownText(s)) return;  // 编译期可确定输出整段直发（无逐字节判定）
@@ -106,7 +107,7 @@ namespace rp::cli {
                 }
                 return;
             }
-            const std::string v = emitValue(s.expr);
+            const std::string v = ValueEmitter(*this).emitValue(s.expr);
             for (size_t i = 0; i < s.destructureNames.size(); ++i) {
                 const std::string ev = dynGone<std::string>("callRt");
                 StoreEmitter(*this).storeToExpr(s.destructureNames[i], ev);
@@ -120,7 +121,7 @@ namespace rp::cli {
             copyInShadows(s);
             emitStmtRange(s.initBegin, s.initEnd);
             std::string c = "true";
-            if (s.cond >= 0) { TVal cvT = emitValueT(s.cond); c = truthyT(cvT, s.cond); }
+            if (s.cond >= 0) { TVal cvT = ValueEmitter(*this).emitValueT(s.cond); c = ValueEmitter(*this).truthyT(cvT, s.cond); }
             const CellFacts snapPre = snapFacts();
             const FlatPiecesState fpPre = flatPiecesState;
             const LiteralSourceState litPre = litSourceState;  // 来源跟踪：分支前快照（汇合见 mergeIf）
@@ -224,7 +225,7 @@ namespace rp::cli {
                 if (tIdx < 0 || tIdx >= (int)pf->exprs.size()) { dynGone<void>("slowpath-loop-target-range"); mode = 2; return; }  // 慢路径桩：循环写目标越界不可分辨
                 const Expr& t = pf->exprs[(size_t)tIdx];
                 if (t.kind == ExprKind::Name || t.kind == ExprKind::DotIndex) {
-                    const std::string ptr = addrOfName(t);
+                    const std::string ptr = ValueEmitter(*this).addrOfName(t);
                     if (!ptr.empty()) written.insert(ptr); else { dynGone<void>("slowpath-loop-target-unresolved"); mode = 2; }
                 } else { dynGone<void>("slowpath-loop-target-form"); mode = 2; }
             };
@@ -247,7 +248,7 @@ namespace rp::cli {
                             const Expr& ae = pf->exprs[(size_t)ai];
                             if (ae.kind == ExprKind::ArrowSeg && ae.a >= 0) noteTarget(ae.a);
                             else if (ae.kind == ExprKind::Name || ae.kind == ExprKind::DotIndex) {
-                                const std::string ptr = addrOfName(ae);
+                                const std::string ptr = ValueEmitter(*this).addrOfName(ae);
                                 if (!ptr.empty()) written.insert(ptr);
                             }
                         }

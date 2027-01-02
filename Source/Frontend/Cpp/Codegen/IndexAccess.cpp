@@ -1,3 +1,4 @@
+#include "ValueEmitter.h"
 #include "IndexAccess.h"
 #include "FlatPieces.h"
 
@@ -24,12 +25,12 @@ namespace rp::cli {
 
         bool IndexAccessEmitter::emitStringRead(const Emitter::TVal& base, int baseExprIdx, const std::string& iraw, Emitter::TVal& out) {
             std::string p, len, knd;
-            if (!em_.strFieldsOf(base, baseExprIdx, p, len, knd)) return false;
+            if (!ValueEmitter(em_).strFieldsOf(base, baseExprIdx, p, len, knd)) return false;
             const std::string off = adjustIndex(base, baseExprIdx, iraw);
             if (off.empty()) return false;
             const std::string ep = em_.fresh();
             em_.line(ep + " = getelementptr inbounds i8, ptr " + p + ", i64 " + off);
-            out = em_.makeStrFromParts(ep, "1", 0);
+            out = ValueEmitter(em_).makeStrFromParts(ep, "1", 0);
             return true;
         }
 

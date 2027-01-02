@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "ValueEmitter.h"
 #include "PrintEmitter.h"
 #include "StoreEmitter.h"
 #include "CodegenKindsInternal.h"
@@ -75,7 +76,7 @@ namespace rp::cli {
                     }
                 }
                 if (e.kind == ExprKind::Name) {
-                    const std::string ptr = em.addrOfName(e);
+                    const std::string ptr = ValueEmitter(em).addrOfName(e);
                     if (!ptr.empty() && ptr[0] == '@') {
                         em.computeKinds();
                         const auto it = em.constCellBySym.find(Emitter::stripCopySuffix(ptr.substr(1)));
@@ -258,7 +259,7 @@ namespace rp::cli {
                 TVal ovp9;
                 if (!em_.inlineParamOf(em_.pf->exprs[(size_t)s.expr], ovp9)) {
                 em_.computeKinds();
-                const std::string sptr = em_.addrOfName(em_.pf->exprs[(size_t)s.expr]);
+                const std::string sptr = ValueEmitter(em_).addrOfName(em_.pf->exprs[(size_t)s.expr]);
                 unionCellPrint = !sptr.empty() && StoreEmitter(em_).infoForPtr(sptr).kind == CellKind::UnionCompact;
                 if (unionCellPrint && !sptr.empty() && sptr[0] == '@') {
                     // SSA 直传零存储：格型为流不敏感并集分类（旧写类型入集），当前值已在寄存器表登记时
@@ -273,14 +274,14 @@ namespace rp::cli {
                 // typed print(单静态 string): 指针取 %rp.Str 字段 0, 长度编译期已知直发（无栈无堆无其它存储）; 非 * 开头变量永远不能持有堆存储。
                 // 超 4096B 走 writev 直通（已攒缓冲与源串一次发齐、零硬塞拷贝）, 余走单次 write;
                 // 换行以立即数 10 调 putchar, 不物化换行常量与临时格。
-                const TVal tv = em_.emitValueT(s.expr);
+                const TVal tv = ValueEmitter(em_).emitValueT(s.expr);
                 if (tv.litTextKnown && tv.lenVal == std::to_string(tv.litText.size())) {
                     // 已知字面量字符串：整段走文本块合并器（与相邻静态输出拼接一次落位；零 extractvalue、零 memcpy）
                     em_.emitOutTextChunk(tv.litText + "\n");
                     return true;
                 }
                 if (!tv.lenVal.empty()) {
-                    const std::string pp = em_.extractField("%rp.Str", tv.v, 0);
+                    const std::string pp = ValueEmitter(em_).extractField("%rp.Str", tv.v, 0);
                     em_.emitOutBytes(pp, tv.lenVal);  // <=4096B memcpy 入全缓冲、>4096B writev 直通，统一架构
                     em_.emitOutTextChunk("\n");
                     return true;
@@ -297,7 +298,7 @@ namespace rp::cli {
                 const Expr& pe = em_.pf->exprs[(size_t)s.expr];
                 if (pe.kind == ExprKind::Literal && pe.basicKind == BasicKind::Int) dec = pe.intText;
                 else if (pe.kind == ExprKind::Name) {
-                    const std::string ptr = em_.addrOfName(pe);
+                    const std::string ptr = ValueEmitter(em_).addrOfName(pe);
                     if (!ptr.empty() && ptr[0] == '@') {
                         em_.computeKinds();
                         const auto cit = em_.constCellBySym.find(em_.stripCopySuffix(ptr.substr(1)));
@@ -329,7 +330,7 @@ namespace rp::cli {
                 // 字符串选项直打字面量池(池文本即值, 无载荷寄存器)、整数选项立即数逐字符直打、none 打系统常量; 零静态存储
                 const Expr& pe3 = em_.pf->exprs[(size_t)s.expr];
                 if (pe3.kind == ExprKind::Name) {
-                    const std::string tptr = em_.addrOfName(pe3);
+                    const std::string tptr = ValueEmitter(em_).addrOfName(pe3);
                     if (!tptr.empty() && tptr[0] == '@') {
                         em_.computeKinds();
                         const std::string tkey = em_.stripCopySuffix(tptr.substr(1));
@@ -388,7 +389,7 @@ namespace rp::cli {
                 // typed print(紧凑并集格 none/string/int-64): 读尾随 1B tag 分派——成员码 5(string) 直打 payload(零填充至 payload，长度只取编译期事实)、3(int) 载 payload i64 十进制直打、其余(none)打系统常量 "none"; 直打无堆无拷贝 非 * 开头变量永远不能持有堆存储。
                 const Expr& pe2 = em_.pf->exprs[(size_t)s.expr];
                 if (pe2.kind == ExprKind::Name) {
-                    const std::string uptr = em_.addrOfName(pe2);
+                    const std::string uptr = ValueEmitter(em_).addrOfName(pe2);
                     if (!uptr.empty() && uptr[0] == '@') {
                         em_.computeKinds();
                         const std::string ukey = em_.stripCopySuffix(uptr.substr(1));
@@ -464,7 +465,7 @@ namespace rp::cli {
                 const Expr& pie = em_.pf->exprs[(size_t)s.expr];
                 std::string iv, ivTy;
                 if (pie.kind == ExprKind::Name) {
-                    const std::string iptr = em_.addrOfName(pie);
+                    const std::string iptr = ValueEmitter(em_).addrOfName(pie);
                     em_.computeKinds();
                     const auto iit = (!iptr.empty() && iptr[0] == '@')
                         ? em_.cellInfoBySym.find(em_.stripCopySuffix(iptr.substr(1))) : em_.cellInfoBySym.end();
@@ -488,7 +489,7 @@ namespace rp::cli {
                 }
                 if (iv.empty()) {
                     // 非格名/非常量名: 表达式原生 SSA 值直打 (运算/调用/random 等), 类型编译期定死 int-64
-                    TVal tvv = em_.emitValueT(s.expr);
+                    TVal tvv = ValueEmitter(em_).emitValueT(s.expr);
                     if ((tvv.ty == "i32" || tvv.ty == "i64") && !tvv.v.empty() &&
                         tvv.modBound >= 1 && tvv.modBound <= 100000000) {
                         const std::string LdoneP3 = em_.freshLabel();
@@ -511,7 +512,7 @@ namespace rp::cli {
         bool PrintEmitter::emitPrintBool(const Stmt& s) {
             if (s.expr >= 0 && s.expr < (int)em_.pf->exprs.size() && em_.singleTypeOf(s.expr) == "bool") {
                 // typed print(原生 bool): 值经 emitValueT 原生 i1 SSA, 真假分别直打系统常量 true/false + 换行
-                TVal tvb = em_.emitValueT(s.expr);
+                TVal tvb = ValueEmitter(em_).emitValueT(s.expr);
                 if (tvb.ty == "i1" && !tvb.v.empty()) {
                     const std::string Lt = em_.freshLabel(), Lf = em_.freshLabel(), Lj = em_.freshLabel();
                     em_.brIf(tvb.v, Lt, Lf);
@@ -535,7 +536,7 @@ namespace rp::cli {
                 // 立即数文本，解析后按规范最短往返写法（formatDoubleDisplay）逐字符立即数直发
                 // + 换行（零堆/栈/静态，如 print 3.5、print 7/2）；运行时 SSA 值不在此列， 非 * 开头变量永远不能持有堆存储。
                 // 仍走下方 print-dyn 桩待运行时浮点打印重写。
-                TVal tvf = em_.emitValueT(s.expr);
+                TVal tvf = ValueEmitter(em_).emitValueT(s.expr);
                 if (tvf.ty == "double" && !tvf.v.empty() && tvf.v[0] != '%') {
                     char* endp = nullptr;
                     const double fv = std::strtod(tvf.v.c_str(), &endp);

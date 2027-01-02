@@ -120,14 +120,6 @@ namespace rp::cli {
                 throw std::runtime_error("字符串长度编译期不可决定");
             }
             // 已删通用值路径的唯一保留声明：原生直转、动态即崩溃（重写 typed 路径时删除）
-            TVal fromDynToInfo(const TVal& t, const CellInfo& info);
-            TVal makeNativeT(const CellInfo& info, const std::string& v, int aux = -1);
-            TVal makeNoneT();
-            TVal makeBoolT(const std::string& v);
-            std::string extractField(const std::string& ty, const std::string& v, int idx);
-            std::string castIntTo(const std::string& v, const std::string& fromTy, const std::string& toTy);
-            std::string castFloatTo(const std::string& v, const std::string& fromTy, const std::string& toTy);
-            TVal makeStrFromParts(const std::string& p, const std::string& lenVal, int aux);
             // lenVal 文本是否为非负整数常量（编译期长度）
             // 格长度事实：运行期长度文本为常量优先，其次表达式编译期注解，最后失效
             void setCellLen(const std::string& ptr, const std::string& lenText, int valExpr);
@@ -135,15 +127,7 @@ namespace rp::cli {
             // 分支汇合：两侧一致才保留（与编译期长度的汇合纪律一致）
             // TCO（尾位置自递归转回边循环）：tcoLabel 非空当且仅当当前函数已在 beginFunc 备回边头（纯标量原生 ABI）；
             // stmtTailCtx/tailCallRootExpr 由 emitStmtRange 逐句设置并在嵌套区间存恢复，调用点门见 emitCallT（CodegenCallEmit.cpp）
-            TVal makeBytesFromParts(const std::string& p, const std::string& off, const std::string& len, const std::string& ownText, int aux);
-            TVal tupleElemTVal(const TVal& t, const TupleShape& sh, size_t i);
-            TVal buildTupleT(const std::vector<TVal>& elems, const TupleShape& sh);
             // 覆写原生字符串格：仅当格事实为堆所有权（1）才递减旧值；未知事实漏放不误放 非 * 开头变量永远不能持有堆存储。
-            TVal convertNativeToInfo(const TVal& t, const CellInfo& info);
-            std::optional<TVal> nativeView(const TVal& t, int exprIdx);
-            std::string typedInt64Val(const TVal& t, int exprIdx);
-            bool strFieldsOf(const TVal& t, int exprIdx, std::string& p, std::string& len, std::string& knd);
-            bool bytesFieldsOf(const TVal& t, int exprIdx, std::string& p, std::string& off, std::string& len);
             // 字符串长度严格 O(0)：内联格/并集格读点只取编译期长度事实（cellLen/cellStrLen），
             // 无事实即 lenUndecidable 正式编译错误。运行期扫描定长路径（对 \0 扫描求长）已彻底删除，
             // 含内嵌 \0 的串长度只认编译期事实。
@@ -261,33 +245,23 @@ namespace rp::cli {
             // 输入参数落格：只有 bytes/tuple 需要自有副本（值语义），其余标签直存。
             // rt.deepcopy 是递归运行时函数，后端不内联，逐调用无条件调用会留在循环里；
             // 这里按实际标签只在 6/7 时调用，调用点不再预拷贝（副本只做一份）。
-            std::string truthy(const std::string& v);
-            std::string boolFromCond(const std::string& c);
             // 静态类型不可能含 bytes/tuple 时 deepcopy 恒直通（见 @rp.rt.deepcopy），落格免调用。
             // 条件真值：比较表达式（标签恒 1/2）与单成员 int-64（lo|hi!=0）可内联判定，免 rt.tobool 调用，
             // 与 tobool 定义逐项一致；其余走通用 truthy。
-            std::string truthyExpr(int idx, const std::string& v);
             // 表达式的 bool 标签（1/2）：And/Or 右操作数免 tobool 调用（口径同 truthyExpr）。
-            std::string boolTagOf(int idx, const std::string& v);
-            void shiftWriteback(const Expr& e, const std::string& v);
             // 静态单成员 int-64 表达式的内联快路径：il/ih 合并为 i128 运算、结果回.pack；
             // 超 i128 整除/模与变量除数除零走回退块；加减乘超 i128 为模 2^128 回绕（与 rt.binop 一致）。
             // rt.cmp 的 ord 口径（-1/0/1）落比较码：0 等 1 不等 2 小于 3 大于 4 小于等于 5 大于等于
-            std::string cmpFromOrd(int code, const std::string& ord);
             // 字符串单成员相加内联：malloc(总长)+两次 memcpy 打包（tag=5），
             // 免经 rt.binop 分发的调用；空串守卫逐字对齐 rt.concat（长度 0 不 memcpy）。
-            std::string fastStringConcat(const std::string& av, const std::string& bv);
             // 字面量字符串折叠：左操作数/操作数全为字符串字面量（或整数计数字面量）时，
             // 结果在编译期建成只读常量，与语言拼接/重复语义逐字节一致。
             // 长度上限防编译期爆炸；超限回退运行时路径（不改变语义）。
             static constexpr size_t kFoldStrMax = 1u << 20;
-            std::string foldedStringConst(const std::string& text);
             // 编译期常量整数求值（当前文件）：字面量，或 constIntByKey 中唯一字面量赋值且无写回的格/槽名。
-            bool constIntOfExpr(int idx, long long& out);
             // 编译期已知内容求值（当前文件）：字面量、拼接、单 ↑ 重复/追加、自重复。
             // 语义与语言篇 ↑ 定版逐字一致（↑ 接整数再追加 cnt 份、接字符串拼接、
             // 无右操作数自重复一份、空串自重复成一个空格）。
-            bool constStringOfExpr(int idx, std::string& out);
             // float-64 单成员内联：字段 3 (double) 直接 fadd/fsub/fmul/fdiv 打包（tag=4）;
             // IEEE 语义与 rt.binop 浮点分支一致（除零得 inf/nan、溢出得 inf、-0.0 保留）。
             // 静态单成员 int-64 直算（02 篇：溢出静默、类型不升；实现原则三/九：运行期零检查、
@@ -296,60 +270,21 @@ namespace rp::cli {
             // code 与 binopCall 同口径（0 加 1 减 2 乘 3 整除 5 模）。
             // 移位按左操作数静态类型的进制乘/除（第 2 篇）；多成员同进制取之，混进制按十进制。
             // 名字/点路径的存储地址（已绑定时）；未绑定返回空
-            std::string addrOfName(const Expr& e);
-            std::string loadName(const Expr& e);
             // 锚定下标：直接取整数值（合法范围 [-左补齐数, 长度)，由检查期与运行时判）
             // 表达式子树是否读到 ptr 所在变量（直写时源先于目标扩容/递减求值，读到目标则放弃直写走通用路径）
-            bool exprReadsPtr(int idx, const std::string& ptr);
             // 拼接直写目标内联格的运行期量长路径（measureStrLen/writeStrInto/tryDestStringInline）已整链删除：
             // 长度一律编译期事实（O(0)），拼接初值走下方 typed 直存。
             // ---- 原生求值层：静态单类型表达式走原生 SSA（只有值本身）----
-            TVal makeLiteralT(BasicKind bk, const std::string& intText, double fv, bool bv,
-                              const std::string& text, const std::string& sym, const std::string& typeName);
             std::string intConstAreaValue(const std::string& intText);  // 超有符号 i128 的整数按有符号位宽分 i64 块存入整数常量区, 返回载入合成的 i128 位模式 SSA
-            std::string truthyT(const TVal& t, int exprIdx);
-            std::string int64OfT(const TVal& t, int exprIdx);
-            std::string snapSlotFor(const std::string& key);
-            std::string snapPtrOf(int exprIdx);
-            void storeSnapVal(const std::string& key, const std::string& val);
-            std::string loadSnapVal(const std::string& key);
-            std::string i128OfT(const TVal& t);
-            std::string f64OfT(const TVal& t);
             // 原生字符串运算消费新产临时值后释放其缓冲：原生临时（kind 恒 1）直减，
             // 已删旧路径临时（freshStr 登记）按运行时 kind==1 条件递减——
             // 拷贝完成后所有权不滞留，否则循环内每轮泄漏一份（030 篇值语义即时释放）。
-            void decrefFreshStrOperand(const TVal& t, const std::string& p, const std::string& /*knd*/);
-            TVal concatStrT(const TVal& a, const TVal& b, int ea, int eb);
-            TVal concatBytesT(const TVal& a, const TVal& b, int ea, int eb);
-            void writebackT(const Expr& e, const TVal& v);
             void clearLoopCarriedFacts(int begin, int end);
             // 循环写集扫描（clearLoopCarriedFacts 与 emitWhile 直传失效共用）：返回被写格 ptr 集，blanket=不可判形态（调用/解构/未知目标）
             std::unordered_set<std::string> loopWrittenPtrs(int begin, int end, int& mode);  // mode: 0 精确写集 / 1 含调用（调用只可写全局格与实参格）/ 2 硬整批（目标不可分辨）
-            TVal emitBinaryT(int idx, const Expr& e);
-            TVal emitCompareT(int idx, const Expr& e);
             // 布尔表达式化简器（&&/||、!、布尔比较共用，实现在 CodegenEmit.cpp）：
             // 字面量恒等/湮灭、纯表达式重复/互补消除、与字面量布尔比较、双重否定。
             // 按短路求值义务保留或跳过操作数发射，不改变求值次数与快照事实。
-            TVal asBoolT(const TVal& t, int exprIdx);
-            TVal negateBoolT(const TVal& t, int exprIdx);
-            bool trySimplifyBoolBinary(int idx, const Expr& e, TVal& out);
-            bool trySimplifyBoolCompare(int idx, const Expr& e, TVal& out);
-            bool storeNativeIndexWrite(const Expr& e, const TVal& val, int valExpr);
-            TVal emitValueT(int idx);
-            TVal emitValueTCore(int idx);
-            TVal emitValueTLiteral(int idx, const Expr& e);
-            TVal emitValueTName(int idx, const Expr& e);
-            TVal emitValueTUnary(int idx, const Expr& e);
-            TVal emitValueTAssign(int idx, const Expr& e);
-            TVal emitValueTArrowChain(int idx, const Expr& e);
-            TVal emitValueTArrowSeg(int idx, const Expr& e);
-            TVal loadPoolViewT(const Expr& ex, const std::string& ptr);
-            TVal emitValueTDotIndex(int idx, const Expr& e);
-            TVal emitValueTIndex(int idx, const Expr& e);
-            TVal emitValueTTuple(int idx, const Expr& e);
-            std::string emitValue(int idx);
-            std::string emitBinary(const Expr& e);
-            std::string emitCompare(const Expr& e);
             // ---- 调用原生层：单类型签名走原生参数/输出传递，其余回退动态 ABI ----
             // 函数值实参求值（FuncAddrAnalyzer 定案后）：目标参数常量化时不传地址（零值）；
             // 存储形态时构造 tag+跳转地址（直指函数用其地址，来源槽存储形态读格、常量形态用其目标）。
@@ -363,7 +298,6 @@ namespace rp::cli {
             void emitVarStmtImportBind(const VarStmt& st, int vi);
             void emitVarStmtPrivate(const VarStmt& st, int vi);
             void copyInShadows(const Stmt& s);
-            std::string idxRaw(const std::string& idxVal);
             std::string binopCall(int code, const std::string& a, const std::string& b, int mode = 0);
             void kindsConstAdmitFinal(const ConstCellScan& st);  // 终值准入：顺序终值入常量格
             void kindsConstAdmitForward(const ConstCellScan& st);  // SSA 直传准入

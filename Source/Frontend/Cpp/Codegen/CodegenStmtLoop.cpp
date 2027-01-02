@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "ValueEmitter.h"
 #include "StoreEmitter.h"
 #include "FlatPieces.h"
 #include "LiteralSource.h"
@@ -147,8 +148,8 @@ namespace rp::cli {
                     }
                 };
                 eraseFwdWritten();
-                TVal cvT = emitValueT(s.cond);
-                const std::string c = truthyT(cvT, s.cond);
+                TVal cvT = ValueEmitter(*this).emitValueT(s.cond);
+                const std::string c = ValueEmitter(*this).truthyT(cvT, s.cond);
                 brIf(c, Lbody, Lexit);
                 block(Lbody);
                 // 回边事实只失效循环内被写格（写集外格与调用写不到的局部格跨轮保留）；硬整批见 helper
@@ -167,7 +168,7 @@ namespace rp::cli {
                 return;
             }
             std::vector<std::string> ends;
-            for (const int ei : s.rangeEnds) ends.push_back(ei >= 0 ? emitValue(ei) : std::string(noneVal()));
+            for (const int ei : s.rangeEnds) ends.push_back(ei >= 0 ? ValueEmitter(*this).emitValue(ei) : std::string(noneVal()));
             std::string varPtr;
             if (s.rangeVarExpr >= 0 && s.rangeVarExpr < (int)pf->exprs.size()) {
                 const Expr& re = pf->exprs[(size_t)s.rangeVarExpr];
@@ -264,12 +265,12 @@ namespace rp::cli {
                     }
                 }
                 if (elig) {
-                    const TVal ovT = emitValueT(s.expr);
+                    const TVal ovT = ValueEmitter(*this).emitValueT(s.expr);
                     std::vector<std::string> cvText;
                     bool cstOk = ovT.ty == "i64" && !ovT.isDyn();
                     if (cstOk) {
                         for (const auto& sc : s.cases) {
-                            const TVal cv = emitValueT(sc.exprs[0]);
+                            const TVal cv = ValueEmitter(*this).emitValueT(sc.exprs[0]);
                             if (cv.ty != "i64" || cv.isDyn() || cv.v.empty() || cv.v[0] == '%' ||
                                 cv.v.find(' ') != std::string::npos) { cstOk = false; break; }
                             cvText.push_back(cv.v);
@@ -389,7 +390,7 @@ namespace rp::cli {
                 }
             }
             dynGone<void>("slowpath-switch-old-path");  // 慢路径桩：typed switch 未达（操作数/常量非 int-64 或多表达式 case）回退旧 icmp 测试链，命中即崩溃
-            const std::string ov = s.expr >= 0 ? emitValue(s.expr) : std::string(noneVal());
+            const std::string ov = s.expr >= 0 ? ValueEmitter(*this).emitValue(s.expr) : std::string(noneVal());
             std::vector<std::string> bodyL((size_t)nc), testL((size_t)nc + 1);
             for (auto& x : bodyL) x = freshLabel();
             for (auto& x : testL) x = freshLabel();
@@ -409,10 +410,10 @@ namespace rp::cli {
                 }
                 std::string match;
                 if (truthyMode) {
-                    match = truthy(emitValue(sc.exprs[0]));
+                    match = ValueEmitter(*this).truthy(ValueEmitter(*this).emitValue(sc.exprs[0]));
                 } else {
                     for (const int ei : sc.exprs) {
-                        const std::string cv = emitValue(ei);
+                        const std::string cv = ValueEmitter(*this).emitValue(ei);
                         const std::string t = fresh();
                         dynGone<void>("dyn-line-emit");
                         if (match.empty()) match = t;

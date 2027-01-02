@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "ValueEmitter.h"
 #include "StoreEmitter.h"
 #include "LiteralSource.h"
 
@@ -55,34 +56,34 @@ namespace rp::cli {
         void StoreEmitter::nativeStrDecrefOld(const std::string& ptr) {
             if (em_.provOf(ptr) != 1) return;
             const TVal old = loadTyped(ptr, em_.infoForType("string"));
-            const std::string p = em_.extractField("%rp.Str", old.v, 0);
+            const std::string p = ValueEmitter(em_).extractField("%rp.Str", old.v, 0);
             nativeStrDecrefPtrValChecked(p);
         }
 
         void StoreEmitter::freeOldBytes(const std::string& ptr) {
             const TVal old = loadTyped(ptr, em_.infoForType("bytes"));
-            const std::string own = em_.extractField("%rp.Bytes", old.v, 3);
+            const std::string own = ValueEmitter(em_).extractField("%rp.Bytes", old.v, 3);
             const std::string c1 = em_.fresh();
             em_.line(c1 + " = icmp eq i64 " + own + ", 1");
             const std::string Ldo = em_.freshLabel(), Ldone = em_.freshLabel();
             em_.brIf(c1, Ldo, Ldone);
             em_.block(Ldo);
-            const std::string p = em_.extractField("%rp.Bytes", old.v, 0);
+            const std::string p = ValueEmitter(em_).extractField("%rp.Bytes", old.v, 0);
             em_.line("call void @free(ptr " + p + ")");
             em_.br(Ldone);
             em_.block(Ldone);
         }
 
         TVal StoreEmitter::copyBytesNative(const TVal& t) {
-            const std::string p = em_.extractField("%rp.Bytes", t.v, 0);
-            const std::string off = em_.extractField("%rp.Bytes", t.v, 1);
-            const std::string len = em_.extractField("%rp.Bytes", t.v, 2);
+            const std::string p = ValueEmitter(em_).extractField("%rp.Bytes", t.v, 0);
+            const std::string off = ValueEmitter(em_).extractField("%rp.Bytes", t.v, 1);
+            const std::string len = ValueEmitter(em_).extractField("%rp.Bytes", t.v, 2);
             // 已删链路（2026-12-29）：原 malloc 发射整链已删，落点保留崩溃桩——到达即编译器崩溃，禁恢复。
             em_.heapGone("heapadd:copyBytesNative");
         }
 
         TVal StoreEmitter::heapCopyStringNative(const TVal& t) {
-            const std::string p = em_.extractField("%rp.Str", t.v, 0);
+            const std::string p = ValueEmitter(em_).extractField("%rp.Str", t.v, 0);
             const std::string len = t.lenVal.empty() ? "0" : t.lenVal;
             // 已删链路（2026-12-29）：原 malloc 发射整链已删，落点保留崩溃桩——到达即编译器崩溃，禁恢复。
             em_.heapGone("heapadd:heapCopyString");
@@ -95,7 +96,7 @@ namespace rp::cli {
                 // 其余（自有存储 2 / 参数借入 3 / 未知 -1）一律转堆副本（须 lenVal 可得： 非 * 开头变量永远不能持有堆存储。
                 // 注解/格事实/Dyn 字段5 由调用方填充）。
                 if (t.aux == 1) {
-                    if (!em_.freshTypedStr.count(t.v)) nativeStrIncrefPtrChecked(em_.extractField("%rp.Str", t.v, 0));
+                    if (!em_.freshTypedStr.count(t.v)) nativeStrIncrefPtrChecked(ValueEmitter(em_).extractField("%rp.Str", t.v, 0));
                     return t;
                 }
                 if (t.aux == 0) return t;
@@ -108,8 +109,8 @@ namespace rp::cli {
             if (t.kind == CellKind::Tuple) {
                 std::vector<TVal> elems;
                 for (size_t i = 0; i < t.shape.elemTypes.size(); ++i)
-                    elems.push_back(escapeCopyNative(em_.tupleElemTVal(t, t.shape, i)));
-                return em_.buildTupleT(elems, t.shape);
+                    elems.push_back(escapeCopyNative(ValueEmitter(em_).tupleElemTVal(t, t.shape, i)));
+                return ValueEmitter(em_).buildTupleT(elems, t.shape);
             }
             return t;
         }
@@ -142,8 +143,8 @@ namespace rp::cli {
                         selLen = sl2;
                     }
                 }
-                if (selPtr.empty()) return em_.makeStrFromParts("null", "0", 0);
-                return em_.makeStrFromParts(selPtr, selLen, 0);
+                if (selPtr.empty()) return ValueEmitter(em_).makeStrFromParts("null", "0", 0);
+                return ValueEmitter(em_).makeStrFromParts(selPtr, selLen, 0);
             }
             if (!((info.kind == CellKind::Str || info.kind == CellKind::Bytes) && info.inlineLen >= 0) && info.kind != CellKind::UnionCompact)
                 em_.line(t + " = load " + ty + ", ptr " + ptr);
@@ -262,12 +263,12 @@ namespace rp::cli {
                 return em_.dynGone<TVal>("makeDynT");
             }
             if (info.kind == CellKind::Str) {
-                TVal r = em_.makeNativeT(info, t, em_.provOf(ptr));
+                TVal r = ValueEmitter(em_).makeNativeT(info, t, em_.provOf(ptr));
                 const auto lit = em_.cellLen.find(ptr);
                 if (lit != em_.cellLen.end()) r.lenVal = std::to_string(lit->second);
                 return r;
             }
-            return em_.makeNativeT(info, t);
+            return ValueEmitter(em_).makeNativeT(info, t);
         }
 
         CellInfo StoreEmitter::infoForPtr(const std::string& ptr) {
@@ -319,7 +320,7 @@ namespace rp::cli {
 
         TVal StoreEmitter::copyForStoreNative(const TVal& t, const CellInfo& info) {
             if (info.kind == CellKind::Dyn) return t;
-            TVal sv = em_.convertNativeToInfo(t, info);
+            TVal sv = ValueEmitter(em_).convertNativeToInfo(t, info);
             if (info.kind == CellKind::Str) return escapeCopyNative(sv);
             if (info.kind == CellKind::Bytes) {
                 if (em_.freshTypedBytes.count(sv.v)) return sv;
@@ -328,10 +329,10 @@ namespace rp::cli {
             if (info.kind == CellKind::Tuple) {
                 std::vector<TVal> elems;
                 for (size_t i = 0; i < info.shape.elemTypes.size(); ++i) {
-                    TVal ev = em_.tupleElemTVal(sv, info.shape, i);
+                    TVal ev = ValueEmitter(em_).tupleElemTVal(sv, info.shape, i);
                     elems.push_back(copyForStoreNative(ev, em_.infoForType(info.shape.elemTypes[i])));
                 }
-                return em_.buildTupleT(elems, info.shape);
+                return ValueEmitter(em_).buildTupleT(elems, info.shape);
             }
             return sv;
         }

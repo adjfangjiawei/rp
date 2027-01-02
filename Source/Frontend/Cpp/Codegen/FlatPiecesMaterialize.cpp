@@ -1,3 +1,4 @@
+#include "ValueEmitter.h"
 #include "StoreEmitter.h"
 #include "FlatPieces.h"
 #include "StrCompare.h"
@@ -28,7 +29,7 @@ namespace rp::cli {
                     return asI8Lit(constByte);
                 }
                 if (val.kind != CellKind::Str) return "";
-                const std::string p = em_.extractField("%rp.Str", val.v, 0);
+                const std::string p = ValueEmitter(em_).extractField("%rp.Str", val.v, 0);
                 const std::string eb = em_.fresh();
                 em_.line(eb + " = getelementptr inbounds i8, ptr " + p + ", i64 0");
                 const std::string b0 = em_.fresh();
@@ -47,7 +48,7 @@ namespace rp::cli {
                 constByte = (unsigned char)(kk & 0xFF);
                 return asI8Lit(constByte);
             }
-            const std::string x = em_.int64OfT(val, valExpr);
+            const std::string x = ValueEmitter(em_).int64OfT(val, valExpr);
             if (x.empty()) return "";
             const std::string b8 = em_.fresh();
             em_.line(b8 + " = trunc i64 " + x + " to i8");
@@ -157,7 +158,7 @@ namespace rp::cli {
             }
             Emitter::TVal bt = StoreEmitter(em_).loadTyped(cellPtr, ci);
             std::string knd;
-            if (!em_.strFieldsOf(bt, baseExprIdx, p, lenOp, knd)) return false;
+            if (!ValueEmitter(em_).strFieldsOf(bt, baseExprIdx, p, lenOp, knd)) return false;
             return !p.empty();
         }
 
@@ -169,12 +170,12 @@ namespace rp::cli {
             // 性能纪律：建切片只写本格行——只物化并摘除本格字面量来源条目（cellPtr 名即条目键），禁整批清空
             {
                 LiteralSourceEmitter lse(em_);
-                const std::string cp0 = em_.addrOfName(em_.pf->exprs[(size_t)baseExprIdx]);
+                const std::string cp0 = ValueEmitter(em_).addrOfName(em_.pf->exprs[(size_t)baseExprIdx]);
                 auto it = em_.litSourceState.byPtr.find(cp0);
                 if (it != em_.litSourceState.byPtr.end()) { if (em_.litEligible(cp0)) lse.materializeEntry(cp0, it->second); em_.litSourceState.byPtr.erase(it); }
             }
             const Expr& baseNameE = em_.pf->exprs[(size_t)baseExprIdx];
-            const std::string cellPtr = em_.addrOfName(baseNameE);
+            const std::string cellPtr = ValueEmitter(em_).addrOfName(baseNameE);
             if (cellPtr.empty() || d.baseLen < 0) { Emitter::dynGone<void>("slowpath-flat-slice-unresolved"); return false; }  // 慢路径桩：切片基底格不可分辨，拒绝跟踪走旧通道
             // 定长门：总长必须编译期已知且有界（运行期总量无法定长 alloca，拒绝跟踪走旧通道）
             if (d.totalConst <= 0 || d.totalConst > kStackMaterializeMaxF) { Emitter::dynGone<void>("slowpath-flat-slice-runtime-total"); return false; }  // 慢路径桩：总长运行期/超上限，定长门拒绝走旧通道
@@ -325,7 +326,7 @@ namespace rp::cli {
             if (baseE.kind != ExprKind::Name || baseE.parts.size() != 1) { Emitter::dynGone<void>("slowpath-flat-write-baseform"); return false; }  // 慢路径桩：下标写基底非单名拒绝补丁走旧通道
             if (baseE.bindKind == VarBinding::Param) { Emitter::dynGone<void>("slowpath-flat-write-param"); return false; }  // 慢路径桩：形参下标写拒绝补丁走旧通道
             if (val.isDyn()) { Emitter::dynGone<void>("slowpath-flat-write-dynval"); return false; }  // 慢路径桩：动态值下标写拒绝补丁走旧通道
-            const std::string cellPtr = em_.addrOfName(baseE);
+            const std::string cellPtr = ValueEmitter(em_).addrOfName(baseE);
             if (cellPtr.empty()) { Emitter::dynGone<void>("slowpath-flat-write-unresolved"); return false; }  // 慢路径桩：下标写基底格不可分辨拒绝补丁走旧通道
             if (cellPtr[0] == '@') {
                 const std::string k0 = Emitter::stripCopySuffix(cellPtr.substr(1));

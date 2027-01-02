@@ -16,6 +16,7 @@
 
 #include "ModuleInternal.h"
 #include "CodegenEmitter.h"
+#include "ValueEmitter.h"
 #include "CallEmitter.h"
 #include "PrintEmitter.h"
 #include "StoreEmitter.h"
@@ -158,7 +159,7 @@ namespace rp::cli {
                                 em.line(desc + " = insertvalue %rp.Str zeroinitializer, ptr " + src + ", 0");
                                 em.line("store %rp.Str " + desc + ", ptr " + oslot);
                             } else {
-                                const Emitter::TVal dv = em.makeBytesFromParts(src, "0", "4", "0", 0);
+                                const Emitter::TVal dv = ValueEmitter(em).makeBytesFromParts(src, "0", "4", "0", 0);
                                 em.line("store %rp.Bytes " + dv.v + ", ptr " + oslot);
                             }
                             em.cellLen[oslot] = 4;
@@ -171,7 +172,7 @@ namespace rp::cli {
                         for (int j9 = 0; j9 < i; ++j9)
                             if (!fn->params[(size_t)j9].output && fn->params[(size_t)j9].paramRepSnap) ++hr9;
                         if (fn->params[(size_t)i].paramRepSnap && !em.slotPtr[(size_t)i].empty())
-                            em.storeSnapVal(em.slotPtr[(size_t)i], "%aR" + std::to_string(hr9));
+                            ValueEmitter(em).storeSnapVal(em.slotPtr[(size_t)i], "%aR" + std::to_string(hr9));
                     }
                     if (isAliasParam(i)) {
                         // 别名形参：槽即调用方格指针，登记最大宽为长度事实（独立体读点折叠通道；
@@ -183,14 +184,14 @@ namespace rp::cli {
                     }
                     if (em.slotPtr[(size_t)i].empty()) continue;  // 常量化函数值参数等未分配槽位：入参不落格
                     if (nativeAbi) {
-                        Emitter::TVal av = em.makeNativeT(em.sigInfoOf(sigKey, false, i), "%a" + std::to_string(i), 3);
+                        Emitter::TVal av = ValueEmitter(em).makeNativeT(em.sigInfoOf(sigKey, false, i), "%a" + std::to_string(i), 3);
                         const Emitter::CellInfo& pci = em.curSlotInfo[(size_t)i];
                         if ((pci.kind == CellKind::Str || pci.kind == CellKind::Bytes) && pci.inlineLen >= 0) {
                             // 形参内联定宽槽：入参描述符只传字节指针（虚重复实参指向基底），按槽宽整块拷入槽首；
                             // 逻辑长度走读点 cellLen 事实（与参数规划最大长同源），Str 描述符本身无长度字段
-                            std::string srcPtr = em.extractField(av.ty == "%rp.Bytes" ? "%rp.Bytes" : "%rp.Str", av.v, 0);
+                            std::string srcPtr = ValueEmitter(em).extractField(av.ty == "%rp.Bytes" ? "%rp.Bytes" : "%rp.Str", av.v, 0);
                             if (av.ty == "%rp.Bytes") {
-                                const std::string off = em.extractField("%rp.Bytes", av.v, 1);
+                                const std::string off = ValueEmitter(em).extractField("%rp.Bytes", av.v, 1);
                                 const std::string gp2 = em.fresh();
                                 em.line(gp2 + " = getelementptr inbounds i8, ptr " + srcPtr + ", i64 " + off);
                                 srcPtr = gp2;
@@ -296,7 +297,7 @@ namespace rp::cli {
         }
 
         void emitLegacyCall(Emitter& em, const rp::modules::System& system, const CallSite& call) {
-            if (call.exprIndex >= 0) { (void)em.emitValue(call.exprIndex); return; }
+            if (call.exprIndex >= 0) { (void)ValueEmitter(em).emitValue(call.exprIndex); return; }
             if (call.targetFunc < 0 || call.targetFile < 0) return;
             const std::string sym = em.symOf(call.targetFile, call.targetFunc);
             em.ensureFnDeclare(sym, functionAt(system, call.targetFile, call.targetFunc));

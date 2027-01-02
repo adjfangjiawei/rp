@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "ValueEmitter.h"
 #include "StrCompare.h"
 #include <stdexcept>
 
@@ -72,30 +73,30 @@ namespace rp::cli {
             return true;
         }
 
-        Emitter::TVal Emitter::asBoolT(const TVal& t, int exprIdx) {
+        TVal ValueEmitter::asBoolT(const TVal& t, int exprIdx) {
             if (t.kind == CellKind::Bool) return t;
             std::string c = truthyT(t, exprIdx);
-            if (c.empty()) c = truthyExpr(exprIdx, dynGone<std::string>("packToDyn"));
+            if (c.empty()) c = truthyExpr(exprIdx, em_.dynGone<std::string>("packToDyn"));
             return makeBoolT(c);
         }
 
-        Emitter::TVal Emitter::negateBoolT(const TVal& t, int exprIdx) {
+        TVal ValueEmitter::negateBoolT(const TVal& t, int exprIdx) {
             std::string c = truthyT(t, exprIdx);
-            if (c.empty()) c = truthyExpr(exprIdx, dynGone<std::string>("packToDyn"));
-            const std::string nc = fresh();
-            line(nc + " = xor i1 " + c + ", true");
+            if (c.empty()) c = truthyExpr(exprIdx, em_.dynGone<std::string>("packToDyn"));
+            const std::string nc = em_.fresh();
+            em_.line(nc + " = xor i1 " + c + ", true");
             return makeBoolT(nc);
         }
 
-        bool Emitter::trySimplifyBoolBinary(int idx, const Expr& e, TVal& out) {
+        bool ValueEmitter::trySimplifyBoolBinary(int idx, const Expr& e, TVal& out) {
             const BinOp op = (BinOp)e.op;
             if (op != BinOp::And && op != BinOp::Or) return false;
             if (e.a < 0 || e.b < 0) return false;
-            if (singleTypeOf(e.a) != "bool" || singleTypeOf(e.b) != "bool" || singleTypeOf(idx) != "bool") return false;
+            if (em_.singleTypeOf(e.a) != "bool" || em_.singleTypeOf(e.b) != "bool" || em_.singleTypeOf(idx) != "bool") return false;
             const auto emitSide = [&](int side) -> TVal { return asBoolT(emitValueT(side), side); };
             bool lv = false, rv = false;
-            const bool lLit = boolLiteralOf(e.a, lv, 0);
-            const bool rLit = boolLiteralOf(e.b, rv, 0);
+            const bool lLit = em_.boolLiteralOf(e.a, lv, 0);
+            const bool rLit = em_.boolLiteralOf(e.b, rv, 0);
             if (op == BinOp::And) {
                 if (lLit) { out = lv ? emitSide(e.b) : makeBoolT("false"); return true; }
                 if (rLit) {
@@ -112,28 +113,28 @@ namespace rp::cli {
                 }
             }
             // 纯表达式重复/互补: 原式短路时第二操作数本就不求值, 化简后只求值一次, 纯性保证值不变
-            if (boolExprPure(e.a, 0) && boolExprStructEq(e.a, e.b, 0)) { out = emitSide(e.a); return true; }
+            if (em_.boolExprPure(e.a, 0) && em_.boolExprStructEq(e.a, e.b, 0)) { out = emitSide(e.a); return true; }
             const auto isNotOf = [&](int side, int base) -> bool {
-                if (side < 0 || side >= (int)pf->exprs.size()) return false;
-                const Expr& se = pf->exprs[(size_t)side];
+                if (side < 0 || side >= (int)em_.pf->exprs.size()) return false;
+                const Expr& se = em_.pf->exprs[(size_t)side];
                 return se.kind == ExprKind::Unary && (UnOp)se.op == UnOp::Not && se.a >= 0 &&
-                       boolExprStructEq(se.a, base, 0);
+                       em_.boolExprStructEq(se.a, base, 0);
             };
             const char* compV = op == BinOp::And ? "false" : "true";
-            if (boolExprPure(e.a, 0) && isNotOf(e.b, e.a)) { (void)emitValueT(e.a); out = makeBoolT(compV); return true; }
-            if (boolExprPure(e.b, 0) && isNotOf(e.a, e.b)) { (void)emitValueT(e.b); out = makeBoolT(compV); return true; }
+            if (em_.boolExprPure(e.a, 0) && isNotOf(e.b, e.a)) { (void)emitValueT(e.a); out = makeBoolT(compV); return true; }
+            if (em_.boolExprPure(e.b, 0) && isNotOf(e.a, e.b)) { (void)emitValueT(e.b); out = makeBoolT(compV); return true; }
             return false;
         }
 
-        bool Emitter::trySimplifyBoolCompare(int idx, const Expr& e, TVal& out) {
-            if (singleTypeOf(idx) != "bool") return false;
+        bool ValueEmitter::trySimplifyBoolCompare(int idx, const Expr& e, TVal& out) {
+            if (em_.singleTypeOf(idx) != "bool") return false;
             if (e.args.size() != 2 || e.ops.size() != 1) return false;
             const int code = e.ops[0];  // CmpOp: 0=Eq, 1=Ne, 其余大小比较不化简
             if (code != 0 && code != 1) return false;
             int other = -1;
             bool lit = false;
-            if (boolLiteralOf(e.args[0], lit, 0) && singleTypeOf(e.args[1]) == "bool") other = e.args[1];
-            else if (boolLiteralOf(e.args[1], lit, 0) && singleTypeOf(e.args[0]) == "bool") other = e.args[0];
+            if (em_.boolLiteralOf(e.args[0], lit, 0) && em_.singleTypeOf(e.args[1]) == "bool") other = e.args[1];
+            else if (em_.boolLiteralOf(e.args[1], lit, 0) && em_.singleTypeOf(e.args[0]) == "bool") other = e.args[0];
             else return false;
             TVal t = asBoolT(emitValueT(other), other);
             // x==true / x!=false 为恒等, x==false / x!=true 为取反(操作数同只求值一次)
@@ -142,47 +143,47 @@ namespace rp::cli {
             return true;
         }
 
-        Emitter::TVal Emitter::emitBinaryT(int idx, const Expr& e) {
+        TVal ValueEmitter::emitBinaryT(int idx, const Expr& e) {
             const BinOp op = (BinOp)e.op;
-            const std::string ta = singleTypeOf(e.a);
-            const std::string tb = e.b >= 0 ? singleTypeOf(e.b) : std::string();
-            const std::string tr = singleTypeOf(idx);
+            const std::string ta = em_.singleTypeOf(e.a);
+            const std::string tb = e.b >= 0 ? em_.singleTypeOf(e.b) : std::string();
+            const std::string tr = em_.singleTypeOf(idx);
             const TKind ca = parseTypeName(ta).kind, cb = parseTypeName(tb).kind, cr = parseTypeName(tr).kind;
             if ((op == BinOp::And || op == BinOp::Or) && ta == "bool" && tb == "bool") {
                 TVal simp;
                 if (trySimplifyBoolBinary(idx, e, simp)) return simp;
                 TVal lt = emitValueT(e.a);
                 std::string lc = truthyT(lt, e.a);
-                if (lc.empty()) lc = truthyExpr(e.a, dynGone<std::string>("packToDyn"));
-                const std::string Lrhs = freshLabel(), Lshort = freshLabel(), Ljoin = freshLabel();
-                if (op == BinOp::And) brIf(lc, Lrhs, Lshort);
-                else brIf(lc, Lshort, Lrhs);
-                block(Lshort);
-                const std::string predShort = curBlock;
-                br(Ljoin);
-                const CellFacts snapPreRhs = snapFacts();
-                block(Lrhs);
+                if (lc.empty()) lc = truthyExpr(e.a, em_.dynGone<std::string>("packToDyn"));
+                const std::string Lrhs = em_.freshLabel(), Lshort = em_.freshLabel(), Ljoin = em_.freshLabel();
+                if (op == BinOp::And) em_.brIf(lc, Lrhs, Lshort);
+                else em_.brIf(lc, Lshort, Lrhs);
+                em_.block(Lshort);
+                const std::string predShort = em_.curBlock;
+                em_.br(Ljoin);
+                const CellFacts snapPreRhs = em_.snapFacts();
+                em_.block(Lrhs);
                 TVal rt2 = emitValueT(e.b);
                 std::string rc = truthyT(rt2, e.b);
-                if (rc.empty()) rc = truthyExpr(e.b, dynGone<std::string>("packToDyn"));
-                const CellFacts snapPostRhs = snapFacts();
-                const std::string predRhs = curBlock;
-                br(Ljoin);
-                block(Ljoin);
-                restoreFacts(mergeFacts(snapPreRhs, snapPostRhs));
-                const std::string res = fresh();
+                if (rc.empty()) rc = truthyExpr(e.b, em_.dynGone<std::string>("packToDyn"));
+                const CellFacts snapPostRhs = em_.snapFacts();
+                const std::string predRhs = em_.curBlock;
+                em_.br(Ljoin);
+                em_.block(Ljoin);
+                em_.restoreFacts(em_.mergeFacts(snapPreRhs, snapPostRhs));
+                const std::string res = em_.fresh();
                 const std::string shortV = op == BinOp::And ? "false" : "true";
-                line(res + " = phi i1 [ " + shortV + ", %" + predShort + " ], [ " + rc + ", %" + predRhs + " ]");
+                em_.line(res + " = phi i1 [ " + shortV + ", %" + predShort + " ], [ " + rc + ", %" + predRhs + " ]");
                 return makeBoolT(res);
             }
             long long constK = 0;
             const bool intArith = (op == BinOp::Add || op == BinOp::Sub || op == BinOp::Mul ||
                                    op == BinOp::DivInt || op == BinOp::Mod) &&
-                                  ca == TKind::Int && cb == TKind::Int && cr == TKind::Int && isPlainNativeType(tr);
+                                  ca == TKind::Int && cb == TKind::Int && cr == TKind::Int && em_.isPlainNativeType(tr);
             const bool floatArith = (op == BinOp::Add || op == BinOp::Sub || op == BinOp::Mul ||
                                      op == BinOp::DivReal) &&
-                                    ca == TKind::Float && cb == TKind::Float && cr == TKind::Float && isPlainNativeType(tr);
-            const bool divRealMixed = op == BinOp::DivReal && cr == TKind::Float && isPlainNativeType(tr) &&
+                                    ca == TKind::Float && cb == TKind::Float && cr == TKind::Float && em_.isPlainNativeType(tr);
+            const bool divRealMixed = op == BinOp::DivReal && cr == TKind::Float && em_.isPlainNativeType(tr) &&
                                       ((ca == TKind::Int || ca == TKind::Float) && (cb == TKind::Int || cb == TKind::Float)) &&
                                       !(ca == TKind::Float && cb == TKind::Float);
             const bool strConcat = op == BinOp::Add && ta == "string" && tb == "string" && tr == "string";
@@ -190,39 +191,39 @@ namespace rp::cli {
             const bool appendStr = op == BinOp::Append && ta == "string" && tb == "string" && tr == "string";
             const bool appendBytes = op == BinOp::Append && ta == "bytes" && tb == "bytes" && tr == "bytes";
             const bool intPow = op == BinOp::Pow && ca == TKind::Int && cb == TKind::Int && cr == TKind::Int &&
-                                isPlainNativeType(tr) && constIntOf(e.b, constK) && constK >= 0 && constK <= 32;
+                                em_.isPlainNativeType(tr) && em_.constIntOf(e.b, constK) && constK >= 0 && constK <= 32;
             const bool shiftConst = (op == BinOp::ShiftL || op == BinOp::ShiftR) && ca == TKind::Int && cb == TKind::Int &&
-                                    cr == TKind::Int && isPlainNativeType(tr) && isPlainNativeType(ta) &&
-                                    constIntOf(e.b, constK) && constK >= 0 && constK <= 18;
+                                    cr == TKind::Int && em_.isPlainNativeType(tr) && em_.isPlainNativeType(ta) &&
+                                    em_.constIntOf(e.b, constK) && constK >= 0 && constK <= 18;
             if (!intArith && !floatArith && !divRealMixed && !strConcat && !bytesConcat &&
                 !appendStr && !appendBytes && !intPow && !shiftConst)
-                return dynGone<TVal>("makeDynT");
+                return em_.dynGone<TVal>("makeDynT");
             TVal lt = e.a >= 0 ? emitValueT(e.a) : makeNoneT();
             TVal rt2 = e.b >= 0 ? emitValueT(e.b) : makeNoneT();
             const auto packFallback = [&](int code) -> TVal {
-                const std::string r = binopCall(code, dynGone<std::string>("packToDyn"), dynGone<std::string>("packToDyn"), op == BinOp::ShiftL || op == BinOp::ShiftR ? shiftBase(e.a) : 0);
-                return dynGone<TVal>("makeDynT");
+                const std::string r = em_.binopCall(code, em_.dynGone<std::string>("packToDyn"), em_.dynGone<std::string>("packToDyn"), op == BinOp::ShiftL || op == BinOp::ShiftR ? em_.shiftBase(e.a) : 0);
+                return em_.dynGone<TVal>("makeDynT");
             };
             if (intArith || intPow || shiftConst) {
                 if (lt.isDyn() || rt2.isDyn() || parseTypeName(lt.typeName).kind != TKind::Int || parseTypeName(rt2.typeName).kind != TKind::Int)
                     return packFallback(op == BinOp::Add ? 0 : op == BinOp::Sub ? 1 : op == BinOp::Mul ? 2 : op == BinOp::DivInt ? 3 : op == BinOp::Mod ? 5 : op == BinOp::Pow ? 6 : op == BinOp::ShiftL ? 9 : 10);
-                const CellInfo rinfo = infoForType(tr);
-                const std::string rty = tyForInfo(rinfo);
+                const CellInfo rinfo = em_.infoForType(tr);
+                const std::string rty = em_.tyForInfo(rinfo);
                 std::string res;
                 if (intPow) {
                     res = "1";
                     for (long long i = 0; i < constK; ++i) {
-                        const std::string m = fresh();
-                        line(m + " = mul nsw i128 " + res + ", " + i128OfT(lt));
+                        const std::string m = em_.fresh();
+                        em_.line(m + " = mul nsw i128 " + res + ", " + i128OfT(lt));
                         res = m;
                     }
                 } else if (shiftConst) {
                     long long base10 = 1;
                     for (long long i = 0; i < constK; ++i) base10 *= 10;
                     const std::string x128 = i128OfT(lt);
-                    const std::string m = fresh();
-                    if (op == BinOp::ShiftL) line(m + " = mul nsw i128 " + x128 + ", " + std::to_string(base10));
-                    else line(m + " = sdiv i128 " + x128 + ", " + std::to_string(base10));
+                    const std::string m = em_.fresh();
+                    if (op == BinOp::ShiftL) em_.line(m + " = mul nsw i128 " + x128 + ", " + std::to_string(base10));
+                    else em_.line(m + " = sdiv i128 " + x128 + ", " + std::to_string(base10));
                     res = m;
                 } else if (op == BinOp::DivInt || op == BinOp::Mod) {
                     // 整除/取余按操作数自身类型直算（规范：结果与操作数同类型；异类型 exprcheck
@@ -236,17 +237,17 @@ namespace rp::cli {
                         return packFallback(op == BinOp::DivInt ? 3 : 5);
                     }
                     const char* iop = op == BinOp::DivInt ? "sdiv" : "srem";
-                    const std::string wty = tyForInfo(rinfo);
+                    const std::string wty = em_.tyForInfo(rinfo);
                     const std::string av = castIntTo(lt.v, lt.ty, wty), bv = castIntTo(rt2.v, rt2.ty, wty);
-                    res = fresh();
-                    line(res + " = " + std::string(iop) + " " + wty + " " + av + ", " + bv);
+                    res = em_.fresh();
+                    em_.line(res + " = " + std::string(iop) + " " + wty + " " + av + ", " + bv);
                     TVal rtv = makeNativeT(rinfo, res);
                     // 界归约传播：左操作数已知非负（modBound 事实或非负字面量）且除数为正常量时，
                     // 取余结果 ∈[0,K)、整除结果 ∈[0,左操作数界)，登记供小整数直打判定
                     long long kK = 0;
                     const bool lhsNonNeg = lt.modBound > 0 ||
                         (!lt.v.empty() && lt.v[0] != '%' && lt.v[0] != '-');
-                    if (lhsNonNeg && constIntOf(e.b, kK) && kK > 0) {
+                    if (lhsNonNeg && em_.constIntOf(e.b, kK) && kK > 0) {
                         if (op == BinOp::Mod) rtv.modBound = kK;
                         else if (lt.modBound > 0) rtv.modBound = lt.modBound;
                     }
@@ -257,10 +258,10 @@ namespace rp::cli {
                         (!lt.typeName.empty() && !tr.empty() && lt.typeName != tr))
                         throw std::runtime_error("类型不同");
                     const char* iop = op == BinOp::Add ? "add nsw" : op == BinOp::Sub ? "sub nsw" : "mul nsw";
-                    const std::string wty = tyForInfo(rinfo);
+                    const std::string wty = em_.tyForInfo(rinfo);
                     const std::string av = castIntTo(lt.v, lt.ty, wty), bv = castIntTo(rt2.v, rt2.ty, wty);
-                    res = fresh();
-                    line(res + " = " + std::string(iop) + " " + wty + " " + av + ", " + bv);
+                    res = em_.fresh();
+                    em_.line(res + " = " + std::string(iop) + " " + wty + " " + av + ", " + bv);
                     return makeNativeT(rinfo, res);
                 }
                 TVal pres = makeNativeT(rinfo, castIntTo(res, "i128", rty));
@@ -273,8 +274,8 @@ namespace rp::cli {
                     return !t.isDyn() && (c == TKind::Int || c == TKind::Float);
                 };
                 if (!numOk(lt) || !numOk(rt2)) return packFallback(op == BinOp::Add ? 0 : op == BinOp::Sub ? 1 : op == BinOp::Mul ? 2 : 4);
-                const CellInfo rinfo = infoForType(tr);
-                if (tyForInfo(rinfo) == "double") {
+                const CellInfo rinfo = em_.infoForType(tr);
+                if (em_.tyForInfo(rinfo) == "double") {
                     // 立即数浮点运算静态折叠（结果 float-64）：两侧值均为编译期立即数文本
                     // （字面量/常量格）时在编译期按 IEEE double 运算出立即数结果，不发 fdiv SSA——
                     // 打印端据此把编译期已知浮点值逐字符静态直发（如 print 7/2 的 3.5）。
@@ -295,7 +296,7 @@ namespace rp::cli {
                     if (immDoubleOf(lt, av) && immDoubleOf(rt2, bv) && std::isfinite(av) && std::isfinite(bv)) {
                         if (op == BinOp::DivReal && bv == 0.0)
                             throw rp::modules::Error(
-                                e.b >= 0 && e.b < (int)pf->exprs.size() ? pf->exprs[(size_t)e.b].location : e.location,
+                                e.b >= 0 && e.b < (int)em_.pf->exprs.size() ? em_.pf->exprs[(size_t)e.b].location : e.location,
                                 "除数为 0");
                         const double res = op == BinOp::Add ? av + bv : op == BinOp::Sub ? av - bv :
                                            op == BinOp::Mul ? av * bv : av / bv;
@@ -311,13 +312,13 @@ namespace rp::cli {
                 if (floatArith && lt.typeName == rt2.typeName && lt.typeName == tr && lt.ty == rt2.ty) {
                     // 浮点同类型直算：自身宽度运算，不升宽到 double 再回截（混合 int/float 的
                     // 除法结果类型 float-64 仍走下方 double 路，属规范定义行为）。
-                    const std::string r = fresh();
-                    line(r + " = " + std::string(fop) + " " + lt.ty + " " + lt.v + ", " + rt2.v);
+                    const std::string r = em_.fresh();
+                    em_.line(r + " = " + std::string(fop) + " " + lt.ty + " " + lt.v + ", " + rt2.v);
                     return makeNativeT(rinfo, r);
                 }
-                const std::string r = fresh();
-                line(r + " = " + std::string(fop) + " double " + f64OfT(lt) + ", " + f64OfT(rt2));
-                return makeNativeT(rinfo, castFloatTo(r, "double", tyForInfo(rinfo)));
+                const std::string r = em_.fresh();
+                em_.line(r + " = " + std::string(fop) + " double " + f64OfT(lt) + ", " + f64OfT(rt2));
+                return makeNativeT(rinfo, castFloatTo(r, "double", em_.tyForInfo(rinfo)));
             }
             if (strConcat || appendStr) {
                 TVal r = concatStrT(lt, rt2, e.a, e.b);
@@ -332,22 +333,22 @@ namespace rp::cli {
                 return r;
             }
             // 字符串接整数的重复值形态已随旧链删除：上方守卫无其条目，命中即 dynGone(makeDynT) 崩溃桩
-            return dynGone<TVal>("makeDynT");
+            return em_.dynGone<TVal>("makeDynT");
         }
 
-        Emitter::TVal Emitter::emitCompareT(int idx, const Expr& e) {
+        TVal ValueEmitter::emitCompareT(int idx, const Expr& e) {
             TVal simp;
             if (trySimplifyBoolCompare(idx, e, simp)) return simp;
-            StrCompareEmitter strCmp(*this);
+            StrCompareEmitter strCmp(em_);
             { TVal decided; if (strCmp.tryEmitDecidable(idx, e, decided)) return decided; }
-            if (e.args.empty()) return dynGone<TVal>("makeDynT");
-            if (e.typeSet.size() != 1) return dynGone<TVal>("makeDynT");
+            if (e.args.empty()) return em_.dynGone<TVal>("makeDynT");
+            if (e.typeSet.size() != 1) return em_.dynGone<TVal>("makeDynT");
             std::vector<TVal> vals;
             for (const int ai : e.args) {
-                const std::string tn = singleTypeOf(ai);
+                const std::string tn = em_.singleTypeOf(ai);
                 const TKind c = parseTypeName(tn).kind;
                 if (tn.empty() || !(c == TKind::Int || c == TKind::Float || c == TKind::Bool || tn == "string" || tn == "bytes"))
-                    return dynGone<TVal>("makeDynT");
+                    return em_.dynGone<TVal>("makeDynT");
                 vals.push_back(emitValueT(ai));
             }
             std::string acc;
@@ -365,20 +366,20 @@ namespace rp::cli {
                     if (!a.typeName.empty() && !b.typeName.empty() && a.typeName != b.typeName)
                         throw std::runtime_error("类型不同");
                     const char* pred = code == 0 ? "eq" : code == 1 ? "ne" : code == 2 ? "slt" : code == 3 ? "sgt" : code == 4 ? "sle" : "sge";
-                    const std::string wty = tyForInfo(infoForType(a.typeName));
+                    const std::string wty = em_.tyForInfo(em_.infoForType(a.typeName));
                     const std::string av = castIntTo(a.v, a.ty, wty), bv = castIntTo(b.v, b.ty, wty);
-                    t = fresh();
-                    line(t + " = icmp " + std::string(pred) + " " + wty + " " + av + ", " + bv);
+                    t = em_.fresh();
+                    em_.line(t + " = icmp " + std::string(pred) + " " + wty + " " + av + ", " + bv);
                 } else if (!a.isDyn() && !b.isDyn() && ca2 == TKind::Bool && cb2 == TKind::Bool && (code == 0 || code == 1)) {
                     // 布尔等值直比 i1（大小比较 exprcheck 已报"布尔不能比大小"，不到此处）
                     const char* pred = code == 0 ? "eq" : "ne";
-                    t = fresh();
-                    line(t + " = icmp " + std::string(pred) + " i1 " + a.v + ", " + b.v);
+                    t = em_.fresh();
+                    em_.line(t + " = icmp " + std::string(pred) + " i1 " + a.v + ", " + b.v);
                 } else if (!a.isDyn() && !b.isDyn() && ca2 == TKind::Float && cb2 == TKind::Float) {
                     // 浮点同类型直比：同宽度同进制（异宽 exprcheck 已报错），按操作数自身宽度 fcmp，不升宽到 double。
                     if (!a.typeName.empty() && !b.typeName.empty() && a.typeName != b.typeName)
                         throw std::runtime_error("类型不同");
-                    const std::string wty = tyForInfo(infoForType(a.typeName));
+                    const std::string wty = em_.tyForInfo(em_.infoForType(a.typeName));
                     const std::string ad = castFloatTo(a.v, a.ty, wty), bd = castFloatTo(b.v, b.ty, wty);
                     // 单对直比，禁一律三路展开：按运算符直发单个 fcmp 谓词（与 clang 对
                     // ==/!=/</>/<=/>= 的映射一致：oeq/une/olt/ogt/ole/oge，NaN 参与时仅 != 为真）。
@@ -386,22 +387,22 @@ namespace rp::cli {
                     // 膨胀为两发 fcmp+select 链（浮点除循环例每轮多 11 条指令），且 NaN 被误判为
                     // 大于一切（ord 默认取 1）。链式比较每对直发后由 acc 的 and 串联，不需 ord。
                     const char* fpred = code == 0 ? "oeq" : code == 1 ? "une" : code == 2 ? "olt" : code == 3 ? "ogt" : code == 4 ? "ole" : "oge";
-                    t = fresh();
-                    line(t + " = fcmp " + std::string(fpred) + " " + wty + " " + ad + ", " + bd);
+                    t = em_.fresh();
+                    em_.line(t + " = fcmp " + std::string(fpred) + " " + wty + " " + ad + ", " + bd);
                 } else if (!a.isDyn() && !b.isDyn() &&
                            (a.kind == CellKind::Str || a.kind == CellKind::Bytes) && a.kind == b.kind) {
                     if (!strCmp.emitCompare(a, e.args[i], b, e.args[i + 1], code, t)) {
-                        t = fresh();
-                        dynGone<void>("dyn-line-emit");
+                        t = em_.fresh();
+                        em_.dynGone<void>("dyn-line-emit");
                     }
                 } else {
-                    t = fresh();
-                    dynGone<void>("dyn-line-emit");
+                    t = em_.fresh();
+                    em_.dynGone<void>("dyn-line-emit");
                 }
                 if (acc.empty()) acc = t;
                 else {
-                    const std::string na = fresh();
-                    line(na + " = and i1 " + acc + ", " + t);
+                    const std::string na = em_.fresh();
+                    em_.line(na + " = and i1 " + acc + ", " + t);
                     acc = na;
                 }
             }

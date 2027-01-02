@@ -1,3 +1,4 @@
+#include "ValueEmitter.h"
 #include "StoreEmitter.h"
 #include "LiteralSource.h"
 
@@ -51,7 +52,7 @@ namespace rp::cli {
                 std::vector<int> callSeqs;  // 调用表达式序点（条目确定到达的杀手判定；len() 除外）
 
                 std::string ptrOf(const Expr& e) {
-                    std::string p = em.addrOfName(e);
+                    std::string p = ValueEmitter(em).addrOfName(e);
                     // 名字表达无法归属到任何格（函数名/未绑定名）时整文件放弃资格——此处是唯一整文件放弃点，
                     // 来源=该名字本身不可归属；一切可归属的写/读一律按格记账（见 walkVarDecl/walkStmt 各路径）
                     if (p.empty()) { Emitter::dynGone<void>("slowpath-lit-name-unresolved"); unresolved = true; }  // 慢路径桩：名字不可归属到格才整文件放弃资格，命中即崩溃
