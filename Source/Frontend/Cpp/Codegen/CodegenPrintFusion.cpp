@@ -171,9 +171,7 @@ namespace rp::cli {
                     if (tw != it.word) em_.line(tw + " = trunc i64 " + it.word + " to " + it.storeTy);
                     em_.line("store " + it.storeTy + " " + tw + ", ptr " + gepAtF(dpos) + ", align 1");
                     em_.line("store i8 10, ptr " + gepAtF(addPos(dpos, it.lenNum)));
-                    const std::string oneS = em_.fresh();
-                    em_.line(oneS + " = add nsw i64 " + it.lenNum + ", " + it.signVal);
-                    pos = addPos(addPos(dpos, oneS), "1");
+                    pos = addPos(addPos(dpos, it.lenNum), "1");  // dpos 已含负号位移，推进只剩位数+换行（勿再叠加 signVal）
                     worstSoFar += it.worstDigits + 2;
                 } else {
                     // 换行+后随文本融合：本项换行与下一文本项拼成后缀常量，左移 len*8 后与数字包 OR，
