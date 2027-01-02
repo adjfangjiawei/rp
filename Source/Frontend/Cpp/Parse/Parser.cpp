@@ -30,6 +30,12 @@ namespace rp::modules {
                 out.functions.reserve(declReserve / 4);
                 out.calls.reserve(declReserve / 4);
                 out.actions.reserve(declReserve / 8);
+                // 表达式/语句池同窗口预留（Expr/Stmt 单体数百字节，倍增搬移在解析尾部
+                // 占可见份额）：量级取 tokens/2 与行数倍率的较小者——格式化源码每行
+                // 至多数条语句/表达式，行数封顶避免词法密集（单行巨文件）时虚增常驻内存。
+                const size_t lineHint = (size_t)tokens.back().line;
+                out.exprs.reserve(std::min(tokens.size() / 2, lineHint * 4 + 64));
+                out.stmts.reserve(std::min(tokens.size() / 2, lineHint * 2 + 64));
             }
         }
 
@@ -126,14 +132,6 @@ namespace rp::modules {
                 }
             }
         }
-
-        const Token& Parser::peek(size_t k) const { return tokens[std::min(pos + k, tokens.size() - 1)]; }
-
-        Token Parser::take() { return tokens[pos++]; }
-
-        bool Parser::isSymbol(const char* s, size_t k) const { return peek(k).kind == Token::Symbol && peek(k).text == s; }
-
-        bool Parser::isWord(const char* s, size_t k) const { return peek(k).kind == Token::Word && peek(k).text == s; }
 
         Location Parser::locOf(const Token& token) const { return Location{*fileDisplay, token.line, token.col}; }
 

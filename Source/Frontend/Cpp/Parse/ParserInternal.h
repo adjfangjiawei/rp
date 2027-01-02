@@ -70,10 +70,12 @@ namespace rp::modules {
         std::string currentFull;  // 当前嵌套链的全名：下行 append 段名、上行 resize 回退，避免每层重拼祖先链
         size_t pos = 0;
 
-        const Token& peek(size_t k = 0) const;
-        Token take();
-        bool isSymbol(const char* s, size_t k = 0) const;
-        bool isWord(const char* s, size_t k = 0) const;
+        // token 访问器热点内联（每语句数十次 peek/isWord/isSymbol 跨 TU 调用开销显著）：
+        // 语义与原 Parser.cpp 定义逐字一致（isSymbol/isWord 原同一偏移 peek 两次，现取引用一次）
+        const Token& peek(size_t k = 0) const { return tokens[std::min(pos + k, tokens.size() - 1)]; }
+        Token take() { return tokens[pos++]; }
+        bool isSymbol(const char* s, size_t k = 0) const { const Token& t = peek(k); return t.kind == Token::Symbol && t.text == s; }
+        bool isWord(const char* s, size_t k = 0) const { const Token& t = peek(k); return t.kind == Token::Word && t.text == s; }
         // Token 只存行列(视图): 需要落盘的 Location 在此物化拷贝显示名
         Location locOf(const Token& token) const;
         [[noreturn]] void fail(const Location& at, const std::string& message) const;
