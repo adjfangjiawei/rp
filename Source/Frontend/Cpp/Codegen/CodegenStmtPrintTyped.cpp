@@ -300,12 +300,9 @@ namespace rp::cli {
                             if (fit != ssaForwardBySym.end() && fit->second.ty == "i64" &&
                                 fit->second.modBound >= 1 && fit->second.modBound <= 10) {
                                 // 运行期小整数直写：值已界归约 <10，截 i32 加 '0' 经 putchar 直写输出缓冲（零中间拷贝）
-                                const std::string t32 = fresh();
-                                line(t32 + " = trunc i64 " + fit->second.v + " to i32");
-                                const std::string dc = fresh();
-                                line(dc + " = add nsw i32 " + t32 + ", 48");
-                                emitOutAppendI32(dc);  // 寄存器字节直拷缓冲槽
-                                emitOutTextChunk("\n");
+                                const std::string LdoneS = freshLabel();
+                                emitDecimalPacked(fit->second.v, "i64", LdoneS, true);  // 寄存器打包直发（单次判定送货数字+换行）
+                                block(LdoneS);
                                 return true;
                             }
                         }
@@ -430,52 +427,9 @@ namespace rp::cli {
                                 br(Ljoin);
                                 if (hasI) {
                                     block(Lint);
-                                    // 整数成员(tag 3): payload i64 十进制直打——寄存器除数循环(先定最高位十进制倍数再逐位取商、数字寄存器直拷输出缓冲槽位), 堆 0; 负数先拼 '-' 非 * 开头变量永远不能持有堆存储。
                                     const std::string iv = fresh();
                                     line(iv + " = load i64, ptr " + uptr);
-                                    const std::string nv0 = fresh();
-                                    line(nv0 + " = sub nsw i64 0, " + iv);
-                                    const std::string isNeg = fresh();
-                                    line(isNeg + " = icmp slt i64 " + iv + ", 0");
-                                    const std::string uv = fresh();
-                                    line(uv + " = select i1 " + isNeg + ", i64 " + nv0 + ", i64 " + iv);
-                                    const std::string Lminus = freshLabel(), Lpos = freshLabel();
-                                    brIf(isNeg, Lminus, Lpos);
-                                    block(Lminus);
-                                    emitOutAppendI8("45");  // '-' 字节直拷缓冲区槽
-                                    br(Lpos);
-                                    block(Lpos);
-                                    const std::string Lgrow = freshLabel(), LgrowB = freshLabel(), Ldig0 = freshLabel();
-                                    const std::string Ldig = freshLabel(), LdigB = freshLabel();
-                                    br(Lgrow);
-                                    block(Lgrow);
-                                    const std::string dd = fresh(), dn = fresh(), dle = fresh();
-                                    line(dd + " = phi i64 [ 1, %" + Lpos + " ], [ " + dn + ", %" + LgrowB + " ]");
-                                    line(dn + " = mul nsw i64 " + dd + ", 10");
-                                    line(dle + " = icmp ule i64 " + dn + ", " + uv);
-                                    brIf(dle, LgrowB, Ldig0);
-                                    block(LgrowB);
-                                    br(Lgrow);
-                                    block(Ldig0);
-                                    const std::string d0 = fresh();
-                                    line(d0 + " = phi i64 [ " + dd + ", %" + Lgrow + " ]");
-                                    br(Ldig);
-                                    const std::string remN = fresh(), dnextN = fresh();
-                                    block(Ldig);
-                                    const std::string duv = fresh(), dcur = fresh();
-                                    line(duv + " = phi i64 [ " + uv + ", %" + Ldig0 + " ], [ " + remN + ", %" + LdigB + " ]");
-                                    line(dcur + " = phi i64 [ " + d0 + ", %" + Ldig0 + " ], [ " + dnextN + ", %" + LdigB + " ]");
-                                    const std::string qq = fresh(), ch = fresh();
-                                    line(qq + " = udiv i64 " + duv + ", " + dcur);
-                                    line(ch + " = add nsw i64 " + qq + ", 48");
-                                    emitOutAppendI64(ch);  // 数字寄存器直拷输出缓冲槽（攒满才一次 write，不再逐字 putchar）
-                                    line(remN + " = urem i64 " + duv + ", " + dcur);
-                                    line(dnextN + " = udiv i64 " + dcur + ", 10");
-                                    const std::string nz = fresh();
-                                    line(nz + " = icmp ne i64 " + dnextN + ", 0");
-                                    brIf(nz, LdigB, Ljoin);
-                                    block(LdigB);
-                                    br(Ldig);
+                                    emitI64Decimal(iv, Ljoin);  // 寄存器打包直发：出口即 Ljoin（汇合块由外层开启）
                                 }
                                 block(Lnone);
                                 const std::string ngp = fresh();
@@ -524,55 +478,9 @@ namespace rp::cli {
                     if ((tvv.ty == "i32" || tvv.ty == "i64") && !tvv.v.empty()) { iv = tvv.v; ivTy = tvv.ty; }
                 }
                 if (!iv.empty()) {
-                    // 本宽位数循环：全部运算按操作数自身宽度（i32/i64/i128 同构），不升宽不回截；
-                    // 数字字符由本宽值直接 trunc 到 i8 入缓冲槽（满 65536 才一次 write）。
-                    const std::string& wty = ivTy;
-                    const std::string nv0 = fresh();
-                    line(nv0 + " = sub nsw " + wty + " 0, " + iv);
-                    const std::string isNeg = fresh();
-                    line(isNeg + " = icmp slt " + wty + " " + iv + ", 0");
-                    const std::string uv = fresh();
-                    line(uv + " = select i1 " + isNeg + ", " + wty + " " + nv0 + ", " + wty + " " + iv);
-                    const std::string Lminus = freshLabel(), Lpos = freshLabel();
-                    brIf(isNeg, Lminus, Lpos);
-                    block(Lminus);
-                    emitOutAppendI8("45");
-                    br(Lpos);
-                    block(Lpos);
-                    const std::string Lgrow = freshLabel(), LgrowB = freshLabel(), Ldig0 = freshLabel();
-                    const std::string Ldig = freshLabel(), LdigB = freshLabel(), Ljoin = freshLabel();
-                    br(Lgrow);
-                    block(Lgrow);
-                    const std::string dd = fresh(), dn = fresh(), dle = fresh();
-                    line(dd + " = phi " + wty + " [ 1, %" + Lpos + " ], [ " + dn + ", %" + LgrowB + " ]");
-                    line(dn + " = mul nsw " + wty + " " + dd + ", 10");
-                    line(dle + " = icmp ule " + wty + " " + dn + ", " + uv);
-                    brIf(dle, LgrowB, Ldig0);
-                    block(LgrowB);
-                    br(Lgrow);
-                    block(Ldig0);
-                    const std::string d0 = fresh();
-                    line(d0 + " = phi " + wty + " [ " + dd + ", %" + Lgrow + " ]");
-                    br(Ldig);
-                    const std::string remN = fresh(), dnextN = fresh();
-                    block(Ldig);
-                    const std::string duv = fresh(), dcur = fresh();
-                    line(duv + " = phi " + wty + " [ " + uv + ", %" + Ldig0 + " ], [ " + remN + ", %" + LdigB + " ]");
-                    line(dcur + " = phi " + wty + " [ " + d0 + ", %" + Ldig0 + " ], [ " + dnextN + ", %" + LdigB + " ]");
-                    const std::string qq = fresh(), ch = fresh(), ch8 = fresh();
-                    line(qq + " = udiv " + wty + " " + duv + ", " + dcur);
-                    line(ch + " = add nsw " + wty + " " + qq + ", 48");
-                    line(ch8 + " = trunc " + wty + " " + ch + " to i8");
-                    emitOutAppendI8(ch8);  // 数字寄存器直存缓冲槽（满 65536 才一次 write）
-                    line(remN + " = urem " + wty + " " + duv + ", " + dcur);
-                    line(dnextN + " = udiv " + wty + " " + dcur + ", 10");
-                    const std::string nz = fresh();
-                    line(nz + " = icmp ne " + wty + " " + dnextN + ", 0");
-                    brIf(nz, LdigB, Ljoin);
-                    block(LdigB);
-                    br(Ldig);
-                    block(Ljoin);
-                    emitOutTextChunk("\n");
+                    const std::string LdoneP = freshLabel();
+                    emitDecimalPacked(iv, ivTy, LdoneP, true);  // 寄存器打包直发（数字寄存器拼装、整字直存缓冲、换行同批）
+                    block(LdoneP);
                     return true;
                 }
             }

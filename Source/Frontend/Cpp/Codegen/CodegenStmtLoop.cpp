@@ -445,51 +445,130 @@ namespace rp::cli {
             FlatPiecesEmitter(*this).mergeSwitch(fpPre);  // F: 汇合（体内新建条目丢弃）
         }
 
-        void Emitter::emitI64Decimal(const std::string& iv, const std::string& Lexit) {
-            // i64 寄存器十进制直打：寄存器除数循环先定最高位十进制倍数再逐位取商，数字寄存器直拷输出缓冲槽；负数先拼 '-'
+        void Emitter::emitDecimalPacked(const std::string& iv, const std::string& wty, const std::string& Lexit, bool withNewline) {
+            // 寄存器打包十进制直发（运行期整数打印唯一形态）：
+            // 数字在寄存器上直接字符串化——除数循环逐位取商的同时把数字字节按位序装进三个 i64 打包寄存器
+            //（第 i 位数字 → 第 i/8 号寄存器的第 i%8 字节；循环内以 select 路由、零分支、零栈缓冲、零存储格），
+            // 位数 idx 与符号 neg 只以寄存器值存在。出口仅一次边界判定「cur+len+24B 过冲余量(+换行) ≤ 65536」：
+            // 快路符号字节（正数时随即被首数字覆盖）+ 三个打包寄存器整字直存进输出缓冲，超冲的零字节落在
+            // 游标之外由后续输出覆盖（余量保证整字存储不出界）；慢路先无条件 outflush 再在空缓冲同样直存
+            //（len≤20，远小于缓冲）。杜绝旧的逐位 emitOutAppendI64——每位一次 load/store/比较/菱形，
+            // 经后端尾复制随位数放大 rpInit。
             const std::string nv0 = fresh();
-            line(nv0 + " = sub nsw i64 0, " + iv);
+            line(nv0 + " = sub nsw " + wty + " 0, " + iv);
             const std::string isNeg = fresh();
-            line(isNeg + " = icmp slt i64 " + iv + ", 0");
+            line(isNeg + " = icmp slt " + wty + " " + iv + ", 0");
             const std::string uv = fresh();
-            line(uv + " = select i1 " + isNeg + ", i64 " + nv0 + ", i64 " + iv);
-            const std::string Lminus = freshLabel(), Lpos = freshLabel();
-            brIf(isNeg, Lminus, Lpos);
-            block(Lminus);
-            emitOutAppendI8("45");  // '-' 字节直拷缓冲区槽
+            line(uv + " = select i1 " + isNeg + ", " + wty + " " + nv0 + ", " + wty + " " + iv);
+            const std::string Lpos = freshLabel(), Lgrow = freshLabel(), LgrowB = freshLabel(), Ldig0 = freshLabel();
+            const std::string Ldig = freshLabel(), LdigB = freshLabel(), Lpacked = freshLabel();
             br(Lpos);
             block(Lpos);
-            const std::string Lgrow = freshLabel(), LgrowB = freshLabel(), Ldig0 = freshLabel();
-            const std::string Ldig = freshLabel(), LdigB = freshLabel();
             br(Lgrow);
             block(Lgrow);
             const std::string dd = fresh(), dn = fresh(), dle = fresh();
-            line(dd + " = phi i64 [ 1, %" + Lpos + " ], [ " + dn + ", %" + LgrowB + " ]");
-            line(dn + " = mul nsw i64 " + dd + ", 10");
-            line(dle + " = icmp ule i64 " + dn + ", " + uv);
+            line(dd + " = phi " + wty + " [ 1, %" + Lpos + " ], [ " + dn + ", %" + LgrowB + " ]");
+            line(dn + " = mul nsw " + wty + " " + dd + ", 10");
+            line(dle + " = icmp ule " + wty + " " + dn + ", " + uv);
             brIf(dle, LgrowB, Ldig0);
             block(LgrowB);
             br(Lgrow);
             block(Ldig0);
             const std::string d0 = fresh();
-            line(d0 + " = phi i64 [ " + dd + ", %" + Lgrow + " ]");
+            line(d0 + " = phi " + wty + " [ " + dd + ", %" + Lgrow + " ]");
             br(Ldig);
-            const std::string remN = fresh(), dnextN = fresh();
+            const std::string qq = fresh(), dch = fresh();
+            std::string q64 = (wty == "i32" ? fresh() : std::string());
+            const std::string shifted = fresh(), c1 = fresh(), c2 = fresh();
+            const std::string or1 = fresh(), or2 = fresh(), or3 = fresh(), sel2 = fresh();
+            const std::string np1 = fresh(), np2 = fresh(), np3 = fresh(), idxNext = fresh();
+            const std::string remN = fresh(), dnextN = fresh(), nz = fresh();
             block(Ldig);
-            const std::string duv = fresh(), dcur = fresh();
-            line(duv + " = phi i64 [ " + uv + ", %" + Ldig0 + " ], [ " + remN + ", %" + LdigB + " ]");
-            line(dcur + " = phi i64 [ " + d0 + ", %" + Ldig0 + " ], [ " + dnextN + ", %" + LdigB + " ]");
-            const std::string qq = fresh(), ch = fresh();
-            line(qq + " = udiv i64 " + duv + ", " + dcur);
-            line(ch + " = add nsw i64 " + qq + ", 48");
-            emitOutAppendI64(ch);  // 数字寄存器直拷输出缓冲槽（攒满才一次 write）
-            line(remN + " = urem i64 " + duv + ", " + dcur);
-            line(dnextN + " = udiv i64 " + dcur + ", 10");
-            const std::string nz = fresh();
-            line(nz + " = icmp ne i64 " + dnextN + ", 0");
-            brIf(nz, LdigB, Lexit);
+            const std::string duv = fresh(), dcur = fresh(), p1 = fresh(), p2 = fresh(), p3 = fresh(), idx = fresh();
+            line(duv + " = phi " + wty + " [ " + uv + ", %" + Ldig0 + " ], [ " + remN + ", %" + LdigB + " ]");
+            line(dcur + " = phi " + wty + " [ " + d0 + ", %" + Ldig0 + " ], [ " + dnextN + ", %" + LdigB + " ]");
+            line(p1 + " = phi i64 [ 0, %" + Ldig0 + " ], [ " + np1 + ", %" + LdigB + " ]");
+            line(p2 + " = phi i64 [ 0, %" + Ldig0 + " ], [ " + np2 + ", %" + LdigB + " ]");
+            line(p3 + " = phi i64 [ 0, %" + Ldig0 + " ], [ " + np3 + ", %" + LdigB + " ]");
+            line(idx + " = phi i64 [ 0, %" + Ldig0 + " ], [ " + idxNext + ", %" + LdigB + " ]");
+            line(qq + " = udiv " + wty + " " + duv + ", " + dcur);
+            if (wty == "i32") line(q64 + " = zext i32 " + qq + " to i64");
+            else q64 = qq;
+            line(dch + " = add nsw i64 " + q64 + ", 48");
+            const std::string byteIdx = fresh(), shAmt = fresh();
+            line(byteIdx + " = and i64 " + idx + ", 7");
+            line(shAmt + " = shl i64 " + byteIdx + ", 3");
+            line(shifted + " = shl i64 " + dch + ", " + shAmt);
+            line(c1 + " = icmp ult i64 " + idx + ", 8");
+            line(c2 + " = icmp ult i64 " + idx + ", 16");
+            line(or1 + " = or i64 " + p1 + ", " + shifted);
+            line(np1 + " = select i1 " + c1 + ", i64 " + or1 + ", i64 " + p1);
+            line(or2 + " = or i64 " + p2 + ", " + shifted);
+            line(sel2 + " = select i1 " + c2 + ", i64 " + or2 + ", i64 " + p2);
+            line(np2 + " = select i1 " + c1 + ", i64 " + p2 + ", i64 " + sel2);
+            line(or3 + " = or i64 " + p3 + ", " + shifted);
+            line(np3 + " = select i1 " + c2 + ", i64 " + p3 + ", i64 " + or3);
+            line(idxNext + " = add nsw i64 " + idx + ", 1");
+            line(remN + " = urem " + wty + " " + duv + ", " + dcur);
+            line(dnextN + " = udiv " + wty + " " + dcur + ", 10");
+            line(nz + " = icmp ne " + wty + " " + dnextN + ", 0");
+            brIf(nz, LdigB, Lpacked);
             block(LdigB);
             br(Ldig);
+            block(Lpacked);
+            const std::string p1o = fresh(), p2o = fresh(), p3o = fresh(), idxo = fresh(), nego = fresh();
+            line(p1o + " = phi i64 [ " + np1 + ", %" + Ldig + " ]");
+            line(p2o + " = phi i64 [ " + np2 + ", %" + Ldig + " ]");
+            line(p3o + " = phi i64 [ " + np3 + ", %" + Ldig + " ]");
+            line(idxo + " = phi i64 [ " + idxNext + ", %" + Ldig + " ]");
+            line(nego + " = phi i1 [ " + isNeg + ", %" + Ldig + " ]");
+            const std::string signLen = fresh(), lenNum = fresh(), cur = fresh(), sum = fresh(), sum2 = fresh(), fits = fresh();
+            line(signLen + " = zext i1 " + nego + " to i64");
+            line(lenNum + " = add nsw i64 " + idxo + ", " + signLen);
+            line(cur + " = load i64, ptr @.rp.outcur, align 8");
+            line(sum + " = add nsw i64 " + cur + ", " + lenNum);
+            line(sum2 + " = add nsw i64 " + sum + ", " + std::to_string(24 + (withNewline ? 1 : 0)));
+            line(fits + " = icmp ule i64 " + sum2 + ", 65536");
+            const std::string Lfast = freshLabel(), Lslow = freshLabel(), Ldeliver = freshLabel();
+            brIf(fits, Lfast, Lslow);
+            block(Lfast);
+            br(Ldeliver);
+            block(Lslow);
+            line("call void @rp.rt.outflush()");
+            br(Ldeliver);
+            block(Ldeliver);
+            const std::string base = fresh();
+            line(base + " = phi i64 [ " + cur + ", %" + Lfast + " ], [ 0, %" + Lslow + " ]");
+            auto gepAt = [&](const std::string& at) {
+                const std::string gp = fresh();
+                line(gp + " = getelementptr inbounds [65536 x i8], ptr @.rp.outbuf, i64 0, i64 " + at);
+                return gp;
+            };
+            const std::string slotSign = gepAt(base);
+            line("store i8 45, ptr " + slotSign);  // '-” 先落位：正数时随即被第一整字数字覆盖
+            const std::string pos1 = fresh(), pos2 = fresh(), pos3 = fresh();
+            line(pos1 + " = add nsw i64 " + base + ", " + signLen);
+            line("store i64 " + p1o + ", ptr " + gepAt(pos1));
+            line(pos2 + " = add nsw i64 " + pos1 + ", 8");
+            line("store i64 " + p2o + ", ptr " + gepAt(pos2));
+            line(pos3 + " = add nsw i64 " + pos1 + ", 16");
+            line("store i64 " + p3o + ", ptr " + gepAt(pos3));
+            std::string lenTot = lenNum;
+            if (withNewline) {
+                const std::string posN = fresh(), lenTot1 = fresh();
+                line(posN + " = add nsw i64 " + base + ", " + lenNum);
+                line("store i8 10, ptr " + gepAt(posN));
+                line(lenTot1 + " = add nsw i64 " + lenNum + ", 1");
+                lenTot = lenTot1;
+            }
+            const std::string newCur = fresh();
+            line(newCur + " = add nsw i64 " + base + ", " + lenTot);
+            line("store i64 " + newCur + ", ptr @.rp.outcur, align 8");
+            br(Lexit);
+        }
+
+        void Emitter::emitI64Decimal(const std::string& iv, const std::string& Lexit, bool withNewline) {
+            emitDecimalPacked(iv, "i64", Lexit, withNewline);
         }
 
         int Emitter::regTagPrintRun(int i, int e, std::string& keyOut) {
@@ -541,14 +620,14 @@ namespace rp::cli {
                     emitOutTextChunk(op.text);
                 } else if (op.kind == 3) {
                     const std::string Lcont = freshLabel();
-                    emitI64Decimal(pvI, Lcont);
-                    block(Lcont);  // 换行与下一遍连打在出口块继续
+                    emitI64Decimal(pvI, Lcont, true);
+                    block(Lcont);  // 换行已随打包送货落位，下一遍连打在出口块继续
                 } else {
                     const std::string ngp = fresh();
                     line(ngp + " = getelementptr inbounds [4 x i8], ptr @.rp.s.none, i64 0, i64 0");
                     emitOutBytes(ngp, "4");
                 }
-                emitOutTextChunk("\n");
+                if (op.kind != 3) emitOutTextChunk("\n");  // kind3 换行已并入打包送货
             };
             for (size_t oi = 0; oi < opts.size(); ++oi) {
                 block(optL[oi]);

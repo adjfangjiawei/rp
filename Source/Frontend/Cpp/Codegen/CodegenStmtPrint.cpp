@@ -39,7 +39,7 @@ namespace rp::cli {
                                  " x i8], ptr @" + sym + ", i64 0, i64 0");
                             for (long long ri = 0; ri <= cnt; ++ri)
                                 emitOutBytes(gp, std::to_string(text.size()));  // 同一池指针寄存器直参 memcpy 入缓冲（短段直拷）
-                            emitOutAppendI8("10");
+                            emitOutTextChunk("\n");
                             return true;
                         }
                     }
@@ -85,7 +85,7 @@ namespace rp::cli {
                         }
                     }
                     printRepLoop(basePtr, pe9.repBase, total);
-                    emitOutAppendI8("10");
+                    emitOutTextChunk("\n");
                     return true;
                 }
                 if (pe9.kind == ExprKind::Name && pe9.repBase < 0) {
@@ -102,7 +102,7 @@ namespace rp::cli {
                             total = std::to_string(tl / ovi.repBase);
                         }
                         printRepLoop(basePtr, ovi.repBase, total);
-                        emitOutAppendI8("10");
+                        emitOutTextChunk("\n");
                         return true;
                     }
                 }
@@ -131,7 +131,7 @@ namespace rp::cli {
                     }
                     else total = std::to_string(pe9.repFactor);
                     printRepLoop(basePtr, pe9.repBase, total);
-                    emitOutAppendI8("10");
+                    emitOutTextChunk("\n");
                     return true;
                 }
                 if (pe9.repBase >= 0 && pe9.kind == ExprKind::Call) {
@@ -147,7 +147,7 @@ namespace rp::cli {
                         else dynGone<void>("rep-call-snap");
                     } else total9 = std::to_string(pe9.repFactor);
                     printRepLoop(basePtr, pe9.repBase, total9);
-                    emitOutAppendI8("10");
+                    emitOutTextChunk("\n");
                     return true;
                 }
             }
@@ -428,7 +428,7 @@ namespace rp::cli {
                                   emitOutBytes(gp, "4"); }
                                 br(Ljoin);
                                 block(Ljoin);
-                                emitOutAppendI8("10");
+                                emitOutTextChunk("\n");
                                 return true;
                             }
                         }

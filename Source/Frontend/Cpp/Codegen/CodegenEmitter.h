@@ -473,10 +473,9 @@ namespace rp::cli {
             void br(const std::string& target);
             void brIf(const std::string& cond, const std::string& t, const std::string& f);
             std::string slotAt(int slot) const;
-            void emitOutAppendI8(const std::string& v8);  // 字节（i8 名/字面量文本）寄存器直拷 .bss 输出缓冲槽，光标满 65536 即调 @rp.rt.outflush 写出
-            void emitOutAppendI64(const std::string& v64);  // i64 寄存器截 i8 后直拷输出缓冲槽
+            void emitOutAppendI8(const std::string& v8);
+            void emitOutAppendByte(const std::string& v8);  // 单运行期字节（长度 1 已知）：光标编译期已知直落位，否则一次满界判定  // 字节（i8 名/字面量文本）寄存器直拷 .bss 输出缓冲槽，光标满 65536 即调 @rp.rt.outflush 写出
             void emitOutFlush();  // 调 @rp.rt.outflush 写出缓冲尾批并清零光标（空缓冲时函数内自判）
-            void emitOutAppendI32(const std::string& v32);  // i32 寄存器截 i8 后直拷输出缓冲槽
             void emitOutBytes(const std::string& ptrVal, const std::string& lenVal);  // 冷热分离：调用点仅内联快路径 memcpy，溢出/超长转冷慢路径运行时函数（零 alloca）
             bool emitOutKnownText(const std::string& text);  // 编译期已知文本+光标已知：无条件分段 memcpy 直发（65536 边界在编译期切段），光标未知返回 false
             void emitOutTextChunk(const std::string& text);  // 已知文本整段送货：光标已知直发，不知走 emitOutBytes 单次判定（禁逐字节）
@@ -879,7 +878,8 @@ namespace rp::cli {
             int litGlobalCtr = 0;
             void emitStmtRange(int b, int e, bool tail = false);
             void emitPrintRegTagRun(const std::string& key, int count);  // 寄存器 tag 连打分派：tag 只判一次，各选项块内连打 count 遍（单次 print 走 PrintStmt 同形分派）
-            void emitI64Decimal(const std::string& iv, const std::string& Lexit);  // i64 值十进制直打输出缓冲：寄存器除数循环逐位取商直拷数字字节，出口块 Lexit 由调用方开启
+            void emitI64Decimal(const std::string& iv, const std::string& Lexit, bool withNewline = false);  // i64 十进制：寄存器打包直发（见 emitDecimalPacked）
+            void emitDecimalPacked(const std::string& iv, const std::string& wty, const std::string& Lexit, bool withNewline);  // 寄存器打包十进制直发：打包寄存器整字直存输出缓冲，一次边界判定（出口块 Lexit 由调用方开启）  // i64 值十进制直打输出缓冲：寄存器除数循环逐位取商直拷数字字节，出口块 Lexit 由调用方开启
             int regTagPrintRun(int i, int e, std::string& keyOut);  // 连续 print 同一寄存器 tag 变量的折叠游程（<2 返回 0）
             void emitStmt(const Stmt& s);
             // PrintStmt 分段拦截（原 emitStmt 内联段，返回 true=已发射；定义见 CodegenStmtPrint*.cpp）

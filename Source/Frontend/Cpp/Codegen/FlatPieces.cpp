@@ -900,7 +900,7 @@ namespace rp::cli {
                                  " x i8], ptr @" + sym + ", i64 0, i64 0");
                         em_.emitOutBytes(gp, std::to_string(pc.len));
                     } else if (pc.kind == FlatPiece::Kind::PatchByte) {
-                        em_.emitOutAppendI8(pc.patchByteOp);
+                        em_.emitOutAppendByte(pc.patchByteOp);  // 单字节：光标编译期已知直落位，否则一次判定
                     } else {
                         printRepeatSlice(pc);
                     }
@@ -918,7 +918,7 @@ namespace rp::cli {
                 FlatEntry* en = entryOf(key);
                 if (!en) return false;
                 printEntryValue(*en);
-                em_.emitOutAppendI8("10");
+                em_.emitOutTextChunk("\n");
                 return true;
             }
             if (e.kind == ExprKind::ArrowSeg && e.arrowRun == kUpRun && e.b >= 0 && e.a >= 0 &&
@@ -931,7 +931,7 @@ namespace rp::cli {
                 FlatEntry* en = entryOf(key);
                 if (!en) { Emitter::dynGone<void>("slowpath-flat-print-noentry"); return false; }  // 慢路径桩：重复打印基底无跟踪条目走通用打印路径
                 for (long long r = 0; r <= cnt; ++r) printEntryValue(*en);
-                em_.emitOutAppendI8("10");
+                em_.emitOutTextChunk("\n");
                 return true;
             }
             return false;

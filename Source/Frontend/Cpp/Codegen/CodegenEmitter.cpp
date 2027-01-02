@@ -92,17 +92,28 @@ namespace rp::cli {
             block(Lc);
         }
 
-        void Emitter::emitOutAppendI64(const std::string& v64) {
-            const std::string v8 = fresh();
-            line(v8 + " = trunc i64 " + v64 + " to i8");
+
+        void Emitter::emitOutAppendByte(const std::string& v8) {
+            // 单个运行期字节（长度编译期已知为 1）：光标编译期已知时无条件落位并推进（零判定），
+            // 不知时一次满界判定（同 emitOutAppendI8）。仅限单字节通道，禁止作已知文本逐字节送货。
+            if (outPosStatic) {
+                outPosGuard = true;
+                if (outPosStaticVal >= 65536) {
+                    line("call void @rp.rt.outflush()");
+                    outPosStaticVal = 0;
+                }
+                const std::string slot = fresh();
+                line(slot + " = getelementptr inbounds [65536 x i8], ptr @.rp.outbuf, i64 0, i64 " + std::to_string(outPosStaticVal));
+                line("store i8 " + v8 + ", ptr " + slot);
+                ++outPosStaticVal;
+                line("store i64 " + std::to_string(outPosStaticVal) + ", ptr @.rp.outcur, align 8");
+                outPosGuard = false;
+                return;
+            }
             emitOutAppendI8(v8);
         }
 
-        void Emitter::emitOutAppendI32(const std::string& v32) {
-            const std::string v8 = fresh();
-            line(v8 + " = trunc i32 " + v32 + " to i8");
-            emitOutAppendI8(v8);
-        }
+
 
         Emitter::RepPlan Emitter::analyzeRepeat(long long baseLen, long long staticFactor) const {
             // 指数倍增分析器：总份数 F、基底长 m。直打需 F 次整份拷贝发射；分块倍增需
