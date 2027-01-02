@@ -1,0 +1,9 @@
+a = random(50000000)
+
+b = random(123456)
+
+print a
+
+print " "
+
+print b
