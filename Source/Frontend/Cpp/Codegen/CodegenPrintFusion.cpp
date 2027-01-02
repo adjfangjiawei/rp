@@ -291,13 +291,15 @@ namespace rp::cli {
                     }
                     if (!mergedNl) {
                         // 尾换行前向融合：无后随文本合并时，把本项换行左移 len*8 并入数字 word，
-                        // 与数字一次定宽存储（i64 档同宽不增落点，i32 档仅 worstDigits<4 时换行仍在 i32 内）。
+                        // 与数字一次定宽存储（i64 档同宽不增落点，i32 档仅 worstDigits<4 时换行仍在 i32 内、
+                        // worstDigits==4 时扩宽 i64 存储使换行落第 5 字节，容量仍由下方 capTail 复核）。
                         // 准入：基址已知（栈/静态）且 physical 宽度在已证明容量内；数字 word 在入选档位
                         // 高位字节为零（零填充打包/右移补零），相或不污染。八位数档/两位档不入，走单独换行。
                         bool tailNl = false;
                         const long long capTail = useStack ? stackCapVal : (entryStaticVal >= 0 ? 65536 - entryStaticVal : 0);
                         const long long tailW = (it.storeTy == "i64" && it.worstDigits < 8) ? 8
-                                                : (it.storeTy == "i32" && it.worstDigits < 4) ? 4 : 0;
+                                                : (it.storeTy == "i32" && it.worstDigits < 4) ? 4
+                                                : (it.storeTy == "i32" && it.worstDigits == 4) ? 8 : 0;  // i32 四位数档：换行落第 5 字节，扩宽 i64 一次并入
                         if (capTail > 0 && tailW > 0 && worstSoFar + tailW <= capTail) {
                             const std::string shTail = em_.fresh();
                             em_.line(shTail + " = shl i64 " + it.lenNum + ", 3");
