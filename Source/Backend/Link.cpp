@@ -94,9 +94,13 @@ namespace rp::backend {
             }
             std::vector<std::string> options = {"-shared", "--eh-frame-hdr", "-z", "noexecstack", "-z", "max-page-size=16384", "-s"};
             for (const fs::path& object : objects) options.push_back(object.string());
+            // 链接标准：除恒需的 -lc 外一律 --as-needed——无未定义符号引用的库不产生 DT_NEEDED（此前 -lm 无条件链入，致所有产物白链 libm）
+            options.push_back("--as-needed");
             for (const std::string& library : libraries) options.push_back("-l" + library);
+            options.push_back("-lm");
+            options.insert(options.end(), {"--no-as-needed", "-lc"});
             if (!stubObject.empty()) options.push_back(stubObject.string());
-            options.insert(options.end(), {"-lc", "-lm", "-o", output.string()});
+            options.insert(options.end(), {"-o", output.string()});
             runCommands(linkerCommands(options), "没有找到链接器 ld，可以用环境变量 RP_LD 指定", directory.path / "log");
         }
 
@@ -116,9 +120,11 @@ namespace rp::backend {
 #endif
             options.insert(options.end(), {"-l:Scrt1.o", "-l:crti.o"});
             for (const fs::path& object : objects) options.push_back(object.string());
+            // 链接标准同上：-ldl 与 libraries（默认 stdc++ 等）及 -lm 全部 --as-needed，无引用不链；仅 -lc 为启动/运行界面恒需
+            options.push_back("--as-needed");
             options.push_back("-ldl");
             for (const std::string& library : libraries) options.push_back("-l" + library);
-            options.insert(options.end(), {"-lc", "-lm", "-l:crtn.o", "-o", output.string()});
+            options.insert(options.end(), {"-lm", "--no-as-needed", "-lc", "-l:crtn.o", "-o", output.string()});
             runCommands(linkerCommands(options), "没有找到链接器 ld，可以用环境变量 RP_LD 指定", directory.path / "log");
         }
 
