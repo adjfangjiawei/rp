@@ -941,7 +941,14 @@ namespace rp::cli {
                 return np;
             };
             long long worstSoFar = 0;  // 已送货项最坏累计长（运行期块尾偏移不超基址 + 本值，前缀取最坏）
-            for (const auto& it : items) {
+            const auto u128decF = [](unsigned __int128 v) -> std::string {
+                if (v == 0) return "0";
+                std::string t;
+                while (v > 0) { t.push_back(char('0' + (int)(v % 10))); v /= 10; }
+                return std::string(t.rbegin(), t.rend());
+            };
+            for (size_t ii = 0; ii < items.size(); ++ii) {
+                const auto& it = items[ii];
                 if (it.isText) {
                     // i128 过冲余量证明（slackAfter）：栈模式基址 0、静态模式基址 entryStaticVal 编译期已知，
                     // 故块尾最坏偏移 = 基址 +worstSoFar+本块长，余量 = 容量 - 之；非静态模式游标运行期未知，余量 0
@@ -953,14 +960,72 @@ namespace rp::cli {
                     pos = addPos(pos, std::to_string(it.bytes.size()));
                     worstSoFar += (long long)it.bytes.size();
                 } else {
-                    const std::string tw = (it.storeTy == "i64") ? it.word : fresh();
-                    if (tw != it.word) line(tw + " = trunc i64 " + it.word + " to " + it.storeTy);
-                    line("store " + it.storeTy + " " + tw + ", ptr " + gepAtF(pos) + ", align 1");
-                    const std::string one = fresh();
-                    line(one + " = add nsw i64 " + it.lenNum + ", 1");
-                    line("store i8 10, ptr " + gepAtF(addPos(pos, it.lenNum)));
-                    pos = addPos(pos, one);
-                    worstSoFar += it.worstDigits + 1;
+                    // 换行+后随文本融合：本项换行与下一文本项拼成后缀常量，左移 len*8 后与数字包 OR，
+                    // 一次拆宽存储（i64+i32/i64）同时落数字/换行/后随文本，消掉单独的 store i8 10 与文本段存储。
+                    // 准入：后缀与数字同入 i128（worstDigits+1+S<=16）、存储总宽（W+S 上取的存储档）在
+                    // 已证明容量内（worstSoFar+totW<=cap，口径同 slackAfter）；基址未知（动态模式）不合；
+                    // 两位档（storeTy i16）不合：其数字包高位字节在长度不足时是数字字符（个位/零）而非零位，
+                    // 与后缀相或会污染字节（掩码清零的代价高于收益），走原数字+单独换行存储。
+                    bool mergedNl = false;
+                    if (ii + 1 < items.size() && items[ii + 1].isText) {
+                        const std::string& nb = items[ii + 1].bytes;
+                        const long long S = (long long)nb.size();
+                        const long long W = it.storeTy == "i64" ? 8 : it.storeTy == "i32" ? 4 : it.storeTy == "i16" ? 2 : 1;
+                        const long long capNow = useStack ? stackCapVal : (entryStaticVal >= 0 ? 65536 - entryStaticVal : 0);
+                        const long long needNow = W + S;
+                        const long long hiNeed = it.worstDigits + 1 + S - 8;
+                        const long long totW = needNow <= 8 ? (needNow <= 4 ? 4 : 8) : (hiNeed <= 0 ? 8 : 8 + (hiNeed <= 4 ? 4 : 8));
+                        if (capNow > 0 && it.storeTy != "i16" && needNow <= 16 && it.worstDigits + 1 + S <= 16 && worstSoFar + totW <= capNow) {
+                            unsigned __int128 suf = 10;  // 后缀：'\n' + 后随文本字节（低字节在前）
+                            for (size_t bi = 0; bi < nb.size(); ++bi)
+                                suf |= (unsigned __int128)(unsigned char)nb[bi] << (8 * (bi + 1));
+                            const std::string w128 = fresh();
+                            line(w128 + " = zext i64 " + it.word + " to i128");
+                            const std::string sh64 = fresh();
+                            line(sh64 + " = shl i64 " + it.lenNum + ", 3");
+                            const std::string sh128 = fresh();
+                            line(sh128 + " = zext i64 " + sh64 + " to i128");
+                            const std::string scv = fresh();
+                            line(scv + " = shl i128 " + u128decF(suf) + ", " + sh128);
+                            const std::string comb = fresh();
+                            line(comb + " = or i128 " + w128 + ", " + scv);
+                            if (totW <= 4) {
+                                const std::string tw2 = fresh();
+                                line(tw2 + " = trunc i128 " + comb + " to i32");
+                                line("store i32 " + tw2 + ", ptr " + gepAtF(pos) + ", align 1");
+                            } else {
+                                const std::string lo = fresh();
+                                line(lo + " = trunc i128 " + comb + " to i64");
+                                line("store i64 " + lo + ", ptr " + gepAtF(pos) + ", align 1");
+                                if (totW > 8) {
+                                    const std::string hiShr = fresh();
+                                    line(hiShr + " = lshr i128 " + comb + ", 64");
+                                    const std::string hi = fresh();
+                                    if (totW >= 16) {
+                                        line(hi + " = trunc i128 " + hiShr + " to i64");
+                                        line("store i64 " + hi + ", ptr " + gepAtF(addPos(pos, "8")) + ", align 1");
+                                    } else {
+                                        line(hi + " = trunc i128 " + hiShr + " to i32");
+                                        line("store i32 " + hi + ", ptr " + gepAtF(addPos(pos, "8")) + ", align 1");
+                                    }
+                                }
+                            }
+                            pos = addPos(addPos(pos, it.lenNum), std::to_string(1 + S));
+                            worstSoFar += it.worstDigits + 1 + S;
+                            ++ii;  // 后随文本已并入本段
+                            mergedNl = true;
+                        }
+                    }
+                    if (!mergedNl) {
+                        const std::string tw = (it.storeTy == "i64") ? it.word : fresh();
+                        if (tw != it.word) line(tw + " = trunc i64 " + it.word + " to " + it.storeTy);
+                        line("store " + it.storeTy + " " + tw + ", ptr " + gepAtF(pos) + ", align 1");
+                        const std::string one = fresh();
+                        line(one + " = add nsw i64 " + it.lenNum + ", 1");
+                        line("store i8 10, ptr " + gepAtF(addPos(pos, it.lenNum)));
+                        pos = addPos(pos, one);
+                        worstSoFar += it.worstDigits + 1;
+                    }
                 }
             }
             if (useStack) {
