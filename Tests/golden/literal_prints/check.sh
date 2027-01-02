@@ -27,8 +27,12 @@ fi
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
-if ! "$RPC" Tests/golden/literal_prints/lit.rp -o "$tmp/lit_bin" --emit-ir "$tmp/got.ll" -O0 >"$tmp/build.log" 2>&1; then
-    echo "::error::rpc 编译 lit.rp 失败，封板校验无法进行："
+# --no-link-stdlib：封板只验 IR 形态不验链接结果，去掉默认 -lstdc++ 避免 runner 缺其开发
+# 符号链时链接步失败（实测 CI 翻车于此，IR 本身在链接前已生成）；rpc 非零退出但 IR 已
+# 产出时照常比对，IR 未产出才判环境/编译失败（exit 2）。
+"$RPC" Tests/golden/literal_prints/lit.rp -o "$tmp/lit_bin" --emit-ir "$tmp/got.ll" -O0 --no-link-stdlib >"$tmp/build.log" 2>&1 || true
+if [ ! -s "$tmp/got.ll" ]; then
+    echo "::error::rpc 未生成 IR，封板校验无法进行："
     cat "$tmp/build.log"
     exit 2
 fi
