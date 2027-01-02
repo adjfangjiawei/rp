@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "CallEmitter.h"
 #include "LiteralEmitter.h"
 #include "KindsScanEmitter.h"
 #include "CodegenKindsScanState.h"
@@ -492,10 +493,10 @@ namespace rp::cli {
             }
 
 
-        CellInfo Emitter::sigInfoOf(const long long key, bool output, int pi) {
+        CellInfo CallEmitter::sigInfoOf(const long long key, bool output, int pi) {
             CellInfo info;
-            const auto it = fnSigByKey.find(key);
-            if (it == fnSigByKey.end()) return info;
+            const auto it = em_.fnSigByKey.find(key);
+            if (it == em_.fnSigByKey.end()) return info;
             const FnSig& s = it->second;
             if (output) {
                 if (pi < 0 || pi >= (int)s.outKinds.size()) return info;
@@ -506,7 +507,7 @@ namespace rp::cli {
                 if (pi < (int)s.inInlineLens.size()) info.inlineLen = s.inInlineLens[(size_t)pi];
                 if (pi < (int)s.inInlineTerms.size() && s.inInlineTerms[(size_t)pi]) {
                     info.inlineTerm = true;
-                    termGone("termadd:scan-sigInfoOf-inlineTerm");
+                    em_.termGone("termadd:scan-sigInfoOf-inlineTerm");
                     info.nulTerm = false;
                 }
                 if (pi < (int)s.inTagAlts.size()) info.tagAlts = s.inTagAlts[(size_t)pi];

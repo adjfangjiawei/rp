@@ -307,9 +307,9 @@ namespace rp::cli {
             return tg;
         }
 
-        std::string Emitter::binopCall(int code, const std::string& a, const std::string& b, int mode) {
-            const std::string t = dynGone<std::string>("callRt");
-            freshStr.insert(t);   // 字符串结果恒新产（concat/repeat）；数值结果登记无副作用
+        std::string ValueEmitter::binopCall(int code, const std::string& a, const std::string& b, int mode) {
+            const std::string t = em_.dynGone<std::string>("callRt");
+            em_.freshStr.insert(t);   // 字符串结果恒新产（concat/repeat）；数值结果登记无副作用
             return t;
         }
 

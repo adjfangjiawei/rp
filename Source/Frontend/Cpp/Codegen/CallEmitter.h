@@ -48,6 +48,11 @@ namespace rp::cli {
             std::string emitForeignDefault(int targetFile, int exprIdx);
             TVal emitForeignDefaultT(int targetFile, int exprIdx);
 
+            const std::vector<std::vector<std::string>>& keysFor(int fid, int fi);  // 本函数全部调用点的实参类型 -> 份键枚举（跨文件扫描，缓存；定义在 CodegenCall.cpp）
+
+            void setupPrivSlots(int encFunc, const FunctionDecl* fn);
+            void ensureFnDeclare(const std::string& sym, const FunctionDecl& fn);
+            CellInfo sigInfoOf(const long long key, bool output, int pi);
         private:
             Emitter& em_;
         };

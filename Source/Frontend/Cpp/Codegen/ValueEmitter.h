@@ -86,6 +86,8 @@ namespace rp::cli {
             std::string fastStringConcat(const std::string& av, const std::string& bv);
             std::string cmpFromOrd(int code, const std::string& ord);
 
+
+            std::string binopCall(int code, const std::string& a, const std::string& b, int mode = 0);
         private:
             Emitter& em_;
         };

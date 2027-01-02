@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "CallEmitter.h"
 #include "KindsEmitter.h"
 #include "LiteralEmitter.h"
 #include <functional>
@@ -30,7 +31,7 @@ namespace rp::cli {
                 if (vs.cellTerminator) { a->needsTerminator = true; em_.termGone("termadd:kinds1232-cellTerminator"); }  // ExprCheck 标记：该格需尾随 \0 槽
                 if (vs.heap) { em_.dynGone<void>("slowpath-heap-var-cell"); a->bad = true; }  // 慢路径桩：堆变量格整格判坏  // 是否堆变量只看左侧 *（heap），不看 shared/unique/unsafe 非 * 开头变量永远不能持有堆存储。
                 if (vs.binding == VarBinding::PrivateGlobal && vs.enclosingFunc >= 0 &&
-                    em_.keysFor(fid, vs.enclosingFunc).size() > 1)
+                    CallEmitter(em_).keysFor(fid, vs.enclosingFunc).size() > 1)
                     { em_.dynGone<void>("slowpath-privateglobal-multikey"); a->bad = true; }  // 慢路径桩：私有全局多键影子整格判坏
                 if (vs.form == VarForm::ImportBind && vs.valueKind == VarValueKind::NoneLit) continue;
                 if (vs.form == VarForm::ExternDecl) continue;

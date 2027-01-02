@@ -80,9 +80,9 @@ namespace rp::cli {
             for (int i = 0; i < maxSlot; ++i) {
                 Emitter::CellInfo ci;
                 if (fn && i < (int)fn->params.size() && fn->params[(size_t)i].output)
-                    ci = em.sigInfoOf(sigKey, true, i);
+                    ci = CallEmitter(em).sigInfoOf(sigKey, true, i);
                 else if (fn && i < (int)fn->params.size() && !fn->params[(size_t)i].output && nativeAbi) {
-                    ci = em.sigInfoOf(sigKey, false, i);
+                    ci = CallEmitter(em).sigInfoOf(sigKey, false, i);
                     // 签名只带种类/类型名：内容已知内联定长从槽分类叠加（实参同长已由分类器保证）
                     const auto sit2 = em.slotInfoByKey.find(std::to_string(em.fileId) + ":" + std::to_string(encFunc) + ":" + std::to_string(i));
                     if (sit2 != em.slotInfoByKey.end() && ci.kind == CellKind::Str && sit2->second.inlineLen >= 0) {
@@ -98,7 +98,7 @@ namespace rp::cli {
                     if (fn && i < (int)fn->params.size() && fn->params[(size_t)i].output) { ci.inlineLen = -1; ci.nulTerm = false; }  // 输出形参写回调用方格，不内联
                     else if (fn && i < (int)fn->params.size()) ci.nulTerm = false;  // 输入形参借入缓冲，不带终止符
                     if (fn && i < (int)fn->params.size() && !fn->params[(size_t)i].output && ci.kind == CellKind::Dyn && (nativeAbi || isAliasParam(i)))
-                        ci = em.sigInfoOf(sigKey, false, i);
+                        ci = CallEmitter(em).sigInfoOf(sigKey, false, i);
                 }
                 em.curSlotInfo[(size_t)i] = ci;
             }
@@ -188,7 +188,7 @@ namespace rp::cli {
                     }
                     if (em.slotPtr[(size_t)i].empty()) continue;  // 常量化函数值参数等未分配槽位：入参不落格
                     if (nativeAbi) {
-                        Emitter::TVal av = ValueEmitter(em).makeNativeT(em.sigInfoOf(sigKey, false, i), "%a" + std::to_string(i), 3);
+                        Emitter::TVal av = ValueEmitter(em).makeNativeT(CallEmitter(em).sigInfoOf(sigKey, false, i), "%a" + std::to_string(i), 3);
                         const Emitter::CellInfo& pci = em.curSlotInfo[(size_t)i];
                         if ((pci.kind == CellKind::Str || pci.kind == CellKind::Bytes) && pci.inlineLen >= 0) {
                             // 形参内联定宽槽：入参描述符只传字节指针（虚重复实参指向基底），按槽宽整块拷入槽首；
@@ -208,7 +208,7 @@ namespace rp::cli {
                     } else StoreEmitter(em).storeInputParam(em.slotPtr[(size_t)i], "%a" + std::to_string(i));
                 }
             }
-            em.setupPrivSlots(encFunc, fn);
+            CallEmitter(em).setupPrivSlots(encFunc, fn);
             // TCO 回边头：纯标量原生 ABI、无输出/别名/函数值/快照形参、无私有影子格、帧槽非 SSA 直传/常量格托管时，
             // 在参数绑定之后、函数体之前落回边头标号并快照入口事实（新帧语义镜像）；尾位置自递归调用据此转回边
             // （emitCallT 门 + emitTcoRestart）。非 * 开头变量永远不能持有堆存储（本条全为帧槽/寄存器标量，无堆）。
@@ -217,7 +217,7 @@ namespace rp::cli {
                 bool tcoOk9 = fsIt9 != em.fnSigByKey.end();
                 for (int i = 0; tcoOk9 && i < (int)fn->params.size(); ++i) {
                     const FuncParam& pm9 = fn->params[(size_t)i];
-                    const Emitter::CellInfo ci9 = em.sigInfoOf(sigKey, false, i);
+                    const Emitter::CellInfo ci9 = CallEmitter(em).sigInfoOf(sigKey, false, i);
                     const bool scalar9 = ci9.kind == CellKind::I64 || ci9.kind == CellKind::F64 || ci9.kind == CellKind::Bool ||
                                          ci9.kind == CellKind::I32 || ci9.kind == CellKind::I128 || ci9.kind == CellKind::F32;
                     const std::string slot9 = i < (int)em.slotPtr.size() ? em.slotPtr[(size_t)i] : std::string();
@@ -304,7 +304,7 @@ namespace rp::cli {
             if (call.exprIndex >= 0) { (void)ValueEmitter(em).emitValue(call.exprIndex); return; }
             if (call.targetFunc < 0 || call.targetFile < 0) return;
             const std::string sym = em.symOf(call.targetFile, call.targetFunc);
-            em.ensureFnDeclare(sym, functionAt(system, call.targetFile, call.targetFunc));
+            CallEmitter(em).ensureFnDeclare(sym, functionAt(system, call.targetFile, call.targetFunc));
             std::string args;
             const long long tkey = ((long long)call.targetFile << 32) | (unsigned int)call.targetFunc;
             const auto cit = em.capturesByKey.find(tkey);
@@ -366,7 +366,7 @@ namespace rp::cli {
                         pi < fsigIt->second.inAlias.size() && fsigIt->second.inAlias[pi])
                         sig += "ptr %a" + std::to_string(pi);
                     else if (nativeAbi) {
-                        const Emitter::CellInfo ci = em.sigInfoOf(fsigKey, fn.params[pi].output, (int)pi);
+                        const Emitter::CellInfo ci = CallEmitter(em).sigInfoOf(fsigKey, fn.params[pi].output, (int)pi);
                         const std::string ty = KindsEmitter(em).tyForInfo(ci);
                         sig += fn.params[pi].output ? ty + "* %a" + std::to_string(pi) : ty + " %a" + std::to_string(pi);
                     } else sig += fn.params[pi].output ? "ptr %a" + std::to_string(pi) : em.dynGone<std::string>("fn-sig-dyn-param") + std::to_string(pi);

@@ -1,10 +1,13 @@
 #pragma once
 
-// 发射器 Emitter 的类声明与文件级辅助（原与发射器定义同处 Codegen.cpp）。
+// 发射器 Emitter 的门面声明（原与发射器定义同处 Codegen.cpp）。
 // 上帝结构体已按面拆分：值类型在 CodegenTypes.h，状态字段分置 EmitterCore（核心/装配）、
 // EmitterOut（输出游标）、EmitterKinds（kinds/存储）、EmitterCall（内联/TCO）四基底；
-// Emitter 继承四面并保留跨面方法。方法定义按职责分置 CodegenKinds/Store/Value/Emit/Call/Stmt.cpp；
-// 模块装配 moduleIr 在 Codegen.cpp。
+// Emitter 继承四面，只保留 IR 行发射基础件（line/block/br/brIf）、类型名静态助手与崩溃桩静态件。
+// 其余方法按职责成卫星类（各持 Emitter&、状态经 em_ 访问，外部调用点以临时对象形式调用）：
+// KindsEmitter（静态种类/常量准入）、KindsScanEmitter（kinds 扫描管线）、StoreEmitter（格读写）、
+// ValueEmitter（值发射）、CallEmitter（调用）、StmtEmitter（语句）、PrintEmitter（打印）、
+// LiteralEmitter（字面量池/资格）、OutEmitter（输出送货）。模块装配 moduleIr 在 Codegen.cpp。
 
 #include <algorithm>
 #include <climits>
@@ -76,8 +79,6 @@ namespace rp::cli {
             // aux：string 所有权（0=字面量/共享 1=堆引用计数 2=变量自有存储 3=参数借入）/ bytes own
             // （0=借入 1=堆自有）；未知 -1。%rp.Str 只存指针（第 8 篇）：长度不入格， 非 * 开头变量永远不能持有堆存储。
             // 由 lenVal 携带（常量文本 = 编译期已知长度，SSA = 动态值字段5），ExprCheck 注解兜底。
-            // 流式重复发射策略（假变长打印 sink）：Direct=逐份直打；Chunked=指数倍增分块（块内倍增建块+整块发射+余数一次）
-
             void line(const std::string& s);
             void block(const std::string& name);
             void br(const std::string& target);
@@ -105,130 +106,23 @@ namespace rp::cli {
             [[noreturn]] static std::string lenUndecidable() {
                 throw std::runtime_error("字符串长度编译期不可决定");
             }
-            // 已删通用值路径的唯一保留声明：原生直转、动态即崩溃（重写 typed 路径时删除）
-            // lenVal 文本是否为非负整数常量（编译期长度）
-            // 格长度事实：运行期长度文本为常量优先，其次表达式编译期注解，最后失效
-            // 分支汇合：两侧一致才保留（与编译期长度的汇合纪律一致）
+            // 字符串长度严格 O(0)：内联格/并集格读点只取编译期长度事实（cellLen/cellStrLen，KindsEmitter 登记），
+            // 无事实即 lenUndecidable 正式编译错误；运行期扫 \0 定长路径已彻底删除。
             // TCO（尾位置自递归转回边循环）：tcoLabel 非空当且仅当当前函数已在 beginFunc 备回边头（纯标量原生 ABI）；
-            // stmtTailCtx/tailCallRootExpr 由 emitStmtRange 逐句设置并在嵌套区间存恢复，调用点门见 emitCallT（CodegenCallEmit.cpp）
-            // 覆写原生字符串格：仅当格事实为堆所有权（1）才递减旧值；未知事实漏放不误放 非 * 开头变量永远不能持有堆存储。
-            // 字符串长度严格 O(0)：内联格/并集格读点只取编译期长度事实（cellLen/cellStrLen），
-            // 无事实即 lenUndecidable 正式编译错误。运行期扫描定长路径（对 \0 扫描求长）已彻底删除，
-            // 含内嵌 \0 的串长度只认编译期事实。
-            // 内容已知格直写：发常量存储 + 登记格事实，返回 %rp.Str 形态值（指针指向本格内容）
-            // ---- 静态种类计算（02 篇：每程序点只有编译期可能类型集）----
-            // 汇总全程序对每格/每槽的全部赋值来源（变量语句、赋值表达式、调用实参、
-            // 缺省值、输出参数回填、名字引用边、影子拷贝、删除置 none 等）与全部读取点
-            // 的静态类型集：赋值并集为单一原生类型、读取恒含于其内、且无未知来源时，
-            // 该格/槽/参数按原生类型存储；否则动态格。并集只活在静态分析里。
-
+            // stmtTailCtx/tailCallRootExpr 由 StmtEmitter::emitStmtRange 逐句设置并在嵌套区间存恢复，调用点门见 emitCallT（CodegenCallEmit.cpp）。
+            // 静态类型集只活在静态分析里（KindsEmitter::computeKinds 汇总赋值/读取来源并集定格形态），不进运行时。
             // ---- 字面量常量文本 ----
             static const char* noneVal() { return "zeroinitializer"; }
-            // 字符串/字节字面量全局（登记一次）；file 为归属文件号，tagLetter 'e' 表达式 / 'v' 变量
-            // address(getaddress(字面量)) 的私有副本全局（逃逸分析判不可合并时用：不与池共享）
-            // LiteralGlobal 格名编码解析 -> 字面量全局符号（共享走池去重、私有走副本）
-            // ---- 单元登记 ----
-            // 本函数全部调用点的实参类型 -> 份键枚举（跨文件扫描，缓存）
-            const std::vector<std::vector<std::string>>& keysFor(int fid, int fi) {
-                const long long cacheKey = ((long long)fid << 32) | (unsigned int)fi;
-                const auto cit = privKeyCache.find(cacheKey);
-                if (cit != privKeyCache.end()) return cit->second;
-                std::vector<std::vector<std::string>> keys;
-                const FunctionDecl& fn = functionAt(*sys, fid, fi);
-                std::vector<int> inputs;
-                for (int i = 0; i < (int)fn.params.size(); ++i)
-                    if (!fn.params[(size_t)i].output) inputs.push_back(i);
-                const int np = (int)inputs.size();
-                std::vector<std::vector<std::string>> members((size_t)np);
-                for (int t = 0; t < (int)filePathsSize(); ++t) {
-                    const ParsedFile& pf2 = sys->file(sys->filePaths()[(size_t)t]).parsed;
-                    for (const Expr& e : pf2.exprs) {
-                        if (e.kind != ExprKind::Call || e.callSite < 0) continue;
-                        const CallSite& cs = pf2.calls[(size_t)e.callSite];
-                        if (cs.targetFile != fid || cs.targetFunc != fi) continue;
-                        for (size_t j = 0; j < e.args.size(); ++j) {
-                            const int pi = j < e.callArgParams.size() ? e.callArgParams[j] : -1;
-                            int pos = -1;
-                            for (int q = 0; q < np; ++q) if (inputs[(size_t)q] == pi) pos = q;
-                            if (pos < 0 || e.args[j] < 0 || e.args[j] >= (int)pf2.exprs.size()) continue;
-                            for (const std::string& tn : pf2.exprs[(size_t)e.args[j]].typeSet)
-                                if (std::find(members[(size_t)pos].begin(), members[(size_t)pos].end(), tn) == members[(size_t)pos].end())
-                                    members[(size_t)pos].push_back(tn);
-                        }
-                    }
-                }
-                long long total = 1;
-                for (int q = 0; q < np; ++q) total *= members[(size_t)q].empty() ? 1 : (long long)members[(size_t)q].size();
-                std::vector<std::string> dflt((size_t)np, "");
-                if (total <= 24 && np > 0) {
-                    std::vector<std::string> cur((size_t)np, "");
-                    const std::function<void(int)> gen = [&](int q) {
-                        if (q == np) { keys.push_back(cur); return; }
-                        if (members[(size_t)q].empty()) { cur[(size_t)q] = ""; gen(q + 1); return; }
-                        for (const std::string& tn : members[(size_t)q]) { cur[(size_t)q] = tn; gen(q + 1); }
-                    };
-                    gen(0);
-                }
-                bool hasDflt = false;
-                for (const auto& k : keys) if (k == dflt) hasDflt = true;
-                if (!hasDflt) keys.push_back(dflt);   // 缺省份恒在（无参/旧形态调用落此）
-                return privKeyCache.emplace(cacheKey, std::move(keys)).first->second;
-            }
-            // 函数入口选份：按输入参数实际 typename 与份键逐项比对，算出份下标并备好各专有格槽指针
-            void setupPrivSlots(int encFunc, const FunctionDecl* fn);
-            void ensureFnDeclare(const std::string& sym, const FunctionDecl& fn);
-            // ---- 基本构造 ----
-            // 原生格直读（静态单类型：只有值本身）
-            // 表达式静态类型可能含 string（含未知/空类型集）时才发引用计数增减；
-            // 自有字符串以字段 2==1 标记、字符指针前 8 字节存引用计数，字面量/静态/共享值恒跳过。
-            // 字段 2==2 的值离开普通变量格（进堆上结构）前转成堆副本；其余值经 deepcopy 非 * 开头变量永远不能持有堆存储。
-            // 原样返回（字段 2==1 时 deepcopy 已增引用），结果登记为新产值，调用方不再增减。
-            // 输入参数落格：只有 bytes/tuple 需要自有副本（值语义），其余标签直存。
-            // rt.deepcopy 是递归运行时函数，后端不内联，逐调用无条件调用会留在循环里；
-            // 这里按实际标签只在 6/7 时调用，调用点不再预拷贝（副本只做一份）。
-            // 静态类型不可能含 bytes/tuple 时 deepcopy 恒直通（见 @rp.rt.deepcopy），落格免调用。
-            // 条件真值：比较表达式（标签恒 1/2）与单成员 int-64（lo|hi!=0）可内联判定，免 rt.tobool 调用，
-            // 与 tobool 定义逐项一致；其余走通用 truthy。
-            // 表达式的 bool 标签（1/2）：And/Or 右操作数免 tobool 调用（口径同 truthyExpr）。
-            // 静态单成员 int-64 表达式的内联快路径：il/ih 合并为 i128 运算、结果回.pack；
-            // 超 i128 整除/模与变量除数除零走回退块；加减乘超 i128 为模 2^128 回绕（与 rt.binop 一致）。
-            // rt.cmp 的 ord 口径（-1/0/1）落比较码：0 等 1 不等 2 小于 3 大于 4 小于等于 5 大于等于
-            // 字符串单成员相加内联：malloc(总长)+两次 memcpy 打包（tag=5），
-            // 免经 rt.binop 分发的调用；空串守卫逐字对齐 rt.concat（长度 0 不 memcpy）。
-            // 字面量字符串折叠：左操作数/操作数全为字符串字面量（或整数计数字面量）时，
-            // 结果在编译期建成只读常量，与语言拼接/重复语义逐字节一致。
-            // 长度上限防编译期爆炸；超限回退运行时路径（不改变语义）。
+            // ---- 卫星类索引（声明在各卫星头，定义在对应 Codegen*.cpp）----
+            // KindsEmitter.h：computeKinds 与常量准入/已知内容扫描；KindsScanEmitter.h：kinds 扫描管线；
+            // StoreEmitter.h：loadTyped/storeTyped/storeTo 格读写；ValueEmitter.h：emitValueT 家族与值构造；
+            // CallEmitter.h：emitCallT 四路调用与内联/TCO；StmtEmitter.h：emitStmt 分派与变量语句存储链；
+            // PrintEmitter.h：emitPrint 全形态与融合送货；LiteralEmitter.h：字面量池与来源资格；
+            // OutEmitter.h：emitOut* 光标送货与合并器落位。
+            // 字面量字符串折叠上限：超限回退运行时路径（不改变语义）；防编译期爆炸。
             static constexpr size_t kFoldStrMax = 1u << 20;
-            // 编译期常量整数求值（当前文件）：字面量，或 constIntByKey 中唯一字面量赋值且无写回的格/槽名。
-            // 编译期已知内容求值（当前文件）：字面量、拼接、单 ↑ 重复/追加、自重复。
-            // 语义与语言篇 ↑ 定版逐字一致（↑ 接整数再追加 cnt 份、接字符串拼接、
-            // 无右操作数自重复一份、空串自重复成一个空格）。
-            // float-64 单成员内联：字段 3 (double) 直接 fadd/fsub/fmul/fdiv 打包（tag=4）;
-            // IEEE 语义与 rt.binop 浮点分支一致（除零得 inf/nan、溢出得 inf、-0.0 保留）。
-            // 静态单成员 int-64 直算（02 篇：溢出静默、类型不升；实现原则三/九：运行期零检查、
-            // 静态已知就按静态走）：只取低字段发原生 i64 运算，结果符号扩展回填（packInt64）。
-            // 字面量除零已在前端报错；变量除零与 INT64_MIN 除 -1 为静默未定义行为，不加安全除数。
-            // code 与 binopCall 同口径（0 加 1 减 2 乘 3 整除 5 模）。
-            // 移位按左操作数静态类型的进制乘/除（第 2 篇）；多成员同进制取之，混进制按十进制。
-            // 名字/点路径的存储地址（已绑定时）；未绑定返回空
-            // 锚定下标：直接取整数值（合法范围 [-左补齐数, 长度)，由检查期与运行时判）
-            // 表达式子树是否读到 ptr 所在变量（直写时源先于目标扩容/递减求值，读到目标则放弃直写走通用路径）
-            // 拼接直写目标内联格的运行期量长路径（measureStrLen/writeStrInto/tryDestStringInline）已整链删除：
-            // 长度一律编译期事实（O(0)），拼接初值走下方 typed 直存。
-            // ---- 原生求值层：静态单类型表达式走原生 SSA（只有值本身）----
-            // 原生字符串运算消费新产临时值后释放其缓冲：原生临时（kind 恒 1）直减，
-            // 已删旧路径临时（freshStr 登记）按运行时 kind==1 条件递减——
-            // 拷贝完成后所有权不滞留，否则循环内每轮泄漏一份（030 篇值语义即时释放）。
-            // 循环写集扫描（clearLoopCarriedFacts 与 emitWhile 直传失效共用）：返回被写格 ptr 集，blanket=不可判形态（调用/解构/未知目标）
-            // 布尔表达式化简器（&&/||、!、布尔比较共用，实现在 CodegenEmit.cpp）：
-            // 字面量恒等/湮灭、纯表达式重复/互补消除、与字面量布尔比较、双重否定。
-            // 按短路求值义务保留或跳过操作数发射，不改变求值次数与快照事实。
-            // ---- 调用原生层：单类型签名走原生参数/输出传递，其余回退动态 ABI ----
-            // 函数值实参求值（FuncAddrAnalyzer 定案后）：目标参数常量化时不传地址（零值）；
-            // 存储形态时构造 tag+跳转地址（直指函数用其地址，来源槽存储形态读格、常量形态用其目标）。
-            std::string binopCall(int code, const std::string& a, const std::string& b, int mode = 0);
-            CellInfo sigInfoOf(const long long key, bool output, int pi);
-            // PrintStmt 分段拦截（原 emitStmt 内联段，返回 true=已发射；定义见 CodegenStmtPrint*.cpp）
+            // （原 emitter 方法分面说明已随各卫星类迁入对应头文件；dynGone/termGone/heapGone 崩溃桩
+            //  与 lenUndecidable 为全发射器共用静态件，保留门面。）
         };
     }  // namespace detail
 }  // namespace rp::cli

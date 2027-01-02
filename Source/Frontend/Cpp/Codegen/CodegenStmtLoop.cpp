@@ -233,10 +233,10 @@ namespace rp::cli {
                 FlatPiecesEmitter(em_).mergeLoopTop(false);
                 em_.brIf(up, Linc, Ldec);
                 em_.block(Linc);
-                StoreEmitter(em_).storeTo(rcur, em_.binopCall(0, cur, em_.dynGone<std::string>("intConstText")), true, -1, true);
+                StoreEmitter(em_).storeTo(rcur, ValueEmitter(em_).binopCall(0, cur, em_.dynGone<std::string>("intConstText")), true, -1, true);
                 em_.br(Lhead);
                 em_.block(Ldec);
-                StoreEmitter(em_).storeTo(rcur, em_.binopCall(1, cur, em_.dynGone<std::string>("intConstText")), true, -1, true);
+                StoreEmitter(em_).storeTo(rcur, ValueEmitter(em_).binopCall(1, cur, em_.dynGone<std::string>("intConstText")), true, -1, true);
                 em_.br(Lhead);
                 em_.block(Lnext);
             }

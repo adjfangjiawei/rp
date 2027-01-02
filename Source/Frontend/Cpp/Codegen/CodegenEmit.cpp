@@ -202,7 +202,7 @@ namespace rp::cli {
             TVal lt = e.a >= 0 ? emitValueT(e.a) : makeNoneT();
             TVal rt2 = e.b >= 0 ? emitValueT(e.b) : makeNoneT();
             const auto packFallback = [&](int code) -> TVal {
-                const std::string r = em_.binopCall(code, em_.dynGone<std::string>("packToDyn"), em_.dynGone<std::string>("packToDyn"), op == BinOp::ShiftL || op == BinOp::ShiftR ? em_.shiftBase(e.a) : 0);
+                const std::string r = ValueEmitter(em_).binopCall(code, em_.dynGone<std::string>("packToDyn"), em_.dynGone<std::string>("packToDyn"), op == BinOp::ShiftL || op == BinOp::ShiftR ? em_.shiftBase(e.a) : 0);
                 return em_.dynGone<TVal>("makeDynT");
             };
             if (intArith || intPow || shiftConst) {

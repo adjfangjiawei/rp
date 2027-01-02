@@ -66,7 +66,7 @@ namespace rp::cli {
             const int np = (int)fn.params.size();
             std::vector<std::pair<std::string, std::string>> vals9;
             for (int i = 0; i < np; ++i) {
-                const CellInfo ii9 = em_.sigInfoOf(sigKey, false, i);
+                const CellInfo ii9 = CallEmitter(em_).sigInfoOf(sigKey, false, i);
                 TVal cv9 = ValueEmitter(em_).convertNativeToInfo(paramArgT[(size_t)i], ii9);
                 vals9.emplace_back(KindsEmitter(em_).tyForInfo(ii9), cv9.v);
             }
@@ -208,7 +208,7 @@ namespace rp::cli {
         // 用户函数调用：出参指针解析、实参绑定、原生 ABI/别名传参、返回值物化
         TVal CallEmitter::funcPtrConstT(int targetFile, int targetFunc) {
             const FunctionDecl& fn = functionAt(*em_.sys, targetFile, targetFunc);
-            em_.ensureFnDeclare(em_.symOf(targetFile, targetFunc), fn);
+            CallEmitter(em_).ensureFnDeclare(em_.symOf(targetFile, targetFunc), fn);
             const std::string t0 = em_.fresh(), t1 = em_.fresh();
             em_.dynGone<void>("dyn-line-emit");
             em_.dynGone<void>("dyn-line-emit");
@@ -255,7 +255,7 @@ namespace rp::cli {
             const auto& cand0 = cs.viaFuncCands[0];
             const FunctionDecl& fn = functionAt(*em_.sys, cand0.first, cand0.second);
             const std::string sym = em_.symOf(cand0.first, cand0.second);
-            em_.ensureFnDeclare(sym, fn);
+            CallEmitter(em_).ensureFnDeclare(sym, fn);
             const long long sigKey = ((long long)cand0.first << 32) | (unsigned int)cand0.second;
             const int np = (int)fn.params.size();
             std::vector<TVal> paramArgT((size_t)np);
@@ -317,7 +317,7 @@ namespace rp::cli {
                 return ValueEmitter(em_).makeNoneT();
             const FunctionDecl& fn = functionAt(*em_.sys, cs->targetFile, cs->targetFunc);
             const std::string sym = em_.symOf(cs->targetFile, cs->targetFunc);
-            em_.ensureFnDeclare(sym, fn);
+            CallEmitter(em_).ensureFnDeclare(sym, fn);
             const long long sigKey = ((long long)cs->targetFile << 32) | (unsigned int)cs->targetFunc;
             const bool nativeAbi = em_.sigNativeAbiFor(sym, fn);
             const int np = (int)fn.params.size();
@@ -454,7 +454,7 @@ namespace rp::cli {
                 if (pi >= 0 && pi < np) {
                     argUsed[j] = 1;
                     if (fn.params[(size_t)pi].output)
-                        paramPtr[(size_t)pi] = resolveUserOutPtr(e.args[j], em_.sigInfoOf(sigKey, true, pi), nativeAbi);
+                        paramPtr[(size_t)pi] = resolveUserOutPtr(e.args[j], CallEmitter(em_).sigInfoOf(sigKey, true, pi), nativeAbi);
                     else {
                         const Expr& ae2 = em_.pf->exprs[(size_t)e.args[j]];
                         // 函数值实参：按目标参数形态传值（常量化参数传零值不存地址；存储形态传 tag+地址）
@@ -471,7 +471,7 @@ namespace rp::cli {
                 const FuncParam& pm = fn.params[(size_t)i];
                 if (pm.output) {
                     if (paramPtr[(size_t)i].empty()) {
-                        const CellInfo oi = em_.sigInfoOf(sigKey, true, i);
+                        const CellInfo oi = CallEmitter(em_).sigInfoOf(sigKey, true, i);
                         if (nativeAbi || oi.native()) {
                             const std::string tmp = em_.fresh();
                             const std::string ty = KindsEmitter(em_).tyForInfo(oi);
@@ -527,7 +527,7 @@ namespace rp::cli {
                 if (fn.params[(size_t)i].output) sig += "ptr " + paramPtr[(size_t)i];
                 else if (fsigItC != em_.fnSigByKey.end() && i < (int)fsigItC->second.inAlias.size() && fsigItC->second.inAlias[(size_t)i]) {
                     // 只读参数别名：名字实参直传原格指针（同种类同内联长才可）；其余落临时格
-                    const CellInfo ii = em_.sigInfoOf(sigKey, false, i);
+                    const CellInfo ii = CallEmitter(em_).sigInfoOf(sigKey, false, i);
                     std::string pp;
                     const int aei = argExprOfParam[(size_t)i];
                     if (aei >= 0 && aei < (int)em_.pf->exprs.size()) {
@@ -561,7 +561,7 @@ namespace rp::cli {
                     sig += "ptr " + pp;
                 }
                 else if (nativeAbi) {
-                    const CellInfo ii = em_.sigInfoOf(sigKey, false, i);
+                    const CellInfo ii = CallEmitter(em_).sigInfoOf(sigKey, false, i);
                     TVal cv = ValueEmitter(em_).convertNativeToInfo(paramArgT[(size_t)i], ii);
                     sig += KindsEmitter(em_).tyForInfo(ii) + " " + cv.v;
                 } else sig += em_.dynGone<std::string>("sig-arg-dyn") + em_.dynGone<std::string>("packToDyn");
@@ -608,26 +608,26 @@ namespace rp::cli {
             em_.lastCallOutInfos.clear();
             for (const int oi2 : outs) {
                 em_.lastCallOutPtrs.push_back(paramPtr[(size_t)oi2]);
-                em_.lastCallOutInfos.push_back(em_.sigInfoOf(sigKey, true, oi2));
+                em_.lastCallOutInfos.push_back(CallEmitter(em_).sigInfoOf(sigKey, true, oi2));
             }
             if (outPtrs) *outPtrs = paramPtr;
             if (outs.empty()) return ValueEmitter(em_).makeNoneT();
             if (outs.size() == 1) {
-                const CellInfo oi = em_.sigInfoOf(sigKey, true, outs[0]);
+                const CellInfo oi = CallEmitter(em_).sigInfoOf(sigKey, true, outs[0]);
                 if (oi.native()) return StoreEmitter(em_).loadTyped(paramPtr[(size_t)outs[0]], oi);
                 return em_.dynGone<TVal>("makeDynT");
             }
             if (nativeAbi) {
                 bool allNat = true;
                 for (const int oi2 : outs) {
-                    const CellInfo oi = em_.sigInfoOf(sigKey, true, oi2);
+                    const CellInfo oi = CallEmitter(em_).sigInfoOf(sigKey, true, oi2);
                     if (!oi.native() || oi.kind == CellKind::Tuple) allNat = false;
                 }
                 if (allNat) {
                     TupleShape sh;
                     std::vector<TVal> elems;
                     for (const int oi2 : outs) {
-                        const CellInfo oi = em_.sigInfoOf(sigKey, true, oi2);
+                        const CellInfo oi = CallEmitter(em_).sigInfoOf(sigKey, true, oi2);
                         sh.elemTypes.push_back(oi.typeName);
                         sh.elemTys.push_back(KindsEmitter(em_).tyForInfo(oi));
                         elems.push_back(StoreEmitter(em_).loadTyped(paramPtr[(size_t)oi2], oi));
@@ -646,7 +646,7 @@ namespace rp::cli {
                 em_.dynGone<void>("dyn-line-emit");
                 for (size_t k = 0; k < outs.size(); ++k) {
                     const int pi = outs[k];
-                    const CellInfo oi = em_.sigInfoOf(sigKey, true, pi);
+                    const CellInfo oi = CallEmitter(em_).sigInfoOf(sigKey, true, pi);
                     std::string dv;
                     if (oi.native()) dv = em_.dynGone<std::string>("packToDyn");
                     else dv = StoreEmitter(em_).emitStrEscapeCopy(em_.dynGone<std::string>("loadFrom"));

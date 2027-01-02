@@ -11,11 +11,58 @@ namespace rp::cli {
     namespace detail {
 
 
-        void Emitter::ensureFnDeclare(const std::string& sym, const FunctionDecl& fn) {
-            if (ownSyms.count(sym) || !declaredSyms.insert(sym).second) return;
-            KindsEmitter(*this).computeKinds();
-            const bool nativeAbi = sigNativeAbiFor(sym, fn);
-            const FnSig* sg = fnSigBySym.count(sym) ? &fnSigBySym[sym] : nullptr;
+        // 本函数全部调用点的实参类型 -> 份键枚举（跨文件扫描，缓存）
+            const std::vector<std::vector<std::string>>& CallEmitter::keysFor(int fid, int fi) {
+                const long long cacheKey = ((long long)fid << 32) | (unsigned int)fi;
+                const auto cit = em_.privKeyCache.find(cacheKey);
+                if (cit != em_.privKeyCache.end()) return cit->second;
+                std::vector<std::vector<std::string>> keys;
+                const FunctionDecl& fn = functionAt(*em_.sys, fid, fi);
+                std::vector<int> inputs;
+                for (int i = 0; i < (int)fn.params.size(); ++i)
+                    if (!fn.params[(size_t)i].output) inputs.push_back(i);
+                const int np = (int)inputs.size();
+                std::vector<std::vector<std::string>> members((size_t)np);
+                for (int t = 0; t < (int)em_.filePathsSize(); ++t) {
+                    const ParsedFile& pf2 = em_.sys->file(em_.sys->filePaths()[(size_t)t]).parsed;
+                    for (const Expr& e : pf2.exprs) {
+                        if (e.kind != ExprKind::Call || e.callSite < 0) continue;
+                        const CallSite& cs = pf2.calls[(size_t)e.callSite];
+                        if (cs.targetFile != fid || cs.targetFunc != fi) continue;
+                        for (size_t j = 0; j < e.args.size(); ++j) {
+                            const int pi = j < e.callArgParams.size() ? e.callArgParams[j] : -1;
+                            int pos = -1;
+                            for (int q = 0; q < np; ++q) if (inputs[(size_t)q] == pi) pos = q;
+                            if (pos < 0 || e.args[j] < 0 || e.args[j] >= (int)pf2.exprs.size()) continue;
+                            for (const std::string& tn : pf2.exprs[(size_t)e.args[j]].typeSet)
+                                if (std::find(members[(size_t)pos].begin(), members[(size_t)pos].end(), tn) == members[(size_t)pos].end())
+                                    members[(size_t)pos].push_back(tn);
+                        }
+                    }
+                }
+                long long total = 1;
+                for (int q = 0; q < np; ++q) total *= members[(size_t)q].empty() ? 1 : (long long)members[(size_t)q].size();
+                std::vector<std::string> dflt((size_t)np, "");
+                if (total <= 24 && np > 0) {
+                    std::vector<std::string> cur((size_t)np, "");
+                    const std::function<void(int)> gen = [&](int q) {
+                        if (q == np) { keys.push_back(cur); return; }
+                        if (members[(size_t)q].empty()) { cur[(size_t)q] = ""; gen(q + 1); return; }
+                        for (const std::string& tn : members[(size_t)q]) { cur[(size_t)q] = tn; gen(q + 1); }
+                    };
+                    gen(0);
+                }
+                bool hasDflt = false;
+                for (const auto& k : keys) if (k == dflt) hasDflt = true;
+                if (!hasDflt) keys.push_back(dflt);   // 缺省份恒在（无参/旧形态调用落此）
+                return em_.privKeyCache.emplace(cacheKey, std::move(keys)).first->second;
+            }
+
+        void CallEmitter::ensureFnDeclare(const std::string& sym, const FunctionDecl& fn) {
+            if (em_.ownSyms.count(sym) || !em_.declaredSyms.insert(sym).second) return;
+            KindsEmitter(em_).computeKinds();
+            const bool nativeAbi = em_.sigNativeAbiFor(sym, fn);
+            const FnSig* sg = em_.fnSigBySym.count(sym) ? &em_.fnSigBySym[sym] : nullptr;
             std::string types;
             for (size_t i = 0; i < fn.params.size(); ++i) {
                 // 常量化函数值参数不进签名（与定义/调用同序跳过）
@@ -24,11 +71,11 @@ namespace rp::cli {
                 if (!fn.params[i].output && sg && i < sg->inAlias.size() && sg->inAlias[i]) types += "ptr";
                 else if (nativeAbi && fn.params[i].output) {
                     CellInfo ci; ci.kind = sg->outKinds[i]; ci.typeName = sg->outTypes[i]; ci.shape = sg->outShapes[i];
-                    types += KindsEmitter(*this).tyForInfo(ci);
+                    types += KindsEmitter(em_).tyForInfo(ci);
                 } else if (nativeAbi) {
                     CellInfo ci; ci.kind = sg->inKinds[i]; ci.typeName = sg->inTypes[i]; ci.shape = sg->inShapes[i];
-                    types += KindsEmitter(*this).tyForInfo(ci);
-                } else types += fn.params[i].output ? "ptr" : dynGone<std::string>("sig-types-dyn");
+                    types += KindsEmitter(em_).tyForInfo(ci);
+                } else types += fn.params[i].output ? "ptr" : em_.dynGone<std::string>("sig-types-dyn");
             }
             if (sg) {
                 // 运行期虚重复形参：声明尾随隐藏 i64 快照参数（与定义/调用同序）
@@ -40,14 +87,14 @@ namespace rp::cli {
                 }
             }
             {
-                const auto cit = capturesBySym.find(sym);
-                if (cit != capturesBySym.end())
+                const auto cit = em_.capturesBySym.find(sym);
+                if (cit != em_.capturesBySym.end())
                     for (const auto& ci : cit->second) {
                         if (!types.empty()) types += ", ";
                         types += "ptr";
                     }
             }
-            pending += std::string(fn.exported ? "declare void @" : "declare hidden void @") + sym + "(" + types + ")\n";
+            em_.pending += std::string(fn.exported ? "declare void @" : "declare hidden void @") + sym + "(" + types + ")\n";
         }
 
         void StoreEmitter::storeInputParam(const std::string& ptr, const std::string& val) {
