@@ -20,6 +20,8 @@ jobs:
             echo "::error::$(grep -iE 'error|错误' -A3 build.log | head -30 | cut -c1-300 | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g')"
             exit 1
           }
+      - name: 封板IR校验（literal_prints）
+        run: Tests/golden/literal_prints/check.sh
       - name: 测试
         run: |
           ctest --test-dir Build --output-on-failure > test.log 2>&1 && tail test.log || {
