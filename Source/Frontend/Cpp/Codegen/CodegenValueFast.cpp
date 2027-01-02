@@ -9,7 +9,7 @@ namespace rp::cli {
         // 已删路径（不得恢复）：字符串重复运行时发射旧链（fastStringRepeat/fastStringSelfRepeat，
         // malloc + 整串 memcpy 循环拼串）已整链删除，定义不复活；重复形态命中点一律走 dynGone 崩溃桩。
         // 仅存的重复相关代码为编译期已知文本/长度分析（constStringOfExpr/KnownState，非发射路径）。
-        int Emitter::shiftBase(int exprIdx) const {
+        int EmitterCore::shiftBase(int exprIdx) const {
             if (exprIdx < 0 || exprIdx >= (int)pf->exprs.size()) return 10;
             int result = -1;
             for (const std::string& m : pf->exprs[(size_t)exprIdx].typeSet) {
@@ -245,7 +245,7 @@ namespace rp::cli {
         // 已删路径（不得恢复）：typed 字符串重复发射旧链（repeatStrT，malloc 倍增 memcpy 循环 +
         // %rp.Str phi 拼串 + 写回格）已整链删除，定义不复活；重复值形态命中点一律走 dynGone 崩溃桩。
         // print 的编译期已知重复直打见 CodegenStmt PrintStmt P11 拦截，不经本路径。
-        bool Emitter::constIntOf(int ix, long long& out) {
+        bool EmitterCore::constIntOf(int ix, long long& out) {
             if (ix < 0 || ix >= (int)pf->exprs.size()) return false;
             const Expr& e = pf->exprs[(size_t)ix];
             if (e.kind != ExprKind::Literal || e.basicKind != BasicKind::Int) return false;

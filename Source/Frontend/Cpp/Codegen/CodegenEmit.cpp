@@ -14,7 +14,7 @@ namespace rp::cli {
         // 按短路求值义务决定被化简操作数的发射——恒等类保留所取操作数的一次发射, 湮灭类先发射
         // 被丢弃侧(其副作用是语义的一部分), 短路决定类不发射被跳过的操作数; 字面量无副作用,
         // 跳过不改变快照事实。双重否定在 emitValueTUnary 就地处理(操作数本就只求值一次)。
-        bool Emitter::boolLiteralOf(int idx, bool& out, int depth) const {
+        bool EmitterCore::boolLiteralOf(int idx, bool& out, int depth) const {
             if (idx < 0 || idx >= (int)pf->exprs.size() || depth > 16) return false;
             const Expr& e = pf->exprs[(size_t)idx];
             if (e.kind == ExprKind::Literal && e.basicKind == BasicKind::Bool) { out = e.boolValue; return true; }
@@ -33,7 +33,7 @@ namespace rp::cli {
             return false;
         }
 
-        bool Emitter::boolExprPure(int idx, int depth) const {
+        bool EmitterCore::boolExprPure(int idx, int depth) const {
             if (idx < 0 || idx >= (int)pf->exprs.size() || depth > 32) return false;
             const Expr& e = pf->exprs[(size_t)idx];
             switch (e.kind) {
@@ -54,7 +54,7 @@ namespace rp::cli {
             }
         }
 
-        bool Emitter::boolExprStructEq(int x, int y, int depth) const {
+        bool EmitterCore::boolExprStructEq(int x, int y, int depth) const {
             if (depth > 32 || x < 0 || y < 0 || x >= (int)pf->exprs.size() || y >= (int)pf->exprs.size()) return false;
             const Expr& a = pf->exprs[(size_t)x];
             const Expr& b = pf->exprs[(size_t)y];

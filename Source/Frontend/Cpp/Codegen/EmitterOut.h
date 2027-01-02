@@ -42,6 +42,9 @@ namespace rp::cli {
             bool inTopInit = false;  // emitModuleTopInit 事件期（rpInit 发射中）
 
             void outSymInvalidate();  // 同步后失效符号游标（全局游标已最新，后续送货从全局重建/走旧路径）
+
+            bool outSymAcquire(std::string& curExpr, long long& lo, long long& hi);  // 取当前符号游标（静态模式刷新为精确常量）；无效返回 false
+            void outSymCommit(const std::string& newCur, long long addLo, long long addHi);  // 动态送货登记：区间按 [addLo,addHi] 推进、置脏、静态精确跟踪转动态
         };
 
     }  // namespace detail

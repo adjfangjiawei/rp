@@ -85,6 +85,10 @@ namespace rp::cli {
             static bool isPlainNativeType(const std::string& name);
             static std::string stripCopySuffix(std::string sym);
             static std::string shapeSigOf(const TupleShape& sh);
+
+            void detachFreshForCellLoad(const std::string& v);
+            bool sigIsNativeAbi(const long long key, const FunctionDecl& fn);
+            bool sigNativeAbiFor(const std::string& sym, const FunctionDecl& fn);
         };
 
     }  // namespace detail

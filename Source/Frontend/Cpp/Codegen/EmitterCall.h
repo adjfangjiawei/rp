@@ -26,6 +26,9 @@ namespace rp::cli {
             std::unordered_map<std::string, std::vector<std::pair<int, std::string>>> tcoEntryTuple;
             bool stmtTailCtx = false;
             int tailCallRootExpr = -1;
+
+            bool inlineFuncConstOf(const Expr& e, std::pair<int, int>& out) const;
+            bool inlineParamOf(const Expr& e, TVal& out) const;
         };
 
     }  // namespace detail

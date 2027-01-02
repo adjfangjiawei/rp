@@ -103,6 +103,28 @@ namespace rp::cli {
             std::string freshLabel();
             bool irReplaceFrom(const std::string& from, const std::string& to, size_t pos);  // ir 子串替换（头 phi 回边占位符改写）
             std::string slotAt(int slot) const;
+
+            bool boolExprPure(int idx, int depth) const;
+            bool boolExprStructEq(int x, int y, int depth) const;
+            bool boolLiteralOf(int idx, bool& out, int depth) const;
+            std::string captureArgOf(const CaptureInfo& ci, int which);  // which 恒 0=格
+            bool constIntOf(int ix, long long& out);
+            void dceDeadStrInserts();  // 死字面量字符串聚合行消除（模块装配前按函数段计数删孤行）
+            void ensureDecimalTabs();  // 十进制位数查表惰性发射一份（pending，declaredSyms 防重）  // 寄存器打包十进制直发：打包寄存器整字直存输出缓冲，一次边界判定（出口块 Lexit 由调用方开启）  // i64 值十进制直打输出缓冲：寄存器除数循环逐位取商直拷数字字节，出口块 Lexit 由调用方开启
+            int filePathsSize() const;
+            bool inlineArgPure(int root) const;
+            bool isBoolTypeSet(int idx) const;
+            bool isBytesTypeSet(int idx) const;
+            bool isFloat64TypeSet(int idx) const;
+            bool isInt64TypeSet(int idx) const;
+            bool isStringTypeSet(int idx) const;
+            bool literalInt64Of(int idx, long long& out) const;
+            bool literalStringOf(int idx, std::string& out) const;
+            bool mayStr(int idx) const;
+            std::string ptrOfLocalish(int owner, int slot);  // 属主层走 slotAt、捕获层走 %c<owner>_<slot>
+            int shiftBase(int exprIdx) const;
+            std::string singleTypeOf(int ix) const;
+            bool typeNeedsCopy(int idx) const;
         };
 
     }  // namespace detail

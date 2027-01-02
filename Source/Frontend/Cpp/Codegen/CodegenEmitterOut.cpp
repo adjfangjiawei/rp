@@ -24,7 +24,7 @@ namespace rp::cli {
             outSymDom.clear();
         }
 
-        bool Emitter::outSymAcquire(std::string& curExpr, long long& lo, long long& hi) {
+        bool EmitterOut::outSymAcquire(std::string& curExpr, long long& lo, long long& hi) {
             if (!outSymValid) return false;
             if (outPosStatic) {  // 精确模式以静态值为准刷新（合并器待落位字节计入逻辑游标，调用方须先落位再直存）
                 curExpr = std::to_string(outPosStaticVal);
@@ -38,7 +38,7 @@ namespace rp::cli {
             return true;
         }
 
-        void Emitter::outSymCommit(const std::string& newCur, long long addLo, long long addHi) {
+        void EmitterOut::outSymCommit(const std::string& newCur, long long addLo, long long addHi) {
             if (outPosStatic) { outSymLo = outSymHi = outPosStaticVal; }
             outSymLo += addLo;
             outSymHi += addHi;

@@ -139,7 +139,7 @@ namespace rp::cli {
         }
 
 
-        void Emitter::dceDeadStrInserts() {
+        void EmitterCore::dceDeadStrInserts() {
             // 死字面量聚合消除：`%tN = insertvalue %rp.Str zeroinitializer, ptr ..., 0` 若无后续使用命中本定义，整行删除
             //（已知文本 print 直发后赋值点聚合值无人读取的形态；其字面量池随后由 pruneDeadLitPools 按引用回收，
             // %rp.Str 类型行在全体无引用时由 rtPrune 修剪）。SSA 名计数器按阶段重置、同名可在函数内复用，
@@ -343,7 +343,7 @@ namespace rp::cli {
             return sym;
         }
 
-        int Emitter::filePathsSize() const { return (int)sys->filePaths().size(); }
+        int EmitterCore::filePathsSize() const { return (int)sys->filePaths().size(); }
 
     }  // namespace detail
 }  // namespace rp::cli

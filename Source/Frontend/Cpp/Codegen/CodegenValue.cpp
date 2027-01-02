@@ -322,7 +322,7 @@ namespace rp::cli {
             heapGone("heapadd:fastStringConcat");
         }
 
-        bool Emitter::literalStringOf(int idx, std::string& out) const {
+        bool EmitterCore::literalStringOf(int idx, std::string& out) const {
             if (idx < 0 || idx >= (int)pf->exprs.size()) return false;
             const Expr& e = pf->exprs[(size_t)idx];
             if (e.kind != ExprKind::Literal || e.basicKind != BasicKind::String) return false;
@@ -330,7 +330,7 @@ namespace rp::cli {
             return true;
         }
 
-        bool Emitter::literalInt64Of(int idx, long long& out) const {
+        bool EmitterCore::literalInt64Of(int idx, long long& out) const {
             if (idx < 0 || idx >= (int)pf->exprs.size()) return false;
             const Expr& e = pf->exprs[(size_t)idx];
             if (e.kind != ExprKind::Literal || e.basicKind != BasicKind::Int) return false;

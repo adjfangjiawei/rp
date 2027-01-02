@@ -72,8 +72,6 @@ namespace rp::cli {
 
 
             // 内层函数捕获（04 篇 4.3）：静态判定的最小捕获集，签名尾部以 ptr 参数传入
-            std::string ptrOfLocalish(int owner, int slot);  // 属主层走 slotAt、捕获层走 %c<owner>_<slot>
-            std::string captureArgOf(const CaptureInfo& ci, int which);  // which 恒 0=格
             // 表达式值：静态单类型时为原生 LLVM 值（无 tag）。
             // aux：string 所有权（0=字面量/共享 1=堆引用计数 2=变量自有存储 3=参数借入）/ bytes own
             // （0=借入 1=堆自有）；未知 -1。%rp.Str 只存指针（第 8 篇）：长度不入格， 非 * 开头变量永远不能持有堆存储。
@@ -96,10 +94,7 @@ namespace rp::cli {
             void emitDirectWrite(const std::string& bufPtr, const std::string& bufTy, const std::string& lenExpr);  // 缓冲整段一次直写（内联 syscall 门控同 flushOutPending 直写口径）
             void emitOutTextChunk(const std::string& text);  // 已知文本整段送货：光标已知直发，不知走 emitOutBytes 单次判定（禁逐字节）
             void outSymSync();  // 符号游标脏则直写一条 store 回 @.rp.outcur 并清脏（不走 line()：调用方须处于目标块文本位置）
-            bool outSymAcquire(std::string& curExpr, long long& lo, long long& hi);  // 取当前符号游标（静态模式刷新为精确常量）；无效返回 false
-            void outSymCommit(const std::string& newCur, long long addLo, long long addHi);  // 动态送货登记：区间按 [addLo,addHi] 推进、置脏、静态精确跟踪转动态
             void finishScr();
-            void dceDeadStrInserts();  // 死字面量字符串聚合行消除（模块装配前按函数段计数删孤行）
 
             // ---- 原生值辅助（静态单类型：只有值本身）----
             static std::string llvmTyForType(const std::string& name, const TupleShape& shape);
@@ -179,11 +174,7 @@ namespace rp::cli {
             void computeKinds();
             void kindsConstTable();
             void kindsConstCells();
-            void kindsConstBadScan(ConstCellScan& st);  // 阶段一：全局键收集与 bad 污染标记
-            void kindsConstAdmitFinal(const ConstCellScan& st);  // 终值准入：顺序终值入常量格
             void kindsConstAdmitRepeat(const ConstCellScan& st);  // 重复打印常量字符串准入（P11）
-            void kindsConstAdmitForward(const ConstCellScan& st);  // SSA 直传准入
-            void kindsConstRegTag();  // 寄存器 tag 变量准入
             void kindsKnownContent(std::map<std::string, Acc>& cells, std::map<std::string, Acc>& slots, std::map<std::string, Acc>& paramIn,
                                      std::map<std::string, std::vector<std::pair<bool, std::string>>>& nameKeys, std::set<std::pair<bool, std::string>>& indexBases,
                                      std::vector<Edge>& edges);
@@ -224,8 +215,6 @@ namespace rp::cli {
             bool kindsIsParamSlotKey(const std::string& key);
             std::string kindsInfoKeyOf(bool isCell, const std::string& key);
             CellInfo promote(const Acc& a);
-            CellInfo sigInfoOf(const long long key, bool output, int pi);
-            bool sigIsNativeAbi(const long long key, const FunctionDecl& fn);
             // ---- 字面量常量文本 ----
             static const char* noneVal() { return "zeroinitializer"; }
             // 字符串/字节字面量全局（登记一次）；file 为归属文件号，tagLetter 'e' 表达式 / 'v' 变量
@@ -286,10 +275,8 @@ namespace rp::cli {
                 if (!hasDflt) keys.push_back(dflt);   // 缺省份恒在（无参/旧形态调用落此）
                 return privKeyCache.emplace(cacheKey, std::move(keys)).first->second;
             }
-            int filePathsSize() const;
             // 函数入口选份：按输入参数实际 typename 与份键逐项比对，算出份下标并备好各专有格槽指针
             void setupPrivSlots(int encFunc, const FunctionDecl* fn);
-            bool sigNativeAbiFor(const std::string& sym, const FunctionDecl& fn);
             void ensureFnDeclare(const std::string& sym, const FunctionDecl& fn);
             // ---- 基本构造 ----
             // 原生格直读（静态单类型：只有值本身）
@@ -299,7 +286,6 @@ namespace rp::cli {
             TVal constCellTVal(const ConstCellVal& rec);  // 常量格记录 -> TVal（读点代入）
             // 表达式静态类型可能含 string（含未知/空类型集）时才发引用计数增减；
             // 自有字符串以字段 2==1 标记、字符指针前 8 字节存引用计数，字面量/静态/共享值恒跳过。
-            bool mayStr(int idx) const;
             void emitStrIncref(const std::string& v);
             void emitStrDecrefVal(const std::string& v);
             void emitStrDecrefSlot(const std::string& ptr);
@@ -314,21 +300,14 @@ namespace rp::cli {
             std::string truthy(const std::string& v);
             std::string boolFromCond(const std::string& c);
             // 静态类型不可能含 bytes/tuple 时 deepcopy 恒直通（见 @rp.rt.deepcopy），落格免调用。
-            bool typeNeedsCopy(int idx) const;
             // 条件真值：比较表达式（标签恒 1/2）与单成员 int-64（lo|hi!=0）可内联判定，免 rt.tobool 调用，
             // 与 tobool 定义逐项一致；其余走通用 truthy。
             std::string truthyExpr(int idx, const std::string& v);
             // 表达式的 bool 标签（1/2）：And/Or 右操作数免 tobool 调用（口径同 truthyExpr）。
             std::string boolTagOf(int idx, const std::string& v);
             void shiftWriteback(const Expr& e, const std::string& v);
-            std::string binopCall(int code, const std::string& a, const std::string& b, int mode = 0);
             // 静态单成员 int-64 表达式的内联快路径：il/ih 合并为 i128 运算、结果回.pack；
             // 超 i128 整除/模与变量除数除零走回退块；加减乘超 i128 为模 2^128 回绕（与 rt.binop 一致）。
-            bool isInt64TypeSet(int idx) const;
-            bool isFloat64TypeSet(int idx) const;
-            bool isStringTypeSet(int idx) const;
-            bool isBytesTypeSet(int idx) const;
-            bool isBoolTypeSet(int idx) const;
             // rt.cmp 的 ord 口径（-1/0/1）落比较码：0 等 1 不等 2 小于 3 大于 4 小于等于 5 大于等于
             std::string cmpFromOrd(int code, const std::string& ord);
             // 字符串单成员相加内联：malloc(总长)+两次 memcpy 打包（tag=5），
@@ -338,8 +317,6 @@ namespace rp::cli {
             // 结果在编译期建成只读常量，与语言拼接/重复语义逐字节一致。
             // 长度上限防编译期爆炸；超限回退运行时路径（不改变语义）。
             static constexpr size_t kFoldStrMax = 1u << 20;
-            bool literalStringOf(int idx, std::string& out) const;
-            bool literalInt64Of(int idx, long long& out) const;
             std::string foldedStringConst(const std::string& text);
             // 编译期常量整数求值（当前文件）：字面量，或 constIntByKey 中唯一字面量赋值且无写回的格/槽名。
             bool constIntOfExpr(int idx, long long& out);
@@ -354,19 +331,16 @@ namespace rp::cli {
             // 字面量除零已在前端报错；变量除零与 INT64_MIN 除 -1 为静默未定义行为，不加安全除数。
             // code 与 binopCall 同口径（0 加 1 减 2 乘 3 整除 5 模）。
             // 移位按左操作数静态类型的进制乘/除（第 2 篇）；多成员同进制取之，混进制按十进制。
-            int shiftBase(int exprIdx) const;
             // 名字/点路径的存储地址（已绑定时）；未绑定返回空
             std::string addrOfName(const Expr& e);
             std::string loadName(const Expr& e);
             // 锚定下标：直接取整数值（合法范围 [-左补齐数, 长度)，由检查期与运行时判）
-            std::string idxRaw(const std::string& idxVal);
             // 表达式子树是否读到 ptr 所在变量（直写时源先于目标扩容/递减求值，读到目标则放弃直写走通用路径）
             bool exprReadsPtr(int idx, const std::string& ptr);
             // 拼接直写目标内联格的运行期量长路径（measureStrLen/writeStrInto/tryDestStringInline）已整链删除：
             // 长度一律编译期事实（O(0)），拼接初值走下方 typed 直存。
             void storeToExpr(int idx, const std::string& val, int valExpr = -1);
             // ---- 原生求值层：静态单类型表达式走原生 SSA（只有值本身）----
-            std::string singleTypeOf(int ix) const;
             TVal makeLiteralT(BasicKind bk, const std::string& intText, double fv, bool bv,
                               const std::string& text, const std::string& sym, const std::string& typeName);
             std::string intConstAreaValue(const std::string& intText);  // 超有符号 i128 的整数按有符号位宽分 i64 块存入整数常量区, 返回载入合成的 i128 位模式 SSA
@@ -384,7 +358,6 @@ namespace rp::cli {
             void decrefFreshStrOperand(const TVal& t, const std::string& p, const std::string& /*knd*/);
             TVal concatStrT(const TVal& a, const TVal& b, int ea, int eb);
             TVal concatBytesT(const TVal& a, const TVal& b, int ea, int eb);
-            bool constIntOf(int ix, long long& out);
             void writebackT(const Expr& e, const TVal& v);
             void clearLoopCarriedFacts(int begin, int end);
             // 循环写集扫描（clearLoopCarriedFacts 与 emitWhile 直传失效共用）：返回被写格 ptr 集，blanket=不可判形态（调用/解构/未知目标）
@@ -394,9 +367,6 @@ namespace rp::cli {
             // 布尔表达式化简器（&&/||、!、布尔比较共用，实现在 CodegenEmit.cpp）：
             // 字面量恒等/湮灭、纯表达式重复/互补消除、与字面量布尔比较、双重否定。
             // 按短路求值义务保留或跳过操作数发射，不改变求值次数与快照事实。
-            bool boolLiteralOf(int idx, bool& out, int depth) const;
-            bool boolExprPure(int idx, int depth) const;
-            bool boolExprStructEq(int x, int y, int depth) const;
             TVal asBoolT(const TVal& t, int exprIdx);
             TVal negateBoolT(const TVal& t, int exprIdx);
             bool trySimplifyBoolBinary(int idx, const Expr& e, TVal& out);
@@ -425,9 +395,6 @@ namespace rp::cli {
             bool tryEmitInlineCall(const Expr& e, int eidx);
             bool tryEmitInlineCallFor(const Expr& e, int eidx, const CallSite& cs);
             bool inlineEligible(int fi);
-            bool inlineParamOf(const Expr& e, TVal& out) const;
-            bool inlineArgPure(int root) const;
-            bool inlineFuncConstOf(const Expr& e, std::pair<int, int>& out) const;
             bool callSitesAllInlineFoldable(int fi);
             TVal emitDirectUserCall(const Expr& e, int eidx, std::vector<std::string>* outPtrs, const CallSite& cs);
             bool tryEmitTcoRestart(const Expr& e, int eidx);
@@ -461,8 +428,14 @@ namespace rp::cli {
             bool storeVarInitAddrBind(const VarStmt& st, const std::string& ptr);
             void emitVarStmtImportBind(const VarStmt& st, int vi);
             void emitVarStmtPrivate(const VarStmt& st, int vi);
-            void detachFreshForCellLoad(const std::string& v);
             void copyInShadows(const Stmt& s);
+            std::string idxRaw(const std::string& idxVal);
+            std::string binopCall(int code, const std::string& a, const std::string& b, int mode = 0);
+            void kindsConstAdmitFinal(const ConstCellScan& st);  // 终值准入：顺序终值入常量格
+            void kindsConstAdmitForward(const ConstCellScan& st);  // SSA 直传准入
+            void kindsConstBadScan(ConstCellScan& st);  // 阶段一：全局键收集与 bad 污染标记
+            void kindsConstRegTag();  // 寄存器 tag 变量准入
+            CellInfo sigInfoOf(const long long key, bool output, int pi);
             void emitStmtRange(int b, int e, bool tail = false);
             void emitPrintRegTagRun(const std::string& key, int count);  // 寄存器 tag 连打分派：tag 只判一次，各选项块内连打 count 遍（单次 print 走 PrintStmt 同形分派）
             void emitI64Decimal(const std::string& iv, const std::string& Lexit, bool withNewline = false);  // i64 十进制：寄存器打包直发（见 emitDecimalPacked）
@@ -479,7 +452,6 @@ namespace rp::cli {
             void classifyFusionItem(const Stmt& s, const FusionMirrorMap& mirror, FusionItem& it);
             int printFusionRunSteps(const std::function<bool(int, FusionAct&)>& stepAt, int begin);  // 连续 print 融合判定（步骤序列抽象，语句序/顶层事件序共用）
             void emitPrintFusionSteps(const std::function<bool(int, FusionAct&)>& stepAt, int begin, int count);  // 融合送货：一次容量判定+一次游标写回贯穿整段
-            void ensureDecimalTabs();  // 十进制位数查表惰性发射一份（pending，declaredSyms 防重）  // 寄存器打包十进制直发：打包寄存器整字直存输出缓冲，一次边界判定（出口块 Lexit 由调用方开启）  // i64 值十进制直打输出缓冲：寄存器除数循环逐位取商直拷数字字节，出口块 Lexit 由调用方开启
             int regTagPrintRun(int i, int e, std::string& keyOut);  // 连续 print 同一寄存器 tag 变量的折叠游程（<2 返回 0）
             void emitStmt(const Stmt& s);
             // PrintStmt 分段拦截（原 emitStmt 内联段，返回 true=已发射；定义见 CodegenStmtPrint*.cpp）

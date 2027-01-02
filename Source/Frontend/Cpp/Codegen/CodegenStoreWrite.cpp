@@ -72,7 +72,7 @@ namespace rp::cli {
             return dynGone<TVal>("makeDynT");
         }
 
-        bool Emitter::mayStr(int idx) const {
+        bool EmitterCore::mayStr(int idx) const {
             if (idx < 0 || idx >= (int)pf->exprs.size()) return true;
             const std::vector<std::string>& ts = pf->exprs[(size_t)idx].typeSet;
             if (ts.empty()) return true;
@@ -244,7 +244,7 @@ namespace rp::cli {
             }
         }
 
-        bool Emitter::typeNeedsCopy(int idx) const {
+        bool EmitterCore::typeNeedsCopy(int idx) const {
             if (idx < 0 || idx >= (int)pf->exprs.size()) return true;
             const std::vector<std::string>& ts = pf->exprs[(size_t)idx].typeSet;
             if (ts.empty()) return true;
@@ -456,7 +456,7 @@ namespace rp::cli {
             return false;
         }
 
-        void Emitter::detachFreshForCellLoad(const std::string& v) {
+        void EmitterKinds::detachFreshForCellLoad(const std::string& v) {
             // 影子拷入原生格：源值仅被读引用，摘除新鲜登记免后续误判为可移动/可释放临时值
             freshStr.erase(v); freshTypedStr.erase(v); freshTypedBytes.erase(v);
         }

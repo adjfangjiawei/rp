@@ -436,7 +436,7 @@ namespace rp::cli {
             br(Lexit);
         }
 
-        void Emitter::ensureDecimalTabs() {
+        void EmitterCore::ensureDecimalTabs() {
             // 十进制位数查表（emitDecimalPacked 专用，惰性发射一份）：
             // digtab[bits] = 2^bits-1 的十进制位数（bits=0 哨兵 1）；
             // powtab[bits] = 该位数下限阈值 10^(位数-1)（bits=0 哨兵 0）——

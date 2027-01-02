@@ -490,7 +490,7 @@ namespace rp::cli {
             }
 
 
-        Emitter::CellInfo Emitter::sigInfoOf(const long long key, bool output, int pi) {
+        CellInfo Emitter::sigInfoOf(const long long key, bool output, int pi) {
             CellInfo info;
             const auto it = fnSigByKey.find(key);
             if (it == fnSigByKey.end()) return info;
@@ -512,7 +512,7 @@ namespace rp::cli {
             return info;
         }
 
-        bool Emitter::sigIsNativeAbi(const long long key, const FunctionDecl& fn) {
+        bool EmitterKinds::sigIsNativeAbi(const long long key, const FunctionDecl& fn) {
             // 存储形态目标（funcAddrStoredTarget）按其 FnSig 定型：逐点常量折叠后经直调进入，
             // 统一值盒签名已删不再复活；折叠不了的间接调用在发射点落旧路径桩，与此处无关
             if (fn.params.empty()) return false;
@@ -528,7 +528,7 @@ namespace rp::cli {
             return true;
         }
 
-        bool Emitter::sigNativeAbiFor(const std::string& sym, const FunctionDecl& fn) {
+        bool EmitterKinds::sigNativeAbiFor(const std::string& sym, const FunctionDecl& fn) {
             // 同 sigIsNativeAbi：存储目标按 FnSig 定型（折叠直调），不复活值盒签名
             if (fn.params.empty()) return false;
             const auto it = fnSigBySym.find(sym);
@@ -544,37 +544,37 @@ namespace rp::cli {
             return true;
         }
 
-        bool Emitter::isInt64TypeSet(int idx) const {
+        bool EmitterCore::isInt64TypeSet(int idx) const {
             if (idx < 0 || idx >= (int)pf->exprs.size()) return false;
             const std::vector<std::string>& ts = pf->exprs[(size_t)idx].typeSet;
             return ts.size() == 1 && ts[0] == "int-64";
         }
 
-        bool Emitter::isFloat64TypeSet(int idx) const {
+        bool EmitterCore::isFloat64TypeSet(int idx) const {
             if (idx < 0 || idx >= (int)pf->exprs.size()) return false;
             const std::vector<std::string>& ts = pf->exprs[(size_t)idx].typeSet;
             return ts.size() == 1 && ts[0] == "float-64";
         }
 
-        bool Emitter::isStringTypeSet(int idx) const {
+        bool EmitterCore::isStringTypeSet(int idx) const {
             if (idx < 0 || idx >= (int)pf->exprs.size()) return false;
             const std::vector<std::string>& ts = pf->exprs[(size_t)idx].typeSet;
             return ts.size() == 1 && ts[0] == "string";
         }
 
-        bool Emitter::isBytesTypeSet(int idx) const {
+        bool EmitterCore::isBytesTypeSet(int idx) const {
             if (idx < 0 || idx >= (int)pf->exprs.size()) return false;
             const std::vector<std::string>& ts = pf->exprs[(size_t)idx].typeSet;
             return ts.size() == 1 && ts[0] == "bytes";
         }
 
-        bool Emitter::isBoolTypeSet(int idx) const {
+        bool EmitterCore::isBoolTypeSet(int idx) const {
             if (idx < 0 || idx >= (int)pf->exprs.size()) return false;
             const std::vector<std::string>& ts = pf->exprs[(size_t)idx].typeSet;
             return ts.size() == 1 && ts[0] == "bool";
         }
 
-        std::string Emitter::singleTypeOf(int ix) const {
+        std::string EmitterCore::singleTypeOf(int ix) const {
             if (!pf || ix < 0 || ix >= (int)pf->exprs.size()) return "";
             const std::vector<std::string>& ts = pf->exprs[(size_t)ix].typeSet;
             return ts.size() == 1 ? normalizeTypeName(ts[0]) : std::string();

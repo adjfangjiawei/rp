@@ -90,13 +90,13 @@ namespace rp::cli {
             }
         }
 
-        std::string Emitter::ptrOfLocalish(int owner, int slot) {
+        std::string EmitterCore::ptrOfLocalish(int owner, int slot) {
             if (owner >= 0 && owner != curEnc)
                 return "%c" + std::to_string(owner) + "_" + std::to_string(slot);
             return slotAt(slot);
         }
 
-        std::string Emitter::captureArgOf(const CaptureInfo& ci, int which) {
+        std::string EmitterCore::captureArgOf(const CaptureInfo& ci, int which) {
             (void)which;  // 伴随缓冲已删：捕获只传格指针
             if (ci.owner == curEnc) return slotAt(ci.slot);
             return "%c" + std::to_string(ci.owner) + "_" + std::to_string(ci.slot);
@@ -243,7 +243,7 @@ namespace rp::cli {
             return v;
         }
 
-        bool Emitter::inlineParamOf(const Expr& e, TVal& out) const {
+        bool EmitterCall::inlineParamOf(const Expr& e, TVal& out) const {
             if (inlineStack.empty() || e.kind != ExprKind::Name || e.bindKind != VarBinding::Param) return false;
             const InlineFrame& fr = inlineStack.back();
             if (e.encFunc != fr.enc) return false;
@@ -253,7 +253,7 @@ namespace rp::cli {
             return true;
         }
 
-        bool Emitter::inlineArgPure(int root) const {
+        bool EmitterCore::inlineArgPure(int root) const {
             if (!pf) return false;
             std::vector<int> stack{root};
             int guard = 0;
@@ -276,7 +276,7 @@ namespace rp::cli {
         }
 
         // 函数值表达式 -> 已知常量候选：直指（funcRef）/槽位常量（funcSlotConst）/内联帧形参绑定
-        bool Emitter::inlineFuncConstOf(const Expr& e, std::pair<int, int>& out) const {
+        bool EmitterCall::inlineFuncConstOf(const Expr& e, std::pair<int, int>& out) const {
             out = {-1, -1};
             if (e.funcRefFile >= 0) { out = {e.funcRefFile, e.funcRefFunc}; return true; }
             if (e.funcSlotConstFile >= 0) { out = {e.funcSlotConstFile, e.funcSlotConstFunc}; return true; }
