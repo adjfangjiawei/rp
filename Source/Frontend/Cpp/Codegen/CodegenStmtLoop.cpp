@@ -618,9 +618,9 @@ namespace rp::cli {
 
         void Emitter::computeSmallDecimal(const std::string& iv0, const std::string& wty, long long bound,
                                           std::string& wordOut, std::string& lenNumOut, std::string& storeTyOut) {
-            // 小整数拆位计算段（emitDecimalSmall 与连续 print 融合送货共用）：值域 0<=v<bound<=10000 由调用方
-            // modBound 事实保证；bound<=100 两位数拆分、余四位数拆分。输出数字字节打包寄存器（低字节=首位数字）、
-            // 位数 SSA 与定宽存储类型名，送货由调用方负责。
+            // 小整数拆位计算段（emitDecimalSmall 与连续 print 融合送货共用）：值域 0<=v<bound<=100000 由调用方
+            // modBound 事实保证；bound<=100 两位数拆分、<=10000 四位数、余五位数（万位+零填充四位数）。
+            // 输出数字字节打包寄存器（低字节=首位数字）、位数 SSA 与定宽存储类型名，送货由调用方负责。
             std::string uv = iv0;
             if (wty == "i32") { uv = fresh(); line(uv + " = zext i32 " + iv0 + " to i64"); }
             std::string lenNum, word, storeTy;
@@ -643,13 +643,27 @@ namespace rp::cli {
                 lenNum = ln1;
                 storeTy = "i16";  // 一位数时第二字节落游标外（零字节），后续输出/换行覆盖
             } else {
+                const bool five = bound > 10000;
+                std::string uv4 = uv, hiD, hiNz;
+                if (five) {
+                    // v<100000：万位 (v*429497)>>32（穷举 0..99999 验证）、其余为零填充四位数
+                    const std::string mq = fresh(), hi5 = fresh(), t5 = fresh(), lo5 = fresh();
+                    line(mq + " = mul nsw i64 " + uv + ", 429497");
+                    line(hi5 + " = lshr i64 " + mq + ", 32");
+                    line(t5 + " = mul nsw i64 " + hi5 + ", 10000");
+                    line(lo5 + " = sub nsw i64 " + uv + ", " + t5);
+                    uv4 = lo5;
+                    hiD = hi5;
+                    hiNz = fresh();
+                    line(hiNz + " = icmp ne i64 " + hi5 + ", 0");
+                }
                 const std::string mp = fresh(), hun100 = fresh(), t100 = fresh(), lo2 = fresh();
                 const std::string m1 = fresh(), th = fresh(), t10a = fresh(), hu = fresh();
                 const std::string m2 = fresh(), te = fresh(), t10b = fresh(), on = fresh();
-                line(mp + " = mul nsw i64 " + uv + ", 42949673");
+                line(mp + " = mul nsw i64 " + uv4 + ", 42949673");
                 line(hun100 + " = lshr i64 " + mp + ", 32");
                 line(t100 + " = mul nsw i64 " + hun100 + ", 100");
-                line(lo2 + " = sub nsw i64 " + uv + ", " + t100);
+                line(lo2 + " = sub nsw i64 " + uv4 + ", " + t100);
                 line(m1 + " = mul nsw i64 " + hun100 + ", 103");
                 line(th + " = lshr i64 " + m1 + ", 10");
                 line(t10a + " = mul nsw i64 " + th + ", 10");
@@ -672,9 +686,9 @@ namespace rp::cli {
                 line(p2v + " = or i64 " + packW + ", " + s3);
                 line(p3v + " = or i64 " + p2v + ", " + s4);
                 const std::string g3 = fresh(), g2 = fresh(), g1 = fresh(), w1 = fresh(), w2 = fresh(), wdt = fresh();
-                line(g3 + " = icmp uge i64 " + uv + ", 1000");
-                line(g2 + " = icmp uge i64 " + uv + ", 100");
-                line(g1 + " = icmp uge i64 " + uv + ", 10");
+                line(g3 + " = icmp uge i64 " + uv4 + ", 1000");
+                line(g2 + " = icmp uge i64 " + uv4 + ", 100");
+                line(g1 + " = icmp uge i64 " + uv4 + ", 10");
                 line(w1 + " = select i1 " + g1 + ", i64 2, i64 1");
                 line(w2 + " = select i1 " + g2 + ", i64 3, i64 " + w1);
                 line(wdt + " = select i1 " + g3 + ", i64 4, i64 " + w2);
@@ -685,6 +699,18 @@ namespace rp::cli {
                 line(word + " = lshr i64 " + p3v + ", " + shs);  // 低字节对齐首位数字
                 lenNum = wdt;
                 storeTy = "i32";  // 不足四位时高字节落游标外（零字节），后续输出/换行覆盖
+                if (five) {
+                    // 五位数整打包：万位字符 | （零填充四位数 << 8）；万位为 0 时退上文变长四位打包
+                    const std::string hc5 = fresh(), p5s = fresh(), w5 = fresh(), wsel = fresh(), ln5 = fresh();
+                    line(hc5 + " = add nsw i64 " + hiD + ", 48");
+                    line(p5s + " = shl i64 " + p3v + ", 8");
+                    line(w5 + " = or i64 " + p5s + ", " + hc5);
+                    line(wsel + " = select i1 " + hiNz + ", i64 " + w5 + ", i64 " + word);
+                    word = wsel;
+                    line(ln5 + " = select i1 " + hiNz + ", i64 5, i64 " + wdt);
+                    lenNum = ln5;
+                    storeTy = "i64";  // 五字节整字存（高三字节零，落送货 +8 余量内）
+                }
             }
             wordOut = word;
             lenNumOut = lenNum;
@@ -693,7 +719,7 @@ namespace rp::cli {
 
         void Emitter::emitDecimalSmall(const std::string& iv0, const std::string& wty, long long bound,
                                        const std::string& Lexit, bool withNewline) {
-            // 值域已知非负小整数直打（调用方以 modBound 事实保证 0<=v<bound<=10000）：拆位计算见 computeSmallDecimal，
+            // 值域已知非负小整数直打（调用方以 modBound 事实保证 0<=v<bound<=100000）：拆位计算见 computeSmallDecimal，
             // 本函数只做一次边界判定送货（缓冲协议与 emitDecimalPacked 同口径，慢路先 outflush 再直存）。
             std::string word, lenNum, storeTy;
             computeSmallDecimal(iv0, wty, bound, word, lenNum, storeTy);
@@ -722,8 +748,8 @@ namespace rp::cli {
                 line(gp + " = getelementptr inbounds [65536 x i8], ptr @.rp.outbuf, i64 0, i64 " + at);
                 return gp;
             };
-            const std::string tw = fresh();
-            line(tw + " = trunc i64 " + word + " to " + storeTy);
+            const std::string tw = (storeTy == "i64") ? word : fresh();
+            if (tw != word) line(tw + " = trunc i64 " + word + " to " + storeTy);
             line("store " + storeTy + " " + tw + ", ptr " + gepAtS(base) + ", align 1");  // 运行期偏移：显式 align 1
             if (withNewline) {
                 const std::string posN = fresh();
