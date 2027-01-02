@@ -257,10 +257,13 @@ namespace rp::cli {
                     line(gp + " = getelementptr inbounds [" + std::to_string(outPending.size()) + " x i8], ptr @" + sym + ", i64 0, i64 " + std::to_string(off));
                     if (outSyscallInline) {
                         // 内联 syscall 直写（SYS_write=1）：rax=1、rdi=fd=1、rsi=buf、rdx=len；
-                        // "0" 把首入参（号）绑到输出寄存器 rax；syscall 破坏 rcx/r11 须声明 clobber。
+                        // 号与返回值同在 rax：={rax} 显式绑定（"=r,0" 的 tied 寄存器由分配器自由选，
+                        // 极端压力下可能错选致号进错寄存器）；"0" 绑首入参到 rax；syscall 破坏
+                        // rcx/r11 声明 clobber；~{memory} 明示内核读 buf 指向内存（LLVM 默认已保守
+                        // 假设 asm -touch 全部内存，但显式声明防默认变化、防 DSE 误删上游写入）。
                         // 省 PLT/GOT 跳转与首次延迟绑定；与 libc write 同语义（本路径丢弃返回值）。
                         // 门控外目标（macOS/Windows/ARM…）仍走 @write，保可移植性。
-                        line(fresh() + " = call i64 asm sideeffect \"syscall\", \"=r,0,{rdi},{rsi},{rdx},~{rcx},~{r11}\"(i64 1, i64 1, ptr " + gp + ", i64 " + std::to_string(take) + ")");
+                        line(fresh() + " = call i64 asm sideeffect \"syscall\", \"={rax},0,{rdi},{rsi},{rdx},~{rcx},~{r11},~{memory}\"(i64 1, i64 1, ptr " + gp + ", i64 " + std::to_string(take) + ")");
                     } else {
                         line(fresh() + " = call i64 @write(i32 1, ptr " + gp + ", i64 " + std::to_string(take) + ")");
                     }
@@ -337,8 +340,8 @@ namespace rp::cli {
             const std::string sym = litPooledSymbol(file, text, isBytes);
             if (declaredSyms.insert(sym).second) {
                 if (termPoolSyms.count(sym)) termGone("termadd:pool-emit-litSymFor");
-                pending += "@" + sym + (isBytes ? " = private global " : " = private global ") +
-                           (termPoolSyms.count(sym) ? llvmBytesConstantTerm(text) : llvmBytesConstant(text)) + "\n";
+                pending += "@" + sym + " = private unnamed_addr constant " +
+                           (termPoolSyms.count(sym) ? llvmBytesConstantTerm(text) : llvmBytesConstant(text)) + "\n";  // 共享池只读入 .rodata + unnamed_addr 可合并去重（string/bytes 同口径）；写穿池的下标写形状走既有桩拒/崩溃，不另设保护
             }
             litByText[key] = sym;
             litPoolText[sym] = text;  // 池符号→文本注册（StrCompare 指针比较门禁验单射用）
