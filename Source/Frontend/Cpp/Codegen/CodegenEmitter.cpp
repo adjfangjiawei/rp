@@ -170,14 +170,25 @@ namespace rp::cli {
 
 
         bool Emitter::emitOutKnownText(const std::string& text) {
-            // 编译期已知文本 + 编译期已知光标：送货方式在编译期定死——在 65536 边界处编译期切段，
-            // 每段无条件 memcpy + 光标常量写回，65536 触界处编译期插入一次 outflush；零运行时判定、
-            // 零菱形分支——杜绝逐字节 emitOutAppendI8 经后端尾复制把后续代码整份翻倍的膨胀。
+            // 编译期已知文本 + 编译期已知光标：文本字节在编译期打包为整数立即数
+            //（如 print 10 → "10\n" 打包 0x0a3031），运行时直接 store 到已知缓冲偏移——
+            // 不建池、不 memcpy、不经后端常量折叠（-O0 与 -O2 同形）。65536 边界编译期切段，
+            // 触界处编译期插入 outflush 并写回光标常量；越界余量允许时尾段以宽一位的整字存储
+            //（多出的 0 字节落在游标外、由后续输出覆盖），恰贴边界时按 4/2/1 精确宽度落位。
+            // 零运行时判定、零菱形分支——杜绝逐字节 emitOutAppendI8 经后端尾复制整份翻倍的膨胀。
             if (!outPosStatic || text.empty() || outPosStaticVal < 0 || outPosStaticVal > 65536) return false;
             outPosGuard = true;
-            const std::string sym = litSymFor(fileId, 't', 0, text, false);
             long long pos = outPosStaticVal;
             size_t off = 0;
+            auto decVal = [](unsigned long long v, int width) {
+                // LLVM 词法会把 0x... 读作十六进制浮点，立即数以有符号十进制等值写出（同一字节打包）
+                long long sv = 0;
+                if (width == 8) sv = (long long)v;
+                else if (width == 4) sv = (long long)(int)(unsigned int)v;
+                else if (width == 2) sv = (long long)(short)(unsigned short)v;
+                else sv = (long long)(signed char)(unsigned char)v;
+                return std::to_string(sv);
+            };
             while (off < text.size()) {
                 if (pos >= 65536) {
                     line("call void @rp.rt.outflush()");
@@ -186,12 +197,28 @@ namespace rp::cli {
                 const long long space = 65536 - pos;
                 const long long remain = (long long)(text.size() - off);
                 const long long take = remain < space ? remain : space;
-                const std::string dst = fresh();
-                line(dst + " = getelementptr inbounds [65536 x i8], ptr @.rp.outbuf, i64 0, i64 " + std::to_string(pos));
-                const std::string src = fresh();
-                line(src + " = getelementptr inbounds [" + std::to_string(text.size()) + " x i8], ptr @" + sym + ", i64 0, i64 " + std::to_string(off));
-                line(fresh() + " = call ptr @memcpy(ptr " + dst + ", ptr " + src + ", i64 " + std::to_string(take) + ")");
-                pos += take;
+                const long long segEnd = pos + take;
+                long long done = 0;
+                while (done < take) {
+                    const long long rem = take - done;
+                    int width = 1;
+                    long long adv = 1;
+                    if (rem >= 8) { width = 8; adv = 8; }
+                    else {
+                        const int needW = rem >= 5 ? 8 : (rem >= 3 ? 4 : 0);
+                        if (needW && segEnd + (needW - rem) <= 65536) { width = needW; adv = rem; }
+                        else if (rem >= 4) { width = 4; adv = 4; }
+                        else if (rem >= 2) { width = 2; adv = 2; }
+                    }
+                    unsigned long long pack = 0;
+                    for (long long bi = 0; bi < adv; ++bi)
+                        pack |= (unsigned long long)(unsigned char)text[off + (size_t)done + (size_t)bi] << (8 * bi);
+                    const std::string dst = fresh();
+                    line(dst + " = getelementptr inbounds [65536 x i8], ptr @.rp.outbuf, i64 0, i64 " + std::to_string(pos + done));
+                    line("store i" + std::to_string(width * 8) + " " + decVal(pack, width) + ", ptr " + dst);
+                    done += adv;
+                }
+                pos = segEnd;
                 off += (size_t)take;
                 line("store i64 " + std::to_string(pos) + ", ptr @.rp.outcur, align 8");
             }
