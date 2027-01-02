@@ -90,28 +90,9 @@ done:
 // 性能结构：辅助函数按有效肢体长度 %len 运算（无符号量上界由 %S 长度 +2 界定，高位恒零），
 // 数位循环以二分试商（至多 4 次 %S*mid 探针，无 i128 除法库调用）代替逐一试商，
 // 呈现阶段游标为 SSA phi 寄存器（零栈往返）。limb_cmp 为无符号比较（含符号量 Mm
-// 不经此函数，其符号由 limb_submul 的最终借位逐轮跟踪）。
+// 不经此函数，其符号由 limb_submul 的最终借位逐轮跟踪）。试商/比较探针走
+// limb_cmp_mul 流式比较（S*m 逐肢体即时比较，不经临时缓冲）。
 const char* kRtFmtF64 = R"RPIR(
-define internal void @rp.rt.limb_copy(ptr %dst, ptr %src, i64 %len, i64 %fill) nounwind willreturn memory(argmem: readwrite) {
-entry:
-  br label %head
-head:
-  %i = phi i64 [ 0, %entry ], [ %in, %body ]
-  %done = icmp uge i64 %i, %fill
-  br i1 %done, label %exit, label %body
-body:
-  %gd = getelementptr inbounds [18 x i64], ptr %dst, i64 0, i64 %i
-  %gs = getelementptr inbounds [18 x i64], ptr %src, i64 0, i64 %i
-  %sv = load i64, ptr %gs, align 8
-  %ltL = icmp ult i64 %i, %len
-  %v = select i1 %ltL, i64 %sv, i64 0
-  store i64 %v, ptr %gd, align 8
-  %in = add nsw i64 %i, 1
-  br label %head
-exit:
-  ret void
-}
-
 define internal void @rp.rt.limb_init_shift(ptr %dst, i64 %val, i64 %shift) nounwind willreturn memory(argmem: readwrite) {
 entry:
   %g0 = getelementptr inbounds [18 x i64], ptr %dst, i64 0, i64 0
@@ -264,6 +245,38 @@ eqL:
   ret i64 0
 }
 
+define internal i64 @rp.rt.limb_cmp_mul(ptr %a, ptr %b, i64 %m, i64 %len) nounwind willreturn memory(argmem: read) {
+entry:
+  %mx = zext i64 %m to i128
+  br label %head
+head:
+  %i = phi i64 [ 0, %entry ], [ %in, %body ]
+  %carry = phi i128 [ 0, %entry ], [ %carryNext, %body ]
+  %diff = phi i64 [ 0, %entry ], [ %diffNext, %body ]
+  %done = icmp uge i64 %i, %len
+  br i1 %done, label %exit, label %body
+body:
+  %ga = getelementptr inbounds [18 x i64], ptr %a, i64 0, i64 %i
+  %gb = getelementptr inbounds [18 x i64], ptr %b, i64 0, i64 %i
+  %av = load i64, ptr %ga, align 8
+  %bv = load i64, ptr %gb, align 8
+  %bvx = zext i64 %bv to i128
+  %p0 = mul i128 %bvx, %mx
+  %prod = add i128 %p0, %carry
+  %lo = trunc i128 %prod to i64
+  %gt = icmp ugt i64 %av, %lo
+  %lt = icmp ult i64 %av, %lo
+  %d1 = select i1 %lt, i64 -1, i64 %diff
+  %diffNext = select i1 %gt, i64 1, i64 %d1
+  %carryNext = lshr i128 %prod, 64
+  %in = add nsw i64 %i, 1
+  br label %head
+exit:
+  %hasCarry = icmp ne i128 %carry, 0
+  %res = select i1 %hasCarry, i64 -1, i64 %diff
+  ret i64 %res
+}
+
 define internal i1 @rp.rt.limb_is_zero(ptr %a, i64 %len) nounwind willreturn memory(argmem: read) {
 entry:
   br label %head
@@ -290,7 +303,6 @@ entry:
   %S = alloca [18 x i64]
   %Mm = alloca [18 x i64]
   %Mp = alloca [18 x i64]
-  %tmp = alloca [18 x i64]
   %digbuf = alloca [24 x i8]
   %bits = bitcast double %val to i64
   %sign = icmp slt i64 %bits, 0
@@ -364,9 +376,7 @@ sdChunkHead:
   %clSD0 = select i1 %rge1, i64 %lenR0, i64 %ls1
   %clSDc = icmp sge i64 %clSD0, 18
   %clSD = select i1 %clSDc, i64 18, i64 %clSD0
-  call void @rp.rt.limb_copy(ptr %tmp, ptr %S, i64 %ls, i64 %clSD)
-  call void @rp.rt.limb_mul_small(ptr %tmp, i64 10000000000000000000, i64 %ls)
-  %cmpSD = call i64 @rp.rt.limb_cmp(ptr %R, ptr %tmp, i64 %clSD)
+  %cmpSD = call i64 @rp.rt.limb_cmp_mul(ptr %R, ptr %S, i64 10000000000000000000, i64 %clSD)
   %geSD = icmp sge i64 %cmpSD, 0
   br i1 %geSD, label %sdChunkBody, label %sdSingleHead
 sdChunkBody:
@@ -384,9 +394,7 @@ sdSingleHead:
   %clSS0 = select i1 %rge2, i64 %lenR0, i64 %ls2p1
   %clSSc = icmp sge i64 %clSS0, 18
   %clSS = select i1 %clSSc, i64 18, i64 %clSS0
-  call void @rp.rt.limb_copy(ptr %tmp, ptr %S, i64 %ls2, i64 %clSS)
-  call void @rp.rt.limb_mul_small(ptr %tmp, i64 10, i64 %ls2)
-  %cmpSS = call i64 @rp.rt.limb_cmp(ptr %R, ptr %tmp, i64 %clSS)
+  %cmpSS = call i64 @rp.rt.limb_cmp_mul(ptr %R, ptr %S, i64 10, i64 %clSS)
   %geSS = icmp sge i64 %cmpSS, 0
   br i1 %geSS, label %sdSingleBody, label %suChunkHead
 sdSingleBody:
@@ -406,10 +414,8 @@ suChunkHead:
   %clSU0 = select i1 %sge3, i64 %ls3, i64 %lr1
   %clSUc = icmp sge i64 %clSU0, 18
   %clSU = select i1 %clSUc, i64 18, i64 %clSU0
-  call void @rp.rt.limb_copy(ptr %tmp, ptr %R, i64 %lr, i64 %clSU)
-  call void @rp.rt.limb_mul_small(ptr %tmp, i64 10000000000000000000, i64 %lr)
-  %cmpSU = call i64 @rp.rt.limb_cmp(ptr %tmp, ptr %S, i64 %clSU)
-  %ltSU = icmp slt i64 %cmpSU, 0
+  %cmpSU = call i64 @rp.rt.limb_cmp_mul(ptr %S, ptr %R, i64 10000000000000000000, i64 %clSU)
+  %ltSU = icmp sgt i64 %cmpSU, 0
   br i1 %ltSU, label %suChunkBody, label %suSingleHead
 suChunkBody:
   call void @rp.rt.limb_mul_small(ptr %R, i64 10000000000000000000, i64 %lr)
@@ -469,9 +475,7 @@ bsBody:
   %sumBS = add nsw i64 %lo, %hi
   %sumBS1 = add nsw i64 %sumBS, 1
   %mid = lshr i64 %sumBS1, 1
-  call void @rp.rt.limb_copy(ptr %tmp, ptr %S, i64 %ls4, i64 %lenRD_R)
-  call void @rp.rt.limb_mul_small(ptr %tmp, i64 %mid, i64 %ls4)
-  %cmpBS = call i64 @rp.rt.limb_cmp(ptr %R, ptr %tmp, i64 %lenRD_R)
+  %cmpBS = call i64 @rp.rt.limb_cmp_mul(ptr %R, ptr %S, i64 %mid, i64 %lenRD_R)
   %geBS = icmp sge i64 %cmpBS, 0
   br i1 %geBS, label %bsLo, label %bsHi
 bsLo:
@@ -495,9 +499,7 @@ bsDone:
   %zm = call i1 @rp.rt.limb_is_zero(ptr %Mm, i64 %lenRD_M)
   %downEq = and i1 %zm, %even
   %downOk = or i1 %negNow, %downEq
-  call void @rp.rt.limb_copy(ptr %tmp, ptr %S, i64 %ls4, i64 %lenRD_M)
-  call void @rp.rt.limb_mul_small(ptr %tmp, i64 10, i64 %ls4)
-  %cmpUp = call i64 @rp.rt.limb_cmp(ptr %Mp, ptr %tmp, i64 %lenRD_M)
+  %cmpUp = call i64 @rp.rt.limb_cmp_mul(ptr %Mp, ptr %S, i64 10, i64 %lenRD_M)
   %upGt = icmp sgt i64 %cmpUp, 0
   %upEq0 = icmp eq i64 %cmpUp, 0
   %upEqIncl = and i1 %upEq0, %even
@@ -505,9 +507,7 @@ bsDone:
   %stop = or i1 %downOk, %upOk
   br i1 %stop, label %decideL, label %loopL
 decideL:
-  call void @rp.rt.limb_copy(ptr %tmp, ptr %S, i64 %ls4, i64 %lenRD_R)
-  call void @rp.rt.limb_mul_small(ptr %tmp, i64 5, i64 %ls4)
-  %cmpHalf = call i64 @rp.rt.limb_cmp(ptr %R, ptr %tmp, i64 %lenRD_R)
+  %cmpHalf = call i64 @rp.rt.limb_cmp_mul(ptr %R, ptr %S, i64 5, i64 %lenRD_R)
   %lastIdx = sub nsw i64 %idxnext, 1
   %lgp = getelementptr inbounds [24 x i8], ptr %digbuf, i64 0, i64 %lastIdx
   %ld8 = load i8, ptr %lgp, align 1
