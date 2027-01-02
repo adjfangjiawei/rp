@@ -387,8 +387,8 @@ namespace rp::cli {
 
         void Emitter::emitOutImmStores(const std::string& bytes, const std::string& baseExpr, const std::string& bufPtr, const std::string& bufTy, long long slackAfter) {
             // 已知字节整字立即数写入 bufPtr[baseExpr..]：满 16B 用 store i128，次之 i64 + 精确尾宽（i32/i16/i8）；
-            // 块长 9..15B 时若 slackAfter（调用方按最坏块尾偏移证明的缓冲余量）够放过冲字节，亦用一条 i128
-            // 过冲写（尾字节填 0，落安全余量内、后被真实数据覆盖或从未读出）。baseExpr 为运行期偏移 SSA 名或
+            // 尾巴 3B/5..7B/9..15B 时若 slackAfter（调用方按最坏块尾偏移证明的缓冲余量）够放过冲字节，
+            // 分别用一条 i32/i64/i128 过冲写合并（尾字节填 0，落安全余量内、后被真实数据覆盖或从未读出）。baseExpr 为运行期偏移 SSA 名或
             // 常量文本；运行期偏移一律 align 1（不可假设对齐）
             const auto u128dec = [](unsigned __int128 v) -> std::string {
                 if (v == 0) return "0";
@@ -408,7 +408,9 @@ namespace rp::cli {
                 if (rem >= 16) width = 16;
                 else if (rem > 8 && slackAfter >= (long long)(16 - rem)) width = 16;
                 else if (rem >= 8) width = 8;
+                else if (rem >= 5 && slackAfter >= (long long)(8 - rem)) width = 8;  // 5..7B 尾巴一条 i64 过冲合并
                 else if (rem >= 4) width = 4;
+                else if (rem == 3 && slackAfter >= 1) width = 4;                     // 3B 尾巴一条 i32 过冲合并
                 else if (rem >= 2) width = 2;
                 else width = 1;
                 const size_t nb = rem < (size_t)width ? rem : (size_t)width;

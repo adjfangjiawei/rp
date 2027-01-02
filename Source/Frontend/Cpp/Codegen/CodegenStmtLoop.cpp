@@ -711,13 +711,20 @@ namespace rp::cli {
                 const std::string p2v = fresh(), p3v = fresh();
                 line(p2v + " = or i64 " + packW + ", " + s3);
                 line(p3v + " = or i64 " + p2v + ", " + s4);
-                const std::string g3 = fresh(), g2 = fresh(), g1 = fresh(), w1 = fresh(), w2 = fresh(), wdt = fresh();
-                line(g3 + " = icmp uge i64 " + uv4 + ", 1000");
+                const std::string g2 = fresh(), g1 = fresh(), w1 = fresh(), w2 = fresh();
+                std::string wdt;
                 line(g2 + " = icmp uge i64 " + uv4 + ", 100");
                 line(g1 + " = icmp uge i64 " + uv4 + ", 10");
                 line(w1 + " = select i1 " + g1 + ", i64 2, i64 1");
                 line(w2 + " = select i1 " + g2 + ", i64 3, i64 " + w1);
-                line(wdt + " = select i1 " + g3 + ", i64 4, i64 " + w2);
+                if (bound > 1000) {  // bound<=1000 时 uv4<1000 恒成立，>=1000 比较与最高位选择整级裁剪
+                    const std::string g3 = fresh(), w4 = fresh();
+                    line(g3 + " = icmp uge i64 " + uv4 + ", 1000");
+                    line(w4 + " = select i1 " + g3 + ", i64 4, i64 " + w2);
+                    wdt = w4;
+                } else {
+                    wdt = w2;
+                }
                 const std::string sh0 = fresh(), shs = fresh();
                 line(sh0 + " = sub nsw i64 4, " + wdt);
                 line(shs + " = shl i64 " + sh0 + ", 3");

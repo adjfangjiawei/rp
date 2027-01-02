@@ -270,6 +270,7 @@ namespace rp::cli {
             bool rngOnce = false;             // 本文件唯一 random 调用点且顶层直线恰执行一次（scanRngOnce 判定）：种子无状态直取
             bool rngThread = false;           // 全部 random 位点顶层直线各恰一次（scanRngThread 判定）：状态 SSA 接力，无全局访存
             std::string rngThreadState;       // 线程化状态接力 SSA（最近位点的状态值；beginFunc 清空）
+            int rngThreadRemain = 0;          // 线程化剩余位点数（含当前位点；最后位点只发哈希步、省状态加法）
             std::string outTailPos;           // 顶层静态融合段收尾游标表达式（入口光标 0 时记录；其后任何发射行经 line() 即失效，尾刷改整段直写）
             std::string outTailStoreLine;     // outTailPos 对应的 @.rp.outcur 写回行原文（尾直写时删除）
             long long outStackCap = 0;        // 栈缓冲候选上限（顶层钩子覆盖证明后置位，融合内复核后由钩子清零）

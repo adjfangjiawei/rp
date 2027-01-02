@@ -104,6 +104,7 @@ namespace rp::cli {
             em.repCtrSlot.clear();
             em.flatPiecesState = FlatPiecesState();  // F: 函数体发射入口清空跟踪（SSA 不跨体沿用）
             em.rngThreadState.clear();  // rng 线程化状态不跨函数沿用
+            if (fn) em.rngThreadRemain = 0;  // 剩余计数只在顶层帧有效（moduleIr 置总数，顶层 beginFunc 不清）
             em.litSourceState = LiteralSourceState();
             if (!em.outPending.empty() || !em.outPendingUnknown.empty()) em.flushOutPending();  // 安全网（重置前）：上函数收尾应已落位（各 ret 路径的 line() 均先落位）
             em.outPendingStart = 0;
@@ -882,11 +883,13 @@ namespace rp::cli {
     // 线程化准入：至少一个位点且全部位点顶层直线恰各执行一次（深度全 0）——状态可 SSA 接力贯穿
     // 顶层事件序（CodegenCallEmit random 分支 rngThread），@.rp.rng 无发射点引用；
     // 任一位点在函数体/循环/条件嵌套内即整体回退有状态路径。
-    inline bool scanRngThread(const rp::modules::ParsedFile& pf) {
+    inline bool scanRngThread(const rp::modules::ParsedFile& pf, int& siteCount) {
         std::vector<int> d;
+        siteCount = 0;
         if (scanRngSiteDepths(pf, d) < 1) return false;
         for (int x : d)
             if (x != 0) return false;
+        siteCount = (int)d.size();
         return true;
     }
 
@@ -919,7 +922,9 @@ namespace rp::cli {
         em.fileId = pf.fileId;
         em.outTopEntry = isEntry && forExecutable && pf.directDeps.empty();
         em.rngOnce = scanRngOnce(pf);
-        em.rngThread = scanRngThread(pf);
+        int rngThreadSites = 0;
+        em.rngThread = scanRngThread(pf, rngThreadSites);
+        em.rngThreadRemain = em.rngThread ? rngThreadSites : 0;  // 发射期递减：最后位点省状态加法（CodegenCallEmit）
         {   // 直写内联 syscall 门控：必须跟后端真实代码生成三元组（RP_TARGET 环境/宿主默认）——
             // --target 选项当前只进对象键、不改后端三元组（M6），若按 options.target 门控，
             // 在非 x86_64 宿主上误选 x86 约束会让 llc 直接拒绝整模块。前门控同 Pipeline 解析口径。

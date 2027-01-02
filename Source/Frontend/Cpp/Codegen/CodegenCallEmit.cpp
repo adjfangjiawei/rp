@@ -311,31 +311,36 @@ namespace rp::cli {
                 }
                 if (bound <= 0) return dynGone<TVal>("makeDynT");  // 非字面量界: 待后续逐例重写
                 std::string sd;
-                bool sdMerged = false;
+                std::string hashBase;  // 哈希步加数：与状态步同源前态——两常数在哈希侧编译期合并为一步（kMix）
+                const long long kMix = (long long)((unsigned long long)(-7046029288634856825LL) + (unsigned long long)(-6884282663029611473LL));
                 if (rngOnce) {
                     // 无状态播种：全文件唯一 random 调用点且顶层直线恰执行一次（Codegen.cpp scanRngOnce），
                     // .rp.rng 本模块无后续读者——种子直取寄存器，load/icmp/select/store 全省、全局随修剪消失；
-                    // wyhash 前两步加法常数编译期合并（状态值本无人读，合并后轨迹定义不变）
+                    // 状态值本无人读，只发合并哈希步（下方统一发射），轨迹定义与两步串加恒等
                     const std::string baseS = fresh();
                     line(baseS + " = call i64 @llvm.readcyclecounter()");
-                    sd = fresh();
-                    const long long kMix = (long long)((unsigned long long)(-7046029288634856825LL) + (unsigned long long)(-6884282663029611473LL));
-                    line(sd + " = add i64 " + baseS + ", " + std::to_string(kMix));  // 0x9E3779B97F4A7C15+0xA0761D6478BD642F（无 nsw：全域加法防毒化）
-                    sdMerged = true;
+                    hashBase = baseS;
+                    sd = baseS;
                 } else if (rngThread) {
                     // 线程化（scanRngThread：全部位点顶层直线恰各一次）：状态 SSA 接力——首位点 rdtsc 播种，
                     // 其后位点复用上一位点的状态寄存器（同一步常数、同状态语义），无 load/store、无重复 rdtsc，
-                    // @.rp.rng 无发射点引用（随按需裁剪消失）
+                    // @.rp.rng 无发射点引用（随按需裁剪消失）。哈希步自前态直加合并常数、与状态步并行，
+                    // 状态加法仅在仍有后续位点时发出（最后位点状态无人读取，省一条加法）
                     if (rngThreadState.empty()) {
                         const std::string baseS = fresh();
                         line(baseS + " = call i64 @llvm.readcyclecounter()");
-                        sd = fresh();
-                        line(sd + " = add i64 " + baseS + ", -7046029288634856825");  // splitmix 步常数（同状态语义）
+                        hashBase = baseS;
                     } else {
-                        sd = fresh();
-                        line(sd + " = add i64 " + rngThreadState + ", -7046029288634856825");
+                        hashBase = rngThreadState;
                     }
-                    rngThreadState = sd;
+                    if (rngThreadRemain > 1) {
+                        sd = fresh();
+                        line(sd + " = add i64 " + hashBase + ", -7046029288634856825");  // splitmix 步常数（同状态语义）
+                        rngThreadState = sd;
+                    } else {
+                        sd = hashBase;
+                    }
+                    if (rngThreadRemain > 0) --rngThreadRemain;
                 } else {
                     const std::string oldS = fresh();
                     line(oldS + " = load i64, ptr @.rp.rng, align 8");
@@ -345,12 +350,13 @@ namespace rp::cli {
                     line(tmS + " = call i64 @llvm.readcyclecounter()");
                     const std::string baseS = fresh();
                     line(baseS + " = select i1 " + isNew + ", i64 " + tmS + ", i64 " + oldS);
+                    hashBase = baseS;
                     sd = fresh();
-                    line(sd + " = add i64 " + baseS + ", -7046029288634856825");  // 0x9E3779B97F4A7C15（splitmix 步常数；无 nsw：全域加法防毒化）
+                    line(sd + " = add i64 " + hashBase + ", -7046029288634856825");  // 0x9E3779B97F4A7C15（splitmix 步常数；无 nsw：全域加法防毒化）
                     line("store i64 " + sd + ", ptr @.rp.rng, align 8");
                 }
-                const std::string s1 = sdMerged ? sd : fresh();
-                if (!sdMerged) line(s1 + " = add i64 " + sd + ", -6884282663029611473");  // 0xA0761D6478BD642F（加法常数；无 nsw 同上）
+                const std::string s1 = fresh();
+                line(s1 + " = add i64 " + hashBase + ", " + std::to_string(kMix));  // 0x9E3779B97F4A7C15+0xA0761D6478BD642F（编译期合并；无 nsw：全域加法防毒化）
                 const std::string e1 = fresh();
                 line(e1 + " = zext i64 " + s1 + " to i128");
                 const std::string pr = fresh();
