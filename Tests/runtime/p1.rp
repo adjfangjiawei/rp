@@ -1,0 +1,7 @@
+a=123456789
+b=a*9
+print 111
+print b
+print 222
+print "mid"
+print 333

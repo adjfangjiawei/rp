@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # 本地封板校验（取代 GitHub Actions 远端 CI——远端构建已关停，见 .github/workflows/test.yml 头注释）：
-# 直接用现成 rpc 编译两份封板例子并逐行比对生成 IR 与金标准——只验 IR 一致性，不构建、不验链接结果。
+# 直接用现成 rpc 编译两份封板例子并逐行比对生成 IR 与金标准，并编译确定性用例为程序运行、
+# 逐字节比对预期输出（Tests/runtime/check.sh）；不构建 rpc 本身。
 # 构建由开发者自行控制：先把 rpc 构建好再运行本脚本；每次推送前必须跑过——启用 .githooks/pre-push
 # 后 `git push` 会自动执行本脚本，校验失败拒绝推送。
 #
@@ -28,9 +29,10 @@ export RPC
 fail=0
 bash Tests/golden/literal_prints/check.sh || fail=1
 bash Tests/golden/random_prints/check.sh || fail=1
+bash Tests/runtime/check.sh || fail=1
 
 if [ "$fail" -ne 0 ]; then
-    echo "::error::本地校验失败：生成的 IR 与封板金标准不一致（确属故意变更须按 Tests/golden/README.md 更新金标准后再推送）"
+    echo "::error::本地校验失败：IR 与封板金标准不一致或运行输出与预期不符（确属故意变更须按 Tests/golden/README.md 更新金标准后再推送）"
     exit 1
 fi
-echo "OK: 本地封板校验通过（literal_prints + random_prints IR 与金标准一致，未构建）"
+echo "OK: 本地校验通过（两份封板 IR 与金标准一致、运行测试输出与预期一致，未构建 rpc）"

@@ -1,0 +1,39 @@
+a=1234567
+b0=a*1
+print b0
+b1=a*3
+print b1
+b2=a*7
+print b2
+b3=a*10
+print b3
+b4=a*13
+print b4
+b5=a*99
+print b5
+b6=a*100
+print b6
+b7=a*101
+print b7
+b8=a*1000
+print b8
+b9=a*7919
+print b9
+b10=a*12345
+print b10
+b11=a*100000
+print b11
+b12=a*999983
+print b12
+b13=a*1000000
+print b13
+b14=a*12345678
+print b14
+b15=a*1000000007
+print b15
+print 100000001
+print 100000000
+print 99999999
+print 1000000000000000001
+print 0-9223372036854775807-1
+print 0-100000001

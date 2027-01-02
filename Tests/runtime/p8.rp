@@ -1,0 +1,4 @@
+s="hello-var"
+print 111
+print s
+print 222

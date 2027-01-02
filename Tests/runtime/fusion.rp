@@ -1,0 +1,9 @@
+x = 10042
+y = x * 9
+print "v="
+print y
+print ",w="
+print x % 100000
+print "!"
+print x % 1000
+print "end"
