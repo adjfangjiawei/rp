@@ -55,6 +55,7 @@ namespace rp::cli {
                     if (s.expr >= 0) (void)emitValueT(s.expr);
                     return;
                 case StmtKind::PrintStmt: {
+                    if (emitPrintKnownText(s)) return;  // 编译期可确定输出整段直发（无逐字节判定）
                     if (FlatPiecesEmitter(*this).tryPrintPieces(s)) return;  // F: 跟踪变量切片/三片直打
                     if (emitPrintRepeatLit(s)) return;
                     if (emitPrintRep(s)) return;

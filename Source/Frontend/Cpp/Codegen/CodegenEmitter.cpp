@@ -9,9 +9,42 @@ namespace rp::cli {
 
         std::string Emitter::freshLabel() { return "L" + std::to_string(labelCtr++); }
 
-        void Emitter::line(const std::string& s) { ir += "  " + s + "\n"; }
+        void Emitter::line(const std::string& s) {
+            // 编译期光标跟踪失效扫描：直线段内出现调用用户函数/直写 outcur/不可判定运行时送货调用即失效；
+            // outflush 无条件清零、flush_and_append 常量长度可续算。emitOutKnownText 期以 guard 豁免。
+            if (outPosStatic && !outPosGuard) {
+                if (s.find("@rp.rt.outflush") != std::string::npos) {
+                    outPosStaticVal = 0;
+                } else if (s.find("@__rt_flush_and_append") != std::string::npos) {
+                    long long v = -1;
+                    const size_t pp = s.rfind(", i64 ");
+                    if (pp != std::string::npos) {
+                        std::string tail = s.substr(pp + 6);
+                        const size_t rp = tail.find(')');
+                        if (rp != std::string::npos) tail = tail.substr(0, rp);
+                        if (!tail.empty() && tail.find_first_not_of("0123456789") == std::string::npos) {
+                            try { v = std::stoll(tail); } catch (...) { v = -1; }
+                        }
+                    }
+                    if (v >= 0 && v <= 65536) outPosStaticVal = v;
+                    else outPosStatic = false;
+                } else if (s.find("@.rp.outcur") != std::string::npos) {
+                    outPosStatic = false;
+                } else if (s.find(" call ") != std::string::npos) {
+                    static const char* benign[] = {"@memcpy", "@memmove", "@memset", "@memcmp", "@bcmp", "@llvm.",
+                                                   "@snprintf", "@strtod", "@strtoll", "@rand", "@time", "@pow", "@log", "@free", "@malloc"};
+                    bool okCall = false;
+                    for (const char* b : benign) if (s.find(b) != std::string::npos) { okCall = true; break; }
+                    if (!okCall) outPosStatic = false;
+                }
+            }
+            ir += "  " + s + "\n";
+        }
 
-        void Emitter::block(const std::string& name) { curBlock = name; ir += name + ":\n"; }
+        void Emitter::block(const std::string& name) {
+            outPosStatic = false;  // 进控制流块即光标不可知（直线段判定在此终止）
+            curBlock = name; ir += name + ":\n";
+        }
 
         bool Emitter::irReplaceFrom(const std::string& from, const std::string& to, size_t pos) {
             if (pos > ir.size()) return false;
@@ -122,6 +155,49 @@ namespace rp::cli {
                 line("call void @__rt_write_slow(ptr " + ptrVal + ", i64 " + lenVal + ")");
             br(Ldone);
             block(Ldone);
+        }
+
+
+        bool Emitter::emitOutKnownText(const std::string& text) {
+            // 编译期已知文本 + 编译期已知光标：送货方式在编译期定死——在 65536 边界处编译期切段，
+            // 每段无条件 memcpy + 光标常量写回，65536 触界处编译期插入一次 outflush；零运行时判定、
+            // 零菱形分支——杜绝逐字节 emitOutAppendI8 经后端尾复制把后续代码整份翻倍的膨胀。
+            if (!outPosStatic || text.empty() || outPosStaticVal < 0 || outPosStaticVal > 65536) return false;
+            outPosGuard = true;
+            const std::string sym = litSymFor(fileId, 't', 0, text, false);
+            long long pos = outPosStaticVal;
+            size_t off = 0;
+            while (off < text.size()) {
+                if (pos >= 65536) {
+                    line("call void @rp.rt.outflush()");
+                    pos = 0;
+                }
+                const long long space = 65536 - pos;
+                const long long remain = (long long)(text.size() - off);
+                const long long take = remain < space ? remain : space;
+                const std::string dst = fresh();
+                line(dst + " = getelementptr inbounds [65536 x i8], ptr @.rp.outbuf, i64 0, i64 " + std::to_string(pos));
+                const std::string src = fresh();
+                line(src + " = getelementptr inbounds [" + std::to_string(text.size()) + " x i8], ptr @" + sym + ", i64 0, i64 " + std::to_string(off));
+                line(fresh() + " = call ptr @memcpy(ptr " + dst + ", ptr " + src + ", i64 " + std::to_string(take) + ")");
+                pos += take;
+                off += (size_t)take;
+                line("store i64 " + std::to_string(pos) + ", ptr @.rp.outcur, align 8");
+            }
+            outPosGuard = false;
+            outPosStaticVal = pos;
+            return true;
+        }
+
+        void Emitter::emitOutTextChunk(const std::string& text) {
+            // 已知文本整段送货的统一入口：光标编译期已知直发（emitOutKnownText），
+            // 不知则整段一次 emitOutBytes 判定——任何路径禁止再对已知文本逐字节 emitOutAppendI8。
+            if (text.empty()) return;
+            if (emitOutKnownText(text)) return;
+            const std::string sym = litSymFor(fileId, 't', 0, text, false);
+            const std::string gp = fresh();
+            line(gp + " = getelementptr inbounds [" + std::to_string(text.size()) + " x i8], ptr @" + sym + ", i64 0, i64 0");
+            emitOutBytes(gp, std::to_string(text.size()));
         }
 
         void Emitter::finishScr() {

@@ -248,6 +248,10 @@ namespace rp::cli {
             std::string repCtrSlot;                                     // 流式重复打印循环计数格（懒分配，入口提升）
             mutable bool scrUsed = false;     // %scr 临时槽被引用才在入口块补 alloca（未用则零占用）
             size_t scrPos = 0;                // 入口块起始插入点（finishScr 回填）
+            bool outPosStatic = false;        // 当前直线段 @.rp.outcur 编译期已知（仅 rpInit 入口帧置位，直线累加）
+            long long outPosStaticVal = 0;    // 已知光标值（0..65536）
+            bool outPosGuard = false;         // emitOutKnownText 自身发射期间豁免 line() 失效扫描
+            bool outTopEntry = false;         // 本模块为可执行入口模块（rpInit 起点光标=0 的前提）
             std::unordered_map<std::string, long long> constIntByKey;  // 格/槽键 -> 唯一字面量赋值常量（内容折叠用）
             struct ConstCellVal {  // 编译期常量格的值记录（零存储：不落格、读点代入；字段与 makeLiteralT 入参同口径）
                 BasicKind bk = BasicKind::None;
@@ -474,6 +478,8 @@ namespace rp::cli {
             void emitOutFlush();  // 调 @rp.rt.outflush 写出缓冲尾批并清零光标（空缓冲时函数内自判）
             void emitOutAppendI32(const std::string& v32);  // i32 寄存器截 i8 后直拷输出缓冲槽
             void emitOutBytes(const std::string& ptrVal, const std::string& lenVal);  // 冷热分离：调用点仅内联快路径 memcpy，溢出/超长转冷慢路径运行时函数（零 alloca）
+            bool emitOutKnownText(const std::string& text);  // 编译期已知文本+光标已知：无条件分段 memcpy 直发（65536 边界在编译期切段），光标未知返回 false
+            void emitOutTextChunk(const std::string& text);  // 已知文本整段送货：光标已知直发，不知走 emitOutBytes 单次判定（禁逐字节）
             void finishScr();
 
             // ---- 原生值辅助（静态单类型：只有值本身）----
@@ -885,6 +891,7 @@ namespace rp::cli {
             bool emitPrintTypeOfTag(const Stmt& s);
             bool emitPrintConcat(const Stmt& s);
             bool emitPrintSingleString(const Stmt& s);
+            bool emitPrintKnownText(const Stmt& s);
             bool emitPrintKnownInt(const Stmt& s);
             bool emitPrintRegTag(const Stmt& s);
             bool emitPrintUnionCell(const Stmt& s);

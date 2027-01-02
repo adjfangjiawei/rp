@@ -538,8 +538,7 @@ namespace rp::cli {
                          " x i8], ptr @" + sym + ", i64 0, i64 0");
                     emitOutBytes(gp, std::to_string(op.text.size()));
                 } else if (op.kind == 2) {
-                    for (const char ch : op.text)
-                        emitOutAppendI8(std::to_string((unsigned char)ch));
+                    emitOutTextChunk(op.text);
                 } else if (op.kind == 3) {
                     const std::string Lcont = freshLabel();
                     emitI64Decimal(pvI, Lcont);
@@ -549,7 +548,7 @@ namespace rp::cli {
                     line(ngp + " = getelementptr inbounds [4 x i8], ptr @.rp.s.none, i64 0, i64 0");
                     emitOutBytes(ngp, "4");
                 }
-                emitOutAppendI8("10");
+                emitOutTextChunk("\n");
             };
             for (size_t oi = 0; oi < opts.size(); ++oi) {
                 block(optL[oi]);

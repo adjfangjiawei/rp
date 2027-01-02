@@ -82,6 +82,9 @@ namespace rp::cli {
             em.repCtrSlot.clear();
             em.flatPiecesState = FlatPiecesState();  // F: 函数体发射入口清空跟踪（SSA 不跨体沿用）
             em.litSourceState = LiteralSourceState();
+            em.outPosStatic = !fn && em.outTopEntry;  // 仅入口模块 rpInit 入口光标=0（BSS 初值）可编译期判定；用户函数入口不可知
+            em.outPosStaticVal = 0;
+            em.outPosGuard = false;
             em.tcoLabel.clear();
             em.tcoZeroSlots.clear();
             em.stmtTailCtx = false;
@@ -533,6 +536,7 @@ namespace rp::cli {
         em.sys = &system;
         em.pf = &pf;
         em.fileId = pf.fileId;
+        em.outTopEntry = isEntry && forExecutable;
         for (int fi = 0; fi < (int)pf.functions.size(); ++fi)
             em.ownSyms.insert(functionSymbol(system, pf.fileId, fi));
         em.computeKinds();
