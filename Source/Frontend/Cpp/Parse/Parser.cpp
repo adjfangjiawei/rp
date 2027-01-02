@@ -135,8 +135,6 @@ namespace rp::modules {
 
         Location Parser::locOf(const Token& token) const { return Location{*fileDisplay, token.line, token.col}; }
 
-        [[noreturn]] void Parser::fail(const Location& at, const std::string& message) const { throw Error(at, message); }
-
         void Parser::expectSymbol(const char* s) {
             if (!isSymbol(s)) fail(locOf(peek()), std::string("应为 '") + s + "'");
             ++pos;
@@ -157,6 +155,8 @@ namespace rp::modules {
             if (prev.line < tokens[at].line) return true;
             return prev.kind == Token::Symbol && (prev.text == "{" || prev.text == ";" || prev.text == "," || prev.text == "}");
         }
+
+        [[noreturn]] void Parser::fail(const Location& at, const std::string& message) const { throw Error(at, message); }
 
         std::string Parser::funcKey(const std::string& name, const std::string& segment, int parent) {
             return parent >= 0 ? "N" + std::to_string(parent) + '\x1f' + name : "T" + segment + '\x1f' + name;
@@ -194,177 +194,6 @@ namespace rp::modules {
             return (int)out.functions.size() - 1;
         }
 
-        bool Parser::scanParenCall(int enclosingFunc) {
-            if (!isNameAt(0)) return false;
-            std::vector<std::string> parts;
-            size_t off = 0;
-            parts.emplace_back(peek(off).text);
-            while (isSymbol(".", off + 1) && peek(off + 2).kind == Token::Word) {
-                parts.emplace_back(peek(off + 2).text);
-                off += 2;
-            }
-            if (!isSymbol("(", off + 1) || peek(off + 1).spaced) return false;
-            if (isSymbol(")", off + 2)) {
-                CallSite call;
-                call.enclosingFunc = enclosingFunc;
-                call.blockId = enclosingFunc >= 0 ? out.functions[(size_t)enclosingFunc].blockId : stack.back().blockId;
-                call.segment = enclosingFunc >= 0 ? out.functions[(size_t)enclosingFunc].segment : currentFull;
-                call.parts = std::move(parts);
-                call.paren = true;
-                call.location = locOf(peek());
-                out.calls.push_back(std::move(call));
-                pos += off + 3;
-                return true;
-            }
-            return false;  // 带参形态由语句层处理，顶层裸出现带参括号不认
-        }
-
-        bool Parser::scanBareCall(int enclosingFunc, bool needBoundary) {
-            if (isWord("delete")) return false;   // delete 名 是释放语句，不是裸调用
-            if (!isNameAt(0)) return false;
-            if (needBoundary && !atStatementBoundary(pos)) return false;
-            // 点分路径裸调用（p.面积）：逐段吃 .名，末段后须是语句边界；带括号的走 scanParenCall
-            size_t look = 0;
-            while (isNameAt(look) && isSymbol(".", look + 1) && isNameAt(look + 2)) look += 2;
-            const Token& next = peek(look + 1);
-            if (next.kind == Token::String) return false;
-            if (next.kind == Token::Symbol && !(next.text == "}" || next.text == ";" || next.text == "," ||
-                                                 next.line > peek(look).line)) {
-                return false;
-            }
-            CallSite call;
-            call.enclosingFunc = enclosingFunc;
-            call.blockId = enclosingFunc >= 0 ? out.functions[(size_t)enclosingFunc].blockId : stack.back().blockId;
-            call.segment = enclosingFunc >= 0 ? out.functions[(size_t)enclosingFunc].segment : currentFull;
-            for (size_t k = 0; k <= look; k += 2) call.parts.push_back(std::string(peek(k).text));
-            call.paren = false;
-            call.location = locOf(peek());
-            call.argCount = 0;
-            out.calls.push_back(std::move(call));
-            pos += look + 1;
-            return true;
-        }
-
-        bool Parser::functionDefStartV2() const {
-            size_t i = pos;
-            if (symAt(i, "↑")) {
-                if (tokAt(i + 1).line != tokAt(i).line) return false;
-                ++i;
-            }
-            if (!nameAtAbs(i)) return false;
-            if (symAt(i + 1, "{")) return true;
-            size_t j = i + 1;
-            bool anyParam = false;
-            while (true) {
-                bool preDir = false;
-                if (symAt(j, "↓") || symAt(j, "↑")) {
-                    // 前缀方向（↓名 输入 / ↑名 输出）：箭头必须紧贴参数名，空格形不认（仍归后缀风格）
-                    if (tokAt(j + 1).kind != Token::Word || tokAt(j + 1).spaced) return false;
-                    preDir = true;
-                    ++j;
-                }
-                if (tokAt(j).kind != Token::Word) return false;
-                ++j;
-                if (symAt(j, "=")) {
-                    ++j;
-                    int depth = 0;
-                    while (tokAt(j).kind != Token::End) {
-                        if (symAt(j, "(") || symAt(j, "[")) ++depth;
-                        else if (symAt(j, ")") || symAt(j, "]")) --depth;
-                        else if (depth == 0 && (symAt(j, "↓") || symAt(j, "↑"))) break;
-                        ++j;
-                    }
-                }
-                // 参数名后箭头归属：已带前缀方向且箭头紧贴下一参数名时，箭头是下一参数的前缀，不吃
-                if ((symAt(j, "↑") || symAt(j, "↓")) &&
-                    !(preDir && tokAt(j + 1).kind == Token::Word && !tokAt(j + 1).spaced)) ++j;
-                else if (!preDir) return false;
-                anyParam = true;
-                if (symAt(j, "=")) {
-                    ++j;
-                    int depth = 0;
-                    while (tokAt(j).kind != Token::End) {
-                        if (symAt(j, "(") || symAt(j, "[")) ++depth;
-                        else if (symAt(j, ")") || symAt(j, "]")) --depth;
-                        else if (depth == 0 && (symAt(j, ",") || symAt(j, "{"))) break;
-                        ++j;
-                    }
-                }
-                if (symAt(j, ",")) { ++j; continue; }
-                if (tokAt(j).kind == Token::Word && (symAt(j + 1, "↑") || symAt(j + 1, "↓"))) continue;   // 空格分隔的下一参数
-                if ((symAt(j, "↓") || symAt(j, "↑")) && tokAt(j + 1).kind == Token::Word && !tokAt(j + 1).spaced) continue;   // 紧贴前缀形的下一参数
-                break;
-            }
-            return anyParam && symAt(j, "{");
-        }
-
-        void Parser::parseFunctionDef() {
-            bool exported = stmtFunc_ < 0 && stack.back().sectionPublic;
-            if (isSymbol("↑")) { exported = true; ++pos; }
-            const Token nameTok = take();
-            const std::string fname(nameTok.text);
-            checkNotDoc02Reserved(fname, locOf(nameTok), "函数名");
-            std::vector<FuncParam> params;
-            if (!isSymbol("{")) {
-                while (true) {
-                    // 前缀方向：↓名 = 输入参数、↑名 = 输出参数（箭头紧贴参数名）
-                    bool preDir = false, preOut = false;
-                    if ((isSymbol("↓") || isSymbol("↑")) && peek(1).kind == Token::Word && !peek(1).spaced) {
-                        preOut = isSymbol("↑");
-                        ++pos;
-                        preDir = true;
-                    }
-                    if (peek().kind != Token::Word) fail(locOf(peek()), "参数应为名字");
-                    const Token pTok = take();
-                    FuncParam pm;
-                    pm.name = std::string(pTok.text);
-                    pm.location = locOf(pTok);
-                    checkNotDoc02Reserved(pm.name, pm.location, "变量名");
-                    for (const FuncParam& prev : params)
-                        if (prev.name == pm.name) fail(pm.location, "参数名 " + pm.name + " 重复");
-                    if (isSymbol("=")) {
-                        ++pos;
-                        ExprOpts dopts; dopts.noArrowTail = true;
-                        pm.defaultExpr = parseExpression(dopts);
-                        pm.hasDefault = true;
-                    }
-                    // 紧贴下一参数名的箭头归下一参数（前缀），不算本参数后缀
-                    const bool mineArrow = (isSymbol("↓") || isSymbol("↑")) &&
-                        !(preDir && peek(1).kind == Token::Word && !peek(1).spaced);
-                    if (mineArrow && !peek().spaced) fail(locOf(peek()), "参数后缺少箭头（↓ 输入 / ↑ 输出）");
-                    if (mineArrow) {
-                        if (preDir) fail(locOf(peek()), "参数方向只能写一处");
-                        pm.output = isSymbol("↑");
-                        ++pos;
-                    } else if (preDir) {
-                        pm.output = preOut;
-                    } else fail(locOf(peek()), "参数后应为 ↓（输入）或 ↑（输出）");
-                    if (isSymbol("=")) {
-                        ++pos;
-                        pm.defaultExpr = parseExpression(ExprOpts{});
-                        pm.hasDefault = true;
-                    }
-                    params.push_back(std::move(pm));
-                    if (isSymbol(",")) { ++pos; continue; }
-                    if (!isSymbol("{") && peek().kind == Token::Word && (isSymbol("↓", 1) || isSymbol("↑", 1))) continue;   // 空格分隔的下一参数
-                    if ((isSymbol("↓") || isSymbol("↑")) && peek(1).kind == Token::Word && !peek(1).spaced) continue;   // 紧贴前缀形的下一参数
-                    break;
-                }
-            }
-            expectSymbol("{");
-            const int parent = stmtFunc_;
-            const std::string seg = parent >= 0 ? out.functions[(size_t)parent].segment : currentFull;
-            const int blk = parent >= 0 ? out.functions[(size_t)parent].blockId : stack.back().blockId;
-            const int idx = registerFunction(fname, seg, parent, exported, locOf(nameTok), blk, params);
-            const int savedFunc = stmtFunc_;
-            stmtFunc_ = idx;
-            out.functions[(size_t)idx].bodyBegin = (int)out.stmts.size();
-            parseStmtList(StmtCtx{true, false, false});
-            out.functions[(size_t)idx].bodyEnd = (int)out.stmts.size();
-            stmtFunc_ = savedFunc;
-            expectSymbol("}");
-        }
-
         std::string Parser::ctxSeg() const {
             return stmtFunc_ >= 0 ? out.functions[(size_t)stmtFunc_].segment : currentFull;
         }
@@ -395,80 +224,6 @@ namespace rp::modules {
 
         const Token& Parser::tokAt(size_t i) const { return tokens[std::min(i, tokens.size() - 1)]; }
 
-        size_t Parser::scanUnitEnd(size_t p) const {
-            const Token& t = tokAt(p);
-            size_t q = npos;
-            if (t.kind == Token::Number || t.kind == Token::String) {
-                q = p + 1;
-            } else if (t.kind == Token::Word) {
-                q = p + 1;
-                while (symAt(q, ".") && tokAt(q + 1).kind == Token::Word) q += 2;
-                if (symAt(q, "(") && !tokAt(q).spaced) {
-                    int depth = 0;
-                    size_t r = q;
-                    while (tokAt(r).kind != Token::End) {
-                        if (symAt(r, "(")) ++depth;
-                        else if (symAt(r, ")") && --depth == 0) { ++r; break; }
-                        ++r;
-                    }
-                    if (depth != 0) return npos;
-                    q = r;
-                }
-            } else if (t.kind == Token::Symbol && t.text == "(") {
-                int depth = 0;
-                size_t r = p;
-                while (tokAt(r).kind != Token::End) {
-                    if (symAt(r, "(")) ++depth;
-                    else if (symAt(r, ")") && --depth == 0) { ++r; break; }
-                    ++r;
-                }
-                if (depth != 0) return npos;
-                q = r;
-            } else if (t.kind == Token::Symbol && t.text == "@") {
-                q = p + 1;
-                while (tokAt(q).kind != Token::End && !symAt(q, "@")) ++q;
-                if (!symAt(q, "@")) return npos;
-                ++q;
-            } else if (t.kind == Token::Symbol && t.text == "-") {
-                return scanUnitEnd(p + 1);
-            } else {
-                return npos;
-            }
-            while (true) {
-                if (symAt(q, "[")) {
-                    int depth = 0;
-                    size_t r = q;
-                    while (tokAt(r).kind != Token::End) {
-                        if (symAt(r, "[")) ++depth;
-                        else if (symAt(r, "]") && --depth == 0) { ++r; break; }
-                        ++r;
-                    }
-                    if (depth != 0) return npos;
-                    q = r;
-                    continue;
-                }
-                if (symAt(q, ".") && tokAt(q + 1).kind == Token::Word) { q += 2; continue; }
-                if (tokAt(q).kind == Token::Symbol) {
-                    const std::string_view tx = tokAt(q).text;
-                    if (tx == "←←" || tx == "→→" || tx == "←←←" || tx == "→→→") {
-                        ++q;
-                        if (tokAt(q).kind == Token::Number && !tokAt(q).spaced) ++q;
-                        continue;
-                    }
-                }
-                break;
-            }
-            return q;
-        }
-
-        bool Parser::parenCallAhead() const {
-            if (!isNameAt(0)) return false;
-            size_t off = 0;
-            off += 1;
-            while (isSymbol(".", off) && peek(off + 1).kind == Token::Word) off += 2;
-            return isSymbol("(", off) && !peek(off).spaced;
-        }
-
         int Parser::pushStmtPlaceholder(StmtKind kind, const Location& at) {
             Stmt st;
             st.kind = kind;
@@ -497,20 +252,6 @@ namespace rp::modules {
                 parseOneStmt(cx);
             }
             inStmtCtx_ = saved;
-        }
-
-        bool Parser::isUserCallExpr(const Expr& e) const {
-            if (e.kind != ExprKind::Call || e.pathStringArg) return false;
-            if (e.parts.size() == 1) {
-                if (isExprBuiltinName(e.parts[0])) return false;
-                std::string canon;
-                if (isConversionCallName(e.parts[0], canon)) return false;
-                return true;
-            }
-            if (!e.parts.empty() && isExprBuiltinName(e.parts.back())) return false;
-            std::string canon;
-            if (!e.parts.empty() && isConversionCallName(e.parts.back(), canon)) return false;
-            return true;
         }
 
     }  // namespace detail
