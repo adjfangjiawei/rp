@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "CallEmitter.h"
 #include "PrintEmitter.h"
 #include "StoreEmitter.h"
 #include "FlatPieces.h"
@@ -85,7 +86,7 @@ namespace rp::cli {
             const Expr& root = pf->exprs[(size_t)s.expr];
             if (root.kind == ExprKind::Call) {
                 std::vector<std::string> ptrs;
-                (void)emitCall(root, s.expr, &ptrs);
+                (void)CallEmitter(*this).emitCall(root, s.expr, &ptrs);
                 const CallSite* cs = (root.callSite >= 0 && root.callSite < (int)pf->calls.size())
                     ? &pf->calls[(size_t)root.callSite] : nullptr;
                 if (cs && cs->targetFunc >= 0 && cs->targetFile >= 0) {

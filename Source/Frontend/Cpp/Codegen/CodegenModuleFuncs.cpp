@@ -16,6 +16,7 @@
 
 #include "ModuleInternal.h"
 #include "CodegenEmitter.h"
+#include "CallEmitter.h"
 #include "PrintEmitter.h"
 #include "StoreEmitter.h"
 #include "StrCompare.h"
@@ -345,7 +346,7 @@ namespace rp::cli {
                     // 且多候选函数值签名为 Dyn、硬发定义必崩——跳过定义，折叠站点直达被调者。
                     // 存储候选（funcAddrStoredTarget）同样适用：其全部到达站点（直调与候选穿透）
                     // 逐点折叠时定义永不被进入（fn312 形态）；任一站点不可折叠则照常发定义定型
-                    if (em.callSitesAllInlineFoldable(fi)) continue;
+                    if (CallEmitter(em).callSitesAllInlineFoldable(fi)) continue;
                 }
                 const char* linkage = fn.parentFunc >= 0 ? "define internal void @" : (fn.exported ? "define void @" : "define hidden void @");
                 const long long fsigKey = ((long long)pf.fileId << 32) | (unsigned int)fi;

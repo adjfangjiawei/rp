@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "CallEmitter.h"
 #include "StoreEmitter.h"
 #include "FlatPieces.h"
 #include "StrCompare.h"
@@ -75,7 +76,7 @@ namespace rp::cli {
                 case ExprKind::Tuple:
                     return emitValueTTuple(idx, e);
 
-                case ExprKind::Call: return emitCallT(e, idx, nullptr);
+                case ExprKind::Call: return CallEmitter(*this).emitCallT(e, idx, nullptr);
                 case ExprKind::ArrowChain: return emitValueTArrowChain(idx, e);
                 case ExprKind::ArrowSeg: return emitValueTArrowSeg(idx, e);
                 default: return dynGone<TVal>("makeDynT");
@@ -171,9 +172,9 @@ namespace rp::cli {
                 const Expr& rv = pf->exprs[(size_t)e.b];
                 if (rv.funcValue) {
                     if (e.funcSlotConstFile >= 0) return makeNoneT();  // 目标常量化：不落格
-                    TVal v = rv.funcRefFile >= 0 ? funcPtrConstT(rv.funcRefFile, rv.funcRefFunc)
+                    TVal v = rv.funcRefFile >= 0 ? CallEmitter(*this).funcPtrConstT(rv.funcRefFile, rv.funcRefFunc)
                              : rv.funcSlotStored ? dynGone<TVal>("makeDynT")
-                                                 : funcPtrConstT(rv.funcSlotConstFile, rv.funcSlotConstFunc);
+                                                 : CallEmitter(*this).funcPtrConstT(rv.funcSlotConstFile, rv.funcSlotConstFunc);
                     if (e.a >= 0) StoreEmitter(*this).storeToExpr(e.a, v.v, e.b);
                     return v;
                 }

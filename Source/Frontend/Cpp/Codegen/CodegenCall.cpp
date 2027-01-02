@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "CallEmitter.h"
 #include "StoreEmitter.h"
 
 // Emitter 方法定义：调用与参数传递（类声明在 CodegenEmitter.h）。
@@ -180,67 +181,67 @@ namespace rp::cli {
 
         // 已删路径（不得恢复）：旧 dyn 层箭头求值入口 emitArrowSeg 已整链删除（含其字符串
         // 重复/自重复分支与重复循环发射），定义不复活；箭头形态走 typed 原生路径或 dynGone 崩溃桩。
-        std::string Emitter::addrOfArg(int idx) {
-            const Expr& e = pf->exprs[(size_t)idx];
+        std::string CallEmitter::addrOfArg(int idx) {
+            const Expr& e = em_.pf->exprs[(size_t)idx];
             if (e.kind == ExprKind::Name || e.kind == ExprKind::DotIndex) {
-                const std::string p = addrOfName(e);
+                const std::string p = em_.addrOfName(e);
                 if (!p.empty()) return p;
             }
             if (e.kind == ExprKind::Index && e.a >= 0 && e.b >= 0) {
-                const std::string baseV = emitValue(e.a);
-                const std::string idxV = emitValue(e.b);
-                const std::string ta = fresh();
-                dynGone<void>("dyn-line-emit");
-                const std::string pa = fresh();
-                dynGone<void>("dyn-line-emit");
-                const std::string la = fresh();
-                dynGone<void>("dyn-line-emit");
-                const std::string Ltub = freshLabel(), Loth = freshLabel(), Ljoin = freshLabel();
-                const std::string eq7 = fresh();
-                line(eq7 + " = icmp eq i64 " + ta + ", 7");
-                brIf(eq7, Ltub, Loth);
-                block(Ltub);
-                const std::string adj = idxRaw(idxV);
-                const std::string ep = fresh();
-                dynGone<void>("dyn-line-emit");
-                br(Ljoin);
-                block(Loth);
-                const std::string tmp = fresh();
-                dynGone<void>("dyn-line-emit");
-                const std::string iv2 = dynGone<std::string>("callRt");
-                StoreEmitter(*this).storeTo(tmp, iv2);
-                br(Ljoin);
-                block(Ljoin);
-                const std::string res = fresh();
-                line(res + " = phi ptr [ " + ep + ", %" + Ltub + " ], [ " + tmp + ", %" + Loth + " ]");
+                const std::string baseV = em_.emitValue(e.a);
+                const std::string idxV = em_.emitValue(e.b);
+                const std::string ta = em_.fresh();
+                em_.dynGone<void>("dyn-line-emit");
+                const std::string pa = em_.fresh();
+                em_.dynGone<void>("dyn-line-emit");
+                const std::string la = em_.fresh();
+                em_.dynGone<void>("dyn-line-emit");
+                const std::string Ltub = em_.freshLabel(), Loth = em_.freshLabel(), Ljoin = em_.freshLabel();
+                const std::string eq7 = em_.fresh();
+                em_.line(eq7 + " = icmp eq i64 " + ta + ", 7");
+                em_.brIf(eq7, Ltub, Loth);
+                em_.block(Ltub);
+                const std::string adj = em_.idxRaw(idxV);
+                const std::string ep = em_.fresh();
+                em_.dynGone<void>("dyn-line-emit");
+                em_.br(Ljoin);
+                em_.block(Loth);
+                const std::string tmp = em_.fresh();
+                em_.dynGone<void>("dyn-line-emit");
+                const std::string iv2 = em_.dynGone<std::string>("callRt");
+                StoreEmitter(em_).storeTo(tmp, iv2);
+                em_.br(Ljoin);
+                em_.block(Ljoin);
+                const std::string res = em_.fresh();
+                em_.line(res + " = phi ptr [ " + ep + ", %" + Ltub + " ], [ " + tmp + ", %" + Loth + " ]");
                 return res;
             }
-            const std::string v = emitValue(idx);
-            const std::string tmp = fresh();
-            dynGone<void>("dyn-line-emit");
-            StoreEmitter(*this).storeTo(tmp, v);
+            const std::string v = em_.emitValue(idx);
+            const std::string tmp = em_.fresh();
+            em_.dynGone<void>("dyn-line-emit");
+            StoreEmitter(em_).storeTo(tmp, v);
             return tmp;
         }
 
-        std::string Emitter::emitForeignDefault(int targetFile, int exprIdx) {
-            const ParsedFile* savePf = pf;
-            const int saveFid = fileId;
-            pf = &sys->file(sys->filePaths()[(size_t)targetFile]).parsed;
-            fileId = targetFile;
-            std::string v = emitValue(exprIdx);
-            pf = savePf;
-            fileId = saveFid;
+        std::string CallEmitter::emitForeignDefault(int targetFile, int exprIdx) {
+            const ParsedFile* savePf = em_.pf;
+            const int saveFid = em_.fileId;
+            em_.pf = &em_.sys->file(em_.sys->filePaths()[(size_t)targetFile]).parsed;
+            em_.fileId = targetFile;
+            std::string v = em_.emitValue(exprIdx);
+            em_.pf = savePf;
+            em_.fileId = saveFid;
             return v;
         }
 
-        Emitter::TVal Emitter::emitForeignDefaultT(int targetFile, int exprIdx) {
-            const ParsedFile* savePf = pf;
-            const int saveFid = fileId;
-            pf = &sys->file(sys->filePaths()[(size_t)targetFile]).parsed;
-            fileId = targetFile;
-            TVal v = emitValueT(exprIdx);
-            pf = savePf;
-            fileId = saveFid;
+        TVal CallEmitter::emitForeignDefaultT(int targetFile, int exprIdx) {
+            const ParsedFile* savePf = em_.pf;
+            const int saveFid = em_.fileId;
+            em_.pf = &em_.sys->file(em_.sys->filePaths()[(size_t)targetFile]).parsed;
+            em_.fileId = targetFile;
+            TVal v = em_.emitValueT(exprIdx);
+            em_.pf = savePf;
+            em_.fileId = saveFid;
             return v;
         }
 
@@ -293,22 +294,22 @@ namespace rp::cli {
 
         // 参数代入内联资格（窄口径）：顶层、无输出参数、无局部/专有变量、参数不被写且不作实参、
         // 体内无已解析用户调用、无嵌套定义/捕获、调用图无环、带值返回语句不在内
-        bool Emitter::inlineEligible(int fi) {
-            const long long cacheKey = ((long long)fileId << 32) | (unsigned int)fi;
-            const auto cit = inlineEligCache.find(cacheKey);
-            if (cit != inlineEligCache.end()) return cit->second != 0;
+        bool CallEmitter::inlineEligible(int fi) {
+            const long long cacheKey = ((long long)em_.fileId << 32) | (unsigned int)fi;
+            const auto cit = em_.inlineEligCache.find(cacheKey);
+            if (cit != em_.inlineEligCache.end()) return cit->second != 0;
             bool ok = false;
             const auto done = [&]() {
-                inlineEligCache[cacheKey] = ok ? 1 : 0;
+                em_.inlineEligCache[cacheKey] = ok ? 1 : 0;
                 return ok;
             };
-            if (!pf || fi < 0 || fi >= (int)pf->functions.size()) return done();
-            const FunctionDecl& fn = pf->functions[(size_t)fi];
+            if (!em_.pf || fi < 0 || fi >= (int)em_.pf->functions.size()) return done();
+            const FunctionDecl& fn = em_.pf->functions[(size_t)fi];
             if (fn.parentFunc >= 0 || fn.bodyBegin < 0) return done();
             {   // 空体/纯声明体不内联：init 调用序等可观察形态保留普通调用
                 bool hasExec = false;
-                for (int si = fn.bodyBegin; si < fn.bodyEnd && si < (int)pf->stmts.size(); ++si) {
-                    const Stmt& s = pf->stmts[(size_t)si];
+                for (int si = fn.bodyBegin; si < fn.bodyEnd && si < (int)em_.pf->stmts.size(); ++si) {
+                    const Stmt& s = em_.pf->stmts[(size_t)si];
                     if (s.kind == StmtKind::VarDeclStmt || s.kind == StmtKind::UniqueStmt) continue;
                     hasExec = true;
                     break;
@@ -320,20 +321,20 @@ namespace rp::cli {
                 if (pm.output) return done();
             // 函数值参数放行（规范 3.12/3.13 逐点折叠）：逐调用点常量性由 tryEmitInlineCall 门把关，
             // 体内对函数值形参的间接调用在发射时按帧绑定解析为直调（emitViaFuncStoredCall）
-            for (const FunctionDecl& f2 : pf->functions)
+            for (const FunctionDecl& f2 : em_.pf->functions)
                 if (f2.parentFunc == fi) return done();
             {
-                const long long sigKey = ((long long)fileId << 32) | (unsigned int)fi;
-                const auto itc = capturesByKey.find(sigKey);
-                if (itc != capturesByKey.end() && !itc->second.empty()) return done();
+                const long long sigKey = ((long long)em_.fileId << 32) | (unsigned int)fi;
+                const auto itc = em_.capturesByKey.find(sigKey);
+                if (itc != em_.capturesByKey.end() && !itc->second.empty()) return done();
             }
             {
-                std::vector<std::vector<int>> adj(pf->functions.size());
-                for (const CallSite& cs : pf->calls)
-                    if (cs.enclosingFunc >= 0 && cs.targetFile == fileId && cs.targetFunc >= 0 &&
-                        cs.targetFunc < (int)pf->functions.size())
+                std::vector<std::vector<int>> adj(em_.pf->functions.size());
+                for (const CallSite& cs : em_.pf->calls)
+                    if (cs.enclosingFunc >= 0 && cs.targetFile == em_.fileId && cs.targetFunc >= 0 &&
+                        cs.targetFunc < (int)em_.pf->functions.size())
                         adj[(size_t)cs.enclosingFunc].push_back(cs.targetFunc);
-                std::vector<char> seen(pf->functions.size(), 0);
+                std::vector<char> seen(em_.pf->functions.size(), 0);
                 std::vector<int> stack{fi};
                 seen[(size_t)fi] = 1;
                 while (!stack.empty()) {
@@ -347,20 +348,20 @@ namespace rp::cli {
             }
             const auto rootIdxOf = [&](int idx) {
                 int guard = 0;
-                while (idx >= 0 && idx < (int)pf->exprs.size() && ++guard <= 64) {
-                    const Expr& ex = pf->exprs[(size_t)idx];
+                while (idx >= 0 && idx < (int)em_.pf->exprs.size() && ++guard <= 64) {
+                    const Expr& ex = em_.pf->exprs[(size_t)idx];
                     if (ex.kind == ExprKind::Index || ex.kind == ExprKind::DotIndex) { idx = ex.a; continue; }
                     return idx;
                 }
                 return -1;
             };
             const auto isParamName = [&](int idx) {
-                if (idx < 0 || idx >= (int)pf->exprs.size()) return false;
-                const Expr& ex = pf->exprs[(size_t)idx];
+                if (idx < 0 || idx >= (int)em_.pf->exprs.size()) return false;
+                const Expr& ex = em_.pf->exprs[(size_t)idx];
                 return ex.kind == ExprKind::Name && ex.bindKind == VarBinding::Param && ex.encFunc == fi;
             };
             std::vector<int> paramDeclCnt((size_t)np, 0);
-            for (const VarStmt& vs : pf->variables) {
+            for (const VarStmt& vs : em_.pf->variables) {
                 if (vs.enclosingFunc != fi) continue;
                 switch (vs.binding) {
                     case VarBinding::Param:
@@ -379,8 +380,8 @@ namespace rp::cli {
                         return done();
                 }
             }
-            for (int si = fn.bodyBegin; si < fn.bodyEnd && si < (int)pf->stmts.size(); ++si) {
-                const Stmt& s = pf->stmts[(size_t)si];
+            for (int si = fn.bodyBegin; si < fn.bodyEnd && si < (int)em_.pf->stmts.size(); ++si) {
+                const Stmt& s = em_.pf->stmts[(size_t)si];
                 if (s.kind == StmtKind::DestructureStmt || s.kind == StmtKind::BindStmt ||
                     s.kind == StmtKind::DeleteStmt || s.kind == StmtKind::SwitchStmt ||
                     s.kind == StmtKind::UniqueStmt)
@@ -393,8 +394,8 @@ namespace rp::cli {
                 while (!stack.empty()) {
                     const int i = stack.back();
                     stack.pop_back();
-                    if (i < 0 || i >= (int)pf->exprs.size() || ++guard > 4096) continue;
-                    const Expr& ex = pf->exprs[(size_t)i];
+                    if (i < 0 || i >= (int)em_.pf->exprs.size() || ++guard > 4096) continue;
+                    const Expr& ex = em_.pf->exprs[(size_t)i];
                     if (isParamName(i)) return true;
                     if (ex.a >= 0) stack.push_back(ex.a);
                     if (ex.b >= 0) stack.push_back(ex.b);
@@ -402,8 +403,8 @@ namespace rp::cli {
                 }
                 return false;
             };
-            for (int ei = 0; ei < (int)pf->exprs.size(); ++ei) {
-                const Expr& ex = pf->exprs[(size_t)ei];
+            for (int ei = 0; ei < (int)em_.pf->exprs.size(); ++ei) {
+                const Expr& ex = em_.pf->exprs[(size_t)ei];
                 if (ex.encFunc != fi) continue;
                 if (ex.bindKind == VarBinding::PrivateGlobal) return done();
                 if (isLocalish(ex.bindKind) && ex.bindOwnerFunc >= 0 && ex.bindOwnerFunc != fi) return done();
@@ -418,8 +419,8 @@ namespace rp::cli {
                     const bool pureBuiltin = ex.parts.size() == 1 &&
                         (isExprBuiltinName(lname) || isConversionCallName(lname, canon0));
                     if (!pureBuiltin) {
-                        const CallSite* csx = (ex.callSite >= 0 && ex.callSite < (int)pf->calls.size())
-                            ? &pf->calls[(size_t)ex.callSite] : nullptr;
+                        const CallSite* csx = (ex.callSite >= 0 && ex.callSite < (int)em_.pf->calls.size())
+                            ? &em_.pf->calls[(size_t)ex.callSite] : nullptr;
                         // 函数值形参作被调者的间接调用：逐调用点常量折叠（规范 3.12/3.13）——实参
                         // （v 等形参名）放行穿透，发射时按内联帧绑定解析直调；逐点门在
                         // tryEmitInlineCall 把关，解析不了的站点不内联。其余存储形态调用仍拒绝。
@@ -454,31 +455,31 @@ namespace rp::cli {
         // 解析为直调折叠，定义体永不经普通调用进入。visiting 防互调环，level 为帧深上界
         // （tryEmitInlineCall 帧深上限 3：宿主链每多一层，被调体发射时帧深 +1）。
         // 供定义发射跳过判定（多候选函数值签名 Dyn 不可定型；折叠后定义体永不经普通调用进入）
-        bool Emitter::callSitesAllInlineFoldable(int fi) {
-            if (!pf || !sys || fi < 0 || fi >= (int)pf->functions.size()) return false;
+        bool CallEmitter::callSitesAllInlineFoldable(int fi) {
+            if (!em_.pf || !em_.sys || fi < 0 || fi >= (int)em_.pf->functions.size()) return false;
             const std::function<bool(int, std::set<int>&, int)> foldable =
                 [&](int cur, std::set<int>& visiting, int level) -> bool {
                 if (level > 2) return false;
                 if (!inlineEligible(cur)) return false;
-                const FunctionDecl& cfn = pf->functions[(size_t)cur];
+                const FunctionDecl& cfn = em_.pf->functions[(size_t)cur];
                 bool any = false;
-                for (int fid = 0; fid < (int)sys->filePaths().size(); ++fid) {
-                    const ParsedFile& cpf = sys->file(sys->filePaths()[(size_t)fid]).parsed;
+                for (int fid = 0; fid < (int)em_.sys->filePaths().size(); ++fid) {
+                    const ParsedFile& cpf = em_.sys->file(em_.sys->filePaths()[(size_t)fid]).parsed;
                     for (const CallSite& cs : cpf.calls) {
-                        const bool direct = cs.targetFile == fileId && cs.targetFunc == cur;
+                        const bool direct = cs.targetFile == em_.fileId && cs.targetFunc == cur;
                         bool viaCand = false;
                         if (!direct && cs.viaFuncStored) {
                             for (const auto& cd9 : cs.viaFuncCands)
-                                if (cd9.first == fileId && cd9.second == cur) { viaCand = true; break; }
+                                if (cd9.first == em_.fileId && cd9.second == cur) { viaCand = true; break; }
                         }
                         if (!direct && !viaCand) continue;
                         any = true;
-                        if (fid != fileId) return false;  // 跨文件调用不内联：内联需函数体在本 TU 内（构成性下界，指名来源=跨文件函数体不可见），非回避行为
+                        if (fid != em_.fileId) return false;  // 跨文件调用不内联：内联需函数体在本 TU 内（构成性下界，指名来源=跨文件函数体不可见），非回避行为
                         if (cs.exprIndex < 0 || cs.exprIndex >= (int)cpf.exprs.size() ||
-                            singleTypeOf(cs.exprIndex) != "none") return false;
+                            em_.singleTypeOf(cs.exprIndex) != "none") return false;
                         const Expr& ce = cpf.exprs[(size_t)cs.exprIndex];
                         for (const int ai : ce.args)
-                            if (!inlineArgPure(ai)) return false;
+                            if (!em_.inlineArgPure(ai)) return false;
                         if (direct) {
                             for (size_t j = 0; j < ce.args.size(); ++j) {
                                 const int pi = j < ce.callArgParams.size() ? ce.callArgParams[j] : -1;
@@ -486,7 +487,7 @@ namespace rp::cli {
                                 if (!cfn.params[(size_t)pi].paramFuncValue || cfn.params[(size_t)pi].output) continue;
                                 const Expr& ae = cpf.exprs[(size_t)ce.args[j]];
                                 std::pair<int, int> fc9;
-                                if (!inlineFuncConstOf(ae, fc9)) return false;
+                                if (!em_.inlineFuncConstOf(ae, fc9)) return false;
                             }
                         } else {
                             // 候选站点：被调者经宿主函数值形参穿透（3.12 多候选）——宿主全部
@@ -494,10 +495,10 @@ namespace rp::cli {
                             // 变量槽形态（viaFuncVar*）无帧可绑，保守拒绝。
                             const int enc = cs.viaFuncParamFunc;
                             const int pidx = cs.viaFuncParamIdx;
-                            if (enc < 0 || enc >= (int)pf->functions.size() || pidx < 0 ||
-                                pidx >= (int)pf->functions[(size_t)enc].params.size() ||
-                                !pf->functions[(size_t)enc].params[(size_t)pidx].paramFuncValue ||
-                                pf->functions[(size_t)enc].params[(size_t)pidx].output)
+                            if (enc < 0 || enc >= (int)em_.pf->functions.size() || pidx < 0 ||
+                                pidx >= (int)em_.pf->functions[(size_t)enc].params.size() ||
+                                !em_.pf->functions[(size_t)enc].params[(size_t)pidx].paramFuncValue ||
+                                em_.pf->functions[(size_t)enc].params[(size_t)pidx].output)
                                 return false;
                             if (visiting.count(enc)) return false;
                             visiting.insert(enc);

@@ -1,5 +1,6 @@
 #include "FlatPieces.h"
 #include "CodegenEmitter.h"
+#include "CallEmitter.h"
 #include "StoreEmitter.h"
 #include "CodegenKindsInternal.h"
 #include <cstdlib>
@@ -109,7 +110,7 @@ namespace rp::cli {
             // 函数值赋值（FuncAddrAnalyzer 定案）：常量化槽不写跳转地址；存储形态写 tag+地址
             if (st.funcValueFile >= 0) {
                 if (st.funcSlotConstFile >= 0) return noneVal();
-                return funcPtrConstT(st.funcValueFile, st.funcValueFunc).v;
+                return CallEmitter(*this).funcPtrConstT(st.funcValueFile, st.funcValueFunc).v;
             }
             switch (st.valueKind) {
                 case VarValueKind::Expr: {
@@ -117,9 +118,9 @@ namespace rp::cli {
                         const Expr& re = pf->exprs[(size_t)st.exprIndex];
                         if (re.funcValue) {
                             if (st.funcSlotConstFile >= 0) return noneVal();
-                            if (re.funcRefFile >= 0) return funcPtrConstT(re.funcRefFile, re.funcRefFunc).v;
+                            if (re.funcRefFile >= 0) return CallEmitter(*this).funcPtrConstT(re.funcRefFile, re.funcRefFunc).v;
                             if (re.funcSlotStored) return emitValue(st.exprIndex);
-                            return funcPtrConstT(re.funcSlotConstFile, re.funcSlotConstFunc).v;
+                            return CallEmitter(*this).funcPtrConstT(re.funcSlotConstFile, re.funcSlotConstFunc).v;
                         }
                     }
                     return st.exprIndex >= 0 ? emitValue(st.exprIndex) : std::string(noneVal());

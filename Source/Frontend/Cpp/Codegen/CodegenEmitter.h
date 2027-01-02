@@ -350,38 +350,9 @@ namespace rp::cli {
             std::string emitValue(int idx);
             std::string emitBinary(const Expr& e);
             std::string emitCompare(const Expr& e);
-            std::string addrOfArg(int idx);
-            std::string emitForeignDefault(int targetFile, int exprIdx);
             // ---- 调用原生层：单类型签名走原生参数/输出传递，其余回退动态 ABI ----
-            TVal emitForeignDefaultT(int targetFile, int exprIdx);
-            TVal emitCallT(const Expr& e, int eidx, std::vector<std::string>* outPtrs);
-            bool tryEmitInlineCall(const Expr& e, int eidx);
-            bool tryEmitInlineCallFor(const Expr& e, int eidx, const CallSite& cs);
-            bool inlineEligible(int fi);
-            bool callSitesAllInlineFoldable(int fi);
-            TVal emitDirectUserCall(const Expr& e, int eidx, std::vector<std::string>* outPtrs, const CallSite& cs);
-            bool tryEmitTcoRestart(const Expr& e, int eidx);
-            void emitTcoRestart(const FunctionDecl& fn, long long sigKey, const std::vector<TVal>& paramArgT);
-            TVal emitConversionCallT(const Expr& e, const std::string& canon);
-            TVal emitBuiltinCallT(const Expr& e, const std::string& last);
-            TVal emitBuiltinTypeT(const Expr& e, const std::vector<TVal>& av, int ai0);
-            TVal emitBuiltinLenT(const Expr& e, const std::vector<TVal>& av, int ai0);
-            TVal emitBuiltinOrdT(const Expr& e, const std::vector<TVal>& av, int ai0);
-            TVal emitBuiltinFromBaseT(const Expr& e, const std::vector<TVal>& av, int ai0);
-            TVal emitBuiltinToBaseT(const Expr& e, const std::vector<TVal>& av, int ai0);
-            TVal emitBuiltinRandomT(const Expr& e, const std::vector<TVal>& av, int ai0);
-            TVal emitBuiltinGetAddressT(const Expr& e, const std::vector<TVal>& av, int ai0);
-            TVal emitUserCallT(const Expr& e, int eidx, std::vector<std::string>* outPtrs);
-            TVal emitViaFuncStoredCall(const Expr& e, const CallSite& cs, std::vector<std::string>* outPtrs);
             // 函数值实参求值（FuncAddrAnalyzer 定案后）：目标参数常量化时不传地址（零值）；
             // 存储形态时构造 tag+跳转地址（直指函数用其地址，来源槽存储形态读格、常量形态用其目标）。
-            TVal funcArgValueT(const Expr& ae, const FuncParam& pm);
-            TVal funcPtrConstT(int targetFile, int targetFunc);
-            std::string resolveUserOutPtr(int aidx, const CellInfo& oi, bool nativeAbi);
-            void bindUserCallArgs(const Expr& e, const FunctionDecl& fn, const CallSite* cs, long long sigKey, bool nativeAbi, std::vector<TVal>& paramArgT, std::vector<int>& argExprOfParam, std::vector<char>& hasArgT, std::vector<std::string>& paramPtr, std::vector<char>& argUsed);
-            std::string buildUserCallSig(const Expr& e, const FunctionDecl& fn, long long sigKey, bool nativeAbi, const std::vector<TVal>& paramArgT, const std::vector<int>& argExprOfParam, const std::vector<std::string>& paramPtr);
-            TVal finishUserCall(const Expr& e, const FunctionDecl& fn, long long sigKey, bool nativeAbi, const std::vector<std::string>& paramPtr, std::vector<std::string>* outPtrs);
-            std::string emitCall(const Expr& e, int eidx, std::vector<std::string>* outPtrs);
             void emitVarStmtByIndex(int vi);
             std::string varStmtValue(const VarStmt& st);
             void storeVarInit(const VarStmt& st, int vi, const std::string& ptr);
