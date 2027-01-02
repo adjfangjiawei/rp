@@ -438,7 +438,8 @@ namespace rp::cli {
 
         void emitModuleTopInit(Emitter& em, const rp::modules::System& system, const ParsedFile& pf,
                                const std::vector<char>& coveredStmt,
-                               const std::unordered_set<int>& coveredVars, const std::unordered_set<int>& coveredCalls) {
+                               const std::unordered_set<int>& coveredVars, const std::unordered_set<int>& coveredCalls,
+                               bool intoMain) {
                 const std::string initSym = "rpInit$" + escapeSymbol(pf.stem) + "$h" + pathTag(pf.path);
                 const auto keyOf = [&](int blockId) {
                     const auto it = pf.blockPrios.find(blockId);
@@ -472,9 +473,13 @@ namespace rp::cli {
                     if (a.col != b.col) return a.col < b.col;
                     return a.seq < b.seq;
                 });
-                em.ir += "define internal void @";
-                em.ir += initSym;
-                em.ir += "() {\nentry:\n";
+                if (intoMain) {
+                    em.ir += "define i32 @main() {\nentry:\n";  // 可执行入口模块：顶层初始化直接进 @main，免 @llvm.global_ctors 间接调用（.so/.o/依赖模块仍走 rpInit+ctors）
+                } else {
+                    em.ir += "define internal void @";
+                    em.ir += initSym;
+                    em.ir += "() {\nentry:\n";
+                }
                 beginFunc(em, -1, nullptr);
                 em.inTopInit = true;
                 for (size_t evi = 0; evi < events.size(); ++evi) {
@@ -506,12 +511,64 @@ namespace rp::cli {
                 if (em.ir.find("@.rp.outbuf") != std::string::npos)
                     em.ir += "  call void @rp.rt.outflush()\n";  // 程序退出前写出全缓冲尾批（全缓冲架构的收尾刷新点）；全程无输出（缓冲未被引用）时尾刷为死路径，编译期判定跳过
                 em.finishScr();
-                em.ir += "  ret void\n}\n";
-                em.ir += "@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @";
-                em.ir += initSym;
-                em.ir += ", ptr null }]\n";
+                if (intoMain) {
+                    em.ir += "  ret i32 0\n}\n";  // @main 收尾：上方 flushOutPending(true)+尾刷已落位，直返 0
+                } else {
+                    em.ir += "  ret void\n}\n";
+                    em.ir += "@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @";
+                    em.ir += initSym;
+                    em.ir += ", ptr null }]\n";
+                }
         }
 
+
+        // 按需符号收集裁剪：删除当前模块全文未被引用的运行时声明行——外部函数 declare、
+        // %rp.Str/%rp.Bytes 类型声明、@.rp.s.* 内置常量。引用按符号名全文出现次数判定
+        // （声明行自身恰出现 1 次；名字后紧跟字母/数字不算同名引用：@write 不被 @writev
+        // 误留存、@.rp.s.tn.int 与 .intcore 互不干扰）。未引用声明本不产代码，裁剪只省
+        // 前端文本与 LLVM 解析节点；泛误留存无害。连跑两轮剥净 declare 牵连的类型声明。
+        std::string pruneUnreferencedRtSyms(const std::string& text) {
+            std::vector<std::string> lines;
+            for (size_t b = 0; b < text.size();) {
+                const size_t e = text.find('\n', b);
+                if (e == std::string::npos) { lines.push_back(text.substr(b)); break; }
+                lines.push_back(text.substr(b, e - b));
+                b = e + 1;
+            }
+            const auto identChar = [](char c) {
+                return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+            };
+            std::unordered_map<std::string, long long> memo;
+            const auto refCount = [&](const std::string& sym) {
+                const auto it = memo.find(sym);
+                if (it != memo.end()) return it->second;
+                long long n = 0;
+                for (size_t p = text.find(sym); p != std::string::npos; p = text.find(sym, p + 1)) {
+                    const size_t after = p + sym.size();
+                    if (after >= text.size() || !identChar(text[after])) ++n;
+                }
+                memo[sym] = n;
+                return n;
+            };
+            std::string out;
+            for (const std::string& ln : lines) {
+                std::string sym;
+                if (ln.rfind("declare ", 0) == 0) {
+                    const size_t at = ln.find('@');
+                    const size_t lp = at == std::string::npos ? at : ln.find('(', at);
+                    if (at != std::string::npos && lp != std::string::npos && lp > at) sym = ln.substr(at, lp - at);
+                } else if (ln.rfind("%rp.Str = type", 0) == 0) sym = "%rp.Str";
+                else if (ln.rfind("%rp.Bytes = type", 0) == 0) sym = "%rp.Bytes";
+                else if (ln.rfind("@.rp.s.", 0) == 0) {
+                    const size_t eq = ln.find(" =");
+                    if (eq != std::string::npos) sym = ln.substr(0, eq);
+                }
+                if (!sym.empty() && refCount(sym) <= 1) continue;  // 仅声明处出现：无引用，裁剪
+                out += ln;
+                out += '\n';
+            }
+            return out;
+        }
 
     }  // namespace detail
     using namespace detail;
@@ -562,8 +619,9 @@ namespace rp::cli {
             if (enc >= 0 && enc < (int)pf.functions.size()) varsByFunc[(size_t)enc].push_back(vi);
         }
         emitModuleFunctions(em, system, pf, callsByFunc, varsByFunc, coveredVars, coveredCalls);
+        const bool topIntoMain = isEntry && forExecutable && (hasTopCall || hasTopVar || hasTopStmt);
         if (hasTopCall || hasTopVar || hasTopStmt)
-            emitModuleTopInit(em, system, pf, coveredStmt, coveredVars, coveredCalls);
+            emitModuleTopInit(em, system, pf, coveredStmt, coveredVars, coveredCalls, topIntoMain);
 
         std::string ir = "; rp module\n";
         ir += "%rp.Str = type { ptr }\n";
@@ -572,9 +630,10 @@ namespace rp::cli {
         ir += livePending;
         ir += em.ir;
         ir += runtimeDeclsText(livePending + em.ir);  // 用户侧文本供运行时分片引用可达性裁剪（无引用慢路径不发射定义）
-        if (isEntry && (forExecutable || hasTopCall)) {
+        if (isEntry && (forExecutable || hasTopCall) && !topIntoMain) {
             ir += "define i32 @main() {\nentry:\n  ret i32 0\n}\n";
         }
+        ir = pruneUnreferencedRtSyms(pruneUnreferencedRtSyms(ir));  // 按需裁剪：模块只带真正引用的运行时声明面
         dumpVerify(ir);
         return ir;
     }

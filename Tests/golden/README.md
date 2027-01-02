@@ -7,18 +7,24 @@
 ## literal_prints
 
 - `literal_prints/lit.rp`：六条编译期已知打印的最小例子（输出 22B）。
-- `literal_prints/lit.golden.ll`：金标准 IR（63 行）。其形态即封板基准：
-  已知文本编译期合并为单个池常量、rpInit 收尾一次内联 syscall 直写
-  （`={rax},0,{rdi},{rsi},{rdx},~{rcx},~{r11},~{memory}`）、池串
-  `private unnamed_addr constant` 入 `.rodata`；零缓冲 store、零游标写、零 memcpy。
+- `literal_prints/lit.golden.ll`：金标准 IR。其形态即封板基准：
+  已知文本编译期合并为单个池常量（`private unnamed_addr constant`，入 `.rodata`）；
+  可执行入口模块的顶层初始化直接内联进 `@main`（无独立 `rpInit`、无
+  `@llvm.global_ctors`）；未被引用的运行时声明面（外部 `declare`、`%rp.Str`/
+  `%rp.Bytes` 类型、`.rp.s.*` 内置常量）经按需收集裁剪后不进 IR——本例裁剪后
+  全模块仅剩池常量与 `@main` 函数体，输出为一条内联 syscall
+  （`={rax},0,{rdi},{rsi},{rdx},~{rcx},~{r11},~{memory}`）后 `ret i32 0`。
 - `literal_prints/check.sh`：校验脚本（CI 的 `test` workflow 在构建后调用）。
   以**可执行模式** `-O0` 编译并 `--emit-ir`，归一化后逐行 diff。
+  （`.o`/`.so` 模式 `forExecutable=false`：顶层初始化走 `rpInit`+`global_ctors`、
+  已知打印走旧缓冲路径，非封板形态，故必须可执行模式。）
 
-## 归一化口径（仅一处）
+## 归一化口径（仅一处，防御性保留）
 
 `@rpInit$lit$h<hex>` 的 `$h<hex>` 是源码路径哈希，checkout 路径不同必然不同，
-比对时统一替换为 `$h<PATHHASH>`。其余符号（含池串内容哈希）不归一化——
-文本或形态变动应触发漂移告警。
+比对时统一替换为 `$h<PATHHASH>`。本例改为 main 内联后已无路径哈希符号，
+归一化实际为恒等，但保留以防将来形态回引。其余符号（含池串内容哈希）
+不归一化——文本或形态变动应触发漂移告警。
 
 ## 更新金标准（故意变更时）
 
