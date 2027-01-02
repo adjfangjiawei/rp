@@ -69,11 +69,25 @@
 - `random_pair_prints/check.sh`：校验脚本（口径同 ex2_prints；运行测试按上行预期
   形态校验两行随机数与空格行，不把随机值当作固定字节比对）。
 
+## signed_head_prints
+
+- `signed_head_prints/head.rp`：`a=random(200)-100` 后打印 `val=`、有符号窄界变量与 `end`
+  ——覆盖文本+有符号项头部合并（文本常数、负号与数字包在寄存器内拼接，一次 i64 加一次
+  i16 非重叠写入，替代三处重叠存储）。
+- `signed_head_prints/head.golden.ll`：金标准 IR（80 行）。其形态即封板基准：裸 `_start`
+  入口、32B 栈缓冲，头部为 `43980185974 | sign*49478023249920 | withNl<<((5+sign)*8)`
+  的 `store i64` 加偏移 8 的 `store i16` 尾，无文本常数直存、无负号单字节存、无数字包
+  直存，整段一次内联 syscall 写出并 `sys_exit(60)`。
+- `signed_head_prints/head.expected`：运行测试的预期输出形态（首行 `val=`，第二行
+  `-100..99`，第三行 `end`）。
+- `signed_head_prints/check.sh`：校验脚本（口径同 random_prints；运行测试按预期形态校验
+  有符号行，不把随机值当作固定字节比对）。
+
 ## 本地校验（推送门）
 
 远端 CI 已关停（Actions 额度有限，push 不再触发任何 workflow），每次推送前必须自动校验：
 
-- `Tests/local_check.sh`：直接用现成 rpc（`Build/bin/rpc`/`build/bin/rpc`，或 `RPC=` 指定）跑四份封板 `check.sh`：逐行比对生成 IR 与金标准，并把每份封板例子完整链接运行、核对预期输出；任一漂移/不符即非零退出（不构建 rpc 本身，不测 golden 之外的程序）。
+- `Tests/local_check.sh`：直接用现成 rpc（`Build/bin/rpc`/`build/bin/rpc`，或 `RPC=` 指定）跑五份封板 `check.sh`：逐行比对生成 IR 与金标准，并把每份封板例子完整链接运行、核对预期输出；任一漂移/不符即非零退出（不构建 rpc 本身，不测 golden 之外的程序）。
 - 启用推送钩子（每克隆一次）：`git config core.hooksPath .githooks`，之后每次 `git push` 自动执行上述校验，失败拒绝推送。
 - 构建由开发者自行控制：先把 rpc 构建好再校验，本地校验不负责编译编译器（默认构建曾导致头文件变动/中断残留近乎整体重编，去除）；找不到现成 rpc 时脚本以 exit 2 中止并提示先构建。
 

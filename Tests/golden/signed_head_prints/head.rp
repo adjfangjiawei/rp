@@ -1,0 +1,7 @@
+a = random(200) - 100
+
+print "val="
+
+print a
+
+print "end"
