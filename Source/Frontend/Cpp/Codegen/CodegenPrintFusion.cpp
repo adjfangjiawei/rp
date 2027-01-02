@@ -270,12 +270,33 @@ namespace rp::cli {
                     // 25B 之和不超 worstLen<=cap(fmt 实写至多 24B=登记 24B); 静态模式由准入最坏长 +
                     // entryStaticVal<=65536 证明; 动态模式由全段总量链(本项按最坏 25B 计) +8B 守卫证明。
                     // pos 自此运行期化, 后随文本以 SSA 偏移送货(同缩放项口径, slackAfter 按最坏前缀计仍安全)。
+                    // 换行+后随文本合并: 下一项为文本项且 '\n'+其字节(含尾换行)总长<=8 时拼成单字立即数
+                    // 一次 i64 落盘(省单独换行存储与文本段存储); 容量复核同其它定宽存储口径——栈/静态
+                    // 以 worstSoFar+worstDigits+8<=cap 复核物理尾界, 动态基址未知由全段总量链 +8B 守卫覆盖过冲。
                     const std::string lenF = em_.fresh();
                     em_.line(lenF + " = call i64 @rp.rt.fmt_f64(double " + it.floatVal + ", ptr " + gepAtF(pos) + ")");
                     const std::string nlPosF = addPos(pos, lenF);
-                    em_.line("store i8 10, ptr " + gepAtF(nlPosF));
-                    pos = addPos(nlPosF, "1");
-                    worstSoFar += it.worstDigits + 1;
+                    bool mergedNext = false;
+                    if (ii + 1 < items.size() && items[ii + 1].isText) {
+                        const std::string& nbF = items[ii + 1].bytes;
+                        const long long mergedLen = 1 + (long long)nbF.size();
+                        const long long capNowF = useStack ? stackCapVal : (entryStaticVal >= 0 ? 65536 - entryStaticVal : 0);
+                        if (mergedLen <= 8 && (capNowF == 0 || worstSoFar + it.worstDigits + 8 <= capNowF)) {
+                            unsigned long long packF = 10ULL;
+                            for (size_t bi = 0; bi < nbF.size(); ++bi)
+                                packF |= (unsigned long long)(unsigned char)nbF[bi] << (8 * (bi + 1));
+                            em_.line("store i64 " + i64ToString(packF) + ", ptr " + gepAtF(nlPosF) + ", align 1");
+                            pos = addPos(nlPosF, std::to_string(mergedLen));
+                            worstSoFar += it.worstDigits + mergedLen;
+                            ++ii;  // 后随文本已并入本段
+                            mergedNext = true;
+                        }
+                    }
+                    if (!mergedNext) {
+                        em_.line("store i8 10, ptr " + gepAtF(nlPosF));
+                        pos = addPos(nlPosF, "1");
+                        worstSoFar += it.worstDigits + 1;
+                    }
                 } else if (it.isSigned) {
                     // 有符号小整数送货：负号字节先落位、数字包按 isNeg 偏移直存覆盖之（正数时偏移 0 正好覆写负号位）。
                     // 容量证明：动态模式由全段总量链（含本项 len+sign+1）+8B 守卫覆盖定宽存储过冲；静态/栈模式由
