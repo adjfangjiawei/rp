@@ -135,6 +135,8 @@ namespace rp::cli {
             bool isSigned = false;                    // 有符号小整数项：signVal 为 isNeg 的 zext 表达式（运行期 0/1）
             bool isBool = false;                      // 动态 bool 项：word/lenNum 为 select 打包立即数与长度（worstDigits=5）
             std::string signVal;                    // 负号位移（送货期偏移）；worstDigits 为绝对值位数（不含负号）
+            bool isScaledFloat = false;             // 缩放浮点项：word/lenNum 为整数部数字包，sufWord/sufLen 为小数后缀（含换行）select 包
+            std::string sufWord, sufLen; long long sufMax = 0;  // 后缀最长字节数（容量核算；worstDigits 已含之）
         };
         struct FusionMirror { int kind = 3; std::string bytes; };  // 1=字符串文本 2=整数字面量文本（均含尾换行）
         using FusionMirrorMap = std::unordered_map<std::string, FusionMirror>;

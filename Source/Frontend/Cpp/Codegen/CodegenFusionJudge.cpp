@@ -26,7 +26,7 @@ namespace rp::cli {
             // 预演 overlay 至 begin 处再正式判定；回溯途中遇任何非简单前步即止。
             if (begin < 0) return 0;
             KindsEmitter(em_).computeKinds();
-            struct FusionOv { int kind = 3; long long bound = 0; std::string bytes; long long lo = 0; };  // 0=小整数界 1=字符串文本 2=整数字面量文本 3=未知 4=有符号小整数界（bound=absBound）5=动态bool；lo=kind0 区间下界（双寄存器精确位数档）
+            struct FusionOv { int kind = 3; long long bound = 0; std::string bytes; long long lo = 0; long long exp2 = 0; };  // 0=小整数界 1=字符串文本 2=整数字面量文本 3=未知 4=有符号小整数界（bound=absBound）5=动态bool 6=缩放浮点（bound=源区间上界+1，exp2 缩放指数）；lo=kind0 区间下界（双寄存器精确位数档）/kind6 源区间下界
             std::unordered_map<std::string, FusionOv> overlay;
             // 区间求值（有符号窄界 overlay 用）：整数字面量/random 界/overlay 名/加减乘/取负，界域 |v|<=100000000；
             // 任一环节越界或不可解即未知（保守拒绝，与 rhsOv 既有准入叠加、不放松）
@@ -83,6 +83,51 @@ namespace rp::cli {
                 }
                 return false;
             };
+            const std::function<bool(int, int, long long&, long long&, long long&)> evalScaled =
+                [&](int ei, int depth, long long& lo, long long& hi, long long& exp2) -> bool {
+                // 缩放浮点语法求值（与 TVal fint 事实传播同口径）：float-64(整数表达式) 建档、乘除 2 的幂字面量移指。
+                if (ei < 0 || ei >= (int)em_.pf->exprs.size() || depth > 32) return false;
+                const Expr& e = em_.pf->exprs[(size_t)ei];
+                if (e.kind == ExprKind::Call && !e.parts.empty() && e.parts.back() == "float-64" && e.args.size() == 1 &&
+                    e.args[0] >= 0 && e.args[0] < (int)em_.pf->exprs.size()) {
+                    if (!evalIv(e.args[0], depth + 1, lo, hi)) return false;
+                    exp2 = 0;
+                    return true;
+                }
+                if (e.kind == ExprKind::Name) {
+                    const std::string p2 = ValueEmitter(em_).addrOfName(e);
+                    if (!p2.empty() && p2[0] == '@') {
+                        const auto it = overlay.find(em_.stripCopySuffix(p2.substr(1)));
+                        if (it != overlay.end() && it->second.kind == 6) {
+                            lo = it->second.lo; hi = it->second.bound - 1; exp2 = it->second.exp2;
+                            return true;
+                        }
+                    }
+                    return false;
+                }
+                if (e.kind == ExprKind::Binary && ((BinOp)e.op == BinOp::Mul || (BinOp)e.op == BinOp::DivReal)) {
+                    const auto pow2Lit = [&](int xi, long long& pe) -> bool {
+                        if (xi < 0 || xi >= (int)em_.pf->exprs.size()) return false;
+                        const Expr& xe = em_.pf->exprs[(size_t)xi];
+                        if (xe.kind != ExprKind::Literal || xe.basicKind != BasicKind::Float) return false;
+                        const double dv = xe.floatValue;
+                        if (!std::isfinite(dv) || dv <= 0) return false;
+                        int fe = 0;
+                        if (std::frexp(dv, &fe) != 0.5) return false;
+                        pe = fe - 1;
+                        return pe >= -30 && pe <= 30;
+                    };
+                    long long pe = 0;
+                    if ((BinOp)e.op == BinOp::Mul) {
+                        if (evalScaled(e.a, depth + 1, lo, hi, exp2) && pow2Lit(e.b, pe)) { exp2 += pe; return true; }
+                        if (evalScaled(e.b, depth + 1, lo, hi, exp2) && pow2Lit(e.a, pe)) { exp2 += pe; return true; }
+                        return false;
+                    }
+                    if (evalScaled(e.a, depth + 1, lo, hi, exp2) && pow2Lit(e.b, pe)) { exp2 -= pe; return true; }
+                    return false;
+                }
+                return false;
+            };
             const auto rhsOv = [&](int ei) -> FusionOv {
                 FusionOv bad;
                 if (ei < 0 || ei >= (int)em_.pf->exprs.size()) return bad;
@@ -118,6 +163,16 @@ namespace rp::cli {
                         if (ab >= 1) return {4, ab, ""};
                     }
                 }
+                if (re.kind == ExprKind::Literal && re.basicKind == BasicKind::Float) {
+                    // 浮点字面量文本（formatDoubleDisplay 编译期显示口径，与 print-typed 立即数支同）
+                    return {7, 0, formatDoubleDisplay(re.floatValue) + "\n"};
+                }
+                {   // 缩放浮点（kind6：bound=源区间上界+1，lo=源区间下界，exp2 缩放指数）
+                    long long slo = 0, shi = 0, sexp = 0;
+                    if (em_.singleTypeOf(ei) == "float-64" && evalScaled(ei, 0, slo, shi, sexp) &&
+                        fintFactUsable(slo, shi, sexp) && fintQBound(shi, sexp) <= 100000000)
+                        return {6, shi + 1, "", slo, sexp};
+                }
                 return bad;
             };
             // 简单赋值语句 -> (目标键, overlay 值) 解析（理解不了返回 false）
@@ -145,6 +200,8 @@ namespace rp::cli {
                             ov = {1, 0, vs.textValue + "\n"};
                         else if (vs.valueKind == VarValueKind::BasicLit && vs.basicKind == BasicKind::Int)
                             ov = {2, 0, vs.intText + "\n"};
+                        else if (vs.valueKind == VarValueKind::BasicLit && vs.basicKind == BasicKind::Float)
+                            ov = {7, 0, formatDoubleDisplay(vs.floatValue) + "\n"};
                         else if (vs.valueKind == VarValueKind::Expr)
                             ov = rhsOv(vs.exprIndex);
                         return true;
@@ -165,6 +222,8 @@ namespace rp::cli {
                     ov = {1, 0, vs.textValue + "\n"};
                 else if (vs.valueKind == VarValueKind::BasicLit && vs.basicKind == BasicKind::Int)
                     ov = {2, 0, vs.intText + "\n"};
+                else if (vs.valueKind == VarValueKind::BasicLit && vs.basicKind == BasicKind::Float)
+                    ov = {7, 0, formatDoubleDisplay(vs.floatValue) + "\n"};
                 else if (vs.valueKind == VarValueKind::Expr)
                     ov = rhsOv(vs.exprIndex);
                 return true;
@@ -229,6 +288,10 @@ namespace rp::cli {
                     em_.singleTypeOf(s.expr) == "string") {
                     isText = true;
                     add = (long long)pe.textValue.size() + 1;
+                } else if (pe.kind == ExprKind::Literal && pe.basicKind == BasicKind::Float &&
+                           em_.singleTypeOf(s.expr) == "float-64") {
+                    isText = true;
+                    add = (long long)formatDoubleDisplay(pe.floatValue).size() + 1;  // 浮点字面量文本（与 print-typed 立即数支同口径）
                 } else if (pe.kind == ExprKind::Name) {
                     TVal ovp;
                     if (em_.inlineParamOf(pe, ovp)) break;
@@ -252,6 +315,13 @@ namespace rp::cli {
                             if (em_.singleTypeOf(s.expr) != "string") break;
                             isText = true;
                             add = (long long)ov.bytes.size();
+                        } else if (ov.kind == 7) {
+                            if (em_.singleTypeOf(s.expr) != "float-64") break;
+                            isText = true;
+                            add = (long long)ov.bytes.size();  // 浮点字面量文本（字节已含尾换行）
+                        } else if (ov.kind == 6) {
+                            if (em_.singleTypeOf(s.expr) != "float-64") break;
+                            add = tierDigitsOfBound(fintQBound(ov.bound - 1, ov.exp2)) + fintSufMax(ov.exp2);  // 缩放浮点：整数部位数档+小数后缀（见分类同口径）
                         } else {  // kind==2：转发整数字面量，打印字节即字面量文本+换行
                             if (parseTypeName(em_.singleTypeOf(s.expr)).kind != TKind::Int) break;
                             isText = true;
@@ -277,10 +347,18 @@ namespace rp::cli {
                                    (fv.ty == "i32" || fv.ty == "i64") && !fv.v.empty() && fv.v[0] == '%' &&
                                    fv.absBound >= 1 && fv.absBound <= 99999999) {
                             add = tierDigitsOfBound(fv.absBound + 1) + 2;  // 有符号窄界：绝对值位数档 + 负号 + 换行
+                        } else if (em_.singleTypeOf(s.expr) == "float-64" && fv.ty == "double" &&
+                                   !fv.v.empty() && fv.v[0] != '%') {
+                            isText = true;
+                            add = (long long)formatDoubleDisplay(std::strtod(fv.v.c_str(), nullptr)).size() + 1;  // 转发浮点字面量（%.17g 往返精确）
                         } else if (em_.singleTypeOf(s.expr) == "string" && fv.ty == "%rp.Str" &&
                                    fv.litTextKnown && fv.lenVal == std::to_string(fv.litText.size())) {
                             isText = true;
                             add = (long long)fv.litText.size() + 1;
+                        } else if (em_.singleTypeOf(s.expr) == "float-64" && fv.ty == "double" && fv.fintKnown &&
+                                   fintFactUsable(fv.fintLo, fv.fintHi, fv.fintExp2) &&
+                                   fintQBound(fv.fintHi, fv.fintExp2) <= 100000000) {
+                            add = tierDigitsOfBound(fintQBound(fv.fintHi, fv.fintExp2)) + fintSufMax(fv.fintExp2);  // 缩放浮点转发
                         } else break;
                     }
                 } else if (pe.kind == ExprKind::Call && !pe.parts.empty() && pe.parts.back() == "random" &&
@@ -291,6 +369,16 @@ namespace rp::cli {
                     if (ae.kind != ExprKind::Literal || ae.basicKind != BasicKind::Int ||
                         !em_.constIntOf(pe.args[0], bv) || bv < 1 || bv > 100000000) break;
                     add = tierDigitsOfBound(bv) + 1;
+                } else if (pe.kind == ExprKind::Call && pe.parts.size() == 1 && pe.parts[0] == "type" &&
+                           pe.args.size() == 1 && pe.args[0] >= 0 && pe.args[0] < (int)em_.pf->exprs.size()) {
+                    // type(纯读点) 静态类型名折叠为文本项（与 emitBuiltinTypeT 同口径；实参限名/字面量无副作用形态，其余不合保原路）
+                    const Expr& tae = em_.pf->exprs[(size_t)pe.args[0]];
+                    std::string tn;
+                    if (tae.kind == ExprKind::Name && tae.bindModule) tn = "module";
+                    else if (tae.typeSet.size() == 1 && (tae.kind == ExprKind::Name || tae.kind == ExprKind::Literal)) tn = tae.typeSet[0];
+                    if (tn.empty()) break;
+                    isText = true;
+                    add = (long long)tn.size() + 1;
                 } else break;
                 worst += add;
                 if (worst > 65536) break;
@@ -308,6 +396,7 @@ namespace rp::cli {
             const Expr& re = em_.pf->exprs[(size_t)ei];
             if (re.kind == ExprKind::Literal && re.basicKind == BasicKind::String) return {1, re.textValue + "\n"};
             if (re.kind == ExprKind::Literal && re.basicKind == BasicKind::Int) return {2, re.intText + "\n"};
+            if (re.kind == ExprKind::Literal && re.basicKind == BasicKind::Float) return {7, formatDoubleDisplay(re.floatValue) + "\n"};  // 浮点字面量文本镜像
             if (em_.singleTypeOf(ei) == "bool") return {5, ""};  // 动态 bool 镜像（分类期按值 select 打包）
             if (re.kind == ExprKind::Name) {
                 const std::string p2 = ValueEmitter(em_).addrOfName(re);
@@ -344,6 +433,8 @@ namespace rp::cli {
                         mv = {1, vs.textValue + "\n"};
                     else if (vs.valueKind == VarValueKind::BasicLit && vs.basicKind == BasicKind::Int)
                         mv = {2, vs.intText + "\n"};
+                    else if (vs.valueKind == VarValueKind::BasicLit && vs.basicKind == BasicKind::Float)
+                        mv = {7, formatDoubleDisplay(vs.floatValue) + "\n"};
                     else if (vs.valueKind == VarValueKind::Expr)
                         mv = fusionMirrorRhs(mirror, vs.exprIndex);
                     understood = true;
@@ -363,6 +454,8 @@ namespace rp::cli {
                 mv = {1, vs.textValue + "\n"};
             else if (vs.valueKind == VarValueKind::BasicLit && vs.basicKind == BasicKind::Int)
                 mv = {2, vs.intText + "\n"};
+            else if (vs.valueKind == VarValueKind::BasicLit && vs.basicKind == BasicKind::Float)
+                mv = {7, formatDoubleDisplay(vs.floatValue) + "\n"};
             else if (vs.valueKind == VarValueKind::Expr)
                 mv = fusionMirrorRhs(mirror, vs.exprIndex);
             if (mv.kind == 3) mirror.erase(dstKey); else mirror[dstKey] = mv;
@@ -384,6 +477,9 @@ namespace rp::cli {
             if (pe.kind == ExprKind::Literal && pe.basicKind == BasicKind::String) {
                 it.isText = true;
                 it.bytes = pe.textValue + "\n";
+            } else if (pe.kind == ExprKind::Literal && pe.basicKind == BasicKind::Float) {
+                it.isText = true;
+                it.bytes = formatDoubleDisplay(pe.floatValue) + "\n";  // 浮点字面量文本（与判定同口径）
             } else if (pe.kind == ExprKind::Name) {
                 const std::string ptr = ValueEmitter(em_).addrOfName(pe);
                 const std::string key = em_.stripCopySuffix(ptr.substr(1));
@@ -419,12 +515,26 @@ namespace rp::cli {
                         it.isSigned = true;
                         it.signVal = sgn;
                         classified = true;
+                    } else if (em_.singleTypeOf(s.expr) == "float-64" && fv.ty == "double" && fv.fintKnown &&
+                               fintFactUsable(fv.fintLo, fv.fintHi, fv.fintExp2) &&
+                               fintQBound(fv.fintHi, fv.fintExp2) <= 100000000) {
+                        computeScaledFloatPayload(fv.fintSrc, fv.fintSrcTy, fv.fintLo, fv.fintHi, fv.fintExp2,
+                                                  it.word, it.word2, it.lenNum, it.storeTy, it.sufWord, it.sufLen);
+                        it.isScaledFloat = true;
+                        it.sufMax = fintSufMax(fv.fintExp2);
+                        it.worstDigits = tierDigitsOfBound(fintQBound(fv.fintHi, fv.fintExp2)) + it.sufMax - 1;
+                        classified = true;
                     } else if (em_.singleTypeOf(s.expr) == "bool") {
                         // 动态 bool（转发 i1 优先、其余取格载荷值）：整行打包立即数 select（同独立路口径）
                         TVal bv = fit->second;
                         if (!(bv.ty == "i1" && !bv.v.empty() && bv.v[0] == '%'))
                             bv = ValueEmitter(em_).emitValueT(s.expr);
                         if (bv.ty == "i1" && !bv.v.empty()) { makeBoolItem(bv.v); classified = true; }
+                    } else if (em_.singleTypeOf(s.expr) == "float-64" && fv.ty == "double" &&
+                               !fv.v.empty() && fv.v[0] != '%') {
+                        it.isText = true;
+                        it.bytes = formatDoubleDisplay(std::strtod(fv.v.c_str(), nullptr)) + "\n";  // 转发浮点字面量（与判定同口径）
+                        classified = true;
                     } else if (fv.litTextKnown && fv.lenVal == std::to_string(fv.litText.size())) {
                         it.isText = true;
                         it.bytes = fv.litText + "\n";
@@ -448,7 +558,35 @@ namespace rp::cli {
                         }
                     }
                 }
+                if (!classified) {  // 转发未登记时按值再查（与判定 overlay 同口径，仍不合走下方崩溃桩）
+                    TVal tv = ValueEmitter(em_).emitValueT(s.expr);
+                    if (em_.singleTypeOf(s.expr) == "float-64" && tv.ty == "double" &&
+                        !tv.v.empty() && tv.v[0] != '%') {
+                        it.isText = true;
+                        it.bytes = formatDoubleDisplay(std::strtod(tv.v.c_str(), nullptr)) + "\n";  // 常量格浮点字面量值（%.17g 往返精确，与判定同口径）
+                        classified = true;
+                    } else if (em_.singleTypeOf(s.expr) == "float-64" && tv.ty == "double" && tv.fintKnown &&
+                        fintFactUsable(tv.fintLo, tv.fintHi, tv.fintExp2) &&
+                        fintQBound(tv.fintHi, tv.fintExp2) <= 100000000) {
+                        computeScaledFloatPayload(tv.fintSrc, tv.fintSrcTy, tv.fintLo, tv.fintHi, tv.fintExp2,
+                                                  it.word, it.word2, it.lenNum, it.storeTy, it.sufWord, it.sufLen);
+                        it.isScaledFloat = true;
+                        it.sufMax = fintSufMax(tv.fintExp2);
+                        it.worstDigits = tierDigitsOfBound(fintQBound(tv.fintHi, tv.fintExp2)) + it.sufMax - 1;
+                        classified = true;
+                    }
+                }
                 if (!classified) em_.dynGone<void>("slowpath-printfusion-classify");  // 分类与发射状态不符：崩溃桩禁静默降级
+            } else if (pe.kind == ExprKind::Call && pe.parts.size() == 1 && pe.parts[0] == "type" &&
+                       pe.args.size() == 1 && pe.args[0] >= 0 && pe.args[0] < (int)em_.pf->exprs.size()) {
+                // type(纯读点) 折叠为静态文本项（与判定同口径；与 emitBuiltinTypeT 同名同源）
+                const Expr& tae = em_.pf->exprs[(size_t)pe.args[0]];
+                std::string tn;
+                if (tae.kind == ExprKind::Name && tae.bindModule) tn = "module";
+                else if (tae.typeSet.size() == 1 && (tae.kind == ExprKind::Name || tae.kind == ExprKind::Literal)) tn = tae.typeSet[0];
+                if (tn.empty()) em_.dynGone<void>("slowpath-printfusion-classify");
+                it.isText = true;
+                it.bytes = tn + "\n";
             } else {  // random 字面量界直调：求值取界事实（与 emitPrintSingleInt 表达式路同口径）
                 TVal tv = ValueEmitter(em_).emitValueT(s.expr);
                 if (tv.ivKnown && tv.ivLo >= 0 && tv.modBound > 100000000 && tv.modBound <= 10000000000000000LL &&

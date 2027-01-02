@@ -65,15 +65,17 @@ namespace rp::cli {
                 // 最坏总长不超上限且本段在顶层入口函数——小缓冲 alloca 落位（finishScr 提升入口块），收尾整段直写
                 if (em_.outStackCap > 0 && entryStaticVal == 0 && em_.curEnc < 0 && em_.outPending.empty() && em_.outPendingUnknown.empty()) {
                     long long worstLen = 0;
-                    bool anyDual = false;
+                    bool anyDual = false, anyScaled = false;
                     for (const auto& it : items) {
                         worstLen += it.isText ? (long long)it.bytes.size() : (it.worstDigits + (it.isSigned ? 2 : 1));
                         if (!it.word2.empty()) anyDual = true;
+                        if (it.isScaledFloat) anyScaled = true;
                     }
                     if (worstLen <= em_.outStackCap) {
                         long long cap = (worstLen + 4 + 15) / 16 * 16;  // 最坏总长后至少留 4B 余量再上取 16；具体过冲仍由 slackAfter 与融合 totW 按本 cap 复核，不足即窄写/不融合
                         if (cap < 16) cap = 16;
                         if (anyDual && cap < worstLen + 6) cap += 16;  // 双寄存器第二字定宽 i64 至多 6B 过冲（D=9 时有效仅数字 1B+换行 1B）；上取 16 余量（最小 4B）不足 6B 才补一档，余量充足不放大（worstLen=34→cap 48，余 14B）
+                        if (anyScaled && cap < worstLen + 5) cap += 16;  // 缩放浮点后缀定宽 i64 至多过冲 5B（后缀实长>=3B）；余量不足才补一档
                         useStack = true;
                         stackCapVal = cap;
                         bufTy = "[" + std::to_string(cap) + " x i8]";
@@ -97,6 +99,8 @@ namespace rp::cli {
                         const std::string osum = em_.fresh();
                         em_.line(osum + " = add nsw i64 " + it.lenNum + ", " + it.signVal);
                         em_.line(one0 + " = add nsw i64 " + osum + ", 1");
+                    } else if (it.isScaledFloat) {
+                        em_.line(one0 + " = add nsw i64 " + it.lenNum + ", " + it.sufLen);  // 缩放浮点整行长 = 整数部位数 + 小数后缀长（含换行）
                     } else {
                         em_.line(one0 + " = add nsw i64 " + it.lenNum + ", 1");
                     }
@@ -226,6 +230,16 @@ namespace rp::cli {
                     em_.line("store i64 " + it.word + ", ptr " + gepAtF(pos) + ", align 1");
                     pos = addPos(pos, it.lenNum);
                     worstSoFar += 6;
+                } else if (it.isScaledFloat) {
+                    // 缩放浮点送货：整数部数字包按 storeTy 落盘，小数后缀 select 包在数字尾以定宽 i64 落盘
+                    // （过冲零字节落游标外由后续项覆盖；容量：动态模式全段总量链含本项整行长 +8B 守卫、
+                    // 栈模式 cap 余量>=5B 补档、静态模式准入最坏长 +8B 覆盖）。推进以数字包起点为基：lenNum+sufLen。
+                    const std::string tw = (it.storeTy == "i64") ? it.word : em_.fresh();
+                    if (tw != it.word) em_.line(tw + " = trunc i64 " + it.word + " to " + it.storeTy);
+                    em_.line("store " + it.storeTy + " " + tw + ", ptr " + gepAtF(pos) + ", align 1");
+                    em_.line("store i64 " + it.sufWord + ", ptr " + gepAtF(addPos(pos, it.lenNum)) + ", align 1");
+                    pos = addPos(addPos(pos, it.lenNum), it.sufLen);
+                    worstSoFar += it.worstDigits + 1;
                 } else if (it.isSigned) {
                     // 有符号小整数送货：负号字节先落位、数字包按 isNeg 偏移直存覆盖之（正数时偏移 0 正好覆写负号位）。
                     // 容量证明：动态模式由全段总量链（含本项 len+sign+1）+8B 守卫覆盖定宽存储过冲；静态/栈模式由
