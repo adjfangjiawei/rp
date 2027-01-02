@@ -348,6 +348,42 @@ namespace rp::cli {
 
         int EmitterCore::filePathsSize() const { return (int)sys->filePaths().size(); }
 
+
+        bool EmitterCore::isInt64TypeSet(int idx) const {
+            if (idx < 0 || idx >= (int)pf->exprs.size()) return false;
+            const std::vector<std::string>& ts = pf->exprs[(size_t)idx].typeSet;
+            return ts.size() == 1 && ts[0] == "int-64";
+        }
+
+        bool EmitterCore::isFloat64TypeSet(int idx) const {
+            if (idx < 0 || idx >= (int)pf->exprs.size()) return false;
+            const std::vector<std::string>& ts = pf->exprs[(size_t)idx].typeSet;
+            return ts.size() == 1 && ts[0] == "float-64";
+        }
+
+        bool EmitterCore::isStringTypeSet(int idx) const {
+            if (idx < 0 || idx >= (int)pf->exprs.size()) return false;
+            const std::vector<std::string>& ts = pf->exprs[(size_t)idx].typeSet;
+            return ts.size() == 1 && ts[0] == "string";
+        }
+
+        bool EmitterCore::isBytesTypeSet(int idx) const {
+            if (idx < 0 || idx >= (int)pf->exprs.size()) return false;
+            const std::vector<std::string>& ts = pf->exprs[(size_t)idx].typeSet;
+            return ts.size() == 1 && ts[0] == "bytes";
+        }
+
+        bool EmitterCore::isBoolTypeSet(int idx) const {
+            if (idx < 0 || idx >= (int)pf->exprs.size()) return false;
+            const std::vector<std::string>& ts = pf->exprs[(size_t)idx].typeSet;
+            return ts.size() == 1 && ts[0] == "bool";
+        }
+
+        std::string EmitterCore::singleTypeOf(int ix) const {
+            if (!pf || ix < 0 || ix >= (int)pf->exprs.size()) return "";
+            const std::vector<std::string>& ts = pf->exprs[(size_t)ix].typeSet;
+            return ts.size() == 1 ? normalizeTypeName(ts[0]) : std::string();
+        }
     }  // namespace detail
 }  // namespace rp::cli
 

@@ -631,5 +631,27 @@ namespace rp::cli {
                 em_.privInitByBase[base] = iptr;
             }
         }
+
+        CellInfo CallEmitter::sigInfoOf(const long long key, bool output, int pi) {
+            CellInfo info;
+            const auto it = em_.fnSigByKey.find(key);
+            if (it == em_.fnSigByKey.end()) return info;
+            const FnSig& s = it->second;
+            if (output) {
+                if (pi < 0 || pi >= (int)s.outKinds.size()) return info;
+                info.kind = s.outKinds[(size_t)pi]; info.typeName = s.outTypes[(size_t)pi]; info.shape = s.outShapes[(size_t)pi];
+            } else {
+                if (pi < 0 || pi >= (int)s.inKinds.size()) return info;
+                info.kind = s.inKinds[(size_t)pi]; info.typeName = s.inTypes[(size_t)pi]; info.shape = s.inShapes[(size_t)pi];
+                if (pi < (int)s.inInlineLens.size()) info.inlineLen = s.inInlineLens[(size_t)pi];
+                if (pi < (int)s.inInlineTerms.size() && s.inInlineTerms[(size_t)pi]) {
+                    info.inlineTerm = true;
+                    em_.termGone("termadd:scan-sigInfoOf-inlineTerm");
+                    info.nulTerm = false;
+                }
+                if (pi < (int)s.inTagAlts.size()) info.tagAlts = s.inTagAlts[(size_t)pi];
+            }
+            return info;
+        }
     }  // namespace detail
 }  // namespace rp::cli

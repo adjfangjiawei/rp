@@ -269,5 +269,37 @@ namespace rp::cli {
                 }
             }
 
+
+        bool EmitterKinds::sigIsNativeAbi(const long long key, const FunctionDecl& fn) {
+            // 存储形态目标（funcAddrStoredTarget）按其 FnSig 定型：逐点常量折叠后经直调进入，
+            // 统一值盒签名已删不再复活；折叠不了的间接调用在发射点落旧路径桩，与此处无关
+            if (fn.params.empty()) return false;
+            const auto it = fnSigByKey.find(key);
+            if (it == fnSigByKey.end()) return false;
+            const FnSig& s = it->second;
+            for (size_t pi = 0; pi < fn.params.size(); ++pi) {
+                // 常量化函数值参数不进签名（不落格、不传操作数），不参与原生 ABI 判定
+                if (!fn.params[pi].output && fn.params[pi].paramFuncValue && fn.params[pi].paramFuncConstFile >= 0) continue;
+                const CellKind k = fn.params[pi].output ? s.outKinds[pi] : s.inKinds[pi];
+                if (k == CellKind::Dyn) return false;
+            }
+            return true;
+        }
+
+        bool EmitterKinds::sigNativeAbiFor(const std::string& sym, const FunctionDecl& fn) {
+            // 同 sigIsNativeAbi：存储目标按 FnSig 定型（折叠直调），不复活值盒签名
+            if (fn.params.empty()) return false;
+            const auto it = fnSigBySym.find(sym);
+            if (it == fnSigBySym.end()) return false;
+            const FnSig& sg = it->second;
+            if (sg.inKinds.size() != fn.params.size()) return false;
+            for (size_t i = 0; i < fn.params.size(); ++i) {
+                // 常量化函数值参数不进签名（不落格、不传操作数），不参与原生 ABI 判定
+                if (!fn.params[i].output && fn.params[i].paramFuncValue && fn.params[i].paramFuncConstFile >= 0) continue;
+                const CellKind k = fn.params[i].output ? sg.outKinds[i] : sg.inKinds[i];
+                if (k == CellKind::Dyn) return false;
+            }
+            return true;
+        }
     }  // namespace detail
 }  // namespace rp::cli
