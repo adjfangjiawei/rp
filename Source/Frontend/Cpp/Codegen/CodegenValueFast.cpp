@@ -341,5 +341,25 @@ namespace rp::cli {
             }
             StoreEmitter(em_).storeToExpr(e.a, em_.dynGone<std::string>("packToDyn"));
         }
+
+        void ValueEmitter::decrefFreshStrOperand(const TVal& t, const std::string& p, const std::string& /*knd*/) {
+            if (t.isDyn()) {
+                if (!em_.freshStr.count(t.v)) return;
+                const std::string k = em_.dynGone<std::string>("dynField");
+                const std::string c1 = em_.fresh();
+                em_.line(c1 + " = icmp eq i64 " + k + ", 1");
+                const std::string Ldo = em_.freshLabel(), Ldone = em_.freshLabel();
+                em_.brIf(c1, Ldo, Ldone);
+                em_.block(Ldo);
+                StoreEmitter(em_).nativeStrDecrefPtrVal(p);
+                em_.br(Ldone);
+                em_.block(Ldone);
+                return;
+            }
+            // 原生新鲜值恒堆所有权（aux=1 或登记在册的 phi 结果 aux=-1）；空结果 ptr 为 null， 非 * 开头变量永远不能持有堆存储。
+            // 以 ptr 非空为准（kind=0 空串禁止恒减）
+            if (t.aux == 1 || (t.aux < 0 && em_.freshTypedStr.count(t.v)))
+                StoreEmitter(em_).nativeStrDecrefPtrValChecked(p);
+        }
     }  // namespace detail
 }  // namespace rp::cli

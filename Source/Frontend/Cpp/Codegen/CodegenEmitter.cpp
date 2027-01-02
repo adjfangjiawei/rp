@@ -431,6 +431,23 @@ namespace rp::cli {
                 pending += s;
             }
         }
+
+        bool EmitterCore::mayStr(int idx) const {
+            if (idx < 0 || idx >= (int)pf->exprs.size()) return true;
+            const std::vector<std::string>& ts = pf->exprs[(size_t)idx].typeSet;
+            if (ts.empty()) return true;
+            for (const std::string& m : ts) if (m == "string") return true;
+            return false;
+        }
+
+        bool EmitterCore::typeNeedsCopy(int idx) const {
+            if (idx < 0 || idx >= (int)pf->exprs.size()) return true;
+            const std::vector<std::string>& ts = pf->exprs[(size_t)idx].typeSet;
+            if (ts.empty()) return true;
+            for (const std::string& m : ts)
+                if (m == "bytes" || m == "tuple") return true;
+            return false;
+        }
     }  // namespace detail
 }  // namespace rp::cli
 

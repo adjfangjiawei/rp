@@ -301,5 +301,10 @@ namespace rp::cli {
             }
             return true;
         }
+
+        void EmitterKinds::detachFreshForCellLoad(const std::string& v) {
+            // 影子拷入原生格：源值仅被读引用，摘除新鲜登记免后续误判为可移动/可释放临时值
+            freshStr.erase(v); freshTypedStr.erase(v); freshTypedBytes.erase(v);
+        }
     }  // namespace detail
 }  // namespace rp::cli
