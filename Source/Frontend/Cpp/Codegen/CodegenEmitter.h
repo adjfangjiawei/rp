@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <functional>
 #include <cstdlib>
 #include <map>
 #include <set>
@@ -256,6 +257,7 @@ namespace rp::cli {
             std::string outPendingUnknown;      // 光标未知时的已知文本缓冲（与静态段互斥；落位时整段一次池追加）
             bool outSyscallInline = false;      // 直写走内联 syscall（x86_64-linux 门控，Codegen.cpp 按后端三元组置位）；否则回退 libc @write
             bool outTopEntry = false;         // 本模块为可执行入口模块（rpInit 起点光标=0 的前提）
+            bool rngOnce = false;             // 本文件唯一 random 调用点且顶层直线恰执行一次（scanRngOnce 判定）：种子无状态直取
             std::unordered_map<std::string, long long> constIntByKey;  // 格/槽键 -> 唯一字面量赋值常量（内容折叠用）
             struct ConstCellVal {  // 编译期常量格的值记录（零存储：不落格、读点代入；字段与 makeLiteralT 入参同口径）
                 BasicKind bk = BasicKind::None;
@@ -486,8 +488,10 @@ namespace rp::cli {
             bool emitOutKnownText(const std::string& text);  // 编译期已知文本入合并器缓冲（连续输出整段一次落位，65536 边界编译期切段），光标未知返回 false
             void flushOutPending(bool directFinal = false);  // 合并器落位：整段立即数存储+末尾一次写回游标；directFinal（rpInit 收尾确定点）改走池直写跳过缓冲
             void emitOutPendingStores(long long take);  // 合并器落位发射：前 take 字节立即数存储（显式对齐按已知偏移算）
+            void emitOutImmStores(const std::string& bytes, const std::string& baseExpr);  // 已知字节立即数整字写入 outbuf[baseExpr..]
             void emitOutTextChunk(const std::string& text);  // 已知文本整段送货：光标已知直发，不知走 emitOutBytes 单次判定（禁逐字节）
             void finishScr();
+            void dceDeadStrInserts();  // 死字面量字符串聚合行消除（模块装配前按函数段计数删孤行）
 
             // ---- 原生值辅助（静态单类型：只有值本身）----
             static int tyBits(const std::string& ty);
@@ -888,7 +892,11 @@ namespace rp::cli {
             void emitPrintRegTagRun(const std::string& key, int count);  // 寄存器 tag 连打分派：tag 只判一次，各选项块内连打 count 遍（单次 print 走 PrintStmt 同形分派）
             void emitI64Decimal(const std::string& iv, const std::string& Lexit, bool withNewline = false);  // i64 十进制：寄存器打包直发（见 emitDecimalPacked）
             void emitDecimalPacked(const std::string& iv, const std::string& wty, const std::string& Lexit, bool withNewline);
-            void emitDecimalSmall(const std::string& iv, const std::string& wty, long long bound, const std::string& Lexit, bool withNewline);  // 值域已知非负小整数（0<=v<bound<=10000）直打：两/四位数拆分一次送货
+            void emitDecimalSmall(const std::string& iv, const std::string& wty, long long bound, const std::string& Lexit, bool withNewline);
+            void computeSmallDecimal(const std::string& iv0, const std::string& wty, long long bound, std::string& wordOut, std::string& lenNumOut, std::string& storeTyOut);  // 小整数拆位计算段（两/四位数打包+位数）
+            struct FusionAct { int type = 9; int idx = -1; };  // 融合步骤：0=print(stmt) 1=中间语句(stmt) 2=中间变量赋值(var) 9=断点
+            int printFusionRunSteps(const std::function<bool(int, FusionAct&)>& stepAt, int begin);  // 连续 print 融合判定（步骤序列抽象，语句序/顶层事件序共用）
+            void emitPrintFusionSteps(const std::function<bool(int, FusionAct&)>& stepAt, int begin, int count);  // 融合送货：一次容量判定+一次游标写回贯穿整段
             void ensureDecimalTabs();  // 十进制位数查表惰性发射一份（pending，declaredSyms 防重）  // 寄存器打包十进制直发：打包寄存器整字直存输出缓冲，一次边界判定（出口块 Lexit 由调用方开启）  // i64 值十进制直打输出缓冲：寄存器除数循环逐位取商直拷数字字节，出口块 Lexit 由调用方开启
             int regTagPrintRun(int i, int e, std::string& keyOut);  // 连续 print 同一寄存器 tag 变量的折叠游程（<2 返回 0）
             void emitStmt(const Stmt& s);

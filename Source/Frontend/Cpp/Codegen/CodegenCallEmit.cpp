@@ -287,7 +287,7 @@ namespace rp::cli {
             if (last == "random") {
                 if (av.empty()) return dynGone<TVal>("makeDynT");
                 // wyhash 步：状态 + splitmix 步常数 → 128 位乘法（mul）→ 高低折叠异或 → 界归约（urem）。
-                // 状态存 .rp.rng 并逐调用推进，首次调用以 time() 播种（旧实现逐调用以 time(秒) 为种子，
+                // 状态存 .rp.rng 并逐调用推进，首次调用以 readcyclecounter 播种（旧实现逐调用以 time(秒) 为种子，
                 // 同秒内多次调用恒等、循环内 random 失效）；单个 i64 运行期全局，无栈无堆。 非 * 开头变量永远不能持有堆存储。
                 long long bound = 0;
                 long long rangeLo = 0;
@@ -310,17 +310,27 @@ namespace rp::cli {
                     }
                 }
                 if (bound <= 0) return dynGone<TVal>("makeDynT");  // 非字面量界: 待后续逐例重写
-                const std::string oldS = fresh();
-                line(oldS + " = load i64, ptr @.rp.rng, align 8");
-                const std::string isNew = fresh();
-                line(isNew + " = icmp eq i64 " + oldS + ", 0");
-                const std::string tmS = fresh();
-                line(tmS + " = call i64 @llvm.readcyclecounter()");
-                const std::string baseS = fresh();
-                line(baseS + " = select i1 " + isNew + ", i64 " + tmS + ", i64 " + oldS);
-                const std::string sd = fresh();
-                line(sd + " = add i64 " + baseS + ", -7046029288634856825");  // 0x9E3779B97F4A7C15（splitmix 步常数；无 nsw：全域加法防毒化）
-                line("store i64 " + sd + ", ptr @.rp.rng, align 8");
+                std::string sd;
+                if (rngOnce) {
+                    // 无状态播种：全文件唯一 random 调用点且顶层直线恰执行一次（Codegen.cpp scanRngOnce），
+                    // .rp.rng 本模块无后续读者——种子直取寄存器，load/icmp/select/store 全省、全局随修剪消失
+                    const std::string baseS = fresh();
+                    line(baseS + " = call i64 @llvm.readcyclecounter()");
+                    sd = fresh();
+                    line(sd + " = add i64 " + baseS + ", -7046029288634856825");  // 0x9E3779B97F4A7C15（splitmix 步常数；无 nsw：全域加法防毒化）
+                } else {
+                    const std::string oldS = fresh();
+                    line(oldS + " = load i64, ptr @.rp.rng, align 8");
+                    const std::string isNew = fresh();
+                    line(isNew + " = icmp eq i64 " + oldS + ", 0");
+                    const std::string tmS = fresh();
+                    line(tmS + " = call i64 @llvm.readcyclecounter()");
+                    const std::string baseS = fresh();
+                    line(baseS + " = select i1 " + isNew + ", i64 " + tmS + ", i64 " + oldS);
+                    sd = fresh();
+                    line(sd + " = add i64 " + baseS + ", -7046029288634856825");  // 0x9E3779B97F4A7C15（splitmix 步常数；无 nsw：全域加法防毒化）
+                    line("store i64 " + sd + ", ptr @.rp.rng, align 8");
+                }
                 const std::string s1 = fresh();
                 line(s1 + " = add i64 " + sd + ", -6884282663029611473");  // 0xA0761D6478BD642F（加法常数；无 nsw 同上）
                 const std::string e1 = fresh();

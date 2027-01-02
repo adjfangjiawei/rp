@@ -616,12 +616,11 @@ namespace rp::cli {
             br(Lexit);
         }
 
-        void Emitter::emitDecimalSmall(const std::string& iv0, const std::string& wty, long long bound,
-                                       const std::string& Lexit, bool withNewline) {
-            // 值域已知非负小整数直打（调用方以 modBound 事实保证 0<=v<bound<=10000）：
-            // bound<=100 走两位数拆分、余走四位数拆分，数字字节打包寄存器一次送货——
-            // 通用 SWAR 的负号处理、高位块、位数链全部省略（random(100) 打印由 ~200 条指令坍缩至此）。
-            // 缓冲协议与 emitDecimalPacked 同口径：一次边界判定（+8B 过冲余量），慢路先 outflush 再直存。
+        void Emitter::computeSmallDecimal(const std::string& iv0, const std::string& wty, long long bound,
+                                          std::string& wordOut, std::string& lenNumOut, std::string& storeTyOut) {
+            // 小整数拆位计算段（emitDecimalSmall 与连续 print 融合送货共用）：值域 0<=v<bound<=10000 由调用方
+            // modBound 事实保证；bound<=100 两位数拆分、余四位数拆分。输出数字字节打包寄存器（低字节=首位数字）、
+            // 位数 SSA 与定宽存储类型名，送货由调用方负责。
             std::string uv = iv0;
             if (wty == "i32") { uv = fresh(); line(uv + " = zext i32 " + iv0 + " to i64"); }
             std::string lenNum, word, storeTy;
@@ -687,6 +686,17 @@ namespace rp::cli {
                 lenNum = wdt;
                 storeTy = "i32";  // 不足四位时高字节落游标外（零字节），后续输出/换行覆盖
             }
+            wordOut = word;
+            lenNumOut = lenNum;
+            storeTyOut = storeTy;
+        }
+
+        void Emitter::emitDecimalSmall(const std::string& iv0, const std::string& wty, long long bound,
+                                       const std::string& Lexit, bool withNewline) {
+            // 值域已知非负小整数直打（调用方以 modBound 事实保证 0<=v<bound<=10000）：拆位计算见 computeSmallDecimal，
+            // 本函数只做一次边界判定送货（缓冲协议与 emitDecimalPacked 同口径，慢路先 outflush 再直存）。
+            std::string word, lenNum, storeTy;
+            computeSmallDecimal(iv0, wty, bound, word, lenNum, storeTy);
             std::string lenTot = lenNum;
             if (withNewline) {
                 lenTot = fresh();

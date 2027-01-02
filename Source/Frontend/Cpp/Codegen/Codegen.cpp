@@ -15,6 +15,7 @@
 #include <optional>
 #include <unordered_map>
 #include <unordered_set>
+#include <functional>
 
 #include "ModuleInternal.h"
 #include "CodegenEmitter.h"
@@ -49,6 +50,24 @@ namespace rp::cli {
                         for (int j = i; j < i + run && j < (int)stmtDone.size(); ++j) stmtDone[(size_t)j] = 1;
                         emitPrintRegTagRun(fkey, run);
                         i += run;
+                        continue;
+                    }
+                }
+                // 连续 print 融合：小整数+静态文本段一次容量判定与一次游标写回（语句序步骤）
+                if (pf->stmts[(size_t)i].kind == StmtKind::PrintStmt &&
+                    !(i < (int)stmtDone.size() && stmtDone[(size_t)i])) {
+                    const auto stepAtR = [&](int p, FusionAct& act) -> bool {
+                        if (p < 0 || p >= e || p >= (int)pf->stmts.size()) return false;
+                        act.type = pf->stmts[(size_t)p].kind == StmtKind::PrintStmt ? 0 : 1;
+                        act.idx = p;
+                        return true;
+                    };
+                    const int frun = printFusionRunSteps(stepAtR, i);
+                    if (frun >= 2) {
+                        stmtTailCtx = false; tailCallRootExpr = -1;  // print 融合直打不是尾调用点
+                        for (int j = i; j < i + frun && j < (int)stmtDone.size(); ++j) stmtDone[(size_t)j] = 1;
+                        emitPrintFusionSteps(stepAtR, i, frun);
+                        i += frun;
                         continue;
                     }
                 }
@@ -503,6 +522,23 @@ namespace rp::cli {
                                 continue;
                             }
                         }
+                        // 连续 print 融合（顶层事件序：print 与变量赋值事件交错成段，一次容量判定+一次游标写回）
+                        {
+                            const auto stepAtT = [&](int p, Emitter::FusionAct& act) -> bool {
+                                if (p < 0 || p >= (int)events.size()) return false;
+                                const TopEv& ev2 = events[(size_t)p];
+                                if (ev2.kind == 0) { act.type = 0; act.idx = ev2.idx; }
+                                else if (ev2.kind == 2) { act.type = 2; act.idx = ev2.idx; }
+                                else { act.type = 9; act.idx = -1; }
+                                return true;
+                            };
+                            const int frun = em.printFusionRunSteps(stepAtT, (int)evi);
+                            if (frun >= 2) {
+                                em.emitPrintFusionSteps(stepAtT, (int)evi, frun);
+                                evi += (size_t)(frun - 1);
+                                continue;
+                            }
+                        }
                         em.emitStmt(pf.stmts[(size_t)ev.idx]);
                     }
                     else if (ev.kind == 1) emitLegacyCall(em, system, pf.calls[(size_t)ev.idx]);
@@ -729,6 +765,71 @@ namespace rp::cli {
             ir = ir.substr(0, hp) + "define void @_start() naked {\n" + newBody + ir.substr(ep);
         }
 
+    // random 调用点唯一性扫描（无状态播种准入）：全文件恰一个 random 调用表达式，且其所在语句为
+    // 文件顶层直线段（enclosingFunc<0、嵌套深度 0、非 while 条件/范围端点、非死分支、经变量初值直发亦可）时
+    // 返回 true——该调用恰执行一次，本模块 .rp.rng 播种后无任何后续读者，可整体消除（CodegenCallEmit random 分支）。
+    // 调用点总数按表达式池全量计（函数体/死代码内同样计入，保守拒绝）；深度按语句跨度递归归属。
+    inline bool scanRngOnce(const rp::modules::ParsedFile& pf) {
+        const int INF = 1 << 28;
+        std::vector<int> stmtDepth(pf.stmts.size(), INF);
+        const std::function<void(int, int, int)> walkStmts = [&](int b, int e, int depth) {
+            for (int i = b; i < e;) {
+                const int nx = rp::modules::stmtSpanEnd(pf.stmts, i);
+                const Stmt& s = pf.stmts[(size_t)i];
+                if (!s.dead && s.enclosingFunc < 0) stmtDepth[(size_t)i] = depth;
+                if (!s.dead) {
+                    if (s.initBegin >= 0 && s.initEnd > s.initBegin) walkStmts(s.initBegin, s.initEnd, depth + 1);
+                    if (s.thenBegin >= 0 && s.thenEnd > s.thenBegin) walkStmts(s.thenBegin, s.thenEnd, depth + 1);
+                    if (s.elseBegin >= 0 && s.elseEnd > s.elseBegin) walkStmts(s.elseBegin, s.elseEnd, depth + 1);
+                    for (const auto& c : s.cases)
+                        if (c.begin >= 0 && c.end > c.begin) walkStmts(c.begin, c.end, depth + 1);
+                }
+                i = nx > i ? nx : i + 1;
+            }
+        };
+        walkStmts(0, (int)pf.stmts.size(), 0);
+        std::unordered_map<int, int> exprDepth;
+        const std::function<void(int, int)> walkExpr = [&](int idx, int depth) {
+            if (idx < 0 || idx >= (int)pf.exprs.size()) return;
+            const auto it = exprDepth.find(idx);
+            if (it != exprDepth.end() && it->second <= depth) return;
+            exprDepth[idx] = depth;
+            const Expr& e = pf.exprs[(size_t)idx];
+            walkExpr(e.a, depth);
+            walkExpr(e.b, depth);
+            for (int a2 : e.args) walkExpr(a2, depth);
+        };
+        for (size_t si = 0; si < pf.stmts.size(); ++si) {
+            const int d = stmtDepth[si];
+            if (d >= INF) continue;
+            const Stmt& s = pf.stmts[si];
+            const int ed = (s.kind == StmtKind::WhileStmt) ? INF : d;  // while 条件/端点逐轮求值，不算恰一次
+            if (ed >= INF) continue;
+            walkExpr(s.expr, ed);
+            walkExpr(s.cond, ed);
+            for (int re : s.rangeEnds) walkExpr(re, ed);
+            for (const auto& c : s.cases)
+                for (int ce : c.exprs) walkExpr(ce, ed);
+            if (s.varIndex >= 0 && s.varIndex < (int)pf.variables.size())
+                walkExpr(pf.variables[(size_t)s.varIndex].exprIndex, ed);
+        }
+        // 无语句归属的变量记录初值（文件顶层 var 事件直发）：enclosingFunc<0 计深度 0，已归属者不重复
+        for (const auto& v : pf.variables) {
+            if (v.exprIndex < 0 || exprDepth.count(v.exprIndex)) continue;
+            walkExpr(v.exprIndex, v.enclosingFunc < 0 ? 0 : INF);
+        }
+        int sites = 0, siteDepth = INF;
+        for (size_t ei = 0; ei < pf.exprs.size(); ++ei) {
+            const Expr& e = pf.exprs[ei];
+            if (e.kind == ExprKind::Call && !e.parts.empty() && e.parts.back() == "random") {
+                ++sites;
+                const auto it = exprDepth.find((int)ei);
+                siteDepth = (it == exprDepth.end()) ? INF : it->second;
+            }
+        }
+        return sites == 1 && siteDepth == 0;
+    }
+
     }  // namespace detail
     using namespace detail;
 
@@ -757,6 +858,7 @@ namespace rp::cli {
         em.pf = &pf;
         em.fileId = pf.fileId;
         em.outTopEntry = isEntry && forExecutable && pf.directDeps.empty();
+        em.rngOnce = scanRngOnce(pf);
         {   // 直写内联 syscall 门控：必须跟后端真实代码生成三元组（RP_TARGET 环境/宿主默认）——
             // --target 选项当前只进对象键、不改后端三元组（M6），若按 options.target 门控，
             // 在非 x86_64 宿主上误选 x86 约束会让 llc 直接拒绝整模块。前门控同 Pipeline 解析口径。
@@ -790,6 +892,7 @@ namespace rp::cli {
         std::string ir = "; rp module\n";
         ir += "%rp.Str = type { ptr }\n";
         ir += "%rp.Bytes = type { ptr, i64, i64, i64 }\n";
+        em.dceDeadStrInserts();  // 死字面量聚合行先删，池修剪随后按引用回收
         const std::string livePending = pruneDeadLitPools(em.pending, em.ir);
         const auto irT3 = irClk::now();
         ir += livePending;

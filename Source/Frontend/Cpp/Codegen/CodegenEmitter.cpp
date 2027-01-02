@@ -241,6 +241,34 @@ namespace rp::cli {
             outPendingStart += take;
         }
 
+        void Emitter::emitOutImmStores(const std::string& bytes, const std::string& baseExpr) {
+            // 已知字节整字立即数写入 @.rp.outbuf[baseExpr..]：满 8B 整字 + 精确尾宽（i32/i16/i8，不越界过冲）；
+            // baseExpr 为运行期偏移 SSA 名或常量文本（"0"）；运行期偏移一律 align 1（不可假设对齐）
+            std::string dstBase;
+            size_t off = 0;
+            while (off < bytes.size()) {
+                const size_t rem = bytes.size() - off;
+                const int width = rem >= 8 ? 8 : (rem >= 4 ? 4 : (rem >= 2 ? 2 : 1));
+                unsigned long long pack = 0;
+                for (int bi = 0; bi < width; ++bi)
+                    pack |= (unsigned long long)(unsigned char)bytes[off + (size_t)bi] << (8 * bi);
+                long long sv = 0;
+                if (width == 8) sv = (long long)pack;
+                else if (width == 4) sv = (long long)(int)(unsigned int)pack;
+                else if (width == 2) sv = (long long)(short)(unsigned short)pack;
+                else sv = (long long)(signed char)(unsigned char)pack;
+                const std::string dst = fresh();
+                if (off == 0) {
+                    line(dst + " = getelementptr inbounds [65536 x i8], ptr @.rp.outbuf, i64 0, i64 " + baseExpr);
+                    dstBase = dst;
+                } else {
+                    line(dst + " = getelementptr inbounds i8, ptr " + dstBase + ", i64 " + std::to_string(off));
+                }
+                line("store i" + std::to_string(width * 8) + " " + std::to_string(sv) + ", ptr " + dst + ", align 1");
+                off += (size_t)width;
+            }
+        }
+
         void Emitter::flushOutPending(bool directFinal) {
             // 合并器落位：缓冲既有内容时序在前。directFinal 仅 rpInit 收尾确定点使用（调用点已保证
             // 其后即程序结束冲刷）：先冲出缓冲既有字节，再把待落位文本作为池常量整段（按 65536 分片）
@@ -252,10 +280,31 @@ namespace rp::cli {
                 outPosGuard = true;
                 const std::string textU = outPendingUnknown;
                 outPendingUnknown.clear();
-                const std::string symU = litSymFor(fileId, 't', 0, textU, false);
-                const std::string gpU = fresh();
-                line(gpU + " = getelementptr inbounds [" + std::to_string(textU.size()) + " x i8], ptr @" + symU + ", i64 0, i64 0");
-                emitOutBytes(gpU, std::to_string(textU.size()));
+                if (textU.size() <= 65536) {
+                    // 已知文本立即数直写落位：一次容量判定（精确宽度存储不越界），快路整字立即数入缓冲；
+                    // 慢路先 outflush 再在空缓冲同法直存（文本长恒 <=65536 可容纳）——消 .rodata 池访存与 memcpy
+                    const std::string cur = fresh(), sum = fresh(), fits = fresh();
+                    line(cur + " = load i64, ptr @.rp.outcur, align 8");
+                    line(sum + " = add nsw i64 " + cur + ", " + std::to_string(textU.size()));
+                    line(fits + " = icmp ule i64 " + sum + ", 65536");
+                    const std::string Lf = freshLabel(), Ls = freshLabel(), Ld = freshLabel();
+                    line("br i1 " + fits + ", label %" + Lf + ", label %" + Ls + ", !prof !9101");
+                    block(Lf);
+                    emitOutImmStores(textU, cur);
+                    line("store i64 " + sum + ", ptr @.rp.outcur, align 8");
+                    br(Ld);
+                    block(Ls);
+                    line("call void @rp.rt.outflush()");
+                    emitOutImmStores(textU, "0");
+                    line("store i64 " + std::to_string(textU.size()) + ", ptr @.rp.outcur, align 8");
+                    br(Ld);
+                    block(Ld);
+                } else {
+                    const std::string symU = litSymFor(fileId, 't', 0, textU, false);
+                    const std::string gpU = fresh();
+                    line(gpU + " = getelementptr inbounds [" + std::to_string(textU.size()) + " x i8], ptr @" + symU + ", i64 0, i64 0");
+                    emitOutBytes(gpU, std::to_string(textU.size()));
+                }
                 outPosGuard = false;
                 if (outPending.empty()) return;
             }
@@ -318,6 +367,84 @@ namespace rp::cli {
             if (text.empty()) return;
             if (emitOutKnownText(text)) return;
             outPendingUnknown += text;
+        }
+
+        void Emitter::dceDeadStrInserts() {
+            // 死字面量聚合消除：`%tN = insertvalue %rp.Str zeroinitializer, ptr ..., 0` 若无后续使用命中本定义，整行删除
+            //（已知文本 print 直发后赋值点聚合值无人读取的形态；其字面量池随后由 pruneDeadLitPools 按引用回收，
+            // %rp.Str 类型行在全体无引用时由 rtPrune 修剪）。SSA 名计数器按阶段重置、同名可在函数内复用，
+            // LLVM 解析绑定即「最近定义」顺序语义——故按行顺序 def-use 标记（使用命中最近的前序定义），
+            // phi 操作数名整段豁免（回边前向引用不归属顺序标记），形状逐字锚定，宁漏删勿误删。
+            std::vector<size_t> cuts;
+            cuts.push_back(0);
+            for (size_t p = 0; p + 7 <= ir.size(); ++p)
+                if ((p == 0 || ir[p - 1] == '\n') && ir.compare(p, 7, "define ") == 0) cuts.push_back(p);
+            cuts.push_back(ir.size());
+            std::string out;
+            out.reserve(ir.size());
+            const std::string shapeMid = " = insertvalue %rp.Str zeroinitializer, ptr ";
+            for (size_t ci = 0; ci + 1 < cuts.size(); ++ci) {
+                const size_t segB = cuts[ci], segE = cuts[ci + 1];
+                std::vector<std::pair<size_t, size_t>> lines;  // [begin,end) 不含换行
+                for (size_t p = segB; p < segE;) {
+                    size_t nl = ir.find('\n', p);
+                    if (nl == std::string::npos || nl > segE) nl = segE;
+                    lines.emplace_back(p, nl);
+                    p = nl + 1;
+                }
+                std::vector<char> live(lines.size(), 0);
+                std::unordered_map<std::string, int> lastDef;
+                std::unordered_set<std::string> phiNames;
+                const auto nameAt = [&](size_t pos, size_t e2) -> std::string {
+                    size_t q = pos + 2;
+                    while (q < e2 && ir[q] >= '0' && ir[q] <= '9') ++q;
+                    return (q > pos + 2) ? ir.substr(pos, q - pos) : std::string();
+                };
+                for (size_t li = 0; li < lines.size(); ++li) {
+                    const size_t lb = lines[li].first, le = lines[li].second;
+                    std::string defName;
+                    size_t defPos = std::string::npos;
+                    if (le - lb > 3 && ir[lb] == ' ' && ir[lb + 1] == ' ' && ir[lb + 2] == '%') {
+                        const std::string nm = nameAt(lb + 2, le);
+                        if (!nm.empty() && le - (lb + 2) - nm.size() >= 3 &&
+                            ir.compare(lb + 2 + nm.size(), 3, " = ") == 0) {
+                            defName = nm;
+                            defPos = lb + 2;
+                        }
+                    }
+                    const bool isPhi = ir.find(" = phi ", lb) < le;
+                    for (size_t p = lb; p < le; ++p) {
+                        if (ir[p] != '%' || p + 1 >= le || ir[p + 1] != 't') continue;
+                        if (p == defPos) continue;  // 定义名本身非使用
+                        const std::string tok = nameAt(p, le);
+                        if (tok.empty()) continue;
+                        if (isPhi) phiNames.insert(tok);
+                        else {
+                            const auto it = lastDef.find(tok);
+                            if (it != lastDef.end()) live[(size_t)it->second] = 1;
+                        }
+                        p += tok.size() - 1;
+                    }
+                    if (!defName.empty()) lastDef[defName] = (int)li;
+                }
+                for (size_t li = 0; li < lines.size(); ++li) {
+                    const size_t lb = lines[li].first, le = lines[li].second;
+                    bool dead = false;
+                    if (!live[li] && le - lb > 12 && ir[lb] == ' ' && ir[lb + 1] == ' ' && ir[lb + 2] == '%') {
+                        const std::string nm = nameAt(lb + 2, le);
+                        const size_t q = lb + 2 + nm.size();
+                        if (!nm.empty() && !phiNames.count(nm) &&
+                            le - q >= shapeMid.size() && ir.compare(q, shapeMid.size(), shapeMid) == 0 &&
+                            ir.compare(le - 3, 3, ", 0") == 0)
+                            dead = true;
+                    }
+                    if (!dead) {
+                        out.append(ir, lb, le - lb);
+                        if (le < segE) out.push_back('\n');
+                    }
+                }
+            }
+            ir.swap(out);
         }
 
         void Emitter::finishScr() {
