@@ -16,6 +16,7 @@
 
 #include "ModuleInternal.h"
 #include "CodegenEmitter.h"
+#include "PrintEmitter.h"
 #include "StoreEmitter.h"
 #include "StrCompare.h"
 #include "Backend.h"
@@ -447,14 +448,14 @@ namespace rp::cli {
                         if (ev.idx >= 0 && ev.idx < (int)pf.stmts.size() &&
                             pf.stmts[(size_t)ev.idx].kind == StmtKind::PrintStmt) {
                             std::string fkey;
-                            const int run = em.regTagPrintRun(ev.idx, (int)pf.stmts.size(), fkey);
+                            const int run = PrintEmitter(em).regTagPrintRun(ev.idx, (int)pf.stmts.size(), fkey);
                             bool evMatch = run >= 2 && evi + (size_t)run <= events.size();
                             for (int t = 1; evMatch && t < run; ++t) {
                                 const TopEv& nev = events[evi + (size_t)t];
                                 if (nev.kind != 0 || nev.idx != ev.idx + t) evMatch = false;
                             }
                             if (evMatch) {
-                                em.emitPrintRegTagRun(fkey, run);
+                                PrintEmitter(em).emitPrintRegTagRun(fkey, run);
                                 evi += (size_t)(run - 1);
                                 continue;
                             }
@@ -469,13 +470,13 @@ namespace rp::cli {
                                 else { act.type = 9; act.idx = -1; }
                                 return true;
                             };
-                            const int frun = em.printFusionRunSteps(stepAtT, (int)evi);
+                            const int frun = PrintEmitter(em).printFusionRunSteps(stepAtT, (int)evi);
                             if (frun >= 2) {
                                 // 栈缓冲候选：融合段须覆盖其后全部事件（之后无任何发射行）、文件无函数定义
                                 //（无跨函数缓冲状态）；融合内再复核入口光标 0 与最坏总长上限
                                 if (em.outTopEntry && pf.functions.empty() && evi + (size_t)frun == events.size())
                                     em.outStackCap = 4096;
-                                em.emitPrintFusionSteps(stepAtT, (int)evi, frun);
+                                PrintEmitter(em).emitPrintFusionSteps(stepAtT, (int)evi, frun);
                                 em.outStackCap = 0;
                                 evi += (size_t)(frun - 1);
                                 continue;

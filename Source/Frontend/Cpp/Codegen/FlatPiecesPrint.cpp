@@ -1,3 +1,4 @@
+#include "PrintEmitter.h"
 #include "FlatPieces.h"
 #include "StrCompare.h"
 #include "LiteralSource.h"
@@ -34,7 +35,7 @@ namespace rp::cli {
                 rem -= first;
             }
             const long long full = bl > 0 ? rem / bl : 0;
-            if (full > 0) em_.printRepLoop(basePtr, bl, std::to_string(full));
+            if (full > 0) PrintEmitter(em_).printRepLoop(basePtr, bl, std::to_string(full));
             const long long tail = bl > 0 ? rem % bl : 0;
             if (tail > 0) em_.emitOutBytes(basePtr, std::to_string(tail));
         }

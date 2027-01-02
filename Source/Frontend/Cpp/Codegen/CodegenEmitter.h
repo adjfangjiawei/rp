@@ -400,39 +400,8 @@ namespace rp::cli {
             void kindsConstRegTag();  // 寄存器 tag 变量准入
             CellInfo sigInfoOf(const long long key, bool output, int pi);
             void emitStmtRange(int b, int e, bool tail = false);
-            void emitPrintRegTagRun(const std::string& key, int count);  // 寄存器 tag 连打分派：tag 只判一次，各选项块内连打 count 遍（单次 print 走 PrintStmt 同形分派）
-            void emitI64Decimal(const std::string& iv, const std::string& Lexit, bool withNewline = false);  // i64 十进制：寄存器打包直发（见 emitDecimalPacked）
-            void emitDecimalPacked(const std::string& iv, const std::string& wty, const std::string& Lexit, bool withNewline);
-            void emitDecimalSmall(const std::string& iv, const std::string& wty, long long bound, const std::string& Lexit, bool withNewline);
-            void computeSmallDecimal(const std::string& iv0, const std::string& wty, long long bound, std::string& wordOut, std::string& lenNumOut, std::string& storeTyOut);  // 小整数拆位计算段（两/四位数打包+位数）
-            std::string packFourDigits(const std::string& x);  // 四位数字零填充打包（低字节=首位数字，≤8 位档与四/五位档共用）
-            void computeSmallDecimal2(const std::string& uv, std::string& word, std::string& lenNum);  // bound<=100 两位数档（storeTy 由分派填 i16）
-            void computeSmallDecimal45(const std::string& uv, long long bound, std::string& word, std::string& lenNum, std::string& storeTy);  // bound<=100000 四/五位数档
-            void computeSmallDecimal8(const std::string& uv, long long bound, std::string& word, std::string& lenNum, std::string& storeTy);  // bound<=100000000 八位数档
-            FusionMirror fusionMirrorRhs(const FusionMirrorMap& mirror, int ei);
-            void fusionMirrorApplyStmt(FusionMirrorMap& mirror, const Stmt& ms);
-            void fusionMirrorApplyVar(FusionMirrorMap& mirror, int vi);
-            void classifyFusionItem(const Stmt& s, const FusionMirrorMap& mirror, FusionItem& it);
-            int printFusionRunSteps(const std::function<bool(int, FusionAct&)>& stepAt, int begin);  // 连续 print 融合判定（步骤序列抽象，语句序/顶层事件序共用）
-            void emitPrintFusionSteps(const std::function<bool(int, FusionAct&)>& stepAt, int begin, int count);  // 融合送货：一次容量判定+一次游标写回贯穿整段
-            int regTagPrintRun(int i, int e, std::string& keyOut);  // 连续 print 同一寄存器 tag 变量的折叠游程（<2 返回 0）
             void emitStmt(const Stmt& s);
             // PrintStmt 分段拦截（原 emitStmt 内联段，返回 true=已发射；定义见 CodegenStmtPrint*.cpp）
-            bool emitPrintRepeatLit(const Stmt& s);
-            bool emitPrintRep(const Stmt& s);
-            std::string printRepBasePtr(const TVal& tv);
-            std::string printRepDirectPtr(int ei, long long baseLen);
-            void printRepLoop(const std::string& basePtr, long long baseLen, const std::string& totalOp);
-            bool emitPrintTypeOfTag(const Stmt& s);
-            bool emitPrintConcat(const Stmt& s);
-            bool emitPrintSingleString(const Stmt& s);
-            bool emitPrintKnownText(const Stmt& s);
-            bool emitPrintKnownInt(const Stmt& s);
-            bool emitPrintRegTag(const Stmt& s);
-            bool emitPrintUnionCell(const Stmt& s);
-            bool emitPrintSingleInt(const Stmt& s);
-            bool emitPrintBool(const Stmt& s);
-            bool emitPrintKnownFloat(const Stmt& s);
             void emitDestructure(const Stmt& s);
             void emitIf(const Stmt& s);
             void emitWhile(const Stmt& s);

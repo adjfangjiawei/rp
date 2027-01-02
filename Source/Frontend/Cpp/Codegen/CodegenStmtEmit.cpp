@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "PrintEmitter.h"
 #include "StoreEmitter.h"
 #include "FlatPieces.h"
 #include "LiteralSource.h"
@@ -56,19 +57,19 @@ namespace rp::cli {
                     if (s.expr >= 0) (void)emitValueT(s.expr);
                     return;
                 case StmtKind::PrintStmt: {
-                    if (emitPrintKnownText(s)) return;  // 编译期可确定输出整段直发（无逐字节判定）
+                    if (PrintEmitter(*this).emitPrintKnownText(s)) return;  // 编译期可确定输出整段直发（无逐字节判定）
                     if (FlatPiecesEmitter(*this).tryPrintPieces(s)) return;  // F: 跟踪变量切片/三片直打
-                    if (emitPrintRepeatLit(s)) return;
-                    if (emitPrintRep(s)) return;
-                    if (emitPrintTypeOfTag(s)) return;
-                    if (emitPrintConcat(s)) return;
-                    if (emitPrintSingleString(s)) return;
-                    if (emitPrintKnownInt(s)) return;
-                    if (emitPrintRegTag(s)) return;
-                    if (emitPrintUnionCell(s)) return;
-                    if (emitPrintSingleInt(s)) return;
-                    if (emitPrintBool(s)) return;
-                    if (emitPrintKnownFloat(s)) return;
+                    if (PrintEmitter(*this).emitPrintRepeatLit(s)) return;
+                    if (PrintEmitter(*this).emitPrintRep(s)) return;
+                    if (PrintEmitter(*this).emitPrintTypeOfTag(s)) return;
+                    if (PrintEmitter(*this).emitPrintConcat(s)) return;
+                    if (PrintEmitter(*this).emitPrintSingleString(s)) return;
+                    if (PrintEmitter(*this).emitPrintKnownInt(s)) return;
+                    if (PrintEmitter(*this).emitPrintRegTag(s)) return;
+                    if (PrintEmitter(*this).emitPrintUnionCell(s)) return;
+                    if (PrintEmitter(*this).emitPrintSingleInt(s)) return;
+                    if (PrintEmitter(*this).emitPrintBool(s)) return;
+                    if (PrintEmitter(*this).emitPrintKnownFloat(s)) return;
                     dynGone<void>("print-dyn");  // 极严重(已删路径): 其余静态类型打印原走通用值盒, 已删, 待 typed 重写
                     return;
                 }
@@ -297,11 +298,11 @@ namespace rp::cli {
                 if (pf->stmts[(size_t)i].kind == StmtKind::PrintStmt &&
                     !(i < (int)stmtDone.size() && stmtDone[(size_t)i])) {
                     std::string fkey;
-                    const int run = regTagPrintRun(i, e, fkey);
+                    const int run = PrintEmitter(*this).regTagPrintRun(i, e, fkey);
                     if (run >= 2) {
                         stmtTailCtx = false; tailCallRootExpr = -1;  // print 直打折叠不是尾调用点
                         for (int j = i; j < i + run && j < (int)stmtDone.size(); ++j) stmtDone[(size_t)j] = 1;
-                        emitPrintRegTagRun(fkey, run);
+                        PrintEmitter(*this).emitPrintRegTagRun(fkey, run);
                         i += run;
                         continue;
                     }
@@ -315,11 +316,11 @@ namespace rp::cli {
                         act.idx = p;
                         return true;
                     };
-                    const int frun = printFusionRunSteps(stepAtR, i);
+                    const int frun = PrintEmitter(*this).printFusionRunSteps(stepAtR, i);
                     if (frun >= 2) {
                         stmtTailCtx = false; tailCallRootExpr = -1;  // print 融合直打不是尾调用点
                         for (int j = i; j < i + frun && j < (int)stmtDone.size(); ++j) stmtDone[(size_t)j] = 1;
-                        emitPrintFusionSteps(stepAtR, i, frun);
+                        PrintEmitter(*this).emitPrintFusionSteps(stepAtR, i, frun);
                         i += frun;
                         continue;
                     }
