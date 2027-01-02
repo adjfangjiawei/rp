@@ -88,7 +88,15 @@ done:
 // 辅助函数 @rp.rt.limb_* 为肢体拷贝/移位初始化/乘小量/减乘/比较/零判，全部纯整数本地运算，
 // 整个格式化过程零 libc 调用——含此调用的顶层程序可转裸 _start 入口（准入见 CodegenPrune）。
 // 性能结构：辅助函数按有效肢体长度 %len 运算（无符号量上界由 %S 长度 +2 界定，高位恒零），
-// 数位循环以二分试商（至多 4 次 %S*mid 探针，无 i128 除法库调用）代替逐一试商，
+// 数位循环以最高肢体估商（divq 单指令 128÷64 商 + 至多 5 次修正）代替试商探针，证界如下：
+// 记 ti 为 S 最高非零肢体下标、s=S[ti]∈[1,B)、B=2^64、dv=s+1，数位循环不变量 R<10S、真值商 q<=9。
+// ①不溢出：R[ti+1]*B^(ti+1)<=R<10S<10*dv*B^ti ⇒ R[ti+1]<10*dv/B<=dv（B>=10），故被除数 <dv*B、
+//   商 <B，divq 不触发 #DE；②不过估：N=floor(R/B^ti)=R[ti+1]*B+R[ti]（R<10S<B^(ti+2) 高肢恒零），
+//   qhat=floor(N/dv)，由 S<dv*B^ti 得 qhat*S<qhat*dv*B^ti<=N*B^ti<=R ⇒ qhat<=q；
+// ③误差：qs*B^ti<=qS<=R<(N+1)*B^ti ⇒ qs<=N<(qhat+1)*dv ⇒ (q-qhat)s<=qhat+s；与
+//   qhat=q-(q-qhat)<=9-(q-qhat) 合得 (q-qhat)(s+1)<=9+s ⇒ q-qhat<=5（s=1 最紧）；
+// ④s=B-1 时 dv 回绕为 0：跳过 divq（不执行、不触发 #DE），取 qhat=R[ti+1]，由 S<B^(ti+1) 同理 qhat<=q；
+// ⑤ti=17 时 R[18] 按数组表示恒 0：加载下标钳至 17 并 select 0，杜绝越界读。
 // 呈现阶段游标为 SSA phi 寄存器（零栈往返）。limb_cmp 为无符号比较（含符号量 Mm
 // 不经此函数，其符号由 limb_submul 的最终借位逐轮跟踪）。试商/比较探针走
 // limb_cmp_mul 流式比较（S*m 逐肢体即时比较，不经临时缓冲）。
@@ -438,7 +446,7 @@ suSingleHead:
   %clRS = select i1 %sge4, i64 %ls4, i64 %lr2
   %cmpRvsS = call i64 @rp.rt.limb_cmp(ptr %R, ptr %S, i64 %clRS)
   %ltSS = icmp slt i64 %cmpRvsS, 0
-  br i1 %ltSS, label %suSingleBody, label %foundTop
+  br i1 %ltSS, label %suSingleBody, label %preLoop
 suSingleBody:
   call void @rp.rt.limb_mul_small(ptr %R, i64 10, i64 %lr2)
   call void @rp.rt.limb_mul_small(ptr %Mm, i64 10, i64 %lmp2)
@@ -451,6 +459,17 @@ suSingleBody:
   %capM4 = icmp sge i64 %lnM2, 18
   %lmp2Next = select i1 %capM4, i64 18, i64 %lnM2
   br label %suSingleHead
+preLoop:
+  br label %scanHead
+scanHead:
+  %ti = phi i64 [ 17, %preLoop ], [ %tinext, %scanBody ]
+  %sgpT = getelementptr inbounds [18 x i64], ptr %S, i64 0, i64 %ti
+  %sTopVal = load i64, ptr %sgpT, align 8
+  %snz = icmp ne i64 %sTopVal, 0
+  br i1 %snz, label %foundTop, label %scanBody
+scanBody:
+  %tinext = sub nsw i64 %ti, 1
+  br label %scanHead
 foundTop:
   %ls4p1 = add nsw i64 %ls4, 1
   %rgtR = icmp sge i64 %lr2, %ls4p1
@@ -461,37 +480,50 @@ foundTop:
   %lrdM0 = select i1 %rgtM, i64 %lmp2, i64 %ls4p1
   %capMD = icmp sge i64 %lrdM0, 18
   %lenRD_M = select i1 %capMD, i64 18, i64 %lrdM0
+  %tip1 = add nsw i64 %ti, 1
+  %tiMax = icmp eq i64 %ti, 17
+  %tip1c = select i1 %tiMax, i64 17, i64 %tip1
   br label %loopL
 loopL:
   %idx = phi i64 [ 0, %foundTop ], [ %idxnext, %bsDone ]
   %negP = phi i1 [ 0, %foundTop ], [ %negNow, %bsDone ]
-  br label %bsHead
-bsHead:
-  %lo = phi i64 [ 0, %loopL ], [ %mid, %bsLo ], [ %lo, %bsHi ]
-  %hi = phi i64 [ 9, %loopL ], [ %hi, %bsLo ], [ %midm1, %bsHi ]
-  %eqBS = icmp eq i64 %lo, %hi
-  br i1 %eqBS, label %bsDone, label %bsBody
-bsBody:
-  %sumBS = add nsw i64 %lo, %hi
-  %sumBS1 = add nsw i64 %sumBS, 1
-  %mid = lshr i64 %sumBS1, 1
-  %cmpBS = call i64 @rp.rt.limb_cmp_mul(ptr %R, ptr %S, i64 %mid, i64 %lenRD_R)
-  %geBS = icmp sge i64 %cmpBS, 0
-  br i1 %geBS, label %bsLo, label %bsHi
-bsLo:
-  br label %bsHead
-bsHi:
-  %midm1 = sub nsw i64 %mid, 1
-  br label %bsHead
+  %gtp1 = getelementptr inbounds [18 x i64], ptr %R, i64 0, i64 %tip1c
+  %rh1raw = load i64, ptr %gtp1, align 8
+  %rh1 = select i1 %tiMax, i64 0, i64 %rh1raw
+  %gtp0 = getelementptr inbounds [18 x i64], ptr %R, i64 0, i64 %ti
+  %rh0 = load i64, ptr %gtp0, align 8
+  %stopMax = icmp eq i64 %sTopVal, -1
+  %dv0 = add i64 %sTopVal, 1
+  br i1 %stopMax, label %skipDiv, label %doDiv
+doDiv:
+  %qAsm = call i64 asm sideeffect "divq $3", "={rax},0,{rdx},r"(i64 %rh0, i64 %rh1, i64 %dv0)
+  br label %joinDiv
+skipDiv:
+  br label %joinDiv
+joinDiv:
+  %qAsmP = phi i64 [ %qAsm, %doDiv ], [ 0, %skipDiv ]
+  %qhat0 = select i1 %stopMax, i64 %rh1, i64 %qAsmP
+  %qbig = icmp ugt i64 %qhat0, 9
+  %q0 = select i1 %qbig, i64 9, i64 %qhat0
+  %bwEst = call i64 @rp.rt.limb_submul(ptr %R, ptr %S, i64 %q0, i64 %lenRD_R)
+  br label %corrHead
+corrHead:
+  %q = phi i64 [ %q0, %joinDiv ], [ %qnext, %corrBody ]
+  %ccQ = call i64 @rp.rt.limb_cmp(ptr %R, ptr %S, i64 %lenRD_R)
+  %cgeQ = icmp sge i64 %ccQ, 0
+  br i1 %cgeQ, label %corrBody, label %bsDone
+corrBody:
+  %bwC = call i64 @rp.rt.limb_submul(ptr %R, ptr %S, i64 1, i64 %lenRD_R)
+  %qnext = add nsw i64 %q, 1
+  br label %corrHead
 bsDone:
   %dgp = getelementptr inbounds [24 x i8], ptr %digbuf, i64 0, i64 %idx
-  %qb = trunc i64 %lo to i8
+  %qb = trunc i64 %q to i8
   store i8 %qb, ptr %dgp, align 1
-  %bwR = call i64 @rp.rt.limb_submul(ptr %R, ptr %S, i64 %lo, i64 %lenRD_R)
   call void @rp.rt.limb_mul_small(ptr %R, i64 10, i64 %lenRD_R)
-  %bwM = call i64 @rp.rt.limb_submul(ptr %Mm, ptr %S, i64 %lo, i64 %lenRD_M)
+  %bwM = call i64 @rp.rt.limb_submul(ptr %Mm, ptr %S, i64 %q, i64 %lenRD_M)
   call void @rp.rt.limb_mul_small(ptr %Mm, i64 10, i64 %lenRD_M)
-  %bwMp = call i64 @rp.rt.limb_submul(ptr %Mp, ptr %S, i64 %lo, i64 %lenRD_M)
+  %bwMp = call i64 @rp.rt.limb_submul(ptr %Mp, ptr %S, i64 %q, i64 %lenRD_M)
   call void @rp.rt.limb_mul_small(ptr %Mp, i64 10, i64 %lenRD_M)
   %idxnext = add nsw i64 %idx, 1
   %bwMne = icmp ne i64 %bwM, 0
