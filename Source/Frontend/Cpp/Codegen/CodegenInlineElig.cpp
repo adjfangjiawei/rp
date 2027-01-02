@@ -1,0 +1,285 @@
+#include "CodegenEmitter.h"
+#include "KindsEmitter.h"
+#include "LiteralEmitter.h"
+#include "ValueEmitter.h"
+#include "CallEmitter.h"
+#include "StoreEmitter.h"
+
+// CallEmitter/EmitterCall/EmitterCore 方法定义：内联资格判定（inlineEligible/callSitesAllInlineFoldable 与参数/纯性/常量助手；类声明在 CallEmitter.h/EmitterCall.h/EmitterCore.h；自 CodegenCall.cpp 拆出）。
+
+
+namespace rp::cli {
+    namespace detail {
+
+
+        // 参数代入内联资格（窄口径）：顶层、无输出参数、无局部/专有变量、参数不被写且不作实参、
+        // 体内无已解析用户调用、无嵌套定义/捕获、调用图无环、带值返回语句不在内
+        bool CallEmitter::inlineEligible(int fi) {
+            const long long cacheKey = ((long long)em_.fileId << 32) | (unsigned int)fi;
+            const auto cit = em_.inlineEligCache.find(cacheKey);
+            if (cit != em_.inlineEligCache.end()) return cit->second != 0;
+            bool ok = false;
+            const auto done = [&]() {
+                em_.inlineEligCache[cacheKey] = ok ? 1 : 0;
+                return ok;
+            };
+            if (!em_.pf || fi < 0 || fi >= (int)em_.pf->functions.size()) return done();
+            const FunctionDecl& fn = em_.pf->functions[(size_t)fi];
+            if (fn.parentFunc >= 0 || fn.bodyBegin < 0) return done();
+            {   // 空体/纯声明体不内联：init 调用序等可观察形态保留普通调用
+                bool hasExec = false;
+                for (int si = fn.bodyBegin; si < fn.bodyEnd && si < (int)em_.pf->stmts.size(); ++si) {
+                    const Stmt& s = em_.pf->stmts[(size_t)si];
+                    if (s.kind == StmtKind::VarDeclStmt || s.kind == StmtKind::UniqueStmt) continue;
+                    hasExec = true;
+                    break;
+                }
+                if (!hasExec) return done();
+            }
+            const int np = (int)fn.params.size();
+            for (const FuncParam& pm : fn.params)
+                if (pm.output) return done();
+            // 函数值参数放行（规范 3.12/3.13 逐点折叠）：逐调用点常量性由 tryEmitInlineCall 门把关，
+            // 体内对函数值形参的间接调用在发射时按帧绑定解析为直调（emitViaFuncStoredCall）
+            for (const FunctionDecl& f2 : em_.pf->functions)
+                if (f2.parentFunc == fi) return done();
+            {
+                const long long sigKey = ((long long)em_.fileId << 32) | (unsigned int)fi;
+                const auto itc = em_.capturesByKey.find(sigKey);
+                if (itc != em_.capturesByKey.end() && !itc->second.empty()) return done();
+            }
+            {
+                std::vector<std::vector<int>> adj(em_.pf->functions.size());
+                for (const CallSite& cs : em_.pf->calls)
+                    if (cs.enclosingFunc >= 0 && cs.targetFile == em_.fileId && cs.targetFunc >= 0 &&
+                        cs.targetFunc < (int)em_.pf->functions.size())
+                        adj[(size_t)cs.enclosingFunc].push_back(cs.targetFunc);
+                std::vector<char> seen(em_.pf->functions.size(), 0);
+                std::vector<int> stack{fi};
+                seen[(size_t)fi] = 1;
+                while (!stack.empty()) {
+                    const int u = stack.back();
+                    stack.pop_back();
+                    for (const int v : adj[(size_t)u]) {
+                        if (v == fi) return done();
+                        if (!seen[(size_t)v]) { seen[(size_t)v] = 1; stack.push_back(v); }
+                    }
+                }
+            }
+            const auto rootIdxOf = [&](int idx) {
+                int guard = 0;
+                while (idx >= 0 && idx < (int)em_.pf->exprs.size() && ++guard <= 64) {
+                    const Expr& ex = em_.pf->exprs[(size_t)idx];
+                    if (ex.kind == ExprKind::Index || ex.kind == ExprKind::DotIndex) { idx = ex.a; continue; }
+                    return idx;
+                }
+                return -1;
+            };
+            const auto isParamName = [&](int idx) {
+                if (idx < 0 || idx >= (int)em_.pf->exprs.size()) return false;
+                const Expr& ex = em_.pf->exprs[(size_t)idx];
+                return ex.kind == ExprKind::Name && ex.bindKind == VarBinding::Param && ex.encFunc == fi;
+            };
+            std::vector<int> paramDeclCnt((size_t)np, 0);
+            for (const VarStmt& vs : em_.pf->variables) {
+                if (vs.enclosingFunc != fi) continue;
+                switch (vs.binding) {
+                    case VarBinding::Param:
+                        if (vs.heap || vs.slot < 0 || vs.slot >= np) return done();
+                        if (++paramDeclCnt[(size_t)vs.slot] > 1) return done();
+                        // 写参的变量记录（t=... 形态不经 Assign 表达式）：代入帧下读仍取
+                        // 实参快照、写落不到读点，内联会静默读错——回退普通调用。
+                        if (vs.form == VarForm::Assign || vs.form == VarForm::ColonEq ||
+                            vs.form == VarForm::GlobalAssign || vs.form == VarForm::ExternAssign) return done();
+                        break;
+                    case VarBinding::TrueGlobal:
+                    case VarBinding::BlockGlobal:
+                    case VarBinding::LiteralGlobal:
+                        break;
+                    default:
+                        return done();
+                }
+            }
+            for (int si = fn.bodyBegin; si < fn.bodyEnd && si < (int)em_.pf->stmts.size(); ++si) {
+                const Stmt& s = em_.pf->stmts[(size_t)si];
+                if (s.kind == StmtKind::DestructureStmt || s.kind == StmtKind::BindStmt ||
+                    s.kind == StmtKind::DeleteStmt || s.kind == StmtKind::SwitchStmt ||
+                    s.kind == StmtKind::UniqueStmt)
+                    return done();
+                if (s.kind == StmtKind::ReturnStmt && s.expr >= 0) return done();
+            }
+            const auto subtreeHasParamName = [&](int root) {
+                std::vector<int> stack{root};
+                int guard = 0;
+                while (!stack.empty()) {
+                    const int i = stack.back();
+                    stack.pop_back();
+                    if (i < 0 || i >= (int)em_.pf->exprs.size() || ++guard > 4096) continue;
+                    const Expr& ex = em_.pf->exprs[(size_t)i];
+                    if (isParamName(i)) return true;
+                    if (ex.a >= 0) stack.push_back(ex.a);
+                    if (ex.b >= 0) stack.push_back(ex.b);
+                    for (const int a : ex.args) stack.push_back(a);
+                }
+                return false;
+            };
+            for (int ei = 0; ei < (int)em_.pf->exprs.size(); ++ei) {
+                const Expr& ex = em_.pf->exprs[(size_t)ei];
+                if (ex.encFunc != fi) continue;
+                if (ex.bindKind == VarBinding::PrivateGlobal) return done();
+                if (isLocalish(ex.bindKind) && ex.bindOwnerFunc >= 0 && ex.bindOwnerFunc != fi) return done();
+                if (ex.kind == ExprKind::Assign && isParamName(rootIdxOf(ex.a))) return done();
+                if (ex.kind == ExprKind::ArrowSeg && isParamName(rootIdxOf(ex.a))) return done();
+                if (ex.kind == ExprKind::DotIndex && isParamName(rootIdxOf(ex.a))) return done();
+                if (ex.kind == ExprKind::Call) {
+                    // 纯内建/转换调用（len/type/数值转换等）只读实参值：内联帧快照读与普通调用的入参拷贝同义，
+                    // 豁免下列用户调用守卫（否则 print len(v) 形函数永不内联、多调用点无法逐点折叠）
+                    const std::string lname = ex.parts.empty() ? std::string() : ex.parts.back();
+                    std::string canon0;
+                    const bool pureBuiltin = ex.parts.size() == 1 &&
+                        (isExprBuiltinName(lname) || isConversionCallName(lname, canon0));
+                    if (!pureBuiltin) {
+                        const CallSite* csx = (ex.callSite >= 0 && ex.callSite < (int)em_.pf->calls.size())
+                            ? &em_.pf->calls[(size_t)ex.callSite] : nullptr;
+                        // 函数值形参作被调者的间接调用：逐调用点常量折叠（规范 3.12/3.13）——实参
+                        // （v 等形参名）放行穿透，发射时按内联帧绑定解析直调；逐点门在
+                        // tryEmitInlineCall 把关，解析不了的站点不内联。其余存储形态调用仍拒绝。
+                        bool foldCallee = csx && csx->viaFuncStored && csx->viaFuncParamIdx >= 0 &&
+                            csx->viaFuncParamIdx < np && fn.params[(size_t)csx->viaFuncParamIdx].paramFuncValue;
+                        if (!foldCallee && csx && csx->targetFunc >= 0 && ex.parts.size() == 1) {
+                            // 单候选常量化改写站点：分析器已把 cb(v) 改写为直调目标（targetFunc），
+                            // 被调者名即函数值形参名且其常量候选与目标一致——视同折叠形态放行，
+                            // 否则宿主永不合内联资格、定义体内联出降级实参 TVal 静默错编（TWO-INC 形）
+                            for (int pi9 = 0; pi9 < np; ++pi9) {
+                                const FuncParam& pm9 = fn.params[(size_t)pi9];
+                                if (pm9.paramFuncValue && !pm9.output && pm9.name == ex.parts[0] &&
+                                    pm9.paramFuncConstFile == csx->targetFile &&
+                                    pm9.paramFuncConstFunc == csx->targetFunc) { foldCallee = true; break; }
+                            }
+                        }
+                        if (csx && csx->targetFunc >= 0 && !foldCallee) return done();
+                        if (csx && csx->viaFuncStored && !foldCallee) return done();
+                        if (!foldCallee)
+                            for (const int ai : ex.args)
+                                if (subtreeHasParamName(ai)) return done();
+                    }
+                }
+            }
+            ok = true;
+            return done();
+        }
+
+        // 全部到达调用点可逐点折叠内联：同文件、结果 none、实参纯净、函数值实参常量候选。
+        // 直调站点逐点把关；仅经候选集到达的站点（3.12 多候选，如 cb(v) 内的 inc/dec）
+        // 要求其宿主函数的全部调用点同样可折叠（递归判定）——宿主内联帧下帧绑定把本函数
+        // 解析为直调折叠，定义体永不经普通调用进入。visiting 防互调环，level 为帧深上界
+        // （tryEmitInlineCall 帧深上限 3：宿主链每多一层，被调体发射时帧深 +1）。
+        // 供定义发射跳过判定（多候选函数值签名 Dyn 不可定型；折叠后定义体永不经普通调用进入）
+        bool CallEmitter::callSitesAllInlineFoldable(int fi) {
+            if (!em_.pf || !em_.sys || fi < 0 || fi >= (int)em_.pf->functions.size()) return false;
+            const std::function<bool(int, std::set<int>&, int)> foldable =
+                [&](int cur, std::set<int>& visiting, int level) -> bool {
+                if (level > 2) return false;
+                if (!inlineEligible(cur)) return false;
+                const FunctionDecl& cfn = em_.pf->functions[(size_t)cur];
+                bool any = false;
+                for (int fid = 0; fid < (int)em_.sys->filePaths().size(); ++fid) {
+                    const ParsedFile& cpf = em_.sys->file(em_.sys->filePaths()[(size_t)fid]).parsed;
+                    for (const CallSite& cs : cpf.calls) {
+                        const bool direct = cs.targetFile == em_.fileId && cs.targetFunc == cur;
+                        bool viaCand = false;
+                        if (!direct && cs.viaFuncStored) {
+                            for (const auto& cd9 : cs.viaFuncCands)
+                                if (cd9.first == em_.fileId && cd9.second == cur) { viaCand = true; break; }
+                        }
+                        if (!direct && !viaCand) continue;
+                        any = true;
+                        if (fid != em_.fileId) return false;  // 跨文件调用不内联：内联需函数体在本 TU 内（构成性下界，指名来源=跨文件函数体不可见），非回避行为
+                        if (cs.exprIndex < 0 || cs.exprIndex >= (int)cpf.exprs.size() ||
+                            em_.singleTypeOf(cs.exprIndex) != "none") return false;
+                        const Expr& ce = cpf.exprs[(size_t)cs.exprIndex];
+                        for (const int ai : ce.args)
+                            if (!em_.inlineArgPure(ai)) return false;
+                        if (direct) {
+                            for (size_t j = 0; j < ce.args.size(); ++j) {
+                                const int pi = j < ce.callArgParams.size() ? ce.callArgParams[j] : -1;
+                                if (pi < 0 || pi >= (int)cfn.params.size()) continue;
+                                if (!cfn.params[(size_t)pi].paramFuncValue || cfn.params[(size_t)pi].output) continue;
+                                const Expr& ae = cpf.exprs[(size_t)ce.args[j]];
+                                std::pair<int, int> fc9;
+                                if (!em_.inlineFuncConstOf(ae, fc9)) return false;
+                            }
+                        } else {
+                            // 候选站点：被调者经宿主函数值形参穿透（3.12 多候选）——宿主全部
+                            // 调用点逐点可折叠时，本站点在宿主内联帧下按帧绑定解析为直调折叠。
+                            // 变量槽形态（viaFuncVar*）无帧可绑，保守拒绝。
+                            const int enc = cs.viaFuncParamFunc;
+                            const int pidx = cs.viaFuncParamIdx;
+                            if (enc < 0 || enc >= (int)em_.pf->functions.size() || pidx < 0 ||
+                                pidx >= (int)em_.pf->functions[(size_t)enc].params.size() ||
+                                !em_.pf->functions[(size_t)enc].params[(size_t)pidx].paramFuncValue ||
+                                em_.pf->functions[(size_t)enc].params[(size_t)pidx].output)
+                                return false;
+                            if (visiting.count(enc)) return false;
+                            visiting.insert(enc);
+                            const bool hostOk = foldable(enc, visiting, level + 1);
+                            visiting.erase(enc);
+                            if (!hostOk) return false;
+                        }
+                    }
+                }
+                return any;
+            };
+            std::set<int> visiting{fi};
+            return foldable(fi, visiting, 0);
+        }
+
+        bool EmitterCall::inlineParamOf(const Expr& e, TVal& out) const {
+            if (inlineStack.empty() || e.kind != ExprKind::Name || e.bindKind != VarBinding::Param) return false;
+            const InlineFrame& fr = inlineStack.back();
+            if (e.encFunc != fr.enc) return false;
+            const auto it = fr.params.find(e.bindParam);
+            if (it == fr.params.end()) return false;
+            out = it->second;
+            return true;
+        }
+
+        // 函数值表达式 -> 已知常量候选：直指（funcRef）/槽位常量（funcSlotConst）/内联帧形参绑定
+        bool EmitterCall::inlineFuncConstOf(const Expr& e, std::pair<int, int>& out) const {
+            out = {-1, -1};
+            if (e.funcRefFile >= 0) { out = {e.funcRefFile, e.funcRefFunc}; return true; }
+            if (e.funcSlotConstFile >= 0) { out = {e.funcSlotConstFile, e.funcSlotConstFunc}; return true; }
+            if (e.kind == ExprKind::Name && e.bindKind == VarBinding::Param) {
+                for (const InlineFrame& fr : inlineStack) {
+                    if (e.encFunc != fr.enc) continue;
+                    const auto it = fr.funcConst.find(e.bindParam);
+                    if (it != fr.funcConst.end()) { out = it->second; return true; }
+                }
+            }
+            return false;
+        }
+
+        bool EmitterCore::inlineArgPure(int root) const {
+            if (!pf) return false;
+            std::vector<int> stack{root};
+            int guard = 0;
+            while (!stack.empty()) {
+                const int i = stack.back();
+                stack.pop_back();
+                if (i < 0 || i >= (int)pf->exprs.size() || ++guard > 4096) continue;
+                const Expr& ex = pf->exprs[(size_t)i];
+                // 虚重复单箭头（假变长）放行：与 tryEmitInlineCall 子树纯净性同口径
+                const bool fakeRepArrow = ex.kind == ExprKind::ArrowSeg && ex.repBase >= 0 &&
+                    ex.arrowRun == "\xE2\x86\x91";
+                if ((ex.kind == ExprKind::Call || ex.kind == ExprKind::Assign ||
+                    ex.kind == ExprKind::ArrowChain || (ex.kind == ExprKind::ArrowSeg && !fakeRepArrow)))
+                    return false;
+                if (ex.a >= 0) stack.push_back(ex.a);
+                if (ex.b >= 0) stack.push_back(ex.b);
+                for (const int a : ex.args) stack.push_back(a);
+            }
+            return true;
+        }
+
+    }  // namespace detail
+}  // namespace rp::cli

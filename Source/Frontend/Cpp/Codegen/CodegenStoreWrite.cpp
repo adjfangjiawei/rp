@@ -466,5 +466,42 @@ namespace rp::cli {
         }
 
 
+
+        void StoreEmitter::storeInputParam(const std::string& ptr, const std::string& val) {
+            {
+                CellInfo tinfo = infoForPtr(ptr);
+                if (tinfo.native()) {
+                    TVal in = ValueEmitter(em_).convertNativeToInfo(em_.dynGone<TVal>("makeDynT"), tinfo);
+                    if (em_.freshStr.count(val)) {
+                        if (tinfo.kind == CellKind::Str) { in.aux = 1; em_.freshTypedStr.insert(in.v); }
+                        if (tinfo.kind == CellKind::Bytes) {
+                            const std::string bp = ValueEmitter(em_).extractField("%rp.Bytes", in.v, 0);
+                            const std::string bo = ValueEmitter(em_).extractField("%rp.Bytes", in.v, 1);
+                            const std::string bl = ValueEmitter(em_).extractField("%rp.Bytes", in.v, 2);
+                            in = ValueEmitter(em_).makeBytesFromParts(bp, bo, bl, "1", 1);
+                            em_.freshTypedBytes.insert(in.v);
+                        }
+                    }
+                    storeTyped(ptr, in, tinfo, -1, false);
+                    return;
+                }
+            }
+            if (!em_.pf || !em_.pf->hasExprLayer() || val == "zeroinitializer") { storeTo(ptr, val, false, -1, false); return; }
+            const std::string tg = em_.fresh(), c6 = em_.fresh(), c7 = em_.fresh(), cor = em_.fresh();
+            const std::string Lcopy = em_.freshLabel(), Lstore = em_.freshLabel(), Ljoin = em_.freshLabel();
+            em_.dynGone<void>("dyn-line-emit");
+            em_.line(c6 + " = icmp eq i64 " + tg + ", 6");
+            em_.line(c7 + " = icmp eq i64 " + tg + ", 7");
+            em_.line(cor + " = or i1 " + c6 + ", " + c7);
+            em_.brIf(cor, Lcopy, Lstore);
+            em_.block(Lcopy);
+            const std::string v = em_.dynGone<std::string>("callRt");
+            em_.dynGone<void>("dyn-line-emit");
+            em_.br(Ljoin);
+            em_.block(Lstore);
+            storeTo(ptr, val, false, -1, false);
+            em_.br(Ljoin);
+            em_.block(Ljoin);
+        }
     }  // namespace detail
 }  // namespace rp::cli

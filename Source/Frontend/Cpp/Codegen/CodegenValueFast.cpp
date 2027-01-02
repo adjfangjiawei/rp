@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "StoreEmitter.h"
 #include "KindsEmitter.h"
 #include "LiteralEmitter.h"
 #include "ValueEmitter.h"
@@ -257,5 +258,88 @@ namespace rp::cli {
         }
 
 
+
+        void ValueEmitter::shiftWriteback(const Expr& e, const std::string& v) {
+            if (e.a >= 0 && e.a < (int)em_.pf->exprs.size()) {
+                const Expr& le = em_.pf->exprs[(size_t)e.a];
+                if (le.kind == ExprKind::Name || le.kind == ExprKind::DotIndex || le.kind == ExprKind::Index)
+                    StoreEmitter(em_).storeToExpr(e.a, v);
+            }
+        }
+
+        std::string ValueEmitter::addrOfName(const Expr& e) {
+            if (e.bindModule || e.bindFuncOnly) return {};
+            if (isLocalish(e.bindKind)) return em_.ptrOfLocalish(e.bindOwnerFunc, e.bindParam);
+            if (e.bindKind == VarBinding::LiteralGlobal) {
+                const std::string& nm = !e.bindCellName.empty() ? e.bindCellName
+                    : (e.parts.empty() ? std::string() : e.parts.back());
+                return LiteralEmitter(em_).cellOf(e.bindKind, e.bindScope, e.bindFile, -1, nm, e.encFunc);
+            }
+            if (e.bindKind == VarBinding::BlockGlobal || e.bindKind == VarBinding::TrueGlobal ||
+                e.bindKind == VarBinding::PrivateGlobal) {
+                const std::string& nm = !e.bindCellName.empty() ? e.bindCellName
+                    : (e.parts.empty() ? std::string() : e.parts.back());
+                const int cf = e.bindKind == VarBinding::PrivateGlobal
+                    ? (e.bindFile >= 0 ? e.bindFile : em_.fileId) : e.bindFile;
+                return LiteralEmitter(em_).cellOf(e.bindKind, e.bindScope, cf, e.bindBlock, nm,
+                            e.bindKind == VarBinding::PrivateGlobal && e.bindOwnerFunc >= 0 ? e.bindOwnerFunc : e.encFunc);
+            }
+            return {};
+        }
+
+        std::string ValueEmitter::loadName(const Expr& e) {
+            TVal ov;
+            if (em_.inlineParamOf(e, ov)) return em_.dynGone<std::string>("packToDyn");  // 参数代入内联（旧路径同口径）
+            const std::string ptr = addrOfName(e);
+            if (ptr.empty()) return em_.noneVal();
+            return em_.dynGone<std::string>("loadFrom");
+        }
+
+        std::string ValueEmitter::idxRaw(const std::string& idxVal) {
+            const std::string ilo = em_.fresh();
+            em_.dynGone<void>("dyn-line-emit");
+            return ilo;
+        }
+
+        bool ValueEmitter::exprReadsPtr(int idx, const std::string& ptr) {
+            std::vector<int> stack{idx};
+            int guard = 0;
+            while (!stack.empty()) {
+                const int i = stack.back(); stack.pop_back();
+                if (i < 0 || i >= (int)em_.pf->exprs.size() || ++guard > 512) return true;
+                const Expr& e = em_.pf->exprs[(size_t)i];
+                if ((e.kind == ExprKind::Name || e.kind == ExprKind::DotIndex) && addrOfName(e) == ptr) return true;
+                if (e.a >= 0) stack.push_back(e.a);
+                if (e.b >= 0) stack.push_back(e.b);
+                for (const int a : e.args) stack.push_back(a);
+            }
+            return false;
+        }
+
+        void ValueEmitter::writebackT(const Expr& e, const TVal& v) {
+            if (e.a < 0 || e.a >= (int)em_.pf->exprs.size()) return;
+            const Expr& le = em_.pf->exprs[(size_t)e.a];
+            if (le.bindKind == VarBinding::LiteralGlobal) return;  // 池格不写回：↑/←←← 结果只作临时值（其后用该变量由检查器报错）
+            if (le.kind == ExprKind::Name || le.kind == ExprKind::DotIndex) {
+                const std::string ptr = addrOfName(le);
+                if (!ptr.empty()) {
+                    CellInfo info = StoreEmitter(em_).infoForPtr(ptr);
+                    if (info.native()) {
+                        // SSA 直传写回（性能纪律：写点登记与赋值同口径，含箭头写回——旧路径只落格不登记）：
+                        // 非环携带格登记后不落格（零存储格不建声明，落格即未定义值）；环携带格登记同时落格（环头重装载读格）
+                        if (!ptr.empty() && ptr[0] == '@') {
+                            const std::string sk = em_.stripCopySuffix(ptr.substr(1));
+                            if (em_.ssaForwardKeys.count(sk)) {
+                                em_.ssaForwardBySym[sk] = v;
+                                if (!em_.fwdLoopWrittenKeys.count(sk)) return;
+                            }
+                        }
+                        StoreEmitter(em_).storeTyped(ptr, v, info, e.a);
+                        return;
+                    }
+                }
+            }
+            StoreEmitter(em_).storeToExpr(e.a, em_.dynGone<std::string>("packToDyn"));
+        }
     }  // namespace detail
 }  // namespace rp::cli

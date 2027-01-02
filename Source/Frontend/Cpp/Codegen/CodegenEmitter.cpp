@@ -384,6 +384,18 @@ namespace rp::cli {
             const std::vector<std::string>& ts = pf->exprs[(size_t)ix].typeSet;
             return ts.size() == 1 ? normalizeTypeName(ts[0]) : std::string();
         }
+
+        std::string EmitterCore::ptrOfLocalish(int owner, int slot) {
+            if (owner >= 0 && owner != curEnc)
+                return "%c" + std::to_string(owner) + "_" + std::to_string(slot);
+            return slotAt(slot);
+        }
+
+        std::string EmitterCore::captureArgOf(const CaptureInfo& ci, int which) {
+            (void)which;  // 伴随缓冲已删：捕获只传格指针
+            if (ci.owner == curEnc) return slotAt(ci.slot);
+            return "%c" + std::to_string(ci.owner) + "_" + std::to_string(ci.slot);
+        }
     }  // namespace detail
 }  // namespace rp::cli
 
