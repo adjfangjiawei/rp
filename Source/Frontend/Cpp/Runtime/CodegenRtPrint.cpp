@@ -89,14 +89,15 @@ done:
 // 整个格式化过程零 libc 调用——含此调用的顶层程序可转裸 _start 入口（准入见 CodegenPrune）。
 // 性能结构：辅助函数按有效肢体长度 %len 运算（无符号量上界由 %S 长度 +2 界定，高位恒零），
 // 数位循环以二分试商（至多 4 次 %S*mid 探针，无 i128 除法库调用）代替逐一试商，
-// 呈现阶段游标为 SSA phi 寄存器（零栈往返）。
+// 呈现阶段游标为 SSA phi 寄存器（零栈往返）。limb_cmp 为无符号比较（含符号量 Mm
+// 不经此函数，其符号由 limb_submul 的最终借位逐轮跟踪）。
 const char* kRtFmtF64 = R"RPIR(
-define internal void @rp.rt.limb_copy(ptr %dst, ptr %src, i64 %len) nounwind willreturn memory(argmem: readwrite) {
+define internal void @rp.rt.limb_copy(ptr %dst, ptr %src, i64 %len, i64 %fill) nounwind willreturn memory(argmem: readwrite) {
 entry:
   br label %head
 head:
   %i = phi i64 [ 0, %entry ], [ %in, %body ]
-  %done = icmp uge i64 %i, 18
+  %done = icmp uge i64 %i, %fill
   br i1 %done, label %exit, label %body
 body:
   %gd = getelementptr inbounds [18 x i64], ptr %dst, i64 0, i64 %i
@@ -113,17 +114,42 @@ exit:
 
 define internal void @rp.rt.limb_init_shift(ptr %dst, i64 %val, i64 %shift) nounwind willreturn memory(argmem: readwrite) {
 entry:
-  br label %head
-head:
-  %i = phi i64 [ 0, %entry ], [ %in, %body ]
-  %done = icmp uge i64 %i, 18
-  br i1 %done, label %place, label %body
-body:
-  %gp = getelementptr inbounds [18 x i64], ptr %dst, i64 0, i64 %i
-  store i64 0, ptr %gp, align 8
-  %in = add nsw i64 %i, 1
-  br label %head
-place:
+  %g0 = getelementptr inbounds [18 x i64], ptr %dst, i64 0, i64 0
+  store i64 0, ptr %g0, align 8
+  %g1 = getelementptr inbounds [18 x i64], ptr %dst, i64 0, i64 1
+  store i64 0, ptr %g1, align 8
+  %g2 = getelementptr inbounds [18 x i64], ptr %dst, i64 0, i64 2
+  store i64 0, ptr %g2, align 8
+  %g3 = getelementptr inbounds [18 x i64], ptr %dst, i64 0, i64 3
+  store i64 0, ptr %g3, align 8
+  %g4 = getelementptr inbounds [18 x i64], ptr %dst, i64 0, i64 4
+  store i64 0, ptr %g4, align 8
+  %g5 = getelementptr inbounds [18 x i64], ptr %dst, i64 0, i64 5
+  store i64 0, ptr %g5, align 8
+  %g6 = getelementptr inbounds [18 x i64], ptr %dst, i64 0, i64 6
+  store i64 0, ptr %g6, align 8
+  %g7 = getelementptr inbounds [18 x i64], ptr %dst, i64 0, i64 7
+  store i64 0, ptr %g7, align 8
+  %g8 = getelementptr inbounds [18 x i64], ptr %dst, i64 0, i64 8
+  store i64 0, ptr %g8, align 8
+  %g9 = getelementptr inbounds [18 x i64], ptr %dst, i64 0, i64 9
+  store i64 0, ptr %g9, align 8
+  %g10 = getelementptr inbounds [18 x i64], ptr %dst, i64 0, i64 10
+  store i64 0, ptr %g10, align 8
+  %g11 = getelementptr inbounds [18 x i64], ptr %dst, i64 0, i64 11
+  store i64 0, ptr %g11, align 8
+  %g12 = getelementptr inbounds [18 x i64], ptr %dst, i64 0, i64 12
+  store i64 0, ptr %g12, align 8
+  %g13 = getelementptr inbounds [18 x i64], ptr %dst, i64 0, i64 13
+  store i64 0, ptr %g13, align 8
+  %g14 = getelementptr inbounds [18 x i64], ptr %dst, i64 0, i64 14
+  store i64 0, ptr %g14, align 8
+  %g15 = getelementptr inbounds [18 x i64], ptr %dst, i64 0, i64 15
+  store i64 0, ptr %g15, align 8
+  %g16 = getelementptr inbounds [18 x i64], ptr %dst, i64 0, i64 16
+  store i64 0, ptr %g16, align 8
+  %g17 = getelementptr inbounds [18 x i64], ptr %dst, i64 0, i64 17
+  store i64 0, ptr %g17, align 8
   %wi = lshr i64 %shift, 6
   %bs = and i64 %shift, 63
   %gpw = getelementptr inbounds [18 x i64], ptr %dst, i64 0, i64 %wi
@@ -178,7 +204,7 @@ doneL:
   ret void
 }
 
-define internal void @rp.rt.limb_submul(ptr %a, ptr %s, i64 %q, i64 %len) nounwind willreturn memory(argmem: readwrite) {
+define internal i64 @rp.rt.limb_submul(ptr %a, ptr %s, i64 %q, i64 %len) nounwind willreturn memory(argmem: readwrite) {
 entry:
   %qx = zext i64 %q to i128
   br label %head
@@ -209,7 +235,7 @@ body:
   %in = add nsw i64 %i, 1
   br label %head
 exit:
-  ret void
+  ret i64 %borrow
 }
 
 define internal i64 @rp.rt.limb_cmp(ptr %a, ptr %b, i64 %len) nounwind willreturn memory(argmem: read) {
@@ -238,13 +264,13 @@ eqL:
   ret i64 0
 }
 
-define internal i1 @rp.rt.limb_is_zero(ptr %a) nounwind willreturn memory(argmem: read) {
+define internal i1 @rp.rt.limb_is_zero(ptr %a, i64 %len) nounwind willreturn memory(argmem: read) {
 entry:
   br label %head
 head:
   %i = phi i64 [ 0, %entry ], [ %in, %body ]
   %acc = phi i1 [ 0, %entry ], [ %accNext, %body ]
-  %done = icmp uge i64 %i, 18
+  %done = icmp uge i64 %i, %len
   br i1 %done, label %exit, label %body
 body:
   %gp = getelementptr inbounds [18 x i64], ptr %a, i64 0, i64 %i
@@ -333,13 +359,13 @@ initL:
 sdChunkHead:
   %x = phi i64 [ 0, %initL ], [ %xnext, %sdChunkBody ]
   %ls = phi i64 [ %lenS0, %initL ], [ %lsNext, %sdChunkBody ]
-  call void @rp.rt.limb_copy(ptr %tmp, ptr %S, i64 %ls)
-  call void @rp.rt.limb_mul_small(ptr %tmp, i64 10000000000000000000, i64 %ls)
   %ls1 = add nsw i64 %ls, 1
   %rge1 = icmp sge i64 %lenR0, %ls1
   %clSD0 = select i1 %rge1, i64 %lenR0, i64 %ls1
   %clSDc = icmp sge i64 %clSD0, 18
   %clSD = select i1 %clSDc, i64 18, i64 %clSD0
+  call void @rp.rt.limb_copy(ptr %tmp, ptr %S, i64 %ls, i64 %clSD)
+  call void @rp.rt.limb_mul_small(ptr %tmp, i64 10000000000000000000, i64 %ls)
   %cmpSD = call i64 @rp.rt.limb_cmp(ptr %R, ptr %tmp, i64 %clSD)
   %geSD = icmp sge i64 %cmpSD, 0
   br i1 %geSD, label %sdChunkBody, label %sdSingleHead
@@ -353,13 +379,13 @@ sdChunkBody:
 sdSingleHead:
   %x2 = phi i64 [ %x, %sdChunkHead ], [ %x2next, %sdSingleBody ]
   %ls2 = phi i64 [ %ls, %sdChunkHead ], [ %ls2Next, %sdSingleBody ]
-  call void @rp.rt.limb_copy(ptr %tmp, ptr %S, i64 %ls2)
-  call void @rp.rt.limb_mul_small(ptr %tmp, i64 10, i64 %ls2)
   %ls2p1 = add nsw i64 %ls2, 1
   %rge2 = icmp sge i64 %lenR0, %ls2p1
   %clSS0 = select i1 %rge2, i64 %lenR0, i64 %ls2p1
   %clSSc = icmp sge i64 %clSS0, 18
   %clSS = select i1 %clSSc, i64 18, i64 %clSS0
+  call void @rp.rt.limb_copy(ptr %tmp, ptr %S, i64 %ls2, i64 %clSS)
+  call void @rp.rt.limb_mul_small(ptr %tmp, i64 10, i64 %ls2)
   %cmpSS = call i64 @rp.rt.limb_cmp(ptr %R, ptr %tmp, i64 %clSS)
   %geSS = icmp sge i64 %cmpSS, 0
   br i1 %geSS, label %sdSingleBody, label %suChunkHead
@@ -375,19 +401,19 @@ suChunkHead:
   %ls3 = phi i64 [ %ls2, %sdSingleHead ], [ %ls3, %suChunkBody ]
   %lr = phi i64 [ %lenR0, %sdSingleHead ], [ %lrNext, %suChunkBody ]
   %lmp = phi i64 [ %lenMp0, %sdSingleHead ], [ %lmpNext, %suChunkBody ]
-  call void @rp.rt.limb_copy(ptr %tmp, ptr %R, i64 %lr)
-  call void @rp.rt.limb_mul_small(ptr %tmp, i64 10000000000000000000, i64 %lr)
   %lr1 = add nsw i64 %lr, 1
   %sge3 = icmp sge i64 %ls3, %lr1
   %clSU0 = select i1 %sge3, i64 %ls3, i64 %lr1
   %clSUc = icmp sge i64 %clSU0, 18
   %clSU = select i1 %clSUc, i64 18, i64 %clSU0
+  call void @rp.rt.limb_copy(ptr %tmp, ptr %R, i64 %lr, i64 %clSU)
+  call void @rp.rt.limb_mul_small(ptr %tmp, i64 10000000000000000000, i64 %lr)
   %cmpSU = call i64 @rp.rt.limb_cmp(ptr %tmp, ptr %S, i64 %clSU)
   %ltSU = icmp slt i64 %cmpSU, 0
   br i1 %ltSU, label %suChunkBody, label %suSingleHead
 suChunkBody:
   call void @rp.rt.limb_mul_small(ptr %R, i64 10000000000000000000, i64 %lr)
-  call void @rp.rt.limb_mul_small(ptr %Mm, i64 10000000000000000000, i64 18)
+  call void @rp.rt.limb_mul_small(ptr %Mm, i64 10000000000000000000, i64 %lmp)
   call void @rp.rt.limb_mul_small(ptr %Mp, i64 10000000000000000000, i64 %lmp)
   %x3next = sub nsw i64 %x3, 19
   %lnR = add nsw i64 %lr, 1
@@ -409,7 +435,7 @@ suSingleHead:
   br i1 %ltSS, label %suSingleBody, label %foundTop
 suSingleBody:
   call void @rp.rt.limb_mul_small(ptr %R, i64 10, i64 %lr2)
-  call void @rp.rt.limb_mul_small(ptr %Mm, i64 10, i64 18)
+  call void @rp.rt.limb_mul_small(ptr %Mm, i64 10, i64 %lmp2)
   call void @rp.rt.limb_mul_small(ptr %Mp, i64 10, i64 %lmp2)
   %x4next = sub nsw i64 %x4, 1
   %lnR2 = add nsw i64 %lr2, 1
@@ -432,6 +458,7 @@ foundTop:
   br label %loopL
 loopL:
   %idx = phi i64 [ 0, %foundTop ], [ %idxnext, %bsDone ]
+  %negP = phi i1 [ 0, %foundTop ], [ %negNow, %bsDone ]
   br label %bsHead
 bsHead:
   %lo = phi i64 [ 0, %loopL ], [ %mid, %bsLo ], [ %lo, %bsHi ]
@@ -442,7 +469,7 @@ bsBody:
   %sumBS = add nsw i64 %lo, %hi
   %sumBS1 = add nsw i64 %sumBS, 1
   %mid = lshr i64 %sumBS1, 1
-  call void @rp.rt.limb_copy(ptr %tmp, ptr %S, i64 %ls4)
+  call void @rp.rt.limb_copy(ptr %tmp, ptr %S, i64 %ls4, i64 %lenRD_R)
   call void @rp.rt.limb_mul_small(ptr %tmp, i64 %mid, i64 %ls4)
   %cmpBS = call i64 @rp.rt.limb_cmp(ptr %R, ptr %tmp, i64 %lenRD_R)
   %geBS = icmp sge i64 %cmpBS, 0
@@ -456,20 +483,19 @@ bsDone:
   %dgp = getelementptr inbounds [24 x i8], ptr %digbuf, i64 0, i64 %idx
   %qb = trunc i64 %lo to i8
   store i8 %qb, ptr %dgp, align 1
-  call void @rp.rt.limb_submul(ptr %R, ptr %S, i64 %lo, i64 %lenRD_R)
+  %bwR = call i64 @rp.rt.limb_submul(ptr %R, ptr %S, i64 %lo, i64 %lenRD_R)
   call void @rp.rt.limb_mul_small(ptr %R, i64 10, i64 %lenRD_R)
-  call void @rp.rt.limb_submul(ptr %Mm, ptr %S, i64 %lo, i64 18)
-  call void @rp.rt.limb_mul_small(ptr %Mm, i64 10, i64 18)
-  call void @rp.rt.limb_submul(ptr %Mp, ptr %S, i64 %lo, i64 %lenRD_M)
+  %bwM = call i64 @rp.rt.limb_submul(ptr %Mm, ptr %S, i64 %lo, i64 %lenRD_M)
+  call void @rp.rt.limb_mul_small(ptr %Mm, i64 10, i64 %lenRD_M)
+  %bwMp = call i64 @rp.rt.limb_submul(ptr %Mp, ptr %S, i64 %lo, i64 %lenRD_M)
   call void @rp.rt.limb_mul_small(ptr %Mp, i64 10, i64 %lenRD_M)
   %idxnext = add nsw i64 %idx, 1
-  %mmTopG = getelementptr inbounds [18 x i64], ptr %Mm, i64 0, i64 17
-  %mmTop = load i64, ptr %mmTopG, align 8
-  %negMm = icmp slt i64 %mmTop, 0
-  %zm = call i1 @rp.rt.limb_is_zero(ptr %Mm)
+  %bwMne = icmp ne i64 %bwM, 0
+  %negNow = or i1 %negP, %bwMne
+  %zm = call i1 @rp.rt.limb_is_zero(ptr %Mm, i64 %lenRD_M)
   %downEq = and i1 %zm, %even
-  %downOk = or i1 %negMm, %downEq
-  call void @rp.rt.limb_copy(ptr %tmp, ptr %S, i64 %ls4)
+  %downOk = or i1 %negNow, %downEq
+  call void @rp.rt.limb_copy(ptr %tmp, ptr %S, i64 %ls4, i64 %lenRD_M)
   call void @rp.rt.limb_mul_small(ptr %tmp, i64 10, i64 %ls4)
   %cmpUp = call i64 @rp.rt.limb_cmp(ptr %Mp, ptr %tmp, i64 %lenRD_M)
   %upGt = icmp sgt i64 %cmpUp, 0
@@ -479,7 +505,7 @@ bsDone:
   %stop = or i1 %downOk, %upOk
   br i1 %stop, label %decideL, label %loopL
 decideL:
-  call void @rp.rt.limb_copy(ptr %tmp, ptr %S, i64 %ls4)
+  call void @rp.rt.limb_copy(ptr %tmp, ptr %S, i64 %ls4, i64 %lenRD_R)
   call void @rp.rt.limb_mul_small(ptr %tmp, i64 5, i64 %ls4)
   %cmpHalf = call i64 @rp.rt.limb_cmp(ptr %R, ptr %tmp, i64 %lenRD_R)
   %lastIdx = sub nsw i64 %idxnext, 1
@@ -622,46 +648,50 @@ exp3:
   %eh = sdiv i64 %absX, 100
   %eh8 = trunc i64 %eh to i8
   %ehc = add i8 %eh8, 48
-  %pg5 = getelementptr inbounds i8, ptr %dst, i64 %pos4
-  store i8 %ehc, ptr %pg5, align 1
-  %pos5 = add nsw i64 %pos4, 1
   %er1 = srem i64 %absX, 100
   %et3 = sdiv i64 %er1, 10
   %et3b = trunc i64 %et3 to i8
   %etc3 = add i8 %et3b, 48
-  %pg6 = getelementptr inbounds i8, ptr %dst, i64 %pos5
-  store i8 %etc3, ptr %pg6, align 1
-  %pos6 = add nsw i64 %pos5, 1
   %eo3 = srem i64 %er1, 10
   %eo3b = trunc i64 %eo3 to i8
   %eoc3 = add i8 %eo3b, 48
-  %pg7 = getelementptr inbounds i8, ptr %dst, i64 %pos6
-  store i8 %eoc3, ptr %pg7, align 1
-  %pos7 = add nsw i64 %pos6, 1
+  %pw5_0 = zext i8 %ehc to i64
+  %pw5_1 = zext i8 %etc3 to i64
+  %pw5_1s = shl i64 %pw5_1, 8
+  %pw5_2 = zext i8 %eoc3 to i64
+  %pw5_2s = shl i64 %pw5_2, 16
+  %pw5_01 = or i64 %pw5_0, %pw5_1s
+  %pw5 = or i64 %pw5_01, %pw5_2s
+  %pw5_32 = trunc i64 %pw5 to i32
+  %pg5 = getelementptr inbounds i8, ptr %dst, i64 %pos4
+  store i32 %pw5_32, ptr %pg5, align 1
+  %pos5 = add nsw i64 %pos4, 3
   br label %finishL
 exp2:
   %et = sdiv i64 %absX, 10
   %etb = trunc i64 %et to i8
   %etc = add i8 %etb, 48
-  %pg8 = getelementptr inbounds i8, ptr %dst, i64 %pos4
-  store i8 %etc, ptr %pg8, align 1
-  %pos8 = add nsw i64 %pos4, 1
   %eo = srem i64 %absX, 10
   %eob = trunc i64 %eo to i8
   %eoc = add i8 %eob, 48
-  %pg9 = getelementptr inbounds i8, ptr %dst, i64 %pos8
-  store i8 %eoc, ptr %pg9, align 1
-  %pos9 = add nsw i64 %pos8, 1
+  %pw6_0 = zext i8 %etc to i64
+  %pw6_1 = zext i8 %eoc to i64
+  %pw6_1s = shl i64 %pw6_1, 8
+  %pw6 = or i64 %pw6_0, %pw6_1s
+  %pw6_16 = trunc i64 %pw6 to i16
+  %pg6 = getelementptr inbounds i8, ptr %dst, i64 %pos4
+  store i16 %pw6_16, ptr %pg6, align 1
+  %pos6 = add nsw i64 %pos4, 2
   br label %finishL
 exp1:
-  %pg10 = getelementptr inbounds i8, ptr %dst, i64 %pos4
-  store i8 48, ptr %pg10, align 1
-  %pos10 = add nsw i64 %pos4, 1
+  %pg7 = getelementptr inbounds i8, ptr %dst, i64 %pos4
+  store i8 48, ptr %pg7, align 1
+  %pos7 = add nsw i64 %pos4, 1
   %eo1b = trunc i64 %absX to i8
   %eoc1 = add i8 %eo1b, 48
-  %pg11 = getelementptr inbounds i8, ptr %dst, i64 %pos10
-  store i8 %eoc1, ptr %pg11, align 1
-  %pos11 = add nsw i64 %pos10, 1
+  %pg8 = getelementptr inbounds i8, ptr %dst, i64 %pos7
+  store i8 %eoc1, ptr %pg8, align 1
+  %pos8 = add nsw i64 %pos7, 1
   br label %finishL
 fixedDecide:
   br i1 %condA, label %fixedInt, label %fixedFracDecide
@@ -696,12 +726,9 @@ z3Body:
   %rc3n = sub nsw i64 %rc3, 1
   br label %z3Head
 z3Done:
-  %pg12 = getelementptr inbounds i8, ptr %dst, i64 %posJ3
-  store i8 46, ptr %pg12, align 1
-  %pos12 = add nsw i64 %posJ3, 1
-  %pg13 = getelementptr inbounds i8, ptr %dst, i64 %pos12
-  store i8 48, ptr %pg13, align 1
-  %pos13 = add nsw i64 %pos12, 1
+  %pg9 = getelementptr inbounds i8, ptr %dst, i64 %posJ3
+  store i16 12334, ptr %pg9, align 1
+  %pos9 = add nsw i64 %posJ3, 2
   br label %finishL
 fixedFracDecide:
   br i1 %condB, label %fixedMid, label %fixedSmall
@@ -722,13 +749,13 @@ run4Body:
   %rj4n = add nsw i64 %rj4, 1
   br label %run4Head
 run4Done:
-  %pg14 = getelementptr inbounds i8, ptr %dst, i64 %posJ4
-  store i8 46, ptr %pg14, align 1
-  %pos14 = add nsw i64 %posJ4, 1
+  %pg10 = getelementptr inbounds i8, ptr %dst, i64 %posJ4
+  store i8 46, ptr %pg10, align 1
+  %pos10 = add nsw i64 %posJ4, 1
   br label %run5Head
 run5Head:
   %rj5 = phi i64 [ %pointPos, %run4Done ], [ %rj5n, %run5Body ]
-  %posJ5 = phi i64 [ %pos14, %run4Done ], [ %posJn5, %run5Body ]
+  %posJ5 = phi i64 [ %pos10, %run4Done ], [ %posJn5, %run5Body ]
   %rdone5 = icmp sge i64 %rj5, %keff
   br i1 %rdone5, label %run5Done, label %run5Body
 run5Body:
@@ -743,17 +770,17 @@ run5Body:
 run5Done:
   br label %finishL
 fixedSmall:
-  %pg15 = getelementptr inbounds i8, ptr %dst, i64 %posSD
-  store i8 48, ptr %pg15, align 1
-  %pos15 = add nsw i64 %posSD, 1
-  %pg16 = getelementptr inbounds i8, ptr %dst, i64 %pos15
-  store i8 46, ptr %pg16, align 1
-  %pos16 = add nsw i64 %pos15, 1
+  %pg11 = getelementptr inbounds i8, ptr %dst, i64 %posSD
+  store i8 48, ptr %pg11, align 1
+  %pos11 = add nsw i64 %posSD, 1
+  %pg12 = getelementptr inbounds i8, ptr %dst, i64 %pos11
+  store i8 46, ptr %pg12, align 1
+  %pos12 = add nsw i64 %pos11, 1
   %zcnt2 = sub nsw i64 0, %pointPos
   br label %z6Head
 z6Head:
   %rc6 = phi i64 [ %zcnt2, %fixedSmall ], [ %rc6n, %z6Body ]
-  %posJ6 = phi i64 [ %pos16, %fixedSmall ], [ %posJn6, %z6Body ]
+  %posJ6 = phi i64 [ %pos12, %fixedSmall ], [ %posJn6, %z6Body ]
   %rzdone6 = icmp sle i64 %rc6, 0
   br i1 %rzdone6, label %z6Done, label %z6Body
 z6Body:
@@ -781,7 +808,7 @@ run7Body:
 run7Done:
   br label %finishL
 finishL:
-  %flen = phi i64 [ %pos7, %exp3 ], [ %pos9, %exp2 ], [ %pos11, %exp1 ], [ %pos13, %z3Done ], [ %posJ5, %run5Done ], [ %posJ7, %run7Done ]
+  %flen = phi i64 [ %pos5, %exp3 ], [ %pos6, %exp2 ], [ %pos8, %exp1 ], [ %pos9, %z3Done ], [ %posJ5, %run5Done ], [ %posJ7, %run7Done ]
   ret i64 %flen
 }
 )RPIR";
