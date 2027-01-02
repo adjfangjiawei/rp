@@ -2,11 +2,12 @@
 
 本目录存放**已封板例子**的源码与期望 IR，供本地校验脚本把关（GitHub Actions 远端构建已关停，见 `.github/workflows/test.yml` 头注释）：
 编译生成的 IR 只要与金标准不一致，`Tests/local_check.sh` 即失败，并由 `.githooks/pre-push` 在推送时拦下（故意变更并更新金标准后放行）。目的：发射形状（前端代码生成形态）
-的任何漂移必须被显式审视，而不是被无声改动。
+的任何漂移必须被显式审视，而不是被无声改动。每份封板例子还须完整链接运行并核对预期输出。
 
 ## literal_prints
 
 - `literal_prints/lit.rp`：六条编译期已知打印的最小例子（输出 22B）。
+- `literal_prints/lit.expected`：运行测试的逐字节预期输出（22B）。
 - `literal_prints/lit.golden.ll`：金标准 IR。其形态即封板基准（全文仅 10 行）：
   已知文本编译期合并为单个池常量（`private unnamed_addr constant`，入 `.rodata`）；
   单模块程序零外部引用时，入口直接以裸函数 `define void @_start() naked` 出现
@@ -17,9 +18,10 @@
   `%rp.Bytes` 类型、`.rp.s.*` 内置常量）经按需收集裁剪后不进 IR。
   链接层对零未定义符号且无构造器表的 x86_64-linux 程序直连 `-nostdlib`
   静态可执行（无 INTERP、跳过 ld.so 与 libc 初始化）。
-- `literal_prints/check.sh`：校验脚本（由 `Tests/local_check.sh` 在构建后调用，推送前自动执行）。
-  以**可执行模式** `-O0` 编译并 `--emit-ir`，归一化后逐行 diff；链接结果
-  与校验无关（`--no-link-stdlib` 且容忍链接失败，只要 IR 已产出）。
+- `literal_prints/check.sh`：校验脚本（由 `Tests/local_check.sh` 调用，推送前自动执行）。
+  先以**可执行模式** `-O0` 编译并 `--emit-ir`，归一化后逐行 diff；IR 比对时
+  使用 `--no-link-stdlib` 并容忍链接失败，只要 IR 已产出。随后完整链接运行，
+  并与 `lit.expected` 逐字节比对。
   （`.o`/`.so` 模式 `forExecutable=false`：顶层初始化走 `rpInit`+`global_ctors`、
   已知打印走旧缓冲路径、且无裸入口形态，非封板形态，故必须可执行模式。）
 
@@ -28,6 +30,7 @@
 - `random_prints/rnd.rp`：`a=100; a=random(100); print a; a="hello"; print a; print "hello"`
   ——优化定版例子：同名变量先后持有随机整数与字符串字面量，窄门 SSA 直传后
   全程零格零栈。
+- `random_prints/rnd.expected`：运行测试的预期输出形态（首行 `0..99`，后两行逐字 `hello`）。
 - `random_prints/rnd.golden.ll`：金标准 IR（45 行）。其形态即封板基准：
   `define void @_start() naked` 入口；32B 栈缓冲 alloca；种子
   `@llvm.readcyclecounter()` 经两步加常数合并（无状态化准入：全文件唯一
@@ -35,13 +38,14 @@
   （128 位乘法取高半部分，无 `urem`）归约到界；两位数打包定宽存储；
   两遍 `"hello\\n"` 合并为一条 `store i128` 立即数直写；整段一次内联
   syscall 写出并 `sys_exit(60)`；无全局缓冲/游标、无 `@.rp.rng`、无池常量。
-- `random_prints/check.sh`：校验脚本（口径同 literal_prints）。
+- `random_prints/check.sh`：校验脚本（口径同 literal_prints；运行测试只核对上行预期形态，
+  不把随机首行当作固定字节比对）。
 
 ## 本地校验（推送门）
 
 远端 CI 已关停（Actions 额度有限，push 不再触发任何 workflow），每次推送前必须自动校验：
 
-- `Tests/local_check.sh`：直接用现成 rpc（`Build/bin/rpc`/`build/bin/rpc`，或 `RPC=` 指定）跑两份封板 `check.sh` 逐行比对生成 IR 与金标准，并跑 `Tests/runtime/check.sh` 把确定性用例编译为程序运行、逐字节比对预期输出；任一漂移/不符即非零退出（不构建 rpc 本身）。
+- `Tests/local_check.sh`：直接用现成 rpc（`Build/bin/rpc`/`build/bin/rpc`，或 `RPC=` 指定）跑两份封板 `check.sh`：逐行比对生成 IR 与金标准，并把每份封板例子完整链接运行、核对预期输出；任一漂移/不符即非零退出（不构建 rpc 本身，不测 golden 之外的程序）。
 - 启用推送钩子（每克隆一次）：`git config core.hooksPath .githooks`，之后每次 `git push` 自动执行上述校验，失败拒绝推送。
 - 构建由开发者自行控制：先把 rpc 构建好再校验，本地校验不负责编译编译器（默认构建曾导致头文件变动/中断残留近乎整体重编，去除）；找不到现成 rpc 时脚本以 exit 2 中止并提示先构建。
 

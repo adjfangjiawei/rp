@@ -1,8 +1,0 @@
-print 11111
-a=987654321
-b=a*7
-print 22222
-print b
-print 33333
-c=b+1
-print 44444
