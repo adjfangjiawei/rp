@@ -536,12 +536,20 @@ namespace rp::modules {
             if (updateParamIntFacts(iter == 9)) changed = true;
             if (!changed) break;
         }
-        // 整型参数上界冻结：未全部已知的参数回不可知，再走一轮使长度错误按冻结事实判定
+        // 整型参数上界冻结：未全部已知的参数回不可知，再走一轮使长度错误按冻结事实判定。
+        // 全程序无任何函数参数时参数事实恒空，冻结轮与收敛轮逐语句等价（pendingLenErr
+        // 保留收敛轮判定即可），跳过省一遍全量走查（直线大文件 rounds 约减半）。
+        bool anyParams = false;
+        for (int fid = 0; fid < (int)filePaths_.size() && !anyParams; ++fid)
+            for (const FunctionDecl& fn : pfOf(fid).functions)
+                if (!fn.params.empty()) { anyParams = true; break; }
         paramIntFrozen = true;
-        pendingLenErr.reset();
-        paramPlanCache.clear();
-        paramPlanBusy.clear();
-        walkAll();
+        if (anyParams) {
+            pendingLenErr.reset();
+            paramPlanCache.clear();
+            paramPlanBusy.clear();
+            walkAll();
+        }
         }
 
         void ExprCheckCtx::scanUnsafeWarnings() {
