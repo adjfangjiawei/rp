@@ -26,7 +26,7 @@ namespace rp::cli {
             // 预演 overlay 至 begin 处再正式判定；回溯途中遇任何非简单前步即止。
             if (begin < 0) return 0;
             KindsEmitter(em_).computeKinds();
-            struct FusionOv { int kind = 3; long long bound = 0; std::string bytes; long long lo = 0; long long exp2 = 0; };  // 0=小整数界 1=字符串文本 2=整数字面量文本 3=未知 4=有符号小整数界（bound=absBound）5=动态bool 6=缩放浮点（bound=源区间上界+1，exp2 缩放指数）；8=通用动态浮点（fmt_f64 最坏 26B，bound 不用）；lo=kind0 区间下界（双寄存器精确位数档）/kind6 源区间下界
+            struct FusionOv { int kind = 3; long long bound = 0; std::string bytes; long long lo = 0; long long exp2 = 0; };  // 0=小整数界 1=字符串文本 2=整数字面量文本 3=未知 4=有符号小整数界（bound=absBound）5=动态bool 6=缩放浮点（bound=源区间上界+1，exp2 缩放指数）；8=通用动态浮点（fmt_f64 最坏 24B，bound 不用）；lo=kind0 区间下界（双寄存器精确位数档）/kind6 源区间下界
             std::unordered_map<std::string, FusionOv> overlay;
             // 区间求值（有符号窄界 overlay 用）：整数字面量/random 界/overlay 名/加减乘/取负，界域 |v|<=100000000；
             // 任一环节越界或不可解即未知（保守拒绝，与 rhsOv 既有准入叠加、不放松）
@@ -173,7 +173,7 @@ namespace rp::cli {
                         fintFactUsable(slo, shi, sexp) && fintQBound(shi, sexp) <= 100000000)
                         return {6, shi + 1, "", slo, sexp};
                 }
-                if (em_.singleTypeOf(ei) == "float-64") return {8, 0, ""};  // 通用动态浮点: 任意 float-64 表达式按 fmt_f64 最坏长 26B 登记预算(容量证明见判定主循环)
+                if (em_.singleTypeOf(ei) == "float-64") return {8, 0, ""};  // 通用动态浮点: 任意 float-64 表达式按 fmt_f64 最坏长 24B 登记预算(容量证明见判定主循环)
                 return bad;
             };
             // 简单赋值语句 -> (目标键, overlay 值) 解析（理解不了返回 false）
@@ -325,7 +325,7 @@ namespace rp::cli {
                             add = tierDigitsOfBound(fintQBound(ov.bound - 1, ov.exp2)) + fintSufMax(ov.exp2);  // 缩放浮点：整数部位数档+小数后缀（见分类同口径）
                         } else if (ov.kind == 8) {
                             if (em_.singleTypeOf(s.expr) != "float-64") break;
-                            add = 27;  // 通用动态浮点: fmt_f64 最坏 26B + 换行(栈降级/静态光标总长证明按此计)
+                            add = 25;  // 通用动态浮点: fmt_f64 最坏 24B + 换行(栈降级/静态光标总长证明按此计)
                         } else {  // kind==2：转发整数字面量，打印字节即字面量文本+换行
                             if (parseTypeName(em_.singleTypeOf(s.expr)).kind != TKind::Int) break;
                             isText = true;
@@ -365,7 +365,7 @@ namespace rp::cli {
                             add = tierDigitsOfBound(fintQBound(fv.fintHi, fv.fintExp2)) + fintSufMax(fv.fintExp2);  // 缩放浮点转发
                         } else if (em_.singleTypeOf(s.expr) == "float-64" && fv.ty == "double" &&
                                    !fv.v.empty() && fv.v[0] == '%') {
-                            add = 27;  // 通用动态浮点转发: fmt_f64 最坏 26B + 换行(与 overlay kind8 同口径)
+                            add = 25;  // 通用动态浮点转发: fmt_f64 最坏 24B + 换行(与 overlay kind8 同口径)
                         } else break;
                     }
                 } else if (pe.kind == ExprKind::Call && !pe.parts.empty() && pe.parts.back() == "random" &&
@@ -535,7 +535,7 @@ namespace rp::cli {
                                !fv.v.empty() && fv.v[0] == '%') {
                         it.isDynFloat = true;
                         it.floatVal = fv.v;
-                        it.worstDigits = 26;  // fmt_f64 最坏长(%.17g 24B + 补 .0 余量); 换行由容量/送货公式 +1
+                        it.worstDigits = 24;  // fmt_f64 最坏长 24B(%.17g 至多 24B; 补 .0 仅整数形至多 20B); 换行由容量/送货公式 +1
                         classified = true;
                     } else if (em_.singleTypeOf(s.expr) == "bool") {
                         // 动态 bool（转发 i1 优先、其余取格载荷值）：整行打包立即数 select（同独立路口径）
@@ -591,7 +591,7 @@ namespace rp::cli {
                                !tv.v.empty() && tv.v[0] == '%') {
                         it.isDynFloat = true;
                         it.floatVal = tv.v;
-                        it.worstDigits = 26;  // 通用动态浮点(与转发支同口径)
+                        it.worstDigits = 24;  // 通用动态浮点(与转发支同口径)
                         classified = true;
                     }
                 }

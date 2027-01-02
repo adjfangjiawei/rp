@@ -409,7 +409,7 @@ namespace rp::cli {
                 // 目标缓冲位置并返回长度——%.15g 写出、strtod 往返不等改 %.17g 重写、无
                 // '.'/'e'/'E'/'i'/'n' 时补 ".0" 的整块逻辑只在函数体出现一次(CodegenRtPrint.cpp,
                 // 与 formatDoubleDisplay 同口径), 调用点零临时栈缓冲、零 memcpy 二次拷贝, 只紧跟
-                // 一条换行存储。目标落位: 符号/静态游标可证容纳最坏 26B+换行时直写 buf+sc 并续
+                // 一条换行存储。目标落位: 符号/静态游标可证容纳最坏 24B+换行时直写 buf+sc 并续
                 // 符号游标(静态模式写回运行期游标并终止精确跟踪); 不可证走 load 游标 + 27B
                 // 容量判定, 快路同法直写、慢路先 outflush 再于空缓冲首位直写。
                 TVal tvf = ValueEmitter(em_).emitValueT(s.expr);
@@ -463,14 +463,14 @@ namespace rp::cli {
                     return true;
                 }
                 if (tvf.ty == "double" && !tvf.v.empty() && tvf.v[0] == '%') {
-                    // 直接写入目标缓冲: @rp.rt.fmt_f64(val, dst) 返回实际长度(最坏 26B, 见函数体口径),
+                    // 直接写入目标缓冲: @rp.rt.fmt_f64(val, dst) 返回实际长度(最坏 24B, 见函数体口径),
                     // 换行紧随其后单字节落位, 游标按返回长度推进——零临时栈缓冲/零 memcpy。
                     if (!em_.outPosGuard && (!em_.outPending.empty() || !em_.outPendingUnknown.empty()))
                         OutEmitter(em_).flushOutPending();  // 待落位文本先落位(静态模式保精确跟踪, 非静态同步写回游标), 其后游标口径一致
                     bool doneF = false;
                     {
                         std::string sc; long long slo = 0, shi = 0;
-                        if (!em_.outPosGuard && !em_.outSymGuard && em_.outSymAcquire(sc, slo, shi) && shi + 27 <= 65536) {
+                        if (!em_.outPosGuard && !em_.outSymGuard && em_.outSymAcquire(sc, slo, shi) && shi + 25 <= 65536) {
                             em_.outSymGuard = true;
                             const std::string dst = em_.fresh();
                             em_.line(dst + " = getelementptr inbounds [65536 x i8], ptr @.rp.outbuf, i64 0, i64 " + sc);
@@ -489,7 +489,7 @@ namespace rp::cli {
                                 em_.outSymInvalidate();
                                 em_.line("store i64 " + nc + ", ptr @.rp.outcur, align 8");  // 精确跟踪由行内扫描自失效, 符号一并作废
                             } else {
-                                em_.outSymCommit(nc, 1, 27);  // 长度区间: 实际至少 1B(fmt 最短 "0" 类) + 换行、至多登记 26B + 换行
+                                em_.outSymCommit(nc, 1, 25);  // 长度区间: 实际至少 1B(fmt 最短 "0" 类) + 换行、至多登记 24B + 换行
                             }
                             doneF = true;
                         }
@@ -499,7 +499,7 @@ namespace rp::cli {
                         const std::string cur = em_.fresh();
                         em_.line(cur + " = load i64, ptr @.rp.outcur, align 8");
                         const std::string need = em_.fresh();
-                        em_.line(need + " = add nsw i64 " + cur + ", 27");
+                        em_.line(need + " = add nsw i64 " + cur + ", 25");
                         const std::string fits = em_.fresh();
                         em_.line(fits + " = icmp ule i64 " + need + ", 65536");
                         const std::string Lf = em_.freshLabel(), Ls = em_.freshLabel(), Ld = em_.freshLabel();
