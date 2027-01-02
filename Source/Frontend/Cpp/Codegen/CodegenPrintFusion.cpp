@@ -73,7 +73,7 @@ namespace rp::cli {
                     if (worstLen <= em_.outStackCap) {
                         long long cap = (worstLen + 4 + 15) / 16 * 16;  // 最坏总长后至少留 4B 余量再上取 16；具体过冲仍由 slackAfter 与融合 totW 按本 cap 复核，不足即窄写/不融合
                         if (cap < 16) cap = 16;
-                        if (anyDual) cap += 16;  // 双寄存器项定宽双写物理 16B，栈容量另留 16B 过冲（无双寄存器项公式不变）
+                        if (anyDual && cap < worstLen + 6) cap += 16;  // 双寄存器第二字定宽 i64 至多 6B 过冲（D=9 时有效仅数字 1B+换行 1B）；上取 16 余量（最小 4B）不足 6B 才补一档，余量充足不放大（worstLen=34→cap 48，余 14B）
                         useStack = true;
                         stackCapVal = cap;
                         bufTy = "[" + std::to_string(cap) + " x i8]";
@@ -281,9 +281,10 @@ namespace rp::cli {
                     // 两位档（storeTy i16）不合：其数字包高位字节在长度不足时是数字字符（个位/零）而非零位，
                     // 与后缀相或会污染字节（掩码清零的代价高于收益），走原数字+单独换行存储。
                     // 双寄存器精确位数档送货（lenNum 为常数位数 D）：首字+第二字定宽落盘；后随文本时
-                    // 后缀（换行+文本）拼入第二字与尾字（跨界时容量复核 +24）；否则换行常数移位并入第二字（D<16）。
+                    // 后缀（换行+文本）拼入第二字与尾字（跨界尾字按余长精确宽度拆写、物理尾端=逻辑块尾，
+                    // 容量按块尾精确复核）；否则换行常数移位并入第二字（D<16）。
                     // 容量：动态模式由全段总量守卫覆盖双写过冲（本项逻辑长>=10，物理 16B 过冲<=6<8）；
-                    // 栈模式由 anyDual 的 +16 容量、静态模式由准入 +8 过冲界覆盖。
+                    // 栈模式由 cap 余量 >=6B 保证（round16(worstLen+4) 余量不足 6B 时补一档），静态模式由准入 +8 过冲界覆盖。
                     bool dualHandled = false;
                     if (!it.word2.empty()) {
                         long long Dv = 0;
@@ -308,14 +309,29 @@ namespace rp::cli {
                                     worstSoFar += Dv + sufTot;
                                     ++ii;
                                     mergedSuf = true;
-                                } else if (capD > 0 && worstSoFar + 24 <= capD && sufTot <= room2 + 8) {
+                                } else if (capD > 0 && worstSoFar + Dv + sufTot <= capD && sufTot <= room2 + 8) {
                                     const unsigned long long sufFirst = (unsigned long long)suf & ((1ULL << (8 * room2)) - 1ULL);
                                     const unsigned long long sufTail = (unsigned long long)(suf >> (8 * room2));
                                     const std::string with2 = em_.fresh();
                                     em_.line(with2 + " = or i64 " + it.word2 + ", " + i64ToString(sufFirst << (8 * (Dv - 8))));
                                     em_.line("store i64 " + it.word + ", ptr " + gepAtF(pos) + ", align 1");
                                     em_.line("store i64 " + with2 + ", ptr " + gepAtF(addPos(pos, "8")) + ", align 1");
-                                    em_.line("store i64 " + i64ToString(sufTail) + ", ptr " + gepAtF(addPos(pos, "16")) + ", align 1");
+                                    // 尾字按余长精确宽度拆写（2B->i16、1B->i8、3B->i16+i8、4B->i32、5B->i32+i8、
+                                    // 6B->i32+i16、7B->i32+i16+i8、8B->i64），不再整字写后被下一项覆盖（消重叠存储）。
+                                    {
+                                        const long long tailLen = sufTot - room2;
+                                        const auto storeTail = [&](long long off, const std::string& val, const char* ty) {
+                                            em_.line("store " + std::string(ty) + " " + val + ", ptr " + gepAtF(addPos(pos, std::to_string(16 + off))) + ", align 1");
+                                        };
+                                        if (tailLen == 8) {
+                                            storeTail(0, i64ToString(sufTail), "i64");
+                                        } else {
+                                            long long tOff = 0, tRem = tailLen;
+                                            if (tRem >= 4) { const unsigned int v32 = (unsigned int)sufTail; storeTail(0, v32 >= 0x80000000U ? std::to_string((long long)v32 - 4294967296LL) : std::to_string(v32), "i32"); tOff = 4; tRem -= 4; }
+                                            if (tRem >= 2) { storeTail(tOff, std::to_string((unsigned int)((sufTail >> (8 * tOff)) & 0xffffULL)), "i16"); tOff += 2; tRem -= 2; }
+                                            if (tRem == 1) storeTail(tOff, std::to_string((unsigned int)((sufTail >> (8 * tOff)) & 0xffULL)), "i8");
+                                        }
+                                    }
                                     pos = addPos(pos, std::to_string(Dv + sufTot));
                                     worstSoFar += Dv + sufTot;
                                     ++ii;

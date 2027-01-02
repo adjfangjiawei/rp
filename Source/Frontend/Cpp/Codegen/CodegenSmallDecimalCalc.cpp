@@ -202,8 +202,15 @@ namespace rp::cli {
             std::string uv = iv0;
             if (wty == "i32") { uv = em_.fresh(); em_.line(uv + " = zext i32 " + iv0 + " to i64"); }
             const std::string hi = em_.fresh(), lo = em_.fresh();
-            em_.line(hi + " = udiv i64 " + uv + ", 100000000");
-            em_.line(lo + " = urem i64 " + uv + ", 100000000");
+            // 定点除拆 10^8（前端魔数乘法，不依赖后端常数除法展开，-O0 亦不落硬件 div）：
+            // q=(uv*12379400392853802749)>>90，M=ceil(2^90/10^8)，对全部 uint64 精确；r=uv-q*10^8。
+            const std::string uv128 = em_.fresh(), mp128 = em_.fresh(), q128 = em_.fresh(), q100 = em_.fresh();
+            em_.line(uv128 + " = zext i64 " + uv + " to i128");
+            em_.line(mp128 + " = mul i128 " + uv128 + ", 12379400392853802749");
+            em_.line(q128 + " = lshr i128 " + mp128 + ", 90");
+            em_.line(hi + " = trunc i128 " + q128 + " to i64");
+            em_.line(q100 + " = mul i64 " + hi + ", 100000000");
+            em_.line(lo + " = sub i64 " + uv + ", " + q100);
             const auto pack8Full = [&](const std::string& x) -> std::string {
                 // x<10^8 零填充八位包（同八位档双四位打包口径）
                 const std::string mq = em_.fresh(), hi4 = em_.fresh(), t4 = em_.fresh(), lo4 = em_.fresh();

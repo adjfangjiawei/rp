@@ -17,7 +17,8 @@ namespace rp::cli {
 
         void PrintEmitter::emitDecimalPacked(const std::string& iv, const std::string& wty, const std::string& Lexit, bool withNewline) {
             // 寄存器 SWAR 十进制直发（运行期整数打印唯一形态，全程无循环）：
-            // 1) 绝对值仅做两次按 10^8 的 divmod 切块（b0/b1 各 8 位、b2 ≤922），是全程仅有的两处除法；
+            // 1) 绝对值仅做两次按 10^8 的 divmod 切块（b0/b1 各 8 位、b2 ≤922），除法全用前端定点魔数乘法
+            //    (q=(v*12379400392853802749)>>90、r=v-q*10^8，对全部 uint64 精确)，不落硬件 div；
             // 2) 每块用魔数乘法平行拆位成 ASCII 打包寄存器：块内 /10000 与 /100、个位拆分全用
             //    定点乘法+逻辑右移（(x*109951163)>>40、(x*42949673)>>32、(p*103)>>10，沙箱全量域验证：
             //    x<10^8 / y<10^4 / p<100 逐值核对），移位量全为立即数——无变长位移、无除数搜索循环、
@@ -39,10 +40,17 @@ namespace rp::cli {
             const std::string signLen = em_.fresh();
             em_.line(signLen + " = zext i1 " + isNeg + " to i64");
             const std::string b0 = em_.fresh(), rest = em_.fresh(), b1 = em_.fresh(), b2v = em_.fresh();
-            em_.line(b0 + " = urem i64 " + uv + ", 100000000");
-            em_.line(rest + " = udiv i64 " + uv + ", 100000000");
-            em_.line(b1 + " = urem i64 " + rest + ", 100000000");
-            em_.line(b2v + " = udiv i64 " + rest + ", 100000000");
+            const auto divmod1e8 = [&](const std::string& x, const std::string& rOut, const std::string& qOut) {
+                const std::string x128 = em_.fresh(), mp128 = em_.fresh(), q128 = em_.fresh(), q100 = em_.fresh();
+                em_.line(x128 + " = zext i64 " + x + " to i128");
+                em_.line(mp128 + " = mul i128 " + x128 + ", 12379400392853802749");
+                em_.line(q128 + " = lshr i128 " + mp128 + ", 90");
+                em_.line(qOut + " = trunc i128 " + q128 + " to i64");
+                em_.line(q100 + " = mul i64 " + qOut + ", 100000000");
+                em_.line(rOut + " = sub i64 " + x + ", " + q100);
+            };
+            divmod1e8(uv, b0, rest);
+            divmod1e8(rest, b1, b2v);
             auto convPair = [&](const std::string& pv) -> std::string {
                 // pv<100 → 两数字字符打包低 16 位（十位在前）
                 const std::string q1 = em_.fresh(), q = em_.fresh(), tt = em_.fresh(), r = em_.fresh();
