@@ -33,9 +33,10 @@ bash Tests/golden/ex2_prints/check.sh || fail=1
 bash Tests/golden/random_pair_prints/check.sh || fail=1
 bash Tests/golden/signed_head_prints/check.sh || fail=1
 bash Tests/golden/dual_prints/check.sh || fail=1
+bash Tests/golden/float_scaled_prints/check.sh || fail=1
 
 if [ "$fail" -ne 0 ]; then
     echo "::error::本地校验失败：golden IR 与金标准不一致或 golden 运行输出与预期不符（确属故意变更须按 Tests/golden/README.md 更新金标准后再推送）"
     exit 1
 fi
-echo "OK: 本地校验通过（六份 golden IR 与金标准一致、六份 golden 运行输出与预期一致，未构建 rpc）"
+echo "OK: 本地校验通过（七份 golden IR 与金标准一致、七份 golden 运行输出与预期一致，未构建 rpc）"

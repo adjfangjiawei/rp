@@ -97,6 +97,22 @@
 - `dual_prints/check.sh`：校验脚本（口径同 signed_head_prints；运行测试按预期形态校验两行随机数与恒等关系，
   不把随机值当作固定字节比对）。
 
+## float_scaled_prints
+
+- `float_scaled_prints/flt.rp`：浮点字面量变量（a=3.14159、b=2.0*a+1.5 编译期折叠为
+  7.78318）、缩放浮点（c=float-64(random(100))*0.5，×0.5 为 2 的幂、带缩放整数事实）、
+  type() 三连——覆盖浮点字面量文本项（kind7）、缩放浮点融合项（kind6：整数部数字包+
+  小数后缀 select 包）与 type(纯读点) 静态文本折叠三路汇入同一融合段。
+- `float_scaled_prints/flt.golden.ll`：金标准 IR（65 行）。其形态即封板基准：裸
+  `_start` 入口、`[80 x i8]` 栈缓冲单段融合（文本直写、字面量行、缩放浮点行单条 i64
+  合并存储、三行 float-64 文本），零 snprintf/strtod、零全局缓冲/游标、零查表，
+  整段一次内联 syscall 写出并 sys_exit(60)；源 sitofp/fmul 已由死纯运算消除回收，
+  后缀长恒等折叠为常数 3 并入推进偏移（39+%t25）。
+- `float_scaled_prints/flt.expected`：运行测试的预期输出形态（pi=/3.14159/，calc=/7.78318/，
+  half= 后 k*0.5 显示文本（k=0..99），三行 float-64）。
+- `float_scaled_prints/check.sh`：校验脚本（口径同 random_prints；运行测试按预期形态校验
+  固定文本行与 half 行数值域，不把随机值当作固定字节比对）。
+
 ## 本地校验（推送门）
 
 远端 CI 已关停（Actions 额度有限，push 不再触发任何 workflow），每次推送前必须自动校验：
