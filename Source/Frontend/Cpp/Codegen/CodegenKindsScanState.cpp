@@ -105,13 +105,13 @@ namespace rp::cli {
                 } else if (tgt.kind == ExprKind::DotIndex) {
                     walkExpr(pf2, fid, e.a, env, conditional, seen);
                     const auto dk = resolveName(tgt, fid);
-                    if (!dk.second.empty()) assignUnknown(env, dk.second);
+                    if (!dk.second.empty()) { Emitter::dynGone<void>("slowpath-scanstate-dotindex-assign"); assignUnknown(env, dk.second); }  // 慢路径桩：字段写使扫描格状态落未知
                 } else {
                     walkExpr(pf2, fid, e.a, env, conditional, seen);
                     if (tgt.kind == ExprKind::Index && tgt.a >= 0 &&
                         pf2.exprs[(size_t)tgt.a].kind == ExprKind::Name) {
                         const auto dk = resolveName(pf2.exprs[(size_t)tgt.a], fid);
-                        if (!dk.second.empty()) assignUnknown(env, dk.second);
+                        if (!dk.second.empty()) { Emitter::dynGone<void>("slowpath-scanstate-indexbase-assign"); assignUnknown(env, dk.second); }  // 慢路径桩：索引写基底使扫描格状态落未知
                     }
                 }
                 return;
@@ -123,7 +123,7 @@ namespace rp::cli {
                     if (!dk.second.empty()) {
                         // 池格写回消除：按读观察（写回结果不可达，语义写但无观察者）
                         if (pf2.exprs[(size_t)e.a].bindKind == VarBinding::LiteralGlobal) read(env, dk.second);
-                        else assignUnknown(env, dk.second);
+                        else { Emitter::dynGone<void>("slowpath-scanstate-arrow-assign"); assignUnknown(env, dk.second); }  // 慢路径桩：箭头写回使扫描格状态落未知（池格写回消除除外）
                     }
                 } else if (e.a >= 0) walkExpr(pf2, fid, e.a, env, conditional, seen);
                 for (const int ai : e.args) walkExpr(pf2, fid, ai, env, conditional, seen);
@@ -141,7 +141,7 @@ namespace rp::cli {
                                 e.args[j] >= 0 && e.args[j] < (int)pf2.exprs.size() &&
                                 pf2.exprs[(size_t)e.args[j]].kind == ExprKind::Name) {
                                 const auto dk = resolveName(pf2.exprs[(size_t)e.args[j]], fid);
-                                if (!dk.second.empty()) assignUnknown(env, dk.second);
+                                if (!dk.second.empty()) { Emitter::dynGone<void>("slowpath-scanstate-outparam-arg"); assignUnknown(env, dk.second); }  // 慢路径桩：输出实参使扫描格状态落未知
                             }
                         }
                     }
@@ -188,7 +188,7 @@ namespace rp::cli {
                 if (known && types.size() == 1)
                     assignTypes(env, dst.second, types, conditional, assignLen);
                 else
-                    assignUnknown(env, dst.second);
+                    { Emitter::dynGone<void>("slowpath-scanstate-var-unknown"); assignUnknown(env, dst.second); }  // 慢路径桩：声明值形态/类型不可知使扫描格状态落未知
             }
         }
 
@@ -207,7 +207,7 @@ namespace rp::cli {
                     if (vs.name != nm || vs.lhsParts.size() != 1) continue;
                     if (isLocalish(vs.binding) && vs.enclosingFunc != s.enclosingFunc) continue;
                     const auto dk = dstOfVar(vs, fid);
-                    if (!dk.second.empty()) { assignUnknown(env, dk.second); any = true; }
+                    if (!dk.second.empty()) { Emitter::dynGone<void>("slowpath-scanstate-deletebind-cell"); assignUnknown(env, dk.second); any = true; }  // 慢路径桩：delete/bind 已分辨目标格扫描状态落未知
                 }
                 return any;
             };
@@ -229,7 +229,7 @@ namespace rp::cli {
                     for (const int ri : s.rangeEnds) walkIdx(ri);
                     if (s.rangeVarExpr >= 0 && s.rangeVarExpr < (int)pf2.exprs.size()) {
                         const auto dk = resolveName(pf2.exprs[(size_t)s.rangeVarExpr], fid);
-                        if (!dk.second.empty()) assignUnknown(env, dk.second);
+                        if (!dk.second.empty()) { Emitter::dynGone<void>("slowpath-scanstate-range-var"); assignUnknown(env, dk.second); }  // 慢路径桩：范围变量使扫描格状态落未知
                     }
                     if (s.initBegin >= 0 && s.initEnd > s.initBegin)
                         walkRange(pf2, fid, s.initBegin, s.initEnd, env, conditional, nullptr);
@@ -267,7 +267,7 @@ namespace rp::cli {
                     for (const int tn : s.destructureNames)
                         if (tn >= 0 && tn < (int)pf2.exprs.size()) {
                             const auto dk = resolveName(pf2.exprs[(size_t)tn], fid);
-                            if (!dk.second.empty()) assignUnknown(env, dk.second);
+                            if (!dk.second.empty()) { Emitter::dynGone<void>("slowpath-scanstate-destructure"); assignUnknown(env, dk.second); }  // 慢路径桩：解构目标使扫描格状态落未知
                         }
                     break;
                 }

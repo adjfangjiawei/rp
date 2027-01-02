@@ -139,13 +139,13 @@ namespace rp::cli {
                             }
                             if (srcAcc) {
                                 if (srcAcc->inlineLen >= 0) pa.inlineLen = std::max(pa.inlineLen, srcAcc->inlineLen);
-                                if (srcAcc->strInlineBad) pa.strInlineBad = true;
+                                if (srcAcc->strInlineBad) { Emitter::dynGone<void>("slowpath-indirect-param-propagate-bad"); pa.strInlineBad = true; }  // 慢路径桩：间接调用候选参数沿来源形参传播判坏
                             } else if (pf2.exprs[(size_t)ai].repBase >= 0) {
                                 pa.inlineLen = std::max(pa.inlineLen, pf2.exprs[(size_t)ai].repBase);
                             } else {
                                 std::string csx;
                                 if (ks.constStrPF(pf2, fid, ai, csx)) pa.inlineLen = std::max(pa.inlineLen, (long long)csx.size());
-                                else pa.strInlineBad = true;
+                                else { Emitter::dynGone<void>("slowpath-indirect-param-len-unknown"); pa.strInlineBad = true; }  // 慢路径桩：间接候选实参长度/文本不可知才判坏（无来源回退口径）
                             }
                         }
                     }
@@ -164,7 +164,7 @@ namespace rp::cli {
                     if (src->inlineLen > dst->inlineLen) { dst->inlineLen = src->inlineLen; changed = true; }
                     if (src->bytesInlineLen > dst->bytesInlineLen) { dst->bytesInlineLen = src->bytesInlineLen; changed = true; }
                     if (src->bytesLenVaries && !dst->bytesLenVaries) { dst->bytesLenVaries = true; changed = true; }
-                    if (src->bad && !dst->bad) { dst->bad = true; changed = true; }
+                    if (src->bad && !dst->bad) { Emitter::dynGone<void>("slowpath-edge-propagate-bad"); dst->bad = true; changed = true; }  // 慢路径桩：引用边传播判坏
                     for (const TupleShape& sh : src->shapes) {
                         bool seen = false;
                         for (const TupleShape& ds : dst->shapes) if (shapeSigOf(ds) == shapeSigOf(sh)) seen = true;
@@ -175,7 +175,7 @@ namespace rp::cli {
             }
             for (const auto& bk : indexBases) {
                 Acc* a = accFor(cells, slots, bk.first, bk.second);
-                if (a && a->types.size() == 1 && *a->types.begin() == "tuple") a->bad = true;
+                if (a && a->types.size() == 1 && *a->types.begin() == "tuple") { Emitter::dynGone<void>("slowpath-tuple-indexbase-bad"); a->bad = true; }  // 慢路径桩：元组格作索引基整格判坏
             }
             // 输入参数类型并入槽累积（槽内重赋值与实参同格）
             for (const auto& kv : paramIn) {

@@ -573,7 +573,7 @@ namespace rp::cli {
 
         bool FlatPiecesEmitter::viewBasePtr(int baseExprIdx, const std::string& cellPtr, std::string& p,
                                             std::string& lenOp) {
-            if (cellPtr.empty()) return false;
+            if (cellPtr.empty()) { Emitter::dynGone<void>("slowpath-flat-slice-baseptr-empty"); return false; }  // 慢路径桩：视图基底格不可分辨拒绝跟踪（createSlice 调用点已先崩，此为内层兜底）
             const Emitter::CellInfo ci = em_.infoForPtr(cellPtr);
             if (ci.kind == CellKind::Str && ci.inlineLen >= 0) {
                 // 内联格：基字节就在格内直取（loadTyped 对终止槽格会 termGone、缺长度事实会 lenUndecidable）
@@ -622,7 +622,7 @@ namespace rp::cli {
                 em_.line(buf + " = getelementptr inbounds [" + std::to_string(d.totalConst) +
                          " x i8], ptr " + alloc + ", i64 0, i64 0");
                 if (d.totalConst <= kStackSliceMax) fillUnrolled(buf, p, d.baseLen, d.totalConst);
-                else fillSliceDst(buf, p, d.baseLen, std::to_string(d.totalConst), d.totalConst);
+                else { Emitter::dynGone<void>("slowpath-flat-slice-runtime-fill"); fillSliceDst(buf, p, d.baseLen, std::to_string(d.totalConst), d.totalConst); }  // 慢路径桩：超展开上限走运行期填充循环
                 en.kind = FlatEntry::Kind::StackSlice;
                 en.bufPtr = buf;
                 en.totalOp = std::to_string(d.totalConst);
@@ -651,9 +651,9 @@ namespace rp::cli {
             const std::vector<FlatPiece> pieces = cur->pieces;
             long long total = 0;
             for (const FlatPiece& pc : pieces) total += pc.len;
-            if (total <= 0) return false;
+            if (total <= 0) { Emitter::dynGone<void>("slowpath-flat-materialize-total"); return false; }  // 慢路径桩：三片总长不可知拒绝物化走旧通道
             const std::string totalOp = std::to_string(total);
-            if (total > kStackMaterializeMaxF) return false;  // 超定长栈物化上限拒绝（禁运行期尺寸栈分配、禁上堆） 非 * 开头变量永远不能持有堆存储。
+            if (total > kStackMaterializeMaxF) { Emitter::dynGone<void>("slowpath-flat-materialize-overmax"); return false; }  // 慢路径桩：超定长栈物化上限拒绝走旧通道（禁运行期尺寸栈分配、禁上堆）
             const std::string alloc = em_.fresh();
             em_.line(alloc + " = alloca [" + std::to_string(total) + " x i8]");
             const std::string buf = em_.fresh();
@@ -751,31 +751,31 @@ namespace rp::cli {
 
         bool FlatPiecesEmitter::tryPatchWrite(const Expr& indexExpr, const Emitter::TVal& val, int valExpr,
                                               const std::string& iraw) {
-            if (!em_.pf || iraw.empty()) return false;
+            if (!em_.pf || iraw.empty()) { Emitter::dynGone<void>("slowpath-flat-write-nopf"); return false; }  // 慢路径桩：下标写索引不可用拒绝补丁走旧通道
             if (indexExpr.kind != ExprKind::Index || indexExpr.a < 0 || indexExpr.b < 0 ||
                 indexExpr.a >= (int)em_.pf->exprs.size() || indexExpr.b >= (int)em_.pf->exprs.size())
-                return false;
+                { Emitter::dynGone<void>("slowpath-flat-write-form"); return false; }  // 慢路径桩：下标写形态不可索引拒绝补丁走旧通道
             const Expr& baseE = em_.pf->exprs[(size_t)indexExpr.a];
-            if (baseE.kind != ExprKind::Name || baseE.parts.size() != 1) return false;
-            if (baseE.bindKind == VarBinding::Param) return false;
-            if (val.isDyn()) return false;
+            if (baseE.kind != ExprKind::Name || baseE.parts.size() != 1) { Emitter::dynGone<void>("slowpath-flat-write-baseform"); return false; }  // 慢路径桩：下标写基底非单名拒绝补丁走旧通道
+            if (baseE.bindKind == VarBinding::Param) { Emitter::dynGone<void>("slowpath-flat-write-param"); return false; }  // 慢路径桩：形参下标写拒绝补丁走旧通道
+            if (val.isDyn()) { Emitter::dynGone<void>("slowpath-flat-write-dynval"); return false; }  // 慢路径桩：动态值下标写拒绝补丁走旧通道
             const std::string cellPtr = em_.addrOfName(baseE);
-            if (cellPtr.empty()) return false;
+            if (cellPtr.empty()) { Emitter::dynGone<void>("slowpath-flat-write-unresolved"); return false; }  // 慢路径桩：下标写基底格不可分辨拒绝补丁走旧通道
             if (cellPtr[0] == '@') {
                 const std::string k0 = Emitter::stripCopySuffix(cellPtr.substr(1));
-                if (em_.ssaForwardKeys.count(k0) || em_.constCellBySym.count(k0)) return false;
+                if (em_.ssaForwardKeys.count(k0) || em_.constCellBySym.count(k0)) { Emitter::dynGone<void>("slowpath-flat-write-forwardcell"); return false; }  // 慢路径桩：直传/常量域格下标写拒绝补丁走旧通道
             }
             const std::string key = cellKeyOf(baseE);
-            if (key.empty()) return false;
+            if (key.empty()) { Emitter::dynGone<void>("slowpath-flat-write-unkeyed"); return false; }  // 慢路径桩：下标写格键不可得拒绝补丁走旧通道
             FlatEntry* existing = entryOf(key);
             if (existing) {
                 bool isConst = false;
                 unsigned char cb = 0;
                 const std::string byteOp = byteOpOf(val, valExpr, isConst, cb);
-                if (byteOp.empty()) return false;
-                if (existing->kind == FlatEntry::Kind::Pieces && !stackMaterializePieces(key)) return false;
+                if (byteOp.empty()) { Emitter::dynGone<void>("slowpath-flat-write-existing-byte"); return false; }  // 慢路径桩：已有条目字节不可得拒绝补丁走旧通道
+                if (existing->kind == FlatEntry::Kind::Pieces && !stackMaterializePieces(key)) { Emitter::dynGone<void>("slowpath-flat-write-existing-materialize"); return false; }  // 慢路径桩：已有条目物化失败拒绝补丁走旧通道
                 existing = entryOf(key);
-                if (!existing || existing->bufPtr.empty()) return false;
+                if (!existing || existing->bufPtr.empty()) { Emitter::dynGone<void>("slowpath-flat-write-existing-nobuf"); return false; }  // 慢路径桩：已有条目无缓冲拒绝补丁走旧通道
                 storeByteToBuf(existing->bufPtr, iraw, byteOp);
                 existing->hasKnownText = false;
                 existing->knownText.clear();
@@ -784,15 +784,15 @@ namespace rp::cli {
             }
             const std::string& name = baseE.parts[0];
             const ScanFlags fl = scanVar(name, indexExpr.location.line);
-            if (fl.hard || fl.whole || fl.arrowValue) return false;  // afterRhs/switchWrite 已放行：补丁后拷贝经读点物化、switch 体写等价直线（入口预物化）
+            if (fl.hard || fl.whole || fl.arrowValue) { Emitter::dynGone<void>("slowpath-flat-write-hardform"); return false; }  // 慢路径桩：硬形态变量下标写拒绝补丁走旧通道（afterRhs/switchWrite 已放行：补丁后拷贝经读点物化、switch 体写等价直线（入口预物化））
             if (fl.heapReq) { Emitter::dynGone<void>("slowpath-flat-escape-heapreq"); return false; }  // 慢路径桩：逃逸场景栈缓冲不可逃逸且禁上堆，拒绝跟踪走旧通道
-            if (fl.loopWrite || fl.branchWrite) return false;  // 控制流入口准备负责
+            if (fl.loopWrite || fl.branchWrite) { Emitter::dynGone<void>("slowpath-flat-write-loopbranch"); return false; }  // 慢路径桩：控制流内写未获入口准备拒绝补丁走旧通道
             Describe d = describeRepeatVar(baseE);
-            if (!d.ok) return false;
+            if (!d.ok) { Emitter::dynGone<void>("slowpath-flat-write-undescribed"); return false; }  // 慢路径桩：基底不可描述为重复形态拒绝补丁走旧通道
             bool isConst = false;
             unsigned char cb = 0;
             const std::string byteOp = byteOpOf(val, valExpr, isConst, cb);
-            if (byteOp.empty()) return false;
+            if (byteOp.empty()) { Emitter::dynGone<void>("slowpath-flat-write-byte"); return false; }  // 慢路径桩：写值字节不可得拒绝补丁走旧通道
             // 修补后已知全文本：基底已知 + 下标与字节均常量时在展开文本上落补丁
             long long kIdx = -1;
             const bool idxConst = em_.constIntOf(indexExpr.b, kIdx);
@@ -1092,7 +1092,7 @@ namespace rp::cli {
                 if (sampleIdx < 0 || sampleIdx >= (int)em_.pf->exprs.size()) continue;
                 const Expr& sampleE = em_.pf->exprs[(size_t)sampleIdx];
                 const std::string key = cellKeyOf(sampleE);
-                if (key.empty()) continue;
+                if (key.empty()) { Emitter::dynGone<void>("slowpath-flat-prepare-unkeyed"); continue; }  // 慢路径桩：控制流样本格键不可得跳过准备
                 FlatEntry* en = entryOf(key);
                 if (en) {
                     if (en->kind == FlatEntry::Kind::Pieces) stackMaterializePieces(key);
@@ -1106,10 +1106,10 @@ namespace rp::cli {
                 }
                 if (!inWrite) continue;  // switch 体写等价直线：入口预建条目、case 体直写缓冲，汇合保留同缓冲条目
                 const ScanFlags fl = scanVar(name, sampleE.location.line);
-                if (fl.hard || fl.whole || fl.arrowValue) continue;  // afterRhs/switchWrite 已放行（补丁后拷贝/switch 体写语义等价直线）
-                if (fl.heapReq) continue;  // 逃逸场景（元组/Return）不预物化栈条目（禁上堆且栈不可逃逸） 非 * 开头变量永远不能持有堆存储。
+                if (fl.hard || fl.whole || fl.arrowValue) { Emitter::dynGone<void>("slowpath-flat-prepare-hardform"); continue; }  // 慢路径桩：硬形态写跳过入口预物化（afterRhs/switchWrite 已放行口径除外）
+                if (fl.heapReq) { Emitter::dynGone<void>("slowpath-flat-prepare-escape"); continue; }  // 慢路径桩：逃逸场景跳过入口预物化（禁上堆且栈不可逃逸）
                 Describe d = describeRepeatVar(sampleE);
-                if (!d.ok) continue;
+                if (!d.ok) { Emitter::dynGone<void>("slowpath-flat-prepare-undescribed"); continue; }  // 慢路径桩：控制流写样本不可描述跳过入口预物化
                 createSlice(key, sampleIdx, d, false, "", "", nullptr);
             }
             if (mode == 0) em_.flatPiecesState.loopSnaps.push_back(em_.flatPiecesState.byCell);
@@ -1128,7 +1128,7 @@ namespace rp::cli {
             std::unordered_map<std::string, FlatEntry> merged;
             for (const auto& kv : st.byCell) {
                 const auto it = pre.find(kv.first);
-                if (it == pre.end()) continue;  // 循环体内新建条目不跨循环沿用
+                if (it == pre.end()) { Emitter::dynGone<void>("slowpath-flat-merge-loop-newentry"); continue; }  // 慢路径桩：循环体内新建条目不跨循环沿用而丢弃
                 if (entryEquals(it->second, kv.second)) {
                     merged[kv.first] = kv.second;
                     continue;
@@ -1141,7 +1141,7 @@ namespace rp::cli {
                         m.knownText.clear();
                     }
                     merged[kv.first] = m;
-                }
+                } else { Emitter::dynGone<void>("slowpath-flat-merge-loop-conflict"); }  // 慢路径桩：循环头条目与体内条目冲突丢弃跟踪
             }
             st.byCell = merged;
         }
@@ -1151,12 +1151,12 @@ namespace rp::cli {
             std::unordered_map<std::string, FlatEntry> merged;
             for (const auto& kv : pre.byCell) {
                 const auto tit = thenSt.byCell.find(kv.first);
-                if (tit == thenSt.byCell.end()) continue;
+                if (tit == thenSt.byCell.end()) { Emitter::dynGone<void>("slowpath-flat-merge-branch-then-missing"); continue; }  // 慢路径桩：then 体缺条目丢弃跟踪
                 const FlatEntry* ev = &kv.second;
                 FlatEntry elseEnt;
                 if (elseSt) {
                     const auto eit = elseSt->byCell.find(kv.first);
-                    if (eit == elseSt->byCell.end()) continue;
+                    if (eit == elseSt->byCell.end()) { Emitter::dynGone<void>("slowpath-flat-merge-branch-else-missing"); continue; }  // 慢路径桩：else 体缺条目丢弃跟踪
                     elseEnt = eit->second;
                     ev = &elseEnt;
                 }
@@ -1173,7 +1173,7 @@ namespace rp::cli {
                         m.knownText.clear();
                     }
                     merged[kv.first] = m;
-                }
+                } else { Emitter::dynGone<void>("slowpath-flat-merge-branch-conflict"); }  // 慢路径桩：分支条目冲突丢弃跟踪
             }
             em_.flatPiecesState.byCell = merged;
         }
@@ -1182,7 +1182,7 @@ namespace rp::cli {
             std::unordered_map<std::string, FlatEntry> merged;
             for (const auto& kv : em_.flatPiecesState.byCell) {
                 const auto it = pre.byCell.find(kv.first);
-                if (it == pre.byCell.end()) continue;
+                if (it == pre.byCell.end()) { Emitter::dynGone<void>("slowpath-flat-merge-switch-newentry"); continue; }  // 慢路径桩：switch 体内新建条目丢弃跟踪
                 if (entryEquals(it->second, kv.second)) {
                     merged[kv.first] = kv.second;
                     continue;
@@ -1195,7 +1195,7 @@ namespace rp::cli {
                         m.knownText.clear();
                     }
                     merged[kv.first] = m;
-                }
+                } else { Emitter::dynGone<void>("slowpath-flat-merge-switch-conflict"); }  // 慢路径桩：switch 汇合条目冲突丢弃跟踪
             }
             em_.flatPiecesState.byCell = merged;
         }

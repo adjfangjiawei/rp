@@ -198,7 +198,7 @@ namespace rp::cli {
 
         void addTypes(Emitter::Acc& a, const std::vector<std::string>& ts) {
                 a.hasAssign = true;
-                if (ts.empty()) { a.bad = true; return; }
+                if (ts.empty()) { Emitter::dynGone<void>("slowpath-addtypes-empty"); a.bad = true; return; }  // 慢路径桩：空类型集并入即整格判坏
                 for (const std::string& t : ts) a.types.insert(t);
             }
 

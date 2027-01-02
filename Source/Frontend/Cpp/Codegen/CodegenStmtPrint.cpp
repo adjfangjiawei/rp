@@ -463,7 +463,7 @@ namespace rp::cli {
                     if (!strFieldsOf(tv, ei, pp, ll, kk)) { okAll = false; break; }
                     parts.emplace_back(pp, ll);
                 }
-                if (!okAll) return false;
+                if (!okAll) { Emitter::dynGone<void>("slowpath-print-segmented-fallback"); return false; }  // 慢路径桩：分段 typed 打印字段查通失败整体退回后续拦截（通用打印）
                 for (const auto& pr : parts) emitOutBytes(pr.first, pr.second);
                 { const std::string nls = litSymFor(fileId, 't', litGlobalCtr++, "\n", false);
                   const std::string nlp = fresh();

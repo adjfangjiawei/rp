@@ -690,20 +690,22 @@ namespace rp::cli {
                         const Expr& tgt = pf2.exprs[(size_t)e.a];
                         // 简单名顶层赋值由阶段二顺序追踪按终值接管，不再整键排除；索引基与函数内赋值仍排除
                         if (!(tgt.kind == ExprKind::Name && e.encFunc < 0)) {
-                            markBad(keyOf(tgt, fid)); markBadF(keyOf(tgt, fid));
+                            { Emitter::dynGone<void>("slowpath-constdom-assign-target"); markBad(keyOf(tgt, fid)); markBadF(keyOf(tgt, fid)); }  // 慢路径桩：赋值目标非顶层名整键排除直传/常量域
                         }
                         if ((tgt.kind == ExprKind::Index || tgt.kind == ExprKind::DotIndex) && tgt.a >= 0 &&
                             tgt.a < (int)pf2.exprs.size()) {
-                            markBad(keyOf(pf2.exprs[(size_t)tgt.a], fid)); markBadF(keyOf(pf2.exprs[(size_t)tgt.a], fid));
+                            { Emitter::dynGone<void>("slowpath-constdom-indexbase-assign"); markBad(keyOf(pf2.exprs[(size_t)tgt.a], fid)); markBadF(keyOf(pf2.exprs[(size_t)tgt.a], fid)); }  // 慢路径桩：索引写基底整键排除直传/常量域
                         }
                     }
                     if (e.kind == ExprKind::ArrowSeg && e.a >= 0 && e.a < (int)pf2.exprs.size()) {
+                        Emitter::dynGone<void>("slowpath-constdom-arrow-base");  // 慢路径桩：箭头基底整键排除常量终值域（写回登记直传不抵此排除）
                         markBad(keyOf(pf2.exprs[(size_t)e.a], fid));
                         // 顶层 Name 箭头写不进直传排除集（性能纪律：↑/↓ 是直传域第一公民）；函数内/字段箭头写仍排除（域外/部分写）
                         const Expr& atgt = pf2.exprs[(size_t)e.a];
-                        if (!(atgt.kind == ExprKind::Name && e.encFunc < 0)) markBadF(keyOf(atgt, fid));
+                        if (!(atgt.kind == ExprKind::Name && e.encFunc < 0)) { Emitter::dynGone<void>("slowpath-constdom-arrow-fwd"); markBadF(keyOf(atgt, fid)); }  // 慢路径桩：非顶层名箭头写排除直传域
                     }
                     if (e.kind == ExprKind::Index && e.a >= 0 && e.a < (int)pf2.exprs.size()) {
+                        Emitter::dynGone<void>("slowpath-constdom-index-read");  // 慢路径桩：索引读基底整键排除直传/常量域
                         markBad(keyOf(pf2.exprs[(size_t)e.a], fid)); markBadF(keyOf(pf2.exprs[(size_t)e.a], fid));
                     }
                     if (e.kind == ExprKind::Call && e.callSite >= 0) {
@@ -714,14 +716,14 @@ namespace rp::cli {
                                 const int pi = j < e.callArgParams.size() ? e.callArgParams[(size_t)j] : -1;
                                 if (pi >= 0 && pi < (int)fnT.params.size() && fnT.params[(size_t)pi].output &&
                                     e.args[j] >= 0 && e.args[j] < (int)pf2.exprs.size()) {
-                                    markBad(keyOf(pf2.exprs[(size_t)e.args[j]], fid)); markBadF(keyOf(pf2.exprs[(size_t)e.args[j]], fid));
+                                    { Emitter::dynGone<void>("slowpath-constdom-outparam-arg"); markBad(keyOf(pf2.exprs[(size_t)e.args[j]], fid)); markBadF(keyOf(pf2.exprs[(size_t)e.args[j]], fid)); }  // 慢路径桩：输出实参名整键排除直传/常量域
                                 }
                             }
                         }
                         const std::string last = e.parts.empty() ? std::string() : e.parts.back();
                         if ((last == "address" || last == "getaddress") && !e.args.empty() &&
                             e.args[0] >= 0 && e.args[0] < (int)pf2.exprs.size()) {
-                            markBad(keyOf(pf2.exprs[(size_t)e.args[0]], fid)); markBadF(keyOf(pf2.exprs[(size_t)e.args[0]], fid));
+                            { Emitter::dynGone<void>("slowpath-constdom-address-arg"); markBad(keyOf(pf2.exprs[(size_t)e.args[0]], fid)); markBadF(keyOf(pf2.exprs[(size_t)e.args[0]], fid)); }  // 慢路径桩：address() 实参名整键排除直传/常量域
                         }
                     }
                 }

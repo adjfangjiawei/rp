@@ -357,6 +357,7 @@ namespace rp::cli {
                             if (it != paramIn.end()) ci = promote(it->second);
                             else {
                                 // 无调用点事实（定义后从未被调用的函数形参）：退回槽位扫描定型，免 Dyn 签名崩溃整程序
+                                dynGone<void>("slowpath-uncalled-func-slotscan");  // 慢路径桩：无调用点事实退回槽位扫描定型，命中即崩溃
                                 const auto sit3 = slotInfoByKey.find(slotKeyOf(fid, fi, pi));
                                 if (sit3 != slotInfoByKey.end()) ci = sit3->second;
                             }
@@ -422,6 +423,7 @@ namespace rp::cli {
                             const std::string want = std::to_string((int)outInfo.kind) + ":" + outInfo.typeName + ":" + shapeSigOf(outInfo.shape);
                             if (kindsInfoKeyOf(dk.first, dk.second) == want) continue;
                             if (outInfo.kind != CellKind::Dyn) {
+                                dynGone<void>("slowpath-outsig-dyn-degrade");  // 慢路径桩：输出签名不合降级 Dyn 并动态化实参格，命中即崩溃
                                 sig.outKinds[(size_t)pi] = CellKind::Dyn;
                                 sig.outTypes[(size_t)pi] = "";
                                 sig.outShapes[(size_t)pi] = TupleShape{};

@@ -50,7 +50,7 @@ namespace rp::cli {
                             const auto dk2 = dstOfVar(vs2, fid);
                             if (dk2.first && dk2.second == key) ++sameKey;
                         }
-                        if (sameKey != 1) continue;
+                        if (sameKey != 1) { dynGone<void>("slowpath-repeatconst-multikey"); continue; }  // 慢路径桩：同键多声明使重复打印常量候选被否决
                         std::string text;
                         bool ok = false;
                         if (vs.valueKind == VarValueKind::BasicLit && vs.basicKind == BasicKind::String) { text = vs.textValue; ok = true; }
@@ -92,7 +92,7 @@ namespace rp::cli {
                                 if (dk5.first && dk5.second == key) bad2 = true;
                             }
                         }
-                        if (bad2) continue;
+                        if (bad2) { dynGone<void>("slowpath-repeatconst-disqualified"); continue; }  // 慢路径桩：存在写/额外读点使重复打印常量候选被否决
                         constCellBySym[skey] = ConstCellVal{BasicKind::String, "", 0.0, false, text, "string", fid};
                     }
                 }

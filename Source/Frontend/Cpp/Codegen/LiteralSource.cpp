@@ -246,13 +246,13 @@ namespace rp::cli {
             std::unordered_set<std::string> written;
             scanLoopWritten(begin, end, written, hi.blanket);
             auto& mp = em_.litSourceState.byPtr;
-            if (hi.blanket) materializeEligible();  // 整清前先把资格条目物化到缓冲（条件/体内缓冲读点取新鲜值）
+            if (hi.blanket) { Emitter::dynGone<void>("slowpath-lit-head-blanket-materialize"); materializeEligible(); }  // 慢路径桩：整环 blanket 先全量物化资格条目（条件/体内缓冲读点取新鲜值）
             std::unordered_map<std::string, LiteralSourceState::Entry> preKeep;
             for (const std::string& k : written) {
                 const auto it = mp.find(k);
                 if (it != mp.end()) preKeep.emplace(k, it->second);
             }
-            if (hi.blanket) mp.clear();
+            if (hi.blanket) { Emitter::dynGone<void>("slowpath-lit-head-blanket-clear"); mp.clear(); }  // 慢路径桩：整环 blanket 整表清空来源登记
             for (const std::string& k : written) {
                 const bool isLocal = k.empty() || k[0] != '@';
                 const auto pit = preKeep.find(k);
@@ -274,8 +274,9 @@ namespace rp::cli {
                     mp[k] = en;  // 头前旧条目须被头 phi 条目覆盖（emplace 不覆盖已存在键）
                     hi.phis.push_back(std::move(ph));
                 } else {
+                    if (pit != preKeep.end()) { Emitter::dynGone<void>("slowpath-lit-head-phi-degraded"); }  // 慢路径桩：头前条目存在但不可成头 phi 而丢弃
                     mp.erase(k);
-                    if (em_.litEligible(k)) em_.litNoLazy.insert(k);  // 头 phi 不可行：整环强制物化（抑制集环后由 emitWhile 恢复）
+                    if (em_.litEligible(k)) { Emitter::dynGone<void>("slowpath-lit-head-nolazy"); em_.litNoLazy.insert(k); }  // 慢路径桩：头 phi 不可行整环强制物化（抑制集环后由 emitWhile 恢复）
                 }
             }
             return hi;
@@ -284,6 +285,7 @@ namespace rp::cli {
         void LiteralSourceEmitter::loopBodyEntry(const LitLoopHead& hi) {
             auto& mp = em_.litSourceState.byPtr;
             if (hi.blanket) {
+                Emitter::dynGone<void>("slowpath-lit-body-blanket");  // 慢路径桩：整环 blanket 体内入口整表清空重装
                 mp.clear();
                 for (const auto& ph : hi.phis) {  // blanket 时 phi 只含局部格（全局已退物化路径），整清后重装
                     LiteralSourceState::Entry en;
@@ -297,7 +299,7 @@ namespace rp::cli {
             // 非 blanket：头装入的 phi 条目若在条件求值期被调用失效（全局格 finishUserCall 整清），不重装、退缓冲
             for (const auto& ph : hi.phis) {
                 const auto it = mp.find(ph.key);
-                if (it != mp.end() && it->second.ptr != ph.head) mp.erase(it);
+                if (it != mp.end() && it->second.ptr != ph.head) { Emitter::dynGone<void>("slowpath-lit-body-phi-invalidated"); mp.erase(it); }  // 慢路径桩：头 phi 条目在条件期被调用失效退缓冲
             }
         }
 
@@ -309,7 +311,7 @@ namespace rp::cli {
                 const auto it = mp.find(ph.key);
                 if (it != mp.end() && it->second.len == ph.pre.len && !it->second.ptr.empty()) {
                     backVal = it->second.ptr;
-                } else {  // 资格扫描保证不发生（体内末条目同长必在）：退格缓冲指针保 IR 合法
+                } else { Emitter::dynGone<void>("slowpath-lit-headback-buffer");  // 慢路径桩：资格扫描保证不发生（体内末条目同长必在）：退格缓冲指针保 IR 合法
                     const Emitter::CellInfo ci = em_.infoForPtr(ph.key);
                     const long long nn = ci.inlineLen >= 0 ? ci.inlineLen + (ci.inlineTerm ? 1 : 0) : 0;
                     backVal = em_.fresh();
@@ -324,7 +326,7 @@ namespace rp::cli {
 
         void LiteralSourceEmitter::materializeEntry(const std::string& ptr, const LiteralSourceState::Entry& en) {
             const Emitter::CellInfo ci = em_.infoForPtr(ptr);
-            if (ci.inlineLen < 0 || en.ptr.empty() || en.len < 0) return;
+            if (ci.inlineLen < 0 || en.ptr.empty() || en.len < 0) { Emitter::dynGone<void>("slowpath-lit-materialize-skip"); return; }  // 慢路径桩：来源条目物化被静默跳过，缓冲与来源不一致
             if (en.len > 0) {
                 const std::string mc = em_.fresh();
                 em_.line(mc + " = call ptr @memcpy(ptr " + ptr + ", ptr " + en.ptr + ", i64 " + std::to_string(en.len) + ")");

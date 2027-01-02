@@ -26,10 +26,10 @@ namespace rp::cli {
                     nameKeys[std::to_string(fid) + "|" + vs.name].push_back(dst);
                 if (vs.addrDeadInit || varStmtDead[(size_t)(&vs - pf2.variables.data())]) continue;  // 死写（ExprCheck 死写消除）：不计入类型/长度/终止符累积
                 if (vs.cellTerminator) { a->needsTerminator = true; termGone("termadd:kinds1232-cellTerminator"); }  // ExprCheck 标记：该格需尾随 \0 槽
-                if (vs.heap) a->bad = true;  // 是否堆变量只看左侧 *（heap），不看 shared/unique/unsafe 非 * 开头变量永远不能持有堆存储。
+                if (vs.heap) { Emitter::dynGone<void>("slowpath-heap-var-cell"); a->bad = true; }  // 慢路径桩：堆变量格整格判坏  // 是否堆变量只看左侧 *（heap），不看 shared/unique/unsafe 非 * 开头变量永远不能持有堆存储。
                 if (vs.binding == VarBinding::PrivateGlobal && vs.enclosingFunc >= 0 &&
                     keysFor(fid, vs.enclosingFunc).size() > 1)
-                    a->bad = true;
+                    { Emitter::dynGone<void>("slowpath-privateglobal-multikey"); a->bad = true; }  // 慢路径桩：私有全局多键影子整格判坏
                 if (vs.form == VarForm::ImportBind && vs.valueKind == VarValueKind::NoneLit) continue;
                 if (vs.form == VarForm::ExternDecl) continue;
                 // 输入参数的声明记录不携带取值（实参/缺省另行汇总），隐式 none 不计入
@@ -106,7 +106,7 @@ namespace rp::cli {
                                 else { const long long L = ks.lenOfPF(pf2, fid, vs.exprIndex, 0);
                                        if (L >= 0) { if (L > a->inlineLen) a->inlineLen = L; ks.noteExactStrLen(dst, L); }
                                        else if (vs.strMaxLen > a->inlineLen) { a->inlineLen = vs.strMaxLen; }  // 最大长已知：槽宽已足，逻辑长走读点事实，不加尾槽
-                                       else if (vs.strMaxLen < 0) a->strInlineBad = true;
+                                       else if (vs.strMaxLen < 0) { Emitter::dynGone<void>("slowpath-string-var-len-unknown"); a->strInlineBad = true; }  // 慢路径桩：字符串变量长度不可知整格取消内联
                                        else { /* 最大长已知且不超槽宽：不加尾槽 */ } } }
                             if (hasBytesT) {
                                 if (ve.repBase >= 0) KnownState::noteRepAssignBytes(*a, ve); else if (ve.kind == ExprKind::Literal && ve.basicKind == BasicKind::Bytes)
@@ -116,7 +116,7 @@ namespace rp::cli {
                                     if (ks.constStrPF(pf2, fid, ve.args[0], cs)) KnownState::noteBytesAssign(*a, true, cs);
                                     else KnownState::noteBytesAssignLen(*a, true, ks.lenOfPF(pf2, fid, ve.args[0], 0));
                                 }
-                                else a->strInlineBad = true;
+                                else { Emitter::dynGone<void>("slowpath-bytes-var-unknown-form"); a->strInlineBad = true; }  // 慢路径桩：bytes 变量赋值形态不可知整格取消内联
                             }
                         }
                         if (ve.kind == ExprKind::Name) {
@@ -150,7 +150,7 @@ namespace rp::cli {
                             KnownState::noteStrAssign(*a, true, vs.textValue);
                             ks.noteExactStrLen(dst, (long long)vs.textValue.size());
                         }
-                        else if (basicTypeOfVar(vs) == "string") a->strInlineBad = true;
+                        else if (basicTypeOfVar(vs) == "string") { Emitter::dynGone<void>("slowpath-string-var-nonlit"); a->strInlineBad = true; }  // 慢路径桩：字符串变量声明无字面量值整格取消内联
                         break;
                 }
                 if (vs.clearValue) addTypes(*a, {"none"});
@@ -174,7 +174,7 @@ namespace rp::cli {
                     Acc* ra = accFor(cells, slots, rk.first, rk.second);
                     if (ra) {
                         ra->hasRead = true;
-                        if (!e.dead && e.typeSet.empty() && e.bindKind != VarBinding::LiteralGlobal) ra->bad = true;  // 死分支内未检查表达式不判坏
+                        if (!e.dead && e.typeSet.empty() && e.bindKind != VarBinding::LiteralGlobal) { Emitter::dynGone<void>("slowpath-read-unchecked"); ra->bad = true; }  // 慢路径桩：未检查表达式读点整格判坏（死分支内不判坏除外）
                         for (const std::string& t : e.typeSet) ra->readTypes.insert(t);
                         if (e.movedFrom) addTypes(*ra, {"none"});
                     }
@@ -201,7 +201,7 @@ namespace rp::cli {
                                       else { const long long L = ks.lenOfPF(pf2, fid, e.b, 0);
                                              if (L >= 0) { if (L > a->inlineLen) a->inlineLen = L; ks.noteExactStrLen(dk, L); }
                                              else if (ve.strMaxLen > a->inlineLen) { a->inlineLen = ve.strMaxLen; }  // 最大长已知：槽宽已足，逻辑长走读点事实，不加尾槽
-                                             else if (ve.strMaxLen < 0) a->strInlineBad = true;
+                                             else if (ve.strMaxLen < 0) { Emitter::dynGone<void>("slowpath-string-assign-len-unknown"); a->strInlineBad = true; }  // 慢路径桩：字符串赋值长度不可知整格取消内联
                                              else { /* 最大长已知且不超槽宽：不加尾槽 */ } } }
                                   if (hasBytesT) {
                                       if (ve.repBase >= 0) KnownState::noteRepAssignBytes(*a, ve); else if (ve.kind == ExprKind::Literal && ve.basicKind == BasicKind::Bytes)
@@ -211,7 +211,7 @@ namespace rp::cli {
                                           if (ks.constStrPF(pf2, fid, ve.args[0], cs)) KnownState::noteBytesAssign(*a, true, cs);
                                           else KnownState::noteBytesAssignLen(*a, true, ks.lenOfPF(pf2, fid, ve.args[0], 0));
                                       }
-                                      else a->strInlineBad = true;
+                                      else { Emitter::dynGone<void>("slowpath-bytes-assign-unknown-form"); a->strInlineBad = true; }  // 慢路径桩：bytes 赋值形态不可知整格取消内联
                                   } }
                                 if (ve.kind == ExprKind::Name) {
                                     const auto src = resolveName(ve, fid);
@@ -242,7 +242,7 @@ namespace rp::cli {
                                     // 假变长重复写回（单 ↑ 接整型，含运行期次数）：只记基底来源，不取消内容内联资格、不按写回毒化；
                                     // 总份数快照在发射期落快照槽，前端溯源字段（repBase）为此处唯一准入。一般箭头写回仍照常毒化。
                                     const bool repeatVirtual = e.arrowRun == "\xE2\x86\x91" && e.repBase >= 0;
-                                    if (!repeatVirtual) { la->strInlineBad = true; la->arrowWrite = true; }
+                                    if (!repeatVirtual) { for (const std::string& tt9 : e.typeSet) if (normalizeTypeName(tt9) == "string" || normalizeTypeName(tt9) == "bytes") { Emitter::dynGone<void>("slowpath-arrow-writeback-poison"); break; } la->strInlineBad = true; la->arrowWrite = true; }  // 慢路径桩：字符串/bytes 箭头写回取消内容内联资格（整型箭头不涉字符串内联，不在此列）
                                     if (!e.typeSet.empty()) addTypes(*la, e.typeSet);
                                     if (!le.typeSet.empty()) addTypes(*la, le.typeSet);
                                     if (e.b < 0 && (e.arrowRun == "\xE2\x86\x91" || e.arrowRun == "\xE2\x86\x93"))
@@ -275,7 +275,7 @@ namespace rp::cli {
                                 const auto dk = resolveName(ae, fid);
                                 if (!dk.second.empty()) {
                                     Acc* oa = accFor(cells, slots, dk.first, dk.second);
-                                    if (oa) oa->strInlineBad = true;
+                                    if (oa) { Emitter::dynGone<void>("slowpath-outparam-arg-poison"); oa->strInlineBad = true; }  // 慢路径桩：输出实参格取消内容内联资格
                                     edges.push_back({dk.first, dk.second, false,
                                                      slotKeyOf(cs.targetFile, cs.targetFunc, pi)});
                                 }
@@ -290,7 +290,7 @@ namespace rp::cli {
                               if (pf2.exprs[(size_t)ai].repBase >= 0) { const long long L = pf2.exprs[(size_t)ai].repBase; pa.inlineLen = std::max(pa.inlineLen, L); } else if (ks.constStrPF(pf2, fid, ai, cs)) {
                                   const long long L = (long long)cs.size();
                                   pa.inlineLen = std::max(pa.inlineLen, L);
-                              } else pa.strInlineBad = true; }
+                              } else { for (const std::string& tt9 : pa.types) if (normalizeTypeName(tt9) == "string" || normalizeTypeName(tt9) == "bytes") { Emitter::dynGone<void>("slowpath-param-arg-unknown"); break; } pa.strInlineBad = true; } }  // 慢路径桩：字符串类实参内容未知才判坏形参格（整型实参不涉内联资格）
                         }
                     }
                 }
@@ -310,7 +310,7 @@ namespace rp::cli {
                         if (ni < 0 || ni >= (int)pf2.exprs.size()) continue;
                         const auto dk = resolveName(pf2.exprs[(size_t)ni], fid);
                         Acc* a = accFor(cells, slots, dk.first, dk.second);
-                        if (a && !pf2.exprs[(size_t)ni].dead) a->bad = true;
+                        if (a && !pf2.exprs[(size_t)ni].dead) { Emitter::dynGone<void>("slowpath-destructure-target-bad"); a->bad = true; }  // 慢路径桩：解构目标整格判坏
                     }
                 }
                 if (st.kind == StmtKind::DeleteStmt && !st.deleteName.empty()) {
@@ -332,7 +332,7 @@ namespace rp::cli {
                     st.varIndex < (int)pf2.variables.size()) {
                     const auto dk = dstOfVar(pf2.variables[(size_t)st.varIndex], fid);
                     Acc* a = accFor(cells, slots, dk.first, dk.second);
-                    if (a) a->bad = true;
+                    if (a) { Emitter::dynGone<void>("slowpath-unique-target-bad"); a->bad = true; }  // 慢路径桩：unique 目标整格判坏
                 }
                 for (const InitShadowInfo& info : st.initShadows) {
                     if (info.shadowRec < 0 || info.shadowRec >= (int)pf2.variables.size()) continue;
@@ -376,8 +376,8 @@ namespace rp::cli {
                         if (ks.constStrPF(pf2, fid, pm.defaultExpr, cs)) {
                             const long long L = (long long)cs.size();
                             if (a.inlineLen < 0) a.inlineLen = L;
-                            else if (a.inlineLen != L) a.strInlineBad = true;
-                        } else a.strInlineBad = true;
+                            else if (a.inlineLen != L) { for (const std::string& tt9 : pf2.exprs[(size_t)pm.defaultExpr].typeSet) if (normalizeTypeName(tt9) == "string" || normalizeTypeName(tt9) == "bytes") { Emitter::dynGone<void>("slowpath-param-default-len"); break; } a.strInlineBad = true; }  // 慢路径桩：字符串形参缺省长与槽宽不等才判坏
+                        } else { for (const std::string& tt9 : pf2.exprs[(size_t)pm.defaultExpr].typeSet) if (normalizeTypeName(tt9) == "string" || normalizeTypeName(tt9) == "bytes") { Emitter::dynGone<void>("slowpath-param-default-nonconst"); break; } a.strInlineBad = true; }  // 慢路径桩：字符串形参缺省非编译期常量才判坏
                     }
                 }
             }

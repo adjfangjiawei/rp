@@ -132,16 +132,18 @@ namespace rp::cli {
                 int fwdMode = 0;
                 const std::unordered_set<std::string> fwdWritten = loopWrittenPtrs(s.thenBegin, s.thenEnd, fwdMode);
                 const auto eraseFwdWritten = [&]() {
-                    if (fwdMode >= 2) { ssaForwardBySym.clear(); return; }
+                    if (fwdMode >= 2) { Emitter::dynGone<void>("slowpath-loop-fwd-blanket"); ssaForwardBySym.clear(); return; }  // 慢路径桩：环头直传事实整批清空（遭遇点已在 loopWrittenPtrs 崩溃，此为不可达兜底）
                     for (const std::string& wp : fwdWritten)
                         if (wp.size() >= 2) ssaForwardBySym.erase(stripCopySuffix(wp.substr(1)));
                     // 含调用：被调方可写任意全局格，直传条目里全局键（rpB$/rpG$/rpP$/rpS$）一律擦除，
                     // 局部键保留（局部格无逃逸通道时调用写不到，来源见 loopWrittenPtrs）
-                    if (fwdMode == 1)
+                    if (fwdMode == 1) {
+                        Emitter::dynGone<void>("slowpath-loop-fwd-call");  // 慢路径桩：含调用循环头全局直传键整批擦除（调用点已在 loopWrittenPtrs 崩溃，此为不可达兜底）
                         for (auto it = ssaForwardBySym.begin(); it != ssaForwardBySym.end();) {
                             const std::string& kk = it->first;
                             it = (kk.rfind("rp", 0) == 0 || kk.rfind("@rp", 0) == 0) ? ssaForwardBySym.erase(it) : std::next(it);
                         }
+                    }
                 };
                 eraseFwdWritten();
                 TVal cvT = emitValueT(s.cond);
