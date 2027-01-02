@@ -396,6 +396,41 @@ namespace rp::cli {
             if (ci.owner == curEnc) return slotAt(ci.slot);
             return "%c" + std::to_string(ci.owner) + "_" + std::to_string(ci.slot);
         }
+
+        void EmitterCore::ensureDecimalTabs() {
+            // 十进制位数查表（emitDecimalPacked 专用，惰性发射一份）：
+            // digtab[bits] = 2^bits-1 的十进制位数（bits=0 哨兵 1）；
+            // powtab[bits] = 该位数下限阈值 10^(位数-1)（bits=0 哨兵 0）——
+            // uv 的位数 = digtab[bits] - (uv < powtab[bits])，投票一次比较即精确。
+            if (declaredSyms.insert("rp.digtab").second) {
+                std::string dig;
+                dig.reserve(65);
+                for (int b = 0; b <= 64; ++b) {
+                    unsigned __int128 t = (b == 0) ? 0 : (((unsigned __int128)1 << b) - 1);
+                    int d = 1;
+                    if (t != 0) { d = 0; while (t != 0) { ++d; t /= 10; } }
+                    dig.push_back((char)d);
+                }
+                pending += "@rp.digtab = private unnamed_addr constant " + llvmBytesConstant(dig) + "\n";
+            }
+            if (declaredSyms.insert("rp.powtab").second) {
+                std::string s = "@rp.powtab = private unnamed_addr constant [65 x i64] [";
+                for (int b = 0; b <= 64; ++b) {
+                    unsigned long long thr = 0;
+                    if (b > 0) {
+                        unsigned __int128 t = ((unsigned __int128)1 << b) - 1;
+                        int d = 0;
+                        while (t != 0) { ++d; t /= 10; }
+                        thr = 1;
+                        for (int i = 1; i < d; ++i) thr *= 10ULL;
+                    }
+                    if (b > 0) s += ", ";
+                    s += "i64 " + std::to_string((long long)thr);
+                }
+                s += "]\n";
+                pending += s;
+            }
+        }
     }  // namespace detail
 }  // namespace rp::cli
 

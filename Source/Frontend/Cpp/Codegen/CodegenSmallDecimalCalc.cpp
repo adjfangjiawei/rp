@@ -1,0 +1,252 @@
+#include "CodegenEmitter.h"
+#include "OutEmitter.h"
+#include "LiteralEmitter.h"
+#include "ValueEmitter.h"
+#include "PrintEmitter.h"
+#include "FlatPieces.h"
+#include "LiteralSource.h"
+#include "CodegenKindsInternal.h"
+#include <cstdlib>
+
+// PrintEmitter 方法定义：小整数拆位计算段（computeSmallDecimal*/packFourDigits 与 emitDecimalSmall 送货；类声明在 PrintEmitter.h；自 CodegenSmallDecimal.cpp 拆出）。
+
+// Emitter 方法定义：十进制拆位与定宽打包直发（类声明在 CodegenEmitter.h）。
+
+namespace rp::cli {
+    namespace detail {
+
+        void PrintEmitter::computeSmallDecimal(const std::string& iv0, const std::string& wty, long long bound,
+                                          std::string& wordOut, std::string& lenNumOut, std::string& storeTyOut) {
+            // 小整数拆位计算段（emitDecimalSmall 与连续 print 融合送货共用）：值域 0<=v<bound<=100000000 由调用方
+            // modBound 事实保证；bound<=100 两位数、<=10000 四位数、<=100000 五位数（万位+零填充四位数）、
+            // 余八位数（高低双四位数零填充打包 + icmp 树定长，零查表）。
+            // 输出数字字节打包寄存器（低字节=首位数字）、位数 SSA 与定宽存储类型名，送货由调用方负责。
+            std::string uv = iv0;
+            if (wty == "i32") { uv = em_.fresh(); em_.line(uv + " = zext i32 " + iv0 + " to i64"); }
+            std::string lenNum, word, storeTy;
+            if (bound <= 100) {
+                computeSmallDecimal2(uv, word, lenNum);
+                storeTy = "i16";  // 一位数时第二字节落游标外（零字节），后续输出/换行覆盖
+            } else if (bound <= 100000) {
+                computeSmallDecimal45(uv, bound, word, lenNum, storeTy);
+            } else {
+                computeSmallDecimal8(uv, bound, word, lenNum, storeTy);
+            }
+            wordOut = word;
+            lenNumOut = lenNum;
+            storeTyOut = storeTy;
+        }
+
+        std::string PrintEmitter::packFourDigits(const std::string& x) {
+            const std::string mp = em_.fresh(), hun = em_.fresh(), t100 = em_.fresh(), lo2 = em_.fresh();
+            const std::string m1 = em_.fresh(), th = em_.fresh(), t10a = em_.fresh(), hu = em_.fresh();
+            const std::string m2 = em_.fresh(), te = em_.fresh(), t10b = em_.fresh(), on = em_.fresh();
+            em_.line(mp + " = mul nsw i64 " + x + ", 42949673");
+            em_.line(hun + " = lshr i64 " + mp + ", 32");
+            em_.line(t100 + " = mul nsw i64 " + hun + ", 100");
+            em_.line(lo2 + " = sub nsw i64 " + x + ", " + t100);
+            em_.line(m1 + " = mul nsw i64 " + hun + ", 103");
+            em_.line(th + " = lshr i64 " + m1 + ", 10");
+            em_.line(t10a + " = mul nsw i64 " + th + ", 10");
+            em_.line(hu + " = sub nsw i64 " + hun + ", " + t10a);
+            em_.line(m2 + " = mul nsw i64 " + lo2 + ", 103");
+            em_.line(te + " = lshr i64 " + m2 + ", 10");
+            em_.line(t10b + " = mul nsw i64 " + te + ", 10");
+            em_.line(on + " = sub nsw i64 " + lo2 + ", " + t10b);
+            const std::string c3 = em_.fresh(), c2 = em_.fresh(), c1 = em_.fresh(), c0 = em_.fresh();
+            const std::string s2 = em_.fresh(), s3 = em_.fresh(), s4 = em_.fresh(), pw = em_.fresh(), p2v = em_.fresh(), p3v = em_.fresh();
+            em_.line(c3 + " = add nsw i64 " + th + ", 48");
+            em_.line(c2 + " = add nsw i64 " + hu + ", 48");
+            em_.line(c1 + " = add nsw i64 " + te + ", 48");
+            em_.line(c0 + " = add nsw i64 " + on + ", 48");
+            em_.line(s2 + " = shl i64 " + c2 + ", 8");
+            em_.line(s3 + " = shl i64 " + c1 + ", 16");
+            em_.line(s4 + " = shl i64 " + c0 + ", 24");
+            em_.line(pw + " = or i64 " + c3 + ", " + s2);
+            em_.line(p2v + " = or i64 " + pw + ", " + s3);
+            em_.line(p3v + " = or i64 " + p2v + ", " + s4);
+            return p3v;
+        }
+
+        void PrintEmitter::computeSmallDecimal2(const std::string& uv, std::string& word, std::string& lenNum) {
+            // bound<=100 两位数档：商/个位直拼，短值首字节回退个位、长度 1
+            const std::string q1 = em_.fresh(), tens = em_.fresh(), t10 = em_.fresh(), ones = em_.fresh();
+            const std::string hc1 = em_.fresh(), hc0 = em_.fresh(), hc0s = em_.fresh(), is2 = em_.fresh(), fc = em_.fresh(), z2 = em_.fresh(), ln1 = em_.fresh();
+            em_.line(q1 + " = mul nsw i64 " + uv + ", 103");
+            em_.line(tens + " = lshr i64 " + q1 + ", 10");
+            em_.line(t10 + " = mul nsw i64 " + tens + ", 10");
+            em_.line(ones + " = sub nsw i64 " + uv + ", " + t10);
+            em_.line(hc1 + " = add nsw i64 " + tens + ", 48");
+            em_.line(hc0 + " = add nsw i64 " + ones + ", 48");
+            em_.line(is2 + " = icmp ne i64 " + tens + ", 0");
+            em_.line(fc + " = select i1 " + is2 + ", i64 " + hc1 + ", i64 " + hc0);  // 一位数时首字节是个数字符
+            em_.line(hc0s + " = shl i64 " + hc0 + ", 8");
+            word = em_.fresh();
+            em_.line(word + " = or i64 " + fc + ", " + hc0s);
+            em_.line(z2 + " = zext i1 " + is2 + " to i64");
+            em_.line(ln1 + " = add nsw i64 " + z2 + ", 1");
+            lenNum = ln1;
+        }
+
+        void PrintEmitter::computeSmallDecimal45(const std::string& uv, long long bound, std::string& word, std::string& lenNum, std::string& storeTy) {
+            // bound<=100000 四/五位数档：零填充四位数打包（+五位数时万位前置整字）
+            const bool five = bound > 10000;
+            std::string uv4 = uv, hiD, hiNz;
+            if (five) {
+                // v<100000：万位 (v*429497)>>32（穷举 0..99999 验证）、其余为零填充四位数
+                const std::string mq = em_.fresh(), hi5 = em_.fresh(), t5 = em_.fresh(), lo5 = em_.fresh();
+                em_.line(mq + " = mul nsw i64 " + uv + ", 429497");
+                em_.line(hi5 + " = lshr i64 " + mq + ", 32");
+                em_.line(t5 + " = mul nsw i64 " + hi5 + ", 10000");
+                em_.line(lo5 + " = sub nsw i64 " + uv + ", " + t5);
+                uv4 = lo5;
+                hiD = hi5;
+                hiNz = em_.fresh();
+                em_.line(hiNz + " = icmp ne i64 " + hi5 + ", 0");
+            }
+            const std::string p3v = packFourDigits(uv4);
+            const std::string g2 = em_.fresh(), g1 = em_.fresh(), w1 = em_.fresh(), w2 = em_.fresh();
+            std::string wdt;
+            em_.line(g2 + " = icmp uge i64 " + uv4 + ", 100");
+            em_.line(g1 + " = icmp uge i64 " + uv4 + ", 10");
+            em_.line(w1 + " = select i1 " + g1 + ", i64 2, i64 1");
+            em_.line(w2 + " = select i1 " + g2 + ", i64 3, i64 " + w1);
+            if (bound > 1000) {  // bound<=1000 时 uv4<1000 恒成立，>=1000 比较与最高位选择整级裁剪
+                const std::string g3 = em_.fresh(), w4 = em_.fresh();
+                em_.line(g3 + " = icmp uge i64 " + uv4 + ", 1000");
+                em_.line(w4 + " = select i1 " + g3 + ", i64 4, i64 " + w2);
+                wdt = w4;
+            } else {
+                wdt = w2;
+            }
+            const std::string sh0 = em_.fresh(), shs = em_.fresh();
+            em_.line(sh0 + " = sub nsw i64 4, " + wdt);
+            em_.line(shs + " = shl i64 " + sh0 + ", 3");
+            word = em_.fresh();
+            em_.line(word + " = lshr i64 " + p3v + ", " + shs);  // 低字节对齐首位数字
+            lenNum = wdt;
+            storeTy = "i32";  // 不足四位时高字节落游标外（零字节），后续输出/换行覆盖
+            if (five) {
+                // 五位数整打包：万位字符 | （零填充四位数 << 8）；万位为 0 时退上文变长四位打包
+                const std::string hc5 = em_.fresh(), p5s = em_.fresh(), w5 = em_.fresh(), wsel = em_.fresh(), ln5 = em_.fresh();
+                em_.line(hc5 + " = add nsw i64 " + hiD + ", 48");
+                em_.line(p5s + " = shl i64 " + p3v + ", 8");
+                em_.line(w5 + " = or i64 " + p5s + ", " + hc5);
+                em_.line(wsel + " = select i1 " + hiNz + ", i64 " + w5 + ", i64 " + word);
+                word = wsel;
+                em_.line(ln5 + " = select i1 " + hiNz + ", i64 5, i64 " + wdt);
+                lenNum = ln5;
+                storeTy = "i64";  // 五字节整字存（高三字节零，落送货 +8 余量内）
+            }
+        }
+
+        void PrintEmitter::computeSmallDecimal8(const std::string& uv, long long bound, std::string& word, std::string& lenNum, std::string& storeTy) {
+            // ≤8 位数档（bound<=100000000）：(v*109951163)>>40 取万位以上四位数（与通用路径
+            // 10^8 分块同魔数）、双四位数零填充打包、icmp 树定长（零查表零分支）、lshr 对齐首位单字存
+            const std::string mq = em_.fresh(), hi4 = em_.fresh(), t4 = em_.fresh(), lo4 = em_.fresh();
+            em_.line(mq + " = mul nsw i64 " + uv + ", 109951163");
+            em_.line(hi4 + " = lshr i64 " + mq + ", 40");
+            em_.line(t4 + " = mul nsw i64 " + hi4 + ", 10000");
+            em_.line(lo4 + " = sub nsw i64 " + uv + ", " + t4);
+            const std::string pLo = packFourDigits(lo4), pHi = packFourDigits(hi4);
+            const std::string pLoS = em_.fresh(), pack8 = em_.fresh();
+            em_.line(pLoS + " = shl i64 " + pLo + ", 32");
+            em_.line(pack8 + " = or i64 " + pHi + ", " + pLoS);  // 低字节=首位数字：高四位组在前、低四位组在后
+            // 长度链按阈值逐级生成：阈值 >= bound 时 uv<bound 使该比较恒假，整级裁剪
+            //（如 bound=123456 时 >=1000000 与 >=10000000 两级不生成）。
+            const long long thrByDigit[9] = {0, 0, 10, 100, 1000, 10000, 100000, 1000000, 10000000};
+            std::string cmpByDigit[9];
+            for (int d = 8; d >= 2; --d) {
+                if (thrByDigit[d] < bound) {
+                    cmpByDigit[d] = em_.fresh();
+                    em_.line(cmpByDigit[d] + " = icmp uge i64 " + uv + ", " + std::to_string(thrByDigit[d]));
+                }
+            }
+            std::string lenChain;
+            for (int d = 2; d <= 8; ++d) {
+                if (cmpByDigit[d].empty()) continue;
+                const std::string w = em_.fresh();
+                if (lenChain.empty()) em_.line(w + " = select i1 " + cmpByDigit[d] + ", i64 2, i64 1");
+                else em_.line(w + " = select i1 " + cmpByDigit[d] + ", i64 " + std::to_string(d) + ", i64 " + lenChain);
+                lenChain = w;
+            }
+            lenNum = lenChain;
+            const std::string shb = em_.fresh(), shs = em_.fresh();
+            em_.line(shb + " = sub nsw i64 8, " + lenNum);
+            em_.line(shs + " = shl i64 " + shb + ", 3");
+            word = em_.fresh();
+            em_.line(word + " = lshr i64 " + pack8 + ", " + shs);  // 低字节对齐首位数字
+            storeTy = "i64";  // 八字节整字存（不足八位时高字节零，落送货 +8 余量内）
+        }
+
+        void PrintEmitter::emitDecimalSmall(const std::string& iv0, const std::string& wty, long long bound,
+                                       const std::string& Lexit, bool withNewline) {
+            // 值域已知非负小整数直打（调用方以 modBound 事实保证 0<=v<bound<=100000000）：拆位计算见 computeSmallDecimal，
+            // 本函数只做一次边界判定送货（缓冲协议与 emitDecimalPacked 同口径，慢路先 outflush 再直存）。
+            std::string word, lenNum, storeTy;
+            computeSmallDecimal(iv0, wty, bound, word, lenNum, storeTy);
+            std::string lenTot = lenNum;
+            if (withNewline) {
+                lenTot = em_.fresh();
+                em_.line(lenTot + " = add nsw i64 " + lenNum + ", 1");
+            }
+            // 符号游标分流：界内最坏位数+换行+8B 定宽过冲余量可证明容纳时免 load/判定/phi（同 Packed 口径）。
+            const long long symWorstS = tierDigitsOfBound(bound) + (withNewline ? 1 : 0);
+            const long long symBestS = 1 + (withNewline ? 1 : 0);
+            std::string base;
+            bool symFastS = false;
+            {
+                std::string sc; long long slo = 0, shi = 0;
+                if (!em_.outPosGuard && !em_.outSymGuard && em_.outPending.empty() && em_.outPendingUnknown.empty() &&
+                    em_.outSymAcquire(sc, slo, shi) && shi + symWorstS + 8 <= 65536) {
+                    symFastS = true;
+                    base = sc;
+                    em_.outSymGuard = true;
+                } else {
+                    if (!em_.outPosGuard && !em_.outSymGuard) { OutEmitter(em_).outSymSync(); em_.outSymInvalidate(); }
+                    const std::string cur = em_.fresh(), sum = em_.fresh(), sum2 = em_.fresh(), fits = em_.fresh();
+                    em_.line(cur + " = load i64, ptr @.rp.outcur, align 8");
+                    em_.line(sum + " = add nsw i64 " + cur + ", " + lenTot);
+                    em_.line(sum2 + " = add nsw i64 " + sum + ", 8");
+                    em_.line(fits + " = icmp ule i64 " + sum2 + ", 65536");
+                    const std::string Lfast = em_.freshLabel(), Lslow = em_.freshLabel(), Ldeliver = em_.freshLabel();
+                    em_.brIf(fits, Lfast, Lslow);
+                    em_.block(Lfast);
+                    em_.br(Ldeliver);
+                    em_.block(Lslow);
+                    em_.line("call void @rp.rt.outflush()");
+                    em_.br(Ldeliver);
+                    em_.block(Ldeliver);
+                    base = em_.fresh();
+                    em_.line(base + " = phi i64 [ " + cur + ", %" + Lfast + " ], [ 0, %" + Lslow + " ]");
+                }
+            }
+            auto gepAtS = [&](const std::string& at) {
+                const std::string gp = em_.fresh();
+                em_.line(gp + " = getelementptr inbounds [65536 x i8], ptr @.rp.outbuf, i64 0, i64 " + at);
+                return gp;
+            };
+            const std::string tw = (storeTy == "i64") ? word : em_.fresh();
+            if (tw != word) em_.line(tw + " = trunc i64 " + word + " to " + storeTy);
+            em_.line("store " + storeTy + " " + tw + ", ptr " + gepAtS(base) + ", align 1");  // 运行期偏移：显式 align 1
+            if (withNewline) {
+                const std::string posN = em_.fresh();
+                em_.line(posN + " = add nsw i64 " + base + ", " + lenNum);
+                em_.line("store i8 10, ptr " + gepAtS(posN));
+            }
+            const std::string newCur = em_.fresh();
+            em_.line(newCur + " = add nsw i64 " + base + ", " + lenTot);
+            if (symFastS) {
+                em_.br(Lexit);  // 守卫内终止（同 Packed 登记口径）：出口块唯一前驱即本块
+                em_.outSymGuard = false;
+                em_.outSymCommit(newCur, symBestS, symWorstS);
+                em_.outSymDom = {Lexit};
+                return;
+            }
+            em_.line("store i64 " + newCur + ", ptr @.rp.outcur, align 8");
+            em_.br(Lexit);
+        }
+
+
+    }  // namespace detail
+}  // namespace rp::cli

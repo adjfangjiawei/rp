@@ -335,5 +335,76 @@ namespace rp::cli {
             return false;
         }
 
+
+        int PrintEmitter::regTagPrintRun(int i, int e, std::string& keyOut) {
+            const auto keyOfPrint = [&](int si) -> std::string {
+                const Stmt& st = em_.pf->stmts[(size_t)si];
+                if (st.kind != StmtKind::PrintStmt || st.expr < 0 || st.expr >= (int)em_.pf->exprs.size()) return "";
+                const Expr& pe = em_.pf->exprs[(size_t)st.expr];
+                if (pe.kind != ExprKind::Name) return "";
+                { TVal ovr; if (em_.inlineParamOf(pe, ovr)) return ""; }  // 内联形参无格键、快检跳过（addrOfName 空槽会污染 %scr）
+                const std::string ptr = ValueEmitter(em_).addrOfName(pe);
+                if (ptr.empty() || ptr[0] != '@') return "";
+                const std::string key = em_.stripCopySuffix(ptr.substr(1));
+                if (!em_.regTagOptions.count(key) || !em_.regTagBySym.count(key)) return "";
+                return key;
+            };
+            const std::string k0 = keyOfPrint(i);
+            if (k0.empty()) return 0;
+            int run = 1;
+            for (int j = i + 1; j < e && j < (int)em_.pf->stmts.size(); ++j) {
+                if (rp::modules::stmtSpanEnd(em_.pf->stmts, j) != j + 1) break;  // 仅单语句跨度的直属 PrintStmt 可连折
+                if (keyOfPrint(j) != k0) break;
+                ++run;
+            }
+            if (run < 2) return 0;
+            keyOut = k0;
+            return run;
+        }
+
+        void PrintEmitter::emitPrintRegTagRun(const std::string& key, int count) {
+            // 寄存器 tag 连打分派（与 PrintStmt 单次分派同形）：tag 只判一次，各选项块内值连打 count 遍（每遍带换行）
+            if (!em_.outPosGuard && !em_.outSymGuard) { OutEmitter(em_).outSymSync(); em_.outSymInvalidate(); }  // 分派块内送货自全局起算（switch 多路汇合不沿用符号）
+            const auto& opts = em_.regTagOptions[key];
+            const std::string tagv = em_.regTagBySym[key];
+            const std::string pvI = em_.regPayloadBySym.count(key) ? em_.regPayloadBySym[key] : "0";  // kind3 int 载荷寄存器
+            const std::string Ljoin = em_.freshLabel(), Ldef = em_.freshLabel();
+            std::vector<std::string> optL(opts.size());
+            for (auto& x : optL) x = em_.freshLabel();
+            em_.line("switch i64 " + tagv + ", label %" + Ldef + " [");
+            for (size_t oi = 0; oi < opts.size(); ++oi)
+                em_.line("i64 " + std::to_string(oi) + ", label %" + optL[oi]);
+            em_.line("]");
+            const auto emitOnce = [&](const RegTagOption& op) {
+                if (op.kind == 1) {
+                    const std::string sym = LiteralEmitter(em_).litSymFor(em_.fileId, 't', 0, op.text, false);
+                    const std::string gp = em_.fresh();
+                    em_.line(gp + " = getelementptr inbounds [" + std::to_string(op.text.size()) +
+                         " x i8], ptr @" + sym + ", i64 0, i64 0");
+                    OutEmitter(em_).emitOutBytes(gp, std::to_string(op.text.size()));
+                } else if (op.kind == 2) {
+                    OutEmitter(em_).emitOutTextChunk(op.text);
+                } else if (op.kind == 3) {
+                    const std::string Lcont = em_.freshLabel();
+                    emitI64Decimal(pvI, Lcont, true);
+                    em_.block(Lcont);  // 换行已随打包送货落位，下一遍连打在出口块继续
+                } else {
+                    const std::string ngp = em_.fresh();
+                    em_.line(ngp + " = getelementptr inbounds [4 x i8], ptr @.rp.s.none, i64 0, i64 0");
+                    OutEmitter(em_).emitOutBytes(ngp, "4");
+                }
+                if (op.kind != 3) OutEmitter(em_).emitOutTextChunk("\n");  // kind3 换行已并入打包送货
+            };
+            for (size_t oi = 0; oi < opts.size(); ++oi) {
+                em_.block(optL[oi]);
+                for (int k = 0; k < count; ++k) emitOnce(opts[oi]);
+                em_.br(Ljoin);
+            }
+            em_.block(Ldef);
+            { const RegTagOption noneOpt{0, ""};
+              for (int k = 0; k < count; ++k) emitOnce(noneOpt); }
+            em_.br(Ljoin);
+            em_.block(Ljoin);
+        }
     }  // namespace detail
 }  // namespace rp::cli
