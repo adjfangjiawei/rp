@@ -24,6 +24,12 @@
 namespace rp::cli {
     namespace detail {
 
+        // 按需符号收集裁剪：删除当前模块全文未被引用的运行时声明行——外部函数 declare、
+        // %rp.Str/%rp.Bytes 类型声明、@.rp.s.* 内置常量。引用按符号名全文出现次数判定
+        // （声明行自身恰出现 1 次；名字后紧跟字母/数字不算同名引用：@write 不被 @writev
+        // 误留存、@.rp.s.tn.int 与 .intcore 互不干扰）。未引用声明本不产代码，裁剪只省
+        // 前端文本与 LLVM 解析节点；泛误留存无害。连跑两轮剥净 declare 牵连的类型声明。
+
         std::string pruneUnreferencedRtSyms(const std::string& text) {
             // 行视图迭代（与旧切分逐字等价：文本以 \n 结尾不产生空尾行，末行无 \n 仍为一行，
             // 输出行尾恒补 \n）；候选符号识别口径与旧版逐字一致。
