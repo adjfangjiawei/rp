@@ -530,44 +530,163 @@ namespace rp::cli {
         // 误留存、@.rp.s.tn.int 与 .intcore 互不干扰）。未引用声明本不产代码，裁剪只省
         // 前端文本与 LLVM 解析节点；泛误留存无害。连跑两轮剥净 declare 牵连的类型声明。
         std::string pruneUnreferencedRtSyms(const std::string& text) {
-            std::vector<std::string> lines;
-            for (size_t b = 0; b < text.size();) {
-                const size_t e = text.find('\n', b);
-                if (e == std::string::npos) { lines.push_back(text.substr(b)); break; }
-                lines.push_back(text.substr(b, e - b));
-                b = e + 1;
-            }
+            // 行视图迭代（与旧切分逐字等价：文本以 \n 结尾不产生空尾行，末行无 \n 仍为一行，
+            // 输出行尾恒补 \n）；候选符号识别口径与旧版逐字一致。
             const auto identChar = [](char c) {
                 return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
             };
-            std::unordered_map<std::string, long long> memo;
-            const auto refCount = [&](const std::string& sym) {
-                const auto it = memo.find(sym);
-                if (it != memo.end()) return it->second;
-                long long n = 0;
-                for (size_t p = text.find(sym); p != std::string::npos; p = text.find(sym, p + 1)) {
-                    const size_t after = p + sym.size();
-                    if (after >= text.size() || !identChar(text[after])) ++n;
-                }
-                memo[sym] = n;
-                return n;
+            const auto tokenChar = [&](char c) {
+                return identChar(c) || c == '.' || c == '$' || c == '-';
             };
-            std::string out;
-            for (const std::string& ln : lines) {
-                std::string sym;
-                if (ln.rfind("declare ", 0) == 0) {
-                    const size_t at = ln.find('@');
-                    const size_t lp = at == std::string::npos ? at : ln.find('(', at);
-                    if (at != std::string::npos && lp != std::string::npos && lp > at) sym = ln.substr(at, lp - at);
-                } else if (ln.rfind("%rp.Str = type", 0) == 0) sym = "%rp.Str";
-                else if (ln.rfind("%rp.Bytes = type", 0) == 0) sym = "%rp.Bytes";
-                else if (ln.rfind("@.rp.s.", 0) == 0) {
-                    const size_t eq = ln.find(" =");
-                    if (eq != std::string::npos) sym = ln.substr(0, eq);
+            const auto forEachLine = [&](auto&& fn) {
+                const std::string_view sv(text);
+                for (size_t b = 0; b < sv.size();) {
+                    const size_t e = sv.find('\n', b);
+                    if (e == std::string_view::npos) { fn(sv.substr(b), b); break; }
+                    fn(sv.substr(b, e - b), b);
+                    b = e + 1;
                 }
-                if (!sym.empty() && refCount(sym) <= 1) continue;  // 仅声明处出现：无引用，裁剪
-                out += ln;
-                out += '\n';
+            };
+            // 候选行首字符互斥（d/%/@），先分派再比对前缀——每行 4 次前缀比较在百万行上可观
+            const auto candidateOf = [](std::string_view ln) -> std::string_view {
+                if (ln.empty()) return {};
+                switch (ln[0]) {
+                    case 'd':
+                        if (ln.starts_with("declare ")) {
+                            const size_t at = ln.find('@');
+                            const size_t lp = at == std::string_view::npos ? at : ln.find('(', at);
+                            if (at != std::string_view::npos && lp != std::string_view::npos && lp > at)
+                                return ln.substr(at, lp - at);
+                        }
+                        return {};
+                    case '%':
+                        if (ln.starts_with("%rp.Str = type")) return "%rp.Str";
+                        if (ln.starts_with("%rp.Bytes = type")) return "%rp.Bytes";
+                        return {};
+                    case '@':
+                        if (ln.starts_with("@.rp.s.")) {
+                            const size_t eq = ln.find(" =");
+                            if (eq != std::string_view::npos) return ln.substr(0, eq);
+                        }
+                        return {};
+                    default:
+                        return {};
+                }
+            };
+            // 候选集：视图指向 text（调用期存活），去重后计数。无候选时输出与旧重建一致
+            // （仅末行缺 \n 时补一字符），免整文重建。
+            std::vector<std::string_view> cand;
+            std::vector<size_t> candLineStarts;
+            {
+                std::unordered_set<std::string_view> seen;
+                forEachLine([&](std::string_view ln, size_t lineStart) {
+                    const std::string_view sym = candidateOf(ln);
+                    if (sym.empty()) return;
+                    candLineStarts.push_back(lineStart);
+                    if (seen.insert(sym).second) cand.push_back(sym);
+                });
+            }
+            if (cand.empty()) {
+                std::string out = text;
+                if (!out.empty() && out.back() != '\n') out += '\n';
+                return out;
+            }
+            // 简单名（@/% 后全为 token 字符）走下方字典树单趟计数；含引号等非 token 字符的
+            // 名回退旧法逐名全量 find，语义逐字保持。
+            const auto simpleName = [&](std::string_view s) {
+                if (s.size() < 2 || (s[0] != '@' && s[0] != '%')) return false;
+                for (size_t i = 1; i < s.size(); ++i)
+                    if (!tokenChar(s[i])) return false;
+                return true;
+            };
+            std::unordered_map<std::string_view, long long> counts;
+            {
+                std::vector<std::string_view> simpleCand;
+                std::vector<std::string_view> complexCand;
+                for (const std::string_view s : cand) {
+                    if (simpleName(s)) simpleCand.push_back(s);
+                    else complexCand.push_back(s);
+                }
+                // 简单名计数：候选名册建前缀字典树，全文仅在 @/% 起始处起步多模式匹配——
+                // 模式在深度 d 处为终结节点且其后字符非 identChar（或已达文末）计一次，
+                // 与旧逐名 find 计数（子串出现且后随字符非 identChar）逐次等价：每次匹配
+                // 出现恰在 @(%) 起始被走出一次，长短模式在同起点可同计（与旧法同）。
+                // 扫描成本与文本长度成正比、与候选数无关（路径深度 ≤ 最长候选名）。
+                std::vector<long long> patCounts(simpleCand.size(), 0);
+                if (!simpleCand.empty()) {
+                    struct TrieNode {
+                        std::vector<std::pair<char, int>> child;
+                        int pat = -1;
+                    };
+                    std::vector<TrieNode> nodes(1);
+                    for (int pi = 0; pi < (int)simpleCand.size(); ++pi) {
+                        int node = 0;
+                        for (const char ch : simpleCand[(size_t)pi]) {
+                            int next = -1;
+                            for (const auto& [c2, to] : nodes[(size_t)node].child)
+                                if (c2 == ch) { next = to; break; }
+                            if (next < 0) {
+                                next = (int)nodes.size();
+                                nodes[(size_t)node].child.emplace_back(ch, next);
+                                nodes.emplace_back();
+                            }
+                            node = next;
+                        }
+                        nodes[(size_t)node].pat = pi;
+                    }
+                    const std::string_view sv(text);
+                    for (size_t i = 0; i < sv.size(); ++i) {
+                        const char c0 = sv[i];
+                        if (c0 != '@' && c0 != '%') continue;
+                        int node = 0;
+                        for (size_t d = 0; i + d < sv.size(); ++d) {
+                            const char ch = sv[i + d];
+                            int next = -1;
+                            for (const auto& [c2, to] : nodes[(size_t)node].child)
+                                if (c2 == ch) { next = to; break; }
+                            if (next < 0) break;
+                            node = next;
+                            const int pat = nodes[(size_t)node].pat;
+                            if (pat >= 0) {
+                                const size_t endPos = i + d + 1;
+                                if (endPos >= sv.size() || !identChar(sv[endPos])) ++patCounts[(size_t)pat];
+                            }
+                        }
+                    }
+                }
+                counts.reserve(simpleCand.size() + complexCand.size());
+                for (int pi = 0; pi < (int)simpleCand.size(); ++pi)
+                    counts.emplace(simpleCand[(size_t)pi], patCounts[(size_t)pi]);
+                for (const std::string_view s : complexCand) {
+                    long long n = 0;
+                    const std::string needle(s);
+                    for (size_t p = text.find(needle); p != std::string::npos; p = text.find(needle, p + 1)) {
+                        const size_t after = p + needle.size();
+                        if (after >= text.size() || !identChar(text[after])) ++n;
+                    }
+                    counts.emplace(s, n);
+                }
+            }
+            // 输出按保留区间批量拷贝：只遍历候选行（收集趟已记行首偏移），无引用者整行
+            // 切除并刷出此前保留区间；末行无 \n 且保留（尾部区间非空）时补行尾，
+            // 与旧逐行重建逐字一致。
+            std::string out;
+            out.reserve(text.size());
+            {
+                const std::string_view sv(text);
+                size_t segB = 0;
+                for (const size_t b : candLineStarts) {
+                    const size_t e = sv.find('\n', b);
+                    const size_t lineEnd = e == std::string_view::npos ? sv.size() : e;
+                    const std::string_view sym = candidateOf(sv.substr(b, lineEnd - b));
+                    const auto it = sym.empty() ? counts.end() : counts.find(sym);
+                    if (it != counts.end() && it->second <= 1) {  // 仅声明处出现：无引用，裁剪
+                        out.append(sv.data() + segB, b - segB);
+                        segB = e == std::string_view::npos ? sv.size() : e + 1;
+                    }
+                }
+                out.append(sv.data() + segB, sv.size() - segB);
+                if (segB < sv.size() && sv.back() != '\n') out.push_back('\n');
             }
             return out;
         }
