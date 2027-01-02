@@ -240,7 +240,17 @@ namespace rp::cli {
                     const std::string av = castIntTo(lt.v, lt.ty, wty), bv = castIntTo(rt2.v, rt2.ty, wty);
                     res = fresh();
                     line(res + " = " + std::string(iop) + " " + wty + " " + av + ", " + bv);
-                    return makeNativeT(rinfo, res);
+                    TVal rtv = makeNativeT(rinfo, res);
+                    // 界归约传播：左操作数已知非负（modBound 事实或非负字面量）且除数为正常量时，
+                    // 取余结果 ∈[0,K)、整除结果 ∈[0,左操作数界)，登记供小整数直打判定
+                    long long kK = 0;
+                    const bool lhsNonNeg = lt.modBound > 0 ||
+                        (!lt.v.empty() && lt.v[0] != '%' && lt.v[0] != '-');
+                    if (lhsNonNeg && constIntOf(e.b, kK) && kK > 0) {
+                        if (op == BinOp::Mod) rtv.modBound = kK;
+                        else if (lt.modBound > 0) rtv.modBound = lt.modBound;
+                    }
+                    return rtv;
                 } else {
                     // 加/减/乘按操作数自身类型直算（规范：运算两侧必须同类型）。
                     if ((!lt.typeName.empty() && !rt2.typeName.empty() && lt.typeName != rt2.typeName) ||

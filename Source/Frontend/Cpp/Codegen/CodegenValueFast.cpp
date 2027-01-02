@@ -109,7 +109,10 @@ namespace rp::cli {
                     if (!sym.empty())
                         p = "getelementptr inbounds ([" + std::to_string(text.size()) +
                             " x i8], ptr @" + sym + ", i64 0, i64 0)";
-                    return makeStrFromParts(p, std::to_string(text.size()), 0);
+                    TVal r = makeStrFromParts(p, std::to_string(text.size()), 0);
+                    r.litText = text;        // 已知文本事实：单类型字符串 print 经文本块合并器直发（零 extractvalue）
+                    r.litTextKnown = true;
+                    return r;
                 }
                 case BasicKind::Bytes: {
                     std::string p = "null";

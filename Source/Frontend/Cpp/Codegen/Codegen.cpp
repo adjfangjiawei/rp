@@ -85,7 +85,7 @@ namespace rp::cli {
             em.repCtrSlot.clear();
             em.flatPiecesState = FlatPiecesState();  // F: 函数体发射入口清空跟踪（SSA 不跨体沿用）
             em.litSourceState = LiteralSourceState();
-            if (!em.outPending.empty()) em.flushOutPending();  // 安全网（重置前）：上函数收尾应已落位（各 ret 路径的 line() 均先落位）
+            if (!em.outPending.empty() || !em.outPendingUnknown.empty()) em.flushOutPending();  // 安全网（重置前）：上函数收尾应已落位（各 ret 路径的 line() 均先落位）
             em.outPendingStart = 0;
             em.outPosStatic = !fn && em.outTopEntry;  // 仅入口模块 rpInit 入口光标=0（BSS 初值）可编译期判定；用户函数入口不可知
             em.outPosStaticVal = 0;

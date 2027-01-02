@@ -272,6 +272,11 @@ namespace rp::cli {
                 // 超 4096B 走 writev 直通（已攒缓冲与源串一次发齐、零硬塞拷贝）, 余走单次 write;
                 // 换行以立即数 10 调 putchar, 不物化换行常量与临时格。
                 const TVal tv = emitValueT(s.expr);
+                if (tv.litTextKnown && tv.lenVal == std::to_string(tv.litText.size())) {
+                    // 已知字面量字符串：整段走文本块合并器（与相邻静态输出拼接一次落位；零 extractvalue、零 memcpy）
+                    emitOutTextChunk(tv.litText + "\n");
+                    return true;
+                }
                 if (!tv.lenVal.empty()) {
                     const std::string pp = extractField("%rp.Str", tv.v, 0);
                     emitOutBytes(pp, tv.lenVal);  // <=4096B memcpy 入全缓冲、>4096B writev 直通，统一架构
@@ -298,10 +303,10 @@ namespace rp::cli {
                         if (dec.empty()) {
                             const auto fit = ssaForwardBySym.find(stripCopySuffix(ptr.substr(1)));
                             if (fit != ssaForwardBySym.end() && fit->second.ty == "i64" &&
-                                fit->second.modBound >= 1 && fit->second.modBound <= 10) {
-                                // 运行期小整数直写：值已界归约 <10，截 i32 加 '0' 经 putchar 直写输出缓冲（零中间拷贝）
+                                fit->second.modBound >= 1 && fit->second.modBound <= 10000) {
+                                // 运行期小整数直打：值已界归约 <10000，两/四位数拆分一次送货（零通用 SWAR 长链）
                                 const std::string LdoneS = freshLabel();
-                                emitDecimalPacked(fit->second.v, "i64", LdoneS, true);  // 寄存器打包直发（单次判定送货数字+换行）
+                                emitDecimalSmall(fit->second.v, "i64", fit->second.modBound, LdoneS, true);
                                 block(LdoneS);
                                 return true;
                             }
@@ -466,6 +471,12 @@ namespace rp::cli {
                         (fwdIt->second.ty == "i32" || fwdIt->second.ty == "i64") && !fwdIt->second.v.empty();
                     const bool cellInt = iit != cellInfoBySym.end() &&
                         (iit->second.kind == CellKind::I32 || iit->second.kind == CellKind::I64);
+                    if (fwdNativeInt && fwdIt->second.modBound >= 1 && fwdIt->second.modBound <= 10000) {
+                        const std::string LdoneP2 = freshLabel();
+                        emitDecimalSmall(fwdIt->second.v, fwdIt->second.ty, fwdIt->second.modBound, LdoneP2, true);  // 界归约小整数直打
+                        block(LdoneP2);
+                        return true;
+                    }
                     if (cellInt &&
                         !constCellBySym.count(ikey) && (!ssaForwardBySym.count(ikey) || fwdNativeInt)) { // 格须实际存在（常量已消除名不进此路）
                         if (fwdNativeInt) { iv = fwdIt->second.v; ivTy = fwdIt->second.ty; }
@@ -475,6 +486,13 @@ namespace rp::cli {
                 if (iv.empty()) {
                     // 非格名/非常量名: 表达式原生 SSA 值直打 (运算/调用/random 等), 类型编译期定死 int-64
                     TVal tvv = emitValueT(s.expr);
+                    if ((tvv.ty == "i32" || tvv.ty == "i64") && !tvv.v.empty() &&
+                        tvv.modBound >= 1 && tvv.modBound <= 10000) {
+                        const std::string LdoneP3 = freshLabel();
+                        emitDecimalSmall(tvv.v, tvv.ty, tvv.modBound, LdoneP3, true);  // 界归约小整数直打（random/取模结果）
+                        block(LdoneP3);
+                        return true;
+                    }
                     if ((tvv.ty == "i32" || tvv.ty == "i64") && !tvv.v.empty()) { iv = tvv.v; ivTy = tvv.ty; }
                 }
                 if (!iv.empty()) {

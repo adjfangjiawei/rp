@@ -680,7 +680,7 @@ namespace rp::cli {
             ev.topCallPollution();
             const auto kT3 = kClk::now();
             kindsConstAdmitFinal(st);
-            kindsConstAdmitRepeat();
+            kindsConstAdmitRepeat(st);
             kindsConstAdmitForward(st);
             kindsConstRegTag();
             if (timingK)

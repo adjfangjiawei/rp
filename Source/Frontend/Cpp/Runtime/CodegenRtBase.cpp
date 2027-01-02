@@ -4,7 +4,8 @@
 namespace rp::cli {
 
 const char* kRtPartBase = R"RPIR(
-declare i64 @time(ptr)
+declare i64 @llvm.readcyclecounter()
+declare i64 @llvm.ctlz.i64(i64, i1 immarg)
 declare i64 @write(i32, ptr, i64)
 declare i32 @puts(ptr)
 declare i32 @snprintf(ptr, i64, ptr, ...)

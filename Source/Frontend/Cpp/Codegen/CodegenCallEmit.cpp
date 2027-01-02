@@ -315,7 +315,7 @@ namespace rp::cli {
                 const std::string isNew = fresh();
                 line(isNew + " = icmp eq i64 " + oldS + ", 0");
                 const std::string tmS = fresh();
-                line(tmS + " = call i64 @time(ptr null)");
+                line(tmS + " = call i64 @llvm.readcyclecounter()");
                 const std::string baseS = fresh();
                 line(baseS + " = select i1 " + isNew + ", i64 " + tmS + ", i64 " + oldS);
                 const std::string sd = fresh();

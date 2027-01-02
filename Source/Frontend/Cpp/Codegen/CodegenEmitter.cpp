@@ -12,7 +12,7 @@ namespace rp::cli {
         void Emitter::line(const std::string& s) {
             // 合并器：任何外部发射行之前先把待落位已知文本整段落位（游标写回至逻辑值），保证时序；
             // 自身落位发射期以 outPosGuard 豁免（flushOutPending 内部调用本函数）
-            if (!outPosGuard && !outPending.empty()) flushOutPending();
+            if (!outPosGuard && (!outPending.empty() || !outPendingUnknown.empty())) flushOutPending();
             // 编译期光标跟踪失效扫描：直线段内出现调用用户函数/直写 outcur/不可判定运行时送货调用即失效；
             // outflush 无条件清零、flush_and_append 常量长度可续算。emitOutKnownText 期以 guard 豁免。
             if (outPosStatic && !outPosGuard) {
@@ -36,7 +36,7 @@ namespace rp::cli {
                     outPosStatic = false;
                 } else if (s.find(" call ") != std::string::npos) {
                     static const char* benign[] = {"@memcpy", "@memmove", "@memset", "@memcmp", "@bcmp", "@llvm.",
-                                                   "@snprintf", "@strtod", "@strtoll", "@rand", "@time", "@pow", "@log", "@free", "@malloc"};
+                                                   "@snprintf", "@strtod", "@strtoll", "@rand", "@pow", "@log", "@free", "@malloc"};
                     bool okCall = false;
                     for (const char* b : benign) if (s.find(b) != std::string::npos) { okCall = true; break; }
                     if (!okCall) outPosStatic = false;
@@ -48,7 +48,7 @@ namespace rp::cli {
         }
 
         void Emitter::block(const std::string& name) {
-            if (!outPosGuard && !outPending.empty()) flushOutPending();  // 进块前先落位（控制流的另一侧不认合并器缓冲）
+            if (!outPosGuard && (!outPending.empty() || !outPendingUnknown.empty())) flushOutPending();  // 进块前先落位（控制流的另一侧不认合并器缓冲）
             outPosStatic = false;  // 进控制流块即光标不可知（直线段判定在此终止）
             curBlock = name; ir.append(name); ir.append(":\n");
         }
@@ -246,6 +246,19 @@ namespace rp::cli {
             // 其后即程序结束冲刷）：先冲出缓冲既有字节，再把待落位文本作为池常量整段（按 65536 分片）
             // 直接 write(1, ptr, len)，跳过向 @.rp.outbuf 搬运与游标状态维护——与 C++ puts 同形；
             // 其余落位走缓冲立即数存储、整段末尾写回一次游标（边界段除外，物理满格必须先写回再冲刷）。
+            // 光标未知段先行落位：与静态段不变式互斥（转静态必经 outflush 行且 line() 入口先落位），
+            // directFinal 直写前先以缓冲追加落位，其后既有 outflush 前置保证时序
+            if (!outPendingUnknown.empty()) {
+                outPosGuard = true;
+                const std::string textU = outPendingUnknown;
+                outPendingUnknown.clear();
+                const std::string symU = litSymFor(fileId, 't', 0, textU, false);
+                const std::string gpU = fresh();
+                line(gpU + " = getelementptr inbounds [" + std::to_string(textU.size()) + " x i8], ptr @" + symU + ", i64 0, i64 0");
+                emitOutBytes(gpU, std::to_string(textU.size()));
+                outPosGuard = false;
+                if (outPending.empty()) return;
+            }
             if (outPending.empty()) return;
             outPosGuard = true;
             if (directFinal) {
@@ -299,13 +312,12 @@ namespace rp::cli {
 
         void Emitter::emitOutTextChunk(const std::string& text) {
             // 已知文本整段送货的统一入口：光标编译期已知直发（emitOutKnownText），
-            // 不知则整段一次 emitOutBytes 判定——任何路径禁止再对已知文本逐字节 emitOutAppendI8。
+            // 不知则入未知队列与相邻已知文本块合并、落位时整段一次池追加——
+            // 任何路径禁止再对已知文本逐字节 emitOutAppendI8。
+            // 落位触发与静态段同口径（line()/block() 入口先行落位），时序不变。
             if (text.empty()) return;
             if (emitOutKnownText(text)) return;
-            const std::string sym = litSymFor(fileId, 't', 0, text, false);
-            const std::string gp = fresh();
-            line(gp + " = getelementptr inbounds [" + std::to_string(text.size()) + " x i8], ptr @" + sym + ", i64 0, i64 0");
-            emitOutBytes(gp, std::to_string(text.size()));
+            outPendingUnknown += text;
         }
 
         void Emitter::finishScr() {

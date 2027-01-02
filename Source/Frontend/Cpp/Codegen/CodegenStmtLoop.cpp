@@ -452,8 +452,8 @@ namespace rp::cli {
             //    定点乘法+逻辑右移（(x*109951163)>>40、(x*42949673)>>32、(p*103)>>10，沙箱全量域验证：
             //    x<10^8 / y<10^4 / p<100 逐值核对），移位量全为立即数——无变长位移、无除数搜索循环、
             //    无逐位串行除法依赖链；各块互不依赖、指令级并行；
-            // 3) 前导零抑制：各块位数在寄存器中以比较累加算出，打包寄存器按该位数固定移位
-            //    (lshr 8/16/…/56 的 select 链，仍无变长位移），低字节即首位数字；
+            // 3) 前导零抑制：总位数由 ctlz 比特位长查表 + 一次阈值比较定出（digtab/powtab），
+            //    各块位数由总量切分，打包寄存器按位数单次变长右移，低字节即首位数字；
             // 4) 送货只做一次边界判定（cur+len+8B 过冲余量(+换行)≤65536）：快路符号字节（正数时被
             //    首块覆盖）+ 按块存在性守卫整字直存（顶部块以下不存在的块零存储，常见小整数只写
             //    一个 8B 块），超冲零字节落在游标外由后续块/输出覆盖，余量保证不出界；慢路先无条件
@@ -518,46 +518,44 @@ namespace rp::cli {
             const std::string pack0 = conv8(b0);
             const std::string pack1 = conv8(b1);
             const std::string pack2 = conv4(b2v);
-            auto digitsOf = [&](const std::string& x, const std::vector<long long>& pows) -> std::string {
-                std::string acc;
-                for (const long long p10 : pows) {
-                    const std::string cc = fresh(), zz = fresh(), nx = fresh();
-                    line(cc + " = icmp uge i64 " + x + ", " + std::to_string(p10));
-                    line(zz + " = zext i1 " + cc + " to i64");
-                    if (acc.empty()) line(nx + " = add nsw i64 1, " + zz);
-                    else line(nx + " = add nsw i64 " + acc + ", " + zz);
-                    acc = nx;
-                }
-                return acc;
-            };
-            const std::string db2full = digitsOf(b2v, {10, 100});
-            const std::string db1full = digitsOf(b1, {10, 100, 1000, 10000, 100000, 1000000, 10000000});
-            const std::string db0full = digitsOf(b0, {10, 100, 1000, 10000, 100000, 1000000, 10000000});
-            const std::string has2 = fresh(), has1 = fresh(), hasAny = fresh();
-            line(has2 + " = icmp ne i64 " + b2v + ", 0");
-            line(has1 + " = icmp ne i64 " + b1 + ", 0");
-            line(hasAny + " = or i1 " + has2 + ", " + has1);
-            const std::string d2 = fresh(), d1s = fresh(), d1 = fresh(), d0 = fresh();
-            line(d2 + " = select i1 " + has2 + ", i64 " + db2full + ", i64 0");
-            line(d1s + " = select i1 " + has1 + ", i64 " + db1full + ", i64 0");
-            line(d1 + " = select i1 " + has2 + ", i64 8, i64 " + d1s);
-            line(d0 + " = select i1 " + hasAny + ", i64 8, i64 " + db0full);
-            const std::string nd1 = fresh(), ndigits = fresh(), lenNum = fresh();
-            line(nd1 + " = add nsw i64 " + d2 + ", " + d1);
-            line(ndigits + " = add nsw i64 " + nd1 + ", " + d0);
+            // 位数定出（ctlz 查表）：总位数一次定出，各块位数由总量切分（替代逐块比较累加链）
+            ensureDecimalTabs();
+            const std::string ctlzV = fresh(), bitsL = fresh(), digG = fresh(), dig8 = fresh(), digZ = fresh();
+            line(ctlzV + " = call i64 @llvm.ctlz.i64(i64 " + uv + ", i1 false)");
+            line(bitsL + " = sub nsw i64 64, " + ctlzV);  // uv=0 时 ctlz(false)=64 → bits=0
+            line(digG + " = getelementptr inbounds [65 x i8], ptr @rp.digtab, i64 0, i64 " + bitsL);
+            line(dig8 + " = load i8, ptr " + digG + ", align 1");
+            line(digZ + " = zext i8 " + dig8 + " to i64");
+            const std::string thrG = fresh(), thrL = fresh(), below = fresh(), belZ = fresh();
+            line(thrG + " = getelementptr inbounds [65 x i64], ptr @rp.powtab, i64 0, i64 " + bitsL);
+            line(thrL + " = load i64, ptr " + thrG + ", align 8");
+            line(below + " = icmp ult i64 " + uv + ", " + thrL);
+            line(belZ + " = zext i1 " + below + " to i64");
+            const std::string ndigits = fresh(), lenNum = fresh();
+            line(ndigits + " = sub nsw i64 " + digZ + ", " + belZ);
             line(lenNum + " = add nsw i64 " + ndigits + ", " + signLen);
+            const std::string dGt16 = fresh(), dm16 = fresh(), d2 = fresh();
+            const std::string t8 = fresh(), t8gt0 = fresh(), t8gt8 = fresh(), d1hi = fresh(), d1 = fresh(), d20 = fresh(), d0 = fresh();
+            line(dGt16 + " = icmp sgt i64 " + ndigits + ", 16");
+            line(dm16 + " = sub nsw i64 " + ndigits + ", 16");
+            line(d2 + " = select i1 " + dGt16 + ", i64 " + dm16 + ", i64 0");
+            line(t8 + " = sub nsw i64 " + ndigits + ", 8");
+            line(t8gt0 + " = icmp sgt i64 " + t8 + ", 0");
+            line(t8gt8 + " = icmp sgt i64 " + t8 + ", 8");
+            line(d1hi + " = select i1 " + t8gt8 + ", i64 8, i64 " + t8);
+            line(d1 + " = select i1 " + t8gt0 + ", i64 " + d1hi + ", i64 0");
+            line(d20 + " = sub nsw i64 " + ndigits + ", " + d2);
+            line(d0 + " = sub nsw i64 " + d20 + ", " + d1);
             auto shiftedPack = [&](const std::string& pack, const std::string& digits, int widthBytes) -> std::string {
-                // 前导零抑制：打包寄存器按位数固定移位（lshr 立即数 + select 链，零变长位移），
-                // 移位后低字节即该块首位数字，其后零字节由后续块/游标外覆盖
-                std::string result = pack;
-                for (int d = 1; d < widthBytes; ++d) {
-                    const std::string shv = fresh(), eq = fresh(), sel = fresh();
-                    line(shv + " = lshr i64 " + pack + ", " + std::to_string((widthBytes - d) * 8));
-                    line(eq + " = icmp eq i64 " + digits + ", " + std::to_string(d));
-                    line(sel + " = select i1 " + eq + ", i64 " + shv + ", i64 " + result);
-                    result = sel;
-                }
-                return result;
+                // 前导零抑制：按块位数变长右移一次（块不存在时位数钳到 1 档，避 lshr 满宽毒化；
+                // 移位后低字节即首位数字，其后零字节由后续块/游标外覆盖，与旧 select 链同口径）
+                const std::string zc = fresh(), dc = fresh(), shv = fresh(), shs = fresh(), res = fresh();
+                line(zc + " = icmp eq i64 " + digits + ", 0");
+                line(dc + " = select i1 " + zc + ", i64 1, i64 " + digits);
+                line(shv + " = sub nsw i64 " + std::to_string(widthBytes) + ", " + dc);
+                line(shs + " = shl i64 " + shv + ", 3");
+                line(res + " = lshr i64 " + pack + ", " + shs);
+                return res;
             };
             const std::string pack2s = shiftedPack(pack2, d2, 4);
             const std::string pack1s = shiftedPack(pack1, d1, 8);
@@ -616,6 +614,151 @@ namespace rp::cli {
             line(newCur + " = add nsw i64 " + base + ", " + lenTot);
             line("store i64 " + newCur + ", ptr @.rp.outcur, align 8");
             br(Lexit);
+        }
+
+        void Emitter::emitDecimalSmall(const std::string& iv0, const std::string& wty, long long bound,
+                                       const std::string& Lexit, bool withNewline) {
+            // 值域已知非负小整数直打（调用方以 modBound 事实保证 0<=v<bound<=10000）：
+            // bound<=100 走两位数拆分、余走四位数拆分，数字字节打包寄存器一次送货——
+            // 通用 SWAR 的负号处理、高位块、位数链全部省略（random(100) 打印由 ~200 条指令坍缩至此）。
+            // 缓冲协议与 emitDecimalPacked 同口径：一次边界判定（+8B 过冲余量），慢路先 outflush 再直存。
+            std::string uv = iv0;
+            if (wty == "i32") { uv = fresh(); line(uv + " = zext i32 " + iv0 + " to i64"); }
+            std::string lenNum, word, storeTy;
+            if (bound <= 100) {
+                const std::string q1 = fresh(), tens = fresh(), t10 = fresh(), ones = fresh();
+                const std::string hc1 = fresh(), hc0 = fresh(), hc0s = fresh(), is2 = fresh(), fc = fresh(), z2 = fresh(), ln1 = fresh();
+                line(q1 + " = mul nsw i64 " + uv + ", 103");
+                line(tens + " = lshr i64 " + q1 + ", 10");
+                line(t10 + " = mul nsw i64 " + tens + ", 10");
+                line(ones + " = sub nsw i64 " + uv + ", " + t10);
+                line(hc1 + " = add nsw i64 " + tens + ", 48");
+                line(hc0 + " = add nsw i64 " + ones + ", 48");
+                line(is2 + " = icmp ne i64 " + tens + ", 0");
+                line(fc + " = select i1 " + is2 + ", i64 " + hc1 + ", i64 " + hc0);  // 一位数时首字节是个数字符
+                line(hc0s + " = shl i64 " + hc0 + ", 8");
+                word = fresh();
+                line(word + " = or i64 " + fc + ", " + hc0s);
+                line(z2 + " = zext i1 " + is2 + " to i64");
+                line(ln1 + " = add nsw i64 " + z2 + ", 1");
+                lenNum = ln1;
+                storeTy = "i16";  // 一位数时第二字节落游标外（零字节），后续输出/换行覆盖
+            } else {
+                const std::string mp = fresh(), hun100 = fresh(), t100 = fresh(), lo2 = fresh();
+                const std::string m1 = fresh(), th = fresh(), t10a = fresh(), hu = fresh();
+                const std::string m2 = fresh(), te = fresh(), t10b = fresh(), on = fresh();
+                line(mp + " = mul nsw i64 " + uv + ", 42949673");
+                line(hun100 + " = lshr i64 " + mp + ", 32");
+                line(t100 + " = mul nsw i64 " + hun100 + ", 100");
+                line(lo2 + " = sub nsw i64 " + uv + ", " + t100);
+                line(m1 + " = mul nsw i64 " + hun100 + ", 103");
+                line(th + " = lshr i64 " + m1 + ", 10");
+                line(t10a + " = mul nsw i64 " + th + ", 10");
+                line(hu + " = sub nsw i64 " + hun100 + ", " + t10a);
+                line(m2 + " = mul nsw i64 " + lo2 + ", 103");
+                line(te + " = lshr i64 " + m2 + ", 10");
+                line(t10b + " = mul nsw i64 " + te + ", 10");
+                line(on + " = sub nsw i64 " + lo2 + ", " + t10b);
+                const std::string c3 = fresh(), c2 = fresh(), c1 = fresh(), c0 = fresh();
+                const std::string s2 = fresh(), s3 = fresh(), s4 = fresh(), packW = fresh();
+                line(c3 + " = add nsw i64 " + th + ", 48");
+                line(c2 + " = add nsw i64 " + hu + ", 48");
+                line(c1 + " = add nsw i64 " + te + ", 48");
+                line(c0 + " = add nsw i64 " + on + ", 48");
+                line(s2 + " = shl i64 " + c2 + ", 8");
+                line(s3 + " = shl i64 " + c1 + ", 16");
+                line(s4 + " = shl i64 " + c0 + ", 24");
+                line(packW + " = or i64 " + c3 + ", " + s2);
+                const std::string p2v = fresh(), p3v = fresh();
+                line(p2v + " = or i64 " + packW + ", " + s3);
+                line(p3v + " = or i64 " + p2v + ", " + s4);
+                const std::string g3 = fresh(), g2 = fresh(), g1 = fresh(), w1 = fresh(), w2 = fresh(), wdt = fresh();
+                line(g3 + " = icmp uge i64 " + uv + ", 1000");
+                line(g2 + " = icmp uge i64 " + uv + ", 100");
+                line(g1 + " = icmp uge i64 " + uv + ", 10");
+                line(w1 + " = select i1 " + g1 + ", i64 2, i64 1");
+                line(w2 + " = select i1 " + g2 + ", i64 3, i64 " + w1);
+                line(wdt + " = select i1 " + g3 + ", i64 4, i64 " + w2);
+                const std::string sh0 = fresh(), shs = fresh();
+                line(sh0 + " = sub nsw i64 4, " + wdt);
+                line(shs + " = shl i64 " + sh0 + ", 3");
+                word = fresh();
+                line(word + " = lshr i64 " + p3v + ", " + shs);  // 低字节对齐首位数字
+                lenNum = wdt;
+                storeTy = "i32";  // 不足四位时高字节落游标外（零字节），后续输出/换行覆盖
+            }
+            std::string lenTot = lenNum;
+            if (withNewline) {
+                lenTot = fresh();
+                line(lenTot + " = add nsw i64 " + lenNum + ", 1");
+            }
+            const std::string cur = fresh(), sum = fresh(), sum2 = fresh(), fits = fresh();
+            line(cur + " = load i64, ptr @.rp.outcur, align 8");
+            line(sum + " = add nsw i64 " + cur + ", " + lenTot);
+            line(sum2 + " = add nsw i64 " + sum + ", 8");
+            line(fits + " = icmp ule i64 " + sum2 + ", 65536");
+            const std::string Lfast = freshLabel(), Lslow = freshLabel(), Ldeliver = freshLabel();
+            brIf(fits, Lfast, Lslow);
+            block(Lfast);
+            br(Ldeliver);
+            block(Lslow);
+            line("call void @rp.rt.outflush()");
+            br(Ldeliver);
+            block(Ldeliver);
+            const std::string base = fresh();
+            line(base + " = phi i64 [ " + cur + ", %" + Lfast + " ], [ 0, %" + Lslow + " ]");
+            auto gepAtS = [&](const std::string& at) {
+                const std::string gp = fresh();
+                line(gp + " = getelementptr inbounds [65536 x i8], ptr @.rp.outbuf, i64 0, i64 " + at);
+                return gp;
+            };
+            const std::string tw = fresh();
+            line(tw + " = trunc i64 " + word + " to " + storeTy);
+            line("store " + storeTy + " " + tw + ", ptr " + gepAtS(base) + ", align 1");  // 运行期偏移：显式 align 1
+            if (withNewline) {
+                const std::string posN = fresh();
+                line(posN + " = add nsw i64 " + base + ", " + lenNum);
+                line("store i8 10, ptr " + gepAtS(posN));
+            }
+            const std::string newCur = fresh();
+            line(newCur + " = add nsw i64 " + base + ", " + lenTot);
+            line("store i64 " + newCur + ", ptr @.rp.outcur, align 8");
+            br(Lexit);
+        }
+
+        void Emitter::ensureDecimalTabs() {
+            // 十进制位数查表（emitDecimalPacked 专用，惰性发射一份）：
+            // digtab[bits] = 2^bits-1 的十进制位数（bits=0 哨兵 1）；
+            // powtab[bits] = 该位数下限阈值 10^(位数-1)（bits=0 哨兵 0）——
+            // uv 的位数 = digtab[bits] - (uv < powtab[bits])，投票一次比较即精确。
+            if (declaredSyms.insert("rp.digtab").second) {
+                std::string dig;
+                dig.reserve(65);
+                for (int b = 0; b <= 64; ++b) {
+                    unsigned __int128 t = (b == 0) ? 0 : (((unsigned __int128)1 << b) - 1);
+                    int d = 1;
+                    if (t != 0) { d = 0; while (t != 0) { ++d; t /= 10; } }
+                    dig.push_back((char)d);
+                }
+                pending += "@rp.digtab = private unnamed_addr constant " + llvmBytesConstant(dig) + "\n";
+            }
+            if (declaredSyms.insert("rp.powtab").second) {
+                std::string s = "@rp.powtab = private unnamed_addr constant [65 x i64] [";
+                for (int b = 0; b <= 64; ++b) {
+                    unsigned long long thr = 0;
+                    if (b > 0) {
+                        unsigned __int128 t = ((unsigned __int128)1 << b) - 1;
+                        int d = 0;
+                        while (t != 0) { ++d; t /= 10; }
+                        thr = 1;
+                        for (int i = 1; i < d; ++i) thr *= 10ULL;
+                    }
+                    if (b > 0) s += ", ";
+                    s += "i64 " + std::to_string((long long)thr);
+                }
+                s += "]\n";
+                pending += s;
+            }
         }
 
         void Emitter::emitI64Decimal(const std::string& iv, const std::string& Lexit, bool withNewline) {

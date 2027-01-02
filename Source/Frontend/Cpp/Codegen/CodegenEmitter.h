@@ -253,6 +253,7 @@ namespace rp::cli {
             bool outPosGuard = false;         // emitOutKnownText 自身发射期间豁免 line() 失效扫描
             std::string outPending;             // 编译期已知待落位文本（连续 print 合并器缓冲）
             long long outPendingStart = 0;    // outPending[0] 在 @.rp.outbuf 中的落位偏移（物理已写前缀之后）
+            std::string outPendingUnknown;      // 光标未知时的已知文本缓冲（与静态段互斥；落位时整段一次池追加）
             bool outSyscallInline = false;      // 直写走内联 syscall（x86_64-linux 门控，Codegen.cpp 按后端三元组置位）；否则回退 libc @write
             bool outTopEntry = false;         // 本模块为可执行入口模块（rpInit 起点光标=0 的前提）
             std::unordered_map<std::string, long long> constIntByKey;  // 格/槽键 -> 唯一字面量赋值常量（内容折叠用）
@@ -365,6 +366,8 @@ namespace rp::cli {
                 int aux = -1;
                 std::string lenVal;
                 long long modBound = 0;  // 已知 0<=v<modBound（random 界归约事实，供 print 单数字直写判定；0=未知）
+                std::string litText;       // 字面量字符串全文（litTextKnown 时有效；单类型字符串 print 已知文本直发判定）
+                bool litTextKnown = false; // 编译期文本事实（makeLiteralT 字符串字面量置位；运行时字符串值永不置位）
                 std::string repTotal;    // 运行期虚重复值携带的总份数 SSA（内联形参读点取用；静态份数时为空、走 lenVal）
                 long long repBase = -1;  // 虚重复值基底长（>=0 时打印拦截可按基底+总份数流式直打）
                 bool isDyn() const { return kind == CellKind::Dyn; }
@@ -604,7 +607,7 @@ namespace rp::cli {
             void kindsConstCells();
             void kindsConstBadScan(ConstCellScan& st);  // 阶段一：全局键收集与 bad 污染标记
             void kindsConstAdmitFinal(const ConstCellScan& st);  // 终值准入：顺序终值入常量格
-            void kindsConstAdmitRepeat();  // 重复打印常量字符串准入（P11）
+            void kindsConstAdmitRepeat(const ConstCellScan& st);  // 重复打印常量字符串准入（P11）
             void kindsConstAdmitForward(const ConstCellScan& st);  // SSA 直传准入
             void kindsConstRegTag();  // 寄存器 tag 变量准入
             void kindsKnownContent(std::map<std::string, Acc>& cells, std::map<std::string, Acc>& slots, std::map<std::string, Acc>& paramIn,
@@ -884,7 +887,9 @@ namespace rp::cli {
             void emitStmtRange(int b, int e, bool tail = false);
             void emitPrintRegTagRun(const std::string& key, int count);  // 寄存器 tag 连打分派：tag 只判一次，各选项块内连打 count 遍（单次 print 走 PrintStmt 同形分派）
             void emitI64Decimal(const std::string& iv, const std::string& Lexit, bool withNewline = false);  // i64 十进制：寄存器打包直发（见 emitDecimalPacked）
-            void emitDecimalPacked(const std::string& iv, const std::string& wty, const std::string& Lexit, bool withNewline);  // 寄存器打包十进制直发：打包寄存器整字直存输出缓冲，一次边界判定（出口块 Lexit 由调用方开启）  // i64 值十进制直打输出缓冲：寄存器除数循环逐位取商直拷数字字节，出口块 Lexit 由调用方开启
+            void emitDecimalPacked(const std::string& iv, const std::string& wty, const std::string& Lexit, bool withNewline);
+            void emitDecimalSmall(const std::string& iv, const std::string& wty, long long bound, const std::string& Lexit, bool withNewline);  // 值域已知非负小整数（0<=v<bound<=10000）直打：两/四位数拆分一次送货
+            void ensureDecimalTabs();  // 十进制位数查表惰性发射一份（pending，declaredSyms 防重）  // 寄存器打包十进制直发：打包寄存器整字直存输出缓冲，一次边界判定（出口块 Lexit 由调用方开启）  // i64 值十进制直打输出缓冲：寄存器除数循环逐位取商直拷数字字节，出口块 Lexit 由调用方开启
             int regTagPrintRun(int i, int e, std::string& keyOut);  // 连续 print 同一寄存器 tag 变量的折叠游程（<2 返回 0）
             void emitStmt(const Stmt& s);
             // PrintStmt 分段拦截（原 emitStmt 内联段，返回 true=已发射；定义见 CodegenStmtPrint*.cpp）

@@ -9,6 +9,23 @@ namespace rp::cli {
     namespace detail {
 
 
+        // SSA 直传可准入谓词：与 kindsConstAdmitForward 的准入闸逐项同口径——全局键、合法键
+        // 前缀、非 fwdBad、非 fwdTaint、已有直传写入记录（fwdFirstWriteSeq）、首读不早于首写。
+        // Final/Repeat 阶段对满足谓词的键放弃常量准入（continue，不 abort）：其每个写点由 Forward
+        // 的 SSA 直传逐点登记寄存器值、读点取当时值，顺序多版本语义逐点正确（如 a=100 后
+        // a=random(100)、a="hello" 依次写、逐点读，全程零格零存储）；不满足谓词的键仍走原慢
+        // 路径桩 abort，行为与改前逐字一致（桩不拆、禁静默落入未实现路径）。
+        static bool fwdAdmissible(const Emitter::ConstCellScan& st, const std::string& k) {
+            if (!st.globalKeys.count(k)) return false;
+            if (k.rfind("rpG$", 0) != 0 && k.rfind("rpB$", 0) != 0 && k.rfind("rpS$", 0) != 0) return false;
+            if (st.fwdBad.count(k) || st.fwdTaint.count(k)) return false;
+            const auto fw = st.fwdFirstWriteSeq.find(k);
+            if (fw == st.fwdFirstWriteSeq.end()) return false;
+            const auto fr = st.firstReadSeq.find(k);
+            if (fr != st.firstReadSeq.end() && fr->second < fw->second) return false;
+            return true;
+        }
+
         void Emitter::kindsConstAdmitFinal(const ConstCellScan& st) {
             // 准入（终值口径）：顺序终值编译期可确定、无污染（条件写/不可评写/清空/未定读/顶层调用读均污染）、
             // 无早读（末读序号不早于末定写序号）、非 bad（函数内读写/索引基/取址/输出参等）→ 终值入常量格。
@@ -17,19 +34,22 @@ namespace rp::cli {
                 const std::string& k = kv.first;
                 if (!st.globalKeys.count(k)) { dynGone<void>("slowpath-constfinal-nonglobal"); continue; }
                 if (k.rfind("rpG$", 0) != 0 && k.rfind("rpB$", 0) != 0 && k.rfind("rpS$", 0) != 0) { dynGone<void>("slowpath-constfinal-prefix"); continue; }
-                if (st.bad.count(k)) { dynGone<void>("slowpath-constfinal-bad"); continue; }
-                if (st.seqTaint.count(k)) { dynGone<void>("slowpath-constfinal-taint"); continue; }
+                // 直传可准入键：常量终值口径不适用（顺序多版本须逐点取值），放弃本级准入交 Forward；
+                // 其余拒绝项保持慢路径桩（谓词不满足 ⇒ 与改前逐字相同的 abort）。
+                const bool fwdOk = fwdAdmissible(st, k);
+                if (st.bad.count(k)) { if (!fwdOk) dynGone<void>("slowpath-constfinal-bad"); continue; }
+                if (st.seqTaint.count(k)) { if (!fwdOk) dynGone<void>("slowpath-constfinal-taint"); continue; }
                 const auto lw = st.lastWriteSeq.find(k);
-                if (lw == st.lastWriteSeq.end()) { dynGone<void>("slowpath-constfinal-nowrite"); continue; }
+                if (lw == st.lastWriteSeq.end()) { if (!fwdOk) dynGone<void>("slowpath-constfinal-nowrite"); continue; }
                 const auto fr = st.firstReadSeq.find(k);
-                if (fr != st.firstReadSeq.end() && fr->second < lw->second) { dynGone<void>("slowpath-constfinal-earlyread"); continue; }  // 早读存在：终值代入会改变早期读点的值
+                if (fr != st.firstReadSeq.end() && fr->second < lw->second) { if (!fwdOk) dynGone<void>("slowpath-constfinal-earlyread"); continue; }  // 早读存在：终值代入会改变早期读点的值
                 const auto lr = st.lastReadSeq.find(k);
-                if (lr != st.lastReadSeq.end() && lr->second < lw->second) { dynGone<void>("slowpath-constfinal-lateread"); continue; }
+                if (lr != st.lastReadSeq.end() && lr->second < lw->second) { if (!fwdOk) dynGone<void>("slowpath-constfinal-lateread"); continue; }
                 constCellBySym[stripCopySuffix(k)] = kv.second;
             }
         }
 
-        void Emitter::kindsConstAdmitRepeat() {
+        void Emitter::kindsConstAdmitRepeat(const ConstCellScan& st) {
             // 重复打印常量字符串准入（P11）：全局变量声明值为已知字符串字面量、同键 VarStmt 恰一条、
             // 全程序无对该键的 Assign 写、全部读仅出现在顶层 print 的 ↑ 整数字面量重复基位置时，
             // 入常量格（零存储；箭头基读在顺序扫描中污染终值准入，此处按读点形态单独放行）。
@@ -45,6 +65,7 @@ namespace rp::cli {
                         if (key.rfind("rpG$", 0) != 0 && key.rfind("rpB$", 0) != 0) continue;
                         const std::string skey = stripCopySuffix(key);
                         if (constCellBySym.count(skey)) continue;
+                        if (fwdAdmissible(st, key)) continue;  // SSA 直传域接管（顺序多写逐版本直传）：重复常量准入不插手
                         int sameKey = 0;
                         for (const VarStmt& vs2 : pf2.variables) {
                             const auto dk2 = dstOfVar(vs2, fid);
