@@ -347,7 +347,7 @@ namespace rp::cli {
                         if (fn.params[(size_t)pi].output) {
                             const auto it = slots.find(slotKeyOf(fid, fi, pi));
                             CellInfo ci = it == slots.end() ? CellInfo{} : promote(it->second);
-                            if (ci.kind == CellKind::UnionCompact) ci = CellInfo{};
+                            if (ci.kind == CellKind::UnionCompact) { dynGone<void>("slowpath-promote-union-reset-out"); ci = CellInfo{}; }  // 慢路径桩：输出形参并集紧凑形态重置为空形态
                             sig.outKinds[(size_t)pi] = ci.kind;
                             sig.outTypes[(size_t)pi] = ci.typeName;
                             sig.outShapes[(size_t)pi] = ci.shape;
@@ -361,7 +361,7 @@ namespace rp::cli {
                                 const auto sit3 = slotInfoByKey.find(slotKeyOf(fid, fi, pi));
                                 if (sit3 != slotInfoByKey.end()) ci = sit3->second;
                             }
-                            if (ci.kind == CellKind::UnionCompact) ci = CellInfo{};
+                            if (ci.kind == CellKind::UnionCompact) { dynGone<void>("slowpath-promote-union-reset-in"); ci = CellInfo{}; }  // 慢路径桩：输入形参并集紧凑形态重置为空形态
                             sig.inKinds[(size_t)pi] = ci.kind;
                             sig.inTypes[(size_t)pi] = ci.typeName;
                             sig.inShapes[(size_t)pi] = ci.shape;
@@ -607,7 +607,7 @@ namespace rp::cli {
                 }
             }
             if (isParamSlot) {
-                if (ci.kind == CellKind::UnionCompact) ci = CellInfo{};
+                if (ci.kind == CellKind::UnionCompact) { Emitter::dynGone<void>("slowpath-promote-union-reset-stamp"); ci = CellInfo{}; }  // 慢路径桩：形参槽并集紧凑形态重置为空形态
                 return ci;
             }
             if (a.bad || !a.hasAssign) return ci;

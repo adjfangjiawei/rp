@@ -299,6 +299,7 @@ namespace rp::cli {
                                 line("i64 " + cvText[(size_t)ci] + ", label %" + bodyL[(size_t)ci]);
                             line("]");
                         } else {
+                            dynGone<void>("slowpath-switch-dup-const-chain");  // 慢路径桩：重复常量回退 typed icmp 测试链而非 switch 分派
                             std::vector<std::string> testL((size_t)nc + 1);
                             for (auto& x : testL) x = freshLabel();
                             br(testL[0]);

@@ -74,7 +74,7 @@ namespace rp::cli {
                     en.syms = thE->syms;
                     en.syms.insert(elE->syms.begin(), elE->syms.end());
                     out.byPtr.emplace(k, en);
-                }
+                } else { Emitter::dynGone<void>("slowpath-lit-merge-if-drop"); }  // 慢路径桩：分支汇合条目不一致/长度不一致丢弃来源登记
             }
             em_.litSourceState = std::move(out);
         }
@@ -115,7 +115,7 @@ namespace rp::cli {
                     en.len = firstE->len;
                     for (const LiteralSourceState::Entry* ve : vals) en.syms.insert(ve->syms.begin(), ve->syms.end());
                     out.byPtr.emplace(k, en);
-                }
+                } else { Emitter::dynGone<void>("slowpath-lit-merge-switch-drop"); }  // 慢路径桩：switch 汇合条目不一致/长度不一致丢弃来源登记
             }
             em_.litSourceState = std::move(out);
         }
@@ -126,7 +126,7 @@ namespace rp::cli {
             auto& mp = em_.litSourceState.byPtr;
             for (auto it = mp.begin(); it != mp.end();) {
                 const auto cit = cur.byPtr.find(it->first);
-                if (cit == cur.byPtr.end() || !cit->second.same(it->second)) it = mp.erase(it);
+                if (cit == cur.byPtr.end() || !cit->second.same(it->second)) { Emitter::dynGone<void>("slowpath-lit-inline-dropchanged"); it = mp.erase(it); }  // 慢路径桩：内联体改变/缺失的来源条目恢复调用方状态时丢弃
                 else ++it;
             }
         }
@@ -135,7 +135,7 @@ namespace rp::cli {
             auto& mp = em_.litSourceState.byPtr;
             for (auto it = mp.begin(); it != mp.end();) {
                 const auto oit = o.byPtr.find(it->first);
-                if (oit == o.byPtr.end() || !oit->second.same(it->second)) it = mp.erase(it);
+                if (oit == o.byPtr.end() || !oit->second.same(it->second)) { Emitter::dynGone<void>("slowpath-lit-intersect-drop"); it = mp.erase(it); }  // 慢路径桩：switch 汇合取交丢弃不一致来源条目
                 else ++it;
             }
         }

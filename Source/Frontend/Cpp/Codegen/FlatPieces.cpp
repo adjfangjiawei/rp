@@ -924,12 +924,12 @@ namespace rp::cli {
             if (e.kind == ExprKind::ArrowSeg && e.arrowRun == kUpRun && e.b >= 0 && e.a >= 0 &&
                 e.a < (int)em_.pf->exprs.size()) {
                 const Expr& baseE = em_.pf->exprs[(size_t)e.a];
-                if (baseE.kind != ExprKind::Name || baseE.parts.size() != 1) return false;
+                if (baseE.kind != ExprKind::Name || baseE.parts.size() != 1) { Emitter::dynGone<void>("slowpath-flat-print-baseform"); return false; }  // 慢路径桩：重复打印基底非单名走通用打印路径
                 long long cnt = 0;
                 if (!em_.constIntOfExpr(e.b, cnt) || cnt < 0 || cnt + 1 > kArrowPrintCopiesMax) { Emitter::dynGone<void>("slowpath-flat-print-copies"); return false; }  // 慢路径桩：print 根 ↑ 份数非常量/超上限，回落旧打印路径
                 const std::string key = cellKeyOf(baseE);
                 FlatEntry* en = entryOf(key);
-                if (!en) return false;
+                if (!en) { Emitter::dynGone<void>("slowpath-flat-print-noentry"); return false; }  // 慢路径桩：重复打印基底无跟踪条目走通用打印路径
                 for (long long r = 0; r <= cnt; ++r) printEntryValue(*en);
                 em_.emitOutAppendI8("10");
                 return true;
@@ -945,7 +945,8 @@ namespace rp::cli {
             if (!en) return false;
             if (en->kind == FlatEntry::Kind::Pieces && !stackMaterializePieces(key)) { Emitter::dynGone<void>("slowpath-flat-materialize-fail"); return false; }  // 慢路径桩：三片物化失败走旧通道读格
             en = entryOf(key);
-            if (!en || en->bufPtr.empty()) return false;
+            if (!en) return false;
+            if (en->bufPtr.empty()) { Emitter::dynGone<void>("slowpath-flat-value-nobuf"); return false; }  // 慢路径桩：已有条目无缓冲走旧通道读格
             out = em_.makeStrFromParts(en->bufPtr, en->totalOp, 2);  // 栈自有缓冲（aux=2；禁上堆） 非 * 开头变量永远不能持有堆存储。
             out.lenVal = en->totalOp;
             out.repBase = -1;

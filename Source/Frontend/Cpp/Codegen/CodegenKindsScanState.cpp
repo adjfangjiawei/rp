@@ -65,10 +65,10 @@ namespace rp::cli {
                 x.mayNone = x.mayNone || y.mayNone;
                 if (x.state == 3 || y.state == 3) { x.state = 3; x.singleType.clear(); }
                 else if (x.state == y.state && (x.state != 1 || x.singleType == y.singleType)) { /* 同态保持 */ }
-                else { x.state = 2; x.singleType.clear(); }
+                else { Emitter::dynGone<void>("slowpath-scanstate-join-conflate"); x.state = 2; x.singleType.clear(); }  // 慢路径桩：汇合侧扫描状态/类型不一致 conflated 为多态
                 if (x.lenState == 1 && y.lenState == 1 && x.lenVal == y.lenVal) { /* 同长保持定长 */ }
                 else if (x.lenState == 0 && y.lenState == 0) { x.lenVal = -1; }
-                else { x.lenState = 2; x.lenVal = -1; }
+                else { Emitter::dynGone<void>("slowpath-scanstate-join-len-unknown"); x.lenState = 2; x.lenVal = -1; }  // 慢路径桩：汇合侧长度状态不一致 conflated 为未知长
             }
             return r;
         }

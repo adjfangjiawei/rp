@@ -54,6 +54,7 @@ namespace rp::cli {
                     const bool wantBytes = ex.bindCellName[4] == 'B';
                     const CellKind want = wantBytes ? CellKind::Bytes : CellKind::Str;
                     if (info.kind != want) {
+                        Emitter::dynGone<void>("slowpath-poolview-kind-fix");  // 慢路径桩：池格记录种类与绑定种类不符时按期望种类重解释装载
                         CellInfo v = infoForType(wantBytes ? "bytes" : "string");
                         v.inlineLen = info.inlineLen;
                         return loadTyped(ptr, v);
@@ -247,34 +248,34 @@ namespace rp::cli {
             const bool fastString = e.b >= 0 && isStringTypeSet(e.a) && isStringTypeSet(e.b);
             const bool fastStringInt = e.b >= 0 && isStringTypeSet(e.a) && isInt64TypeSet(e.b);
             switch (op) {
-                case BinOp::Add: return fastInt ? dynGone<std::string>("fastIntBinop") : fastFloat ? dynGone<std::string>("fastFloatBinop") : fastString ? fastStringConcat(av, bv) : fastStringInt ? dynGone<std::string>("repeatStrT") : binopCall(0, av, bv);
-                case BinOp::Sub: return fastInt ? dynGone<std::string>("fastIntBinop") : fastFloat ? dynGone<std::string>("fastFloatBinop") : binopCall(1, av, bv);
-                case BinOp::Mul: return fastInt ? dynGone<std::string>("fastIntBinop") : fastFloat ? dynGone<std::string>("fastFloatBinop") : binopCall(2, av, bv);
-                case BinOp::DivInt: return fastInt ? dynGone<std::string>("fastIntBinop") : binopCall(3, av, bv);
-                case BinOp::DivReal: return fastFloat ? dynGone<std::string>("fastFloatBinop") : binopCall(4, av, bv);
-                case BinOp::Mod: return fastInt ? dynGone<std::string>("fastIntBinop") : binopCall(5, av, bv);
-                case BinOp::Pow: return binopCall(6, av, bv);
+                case BinOp::Add: return fastInt ? dynGone<std::string>("fastIntBinop") : fastFloat ? dynGone<std::string>("fastFloatBinop") : fastString ? fastStringConcat(av, bv) : fastStringInt ? dynGone<std::string>("repeatStrT") : dynGone<std::string>("slowpath-binop-generic-add");  // 慢路径桩：非快形态走 rt.binop 通用分派
+                case BinOp::Sub: return fastInt ? dynGone<std::string>("fastIntBinop") : fastFloat ? dynGone<std::string>("fastFloatBinop") : dynGone<std::string>("slowpath-binop-generic-sub");  // 慢路径桩：非快形态走 rt.binop 通用分派
+                case BinOp::Mul: return fastInt ? dynGone<std::string>("fastIntBinop") : fastFloat ? dynGone<std::string>("fastFloatBinop") : dynGone<std::string>("slowpath-binop-generic-mul");  // 慢路径桩：非快形态走 rt.binop 通用分派
+                case BinOp::DivInt: return fastInt ? dynGone<std::string>("fastIntBinop") : dynGone<std::string>("slowpath-binop-generic-divint");  // 慢路径桩：非快形态走 rt.binop 通用分派
+                case BinOp::DivReal: return fastFloat ? dynGone<std::string>("fastFloatBinop") : dynGone<std::string>("slowpath-binop-generic-divreal");  // 慢路径桩：非快形态走 rt.binop 通用分派
+                case BinOp::Mod: return fastInt ? dynGone<std::string>("fastIntBinop") : dynGone<std::string>("slowpath-binop-generic-mod");  // 慢路径桩：非快形态走 rt.binop 通用分派
+                case BinOp::Pow: return dynGone<std::string>("slowpath-binop-generic-pow");  // 慢路径桩：幂走 rt.binop 通用分派
                 case BinOp::Append: {
                     const std::string r = dynGone<std::string>("freshRt");
                     shiftWriteback(e, r);
                     return r;
                 }
                 case BinOp::RemoveFirst: {
-                    const std::string r = binopCall(8, av, bv);
+                    const std::string r = dynGone<std::string>("slowpath-binop-generic-removefirst");  // 慢路径桩：删首走 rt.binop 通用分派
                     shiftWriteback(e, r);
                     return r;
                 }
                 case BinOp::ShiftL: {
-                    const std::string r = binopCall(9, av, bv, shiftBase(e.a));
+                    const std::string r = dynGone<std::string>("slowpath-binop-generic-shiftl");  // 慢路径桩：左移走 rt.binop 通用分派
                     shiftWriteback(e, r);
                     return r;
                 }
                 case BinOp::ShiftR: {
-                    const std::string r = binopCall(10, av, bv, shiftBase(e.a));
+                    const std::string r = dynGone<std::string>("slowpath-binop-generic-shiftr");  // 慢路径桩：右移走 rt.binop 通用分派
                     shiftWriteback(e, r);
                     return r;
                 }
-                default: return binopCall(0, av, bv);
+                default: return dynGone<std::string>("slowpath-binop-generic-default");  // 慢路径桩：其余运算走 rt.binop 通用分派
             }
         }
 

@@ -147,7 +147,7 @@ namespace rp::cli {
         void Emitter::mergeFactMaps(auto& a, const auto& b) {
             for (auto it = a.begin(); it != a.end();) {
                 const auto jt = b.find(it->first);
-                if (jt == b.end() || jt->second != it->second) it = a.erase(it);
+                if (jt == b.end() || jt->second != it->second) { Emitter::dynGone<void>("slowpath-facts-merge-drop"); it = a.erase(it); }  // 慢路径桩：汇合侧事实缺失/不一致丢弃来源/长度事实
                 else ++it;
             }
         }
@@ -157,7 +157,7 @@ namespace rp::cli {
             mergeFactMaps(a.len, b.len);
             mergeFactMaps(a.slen, b.slen);
             for (auto it = a.freshZero.begin(); it != a.freshZero.end();)
-                if (!b.freshZero.count(*it)) it = a.freshZero.erase(it); else ++it;  // 新鲜零汇合取交：任一侧写过即不再新鲜
+                if (!b.freshZero.count(*it)) { Emitter::dynGone<void>("slowpath-facts-merge-freshzero"); it = a.freshZero.erase(it); } else ++it;  // 慢路径桩：新鲜零汇合取交（任一侧写过即不再新鲜）
             return a;
         }
 
