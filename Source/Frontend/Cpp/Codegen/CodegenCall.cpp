@@ -564,5 +564,72 @@ namespace rp::cli {
             return foldable(fi, visiting, 0);
         }
 
+
+        void CallEmitter::setupPrivSlots(int encFunc, const FunctionDecl* fn) {
+            em_.privPtrByBase.clear();
+            em_.privInitByBase.clear();
+            if (!fn || encFunc < 0 || !em_.pf || !em_.pf->hasExprLayer()) return;
+            const AuxIndex& aux = em_.auxIndex();
+            const auto nit = aux.privNamesByEnc.find(encFunc);
+            std::vector<std::string> names = nit == aux.privNamesByEnc.end() ? std::vector<std::string>{} : nit->second;
+            if (names.empty()) return;
+            const std::vector<std::vector<std::string>>& keys = CallEmitter(em_).keysFor(em_.fileId, encFunc);
+            const int nk = (int)keys.size();
+            if (nk <= 1) return;
+            std::vector<int> inputs;
+            for (int i = 0; i < (int)fn->params.size(); ++i)
+                if (!fn->params[(size_t)i].output) inputs.push_back(i);
+            // 各输入参数实际 typename（按需，只算被份键用到的）
+            std::unordered_map<int, std::string> tnOf;
+            const auto tnFor = [&](int pos) -> const std::string& {
+                const auto it = tnOf.find(pos);
+                if (it != tnOf.end()) return it->second;
+                const std::string v = em_.dynGone<std::string>("loadFrom");
+                return tnOf.emplace(pos, em_.dynGone<std::string>("callRt")).first->second;
+            };
+            std::string slot = std::to_string(nk - 1);   // 裸值文本，select 两操作数都须带类型
+            for (int k = 0; k < nk - 1; ++k) {
+                std::string cond;
+                for (int q = 0; q < (int)inputs.size(); ++q) {
+                    const std::string& want = keys[(size_t)k][(size_t)q];
+                    if (want.empty()) continue;
+                    const std::string sym = LiteralEmitter(em_).litSymFor(em_.fileId, 't', em_.litGlobalCtr++, want, false);
+                    const std::string lit = em_.dynGone<std::string>("litConst");
+                    const std::string eq = em_.fresh();
+                    em_.dynGone<void>("dyn-line-emit");
+                    if (cond.empty()) cond = eq;
+                    else {
+                        const std::string a2 = em_.fresh();
+                        em_.line(a2 + " = and i1 " + cond + ", " + eq);
+                        cond = a2;
+                    }
+                }
+                if (cond.empty()) continue;
+                const std::string sel = em_.fresh();
+                em_.line(sel + " = select i1 " + cond + ", i64 " + std::to_string(k) + ", i64 " + slot);
+                slot = sel;
+            }
+            for (const std::string& nm : names) {
+                const std::string base = privateCellSymbol(em_.fileId, encFunc, nm);
+                for (int k = 0; k < nk; ++k) {
+                    LiteralEmitter(em_).ensureCell(base + "$k" + std::to_string(k), true);
+                    LiteralEmitter(em_).ensureCell(base + "$ik" + std::to_string(k), true, true);
+                }
+                std::string ptr = "@" + base + "$k" + std::to_string(nk - 1);
+                std::string iptr = "@" + base + "$ik" + std::to_string(nk - 1);
+                for (int k = nk - 2; k >= 0; --k) {
+                    const std::string eqk = em_.fresh();
+                    em_.line(eqk + " = icmp eq i64 " + slot + ", " + std::to_string(k));
+                    const std::string sel = em_.fresh();
+                    em_.line(sel + " = select i1 " + eqk + ", ptr @" + base + "$k" + std::to_string(k) + ", ptr " + ptr);
+                    ptr = sel;
+                    const std::string seli = em_.fresh();
+                    em_.line(seli + " = select i1 " + eqk + ", ptr @" + base + "$ik" + std::to_string(k) + ", ptr " + iptr);
+                    iptr = seli;
+                }
+                em_.privPtrByBase[base] = ptr;
+                em_.privInitByBase[base] = iptr;
+            }
+        }
     }  // namespace detail
 }  // namespace rp::cli
