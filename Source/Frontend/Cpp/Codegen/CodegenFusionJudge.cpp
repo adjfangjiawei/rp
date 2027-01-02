@@ -26,7 +26,7 @@ namespace rp::cli {
             // 预演 overlay 至 begin 处再正式判定；回溯途中遇任何非简单前步即止。
             if (begin < 0) return 0;
             KindsEmitter(em_).computeKinds();
-            struct FusionOv { int kind = 3; long long bound = 0; std::string bytes; };  // 0=小整数界 1=字符串文本 2=整数字面量文本 3=未知 4=有符号小整数界（bound=absBound）5=动态bool
+            struct FusionOv { int kind = 3; long long bound = 0; std::string bytes; long long lo = 0; };  // 0=小整数界 1=字符串文本 2=整数字面量文本 3=未知 4=有符号小整数界（bound=absBound）5=动态bool；lo=kind0 区间下界（双寄存器精确位数档）
             std::unordered_map<std::string, FusionOv> overlay;
             // 区间求值（有符号窄界 overlay 用）：整数字面量/random 界/overlay 名/加减乘/取负，界域 |v|<=100000000；
             // 任一环节越界或不可解即未知（保守拒绝，与 rhsOv 既有准入叠加、不放松）
@@ -43,7 +43,7 @@ namespace rp::cli {
                 if (e.kind == ExprKind::Call && !e.parts.empty() && e.parts.back() == "random" &&
                     e.args.size() == 1 && e.args[0] >= 0 && e.args[0] < (int)em_.pf->exprs.size()) {
                     long long bv = 0;
-                    if (!em_.constIntOf(e.args[0], bv) || bv < 1 || bv > 100000000) return false;
+                    if (!em_.constIntOf(e.args[0], bv) || bv < 1 || bv > 10000000000000000LL) return false;
                     lo = 0; hi = bv - 1;
                     return true;
                 }
@@ -53,7 +53,7 @@ namespace rp::cli {
                         const auto it = overlay.find(em_.stripCopySuffix(p2.substr(1)));
                         if (it != overlay.end()) {
                             const FusionOv& ov = it->second;
-                            if (ov.kind == 0) { lo = 0; hi = ov.bound - 1; return hi >= 0; }
+                            if (ov.kind == 0) { lo = ov.lo; hi = ov.bound - 1; return hi >= ov.lo; }
                             if (ov.kind == 4) { lo = -ov.bound; hi = ov.bound; return ov.bound >= 1; }
                         }
                     }
@@ -77,7 +77,7 @@ namespace rp::cli {
                         rlo = rhi = ps[0];
                         for (const __int128 pv : ps) { if (pv < rlo) rlo = pv; if (pv > rhi) rhi = pv; }
                     }
-                    if (rlo < -100000000 || rhi > 100000000) return false;
+                    if (rlo < -10000000000000000LL || rhi > 10000000000000000LL) return false;
                     lo = (long long)rlo; hi = (long long)rhi;
                     return true;
                 }
@@ -104,6 +104,12 @@ namespace rp::cli {
                     return bad;
                 }
                 if (em_.singleTypeOf(ei) == "bool") return {5, 0, ""};  // 动态 bool 转发（长度封顶 6B）
+                {   // 双寄存器精确位数档（9~16 位、lo 与 hi 同位数）：kind0（bound=hi+1，lo 记下界）
+                    long long lo = 0, hi = 0;
+                    if (evalIv(ei, 0, lo, hi) && lo >= 0 && hi >= 100000000 && hi < 10000000000000000LL &&
+                        exactDigitsOfValue(lo) == exactDigitsOfValue(hi))
+                        return {0, hi + 1, "", lo};
+                }
                 {   // 有符号窄界区间（random±常量等复合表达式）：非负归既有 kind0、跨零归 kind4（bound=absBound）
                     long long lo = 0, hi = 0;
                     if (evalIv(ei, 0, lo, hi) && lo >= -99999999 && hi <= 99999999) {
@@ -235,7 +241,7 @@ namespace rp::cli {
                         if (ov.kind == 3) break;
                         if (ov.kind == 0) {
                             if (parseTypeName(em_.singleTypeOf(s.expr)).kind != TKind::Int) break;
-                            add = tierDigitsOfBound(ov.bound) + 1;
+                            add = (ov.bound > 100000000 ? exactDigitsOfBound(ov.bound) : tierDigitsOfBound(ov.bound)) + 1;
                         } else if (ov.kind == 5) {
                             if (em_.singleTypeOf(s.expr) != "bool") break;
                             add = 6;  // 动态 bool：select 打包整行（最长 "false\n"）
@@ -259,6 +265,11 @@ namespace rp::cli {
                             (fv.ty == "i32" || fv.ty == "i64") && !fv.v.empty() &&
                             fv.modBound >= 1 && fv.modBound <= 100000000) {
                             add = tierDigitsOfBound(fv.modBound) + 1;
+                        } else if (parseTypeName(em_.singleTypeOf(s.expr)).kind == TKind::Int &&
+                            (fv.ty == "i32" || fv.ty == "i64") && !fv.v.empty() &&
+                            fv.ivKnown && fv.ivLo >= 0 && fv.modBound > 100000000 && fv.modBound <= 10000000000000000LL &&
+                            exactDigitsOfValue(fv.ivLo) == exactDigitsOfBound(fv.modBound)) {
+                            add = exactDigitsOfBound(fv.modBound) + 1;  // 双寄存器精确位数档
                         } else if (em_.singleTypeOf(s.expr) == "bool" && fv.ty == "i1" &&
                                    !fv.v.empty() && fv.v[0] == '%') {
                             add = 6;  // 动态 bool：select 打包整行（最长 "false\n"）
@@ -385,6 +396,13 @@ namespace rp::cli {
                         computeSmallDecimal(fv.v, fv.ty, fv.modBound, it.word, it.lenNum, it.storeTy, true);  // cleanTwo：融合洁净包（尾换行扩宽并入）
                     it.worstDigits = exactDigitsOfBound(fv.modBound);
                         classified = true;
+                    } else if ((fv.ty == "i32" || fv.ty == "i64") && fv.ivKnown && fv.ivLo >= 0 &&
+                               fv.modBound > 100000000 && fv.modBound <= 10000000000000000LL &&
+                               exactDigitsOfValue(fv.ivLo) == exactDigitsOfBound(fv.modBound) &&
+                               parseTypeName(em_.singleTypeOf(s.expr)).kind == TKind::Int) {
+                        computeSmallDecimalDual(fv.v, fv.ty, fv.modBound, fv.ivLo, it.word, it.word2, it.lenNum, it.storeTy);
+                        it.worstDigits = exactDigitsOfBound(fv.modBound);
+                        classified = true;
                     } else if ((fv.ty == "i32" || fv.ty == "i64") && !fv.v.empty() && fv.v[0] == '%' &&
                                fv.absBound >= 1 && fv.absBound <= 99999999 &&
                                parseTypeName(em_.singleTypeOf(s.expr)).kind == TKind::Int) {
@@ -433,8 +451,14 @@ namespace rp::cli {
                 if (!classified) em_.dynGone<void>("slowpath-printfusion-classify");  // 分类与发射状态不符：崩溃桩禁静默降级
             } else {  // random 字面量界直调：求值取界事实（与 emitPrintSingleInt 表达式路同口径）
                 TVal tv = ValueEmitter(em_).emitValueT(s.expr);
-                computeSmallDecimal(tv.v, tv.ty, tv.modBound, it.word, it.lenNum, it.storeTy, true);
-                it.worstDigits = exactDigitsOfBound(tv.modBound);
+                if (tv.ivKnown && tv.ivLo >= 0 && tv.modBound > 100000000 && tv.modBound <= 10000000000000000LL &&
+                    exactDigitsOfValue(tv.ivLo) == exactDigitsOfBound(tv.modBound)) {
+                    computeSmallDecimalDual(tv.v, tv.ty, tv.modBound, tv.ivLo, it.word, it.word2, it.lenNum, it.storeTy);
+                    it.worstDigits = exactDigitsOfBound(tv.modBound);
+                } else {
+                    computeSmallDecimal(tv.v, tv.ty, tv.modBound, it.word, it.lenNum, it.storeTy, true);
+                    it.worstDigits = exactDigitsOfBound(tv.modBound);
+                }
             }
         }
 

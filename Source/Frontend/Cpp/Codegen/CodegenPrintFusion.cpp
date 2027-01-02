@@ -65,11 +65,15 @@ namespace rp::cli {
                 // 最坏总长不超上限且本段在顶层入口函数——小缓冲 alloca 落位（finishScr 提升入口块），收尾整段直写
                 if (em_.outStackCap > 0 && entryStaticVal == 0 && em_.curEnc < 0 && em_.outPending.empty() && em_.outPendingUnknown.empty()) {
                     long long worstLen = 0;
-                    for (const auto& it : items)
+                    bool anyDual = false;
+                    for (const auto& it : items) {
                         worstLen += it.isText ? (long long)it.bytes.size() : (it.worstDigits + (it.isSigned ? 2 : 1));
+                        if (!it.word2.empty()) anyDual = true;
+                    }
                     if (worstLen <= em_.outStackCap) {
                         long long cap = (worstLen + 4 + 15) / 16 * 16;  // 最坏总长后至少留 4B 余量再上取 16；具体过冲仍由 slackAfter 与融合 totW 按本 cap 复核，不足即窄写/不融合
                         if (cap < 16) cap = 16;
+                        if (anyDual) cap += 16;  // 双寄存器项定宽双写物理 16B，栈容量另留 16B 过冲（无双寄存器项公式不变）
                         useStack = true;
                         stackCapVal = cap;
                         bufTy = "[" + std::to_string(cap) + " x i8]";
@@ -276,8 +280,66 @@ namespace rp::cli {
                     // 已证明容量内（worstSoFar+totW<=cap，口径同 slackAfter）；基址未知（动态模式）不合；
                     // 两位档（storeTy i16）不合：其数字包高位字节在长度不足时是数字字符（个位/零）而非零位，
                     // 与后缀相或会污染字节（掩码清零的代价高于收益），走原数字+单独换行存储。
+                    // 双寄存器精确位数档送货（lenNum 为常数位数 D）：首字+第二字定宽落盘；后随文本时
+                    // 后缀（换行+文本）拼入第二字与尾字（跨界时容量复核 +24）；否则换行常数移位并入第二字（D<16）。
+                    // 容量：动态模式由全段总量守卫覆盖双写过冲（本项逻辑长>=10，物理 16B 过冲<=6<8）；
+                    // 栈模式由 anyDual 的 +16 容量、静态模式由准入 +8 过冲界覆盖。
+                    bool dualHandled = false;
+                    if (!it.word2.empty()) {
+                        long long Dv = 0;
+                        if (litNumOf(it.lenNum, Dv) && Dv >= 9 && Dv <= 16) {
+                            const long long capD = useStack ? stackCapVal : (entryStaticVal >= 0 ? 65536 - entryStaticVal : 0);
+                            bool mergedSuf = false;
+                            if (ii + 1 < items.size() && items[ii + 1].isText) {
+                                const std::string& nb = items[ii + 1].bytes;
+                                const long long S = (long long)nb.size();
+                                const long long sufTot = 1 + S;
+                                const long long room2 = 16 - Dv;
+                                unsigned __int128 suf = 10;
+                                for (size_t bi = 0; bi < nb.size(); ++bi)
+                                    suf |= (unsigned __int128)(unsigned char)nb[bi] << (8 * (bi + 1));
+                                if (sufTot <= room2) {
+                                    const unsigned long long sufLo = (unsigned long long)suf;
+                                    const std::string with2 = em_.fresh();
+                                    em_.line(with2 + " = or i64 " + it.word2 + ", " + i64ToString(sufLo << (8 * (Dv - 8))));
+                                    em_.line("store i64 " + it.word + ", ptr " + gepAtF(pos) + ", align 1");
+                                    em_.line("store i64 " + with2 + ", ptr " + gepAtF(addPos(pos, "8")) + ", align 1");
+                                    pos = addPos(pos, std::to_string(Dv + sufTot));
+                                    worstSoFar += Dv + sufTot;
+                                    ++ii;
+                                    mergedSuf = true;
+                                } else if (capD > 0 && worstSoFar + 24 <= capD && sufTot <= room2 + 8) {
+                                    const unsigned long long sufFirst = (unsigned long long)suf & ((1ULL << (8 * room2)) - 1ULL);
+                                    const unsigned long long sufTail = (unsigned long long)(suf >> (8 * room2));
+                                    const std::string with2 = em_.fresh();
+                                    em_.line(with2 + " = or i64 " + it.word2 + ", " + i64ToString(sufFirst << (8 * (Dv - 8))));
+                                    em_.line("store i64 " + it.word + ", ptr " + gepAtF(pos) + ", align 1");
+                                    em_.line("store i64 " + with2 + ", ptr " + gepAtF(addPos(pos, "8")) + ", align 1");
+                                    em_.line("store i64 " + i64ToString(sufTail) + ", ptr " + gepAtF(addPos(pos, "16")) + ", align 1");
+                                    pos = addPos(pos, std::to_string(Dv + sufTot));
+                                    worstSoFar += Dv + sufTot;
+                                    ++ii;
+                                    mergedSuf = true;
+                                }
+                            }
+                            if (!mergedSuf) {
+                                em_.line("store i64 " + it.word + ", ptr " + gepAtF(pos) + ", align 1");
+                                if (Dv < 16) {
+                                    const std::string with2 = em_.fresh();
+                                    em_.line(with2 + " = or i64 " + it.word2 + ", " + i64ToString(10ULL << (8 * (Dv - 8))));
+                                    em_.line("store i64 " + with2 + ", ptr " + gepAtF(addPos(pos, "8")) + ", align 1");
+                                } else {
+                                    em_.line("store i64 " + it.word2 + ", ptr " + gepAtF(addPos(pos, "8")) + ", align 1");
+                                    em_.line("store i8 10, ptr " + gepAtF(addPos(pos, "16")));
+                                }
+                                pos = addPos(pos, std::to_string(Dv + 1));
+                                worstSoFar += Dv + 1;
+                            }
+                            dualHandled = true;
+                        }
+                    }
                     bool mergedNl = false;
-                    if (ii + 1 < items.size() && items[ii + 1].isText) {
+                    if (!dualHandled && ii + 1 < items.size() && items[ii + 1].isText) {
                         const std::string& nb = items[ii + 1].bytes;
                         const long long S = (long long)nb.size();
                         const long long W = it.storeTy == "i64" ? 8 : it.storeTy == "i32" ? 4 : it.storeTy == "i16" ? 2 : 1;
@@ -382,7 +444,7 @@ namespace rp::cli {
                             mergedNl = true;
                         }
                     }
-                    if (!mergedNl) {
+                    if (!dualHandled && !mergedNl) {
                         // 尾换行前向融合：无后随文本合并时，把本项换行左移 len*8 并入数字 word，
                         // 与数字一次定宽存储（i64 档同宽不增落点，i32 档仅 worstDigits<4 时换行仍在 i32 内、
                         // worstDigits==4 时扩宽 i64 存储使换行落第 5 字节，容量仍由下方 capTail 复核）。
