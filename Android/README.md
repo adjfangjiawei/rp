@@ -62,7 +62,7 @@ ANDROID_HOME=~/Android/Sdk Android/container/build.sh arm64-v8a Build/Android/co
 
 默认用 `~/.android/debug.keystore` 签名，发布时用 `KEYSTORE`、`KEY_ALIAS`、`KEY_PASSWORD` 指定自己的密钥。签名不同的 APK 不能互相覆盖安装。
 
-推送后 GitHub Actions 也会构建，APK 在该次运行的 Artifacts 中；它每次用新的密钥签名。
+GitHub Actions 远端构建已关停（额度有限，仅手动 `workflow_dispatch` 触发时运行、仍消耗额度），手动触发的运行里 APK 在 Artifacts 中；它每次用新的密钥签名。
 
 ## 结构
 

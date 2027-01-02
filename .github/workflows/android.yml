@@ -1,6 +1,6 @@
 # 构建安卓版的 IDE，并在模拟器中操作它
 name: android
-# 自动触发已关停（2026-12-29）：不再随 push 运行；仅可手动 workflow_dispatch。恢复自动触发时加回 push.path 触发。
+# 自动触发已关停（2026-12-29，Actions 额度有限）：不再随 push 运行；仅可手动 workflow_dispatch。恢复自动触发时加回 push.path 触发。关停方针见 test.yml 头注释，推送前把关已改本地校验。
 on:
   workflow_dispatch:
 permissions:

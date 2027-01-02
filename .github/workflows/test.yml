@@ -1,8 +1,11 @@
 # 构建两个版本的 rpc（C++ 写的，和 rp 写的、由自己编译的），执行全部测试
+# 远端构建已关停（2026-12-29，Actions 额度有限）：on 仅剩 workflow_dispatch 手动触发，
+# push 不再自动运行测试、不消耗额度。每次推送前改为本地校验 Tests/local_check.sh
+# （增量构建后比对 literal_prints / random_prints 封板 IR 与金标准一致），并由
+# .githooks/pre-push 在 `git push` 时自动执行、漂移即拒推。下方 job 保留，仅供紧急时
+# 手动恢复全量构建与 ctest（手动触发仍会消耗额度）；恢复自动触发时把 push.path 触发加回 on:。
 name: test
 on:
-  push:
-    paths: [Source/**, Library/**, Tests/**, docs/**, CMakeLists.txt, .github/workflows/test.yml, .github/apt-packages.txt]
   workflow_dispatch:
 permissions:
   contents: read

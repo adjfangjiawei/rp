@@ -1,7 +1,7 @@
 # 封板金标准 IR（golden）
 
-本目录存放**已封板例子**的源码与期望 IR，供 GitHub Actions 校验：
-编译生成的 IR 只要与金标准不一致，CI 即失败。目的：发射形状（前端代码生成形态）
+本目录存放**已封板例子**的源码与期望 IR，供本地校验脚本把关（GitHub Actions 远端构建已关停，见 `.github/workflows/test.yml` 头注释）：
+编译生成的 IR 只要与金标准不一致，`Tests/local_check.sh` 即失败，并由 `.githooks/pre-push` 在推送时拦下（故意变更并更新金标准后放行）。目的：发射形状（前端代码生成形态）
 的任何漂移必须被显式审视，而不是被无声改动。
 
 ## literal_prints
@@ -17,7 +17,7 @@
   `%rp.Bytes` 类型、`.rp.s.*` 内置常量）经按需收集裁剪后不进 IR。
   链接层对零未定义符号且无构造器表的 x86_64-linux 程序直连 `-nostdlib`
   静态可执行（无 INTERP、跳过 ld.so 与 libc 初始化）。
-- `literal_prints/check.sh`：校验脚本（CI 的 `test` workflow 在构建后调用）。
+- `literal_prints/check.sh`：校验脚本（由 `Tests/local_check.sh` 在构建后调用，推送前自动执行）。
   以**可执行模式** `-O0` 编译并 `--emit-ir`，归一化后逐行 diff；链接结果
   与校验无关（`--no-link-stdlib` 且容忍链接失败，只要 IR 已产出）。
   （`.o`/`.so` 模式 `forExecutable=false`：顶层初始化走 `rpInit`+`global_ctors`、
@@ -36,6 +36,14 @@
   两遍 `"hello\\n"` 合并为一条 `store i128` 立即数直写；整段一次内联
   syscall 写出并 `sys_exit(60)`；无全局缓冲/游标、无 `@.rp.rng`、无池常量。
 - `random_prints/check.sh`：校验脚本（口径同 literal_prints）。
+
+## 本地校验（推送门）
+
+远端 CI 已关停（Actions 额度有限，push 不再触发任何 workflow），每次推送前必须自动校验：
+
+- `Tests/local_check.sh`：增量构建 rpc 后跑两份封板 `check.sh`，逐行比对生成 IR 与金标准——只验 IR 一致性，不验链接结果；任一漂移即非零退出。
+- 启用推送钩子（每克隆一次）：`git config core.hooksPath .githooks`，之后每次 `git push` 自动执行上述校验，失败拒绝推送。
+- 环境变量 `RPC=` 可直接指定现成 rpc 跳过构建，`JOBS=` 控制构建并行度（默认 2，小内存环境勿加大）。无构建目录时脚本以 exit 2 中止并提示，不猜测环境路径。
 
 ## 裸入口准入（窄门）
 
