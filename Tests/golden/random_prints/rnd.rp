@@ -1,0 +1,6 @@
+a=100
+a=random(100)
+print a
+a="hello"
+print a
+print "hello"

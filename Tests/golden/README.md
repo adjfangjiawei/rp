@@ -23,12 +23,29 @@
   （`.o`/`.so` 模式 `forExecutable=false`：顶层初始化走 `rpInit`+`global_ctors`、
   已知打印走旧缓冲路径、且无裸入口形态，非封板形态，故必须可执行模式。）
 
+## random_prints
+
+- `random_prints/rnd.rp`：`a=100; a=random(100); print a; a="hello"; print a; print "hello"`
+  ——优化定版例子：同名变量先后持有随机整数与字符串字面量，窄门 SSA 直传后
+  全程零格零栈。
+- `random_prints/rnd.golden.ll`：金标准 IR（45 行）。其形态即封板基准：
+  `define void @_start() naked` 入口；32B 栈缓冲 alloca；种子
+  `@llvm.readcyclecounter()` 经两步加常数合并（无状态化准入：全文件唯一
+  random 调用点恰执行一次）与 wyhash 雪崩后以 Lemire 高位映射
+  （128 位乘法取高半部分，无 `urem`）归约到界；两位数打包定宽存储；
+  两遍 `"hello\\n"` 合并为一条 `store i128` 立即数直写；整段一次内联
+  syscall 写出并 `sys_exit(60)`；无全局缓冲/游标、无 `@.rp.rng`、无池常量。
+- `random_prints/check.sh`：校验脚本（口径同 literal_prints）。
+
 ## 裸入口准入（窄门）
 
 前端仅在同时满足以下条件时把 `@main` 转为裸 `_start`：可执行入口模块、
-单模块（无依赖）、目标三元组为 x86_64-linux、创建本模块后零残留 `declare`
-（= 零外部引用）、函数体无非 asm 调用/`alloca`/`invoke` 且行数小、恰一条
-末尾 `ret i32 0`。不满足即保持 `@main` 形态，由后端在链接前做同样的
+单模块（无依赖）、目标三元组为 x86_64-linux、创建本模块后零残留非
+intrinsic `declare`（`@llvm.*` 声明不产生 libc 符号依赖，允许）、函数体
+无真实调用（仅内联 asm 与 `@llvm.readcyclecounter` 入围）、无
+`invoke`/`landingpad` 且行数不大、恰一条末尾 `ret i32 0`。`alloca`
+允许（无真实调用时栈缓冲仅 align 1 访存，裸函数内由 LLVM 按帧布局
+发栈调整）。不满足即保持 `@main` 形态，由后端在链接前做同样的
 零未定义符号 + 无构造器表自检，准入时以 stub `_start` 调用 `@main` 直连——
 两级门的运行时收益相同，裸形态仅少一次直调与一个 `@main` 符号。
 

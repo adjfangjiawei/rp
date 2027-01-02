@@ -63,6 +63,8 @@ jobs:
           grep -E "compileable|cache miss|cache hit" build.log | tail -5 || true
       - name: 封板IR校验（literal_prints）
         run: Tests/golden/literal_prints/check.sh
+      - name: 封板IR校验（random_prints）
+        run: Tests/golden/random_prints/check.sh
       - name: 测试
         run: |
           ctest --test-dir Build --output-on-failure > test.log 2>&1 && tail test.log || {
