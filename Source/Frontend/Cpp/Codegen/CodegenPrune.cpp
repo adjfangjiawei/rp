@@ -222,8 +222,10 @@ namespace rp::cli {
                 const size_t lp = body.find('(', p);
                 if (lp == std::string::npos) return;
                 const std::string callHead = body.substr(p, lp - p);
-                // 仅内联 asm 与 @llvm.readcyclecounter 入围：后者后端落 rdtsc 指令（无调用、无栈对齐需求）
-                if (callHead.find(" asm ") == std::string::npos && callHead.find("@llvm.readcyclecounter") == std::string::npos) return;
+                // 入围: 内联 asm、@llvm.readcyclecounter(落 rdtsc, 无调用), 及内部定义的浮点格式化
+                // 函数 @rp.rt.fmt_f64(纯整数定长肢体运算, 零 libc 调用; 其辅助函数 @rp.rt.limb_*
+                // 同为内部定义)——含通用浮点打印的极简程序由此可转裸 _start(形态探测以实际链接为准)
+                if (callHead.find(" asm ") == std::string::npos && callHead.find("@llvm.readcyclecounter") == std::string::npos && callHead.find("@rp.rt.fmt_f64") == std::string::npos) return;
             }
             for (size_t p = ir.find("\ndeclare "); p != std::string::npos; p = ir.find("\ndeclare ", p + 1)) {
                 const size_t at = ir.find('@', p + 9);

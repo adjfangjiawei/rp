@@ -406,12 +406,11 @@ namespace rp::cli {
                 // select 包在 32B 栈缓冲拼行直发（值恰为源整数 * 2^exp2，十进制精确展开与
                 // %.15g 定点形一致，零 libc 调用）。
                 // 运行时分支: 其余 SSA double 值经运行时函数 @rp.rt.fmt_f64(val, dst) 直接写入
-                // 目标缓冲位置并返回长度——%.15g 写出、strtod 往返不等改 %.17g 重写、无
-                // '.'/'e'/'E'/'i'/'n' 时补 ".0" 的整块逻辑只在函数体出现一次(CodegenRtPrint.cpp,
-                // 与 formatDoubleDisplay 同口径), 调用点零临时栈缓冲、零 memcpy 二次拷贝, 只紧跟
-                // 一条换行存储。目标落位: 符号/静态游标可证容纳最坏 24B+换行时直写 buf+sc 并续
-                // 符号游标(静态模式写回运行期游标并终止精确跟踪); 不可证走 load 游标 + 27B
-                // 容量判定, 快路同法直写、慢路先 outflush 再于空缓冲首位直写。
+                // 目标缓冲位置并返回长度——最短往返格式化(Dragon4 精确算法, 函数体只出现一次,
+                // CodegenRtPrint.cpp; 含整数形补 ".0" 的呈现规则同在函数内), 调用点零临时栈缓冲、
+                // 零 memcpy 二次拷贝, 只紧跟一条换行存储。目标落位: 符号/静态游标可证容纳最坏
+                // 24B+换行时直写 buf+sc 并续符号游标(静态模式写回运行期游标并终止精确跟踪);
+                // 不可证走 load 游标 + 27B 容量判定, 快路同法直写、慢路先 outflush 再直写。
                 TVal tvf = ValueEmitter(em_).emitValueT(s.expr);
                 if (tvf.ty == "double" && !tvf.v.empty() && tvf.v[0] != '%') {
                     char* endp = nullptr;
