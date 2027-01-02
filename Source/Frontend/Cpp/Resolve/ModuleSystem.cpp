@@ -195,9 +195,20 @@ namespace rp::modules {
             }
         } else {
             loaded.parsed.contentHash = contentHash;
+            static const bool timingLoad = std::getenv("RP_TIMING") != nullptr;
+            using loadClk = std::chrono::steady_clock;
+            const auto loadT0 = loadClk::now();
             const std::vector<Token> tokens = tokenize(source);
+            const auto loadT1 = loadClk::now();
             try {
                 parseModuleFile(tokens, loaded.parsed, named_, display);
+                if (timingLoad) {
+                    const auto msOf = [](loadClk::time_point a, loadClk::time_point b) {
+                        return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(b - a).count();
+                    };
+                    std::cerr << "计时 load: lex=" << msOf(loadT0, loadT1) << "ms parse=" << msOf(loadT1, loadClk::now())
+                              << "ms tokens=" << tokens.size() << '\n';
+                }
             } catch (...) {
                 rollbackRegistration();
                 throw;

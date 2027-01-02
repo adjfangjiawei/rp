@@ -30,9 +30,13 @@ namespace rp::cli {
         // 真实代码生成接入前目标只影响键，对象字节不变。
         system.configureKeyDimensions(options.level,
                                       options.target.empty() ? rp::backend::defaultTargetTriple() : options.target);
+        const auto resolveT0 = std::chrono::steady_clock::now();
         system.addArgumentFile(options.input);
         for (const std::string& file : options.files) system.addArgumentFile(file);
+        const auto resolveT1 = std::chrono::steady_clock::now();
         system.resolve();
+        const long long parseMs = (long long)std::chrono::duration_cast<std::chrono::milliseconds>(resolveT1 - resolveT0).count();
+        const long long resolveMs = (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - resolveT1).count();
 
         const std::vector<fs::path> order = system.linkOrder();
         if (options.scan) {
@@ -130,7 +134,7 @@ namespace rp::cli {
         for (const ObjectItem& item : items) objects.push_back(item.object);
         rp::backend::link(objects, options.output, options.libraries, options.output.ends_with(".so"));
         if (timing)
-            std::cerr << "计时 pipeline: codegen=" << codegenMs << "ms backend=" << msOf(b0, b1)
+            std::cerr << "计时 pipeline: parse=" << parseMs << "ms resolve=" << resolveMs << "ms codegen=" << codegenMs << "ms backend=" << msOf(b0, b1)
                       << "ms link=" << msOf(b1, clk::now()) << "ms\n";
         return 0;
     }

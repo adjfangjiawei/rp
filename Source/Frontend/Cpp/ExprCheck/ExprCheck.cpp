@@ -56,7 +56,7 @@ namespace rp::modules {
         if (timing)
             std::cerr << "计时 exprcheck: pre=" << msOf(tP0, tP1) << "ms roots=" << msOf(tP1, tP2)
                       << "ms rounds=" << msOf(tP2, tP3) << "ms warn="
-                      << msOf(tP3, clk::now()) << "ms\n";
+                      << msOf(tP3, clk::now()) << "ms iters=" << ectx.iterRounds << "\n";
     }
 
 }  // namespace rp::modules

@@ -49,6 +49,7 @@ namespace rp::modules {
             // 传参/下标写入/负索引）要求该值编译期长度已知。违例不立即抛（类型集在迭代轮次间增长，
             // 中间轮判定不可靠）——记入 pendingLenErr，每轮开始清零，收敛后统一抛。
             std::optional<Error> pendingLenErr;
+            int iterRounds = 0;  // RP_TIMING 观测：runCheckIterations 实际迭代轮数（不含冻结轮）
             // 参数表示决策（前端 PerfEval）：计划按轮缓存（迭代开始清）， busy 防再传环。
             PerfEvaluator perfEval;
             std::map<std::tuple<int, int, int>, PerfDecision> paramPlanCache;

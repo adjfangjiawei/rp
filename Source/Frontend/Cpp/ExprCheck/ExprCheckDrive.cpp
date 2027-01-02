@@ -532,6 +532,7 @@ namespace rp::modules {
             paramPlanBusy.clear();
             changed = false;
             walkAll();
+            iterRounds = iter + 1;
             if (updateParamIntFacts(iter == 9)) changed = true;
             if (!changed) break;
         }

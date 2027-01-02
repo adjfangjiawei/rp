@@ -5,6 +5,8 @@
 #include "Codegen.h"
 
 #include <algorithm>
+#include <chrono>
+#include <iostream>
 #include <climits>
 #include <cmath>
 #include <cstdint>
@@ -644,8 +646,12 @@ namespace rp::cli {
         }  // 有导入模块时其 rpInit 可能先行打印污染起点光标，整程序单模块才可判定
         for (int fi = 0; fi < (int)pf.functions.size(); ++fi)
             em.ownSyms.insert(functionSymbol(system, pf.fileId, fi));
+        static const bool timingIr = std::getenv("RP_TIMING") != nullptr;
+        using irClk = std::chrono::steady_clock;
+        const auto irT0 = irClk::now();
         em.computeKinds();
         moduleNoteSlots(em, pf);
+        const auto irT1 = irClk::now();
 
         std::vector<std::vector<int>> callsByFunc(pf.functions.size()), varsByFunc(pf.functions.size());
         for (int ci = 0; ci < (int)pf.calls.size(); ++ci) {
@@ -661,18 +667,26 @@ namespace rp::cli {
         if (hasTopCall || hasTopVar || hasTopStmt)
             emitModuleTopInit(em, system, pf, coveredStmt, coveredVars, coveredCalls, topIntoMain);
 
+        const auto irT2 = irClk::now();
         std::string ir = "; rp module\n";
         ir += "%rp.Str = type { ptr }\n";
         ir += "%rp.Bytes = type { ptr, i64, i64, i64 }\n";
         const std::string livePending = pruneDeadLitPools(em.pending, em.ir);
+        const auto irT3 = irClk::now();
         ir += livePending;
         ir += em.ir;
         ir += runtimeDeclsText(livePending + em.ir);  // 用户侧文本供运行时分片引用可达性裁剪（无引用慢路径不发射定义）
+        const auto irT4 = irClk::now();
         if (isEntry && (forExecutable || hasTopCall) && !topIntoMain) {
             ir += "define i32 @main() {\nentry:\n  ret i32 0\n}\n";
         }
         ir = pruneUnreferencedRtSyms(pruneUnreferencedRtSyms(ir));  // 按需裁剪：模块只带真正引用的运行时声明面
         if (isEntry && forExecutable && pf.directDeps.empty() && em.outSyscallInline) tryNakedStart(ir);  // 单模块零引用极简形态转裸 _start（准入判定见 helper）
+        if (timingIr) {
+            const auto ms = [](irClk::time_point a, irClk::time_point b) { return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(b - a).count(); };
+            std::cerr << "计时 moduleIr: kinds=" << ms(irT0, irT1) << "ms emit=" << ms(irT1, irT2) << "ms poolPrune=" << ms(irT2, irT3)
+                      << "ms runtimeText=" << ms(irT3, irT4) << "ms rtPrune=" << ms(irT4, irClk::now()) << "ms\n";
+        }
         dumpVerify(ir);
         return ir;
     }
