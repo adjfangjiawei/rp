@@ -205,32 +205,48 @@ namespace rp::cli {
             FlatPiecesEmitter(*this).mergeBranch(fpPre, fpThen, hasElse ? &fpElse : nullptr);
         }
 
-        // 循环写集扫描（性能纪律：写集必须指名到格；仅调用/解构/未知目标三类真实失控形态整批失效——
-        // 调用可写任意格、解构重绑任意格，不属保守、是正确性下界；其余一律精确到格，禁止无来源整批清空）
-        std::unordered_set<std::string> Emitter::loopWrittenPtrs(int begin, int end, bool& blanket) {
+        // 循环写集扫描（性能纪律：写集必须指名到格，禁止无来源整批失效）：
+        // mode=2 硬整批仅用于真不可分辨形态（写入目标无法归属到格，指名来源=该目标表达式本身）；
+        // 调用走 mode=1——被调方只能写全局格与显式引用实参格（局部格无逃逸通道：取址/别名格已被
+        // 直传/事实准入排除在外），故调用后失效 = 写集 ∪ 全部全局格，不连坐无关局部格；
+        // 解构按其目标表达式逐个归属。写集在 mode=1 下仍完整走完（收集不中断）。
+        std::unordered_set<std::string> Emitter::loopWrittenPtrs(int begin, int end, int& mode) {
             std::unordered_set<std::string> written;
-            blanket = false;
-            if (!pf || begin < 0 || end <= begin) { blanket = true; return written; }
+            mode = 0;
+            if (!pf || begin < 0 || end <= begin) { mode = 2; return written; }
             std::unordered_set<int> seen;
             std::vector<int> stack;
-            for (int si = begin; si < end && si < (int)pf->stmts.size() && !blanket; ++si) {
+            auto noteTarget = [&](int tIdx) {
+                if (tIdx < 0 || tIdx >= (int)pf->exprs.size()) { mode = 2; return; }
+                const Expr& t = pf->exprs[(size_t)tIdx];
+                if (t.kind == ExprKind::Name || t.kind == ExprKind::DotIndex) {
+                    const std::string ptr = addrOfName(t);
+                    if (!ptr.empty()) written.insert(ptr); else mode = 2;
+                } else mode = 2;
+            };
+            for (int si = begin; si < end && si < (int)pf->stmts.size() && mode < 2; ++si) {
                 const Stmt& st = pf->stmts[(size_t)si];
-                if (st.kind == StmtKind::DestructureStmt) { blanket = true; break; }
+                if (st.kind == StmtKind::DestructureStmt)
+                    for (const int tn : st.destructureNames) noteTarget(tn);
                 if (st.expr >= 0) stack.push_back(st.expr);
                 if (st.cond >= 0) stack.push_back(st.cond);
-                while (!stack.empty() && !blanket) {
+                while (!stack.empty() && mode < 2) {
                     int ei = stack.back(); stack.pop_back();
                     if (ei < 0 || ei >= (int)pf->exprs.size() || !seen.insert(ei).second) continue;
                     const Expr& e = pf->exprs[(size_t)ei];
-                    if (e.kind == ExprKind::Call) { blanket = true; break; }
-                    auto noteTarget = [&](int tIdx) {
-                        if (tIdx < 0 || tIdx >= (int)pf->exprs.size()) { blanket = true; return; }
-                        const Expr& t = pf->exprs[(size_t)tIdx];
-                        if (t.kind == ExprKind::Name || t.kind == ExprKind::DotIndex) {
-                            const std::string ptr = addrOfName(t);
-                            if (!ptr.empty()) written.insert(ptr); else blanket = true;
-                        } else blanket = true;
-                    };
+                    if (e.kind == ExprKind::Call) {
+                        if (mode < 1) mode = 1;
+                        // 调用实参根格（↑ 写回在调用点 writeback 处理，此处登记防调用前读点冒充上一轮值）：
+                        for (const int ai : e.args) {
+                            if (ai < 0 || ai >= (int)pf->exprs.size()) continue;
+                            const Expr& ae = pf->exprs[(size_t)ai];
+                            if (ae.kind == ExprKind::ArrowSeg && ae.a >= 0) noteTarget(ae.a);
+                            else if (ae.kind == ExprKind::Name || ae.kind == ExprKind::DotIndex) {
+                                const std::string ptr = addrOfName(ae);
+                                if (!ptr.empty()) written.insert(ptr);
+                            }
+                        }
+                    }
                     if (e.kind == ExprKind::Assign) noteTarget(e.a);
                     else if (e.kind == ExprKind::ArrowSeg && e.a >= 0) noteTarget(e.a);
                     else if (e.kind == ExprKind::Binary && (BinOp)e.op == BinOp::Append && e.a >= 0) noteTarget(e.a);
@@ -243,12 +259,19 @@ namespace rp::cli {
         }
 
         // 循环体入口事实失效：只失效体内被写格（回边携带），写集外格的 cellLen/cellProv 跨轮保留；
-        // 体内出现调用/解构等不可判形态时整批清空（见 loopWrittenPtrs 的来源说明）。
+        // 含调用时只加失效全部全局格（'@' 键：被调方可写任意全局格，来源见 loopWrittenPtrs），
+        // 局部格事实保留；仅目标不可分辨的硬整批才整表清空。
         void Emitter::clearLoopCarriedFacts(int begin, int end) {
-            bool blanket = false;
-            const std::unordered_set<std::string> written = loopWrittenPtrs(begin, end, blanket);
-            if (blanket) { cellProv.clear(); cellLen.clear(); cellStrLen.clear(); unionFreshZero.clear(); return; }
+            int mode = 0;
+            const std::unordered_set<std::string> written = loopWrittenPtrs(begin, end, mode);
+            if (mode >= 2) { cellProv.clear(); cellLen.clear(); cellStrLen.clear(); unionFreshZero.clear(); return; }
             for (const auto& ptr : written) { cellProv.erase(ptr); cellLen.erase(ptr); cellStrLen.erase(ptr); unionFreshZero.erase(ptr); }
+            if (mode == 1) {
+                for (auto it = cellProv.begin(); it != cellProv.end();) it = (!it->first.empty() && it->first[0] == '@') ? cellProv.erase(it) : std::next(it);
+                for (auto it = cellLen.begin(); it != cellLen.end();) it = (!it->first.empty() && it->first[0] == '@') ? cellLen.erase(it) : std::next(it);
+                for (auto it = cellStrLen.begin(); it != cellStrLen.end();) it = (!it->first.empty() && it->first[0] == '@') ? cellStrLen.erase(it) : std::next(it);
+                for (auto it = unionFreshZero.begin(); it != unionFreshZero.end();) it = (!(*it).empty() && (*it)[0] == '@') ? unionFreshZero.erase(it) : std::next(it);
+            }
         }
 
     }  // namespace detail

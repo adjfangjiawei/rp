@@ -147,17 +147,48 @@ namespace rp::cli {
             if (!em_.pf || begin < 0 || end <= begin) { blanket = true; return; }
             std::unordered_set<int> seen;
             std::vector<int> stack;
+            // delete/bind 按目标名定位声明格计入写集（同名多记录全部入集，过近似安全）；解构按目标表达式归属。
+            // blanket 只剩两类指名来源：体内调用（可写任意全局格）与目标无法归属到格的写入。
+            const auto resolveNamePtrs = [&](const std::string& nm, std::unordered_set<std::string>& out) -> bool {
+                bool any = false;
+                for (const VarStmt& vs : em_.pf->variables) {
+                    if (vs.name != nm || vs.lhsParts.size() != 1) continue;
+                    std::string tp;
+                    if (isLocalish(vs.binding)) tp = em_.ptrOfLocalish(vs.ownerFunc, vs.slot);
+                    else if (vs.binding == VarBinding::PrivateGlobal || vs.binding == VarBinding::BlockGlobal ||
+                             vs.binding == VarBinding::TrueGlobal || vs.binding == VarBinding::LiteralGlobal) {
+                        const std::string cn = !vs.cellName.empty() ? vs.cellName : vs.name;
+                        tp = em_.cellOf(vs.binding, vs.cellScope, vs.cellFile, vs.cellBlock, cn, vs.enclosingFunc);
+                    }
+                    if (!tp.empty()) { out.insert(tp); any = true; }
+                }
+                return any;
+            };
             for (int si = begin; si < end && si < (int)em_.pf->stmts.size(); ++si) {
                 const Stmt& st = em_.pf->stmts[(size_t)si];
-                if (st.kind == StmtKind::DestructureStmt || st.kind == StmtKind::BindStmt ||
-                    st.kind == StmtKind::DeleteStmt || st.kind == StmtKind::UniqueStmt) blanket = true;
-                if (st.kind == StmtKind::VarDeclStmt && st.varIndex >= 0 && st.varIndex < (int)em_.pf->variables.size()) {
+                if (st.kind == StmtKind::DeleteStmt) { if (!resolveNamePtrs(st.deleteName, written)) blanket = true; }
+                else if (st.kind == StmtKind::BindStmt) { if (!resolveNamePtrs(st.bindName, written)) blanket = true; }
+                else if (st.kind == StmtKind::DestructureStmt) {
+                    for (const int tn : st.destructureNames) {
+                        if (tn < 0 || tn >= (int)em_.pf->exprs.size()) { blanket = true; continue; }
+                        const std::string tp = em_.addrOfName(em_.pf->exprs[(size_t)tn]);
+                        if (!tp.empty()) written.insert(tp); else blanket = true;
+                    }
+                }
+                if ((st.kind == StmtKind::VarDeclStmt || st.kind == StmtKind::UniqueStmt) && st.varIndex >= 0 && st.varIndex < (int)em_.pf->variables.size()) {
                     // 声明写（全局赋值语句即声明形态）：目标格计入写集，初值表达式入走查栈（目标格解析同资格扫描 walkVarDecl）
                     const VarStmt& vs = em_.pf->variables[(size_t)st.varIndex];
                     const bool isUnique = vs.unique || vs.heap;
                     std::string tp;
                     if (!vs.addrAliased) {
-                        if (vs.form == VarForm::ImportBind) blanket = true;
+                        if (vs.form == VarForm::ImportBind) {
+                            // 导入绑定目标即源格，按普通全局格路解析（同资格扫描）；源格身份不出才是 blanket 来源
+                            if (vs.binding == VarBinding::Unresolved || vs.cellName.empty()) blanket = true;
+                            else {
+                                tp = em_.cellOf(vs.binding, vs.cellScope, vs.cellFile, vs.cellBlock, vs.cellName, vs.enclosingFunc);
+                                if (tp.empty()) blanket = true;
+                            }
+                        }
                         else if (vs.form == VarForm::ExternDecl) { /* 不写 */ }
                         else if (isLocalish(vs.binding)) tp = em_.ptrOfLocalish(vs.ownerFunc, vs.slot);
                         else if (vs.binding == VarBinding::PrivateGlobal || vs.binding == VarBinding::BlockGlobal ||
@@ -169,7 +200,7 @@ namespace rp::cli {
                     if (vs.valueKind == VarValueKind::Expr && vs.exprIndex >= 0) stack.push_back(vs.exprIndex);
                     if (vs.addrTargetExpr >= 0) stack.push_back(vs.addrTargetExpr);
                     if (vs.addrAliased || vs.form == VarForm::ExternDecl) { /* 别名绑定/外部声明不写目标格 */ }
-                    else if (isUnique || vs.addrBind) blanket = true;
+                    else if (isUnique || vs.addrBind) { if (!tp.empty()) written.insert(tp); else blanket = true; }
                     else if (!tp.empty()) written.insert(tp);
                     else blanket = true;
                 }
@@ -203,8 +234,11 @@ namespace rp::cli {
             bool blanket = false;
             scanLoopWritten(begin, end, written, blanket);
             auto& mp = em_.litSourceState.byPtr;
-            if (blanket) { mp.clear(); return; }
             for (const auto& ptr : written) mp.erase(ptr);
+            // blanket（体内调用）只清全局键：局部格条目调用写不到（finishUserCall 同口径只清全局），禁整表清空连坐
+            if (blanket)
+                for (auto it = mp.begin(); it != mp.end();)
+                    it = (!it->first.empty() && it->first[0] == '@') ? mp.erase(it) : std::next(it);
         }
 
         LitLoopHead LiteralSourceEmitter::loopHeadBegin(int begin, int end, const std::string& blkPre) {
@@ -355,6 +389,8 @@ namespace rp::cli {
 
                 std::string ptrOf(const Expr& e) {
                     std::string p = em.addrOfName(e);
+                    // 名字表达无法归属到任何格（函数名/未绑定名）时整文件放弃资格——此处是唯一整文件放弃点，
+                    // 来源=该名字本身不可归属；一切可归属的写/读一律按格记账（见 walkVarDecl/walkStmt 各路径）
                     if (p.empty()) unresolved = true;
                     return p;
                 }

@@ -129,19 +129,26 @@ namespace rp::cli {
                 const LitLoopHead litHead = LiteralSourceEmitter(*this).loopHeadBegin(s.thenBegin, s.thenEnd, Lpre);
                 // SSA 直传环头失效（性能纪律的正确性对价）：体内写过的格在环头一律擦直传条目，条件与首读走格装载
                 // （写点已强制落格，回边值在格内）；同轮后续读由写点重新登记。出口同理擦除，防环内登记泄漏至环后。
-                bool fwdBlanket = false;
-                const std::unordered_set<std::string> fwdWritten = loopWrittenPtrs(s.thenBegin, s.thenEnd, fwdBlanket);
+                int fwdMode = 0;
+                const std::unordered_set<std::string> fwdWritten = loopWrittenPtrs(s.thenBegin, s.thenEnd, fwdMode);
                 const auto eraseFwdWritten = [&]() {
-                    if (fwdBlanket) { ssaForwardBySym.clear(); return; }
+                    if (fwdMode >= 2) { ssaForwardBySym.clear(); return; }
                     for (const std::string& wp : fwdWritten)
                         if (wp.size() >= 2) ssaForwardBySym.erase(stripCopySuffix(wp.substr(1)));
+                    // 含调用：被调方可写任意全局格，直传条目里全局键（rpB$/rpG$/rpP$/rpS$）一律擦除，
+                    // 局部键保留（局部格无逃逸通道时调用写不到，来源见 loopWrittenPtrs）
+                    if (fwdMode == 1)
+                        for (auto it = ssaForwardBySym.begin(); it != ssaForwardBySym.end();) {
+                            const std::string& kk = it->first;
+                            it = (kk.rfind("rp", 0) == 0 || kk.rfind("@rp", 0) == 0) ? ssaForwardBySym.erase(it) : std::next(it);
+                        }
                 };
                 eraseFwdWritten();
                 TVal cvT = emitValueT(s.cond);
                 const std::string c = truthyT(cvT, s.cond);
                 brIf(c, Lbody, Lexit);
                 block(Lbody);
-                // 回边事实只失效循环内被写格（写集外格跨轮不变、长度事实保留）；不可判形态整批清空见 helper
+                // 回边事实只失效循环内被写格（写集外格与调用写不到的局部格跨轮保留）；硬整批见 helper
                 clearLoopCarriedFacts(s.thenBegin, s.thenEnd);
                 LiteralSourceEmitter(*this).loopBodyEntry(litHead);  // 来源跟踪：体内入口装头 phi 条目、写集外条目保留（被写格回边处置见 loopHeadBegin）
                 emitStmtRange(s.thenBegin, s.thenEnd);
@@ -210,7 +217,7 @@ namespace rp::cli {
                 block(Lbody);
                 storeTo(varPtr, cur, true, -1, true);
                 clearLoopCarriedFacts(s.thenBegin, s.thenEnd);
-                litSourceState.byPtr.clear();  // 来源跟踪：循环体入口整表失效（同普通 while）
+                LiteralSourceEmitter(*this).clearLoopCarried(s.thenBegin, s.thenEnd);  // 来源跟踪：只失效体内被写格（迭代变量已由上方 storeTo 摘条目）；与普通 while 同纪律，禁整表失效
                 emitStmtRange(s.thenBegin, s.thenEnd);
                 {
                     const CellFacts snapSegBody = snapFacts();

@@ -461,6 +461,35 @@ namespace rp::cli {
                                 if (!initRec.count(dk.second)) initRec[dk.second] = r;
                             } else { this->st.curVal.erase(dk.second); noteErase(dk.second); noteWriteAny(dk.second, fid); }
                         };
+                        // Bind/Delete/Destructure 只写其指名目标格——按目标格定向失效（性能纪律：禁因一语句整批清空全部格的
+                        // 顺序值与直传准入；目标不可分辨（名字无顶层声明记录/解构目标解析不出）时才整批失效，来源=目标不可分辨）。
+                        const auto eraseNamedTargets = [&](const Stmt& st2) {
+                            std::set<std::string> keys;
+                            bool unresolvedT = false;
+                            if (st2.kind == StmtKind::DestructureStmt) {
+                                for (const int tn : st2.destructureNames) {
+                                    if (tn < 0 || tn >= (int)pf2.exprs.size()) { unresolvedT = true; continue; }
+                                    const auto dk = resolveName(pf2.exprs[(size_t)tn], fid);
+                                    if (dk.second.empty()) unresolvedT = true; else keys.insert(dk.second);
+                                }
+                                if (st2.destructureNames.empty()) unresolvedT = true;
+                            } else {
+                                const std::string& nm = st2.kind == StmtKind::DeleteStmt ? st2.deleteName : st2.bindName;
+                                if (nm.empty()) unresolvedT = true;
+                                for (const VarStmt& vs : pf2.variables) {
+                                    if (vs.name != nm || vs.lhsParts.size() != 1 || vs.enclosingFunc >= 0) continue;
+                                    const auto dk = dstOfVar(vs, fid);
+                                    if (!dk.second.empty()) keys.insert(dk.second);
+                                }
+                                if (keys.empty()) unresolvedT = true;
+                            }
+                            if (unresolvedT) {
+                                for (const auto& kv2 : this->st.curVal) { noteErase(kv2.first); noteEraseF(kv2.first); }
+                                this->st.curVal.clear();
+                                return;
+                            }
+                            for (const std::string& k : keys) { this->st.curVal.erase(k); noteErase(k); noteEraseF(k); }
+                        };
                         std::unordered_set<int> skipStmts;
                         for (const Ev& ev : evs) {
                             if (ev.kind == 2) { doVar(ev.idx); continue; }
@@ -489,6 +518,7 @@ namespace rp::cli {
                                         if (dk.first && !dk.second.empty()) { this->st.curVal.erase(dk.second); noteErase(dk.second); noteEraseF(dk.second); }
                                     }
                                     if (ss.expr >= 0) applyExpr(pf2, fid, ss.expr, defHere);
+                                    if (ss.kind == StmtKind::BindStmt || ss.kind == StmtKind::DeleteStmt || ss.kind == StmtKind::DestructureStmt) eraseNamedTargets(ss);
                                     skipStmts.insert(sj);
                                 }
                                 if (isWhile) {
@@ -502,11 +532,11 @@ namespace rp::cli {
                                 st.varIndex >= 0 && st.varIndex < (int)pf2.variables.size()) {
                                 doVar(st.varIndex);
                                 continue;
-                            }
                             if (st.kind == StmtKind::BindStmt || st.kind == StmtKind::DeleteStmt || st.kind == StmtKind::DestructureStmt) {
-                                for (const auto& kv2 : this->st.curVal) { noteErase(kv2.first); noteEraseF(kv2.first); }
-                                this->st.curVal.clear();
-                                continue;
+                            if (st.expr >= 0) applyExpr(pf2, fid, st.expr, true);
+                            eraseNamedTargets(st);
+                            continue;
+                            }
                             }
                             if (st.expr >= 0) applyExpr(pf2, fid, st.expr, true);
                         }
@@ -650,6 +680,10 @@ namespace rp::cli {
                 const auto markBadF = [&](const std::string& k) { if (!k.empty()) st.fwdBad.insert(k); };  // 直传专属排除（性能纪律：排除必须指名来源，顶层箭头写不算）
                 for (const Expr& e : pf2.exprs) {
                     if (e.dead) continue;  // 死表达式不污染常量格准入
+                    // 函数内对格的任何触碰（读亦然）一律标坏——不是保守回避，是零存储直传的正确性下界（指名来源）：
+                    // 直传格顶层写不落内存存储，函数体读点只能装载格内存；若该格被任一函数读过却仍准入直传，
+                    // 函数将读到未落格的旧值。放宽的前提是调用点物化机制（写点登记在调用前强制落格并擦除），
+                    // 该机制不存在前此行不可收窄；局部槽键另受 kindsConstAdmitForward 全局键限定不入准入域。
                     if (e.kind == ExprKind::Name && e.encFunc >= 0) { markBad(keyOf(e, fid)); markBadF(keyOf(e, fid)); }
                     if (e.kind == ExprKind::Assign && e.a >= 0 && e.a < (int)pf2.exprs.size()) {
                         const Expr& tgt = pf2.exprs[(size_t)e.a];

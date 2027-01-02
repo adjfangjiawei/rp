@@ -25,7 +25,7 @@ namespace rp::cli {
         // 字面量来源跟踪发射器（独立类，与 FlatPiecesEmitter/StrCompareEmitter 同构）：
         // - storeTyped 的 string 分支登记：源为编译期已知文本时取描述符池指针为来源；
         //   源为名字且源格有来源时传播同一条目；其余写入失效；
-        // - storeTo 无类型写入一律失效（保守兜底）；
+        // - storeTo 无类型写入只失效被写格条目（erasePtr 指名 ptr，来源=类型未知的写入点本身）；
         // - 分支/switch 汇合与循环回边、内联边界：同值保留、异值同长建 ptr phi、
         //   其余丢弃（纪律同 regTag 汇合）；循环体入口整表清空（回边携带值不可信）；
         // - 用户调用收尾（finishUserCall）整表清空：别名/输出形参可能改写实参格。

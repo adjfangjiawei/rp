@@ -801,7 +801,7 @@ namespace rp::cli {
             void writebackT(const Expr& e, const TVal& v);
             void clearLoopCarriedFacts(int begin, int end);
             // 循环写集扫描（clearLoopCarriedFacts 与 emitWhile 直传失效共用）：返回被写格 ptr 集，blanket=不可判形态（调用/解构/未知目标）
-            std::unordered_set<std::string> loopWrittenPtrs(int begin, int end, bool& blanket);
+            std::unordered_set<std::string> loopWrittenPtrs(int begin, int end, int& mode);  // mode: 0 精确写集 / 1 含调用（调用只可写全局格与实参格）/ 2 硬整批（目标不可分辨）
             TVal emitBinaryT(int idx, const Expr& e);
             TVal emitCompareT(int idx, const Expr& e);
             // 布尔表达式化简器（&&/||、!、布尔比较共用，实现在 CodegenEmit.cpp）：

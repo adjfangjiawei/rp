@@ -198,6 +198,19 @@ namespace rp::cli {
             const auto walkIdx = [&](int ei) {
                 if (ei >= 0) walkExpr(pf2, fid, ei, env, conditional, seen);
             };
+            // delete/bind 只写其指名格：按格 assignUnknown（局部格限定同函数命名域，全局格按格键去重），
+            // 禁因一语句让整个函数失去形态精化；目标不可分辨才退回整函数污点（来源=目标不可分辨）。
+            const auto assignNamedUnknown = [&](const std::string& nm) -> bool {
+                if (nm.empty()) return false;
+                bool any = false;
+                for (const VarStmt& vs : pf2.variables) {
+                    if (vs.name != nm || vs.lhsParts.size() != 1) continue;
+                    if (isLocalish(vs.binding) && vs.enclosingFunc != s.enclosingFunc) continue;
+                    const auto dk = dstOfVar(vs, fid);
+                    if (!dk.second.empty()) { assignUnknown(env, dk.second); any = true; }
+                }
+                return any;
+            };
             switch (s.kind) {
                 case StmtKind::IfStmt: {
                     walkIdx(s.cond);
@@ -259,11 +272,12 @@ namespace rp::cli {
                     break;
                 }
                 case StmtKind::DeleteStmt:
-                    taintedFuncs.insert(curTouch);
+                    walkIdx(s.expr);
+                    if (!assignNamedUnknown(s.deleteName)) taintedFuncs.insert(curTouch);
                     break;
                 case StmtKind::BindStmt:
                     walkIdx(s.expr);
-                    taintedFuncs.insert(curTouch);
+                    if (!assignNamedUnknown(s.bindName)) taintedFuncs.insert(curTouch);
                     break;
                 default:
                     walkIdx(s.expr);
