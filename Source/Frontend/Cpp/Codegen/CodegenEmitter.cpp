@@ -13,6 +13,14 @@ namespace rp::cli {
 
         void Emitter::block(const std::string& name) { curBlock = name; ir += name + ":\n"; }
 
+        bool Emitter::irReplaceFrom(const std::string& from, const std::string& to, size_t pos) {
+            if (pos > ir.size()) return false;
+            const size_t at = ir.find(from, pos);
+            if (at == std::string::npos) return false;
+            ir.replace(at, from.size(), to);
+            return true;
+        }
+
         void Emitter::br(const std::string& target) { line("br label %" + target); }
 
         void Emitter::brIf(const std::string& cond, const std::string& t, const std::string& f) {

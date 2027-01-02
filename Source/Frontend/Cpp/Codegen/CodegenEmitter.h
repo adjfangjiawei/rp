@@ -359,6 +359,8 @@ namespace rp::cli {
             LiteralSourceState litSourceState;  // 字面量来源跟踪（类见 LiteralSource.h，逻辑全在 LiteralSource.cpp）
             std::unordered_map<std::string, std::string> litPoolText;  // 池符号→文本注册表（litSymFor 登记，指针比较门禁）
             std::unordered_map<const ParsedFile*, std::unordered_set<std::string>> litEligByPf;  // 资格格集按文件缓存
+            std::unordered_set<std::string> litNoLazy;  // 循环体内强制物化集（头 phi 不可行格整环抑制惰性直写，环后恢复）
+            int litHeadPhiCtr = 0;                      // 头 phi 占位符编号（回边改写定位）
             std::unordered_map<std::string, TVal> ssaForwardBySym;  // 格符号 -> 当前 SSA 值（同函数直传域：写点登记、读点代入，须在 TVal 定义后）
             struct RegTagOption { int kind = 0; std::string text; };  // 寄存器 tag 选项：kind 0 none / 1 string 字面量文本 / 2 int 字面量文本 / 3 运行时 int-64（载荷 SSA 走 regPayloadBySym）；码 = 选项下标（≤2bit）
             std::unordered_set<std::string> regTagKeys;  // 寄存器 tag 变量键（零存储：值选项码直入寄存器，准入见 kindsConstCells 寄存器 tag 准入）
@@ -456,6 +458,7 @@ namespace rp::cli {
             std::string freshLabel();
             void line(const std::string& s);
             void block(const std::string& name);
+            bool irReplaceFrom(const std::string& from, const std::string& to, size_t pos);  // ir 子串替换（头 phi 回边占位符改写）
             void br(const std::string& target);
             void brIf(const std::string& cond, const std::string& t, const std::string& f);
             std::string slotAt(int slot) const;

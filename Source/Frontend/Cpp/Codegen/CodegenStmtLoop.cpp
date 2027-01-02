@@ -21,7 +21,9 @@ namespace rp::cli {
                         storeTo(slotAt(pf->variables[(size_t)iit->second].slot), noneVal());
                 }
             }
+            const LiteralSourceState litPreLoop = litSourceState;
             FlatPiecesEmitter(*this).prepareLoop(s);  // F: 进循环前物化（体内写定长栈预物化/三片读物化）；非 * 开头变量永远不能持有堆存储。
+            litSourceState = litPreLoop;  // prepare 已物化缓冲（逻辑内容不变）：来源条目恢复供头 phi 判定
             const bool isRange = s.rangeEnds.size() >= 2 && !s.rangeDirs.empty();
             if (!isRange) {
                 // P12 静态分析门（数值累加循环）：计数器字面量初值 + 每轮恰减 1 + 条件前置 >0 → 趟数编译期可算；
@@ -120,23 +122,27 @@ namespace rp::cli {
                 const CellFacts snapPre = snapFacts();
                 const LiteralSourceState litPreW = litSourceState;
                 const std::string Lhead = freshLabel(), Lbody = freshLabel(), Lexit = freshLabel();
+                const std::string Lpre = curBlock;  // 头 phi 首边前驱块（br(Lhead) 所在块）
+                const auto litNoLazySaved = litNoLazy;  // 头 phi 不可行格整环强制物化，环后恢复外层抑制集
                 br(Lhead);
                 block(Lhead);
-                LiteralSourceEmitter(*this).clearLoopCarried(s.thenBegin, s.thenEnd);  // 循环头：体内被写格条目回边不可信，条件读点退回缓冲
+                const LitLoopHead litHead = LiteralSourceEmitter(*this).loopHeadBegin(s.thenBegin, s.thenEnd, Lpre);
                 TVal cvT = emitValueT(s.cond);
                 const std::string c = truthyT(cvT, s.cond);
                 brIf(c, Lbody, Lexit);
                 block(Lbody);
                 // 回边事实只失效循环内被写格（写集外格跨轮不变、长度事实保留）；不可判形态整批清空见 helper
                 clearLoopCarriedFacts(s.thenBegin, s.thenEnd);
-                litSourceState.byPtr.clear();  // 来源跟踪：循环体入口整表失效（回边携带的登记不可信，体内赋值重新登记）
+                LiteralSourceEmitter(*this).loopBodyEntry(litHead);  // 来源跟踪：体内入口装头 phi 条目、写集外条目保留（被写格回边处置见 loopHeadBegin）
                 emitStmtRange(s.thenBegin, s.thenEnd);
                 const CellFacts snapBody = snapFacts();
+                LiteralSourceEmitter(*this).loopHeadFinish(litHead);  // 回边：头 phi 后边操作数改写为体内末条目
                 br(Lhead);
                 block(Lexit);
                 restoreFacts(mergeFacts(snapPre, snapBody));
                 LiteralSourceEmitter(*this).restoreDropChanged(litPreW);
                 FlatPiecesEmitter(*this).mergeLoopTop(true);
+                litNoLazy = litNoLazySaved;
                 return;
             }
             std::vector<std::string> ends;
@@ -219,7 +225,9 @@ namespace rp::cli {
             const int nc = (int)s.cases.size();
             const bool tailHere9 = stmtTailCtx;  // TCO: switch 在函数尾位时，非 fallthrough case 的尾句可转回边
             if (nc == 0) return;
+            const LiteralSourceState litPreSwitchSaved = litSourceState;
             FlatPiecesEmitter(*this).prepareSwitch(s);  // F: switch 前快照（case 体三片先物化）
+            litSourceState = litPreSwitchSaved;  // prepare 已物化缓冲（逻辑内容不变）：来源条目恢复供 mergeSwitch 汇合
             const FlatPiecesState fpPre = flatPiecesState;
             const LiteralSourceState litPreS = litSourceState;  // 来源跟踪：switch 前快照
             {   // typed switch(整型操作数寄存器直发): 操作数与各 case 字面量均为单类型 int-64 时,

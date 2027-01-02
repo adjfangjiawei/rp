@@ -141,23 +141,45 @@ namespace rp::cli {
         }
 
 
-        void LiteralSourceEmitter::clearLoopCarried(int begin, int end) {
-            auto& mp = em_.litSourceState.byPtr;
-            if (!em_.pf || begin < 0 || end <= begin) { mp.clear(); return; }
-            std::unordered_set<std::string> written;
-            bool blanket = false;
+        void LiteralSourceEmitter::scanLoopWritten(int begin, int end, std::unordered_set<std::string>& written, bool& blanket) {
+            written.clear();
+            blanket = false;
+            if (!em_.pf || begin < 0 || end <= begin) { blanket = true; return; }
             std::unordered_set<int> seen;
             std::vector<int> stack;
-            for (int si = begin; si < end && si < (int)em_.pf->stmts.size() && !blanket; ++si) {
+            for (int si = begin; si < end && si < (int)em_.pf->stmts.size(); ++si) {
                 const Stmt& st = em_.pf->stmts[(size_t)si];
-                if (st.kind == StmtKind::DestructureStmt) { blanket = true; break; }
+                if (st.kind == StmtKind::DestructureStmt || st.kind == StmtKind::BindStmt ||
+                    st.kind == StmtKind::DeleteStmt || st.kind == StmtKind::UniqueStmt) blanket = true;
+                if (st.kind == StmtKind::VarDeclStmt && st.varIndex >= 0 && st.varIndex < (int)em_.pf->variables.size()) {
+                    // 声明写（全局赋值语句即声明形态）：目标格计入写集，初值表达式入走查栈（目标格解析同资格扫描 walkVarDecl）
+                    const VarStmt& vs = em_.pf->variables[(size_t)st.varIndex];
+                    const bool isUnique = vs.unique || vs.heap;
+                    std::string tp;
+                    if (!vs.addrAliased) {
+                        if (vs.form == VarForm::ImportBind) blanket = true;
+                        else if (vs.form == VarForm::ExternDecl) { /* 不写 */ }
+                        else if (isLocalish(vs.binding)) tp = em_.ptrOfLocalish(vs.ownerFunc, vs.slot);
+                        else if (vs.binding == VarBinding::PrivateGlobal || vs.binding == VarBinding::BlockGlobal ||
+                                 vs.binding == VarBinding::TrueGlobal || vs.binding == VarBinding::LiteralGlobal) {
+                            const std::string nm = !vs.cellName.empty() ? vs.cellName : vs.name;
+                            tp = em_.cellOf(vs.binding, vs.cellScope, vs.cellFile, vs.cellBlock, nm, vs.enclosingFunc);
+                        } else blanket = true;
+                    }
+                    if (vs.valueKind == VarValueKind::Expr && vs.exprIndex >= 0) stack.push_back(vs.exprIndex);
+                    if (vs.addrTargetExpr >= 0) stack.push_back(vs.addrTargetExpr);
+                    if (vs.addrAliased || vs.form == VarForm::ExternDecl) { /* 别名绑定/外部声明不写目标格 */ }
+                    else if (isUnique || vs.addrBind) blanket = true;
+                    else if (!tp.empty()) written.insert(tp);
+                    else blanket = true;
+                }
                 if (st.expr >= 0) stack.push_back(st.expr);
                 if (st.cond >= 0) stack.push_back(st.cond);
-                while (!stack.empty() && !blanket) {
+                while (!stack.empty()) {
                     int ei = stack.back(); stack.pop_back();
                     if (ei < 0 || ei >= (int)em_.pf->exprs.size() || !seen.insert(ei).second) continue;
                     const Expr& e = em_.pf->exprs[(size_t)ei];
-                    if (e.kind == ExprKind::Call) { blanket = true; break; }
+                    if (e.kind == ExprKind::Call) blanket = true;  // 调用可能写全局：只标记不中断（写集须走完整体供抑制集/头 phi 判定）
                     auto noteTarget = [&](int tIdx) {
                         if (tIdx < 0 || tIdx >= (int)em_.pf->exprs.size()) { blanket = true; return; }
                         const Expr& tg = em_.pf->exprs[(size_t)tIdx];
@@ -174,8 +196,94 @@ namespace rp::cli {
                     for (int ai : e.args) stack.push_back(ai);
                 }
             }
+        }
+
+        void LiteralSourceEmitter::clearLoopCarried(int begin, int end) {
+            std::unordered_set<std::string> written;
+            bool blanket = false;
+            scanLoopWritten(begin, end, written, blanket);
+            auto& mp = em_.litSourceState.byPtr;
             if (blanket) { mp.clear(); return; }
             for (const auto& ptr : written) mp.erase(ptr);
+        }
+
+        LitLoopHead LiteralSourceEmitter::loopHeadBegin(int begin, int end, const std::string& blkPre) {
+            LitLoopHead hi;
+            std::unordered_set<std::string> written;
+            scanLoopWritten(begin, end, written, hi.blanket);
+            auto& mp = em_.litSourceState.byPtr;
+            if (hi.blanket) materializeEligible();  // 整清前先把资格条目物化到缓冲（条件/体内缓冲读点取新鲜值）
+            std::unordered_map<std::string, LiteralSourceState::Entry> preKeep;
+            for (const std::string& k : written) {
+                const auto it = mp.find(k);
+                if (it != mp.end()) preKeep.emplace(k, it->second);
+            }
+            if (hi.blanket) mp.clear();
+            for (const std::string& k : written) {
+                const bool isLocal = k.empty() || k[0] != '@';
+                const auto pit = preKeep.find(k);
+                const bool phiOk = pit != preKeep.end() && pit->second.len >= 0 && !pit->second.ptr.empty() &&
+                                   em_.litEligible(k) && (isLocal || !hi.blanket);
+                if (phiOk) {
+                    LitLoopHead::Phi ph;
+                    ph.key = k;
+                    ph.head = em_.fresh();
+                    ph.uid = em_.litHeadPhiCtr++;
+                    ph.irFrom = em_.ir.size();
+                    ph.pre = pit->second;
+                    em_.line(ph.head + " = phi ptr [ " + ph.pre.ptr + ", %" + blkPre + " ], [ @hpb" +
+                             std::to_string(ph.uid) + "@, %@hpblk" + std::to_string(ph.uid) + "@ ]");
+                    LiteralSourceState::Entry en;
+                    en.ptr = ph.head;
+                    en.len = ph.pre.len;
+                    en.syms = ph.pre.syms;
+                    mp[k] = en;  // 头前旧条目须被头 phi 条目覆盖（emplace 不覆盖已存在键）
+                    hi.phis.push_back(std::move(ph));
+                } else {
+                    mp.erase(k);
+                    if (em_.litEligible(k)) em_.litNoLazy.insert(k);  // 头 phi 不可行：整环强制物化（抑制集环后由 emitWhile 恢复）
+                }
+            }
+            return hi;
+        }
+
+        void LiteralSourceEmitter::loopBodyEntry(const LitLoopHead& hi) {
+            auto& mp = em_.litSourceState.byPtr;
+            if (hi.blanket) {
+                mp.clear();
+                for (const auto& ph : hi.phis) {  // blanket 时 phi 只含局部格（全局已退物化路径），整清后重装
+                    LiteralSourceState::Entry en;
+                    en.ptr = ph.head;
+                    en.len = ph.pre.len;
+                    en.syms = ph.pre.syms;
+                    mp[ph.key] = en;
+                }
+                return;
+            }
+            // 非 blanket：头装入的 phi 条目若在条件求值期被调用失效（全局格 finishUserCall 整清），不重装、退缓冲
+            for (const auto& ph : hi.phis) {
+                const auto it = mp.find(ph.key);
+                if (it != mp.end() && it->second.ptr != ph.head) mp.erase(it);
+            }
+        }
+
+        void LiteralSourceEmitter::loopHeadFinish(const LitLoopHead& hi) {
+            const std::string blkBack = em_.curBlock;  // 回边发射前所在块（头 phi 后边前驱）
+            auto& mp = em_.litSourceState.byPtr;
+            for (const auto& ph : hi.phis) {
+                std::string backVal;
+                const auto it = mp.find(ph.key);
+                if (it != mp.end() && it->second.len == ph.pre.len && !it->second.ptr.empty()) {
+                    backVal = it->second.ptr;
+                } else {  // 资格扫描保证不发生（体内末条目同长必在）：退格缓冲指针保 IR 合法
+                    const Emitter::CellInfo ci = em_.infoForPtr(ph.key);
+                    const long long nn = ci.inlineLen >= 0 ? ci.inlineLen + (ci.inlineTerm ? 1 : 0) : 0;
+                    backVal = em_.fresh();
+                    em_.line(backVal + " = getelementptr inbounds [" + std::to_string(nn) + " x i8], ptr " + ph.key + ", i64 0, i64 0");
+                }
+                (void)em_.irReplaceFrom("[ @hpb" + std::to_string(ph.uid) + "@, %@hpblk" + std::to_string(ph.uid) + "@ ]",
+                                        "[ " + backVal + ", %" + blkBack + " ]", ph.irFrom);
+            }
         }
 
         bool LiteralSourceEmitter::isEligible(const std::string& ptr) { return em_.litEligible(ptr); }
@@ -223,15 +331,18 @@ namespace rp::cli {
                 long long wlen = -1;  // 字面写长度
                 int depth = 0;        // 顶层直属语句=0
             };
-            struct LitWhileInfo { int thenLo = 1, thenHi = -1, condLo = 1, condHi = -1; };
-            struct LitIfInfo { int thenLo = 1, thenHi = -1, elseLo = 1, elseHi = -1; bool hasElse = false; };
+            struct LitWhileInfo { int thenLo = 1, thenHi = -1, condLo = 1, condHi = -1; int func = -1; bool isRange = false; };
+            struct LitIfInfo { int thenLo = 1, thenHi = -1, elseLo = 1, elseHi = -1; bool hasElse = false; int func = -1; int condLo = 1, condHi = -1; };
             struct LitSwInfo { int lo = 1, hi = -1; };
 
             // 文件级资格扫描：按格 ptr 收集全部出现（写/读/坏形态）与控制区间，再逐格判规则。
             // 规则（任一违反即不合格——跳物化只对合格格生效，其余格走现状全物化）：
             // 全部写为同长字面量整体写；访问函数至多一个（顶层计 -1）；每函数首现为顶层直属字面写；
-            // if 内写须双支齐写（单支写汇合会丢条目）；switch 内禁写；写格循环内读只许体内首写后、
-            // 条件禁读、嵌套禁写；非写循环体内禁读（回边不清的条目体内读点不存在，条目被体内入口整清）。
+            // if 内写须双支齐写（单支写须条目确定到达 if 汇合点，见 entryGuaranteed）；switch 内禁写；
+            // 函数内写过的格在他处禁读（被调方惰性写后调用方条目整清、缓冲陈旧；反向调用前物化保护）；
+            // 写格循环：条件读与体内写前读须条目确定到达环头（头 phi 供数 / 不可行时抑制物化退缓冲），
+            // 否则体内读只许首写后、条件禁读；嵌套禁写；非写循环体内读须条目确定到达。环后读禁
+            // （出口丢弃条目后缓冲可陈旧）。range-for 走旧整清路径、不享确定到达放行。
             struct LitScan {
                 Emitter& em;
                 int seq = 0;
@@ -240,6 +351,7 @@ namespace rp::cli {
                 std::vector<LitWhileInfo> whiles;
                 std::vector<LitIfInfo> ifs;
                 std::vector<LitSwInfo> sws;
+                std::vector<int> callSeqs;  // 调用表达式序点（条目确定到达的杀手判定；len() 除外）
 
                 std::string ptrOf(const Expr& e) {
                     std::string p = em.addrOfName(e);
@@ -251,6 +363,28 @@ namespace rp::cli {
                     LitOcc o;
                     o.seq = seq++; o.func = func; o.form = form; o.wlen = wlen; o.depth = depth;
                     occ[ptr].push_back(o);
+                }
+
+                // 条目确定到达证明：同函数深度 0 字面写在 pos 前存在、且其后到 pos 前无杀手——
+                // 全局格的调用（finishUserCall 整清；局部格调用保留）与写该格的先行循环（出口 restoreDropChanged 丢弃）。
+                // 祖先循环 thenHi > pos 不算杀手。命中则头前/汇合点条目必在（mergeIf/mergeSwitch 对合格格保条目）。
+                bool entryGuaranteed(const std::string& ptr, int func, int pos) {
+                    const auto oit = occ.find(ptr);
+                    if (oit == occ.end()) return false;
+                    int best = -1;
+                    for (const LitOcc& o : oit->second)
+                        if (o.form == 0 && o.depth == 0 && o.func == func && o.seq < pos && o.seq > best) best = o.seq;
+                    if (best < 0) return false;
+                    if (!ptr.empty() && ptr[0] == '@')
+                        for (int cs : callSeqs) if (cs > best && cs < pos) return false;
+                    for (const LitWhileInfo& w : whiles)
+                        if (w.isRange && pos >= w.thenLo && pos <= w.thenHi) return false;  // range 体入口整清条目，确定到达不跨界
+                    for (const LitWhileInfo& w : whiles) {
+                        if (w.thenHi <= best || w.thenHi >= pos) continue;
+                        for (const LitOcc& o : oit->second)
+                            if (o.form == 0 && o.seq > best && o.seq >= w.thenLo && o.seq <= w.thenHi) return false;
+                    }
+                    return true;
                 }
 
                 // ctx: 0=Other 1=CompareOperand 2=LenArg 3=CopyRead 4=ReturnRead（仅 direct 子节点合格）
@@ -276,6 +410,7 @@ namespace rp::cli {
                                 walkExpr(e.args[0], func, depth, 2, true);
                                 return;
                             }
+                            callSeqs.push_back(seq++);
                             for (int ai : e.args) walkExpr(ai, func, depth, 0, false);
                             return;
                         }
@@ -381,8 +516,11 @@ namespace rp::cli {
                         case StmtKind::IfStmt: {
                             LitIfInfo ii;
                             ii.hasElse = st.elseBegin >= 0;
+                            ii.func = func;
                             if (st.initBegin >= 0) walkStmtList(st.initBegin, st.initEnd, depth + 1);
+                            ii.condLo = seq;
                             if (st.cond >= 0) walkExpr(st.cond, func, depth, 0, false);
+                            ii.condHi = seq - 1;
                             ii.thenLo = seq;
                             if (st.thenBegin >= 0) walkStmtList(st.thenBegin, st.thenEnd, depth + 1);
                             ii.thenHi = seq - 1;
@@ -394,6 +532,8 @@ namespace rp::cli {
                         }
                         case StmtKind::WhileStmt: {
                             LitWhileInfo wi;
+                            wi.func = func;
+                            wi.isRange = st.rangeEnds.size() >= 2 && !st.rangeDirs.empty();
                             if (st.initBegin >= 0) walkStmtList(st.initBegin, st.initEnd, depth + 1);
                             wi.condLo = seq;
                             if (st.cond >= 0) walkExpr(st.cond, func, depth, 0, false);
@@ -506,6 +646,15 @@ namespace rp::cli {
                 int nonTop = 0;
                 for (int f : funcs) if (f >= 0) ++nonTop;
                 if (nonTop > 1) continue;
+                {   // 函数内写 → 他处（顶层/别的函数）禁合格读点：被调方惰性直写不落缓冲，调用方条目被整清后读缓冲必陈旧
+                    int writeFunc = -2;
+                    for (const LitOcc& o : v) if (o.form == 0 && o.func >= 0) writeFunc = o.func;
+                    if (writeFunc >= 0) {
+                        for (const LitOcc& o : v)
+                            if (o.form == 1 && o.func != writeFunc) { ok = false; break; }
+                        if (!ok) continue;
+                    }
+                }
                 for (int f : funcs) {
                     const LitOcc* first = nullptr;
                     for (const LitOcc& o : v) if (o.func == f && (!first || o.seq < first->seq)) first = &o;
@@ -519,7 +668,14 @@ namespace rp::cli {
                         if (o.seq >= ii.thenLo && o.seq <= ii.thenHi) wThen = true;
                         if (ii.hasElse && o.seq >= ii.elseLo && o.seq <= ii.elseHi) wElse = true;
                     }
-                    if (wThen && !wElse) { ok = false; break; }
+                    if (wThen && !wElse) {
+                        // 单支写放行：条目确定到达 then 入口（汇合时 mergeIf 以头前条目为 else 侧建 phi）；
+                        // 全局格另须条件无调用（条件调用在 then 前整清全局条目、汇合侧条目缺位）
+                        bool condCall = false;
+                        for (int cs : sc.callSeqs)
+                            if (cs >= ii.condLo && cs <= ii.condHi) { condCall = true; break; }
+                        if (!sc.entryGuaranteed(ptr, ii.func, ii.thenLo) || (!ptr.empty() && ptr[0] == '@' && condCall)) { ok = false; break; }
+                    }
                 }
                 if (!ok) continue;
                 for (const LitSwInfo& sw : sc.sws) {
@@ -530,8 +686,9 @@ namespace rp::cli {
                 if (!ok) continue;
                 for (size_t wi2 = 0; wi2 < sc.whiles.size() && ok; ++wi2) {
                     const LitWhileInfo& w = sc.whiles[wi2];
+                    const bool g = !w.isRange && sc.entryGuaranteed(ptr, w.func, w.condLo);  // 条目确定到达环头
                     for (const LitOcc& o : v)
-                        if (o.seq >= w.condLo && o.seq <= w.condHi) { ok = false; break; }
+                        if (!g && o.seq >= w.condLo && o.seq <= w.condHi) { ok = false; break; }
                     if (!ok) break;
                     bool writeK = false;
                     for (const LitOcc& o : v)
@@ -548,11 +705,12 @@ namespace rp::cli {
                         const LitOcc* firstIn = nullptr;
                         for (const LitOcc& o : v) {
                             const bool inThen = o.seq >= w.thenLo && o.seq <= w.thenHi;
-                            if (!inThen && o.form == 1) { ok = false; break; }
+                            const bool inCondG = g && o.seq >= w.condLo && o.seq <= w.condHi;  // 条件读已由 g 门放行，不算环外读
+                            if (!inThen && !inCondG && o.form == 1) { ok = false; break; }
                             if (inThen && (!firstIn || o.seq < firstIn->seq)) firstIn = &o;
                         }
-                        if (!ok || !firstIn || firstIn->form != 0) ok = false;
-                    } else {
+                        if (!ok || (!g && (!firstIn || firstIn->form != 0))) ok = false;
+                    } else if (!g) {
                         for (const LitOcc& o : v)
                             if (o.form == 1 && o.seq >= w.thenLo && o.seq <= w.thenHi) { ok = false; break; }
                     }

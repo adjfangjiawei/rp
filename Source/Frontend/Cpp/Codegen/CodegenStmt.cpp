@@ -410,8 +410,8 @@ namespace rp::cli {
             if (!ptr.empty() && ptr[0] == '@') {
                 computeKinds();
                 const std::string skey = stripCopySuffix(ptr.substr(1));
-                if (storeVarInitSsaForward(st, vi, skey)) return;
-                if (storeVarInitRegTag(st, vi, skey)) return;
+                if (storeVarInitSsaForward(st, vi, skey)) { litSourceState.byPtr.erase(ptr); return; }  // SSA 直传不落格缓冲：旧来源条目失效（读点走直传表）
+                if (storeVarInitRegTag(st, vi, skey)) { litSourceState.byPtr.erase(ptr); return; }  // 寄存器 tag 初值不写格缓冲：同上
             }
             if (storeVarInitAddrBind(st, ptr)) return;
             {

@@ -966,7 +966,6 @@ namespace rp::cli {
         }
 
         bool FlatPiecesEmitter::snapshotAliasEntry(const VarStmt& st) {
-            LiteralSourceEmitter(em_).materializeEligible(); em_.litSourceState.byPtr.clear();  // 别名快照改写跟踪：来源失效（保守）
             if (!em_.pf || st.valueKind != VarValueKind::Ref || st.valueParts.size() != 1) return false;
             const std::string& srcName = st.valueParts[0];
             FlatEntry* src = nullptr;
@@ -985,6 +984,7 @@ namespace rp::cli {
                 if (src && !tgtKey.empty()) break;
             }
             if (!src || tgtKey.empty()) return false;
+            LiteralSourceEmitter(em_).materializeEligible(); em_.litSourceState.byPtr.clear();  // 别名快照改写跟踪：来源失效（保守，仅真正快照时）
             if (src->kind == FlatEntry::Kind::Pieces) {
                 em_.flatPiecesState.byCell[tgtKey] = *src;  // 三片深拷贝（文本/补丁按值）；补丁字节 SSA 同片沿用
                 return true;

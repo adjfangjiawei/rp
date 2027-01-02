@@ -341,7 +341,7 @@ namespace rp::cli {
             if (info.inlineTerm) termGone("termadd:store-storeInlineText");  // 补零覆盖 \0 槽
             // 资格格惰性直写：内容只经比较/len/拷贝读点观察（LiteralSource 文件级扫描判定），写点不物化到缓冲，
             // 读点描述符直取池指针；缓冲在条目存续期可陈旧，失效点由资格规则逐项排除。其余格现状全物化不变。
-            const bool lazySkip = info.kind == CellKind::Str && !text.empty() && litEligible(ptr);
+            const bool lazySkip = info.kind == CellKind::Str && !text.empty() && litEligible(ptr) && !litNoLazy.count(ptr);
             std::string poolGp;
             if (lazySkip) {
                 const std::string sym = litSymFor(fileId, 't', litGlobalCtr++, text, false);

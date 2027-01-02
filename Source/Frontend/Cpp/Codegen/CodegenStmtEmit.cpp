@@ -110,7 +110,9 @@ namespace rp::cli {
         }
 
         void Emitter::emitIf(const Stmt& s) {
+            const LiteralSourceState litPreBranch = litSourceState;
             FlatPiecesEmitter(*this).prepareBranch(s);  // F: 分支体内写在入口预物化
+            litSourceState = litPreBranch;  // prepare 已物化缓冲（逻辑内容不变）：来源条目恢复供 mergeIf 汇合
             copyInShadows(s);
             emitStmtRange(s.initBegin, s.initEnd);
             std::string c = "true";
