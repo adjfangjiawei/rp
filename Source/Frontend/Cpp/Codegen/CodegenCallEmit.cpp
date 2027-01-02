@@ -322,6 +322,20 @@ namespace rp::cli {
                     const long long kMix = (long long)((unsigned long long)(-7046029288634856825LL) + (unsigned long long)(-6884282663029611473LL));
                     line(sd + " = add i64 " + baseS + ", " + std::to_string(kMix));  // 0x9E3779B97F4A7C15+0xA0761D6478BD642F（无 nsw：全域加法防毒化）
                     sdMerged = true;
+                } else if (rngThread) {
+                    // 线程化（scanRngThread：全部位点顶层直线恰各一次）：状态 SSA 接力——首位点 rdtsc 播种，
+                    // 其后位点复用上一位点的状态寄存器（同一步常数、同状态语义），无 load/store、无重复 rdtsc，
+                    // @.rp.rng 无发射点引用（随按需裁剪消失）
+                    if (rngThreadState.empty()) {
+                        const std::string baseS = fresh();
+                        line(baseS + " = call i64 @llvm.readcyclecounter()");
+                        sd = fresh();
+                        line(sd + " = add i64 " + baseS + ", -7046029288634856825");  // splitmix 步常数（同状态语义）
+                    } else {
+                        sd = fresh();
+                        line(sd + " = add i64 " + rngThreadState + ", -7046029288634856825");
+                    }
+                    rngThreadState = sd;
                 } else {
                     const std::string oldS = fresh();
                     line(oldS + " = load i64, ptr @.rp.rng, align 8");

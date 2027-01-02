@@ -303,7 +303,7 @@ namespace rp::cli {
                         if (dec.empty()) {
                             const auto fit = ssaForwardBySym.find(stripCopySuffix(ptr.substr(1)));
                             if (fit != ssaForwardBySym.end() && fit->second.ty == "i64" &&
-                                fit->second.modBound >= 1 && fit->second.modBound <= 100000) {
+                                fit->second.modBound >= 1 && fit->second.modBound <= 100000000) {
                                 // 运行期小整数直打：值已界归约 <10000，两/四位数拆分一次送货（零通用 SWAR 长链）
                                 const std::string LdoneS = freshLabel();
                                 emitDecimalSmall(fit->second.v, "i64", fit->second.modBound, LdoneS, true);
@@ -471,7 +471,7 @@ namespace rp::cli {
                         (fwdIt->second.ty == "i32" || fwdIt->second.ty == "i64") && !fwdIt->second.v.empty();
                     const bool cellInt = iit != cellInfoBySym.end() &&
                         (iit->second.kind == CellKind::I32 || iit->second.kind == CellKind::I64);
-                    if (fwdNativeInt && fwdIt->second.modBound >= 1 && fwdIt->second.modBound <= 100000) {
+                    if (fwdNativeInt && fwdIt->second.modBound >= 1 && fwdIt->second.modBound <= 100000000) {
                         const std::string LdoneP2 = freshLabel();
                         emitDecimalSmall(fwdIt->second.v, fwdIt->second.ty, fwdIt->second.modBound, LdoneP2, true);  // 界归约小整数直打
                         block(LdoneP2);
@@ -487,7 +487,7 @@ namespace rp::cli {
                     // 非格名/非常量名: 表达式原生 SSA 值直打 (运算/调用/random 等), 类型编译期定死 int-64
                     TVal tvv = emitValueT(s.expr);
                     if ((tvv.ty == "i32" || tvv.ty == "i64") && !tvv.v.empty() &&
-                        tvv.modBound >= 1 && tvv.modBound <= 100000) {
+                        tvv.modBound >= 1 && tvv.modBound <= 100000000) {
                         const std::string LdoneP3 = freshLabel();
                         emitDecimalSmall(tvv.v, tvv.ty, tvv.modBound, LdoneP3, true);  // 界归约小整数直打（random/取模结果）
                         block(LdoneP3);
@@ -527,7 +527,7 @@ namespace rp::cli {
                 if (re.kind == ExprKind::Call && !re.parts.empty() && re.parts.back() == "random" &&
                     re.args.size() == 1 && re.args[0] >= 0 && re.args[0] < (int)pf->exprs.size()) {
                     long long bv = 0;
-                    if (constIntOf(re.args[0], bv) && bv >= 1 && bv <= 100000) return {0, bv, ""};
+                    if (constIntOf(re.args[0], bv) && bv >= 1 && bv <= 100000000) return {0, bv, ""};
                     return bad;
                 }
                 if (re.kind == ExprKind::Name) {
@@ -661,7 +661,7 @@ namespace rp::cli {
                         if (ov.kind == 3) break;
                         if (ov.kind == 0) {
                             if (parseTypeName(singleTypeOf(s.expr)).kind != TKind::Int) break;
-                            add = (ov.bound <= 100 ? 2 : (ov.bound <= 10000 ? 4 : 5)) + 1;
+                            add = (ov.bound <= 100 ? 2 : (ov.bound <= 10000 ? 4 : (ov.bound <= 100000 ? 5 : 8))) + 1;
                         } else if (ov.kind == 1) {
                             if (singleTypeOf(s.expr) != "string") break;
                             isText = true;
@@ -677,8 +677,8 @@ namespace rp::cli {
                         const TVal& fv = fit->second;
                         if (parseTypeName(singleTypeOf(s.expr)).kind == TKind::Int &&
                             (fv.ty == "i32" || fv.ty == "i64") && !fv.v.empty() &&
-                            fv.modBound >= 1 && fv.modBound <= 100000) {
-                            add = (fv.modBound <= 100 ? 2 : (fv.modBound <= 10000 ? 4 : 5)) + 1;
+                            fv.modBound >= 1 && fv.modBound <= 100000000) {
+                            add = (fv.modBound <= 100 ? 2 : (fv.modBound <= 10000 ? 4 : (fv.modBound <= 100000 ? 5 : 8))) + 1;
                         } else if (singleTypeOf(s.expr) == "string" && fv.ty == "%rp.Str" &&
                                    fv.litTextKnown && fv.lenVal == std::to_string(fv.litText.size())) {
                             isText = true;
@@ -691,8 +691,8 @@ namespace rp::cli {
                     const Expr& ae = pf->exprs[(size_t)pe.args[0]];
                     long long bv = 0;
                     if (ae.kind != ExprKind::Literal || ae.basicKind != BasicKind::Int ||
-                        !constIntOf(pe.args[0], bv) || bv < 1 || bv > 100000) break;
-                    add = (bv <= 100 ? 2 : (bv <= 10000 ? 4 : 5)) + 1;
+                        !constIntOf(pe.args[0], bv) || bv < 1 || bv > 100000000) break;
+                    add = (bv <= 100 ? 2 : (bv <= 10000 ? 4 : (bv <= 100000 ? 5 : 8))) + 1;
                 } else break;
                 worst += add;
                 if (worst > 65536) break;
@@ -713,6 +713,10 @@ namespace rp::cli {
                 bool isText = false;
                 std::string bytes;                    // 静态文本（含尾换行）
                 std::string word, lenNum, storeTy;    // 小整数 payload（computeSmallDecimal 产出）
+                long long worstDigits = 0;              // 界内最坏位数（容量核算；storeTy=i64 兼五/八位数须由此区分）
+            };
+            const auto digitsOfBound = [](long long b) -> long long {
+                return b <= 100 ? 2 : (b <= 10000 ? 4 : (b <= 100000 ? 5 : 8));
             };
             std::vector<FusionItem> items;
             long long staticLen = 0;
@@ -814,9 +818,10 @@ namespace rp::cli {
                     const auto fit = ssaForwardBySym.find(key);
                     if (fit != ssaForwardBySym.end()) {
                         const TVal& fv = fit->second;
-                        if ((fv.ty == "i32" || fv.ty == "i64") && fv.modBound >= 1 && fv.modBound <= 100000 &&
+                        if ((fv.ty == "i32" || fv.ty == "i64") && fv.modBound >= 1 && fv.modBound <= 100000000 &&
                             parseTypeName(singleTypeOf(s.expr)).kind == TKind::Int) {
                             computeSmallDecimal(fv.v, fv.ty, fv.modBound, it.word, it.lenNum, it.storeTy);
+                        it.worstDigits = digitsOfBound(fv.modBound);
                             classified = true;
                         } else if (fv.litTextKnown && fv.lenVal == std::to_string(fv.litText.size())) {
                             it.isText = true;
@@ -840,6 +845,7 @@ namespace rp::cli {
                 } else {  // random 字面量界直调：求值取界事实（与 emitPrintSingleInt 表达式路同口径）
                     TVal tv = emitValueT(s.expr);
                     computeSmallDecimal(tv.v, tv.ty, tv.modBound, it.word, it.lenNum, it.storeTy);
+                    it.worstDigits = digitsOfBound(tv.modBound);
                 }
                 if (it.isText) staticLen += (long long)it.bytes.size();
                 items.push_back(it);
@@ -862,7 +868,7 @@ namespace rp::cli {
                 if (outStackCap > 0 && entryStaticVal == 0 && curEnc < 0 && outPending.empty() && outPendingUnknown.empty()) {
                     long long worstLen = 0;
                     for (const auto& it : items)
-                        worstLen += it.isText ? (long long)it.bytes.size() : ((it.storeTy == "i16" ? 2 : (it.storeTy == "i32" ? 4 : 5)) + 1);
+                        worstLen += it.isText ? (long long)it.bytes.size() : (it.worstDigits + 1);
                     if (worstLen <= outStackCap) {
                         long long cap = (worstLen + 9 + 15) / 16 * 16;  // +9：最坏块尾后仍留 i128 过冲余量（9..15B 块至多越 7B，+8 总余量）
                         if (cap < 16) cap = 16;
@@ -952,7 +958,7 @@ namespace rp::cli {
                     line(one + " = add nsw i64 " + it.lenNum + ", 1");
                     line("store i8 10, ptr " + gepAtF(addPos(pos, it.lenNum)));
                     pos = addPos(pos, one);
-                    worstSoFar += (it.storeTy == "i16" ? 2 : (it.storeTy == "i32" ? 4 : 5)) + 1;
+                    worstSoFar += it.worstDigits + 1;
                 }
             }
             if (useStack) {

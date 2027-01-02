@@ -103,6 +103,7 @@ namespace rp::cli {
             em.repTotalRegByExpr.clear();
             em.repCtrSlot.clear();
             em.flatPiecesState = FlatPiecesState();  // F: 函数体发射入口清空跟踪（SSA 不跨体沿用）
+            em.rngThreadState.clear();  // rng 线程化状态不跨函数沿用
             em.litSourceState = LiteralSourceState();
             if (!em.outPending.empty() || !em.outPendingUnknown.empty()) em.flushOutPending();  // 安全网（重置前）：上函数收尾应已落位（各 ret 路径的 line() 均先落位）
             em.outPendingStart = 0;
@@ -804,7 +805,7 @@ namespace rp::cli {
     // 文件顶层直线段（enclosingFunc<0、嵌套深度 0、非 while 条件/范围端点、非死分支、经变量初值直发亦可）时
     // 返回 true——该调用恰执行一次，本模块 .rp.rng 播种后无任何后续读者，可整体消除（CodegenCallEmit random 分支）。
     // 调用点总数按表达式池全量计（函数体/死代码内同样计入，保守拒绝）；深度按语句跨度递归归属。
-    inline bool scanRngOnce(const rp::modules::ParsedFile& pf) {
+    inline int scanRngSiteDepths(const rp::modules::ParsedFile& pf, std::vector<int>& depths) {
         const int INF = 1 << 28;
         std::vector<int> stmtDepth(pf.stmts.size(), INF);
         const std::function<void(int, int, int)> walkStmts = [&](int b, int e, int depth) {
@@ -853,16 +854,34 @@ namespace rp::cli {
             if (v.exprIndex < 0 || exprDepth.count(v.exprIndex)) continue;
             walkExpr(v.exprIndex, v.enclosingFunc < 0 ? 0 : INF);
         }
-        int sites = 0, siteDepth = INF;
+        depths.clear();
+        int sites = 0;
         for (size_t ei = 0; ei < pf.exprs.size(); ++ei) {
             const Expr& e = pf.exprs[ei];
             if (e.kind == ExprKind::Call && !e.parts.empty() && e.parts.back() == "random") {
                 ++sites;
                 const auto it = exprDepth.find((int)ei);
-                siteDepth = (it == exprDepth.end()) ? INF : it->second;
+                depths.push_back((it == exprDepth.end()) ? INF : it->second);
             }
         }
-        return sites == 1 && siteDepth == 0;
+        return sites;
+    }
+
+    // 无状态播种准入：全文件唯一位点且恰执行一次（深度 0；语义见 scanRngSiteDepths 头注释）
+    inline bool scanRngOnce(const rp::modules::ParsedFile& pf) {
+        std::vector<int> d;
+        return scanRngSiteDepths(pf, d) == 1 && !d.empty() && d[0] == 0;
+    }
+
+    // 线程化准入：至少一个位点且全部位点顶层直线恰各执行一次（深度全 0）——状态可 SSA 接力贯穿
+    // 顶层事件序（CodegenCallEmit random 分支 rngThread），@.rp.rng 无发射点引用；
+    // 任一位点在函数体/循环/条件嵌套内即整体回退有状态路径。
+    inline bool scanRngThread(const rp::modules::ParsedFile& pf) {
+        std::vector<int> d;
+        if (scanRngSiteDepths(pf, d) < 1) return false;
+        for (int x : d)
+            if (x != 0) return false;
+        return true;
     }
 
     }  // namespace detail
@@ -894,6 +913,7 @@ namespace rp::cli {
         em.fileId = pf.fileId;
         em.outTopEntry = isEntry && forExecutable && pf.directDeps.empty();
         em.rngOnce = scanRngOnce(pf);
+        em.rngThread = scanRngThread(pf);
         {   // 直写内联 syscall 门控：必须跟后端真实代码生成三元组（RP_TARGET 环境/宿主默认）——
             // --target 选项当前只进对象键、不改后端三元组（M6），若按 options.target 门控，
             // 在非 x86_64 宿主上误选 x86 约束会让 llc 直接拒绝整模块。前门控同 Pipeline 解析口径。

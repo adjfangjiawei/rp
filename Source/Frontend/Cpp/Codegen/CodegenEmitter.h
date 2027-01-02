@@ -258,6 +258,8 @@ namespace rp::cli {
             bool outSyscallInline = false;      // 直写走内联 syscall（x86_64-linux 门控，Codegen.cpp 按后端三元组置位）；否则回退 libc @write
             bool outTopEntry = false;         // 本模块为可执行入口模块（rpInit 起点光标=0 的前提）
             bool rngOnce = false;             // 本文件唯一 random 调用点且顶层直线恰执行一次（scanRngOnce 判定）：种子无状态直取
+            bool rngThread = false;           // 全部 random 位点顶层直线各恰一次（scanRngThread 判定）：状态 SSA 接力，无全局访存
+            std::string rngThreadState;       // 线程化状态接力 SSA（最近位点的状态值；beginFunc 清空）
             std::string outTailPos;           // 顶层静态融合段收尾游标表达式（入口光标 0 时记录；其后任何发射行经 line() 即失效，尾刷改整段直写）
             std::string outTailStoreLine;     // outTailPos 对应的 @.rp.outcur 写回行原文（尾直写时删除）
             long long outStackCap = 0;        // 栈缓冲候选上限（顶层钩子覆盖证明后置位，融合内复核后由钩子清零）
