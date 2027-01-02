@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "KindsEmitter.h"
 #include "LiteralEmitter.h"
 #include "ValueEmitter.h"
 #include "CallEmitter.h"
@@ -162,7 +163,7 @@ namespace rp::cli {
                     }
                     const std::string x = em_.fresh();
                     em_.line(x + " = fneg " + at.ty + " " + at.v);
-                    return makeNativeT(rinfo, castFloatTo(x, at.ty, em_.tyForInfo(rinfo)));
+                    return makeNativeT(rinfo, castFloatTo(x, at.ty, KindsEmitter(em_).tyForInfo(rinfo)));
                 }
                 return em_.dynGone<TVal>("makeDynT");
             }
@@ -217,7 +218,7 @@ namespace rp::cli {
                     const std::string ptr0 = addrOfName(tgt0);
                     bool tgt0Const = false;
                     if (!ptr0.empty() && ptr0[0] == '@') {
-                        em_.computeKinds();
+                        KindsEmitter(em_).computeKinds();
                         tgt0Const = em_.constCellBySym.count(em_.stripCopySuffix(ptr0.substr(1))) > 0 ||
                                       em_.ssaForwardKeys.count(em_.stripCopySuffix(ptr0.substr(1))) > 0;
                     }
@@ -237,7 +238,7 @@ namespace rp::cli {
                 if (tgt.kind == ExprKind::Name || tgt.kind == ExprKind::DotIndex) {
                     const std::string ptr = addrOfName(tgt);
                     if (!ptr.empty() && ptr[0] == '@') {
-                        em_.computeKinds();
+                        KindsEmitter(em_).computeKinds();
                         const std::string skey = em_.stripCopySuffix(ptr.substr(1));
                         if (em_.constCellBySym.count(skey)) return v;  // 编译期常量格零存储：赋值不落格（RHS 已发射求值）
                         if (em_.ssaForwardKeys.count(skey)) {

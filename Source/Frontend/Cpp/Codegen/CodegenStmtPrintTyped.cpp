@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "KindsEmitter.h"
 #include "OutEmitter.h"
 #include "LiteralEmitter.h"
 #include "ValueEmitter.h"
@@ -80,7 +81,7 @@ namespace rp::cli {
                 if (e.kind == ExprKind::Name) {
                     const std::string ptr = ValueEmitter(em).addrOfName(e);
                     if (!ptr.empty() && ptr[0] == '@') {
-                        em.computeKinds();
+                        KindsEmitter(em).computeKinds();
                         const auto it = em.constCellBySym.find(Emitter::stripCopySuffix(ptr.substr(1)));
                         if (it != em.constCellBySym.end()) {
                             const Emitter::ConstCellVal& c = it->second;
@@ -260,7 +261,7 @@ namespace rp::cli {
             if (s.expr >= 0 && em_.pf->exprs[(size_t)s.expr].kind == ExprKind::Name) {
                 TVal ovp9;
                 if (!em_.inlineParamOf(em_.pf->exprs[(size_t)s.expr], ovp9)) {
-                em_.computeKinds();
+                KindsEmitter(em_).computeKinds();
                 const std::string sptr = ValueEmitter(em_).addrOfName(em_.pf->exprs[(size_t)s.expr]);
                 unionCellPrint = !sptr.empty() && StoreEmitter(em_).infoForPtr(sptr).kind == CellKind::UnionCompact;
                 if (unionCellPrint && !sptr.empty() && sptr[0] == '@') {
@@ -302,7 +303,7 @@ namespace rp::cli {
                 else if (pe.kind == ExprKind::Name) {
                     const std::string ptr = ValueEmitter(em_).addrOfName(pe);
                     if (!ptr.empty() && ptr[0] == '@') {
-                        em_.computeKinds();
+                        KindsEmitter(em_).computeKinds();
                         const auto cit = em_.constCellBySym.find(em_.stripCopySuffix(ptr.substr(1)));
                         if (cit != em_.constCellBySym.end() && cit->second.bk == BasicKind::Int) dec = cit->second.intText;
                         if (dec.empty()) {
@@ -334,7 +335,7 @@ namespace rp::cli {
                 if (pe3.kind == ExprKind::Name) {
                     const std::string tptr = ValueEmitter(em_).addrOfName(pe3);
                     if (!tptr.empty() && tptr[0] == '@') {
-                        em_.computeKinds();
+                        KindsEmitter(em_).computeKinds();
                         const std::string tkey = em_.stripCopySuffix(tptr.substr(1));
                         const auto toit = em_.regTagOptions.find(tkey);
                         if (toit != em_.regTagOptions.end() && em_.regTagBySym.count(tkey)) {
@@ -393,7 +394,7 @@ namespace rp::cli {
                 if (pe2.kind == ExprKind::Name) {
                     const std::string uptr = ValueEmitter(em_).addrOfName(pe2);
                     if (!uptr.empty() && uptr[0] == '@') {
-                        em_.computeKinds();
+                        KindsEmitter(em_).computeKinds();
                         const std::string ukey = em_.stripCopySuffix(uptr.substr(1));
                         const auto uit = em_.cellInfoBySym.find(ukey);
                         if (uit != em_.cellInfoBySym.end() && uit->second.kind == CellKind::UnionCompact &&
@@ -468,7 +469,7 @@ namespace rp::cli {
                 std::string iv, ivTy;
                 if (pie.kind == ExprKind::Name) {
                     const std::string iptr = ValueEmitter(em_).addrOfName(pie);
-                    em_.computeKinds();
+                    KindsEmitter(em_).computeKinds();
                     const auto iit = (!iptr.empty() && iptr[0] == '@')
                         ? em_.cellInfoBySym.find(em_.stripCopySuffix(iptr.substr(1))) : em_.cellInfoBySym.end();
                     const std::string ikey = iptr.empty() ? std::string() : em_.stripCopySuffix(iptr.substr(1));
@@ -486,7 +487,7 @@ namespace rp::cli {
                     if (cellInt &&
                         !em_.constCellBySym.count(ikey) && (!em_.ssaForwardBySym.count(ikey) || fwdNativeInt)) { // 格须实际存在（常量已消除名不进此路）
                         if (fwdNativeInt) { iv = fwdIt->second.v; ivTy = fwdIt->second.ty; }
-                        else { iv = em_.fresh(); ivTy = em_.tyForInfo(iit->second); em_.line(iv + " = load " + ivTy + ", ptr " + iptr); }
+                        else { iv = em_.fresh(); ivTy = KindsEmitter(em_).tyForInfo(iit->second); em_.line(iv + " = load " + ivTy + ", ptr " + iptr); }
                     }
                 }
                 if (iv.empty()) {

@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "KindsEmitter.h"
 #include "LiteralEmitter.h"
 #include "ValueEmitter.h"
 #include "StoreEmitter.h"
@@ -20,7 +21,7 @@ namespace rp::cli {
                 const std::string mc = em_.fresh();
                 em_.line(mc + " = call ptr @memset(ptr " + ptr + ", i32 0, i64 " + nn + ")");
                 em_.cellProv[ptr] = 2;
-                em_.setCellLen(ptr, "0", -1);
+                KindsEmitter(em_).setCellLen(ptr, "0", -1);
                 return ValueEmitter(em_).makeBytesFromParts(gp, "0", "0", "0", 2);
             }
             const std::string sp = ValueEmitter(em_).extractField("%rp.Bytes", sv.v, 0);
@@ -41,13 +42,13 @@ namespace rp::cli {
               em_.line(zp + " = getelementptr inbounds i8, ptr " + ptr + ", i64 " + lenC);
               em_.line(mc + " = call ptr @memset(ptr " + zp + ", i32 0, i64 " + rem + ")"); }
             em_.cellProv[ptr] = 2;
-            em_.setCellLen(ptr, slen, valExpr);
+            KindsEmitter(em_).setCellLen(ptr, slen, valExpr);
             return ValueEmitter(em_).makeBytesFromParts(gp, "0", lenC, "0", 2);
         }
 
         TVal StoreEmitter::loadNameTyped(const std::string& ptr) {
             if (!ptr.empty() && ptr[0] == '@') {
-                em_.computeKinds();
+                KindsEmitter(em_).computeKinds();
                 const auto cit = em_.constCellBySym.find(em_.stripCopySuffix(ptr.substr(1)));
                 if (cit != em_.constCellBySym.end()) return LiteralEmitter(em_).constCellTVal(cit->second);
                 const auto fit = em_.ssaForwardBySym.find(em_.stripCopySuffix(ptr.substr(1)));
@@ -412,7 +413,7 @@ namespace rp::cli {
                     StoreEmitter(em_).nativeStrDecrefOld(ptr);
                     em_.line("store %rp.Str " + copied.v + ", ptr " + ptr);
                     em_.cellProv[ptr] = 1;
-                    em_.setCellLen(ptr, len, e.a);
+                    KindsEmitter(em_).setCellLen(ptr, len, e.a);
 
                     const std::string p2 = extractField("%rp.Str", copied.v, 0);
                     const std::string eb = em_.fresh();

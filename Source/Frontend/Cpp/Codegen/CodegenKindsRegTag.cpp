@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "KindsEmitter.h"
 #include <functional>
 #include <cstdlib>
 #include <cstdio>
@@ -454,7 +455,7 @@ namespace rp::cli {
             }
         };
 
-        void Emitter::kindsConstRegTag() {
+        void KindsEmitter::kindsConstRegTag() {
             // 寄存器 tag 准入：全局变量初值为编译期已知值（none/字符串字面量/i64 整数字面量），
             // 写为编译期已知值或运行时 int-64 表达式（kind3：tag 码与载荷 i64 寄存器各在汇合点 phi，
             // 如 if/else 一臂 a=random(10)、另一臂 a="hello" 时 1bit tag 按寄存器分派打印）、
@@ -464,8 +465,8 @@ namespace rp::cli {
             // tag 码全程活在寄存器（写点直写码、汇合处 phi、无静态格无拷贝）、print 按 tag 寄存器分派。
             // switch 穷举操作数全域、或 if/else 两分支皆写时初值不可达可舍。
             {
-                for (int fid = 0; fid < filePathsSize(); ++fid) {
-                    const ParsedFile& pf2 = sys->file(sys->filePaths()[(size_t)fid]).parsed;
+                for (int fid = 0; fid < em_.filePathsSize(); ++fid) {
+                    const ParsedFile& pf2 = em_.sys->file(em_.sys->filePaths()[(size_t)fid]).parsed;
                     if (pf2.variables.empty()) continue;  // 无变量则无 processVar 调用：预扫描纯浪费，跳过整文件
                     std::vector<char> printExprs(pf2.exprs.size(), 0);
                     for (const Stmt& st : pf2.stmts)
@@ -483,7 +484,7 @@ namespace rp::cli {
                         }
                     }
                     std::set<std::string> processedRegTagKeys;
-                    RegTagCtx ctx{*this, pf2, fid, printExprs, inSwitchSpan, inCondSpan, processedRegTagKeys};
+                    RegTagCtx ctx{em_, pf2, fid, printExprs, inSwitchSpan, inCondSpan, processedRegTagKeys};
                     for (const VarStmt& vs : pf2.variables) ctx.processVar(vs);
                 }
             }

@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "KindsEmitter.h"
 #include "LiteralEmitter.h"
 #include "ValueEmitter.h"
 
@@ -17,7 +18,7 @@ namespace rp::cli {
 
 
         TVal ValueEmitter::makeNativeT(const CellInfo& info, const std::string& v, int aux) {
-            TVal t; t.kind = info.kind; t.typeName = info.typeName; t.ty = em_.tyForInfo(info); t.v = v; t.shape = info.shape; t.aux = aux; return t;
+            TVal t; t.kind = info.kind; t.typeName = info.typeName; t.ty = KindsEmitter(em_).tyForInfo(info); t.v = v; t.shape = info.shape; t.aux = aux; return t;
         }
 
         TVal ValueEmitter::makeNoneT() { return makeNativeT(em_.infoForType("none"), "0", 0); }
@@ -93,7 +94,7 @@ namespace rp::cli {
             if (info.kind == CellKind::Tagged) return t;  // tag 写由 storeTagged 按来源识别，值原样透传
             if (info.kind == CellKind::Dyn) return em_.dynGone<TVal>("makeDynT");
             if (t.isDyn()) return fromDynToInfo(t, info);
-            const std::string ty = em_.tyForInfo(info);
+            const std::string ty = KindsEmitter(em_).tyForInfo(info);
             const TInfo tc = parseTypeName(t.typeName), tg = parseTypeName(info.typeName);
             if (t.ty == ty && tc.kind == tg.kind) {
                 TVal r = makeNativeT(info, t.v, t.aux);

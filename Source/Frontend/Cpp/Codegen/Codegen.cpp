@@ -21,6 +21,7 @@
 
 #include "ModuleInternal.h"
 #include "CodegenEmitter.h"
+#include "KindsEmitter.h"
 #include "StrCompare.h"
 #include "Backend.h"  // defaultTargetTriple()：直写 syscall 门控须跟后端真实代码生成三元组
 #include "CodegenModuleInternal.h"  // 模块装配自由函数（实现在 CodegenModuleFuncs.cpp / CodegenPrune.cpp）
@@ -71,7 +72,7 @@ namespace rp::cli {
         static const bool timingIr = std::getenv("RP_TIMING") != nullptr;
         using irClk = std::chrono::steady_clock;
         const auto irT0 = irClk::now();
-        em.computeKinds();
+        KindsEmitter(em).computeKinds();
         moduleNoteSlots(em, pf);
         const auto irT1 = irClk::now();
 

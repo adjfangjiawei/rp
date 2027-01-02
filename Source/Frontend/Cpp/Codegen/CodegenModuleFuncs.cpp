@@ -16,6 +16,7 @@
 
 #include "ModuleInternal.h"
 #include "CodegenEmitter.h"
+#include "KindsEmitter.h"
 #include "OutEmitter.h"
 #include "LiteralEmitter.h"
 #include "StmtEmitter.h"
@@ -63,7 +64,7 @@ namespace rp::cli {
             if (it != em.slotMaxByEnc.end()) maxSlot = it->second;
             if (fn) maxSlot = std::max(maxSlot, (int)fn->params.size());
             em.slotPtr.assign((size_t)maxSlot, "");
-            em.computeKinds();
+            KindsEmitter(em).computeKinds();
             const long long sigKey = ((long long)em.fileId << 32) | (unsigned int)encFunc;
             const bool nativeAbi = fn && encFunc >= 0 && em.sigIsNativeAbi(sigKey, *fn);
             const auto isAliasParam = [&](int i) {
@@ -134,7 +135,7 @@ namespace rp::cli {
                 em.slotPtr[(size_t)i] = s;
                 const Emitter::CellInfo& ci = em.curSlotInfo[(size_t)i];
                 if (ci.native()) {
-                    const std::string ty = em.tyForInfo(ci);
+                    const std::string ty = KindsEmitter(em).tyForInfo(ci);
                     em.line(s + " = alloca " + ty);
                     em.line("store " + ty + " " + em.zeroTextForInfo(ci) + ", ptr " + s);
                 } else {
@@ -366,7 +367,7 @@ namespace rp::cli {
                         sig += "ptr %a" + std::to_string(pi);
                     else if (nativeAbi) {
                         const Emitter::CellInfo ci = em.sigInfoOf(fsigKey, fn.params[pi].output, (int)pi);
-                        const std::string ty = em.tyForInfo(ci);
+                        const std::string ty = KindsEmitter(em).tyForInfo(ci);
                         sig += fn.params[pi].output ? ty + "* %a" + std::to_string(pi) : ty + " %a" + std::to_string(pi);
                     } else sig += fn.params[pi].output ? "ptr %a" + std::to_string(pi) : em.dynGone<std::string>("fn-sig-dyn-param") + std::to_string(pi);
                 }

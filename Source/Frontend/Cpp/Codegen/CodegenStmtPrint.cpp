@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "KindsEmitter.h"
 #include "OutEmitter.h"
 #include "LiteralEmitter.h"
 #include "ValueEmitter.h"
@@ -32,7 +33,7 @@ namespace rp::cli {
                             TVal ovr;
                             const std::string rptr = em_.inlineParamOf(rbe, ovr) ? std::string() : ValueEmitter(em_).addrOfName(rbe);
                             if (!rptr.empty() && rptr[0] == '@') {
-                                em_.computeKinds();
+                                KindsEmitter(em_).computeKinds();
                                 const auto cit = em_.constCellBySym.find(em_.stripCopySuffix(rptr.substr(1)));
                                 if (cit != em_.constCellBySym.end() && cit->second.bk == BasicKind::String) text = cit->second.text;
                             }
@@ -188,7 +189,7 @@ namespace rp::cli {
                 }
                 std::string ptr = ValueEmitter(em_).addrOfName(be);
                 if (ptr.empty()) return "";
-                em_.computeKinds();
+                KindsEmitter(em_).computeKinds();
                 if (ptr[0] == '@') {
                     const auto cit = em_.constCellBySym.find(em_.stripCopySuffix(ptr.substr(1)));
                     if (cit != em_.constCellBySym.end() && cit->second.bk == BasicKind::String &&
@@ -401,7 +402,7 @@ namespace rp::cli {
                     if (tae.kind == ExprKind::Name) {
                         const std::string tptr = ValueEmitter(em_).addrOfName(tae);
                         if (!tptr.empty() && tptr[0] == '@') {
-                            em_.computeKinds();
+                            KindsEmitter(em_).computeKinds();
                             const std::string tkey = em_.stripCopySuffix(tptr.substr(1));
                             const auto toit = em_.regTagOptions.find(tkey);
                             if (toit != em_.regTagOptions.end() && em_.regTagBySym.count(tkey)) {

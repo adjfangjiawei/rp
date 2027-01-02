@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "KindsEmitter.h"
 #include "LiteralEmitter.h"
 #include "StmtEmitter.h"
 #include "ValueEmitter.h"
@@ -67,7 +68,7 @@ namespace rp::cli {
             for (int i = 0; i < np; ++i) {
                 const CellInfo ii9 = em_.sigInfoOf(sigKey, false, i);
                 TVal cv9 = ValueEmitter(em_).convertNativeToInfo(paramArgT[(size_t)i], ii9);
-                vals9.emplace_back(em_.tyForInfo(ii9), cv9.v);
+                vals9.emplace_back(KindsEmitter(em_).tyForInfo(ii9), cv9.v);
             }
             // 回边事实 = 函数头快照（新帧语义的编译期镜像）：长度/省/标签寄存器/元组事实复位；
             // 本地槽运行时清零、形参槽写入新值，帧槽前向失效（防入口 SSA 跨迭代冒充）
@@ -80,7 +81,7 @@ namespace rp::cli {
             em_.lastCallOutInfos.clear();
             for (const int zi9 : em_.tcoZeroSlots) {
                 const CellInfo& ci9 = em_.curSlotInfo[(size_t)zi9];
-                em_.line("store " + em_.tyForInfo(ci9) + " " + em_.zeroTextForInfo(ci9) + ", ptr " + em_.slotPtr[(size_t)zi9]);
+                em_.line("store " + KindsEmitter(em_).tyForInfo(ci9) + " " + em_.zeroTextForInfo(ci9) + ", ptr " + em_.slotPtr[(size_t)zi9]);
                 em_.ssaForwardBySym.erase(em_.stripCopySuffix(em_.slotPtr[(size_t)zi9].substr(1)));
             }
             for (int i = 0; i < np; ++i) {
@@ -387,7 +388,7 @@ namespace rp::cli {
             if (nativeAbi || oi.native()) {
                 TVal v = ValueEmitter(em_).emitValueT(aidx);
                 const std::string tmp = em_.fresh();
-                const std::string ty = em_.tyForInfo(oi);
+                const std::string ty = KindsEmitter(em_).tyForInfo(oi);
                 em_.line(tmp + " = alloca " + ty);
                 em_.line("store " + ty + " " + em_.zeroTextForInfo(oi) + ", ptr " + tmp);
                 StoreEmitter(em_).storeTyped(tmp, v, oi, aidx);
@@ -440,7 +441,7 @@ namespace rp::cli {
                 if (nativeAbi || oi.native()) {
                     TVal v = ValueEmitter(em_).emitValueT(aidx);
                     const std::string tmp = em_.fresh();
-                    const std::string ty = em_.tyForInfo(oi);
+                    const std::string ty = KindsEmitter(em_).tyForInfo(oi);
                     em_.line(tmp + " = alloca " + ty);
                     em_.line("store " + ty + " " + em_.zeroTextForInfo(oi) + ", ptr " + tmp);
                     StoreEmitter(em_).storeTyped(tmp, v, oi, aidx);
@@ -473,7 +474,7 @@ namespace rp::cli {
                         const CellInfo oi = em_.sigInfoOf(sigKey, true, i);
                         if (nativeAbi || oi.native()) {
                             const std::string tmp = em_.fresh();
-                            const std::string ty = em_.tyForInfo(oi);
+                            const std::string ty = KindsEmitter(em_).tyForInfo(oi);
                             em_.line(tmp + " = alloca " + ty);
                             em_.line("store " + ty + " " + em_.zeroTextForInfo(oi) + ", ptr " + tmp);
                             if (pm.hasDefault && pm.defaultExpr >= 0)
@@ -552,7 +553,7 @@ namespace rp::cli {
                     }
                     if (pp.empty()) {
                         pp = em_.fresh();
-                        const std::string ty = em_.tyForInfo(ii);
+                        const std::string ty = KindsEmitter(em_).tyForInfo(ii);
                         em_.line(pp + " = alloca " + ty);
                         em_.line("store " + ty + " " + em_.zeroTextForInfo(ii) + ", ptr " + pp);
                         StoreEmitter(em_).storeTyped(pp, paramArgT[(size_t)i], ii, aei);
@@ -562,7 +563,7 @@ namespace rp::cli {
                 else if (nativeAbi) {
                     const CellInfo ii = em_.sigInfoOf(sigKey, false, i);
                     TVal cv = ValueEmitter(em_).convertNativeToInfo(paramArgT[(size_t)i], ii);
-                    sig += em_.tyForInfo(ii) + " " + cv.v;
+                    sig += KindsEmitter(em_).tyForInfo(ii) + " " + cv.v;
                 } else sig += em_.dynGone<std::string>("sig-arg-dyn") + em_.dynGone<std::string>("packToDyn");
             }
             // 运行期虚重复形参：快照总份数作隐藏 i64 参数随调用传递（规范 3.2 寄存器穿透）
@@ -628,7 +629,7 @@ namespace rp::cli {
                     for (const int oi2 : outs) {
                         const CellInfo oi = em_.sigInfoOf(sigKey, true, oi2);
                         sh.elemTypes.push_back(oi.typeName);
-                        sh.elemTys.push_back(em_.tyForInfo(oi));
+                        sh.elemTys.push_back(KindsEmitter(em_).tyForInfo(oi));
                         elems.push_back(StoreEmitter(em_).loadTyped(paramPtr[(size_t)oi2], oi));
                     }
                     sh.llvmTy = "{ ";

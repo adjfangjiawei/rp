@@ -1,5 +1,6 @@
 // Emitter 方法定义：强类型落格族（storeTyped 家族：inline 文本/UnionCompact/Tagged/Str）。
 #include "CodegenEmitter.h"
+#include "KindsEmitter.h"
 #include "LiteralEmitter.h"
 #include "ValueEmitter.h"
 #include "StoreEmitter.h"
@@ -57,7 +58,7 @@ namespace rp::cli {
                 }
             }
             em_.cellProv[ptr] = 2;
-            em_.setCellLen(ptr, std::to_string(text.size()), -1);
+            KindsEmitter(em_).setCellLen(ptr, std::to_string(text.size()), -1);
             const std::string ins = em_.fresh();
             if (lazySkip) {
                 // 返回值描述符直指池（即时值与格逻辑内容同源）
@@ -73,7 +74,7 @@ namespace rp::cli {
         }
 
         TVal StoreEmitter::storeTyped(const std::string& ptr, const TVal& val, const CellInfo& target, int valExpr, bool borrow) {
-            const std::string ty = em_.tyForInfo(target);
+            const std::string ty = KindsEmitter(em_).tyForInfo(target);
             if (target.kind != CellKind::Str) LiteralSourceEmitter(em_).erasePtr(ptr);  // 来源跟踪只属 string 格
             if (target.kind == CellKind::Dyn) {
                 if (val.isDyn()) {
@@ -188,8 +189,8 @@ namespace rp::cli {
                     if ((long long)padded.size() < payload) padded.append((size_t)(payload - (long long)padded.size()), '\0');
                     em_.line("store " + llvmBytesConstant(padded) + ", ptr " + ptr);
                     alen = std::to_string(text.size());
-                    em_.setCellLen(ptr, alen, -1);
-                    em_.setCellStrLen(ptr, alen, -1);
+                    KindsEmitter(em_).setCellLen(ptr, alen, -1);
+                    KindsEmitter(em_).setCellStrLen(ptr, alen, -1);
                 } else {
                     std::string sp = ValueEmitter(em_).extractField("%rp.Str", val.v, 0);
                     alen = val.lenVal;
@@ -222,8 +223,8 @@ namespace rp::cli {
                             const std::string mc = em_.fresh();
                             em_.line(mc + " = call ptr @memset(ptr " + zp + ", i32 0, i64 " + std::to_string(payload - cl) + ")");
                         }
-                        em_.setCellLen(ptr, alen, valExpr);
-                        em_.setCellStrLen(ptr, alen, valExpr);
+                        KindsEmitter(em_).setCellLen(ptr, alen, valExpr);
+                        KindsEmitter(em_).setCellStrLen(ptr, alen, valExpr);
                     } else {
                         const std::string rem = em_.fresh();
                         em_.line(rem + " = sub nsw i64 " + payS + ", " + alen);
@@ -231,7 +232,7 @@ namespace rp::cli {
                         em_.line(zp + " = getelementptr inbounds i8, ptr " + ptr + ", i64 " + alen);
                         const std::string mc = em_.fresh();
                         em_.line(mc + " = call ptr @memset(ptr " + zp + ", i32 0, i64 " + rem + ")");
-                        if (em_.parseConstLen(alenFact, cl)) { em_.setCellLen(ptr, alenFact, valExpr); em_.setCellStrLen(ptr, alenFact, valExpr); }
+                        if (em_.parseConstLen(alenFact, cl)) { KindsEmitter(em_).setCellLen(ptr, alenFact, valExpr); KindsEmitter(em_).setCellStrLen(ptr, alenFact, valExpr); }
                     }
                 }
                 em_.line("store i8 5, ptr " + tagp);
@@ -343,7 +344,7 @@ namespace rp::cli {
                     const std::string mc = em_.fresh();
                     em_.line(mc + " = call ptr @memset(ptr " + ptr + ", i32 0, i64 " + nnA + ")");
                     em_.cellProv[ptr] = 2;
-                    em_.setCellLen(ptr, "0", -1);
+                    KindsEmitter(em_).setCellLen(ptr, "0", -1);
                     const std::string gp = em_.fresh();
                     em_.line(gp + " = getelementptr inbounds [" + nnA + " x i8], ptr " + ptr + ", i64 0, i64 0");
                     const std::string ins = em_.fresh();
@@ -394,7 +395,7 @@ namespace rp::cli {
                     if (em_.parseConstLen(alenOrig, clO) && clO > target.inlineLen) alen = nn;
                 }
                 em_.cellProv[ptr] = 2;
-                em_.setCellLen(ptr, alen, valExpr);
+                KindsEmitter(em_).setCellLen(ptr, alen, valExpr);
                 const std::string gp = em_.fresh();
                 em_.line(gp + " = getelementptr inbounds [" + nnA + " x i8], ptr " + ptr + ", i64 0, i64 0");
                 const std::string ins = em_.fresh();
@@ -420,7 +421,7 @@ namespace rp::cli {
                 nativeStrDecrefOld(ptr);
                 em_.line("store %rp.Str " + copiedAux2.v + ", ptr " + ptr);
                 em_.cellProv[ptr] = 1;
-                em_.setCellLen(ptr, len, valExpr);
+                KindsEmitter(em_).setCellLen(ptr, len, valExpr);
                 return copiedAux2;
             }
             if (sv.aux == 1) {
@@ -428,7 +429,7 @@ namespace rp::cli {
                 nativeStrDecrefOld(ptr);
                 em_.line("store %rp.Str " + sv.v + ", ptr " + ptr);
                 em_.cellProv[ptr] = 1;
-                em_.setCellLen(ptr, len, valExpr);
+                KindsEmitter(em_).setCellLen(ptr, len, valExpr);
 
                 return sv;
             }
@@ -436,7 +437,7 @@ namespace rp::cli {
                 nativeStrDecrefOld(ptr);
                 em_.line("store %rp.Str " + sv.v + ", ptr " + ptr);
                 em_.cellProv[ptr] = 0;
-                em_.setCellLen(ptr, len, valExpr);
+                KindsEmitter(em_).setCellLen(ptr, len, valExpr);
 
                 return sv;
             }
@@ -459,7 +460,7 @@ namespace rp::cli {
                 nativeStrDecrefOld(ptr);
                 em_.line("store %rp.Str " + copiedB.v + ", ptr " + ptr);
                 em_.cellProv[ptr] = 1;
-                em_.setCellLen(ptr, len, valExpr);
+                KindsEmitter(em_).setCellLen(ptr, len, valExpr);
                 return copiedB;
             }
             // Dyn 运行期 kind 分派（字段2：1 堆引用 / 2 自有存储 / 其它）：2 转堆副本，1 增引用直存，其余直存 非 * 开头变量永远不能持有堆存储。
@@ -494,7 +495,7 @@ namespace rp::cli {
             }
             em_.line("store %rp.Str " + res + ", ptr " + ptr);
             em_.cellProv.erase(ptr);
-            em_.setCellLen(ptr, len, valExpr);
+            KindsEmitter(em_).setCellLen(ptr, len, valExpr);
             TVal rv = ValueEmitter(em_).makeNativeT(target, res, resAux);
             rv.lenVal = len;
             return rv;

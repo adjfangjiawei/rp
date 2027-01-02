@@ -86,7 +86,6 @@ namespace rp::cli {
             // ---- 原生值辅助（静态单类型：只有值本身）----
             static std::string llvmTyForType(const std::string& name, const TupleShape& shape);
             static TupleShape shapeFromElemTypes(const std::vector<std::string>& elemTypes, bool& ok);
-            std::string tyForInfo(const CellInfo& info);
             // 已删除的通用值发射点：到达即编译器内部错误，立即崩溃（极严重：原路径把值塞进已删通用盒）
             template<typename T = void> [[noreturn]] static T dynGone(const char* what) {
                 std::fprintf(stderr, "internal error: deleted generic-value path reached: %s\n", what);
@@ -109,8 +108,6 @@ namespace rp::cli {
             // 已删通用值路径的唯一保留声明：原生直转、动态即崩溃（重写 typed 路径时删除）
             // lenVal 文本是否为非负整数常量（编译期长度）
             // 格长度事实：运行期长度文本为常量优先，其次表达式编译期注解，最后失效
-            void setCellLen(const std::string& ptr, const std::string& lenText, int valExpr);
-            void setCellStrLen(const std::string& ptr, const std::string& lenText, int valExpr);
             // 分支汇合：两侧一致才保留（与编译期长度的汇合纪律一致）
             // TCO（尾位置自递归转回边循环）：tcoLabel 非空当且仅当当前函数已在 beginFunc 备回边头（纯标量原生 ABI）；
             // stmtTailCtx/tailCallRootExpr 由 emitStmtRange 逐句设置并在嵌套区间存恢复，调用点门见 emitCallT（CodegenCallEmit.cpp）
@@ -124,38 +121,6 @@ namespace rp::cli {
             // 缺省值、输出参数回填、名字引用边、影子拷贝、删除置 none 等）与全部读取点
             // 的静态类型集：赋值并集为单一原生类型、读取恒含于其内、且无未知来源时，
             // 该格/槽/参数按原生类型存储；否则动态格。并集只活在静态分析里。
-            void computeKinds();
-            void kindsConstTable();
-            void kindsConstCells();
-            void kindsConstAdmitRepeat(const ConstCellScan& st);  // 重复打印常量字符串准入（P11）
-            void kindsKnownContent(std::map<std::string, Acc>& cells, std::map<std::string, Acc>& slots, std::map<std::string, Acc>& paramIn,
-                                     std::map<std::string, std::vector<std::pair<bool, std::string>>>& nameKeys, std::set<std::pair<bool, std::string>>& indexBases,
-                                     std::vector<Edge>& edges);
-            void kindsKnownContentFile(KnownState& ks, std::map<std::string, Acc>& cells, std::map<std::string, Acc>& slots,
-                                       std::map<std::string, Acc>& paramIn,
-                                       std::map<std::string, std::vector<std::pair<bool, std::string>>>& nameKeys,
-                                       std::set<std::pair<bool, std::string>>& indexBases,
-                                       std::vector<Edge>& edges, int fid);
-            void kindsKnownVars(KnownState& ks, std::map<std::string, Acc>& cells, std::map<std::string, Acc>& slots,
-                                       std::map<std::string, Acc>& paramIn,
-                                       std::map<std::string, std::vector<std::pair<bool, std::string>>>& nameKeys,
-                                       std::set<std::pair<bool, std::string>>& indexBases,
-                                       std::vector<Edge>& edges, const ParsedFile& pf2, int fid);
-            void kindsKnownExprs(KnownState& ks, std::map<std::string, Acc>& cells, std::map<std::string, Acc>& slots,
-                                       std::map<std::string, Acc>& paramIn,
-                                       std::map<std::string, std::vector<std::pair<bool, std::string>>>& nameKeys,
-                                       std::set<std::pair<bool, std::string>>& indexBases,
-                                       std::vector<Edge>& edges, const ParsedFile& pf2, int fid);
-            void kindsKnownStmts(KnownState& ks, std::map<std::string, Acc>& cells, std::map<std::string, Acc>& slots,
-                                       std::map<std::string, Acc>& paramIn,
-                                       std::map<std::string, std::vector<std::pair<bool, std::string>>>& nameKeys,
-                                       std::set<std::pair<bool, std::string>>& indexBases,
-                                       std::vector<Edge>& edges, const ParsedFile& pf2, int fid);
-            void kindsKnownDefaults(KnownState& ks, std::map<std::string, Acc>& cells, std::map<std::string, Acc>& slots,
-                                       std::map<std::string, Acc>& paramIn,
-                                       std::map<std::string, std::vector<std::pair<bool, std::string>>>& nameKeys,
-                                       std::set<std::pair<bool, std::string>>& indexBases,
-                                       std::vector<Edge>& edges, const ParsedFile& pf2, int fid);
 
             // ---- 字面量常量文本 ----
             static const char* noneVal() { return "zeroinitializer"; }
@@ -262,10 +227,6 @@ namespace rp::cli {
             // 函数值实参求值（FuncAddrAnalyzer 定案后）：目标参数常量化时不传地址（零值）；
             // 存储形态时构造 tag+跳转地址（直指函数用其地址，来源槽存储形态读格、常量形态用其目标）。
             std::string binopCall(int code, const std::string& a, const std::string& b, int mode = 0);
-            void kindsConstAdmitFinal(const ConstCellScan& st);  // 终值准入：顺序终值入常量格
-            void kindsConstAdmitForward(const ConstCellScan& st);  // SSA 直传准入
-            void kindsConstBadScan(ConstCellScan& st);  // 阶段一：全局键收集与 bad 污染标记
-            void kindsConstRegTag();  // 寄存器 tag 变量准入
             CellInfo sigInfoOf(const long long key, bool output, int pi);
             // PrintStmt 分段拦截（原 emitStmt 内联段，返回 true=已发射；定义见 CodegenStmtPrint*.cpp）
         };

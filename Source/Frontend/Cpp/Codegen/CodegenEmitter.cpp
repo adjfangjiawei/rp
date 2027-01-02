@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "KindsEmitter.h"
 #include "OutEmitter.h"
 #include "LiteralEmitter.h"
 
@@ -302,7 +303,7 @@ namespace rp::cli {
                 em_.pending += "@" + sym + (owned ? " = dso_local global i8 0, align 1\n" : " = external global i8\n");
                 return;
             }
-            em_.computeKinds();
+            KindsEmitter(em_).computeKinds();
             const std::string skey211 = em_.stripCopySuffix(sym);
             // 编译期常量格/SSA直传/寄存器tag零存储：不建格——环携带直传格例外：环头擦直传条目后条件与首读重装载读的就是这张格，必须建（性能纪律下界）
             if (!em_.fwdLoopWrittenKeys.count(skey211) &&
@@ -311,7 +312,7 @@ namespace rp::cli {
             const auto cit = em_.cellInfoBySym.find(em_.stripCopySuffix(sym));
             if (cit != em_.cellInfoBySym.end()) info = cit->second;
             if (info.native()) {
-                const std::string ty = em_.tyForInfo(info);
+                const std::string ty = KindsEmitter(em_).tyForInfo(info);
                 int align = 8;
                 if (info.kind == CellKind::Bool || info.kind == CellKind::None) align = 1;
                 else if (info.kind == CellKind::I32 || info.kind == CellKind::F32) align = 4;

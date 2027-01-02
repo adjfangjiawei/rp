@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "KindsEmitter.h"
 #include "ValueEmitter.h"
 #include "StrCompare.h"
 #include <stdexcept>
@@ -208,7 +209,7 @@ namespace rp::cli {
                 if (lt.isDyn() || rt2.isDyn() || parseTypeName(lt.typeName).kind != TKind::Int || parseTypeName(rt2.typeName).kind != TKind::Int)
                     return packFallback(op == BinOp::Add ? 0 : op == BinOp::Sub ? 1 : op == BinOp::Mul ? 2 : op == BinOp::DivInt ? 3 : op == BinOp::Mod ? 5 : op == BinOp::Pow ? 6 : op == BinOp::ShiftL ? 9 : 10);
                 const CellInfo rinfo = em_.infoForType(tr);
-                const std::string rty = em_.tyForInfo(rinfo);
+                const std::string rty = KindsEmitter(em_).tyForInfo(rinfo);
                 std::string res;
                 if (intPow) {
                     res = "1";
@@ -237,7 +238,7 @@ namespace rp::cli {
                         return packFallback(op == BinOp::DivInt ? 3 : 5);
                     }
                     const char* iop = op == BinOp::DivInt ? "sdiv" : "srem";
-                    const std::string wty = em_.tyForInfo(rinfo);
+                    const std::string wty = KindsEmitter(em_).tyForInfo(rinfo);
                     const std::string av = castIntTo(lt.v, lt.ty, wty), bv = castIntTo(rt2.v, rt2.ty, wty);
                     res = em_.fresh();
                     em_.line(res + " = " + std::string(iop) + " " + wty + " " + av + ", " + bv);
@@ -258,7 +259,7 @@ namespace rp::cli {
                         (!lt.typeName.empty() && !tr.empty() && lt.typeName != tr))
                         throw std::runtime_error("类型不同");
                     const char* iop = op == BinOp::Add ? "add nsw" : op == BinOp::Sub ? "sub nsw" : "mul nsw";
-                    const std::string wty = em_.tyForInfo(rinfo);
+                    const std::string wty = KindsEmitter(em_).tyForInfo(rinfo);
                     const std::string av = castIntTo(lt.v, lt.ty, wty), bv = castIntTo(rt2.v, rt2.ty, wty);
                     res = em_.fresh();
                     em_.line(res + " = " + std::string(iop) + " " + wty + " " + av + ", " + bv);
@@ -275,7 +276,7 @@ namespace rp::cli {
                 };
                 if (!numOk(lt) || !numOk(rt2)) return packFallback(op == BinOp::Add ? 0 : op == BinOp::Sub ? 1 : op == BinOp::Mul ? 2 : 4);
                 const CellInfo rinfo = em_.infoForType(tr);
-                if (em_.tyForInfo(rinfo) == "double") {
+                if (KindsEmitter(em_).tyForInfo(rinfo) == "double") {
                     // 立即数浮点运算静态折叠（结果 float-64）：两侧值均为编译期立即数文本
                     // （字面量/常量格）时在编译期按 IEEE double 运算出立即数结果，不发 fdiv SSA——
                     // 打印端据此把编译期已知浮点值逐字符静态直发（如 print 7/2 的 3.5）。
@@ -318,7 +319,7 @@ namespace rp::cli {
                 }
                 const std::string r = em_.fresh();
                 em_.line(r + " = " + std::string(fop) + " double " + f64OfT(lt) + ", " + f64OfT(rt2));
-                return makeNativeT(rinfo, castFloatTo(r, "double", em_.tyForInfo(rinfo)));
+                return makeNativeT(rinfo, castFloatTo(r, "double", KindsEmitter(em_).tyForInfo(rinfo)));
             }
             if (strConcat || appendStr) {
                 TVal r = concatStrT(lt, rt2, e.a, e.b);
@@ -366,7 +367,7 @@ namespace rp::cli {
                     if (!a.typeName.empty() && !b.typeName.empty() && a.typeName != b.typeName)
                         throw std::runtime_error("类型不同");
                     const char* pred = code == 0 ? "eq" : code == 1 ? "ne" : code == 2 ? "slt" : code == 3 ? "sgt" : code == 4 ? "sle" : "sge";
-                    const std::string wty = em_.tyForInfo(em_.infoForType(a.typeName));
+                    const std::string wty = KindsEmitter(em_).tyForInfo(em_.infoForType(a.typeName));
                     const std::string av = castIntTo(a.v, a.ty, wty), bv = castIntTo(b.v, b.ty, wty);
                     t = em_.fresh();
                     em_.line(t + " = icmp " + std::string(pred) + " " + wty + " " + av + ", " + bv);
@@ -379,7 +380,7 @@ namespace rp::cli {
                     // 浮点同类型直比：同宽度同进制（异宽 exprcheck 已报错），按操作数自身宽度 fcmp，不升宽到 double。
                     if (!a.typeName.empty() && !b.typeName.empty() && a.typeName != b.typeName)
                         throw std::runtime_error("类型不同");
-                    const std::string wty = em_.tyForInfo(em_.infoForType(a.typeName));
+                    const std::string wty = KindsEmitter(em_).tyForInfo(em_.infoForType(a.typeName));
                     const std::string ad = castFloatTo(a.v, a.ty, wty), bd = castFloatTo(b.v, b.ty, wty);
                     // 单对直比，禁一律三路展开：按运算符直发单个 fcmp 谓词（与 clang 对
                     // ==/!=/</>/<=/>= 的映射一致：oeq/une/olt/ogt/ole/oge，NaN 参与时仅 != 为真）。

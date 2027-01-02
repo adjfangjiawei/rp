@@ -1,6 +1,7 @@
 // Emitter 方法定义：computeKinds 主干编排与常量格三件（kindsConstTable/Cells/BadScan；
 // ConstEvaluator 求值器在 CodegenKindsInternal.h，原全在 CodegenKinds.cpp）。
 #include "CodegenEmitter.h"
+#include "KindsEmitter.h"
 
 #include <chrono>
 #include <cstdio>
@@ -15,9 +16,9 @@
 namespace rp::cli {
     namespace detail {
 
-        void Emitter::computeKinds() {
-            if (kindsComputed || !sys || !pf) return;
-            kindsComputed = true;
+        void KindsEmitter::computeKinds() {
+            if (em_.kindsComputed || !em_.sys || !em_.pf) return;
+            em_.kindsComputed = true;
             std::map<std::string, Acc> cells, slots, paramIn;
             std::map<std::string, std::vector<std::pair<bool, std::string>>> nameKeys;
             std::set<std::pair<bool, std::string>> indexBases;
@@ -31,7 +32,7 @@ namespace rp::cli {
             const auto kT2 = kClk::now();
             kindsKnownContent(cells, slots, paramIn, nameKeys, indexBases, edges);
             const auto kT3 = kClk::now();
-            KindsScanEmitter(*this).kindsScanAndStamp(cells, slots, paramIn);
+            KindsScanEmitter(em_).kindsScanAndStamp(cells, slots, paramIn);
             if (timingK) {
                 const auto ms = [](kClk::time_point a, kClk::time_point b) { return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(b - a).count(); };
                 std::cerr << "计时 kinds: constTable=" << ms(kT0, kT1) << "ms constCells=" << ms(kT1, kT2) << "ms knownContent=" << ms(kT2, kT3)
@@ -40,7 +41,7 @@ namespace rp::cli {
         }
 
         // 阶段二：编译期常量整数表（原 computeKinds 内联段）
-        void Emitter::kindsConstTable() {
+        void KindsEmitter::kindsConstTable() {
             // ---- 编译期常量整数表：唯一字面量赋值且全程无写回的格/槽 -> 常量值（内容折叠计数用） ----
             {
                 std::unordered_map<std::string, int> assignCnt;
@@ -54,8 +55,8 @@ namespace rp::cli {
                     out = (long long)lo;
                     return true;
                 };
-                for (int fid = 0; fid < filePathsSize(); ++fid) {
-                    const ParsedFile& pf2 = sys->file(sys->filePaths()[(size_t)fid]).parsed;
+                for (int fid = 0; fid < em_.filePathsSize(); ++fid) {
+                    const ParsedFile& pf2 = em_.sys->file(em_.sys->filePaths()[(size_t)fid]).parsed;
                     for (const VarStmt& vs : pf2.variables) {
                         long long v = 0;
                         bool isLit = false;
@@ -85,7 +86,7 @@ namespace rp::cli {
                         if (e.kind == ExprKind::Call && e.callSite >= 0) {
                             const CallSite& cs = pf2.calls[(size_t)e.callSite];
                             if (cs.targetFunc >= 0 && cs.targetFile >= 0) {
-                                const FunctionDecl& fnT = functionAt(*sys, cs.targetFile, cs.targetFunc);
+                                const FunctionDecl& fnT = functionAt(*em_.sys, cs.targetFile, cs.targetFunc);
                                 for (size_t j = 0; j < e.args.size(); ++j) {
                                     const int pi = j < e.callArgParams.size() ? e.callArgParams[(size_t)j] : -1;
                                     if (pi >= 0 && pi < (int)fnT.params.size() && fnT.params[(size_t)pi].output &&
@@ -98,14 +99,14 @@ namespace rp::cli {
                 }
                 for (const auto& kv : assignVal)
                     if (assignCnt[kv.first] == 1 && !written.count(kv.first))
-                        constIntByKey[kv.first] = kv.second;
+                        em_.constIntByKey[kv.first] = kv.second;
             }
         }
 
 
         // 阶段二补：编译期常量格表（唯一写、无写回/逃逸、下标从不写、初值及传递转换均编译期可确定的全局格）
         // 命中格零存储：不落格声明、初始化不写、读点由 constCellTVal 代入常量（规则1/2 的发射层实现）
-        void Emitter::kindsConstCells() {
+        void KindsEmitter::kindsConstCells() {
             static const bool timingK = std::getenv("RP_TIMING") != nullptr;
             using kClk = std::chrono::steady_clock;
             const auto msK = [](kClk::time_point a, kClk::time_point b) { return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(b - a).count(); };
@@ -113,7 +114,7 @@ namespace rp::cli {
             ConstCellScan st;
             kindsConstBadScan(st);
             const auto kT1 = kClk::now();
-            ConstEvaluator ev{*this, st};
+            ConstEvaluator ev{em_, st};
             ev.seqScan();
             const auto kT2 = kClk::now();
             ev.topCallPollution();
@@ -127,9 +128,9 @@ namespace rp::cli {
                           << "ms admit=" << msK(kT3, kClk::now()) << "ms\n";
         }
 
-        void Emitter::kindsConstBadScan(ConstCellScan& st) {
-            for (int fid = 0; fid < filePathsSize(); ++fid) {
-                const ParsedFile& pf2 = sys->file(sys->filePaths()[(size_t)fid]).parsed;
+        void KindsEmitter::kindsConstBadScan(ConstCellScan& st) {
+            for (int fid = 0; fid < em_.filePathsSize(); ++fid) {
+                const ParsedFile& pf2 = em_.sys->file(em_.sys->filePaths()[(size_t)fid]).parsed;
                 for (const VarStmt& vs : pf2.variables) {
                     if (vs.form == VarForm::ExternDecl || vs.addrAliased || vs.addrDeadInit || vs.addrBind) continue;
                     if (vs.valueKind == VarValueKind::ImplicitNone && !vs.clearValue) continue;
@@ -150,45 +151,45 @@ namespace rp::cli {
                     // 直传格顶层写不落内存存储，函数体读点只能装载格内存；若该格被任一函数读过却仍准入直传，
                     // 函数将读到未落格的旧值。放宽的前提是调用点物化机制（写点登记在调用前强制落格并擦除），
                     // 该机制不存在前此行不可收窄；局部槽键另受 kindsConstAdmitForward 全局键限定不入准入域。
-                    if (e.kind == ExprKind::Name && e.encFunc >= 0) { Emitter::dynGone<void>("slowpath-func-name-touch"); }  // 慢路径桩：函数内触碰格子使直传/常量域失效（零存储直传无调用点物化，见上注释）；命中即崩溃，禁静默降级
+                    if (e.kind == ExprKind::Name && e.encFunc >= 0) { em_.dynGone<void>("slowpath-func-name-touch"); }  // 慢路径桩：函数内触碰格子使直传/常量域失效（零存储直传无调用点物化，见上注释）；命中即崩溃，禁静默降级
                     if (e.kind == ExprKind::Assign && e.a >= 0 && e.a < (int)pf2.exprs.size()) {
                         const Expr& tgt = pf2.exprs[(size_t)e.a];
                         // 简单名顶层赋值由阶段二顺序追踪按终值接管，不再整键排除；索引基与函数内赋值仍排除
                         if (!(tgt.kind == ExprKind::Name && e.encFunc < 0)) {
-                            { Emitter::dynGone<void>("slowpath-constdom-assign-target"); markBad(keyOf(tgt, fid)); markBadF(keyOf(tgt, fid)); }  // 慢路径桩：赋值目标非顶层名整键排除直传/常量域
+                            { em_.dynGone<void>("slowpath-constdom-assign-target"); markBad(keyOf(tgt, fid)); markBadF(keyOf(tgt, fid)); }  // 慢路径桩：赋值目标非顶层名整键排除直传/常量域
                         }
                         if ((tgt.kind == ExprKind::Index || tgt.kind == ExprKind::DotIndex) && tgt.a >= 0 &&
                             tgt.a < (int)pf2.exprs.size()) {
-                            { Emitter::dynGone<void>("slowpath-constdom-indexbase-assign"); markBad(keyOf(pf2.exprs[(size_t)tgt.a], fid)); markBadF(keyOf(pf2.exprs[(size_t)tgt.a], fid)); }  // 慢路径桩：索引写基底整键排除直传/常量域
+                            { em_.dynGone<void>("slowpath-constdom-indexbase-assign"); markBad(keyOf(pf2.exprs[(size_t)tgt.a], fid)); markBadF(keyOf(pf2.exprs[(size_t)tgt.a], fid)); }  // 慢路径桩：索引写基底整键排除直传/常量域
                         }
                     }
                     if (e.kind == ExprKind::ArrowSeg && e.a >= 0 && e.a < (int)pf2.exprs.size()) {
-                        Emitter::dynGone<void>("slowpath-constdom-arrow-base");  // 慢路径桩：箭头基底整键排除常量终值域（写回登记直传不抵此排除）
+                        em_.dynGone<void>("slowpath-constdom-arrow-base");  // 慢路径桩：箭头基底整键排除常量终值域（写回登记直传不抵此排除）
                         markBad(keyOf(pf2.exprs[(size_t)e.a], fid));
                         // 顶层 Name 箭头写不进直传排除集（性能纪律：↑/↓ 是直传域第一公民）；函数内/字段箭头写仍排除（域外/部分写）
                         const Expr& atgt = pf2.exprs[(size_t)e.a];
-                        if (!(atgt.kind == ExprKind::Name && e.encFunc < 0)) { Emitter::dynGone<void>("slowpath-constdom-arrow-fwd"); markBadF(keyOf(atgt, fid)); }  // 慢路径桩：非顶层名箭头写排除直传域
+                        if (!(atgt.kind == ExprKind::Name && e.encFunc < 0)) { em_.dynGone<void>("slowpath-constdom-arrow-fwd"); markBadF(keyOf(atgt, fid)); }  // 慢路径桩：非顶层名箭头写排除直传域
                     }
                     if (e.kind == ExprKind::Index && e.a >= 0 && e.a < (int)pf2.exprs.size()) {
-                        Emitter::dynGone<void>("slowpath-constdom-index-read");  // 慢路径桩：索引读基底整键排除直传/常量域
+                        em_.dynGone<void>("slowpath-constdom-index-read");  // 慢路径桩：索引读基底整键排除直传/常量域
                         markBad(keyOf(pf2.exprs[(size_t)e.a], fid)); markBadF(keyOf(pf2.exprs[(size_t)e.a], fid));
                     }
                     if (e.kind == ExprKind::Call && e.callSite >= 0) {
                         const CallSite& cs = pf2.calls[(size_t)e.callSite];
                         if (cs.targetFunc >= 0 && cs.targetFile >= 0) {
-                            const FunctionDecl& fnT = functionAt(*sys, cs.targetFile, cs.targetFunc);
+                            const FunctionDecl& fnT = functionAt(*em_.sys, cs.targetFile, cs.targetFunc);
                             for (size_t j = 0; j < e.args.size(); ++j) {
                                 const int pi = j < e.callArgParams.size() ? e.callArgParams[(size_t)j] : -1;
                                 if (pi >= 0 && pi < (int)fnT.params.size() && fnT.params[(size_t)pi].output &&
                                     e.args[j] >= 0 && e.args[j] < (int)pf2.exprs.size()) {
-                                    { Emitter::dynGone<void>("slowpath-constdom-outparam-arg"); markBad(keyOf(pf2.exprs[(size_t)e.args[j]], fid)); markBadF(keyOf(pf2.exprs[(size_t)e.args[j]], fid)); }  // 慢路径桩：输出实参名整键排除直传/常量域
+                                    { em_.dynGone<void>("slowpath-constdom-outparam-arg"); markBad(keyOf(pf2.exprs[(size_t)e.args[j]], fid)); markBadF(keyOf(pf2.exprs[(size_t)e.args[j]], fid)); }  // 慢路径桩：输出实参名整键排除直传/常量域
                                 }
                             }
                         }
                         const std::string last = e.parts.empty() ? std::string() : e.parts.back();
                         if ((last == "address" || last == "getaddress") && !e.args.empty() &&
                             e.args[0] >= 0 && e.args[0] < (int)pf2.exprs.size()) {
-                            { Emitter::dynGone<void>("slowpath-constdom-address-arg"); markBad(keyOf(pf2.exprs[(size_t)e.args[0]], fid)); markBadF(keyOf(pf2.exprs[(size_t)e.args[0]], fid)); }  // 慢路径桩：address() 实参名整键排除直传/常量域
+                            { em_.dynGone<void>("slowpath-constdom-address-arg"); markBad(keyOf(pf2.exprs[(size_t)e.args[0]], fid)); markBadF(keyOf(pf2.exprs[(size_t)e.args[0]], fid)); }  // 慢路径桩：address() 实参名整键排除直传/常量域
                         }
                     }
                 }

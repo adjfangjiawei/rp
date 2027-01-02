@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "KindsEmitter.h"
 #include "LiteralEmitter.h"
 #include "ValueEmitter.h"
 #include <cstdlib>
@@ -67,7 +68,7 @@ namespace rp::cli {
                     CellInfo info = em_.infoForType(typeName.empty() ? "int-64" : typeName);
                     if (!info.native() || parseTypeName(info.typeName).kind != TKind::Int)
                         return em_.dynGone<TVal>("makeDynT");
-                    const std::string ty = em_.tyForInfo(info);
+                    const std::string ty = KindsEmitter(em_).tyForInfo(info);
                     const std::string txt = intText.empty() ? "0" : intText;
                     // 按字面量自身类型长度直发(极其严重bug修复): 原一律先物化 i128 常量再 trunc 到目标宽度,
                     // 装不下靠截断掩盖——rp 有 int-32/64/128 之分, 长度判定应在编译期完成(解析器
@@ -98,7 +99,7 @@ namespace rp::cli {
                     CellInfo info = em_.infoForType(typeName.empty() ? "float-64" : typeName);
                     if (!info.native() || parseTypeName(info.typeName).kind != TKind::Float)
                         return em_.dynGone<TVal>("makeDynT");
-                    const std::string ty = em_.tyForInfo(info);
+                    const std::string ty = KindsEmitter(em_).tyForInfo(info);
                     std::string v = formatDoubleIr(fv);
                     if (ty == "float") {
                         v = em_.fresh();

@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "KindsEmitter.h"
 #include "LiteralEmitter.h"
 #include "ValueEmitter.h"
 #include "StoreEmitter.h"
@@ -117,7 +118,7 @@ namespace rp::cli {
         }
 
         TVal StoreEmitter::loadTyped(const std::string& ptr, const CellInfo& info) {
-            const std::string ty = em_.tyForInfo(info);
+            const std::string ty = KindsEmitter(em_).tyForInfo(info);
             const std::string t = em_.fresh();
             if (info.kind == CellKind::Tagged) {
                 // 来源 tag 读：载入 1B 下标，逐来源 select 池格指针+内容长（不拷贝、不扫描）。

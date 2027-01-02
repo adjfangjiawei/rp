@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "KindsEmitter.h"
 #include "LiteralEmitter.h"
 #include <functional>
 #include <cstdlib>
@@ -10,7 +11,7 @@ namespace rp::cli {
     namespace detail {
 
 
-        void Emitter::kindsKnownVars(KnownState& ks, std::map<std::string, Acc>& cells, std::map<std::string, Acc>& slots,
+        void KindsEmitter::kindsKnownVars(KnownState& ks, std::map<std::string, Acc>& cells, std::map<std::string, Acc>& slots,
                                        std::map<std::string, Acc>& paramIn,
                                        std::map<std::string, std::vector<std::pair<bool, std::string>>>& nameKeys,
                                        std::set<std::pair<bool, std::string>>& indexBases,
@@ -26,11 +27,11 @@ namespace rp::cli {
                 if (!vs.name.empty())
                     nameKeys[std::to_string(fid) + "|" + vs.name].push_back(dst);
                 if (vs.addrDeadInit || varStmtDead[(size_t)(&vs - pf2.variables.data())]) continue;  // 死写（ExprCheck 死写消除）：不计入类型/长度/终止符累积
-                if (vs.cellTerminator) { a->needsTerminator = true; termGone("termadd:kinds1232-cellTerminator"); }  // ExprCheck 标记：该格需尾随 \0 槽
-                if (vs.heap) { Emitter::dynGone<void>("slowpath-heap-var-cell"); a->bad = true; }  // 慢路径桩：堆变量格整格判坏  // 是否堆变量只看左侧 *（heap），不看 shared/unique/unsafe 非 * 开头变量永远不能持有堆存储。
+                if (vs.cellTerminator) { a->needsTerminator = true; em_.termGone("termadd:kinds1232-cellTerminator"); }  // ExprCheck 标记：该格需尾随 \0 槽
+                if (vs.heap) { em_.dynGone<void>("slowpath-heap-var-cell"); a->bad = true; }  // 慢路径桩：堆变量格整格判坏  // 是否堆变量只看左侧 *（heap），不看 shared/unique/unsafe 非 * 开头变量永远不能持有堆存储。
                 if (vs.binding == VarBinding::PrivateGlobal && vs.enclosingFunc >= 0 &&
-                    keysFor(fid, vs.enclosingFunc).size() > 1)
-                    { Emitter::dynGone<void>("slowpath-privateglobal-multikey"); a->bad = true; }  // 慢路径桩：私有全局多键影子整格判坏
+                    em_.keysFor(fid, vs.enclosingFunc).size() > 1)
+                    { em_.dynGone<void>("slowpath-privateglobal-multikey"); a->bad = true; }  // 慢路径桩：私有全局多键影子整格判坏
                 if (vs.form == VarForm::ImportBind && vs.valueKind == VarValueKind::NoneLit) continue;
                 if (vs.form == VarForm::ExternDecl) continue;
                 // 输入参数的声明记录不携带取值（实参/缺省另行汇总），隐式 none 不计入
@@ -107,7 +108,7 @@ namespace rp::cli {
                                 else { const long long L = ks.lenOfPF(pf2, fid, vs.exprIndex, 0);
                                        if (L >= 0) { if (L > a->inlineLen) a->inlineLen = L; ks.noteExactStrLen(dst, L); }
                                        else if (vs.strMaxLen > a->inlineLen) { a->inlineLen = vs.strMaxLen; }  // 最大长已知：槽宽已足，逻辑长走读点事实，不加尾槽
-                                       else if (vs.strMaxLen < 0) { Emitter::dynGone<void>("slowpath-string-var-len-unknown"); a->strInlineBad = true; }  // 慢路径桩：字符串变量长度不可知整格取消内联
+                                       else if (vs.strMaxLen < 0) { em_.dynGone<void>("slowpath-string-var-len-unknown"); a->strInlineBad = true; }  // 慢路径桩：字符串变量长度不可知整格取消内联
                                        else { /* 最大长已知且不超槽宽：不加尾槽 */ } } }
                             if (hasBytesT) {
                                 if (ve.repBase >= 0) KnownState::noteRepAssignBytes(*a, ve); else if (ve.kind == ExprKind::Literal && ve.basicKind == BasicKind::Bytes)
@@ -117,7 +118,7 @@ namespace rp::cli {
                                     if (ks.constStrPF(pf2, fid, ve.args[0], cs)) KnownState::noteBytesAssign(*a, true, cs);
                                     else KnownState::noteBytesAssignLen(*a, true, ks.lenOfPF(pf2, fid, ve.args[0], 0));
                                 }
-                                else { Emitter::dynGone<void>("slowpath-bytes-var-unknown-form"); a->strInlineBad = true; }  // 慢路径桩：bytes 变量赋值形态不可知整格取消内联
+                                else { em_.dynGone<void>("slowpath-bytes-var-unknown-form"); a->strInlineBad = true; }  // 慢路径桩：bytes 变量赋值形态不可知整格取消内联
                             }
                         }
                         if (ve.kind == ExprKind::Name) {
@@ -135,7 +136,7 @@ namespace rp::cli {
                             const std::string nm = !vs.valueCellName.empty() ? vs.valueCellName
                                 : (vs.valueParts.empty() ? std::string() : vs.valueParts.back());
                             const int cf = vs.valueBinding == VarBinding::PrivateGlobal ? fid : vs.valueCellFile;
-                            const std::string sym = LiteralEmitter(*this).cellSymOf(vs.valueBinding, vs.valueScope, cf, vs.valueCellBlock, nm, vs.enclosingFunc);
+                            const std::string sym = LiteralEmitter(em_).cellSymOf(vs.valueBinding, vs.valueScope, cf, vs.valueCellBlock, nm, vs.enclosingFunc);
                             if (!sym.empty()) edges.push_back({dst.first, dst.second, true, sym});
                         } else addTypes(*a, {"none"});
                         break;
@@ -151,14 +152,14 @@ namespace rp::cli {
                             KnownState::noteStrAssign(*a, true, vs.textValue);
                             ks.noteExactStrLen(dst, (long long)vs.textValue.size());
                         }
-                        else if (basicTypeOfVar(vs) == "string") { Emitter::dynGone<void>("slowpath-string-var-nonlit"); a->strInlineBad = true; }  // 慢路径桩：字符串变量声明无字面量值整格取消内联
+                        else if (basicTypeOfVar(vs) == "string") { em_.dynGone<void>("slowpath-string-var-nonlit"); a->strInlineBad = true; }  // 慢路径桩：字符串变量声明无字面量值整格取消内联
                         break;
                 }
                 if (vs.clearValue) addTypes(*a, {"none"});
             }
         }
 
-        void Emitter::kindsKnownExprs(KnownState& ks, std::map<std::string, Acc>& cells, std::map<std::string, Acc>& slots,
+        void KindsEmitter::kindsKnownExprs(KnownState& ks, std::map<std::string, Acc>& cells, std::map<std::string, Acc>& slots,
                                        std::map<std::string, Acc>& paramIn,
                                        std::map<std::string, std::vector<std::pair<bool, std::string>>>& nameKeys,
                                        std::set<std::pair<bool, std::string>>& indexBases,
@@ -175,7 +176,7 @@ namespace rp::cli {
                     Acc* ra = accFor(cells, slots, rk.first, rk.second);
                     if (ra) {
                         ra->hasRead = true;
-                        if (!e.dead && e.typeSet.empty() && e.bindKind != VarBinding::LiteralGlobal) { Emitter::dynGone<void>("slowpath-read-unchecked"); ra->bad = true; }  // 慢路径桩：未检查表达式读点整格判坏（死分支内不判坏除外）
+                        if (!e.dead && e.typeSet.empty() && e.bindKind != VarBinding::LiteralGlobal) { em_.dynGone<void>("slowpath-read-unchecked"); ra->bad = true; }  // 慢路径桩：未检查表达式读点整格判坏（死分支内不判坏除外）
                         for (const std::string& t : e.typeSet) ra->readTypes.insert(t);
                         if (e.movedFrom) addTypes(*ra, {"none"});
                     }
@@ -202,7 +203,7 @@ namespace rp::cli {
                                       else { const long long L = ks.lenOfPF(pf2, fid, e.b, 0);
                                              if (L >= 0) { if (L > a->inlineLen) a->inlineLen = L; ks.noteExactStrLen(dk, L); }
                                              else if (ve.strMaxLen > a->inlineLen) { a->inlineLen = ve.strMaxLen; }  // 最大长已知：槽宽已足，逻辑长走读点事实，不加尾槽
-                                             else if (ve.strMaxLen < 0) { Emitter::dynGone<void>("slowpath-string-assign-len-unknown"); a->strInlineBad = true; }  // 慢路径桩：字符串赋值长度不可知整格取消内联
+                                             else if (ve.strMaxLen < 0) { em_.dynGone<void>("slowpath-string-assign-len-unknown"); a->strInlineBad = true; }  // 慢路径桩：字符串赋值长度不可知整格取消内联
                                              else { /* 最大长已知且不超槽宽：不加尾槽 */ } } }
                                   if (hasBytesT) {
                                       if (ve.repBase >= 0) KnownState::noteRepAssignBytes(*a, ve); else if (ve.kind == ExprKind::Literal && ve.basicKind == BasicKind::Bytes)
@@ -212,7 +213,7 @@ namespace rp::cli {
                                           if (ks.constStrPF(pf2, fid, ve.args[0], cs)) KnownState::noteBytesAssign(*a, true, cs);
                                           else KnownState::noteBytesAssignLen(*a, true, ks.lenOfPF(pf2, fid, ve.args[0], 0));
                                       }
-                                      else { Emitter::dynGone<void>("slowpath-bytes-assign-unknown-form"); a->strInlineBad = true; }  // 慢路径桩：bytes 赋值形态不可知整格取消内联
+                                      else { em_.dynGone<void>("slowpath-bytes-assign-unknown-form"); a->strInlineBad = true; }  // 慢路径桩：bytes 赋值形态不可知整格取消内联
                                   } }
                                 if (ve.kind == ExprKind::Name) {
                                     const auto src = resolveName(ve, fid);
@@ -243,7 +244,7 @@ namespace rp::cli {
                                     // 假变长重复写回（单 ↑ 接整型，含运行期次数）：只记基底来源，不取消内容内联资格、不按写回毒化；
                                     // 总份数快照在发射期落快照槽，前端溯源字段（repBase）为此处唯一准入。一般箭头写回仍照常毒化。
                                     const bool repeatVirtual = e.arrowRun == "\xE2\x86\x91" && e.repBase >= 0;
-                                    if (!repeatVirtual) { for (const std::string& tt9 : e.typeSet) if (normalizeTypeName(tt9) == "string" || normalizeTypeName(tt9) == "bytes") { Emitter::dynGone<void>("slowpath-arrow-writeback-poison"); break; } la->strInlineBad = true; la->arrowWrite = true; }  // 慢路径桩：字符串/bytes 箭头写回取消内容内联资格（整型箭头不涉字符串内联，不在此列）
+                                    if (!repeatVirtual) { for (const std::string& tt9 : e.typeSet) if (normalizeTypeName(tt9) == "string" || normalizeTypeName(tt9) == "bytes") { em_.dynGone<void>("slowpath-arrow-writeback-poison"); break; } la->strInlineBad = true; la->arrowWrite = true; }  // 慢路径桩：字符串/bytes 箭头写回取消内容内联资格（整型箭头不涉字符串内联，不在此列）
                                     if (!e.typeSet.empty()) addTypes(*la, e.typeSet);
                                     if (!le.typeSet.empty()) addTypes(*la, le.typeSet);
                                     if (e.b < 0 && (e.arrowRun == "\xE2\x86\x91" || e.arrowRun == "\xE2\x86\x93"))
@@ -257,14 +258,14 @@ namespace rp::cli {
                         const auto dk = resolveName(pf2.exprs[(size_t)e.b], fid);
                         if (dk == leftKey) {
                             Acc* a = accFor(cells, slots, dk.first, dk.second);
-                            if (a && !e.dead) { Emitter::dynGone<void>("slowpath-arrow-samecell-reread"); a->bad = true; a->arrowSameCell = true; }  // 慢路径桩：左写回与右操作数同格，旧路径逐步重读需动态格
+                            if (a && !e.dead) { em_.dynGone<void>("slowpath-arrow-samecell-reread"); a->bad = true; a->arrowSameCell = true; }  // 慢路径桩：左写回与右操作数同格，旧路径逐步重读需动态格
                         }
                     }
                 }
                 if (e.kind == ExprKind::Call && e.callSite >= 0) {
                     const CallSite& cs = pf2.calls[(size_t)e.callSite];
                     if (cs.targetFunc < 0 || cs.targetFile < 0) continue;
-                    const FunctionDecl& fnT = functionAt(*sys, cs.targetFile, cs.targetFunc);
+                    const FunctionDecl& fnT = functionAt(*em_.sys, cs.targetFile, cs.targetFunc);
                     for (size_t j = 0; j < e.args.size(); ++j) {
                         const int pi = j < e.callArgParams.size() ? e.callArgParams[(size_t)j] : -1;
                         if (pi < 0 || pi >= (int)fnT.params.size()) continue;
@@ -276,7 +277,7 @@ namespace rp::cli {
                                 const auto dk = resolveName(ae, fid);
                                 if (!dk.second.empty()) {
                                     Acc* oa = accFor(cells, slots, dk.first, dk.second);
-                                    if (oa) { Emitter::dynGone<void>("slowpath-outparam-arg-poison"); oa->strInlineBad = true; }  // 慢路径桩：输出实参格取消内容内联资格
+                                    if (oa) { em_.dynGone<void>("slowpath-outparam-arg-poison"); oa->strInlineBad = true; }  // 慢路径桩：输出实参格取消内容内联资格
                                     edges.push_back({dk.first, dk.second, false,
                                                      slotKeyOf(cs.targetFile, cs.targetFunc, pi)});
                                 }
@@ -291,14 +292,14 @@ namespace rp::cli {
                               if (pf2.exprs[(size_t)ai].repBase >= 0) { const long long L = pf2.exprs[(size_t)ai].repBase; pa.inlineLen = std::max(pa.inlineLen, L); } else if (ks.constStrPF(pf2, fid, ai, cs)) {
                                   const long long L = (long long)cs.size();
                                   pa.inlineLen = std::max(pa.inlineLen, L);
-                              } else { for (const std::string& tt9 : pa.types) if (normalizeTypeName(tt9) == "string" || normalizeTypeName(tt9) == "bytes") { Emitter::dynGone<void>("slowpath-param-arg-unknown"); break; } pa.strInlineBad = true; } }  // 慢路径桩：字符串类实参内容未知才判坏形参格（整型实参不涉内联资格）
+                              } else { for (const std::string& tt9 : pa.types) if (normalizeTypeName(tt9) == "string" || normalizeTypeName(tt9) == "bytes") { em_.dynGone<void>("slowpath-param-arg-unknown"); break; } pa.strInlineBad = true; } }  // 慢路径桩：字符串类实参内容未知才判坏形参格（整型实参不涉内联资格）
                         }
                     }
                 }
             }
         }
 
-        void Emitter::kindsKnownStmts(KnownState& ks, std::map<std::string, Acc>& cells, std::map<std::string, Acc>& slots,
+        void KindsEmitter::kindsKnownStmts(KnownState& ks, std::map<std::string, Acc>& cells, std::map<std::string, Acc>& slots,
                                        std::map<std::string, Acc>& paramIn,
                                        std::map<std::string, std::vector<std::pair<bool, std::string>>>& nameKeys,
                                        std::set<std::pair<bool, std::string>>& indexBases,
@@ -311,7 +312,7 @@ namespace rp::cli {
                         if (ni < 0 || ni >= (int)pf2.exprs.size()) continue;
                         const auto dk = resolveName(pf2.exprs[(size_t)ni], fid);
                         Acc* a = accFor(cells, slots, dk.first, dk.second);
-                        if (a && !pf2.exprs[(size_t)ni].dead) { Emitter::dynGone<void>("slowpath-destructure-target-bad"); a->bad = true; }  // 慢路径桩：解构目标整格判坏
+                        if (a && !pf2.exprs[(size_t)ni].dead) { em_.dynGone<void>("slowpath-destructure-target-bad"); a->bad = true; }  // 慢路径桩：解构目标整格判坏
                     }
                 }
                 if (st.kind == StmtKind::DeleteStmt && !st.deleteName.empty()) {
@@ -333,7 +334,7 @@ namespace rp::cli {
                     st.varIndex < (int)pf2.variables.size()) {
                     const auto dk = dstOfVar(pf2.variables[(size_t)st.varIndex], fid);
                     Acc* a = accFor(cells, slots, dk.first, dk.second);
-                    if (a) { Emitter::dynGone<void>("slowpath-unique-target-bad"); a->bad = true; }  // 慢路径桩：unique 目标整格判坏
+                    if (a) { em_.dynGone<void>("slowpath-unique-target-bad"); a->bad = true; }  // 慢路径桩：unique 目标整格判坏
                 }
                 for (const InitShadowInfo& info : st.initShadows) {
                     if (info.shadowRec < 0 || info.shadowRec >= (int)pf2.variables.size()) continue;
@@ -347,7 +348,7 @@ namespace rp::cli {
                             edges.push_back({dk.first, dk.second, false, slotKeyOf(fid, ov.enclosingFunc, ov.slot)});
                     } else if (info.outerKind == VarBinding::BlockGlobal ||
                                info.outerKind == VarBinding::TrueGlobal) {
-                        const std::string sym = LiteralEmitter(*this).cellSymOf(info.outerKind, info.outerScope, info.outerFile,
+                        const std::string sym = LiteralEmitter(em_).cellSymOf(info.outerKind, info.outerScope, info.outerFile,
                                                            info.outerBlock, info.outerCellName, st.enclosingFunc);
                         if (!sym.empty()) edges.push_back({dk.first, dk.second, true, sym});
                     } else {
@@ -358,7 +359,7 @@ namespace rp::cli {
             }
         }
 
-        void Emitter::kindsKnownDefaults(KnownState& ks, std::map<std::string, Acc>& cells, std::map<std::string, Acc>& slots,
+        void KindsEmitter::kindsKnownDefaults(KnownState& ks, std::map<std::string, Acc>& cells, std::map<std::string, Acc>& slots,
                                        std::map<std::string, Acc>& paramIn,
                                        std::map<std::string, std::vector<std::pair<bool, std::string>>>& nameKeys,
                                        std::set<std::pair<bool, std::string>>& indexBases,
@@ -377,8 +378,8 @@ namespace rp::cli {
                         if (ks.constStrPF(pf2, fid, pm.defaultExpr, cs)) {
                             const long long L = (long long)cs.size();
                             if (a.inlineLen < 0) a.inlineLen = L;
-                            else if (a.inlineLen != L) { for (const std::string& tt9 : pf2.exprs[(size_t)pm.defaultExpr].typeSet) if (normalizeTypeName(tt9) == "string" || normalizeTypeName(tt9) == "bytes") { Emitter::dynGone<void>("slowpath-param-default-len"); break; } a.strInlineBad = true; }  // 慢路径桩：字符串形参缺省长与槽宽不等才判坏
-                        } else { for (const std::string& tt9 : pf2.exprs[(size_t)pm.defaultExpr].typeSet) if (normalizeTypeName(tt9) == "string" || normalizeTypeName(tt9) == "bytes") { Emitter::dynGone<void>("slowpath-param-default-nonconst"); break; } a.strInlineBad = true; }  // 慢路径桩：字符串形参缺省非编译期常量才判坏
+                            else if (a.inlineLen != L) { for (const std::string& tt9 : pf2.exprs[(size_t)pm.defaultExpr].typeSet) if (normalizeTypeName(tt9) == "string" || normalizeTypeName(tt9) == "bytes") { em_.dynGone<void>("slowpath-param-default-len"); break; } a.strInlineBad = true; }  // 慢路径桩：字符串形参缺省长与槽宽不等才判坏
+                        } else { for (const std::string& tt9 : pf2.exprs[(size_t)pm.defaultExpr].typeSet) if (normalizeTypeName(tt9) == "string" || normalizeTypeName(tt9) == "bytes") { em_.dynGone<void>("slowpath-param-default-nonconst"); break; } a.strInlineBad = true; }  // 慢路径桩：字符串形参缺省非编译期常量才判坏
                     }
                 }
             }

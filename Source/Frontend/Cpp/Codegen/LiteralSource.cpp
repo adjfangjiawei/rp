@@ -1,3 +1,4 @@
+#include "KindsEmitter.h"
 #include "LiteralEmitter.h"
 #include "ValueEmitter.h"
 #include "StoreEmitter.h"
@@ -338,7 +339,7 @@ namespace rp::cli {
             std::unordered_set<std::string> result;
             em_.litEligByPf[em_.pf] = result;  // 先占位防重入（扫描中 addrOfName/infoForPtr 不发射，仅作保险）
             if (!em_.pf) return;
-            em_.computeKinds();
+            KindsEmitter(em_).computeKinds();
             LitScan sc{em_};
             const int n = (int)em_.pf->stmts.size();
             {   // 文件级变量初值不在 stmts 表（rpInit 按变量表逐条发射）：未与语句登记关联的变量先行补记一次写形态

@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "KindsEmitter.h"
 #include "LiteralEmitter.h"
 #include "ValueEmitter.h"
 #include "CallEmitter.h"
@@ -12,7 +13,7 @@ namespace rp::cli {
 
         void Emitter::ensureFnDeclare(const std::string& sym, const FunctionDecl& fn) {
             if (ownSyms.count(sym) || !declaredSyms.insert(sym).second) return;
-            computeKinds();
+            KindsEmitter(*this).computeKinds();
             const bool nativeAbi = sigNativeAbiFor(sym, fn);
             const FnSig* sg = fnSigBySym.count(sym) ? &fnSigBySym[sym] : nullptr;
             std::string types;
@@ -23,10 +24,10 @@ namespace rp::cli {
                 if (!fn.params[i].output && sg && i < sg->inAlias.size() && sg->inAlias[i]) types += "ptr";
                 else if (nativeAbi && fn.params[i].output) {
                     CellInfo ci; ci.kind = sg->outKinds[i]; ci.typeName = sg->outTypes[i]; ci.shape = sg->outShapes[i];
-                    types += tyForInfo(ci);
+                    types += KindsEmitter(*this).tyForInfo(ci);
                 } else if (nativeAbi) {
                     CellInfo ci; ci.kind = sg->inKinds[i]; ci.typeName = sg->inTypes[i]; ci.shape = sg->inShapes[i];
-                    types += tyForInfo(ci);
+                    types += KindsEmitter(*this).tyForInfo(ci);
                 } else types += fn.params[i].output ? "ptr" : dynGone<std::string>("sig-types-dyn");
             }
             if (sg) {

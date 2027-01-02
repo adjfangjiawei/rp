@@ -1,5 +1,6 @@
 #include "FlatPieces.h"
 #include "CodegenEmitter.h"
+#include "KindsEmitter.h"
 #include "LiteralEmitter.h"
 #include "StmtEmitter.h"
 #include "ValueEmitter.h"
@@ -93,7 +94,7 @@ namespace rp::cli {
             if (st.binding == VarBinding::PrivateGlobal) { emitVarStmtPrivate(st, vi); return; }
             if (st.binding == VarBinding::BlockGlobal || st.binding == VarBinding::TrueGlobal) {
                 const std::string nm = !st.cellName.empty() ? st.cellName : st.name;
-                em_.computeKinds();
+                KindsEmitter(em_).computeKinds();
                 const std::string sym = cellSymbol(st.binding, st.cellScope, st.cellFile, st.cellBlock, nm, em_.fileId, st.enclosingFunc);
                 if (!em_.constCellBySym.count(em_.stripCopySuffix(sym)))
                     storeVarInit(st, vi, LiteralEmitter(em_).cellOf(st.binding, st.cellScope, st.cellFile, st.cellBlock, nm, st.enclosingFunc));
@@ -101,7 +102,7 @@ namespace rp::cli {
             if (st.binding == VarBinding::LiteralGlobal) {
                 // 字面量绑定变量的整体赋值写入池格（别名声明已在上方 addrAliased 返回，不到此处）；
                 // 编译期常量格零存储：不写池格，读点经 constCellTVal 惰性取池指针
-                em_.computeKinds();
+                KindsEmitter(em_).computeKinds();
                 const std::string sym = cellSymbol(st.binding, st.cellScope, st.cellFile, st.cellBlock, st.cellName, em_.fileId, st.enclosingFunc);
                 if (!em_.constCellBySym.count(em_.stripCopySuffix(sym)))
                     storeVarInit(st, vi, LiteralEmitter(em_).cellOf(st.binding, st.cellScope, st.cellFile, st.cellBlock, st.cellName, st.enclosingFunc));
@@ -161,7 +162,7 @@ namespace rp::cli {
             // 虚重复 Ref 赋值（o=a 型）：只拷基底字节并同步快照（规范 A3 边界传播），
             // 目标为输出格 %aI 时按槽形态落格（内联槽拷字节、描述符槽存基底指针描述符）
             if (st.valueKind == VarValueKind::Ref && st.repBase >= 0 && !ptr.empty()) {
-                em_.computeKinds();
+                KindsEmitter(em_).computeKinds();
                 std::string srcPtr;
                 if (isLocalish(st.valueBinding) && st.valueSlot >= 0)
                     srcPtr = em_.ptrOfLocalish(st.valueOwnerFunc >= 0 ? st.valueOwnerFunc : st.enclosingFunc, st.valueSlot);
@@ -184,7 +185,7 @@ namespace rp::cli {
                         const std::string s2 = ptr.substr(1);
                         em_.declaredSyms.insert(s2);
                         if (em_.pending.find("@" + s2 + " =") == std::string::npos) {
-                            const std::string ty2 = em_.tyForInfo(dstInfo);
+                            const std::string ty2 = KindsEmitter(em_).tyForInfo(dstInfo);
                             int al2 = 8;
                             if (dstInfo.kind == CellKind::Bool || dstInfo.kind == CellKind::None) al2 = 1;
                             else if (dstInfo.kind == CellKind::I32 || dstInfo.kind == CellKind::F32) al2 = 4;
@@ -198,7 +199,7 @@ namespace rp::cli {
                         const std::string s3 = srcPtr.substr(1);
                         em_.declaredSyms.insert(s3);
                         if (em_.pending.find("@" + s3 + " =") == std::string::npos) {
-                            const std::string ty3 = em_.tyForInfo(srcInfo);
+                            const std::string ty3 = KindsEmitter(em_).tyForInfo(srcInfo);
                             int al3 = 8;
                             if (srcInfo.kind == CellKind::Bool || srcInfo.kind == CellKind::None) al3 = 1;
                             else if (srcInfo.kind == CellKind::I32 || srcInfo.kind == CellKind::F32) al3 = 4;
@@ -415,7 +416,7 @@ namespace rp::cli {
             (void)FlatPiecesEmitter(em_).snapshotAliasEntry(st);
             if (storeVarInitRefRep(st, vi, ptr)) return;
             if (!ptr.empty() && ptr[0] == '@') {
-                em_.computeKinds();
+                KindsEmitter(em_).computeKinds();
                 const std::string skey = em_.stripCopySuffix(ptr.substr(1));
                 if (storeVarInitSsaForward(st, vi, skey)) { em_.litSourceState.byPtr.erase(ptr); return; }  // SSA 直传不落格缓冲：旧来源条目失效（读点走直传表）
                 if (storeVarInitRegTag(st, vi, skey)) { em_.litSourceState.byPtr.erase(ptr); return; }  // 寄存器 tag 初值不写格缓冲：同上

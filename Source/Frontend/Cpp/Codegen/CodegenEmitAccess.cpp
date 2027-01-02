@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "KindsEmitter.h"
 #include "ValueEmitter.h"
 #include "StoreEmitter.h"
 #include "StrCompare.h"
@@ -126,7 +127,7 @@ namespace rp::cli {
                     em_.line(bz + " = zext i8 " + byte + " to i64");
                     const std::string tr2 = em_.singleTypeOf(idx);
                     CellInfo rinfo = (parseTypeName(tr2).kind == TKind::Int && em_.isPlainNativeType(tr2)) ? em_.infoForType(tr2) : em_.infoForType("int-64");
-                    return makeNativeT(rinfo, castIntTo(bz, "i64", em_.tyForInfo(rinfo)));
+                    return makeNativeT(rinfo, castIntTo(bz, "i64", KindsEmitter(em_).tyForInfo(rinfo)));
                 }
                 if (!bt.isDyn() && bt.kind == CellKind::Tuple) {
                     const int n = (int)bt.shape.elemTypes.size();
@@ -150,7 +151,7 @@ namespace rp::cli {
                         for (int i = 1; i < n; ++i) {
                             const std::string ev = tupleElemTVal(bt, bt.shape, (size_t)i).v;
                             const std::string c = em_.fresh(), sel = em_.fresh();
-                            const std::string ety = em_.tyForInfo(einfo);
+                            const std::string ety = KindsEmitter(em_).tyForInfo(einfo);
                             em_.line(c + " = icmp eq i64 " + adj + ", " + std::to_string(i));
                             em_.line(sel + " = select i1 " + c + ", " + ety + " " + ev + ", " + ety + " " + acc);
                             acc = sel;

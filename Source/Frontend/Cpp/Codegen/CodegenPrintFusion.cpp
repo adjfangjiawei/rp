@@ -1,4 +1,5 @@
 #include "CodegenEmitter.h"
+#include "KindsEmitter.h"
 #include "OutEmitter.h"
 #include "StmtEmitter.h"
 #include "ValueEmitter.h"
@@ -23,7 +24,7 @@ namespace rp::cli {
             // 名转发在进入本函数前尚未登记的情形（如 a=random(100) 未发射），自 begin 向前回溯连续简单赋值步
             // 预演 overlay 至 begin 处再正式判定；回溯途中遇任何非简单前步即止。
             if (begin < 0) return 0;
-            em_.computeKinds();
+            KindsEmitter(em_).computeKinds();
             struct FusionOv { int kind = 3; long long bound = 0; std::string bytes; };  // 0=小整数界 1=字符串文本 2=整数字面量文本 3=未知
             std::unordered_map<std::string, FusionOv> overlay;
             const auto rhsOv = [&](int ei) -> FusionOv {
