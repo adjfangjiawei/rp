@@ -354,5 +354,18 @@ namespace rp::cli {
         // 函数入口布格：输出参数格直接用入参 ptr，输入参数与局部一律新建格并清零
 
 
+
+        void StmtEmitter::copyInShadows(const Stmt& s) {
+            for (const InitShadowInfo& info : s.initShadows) {
+                if (info.shadowRec < 0 || info.shadowRec >= (int)em_.pf->variables.size()) continue;
+                const std::string dst = em_.slotAt(em_.pf->variables[(size_t)info.shadowRec].slot);
+                std::string v = em_.noneVal();
+                if (isLocalish(info.outerKind)) v = em_.dynGone<std::string>("loadFrom");
+                else if (info.outerKind == VarBinding::BlockGlobal || info.outerKind == VarBinding::TrueGlobal)
+                    v = em_.dynGone<std::string>("loadFrom");
+                StoreEmitter(em_).storeTo(dst, v);
+                if (StoreEmitter(em_).infoForPtr(dst).native()) em_.detachFreshForCellLoad(v);
+            }
+        }
     }  // namespace detail
 }  // namespace rp::cli
