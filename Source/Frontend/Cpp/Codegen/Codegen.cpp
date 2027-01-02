@@ -794,7 +794,7 @@ namespace rp::cli {
         const auto irT3 = irClk::now();
         ir += livePending;
         ir += em.ir;
-        ir += runtimeDeclsText(livePending + em.ir);  // 用户侧文本供运行时分片引用可达性裁剪（无引用慢路径不发射定义）
+        ir += runtimeDeclsText(livePending, em.ir);  // 用户侧文本供运行时分片引用可达性裁剪（无引用慢路径不发射定义）
         const auto irT4 = irClk::now();
         if (isEntry && (forExecutable || hasTopCall) && !topIntoMain) {
             ir += "define i32 @main() {\nentry:\n  ret i32 0\n}\n";

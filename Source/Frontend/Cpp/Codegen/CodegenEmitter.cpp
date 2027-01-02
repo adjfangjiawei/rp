@@ -42,13 +42,15 @@ namespace rp::cli {
                     if (!okCall) outPosStatic = false;
                 }
             }
-            ir += "  " + s + "\n";
+            ir.append("  ");
+            ir.append(s);
+            ir.push_back('\n');
         }
 
         void Emitter::block(const std::string& name) {
             if (!outPosGuard && !outPending.empty()) flushOutPending();  // 进块前先落位（控制流的另一侧不认合并器缓冲）
             outPosStatic = false;  // 进控制流块即光标不可知（直线段判定在此终止）
-            curBlock = name; ir += name + ":\n";
+            curBlock = name; ir.append(name); ir.append(":\n");
         }
 
         bool Emitter::irReplaceFrom(const std::string& from, const std::string& to, size_t pos) {
