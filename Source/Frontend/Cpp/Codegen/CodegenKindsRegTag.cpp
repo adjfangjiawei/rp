@@ -14,9 +14,15 @@ namespace rp::cli {
             Emitter& em;
             const ParsedFile& pf2;
             int fid;
-            std::set<int>& printExprs;
-            const std::set<int>& inSwitchSpan;
-            const std::set<int>& inCondSpan;
+            // 三个下标集为只读成员查询：以位图向量替代 std::set（建表 O(N log N)+逐节点分配
+            // 在大文件上显著），inSet 与 set.count()>0 逐点等价（含越界返 false）。
+            const std::vector<char>& printExprs;
+            const std::vector<char>& inSwitchSpan;
+            const std::vector<char>& inCondSpan;
+
+            static bool inSet(const std::vector<char>& bs, int i) {
+                return i >= 0 && i < (int)bs.size() && bs[(size_t)i] != 0;
+            }
             std::set<std::string>& processedRegTagKeys;
             using RegTagOption = Emitter::RegTagOption;
 
@@ -111,7 +117,7 @@ namespace rp::cli {
 
             bool readsBadRoot(int root, const std::string& key) {
                 bool bad = false;
-                const bool rootIsPrint = printExprs.count(root) > 0;  // print 根内读（含 type(a) 实参）为允许读点
+                const bool rootIsPrint = inSet(printExprs, root);  // print 根内读（含 type(a) 实参）为允许读点
                 std::function<void(int, bool)> rec = [&](int idx, bool isTarget) {
                     if (idx < 0 || idx >= (int)pf2.exprs.size() || bad) return;
                     const Expr& e = pf2.exprs[(size_t)idx];
@@ -122,7 +128,7 @@ namespace rp::cli {
                     }
                     if (e.kind == ExprKind::Name && !isTarget) {
                         const auto dk = resolveName(e, fid);
-                        if (dk.first && dk.second == key && !printExprs.count(idx) && !rootIsPrint) bad = true;
+                        if (dk.first && dk.second == key && !inSet(printExprs, idx) && !rootIsPrint) bad = true;
                     }
                     rec(e.a, isTarget); rec(e.b, isTarget);
                     for (int ai : e.args) rec(ai, isTarget);
@@ -243,7 +249,7 @@ namespace rp::cli {
                 if (st.enclosingFunc >= 0) continue;
                 if (ifSi >= 0 && si > ifSi && si < ifSpanEnd) continue;  // 指定 if 体内语句已在分支扫描收集
                 if (st.kind == StmtKind::IfStmt) {
-                    if (inSwitchSpan.count(si) || inCondSpan.count(si)) { bad = true; break; }
+                    if (inSet(inSwitchSpan, si) || inSet(inCondSpan, si)) { bad = true; break; }
                     const int prevIfSi = ifSi;
                     ifSi = si;
                     ifSpanEnd = stmtSpanEnd(pf2.stmts, si);
@@ -321,7 +327,7 @@ namespace rp::cli {
                     }
                     continue;
                 }
-                if (inSwitchSpan.count(si)) continue;
+                if (inSet(inSwitchSpan, si)) continue;
                 if ((st.kind == StmtKind::VarDeclStmt || st.kind == StmtKind::UniqueStmt) && st.varIndex >= 0 &&
                     st.varIndex != declVar && st.varIndex < (int)pf2.variables.size()) {
                     const auto dk2 = dstOfVar(pf2.variables[(size_t)st.varIndex], fid);
@@ -417,7 +423,7 @@ namespace rp::cli {
                 if (bad || armOpts.empty()) return;
                 if (switchSi >= 0 && ifSi >= 0) return;  // 写点横跨 switch 与 if 两种汇合结构：不准入
                 if (switchSi < 0 && ifSi < 0) return;
-                if (switchSi >= 0 && inCondSpan.count(switchSi)) return;  // switch 嵌在 if/while 跨度内：tag 状态无汇合点，不准入
+                if (switchSi >= 0 && inSet(inCondSpan, switchSi)) return;  // switch 嵌在 if/while 跨度内：tag 状态无汇合点，不准入
                 if (switchSi >= 0 && !switchTypedOk(switchSi)) return;
                 if (hasBadReads(key)) return;
                 if (bad) return;
@@ -460,17 +466,19 @@ namespace rp::cli {
             {
                 for (int fid = 0; fid < filePathsSize(); ++fid) {
                     const ParsedFile& pf2 = sys->file(sys->filePaths()[(size_t)fid]).parsed;
-                    std::set<int> printExprs;
+                    if (pf2.variables.empty()) continue;  // 无变量则无 processVar 调用：预扫描纯浪费，跳过整文件
+                    std::vector<char> printExprs(pf2.exprs.size(), 0);
                     for (const Stmt& st : pf2.stmts)
-                        if (st.enclosingFunc < 0 && st.kind == StmtKind::PrintStmt && st.expr >= 0) printExprs.insert(st.expr);
-                    std::set<int> inSwitchSpan, inCondSpan;
+                        if (st.enclosingFunc < 0 && st.kind == StmtKind::PrintStmt && st.expr >= 0 &&
+                            st.expr < (int)printExprs.size()) printExprs[(size_t)st.expr] = 1;
+                    std::vector<char> inSwitchSpan(pf2.stmts.size(), 0), inCondSpan(pf2.stmts.size(), 0);
                     for (int si = 0; si < (int)pf2.stmts.size(); ++si) {
                         const Stmt& st0 = pf2.stmts[(size_t)si];
                         if (st0.kind == StmtKind::SwitchStmt || st0.kind == StmtKind::IfStmt || st0.kind == StmtKind::WhileStmt) {
                             const int send = stmtSpanEnd(pf2.stmts, si);
                             for (int sj = si + 1; sj < send && sj < (int)pf2.stmts.size(); ++sj) {
-                                if (st0.kind == StmtKind::SwitchStmt) inSwitchSpan.insert(sj);
-                                else inCondSpan.insert(sj);
+                                if (st0.kind == StmtKind::SwitchStmt) inSwitchSpan[(size_t)sj] = 1;
+                                else inCondSpan[(size_t)sj] = 1;
                             }
                         }
                     }
