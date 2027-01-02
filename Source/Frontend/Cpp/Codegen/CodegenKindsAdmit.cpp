@@ -100,20 +100,24 @@ namespace rp::cli {
         }
 
         void Emitter::kindsConstAdmitForward(const ConstCellScan& st) {
-            // SSA 直传准入：全局键、非 bad、非 fwdTaint（条件写/索引写/清空/别名绑/跨文件）、首写前无读
+            // SSA 直传准入：全局键、非 fwdBad、非 fwdTaint（条件写/索引写/清空/别名绑/跨文件）、首写前无读
             // （firstReadSeq 不早于 fwdFirstWriteSeq）→ 写点登记 SSA、读点同函数直传，零格零存储。
             // 多写场景按写点逐次更新直传值；运行期值（如 random(10) 结果）亦然。
+            // 性能纪律：排除集 fwdBad 只收指名来源（函数内读写/索引面/输出参/取址/跨文件），顶层箭头写与常量折叠的 bad 集解耦。
             for (const auto& kv : st.fwdFirstWriteSeq) {
                 const std::string& k = kv.first;
                 if (!st.globalKeys.count(k)) continue;
                 if (k.rfind("rpG$", 0) != 0 && k.rfind("rpB$", 0) != 0 && k.rfind("rpS$", 0) != 0) continue;
-                if (st.bad.count(k)) continue;
+                if (st.fwdBad.count(k)) continue;
                 if (st.fwdTaint.count(k)) continue;
                 if (constCellBySym.count(stripCopySuffix(k))) continue;
                 const auto fr = st.firstReadSeq.find(k);
                 if (fr != st.firstReadSeq.end() && fr->second < kv.second) continue;
                 ssaForwardKeys.insert(stripCopySuffix(k));
             }
+            // 环携带写集转交发射侧：其写点须登记直传的同时落格（环头重装载读格），且只保留已准入的键
+            for (const std::string& k : st.fwdLoopWritten)
+                if (ssaForwardKeys.count(stripCopySuffix(k))) fwdLoopWrittenKeys.insert(stripCopySuffix(k));
         }
 
     }  // namespace detail

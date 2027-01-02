@@ -208,7 +208,10 @@ namespace rp::cli {
                 return;
             }
             computeKinds();
-            if (constCellBySym.count(stripCopySuffix(sym)) || ssaForwardKeys.count(stripCopySuffix(sym)) || regTagKeys.count(stripCopySuffix(sym))) return;  // 编译期常量格/SSA直传/寄存器tag零存储：不建格
+            const std::string skey211 = stripCopySuffix(sym);
+            // 编译期常量格/SSA直传/寄存器tag零存储：不建格——环携带直传格例外：环头擦直传条目后条件与首读重装载读的就是这张格，必须建（性能纪律下界）
+            if (!fwdLoopWrittenKeys.count(skey211) &&
+                (constCellBySym.count(skey211) || ssaForwardKeys.count(skey211) || regTagKeys.count(skey211))) return;
             CellInfo info;
             const auto cit = cellInfoBySym.find(stripCopySuffix(sym));
             if (cit != cellInfoBySym.end()) info = cit->second;

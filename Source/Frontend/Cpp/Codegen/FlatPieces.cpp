@@ -489,7 +489,12 @@ namespace rp::cli {
         }
 
         void FlatPiecesEmitter::storeByteToBuf(const std::string& buf, const std::string& iraw, const std::string& byteOp) {
-            LiteralSourceEmitter(em_).materializeEligible(); em_.litSourceState.byPtr.clear();  // 补丁写缓冲：字面量来源一律失效（保守）
+            // 性能纪律：只失效被写行（指名来源=被写缓冲行），禁整批污染无关资格格；资格格先物化再摘条目
+            {
+                LiteralSourceEmitter lse(em_);
+                for (auto& kv : em_.litSourceState.byPtr)
+                    if (kv.second.ptr == buf && em_.litEligible(kv.first)) { lse.materializeEntry(kv.first, kv.second); em_.litSourceState.byPtr.erase(kv.first); break; }
+            }
             const std::string eb = em_.fresh();
             em_.line(eb + " = getelementptr inbounds i8, ptr " + buf + ", i64 " + iraw);
             em_.line("store i8 " + byteOp + ", ptr " + eb);
@@ -595,7 +600,13 @@ namespace rp::cli {
         bool FlatPiecesEmitter::createSlice(const std::string& key, int baseExprIdx, const Describe& d,
                                             bool doStoreByte, const std::string& iraw, const std::string& byteOp,
                                             const std::string* knownText) {
-            LiteralSourceEmitter(em_).materializeEligible(); em_.litSourceState.byPtr.clear();  // 建切片写缓冲：来源失效（保守）
+            // 性能纪律：建切片只写本格行——只物化并摘除本格字面量来源条目（cellPtr 名即条目键），禁整批清空
+            {
+                LiteralSourceEmitter lse(em_);
+                const std::string cp0 = em_.addrOfName(em_.pf->exprs[(size_t)baseExprIdx]);
+                auto it = em_.litSourceState.byPtr.find(cp0);
+                if (it != em_.litSourceState.byPtr.end()) { if (em_.litEligible(cp0)) lse.materializeEntry(cp0, it->second); em_.litSourceState.byPtr.erase(it); }
+            }
             const Expr& baseNameE = em_.pf->exprs[(size_t)baseExprIdx];
             const std::string cellPtr = em_.addrOfName(baseNameE);
             if (cellPtr.empty() || d.baseLen < 0) return false;
@@ -627,7 +638,12 @@ namespace rp::cli {
         }
 
         bool FlatPiecesEmitter::stackMaterializePieces(const std::string& key) {
-            LiteralSourceEmitter(em_).materializeEligible(); em_.litSourceState.byPtr.clear();  // 物化写栈缓冲：来源失效（保守）
+            // 性能纪律：只失效本格行；其余资格格不受本格物化影响，禁连坐整批清空
+            {
+                LiteralSourceEmitter lse(em_);
+                auto it = em_.litSourceState.byPtr.find(key);
+                if (it != em_.litSourceState.byPtr.end()) { if (em_.litEligible(key)) lse.materializeEntry(key, it->second); em_.litSourceState.byPtr.erase(it); }
+            }
             FlatEntry* cur = entryOf(key);
             if (!cur) return false;
             if (cur->kind == FlatEntry::Kind::StackSlice) return true;  // 已栈物化（HeapSlice 已整删，禁上堆） 非 * 开头变量永远不能持有堆存储。
@@ -984,7 +1000,12 @@ namespace rp::cli {
                 if (src && !tgtKey.empty()) break;
             }
             if (!src || tgtKey.empty()) return false;
-            LiteralSourceEmitter(em_).materializeEligible(); em_.litSourceState.byPtr.clear();  // 别名快照改写跟踪：来源失效（保守，仅真正快照时）
+            // 性能纪律：快照只改写目标格跟踪——只物化并摘除目标格来源条目；源格条目不受影响，禁整批清空
+            {
+                LiteralSourceEmitter lse(em_);
+                auto it = em_.litSourceState.byPtr.find(tgtKey);
+                if (it != em_.litSourceState.byPtr.end()) { if (em_.litEligible(tgtKey)) lse.materializeEntry(tgtKey, it->second); em_.litSourceState.byPtr.erase(it); }
+            }
             if (src->kind == FlatEntry::Kind::Pieces) {
                 em_.flatPiecesState.byCell[tgtKey] = *src;  // 三片深拷贝（文本/补丁按值）；补丁字节 SSA 同片沿用
                 return true;

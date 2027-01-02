@@ -159,7 +159,19 @@ namespace rp::cli {
                 const std::string ptr = addrOfName(le);
                 if (!ptr.empty()) {
                     CellInfo info = infoForPtr(ptr);
-                    if (info.native()) { storeTyped(ptr, v, info, e.a); return; }
+                    if (info.native()) {
+                        // SSA 直传写回（性能纪律：写点登记与赋值同口径，含箭头写回——旧路径只落格不登记）：
+                        // 非环携带格登记后不落格（零存储格不建声明，落格即未定义值）；环携带格登记同时落格（环头重装载读格）
+                        if (!ptr.empty() && ptr[0] == '@') {
+                            const std::string sk = stripCopySuffix(ptr.substr(1));
+                            if (ssaForwardKeys.count(sk)) {
+                                ssaForwardBySym[sk] = v;
+                                if (!fwdLoopWrittenKeys.count(sk)) return;
+                            }
+                        }
+                        storeTyped(ptr, v, info, e.a);
+                        return;
+                    }
                 }
             }
             storeToExpr(e.a, dynGone<std::string>("packToDyn"));
@@ -460,7 +472,7 @@ namespace rp::cli {
                         }
                         if (!direct && !viaCand) continue;
                         any = true;
-                        if (fid != fileId) return false;  // 跨文件调用不内联
+                        if (fid != fileId) return false;  // 跨文件调用不内联：内联需函数体在本 TU 内（构成性下界，指名来源=跨文件函数体不可见），非回避行为
                         if (cs.exprIndex < 0 || cs.exprIndex >= (int)cpf.exprs.size() ||
                             singleTypeOf(cs.exprIndex) != "none") return false;
                         const Expr& ce = cpf.exprs[(size_t)cs.exprIndex];

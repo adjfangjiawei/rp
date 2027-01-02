@@ -264,11 +264,18 @@ namespace rp::cli {
                 std::unordered_map<std::string, ConstCellVal> curVal;
                 long long seqCtr = 0;
                 std::unordered_map<std::string, long long> lastWriteSeq, lastReadSeq, firstReadSeq, fwdFirstWriteSeq, fwdLastWriteSeq;
+                // 性能纪律：失效必须指名真实来源（别名写/跨界写/控制流汇合/回边携带）；禁止无条件整批污染或清空，
+                // 禁止以"保守"为由把可直传的格踢出寄存器域；确需放弃快路径时走崩溃桩报错，不得静默落入慢路径。
                 std::unordered_set<std::string> seqTaint, fwdTaint;
+                std::unordered_set<std::string> fwdBad;  // 直传专属排除集（与常量折叠的 bad 分立）：函数内读写/索引面/输出参/取址仍排除，顶层箭头写不排除
+                std::unordered_set<std::string> fwdLoopWritten;  // While 体内写过的格键：发射侧对其写点强制落格（环头重装载须读到当前值）
                 std::unordered_map<std::string, int> fwdFile;
             };
             std::unordered_map<std::string, ConstCellVal> constCellBySym;  // 格符号（去 $copy 后缀）-> 编译期常量值（全局格）
-            std::unordered_set<std::string> ssaForwardKeys;  // SSA 直传准入键（去 $copy 后缀的格符号，kindsConstCells 判定）
+            std::unordered_set<std::string> ssaForwardKeys;  // SSA 直传准入键（去 $copy 后缀的格符号，kindsConstCells 判定）；
+            // 性能纪律（全局）：准入只许因真实失效来源拒绝（条件写/索引写/别名绑/跨文件/函数内读写）；
+            // 确定上下文的箭头写与赋值同等准入，禁止再无条件污染——↑/↓ 计数形态是直传域的第一公民，不是例外。
+            std::unordered_set<std::string> fwdLoopWrittenKeys;  // 环携带写集（去 $copy 后缀）：其写点登记直传的同时必须落格，环头/出口发射侧统一擦除直传条目
             struct TupleShape {
                 std::string llvmTy;
                 std::vector<std::string> elemTypes;
@@ -793,6 +800,8 @@ namespace rp::cli {
             bool constIntOf(int ix, long long& out);
             void writebackT(const Expr& e, const TVal& v);
             void clearLoopCarriedFacts(int begin, int end);
+            // 循环写集扫描（clearLoopCarriedFacts 与 emitWhile 直传失效共用）：返回被写格 ptr 集，blanket=不可判形态（调用/解构/未知目标）
+            std::unordered_set<std::string> loopWrittenPtrs(int begin, int end, bool& blanket);
             TVal emitBinaryT(int idx, const Expr& e);
             TVal emitCompareT(int idx, const Expr& e);
             // 布尔表达式化简器（&&/||、!、布尔比较共用，实现在 CodegenEmit.cpp）：

@@ -205,12 +205,12 @@ namespace rp::cli {
             FlatPiecesEmitter(*this).mergeBranch(fpPre, fpThen, hasElse ? &fpElse : nullptr);
         }
 
-        // 循环体入口事实失效：只失效体内被写格（回边携带），写集外格的 cellLen/cellProv 跨轮保留；
-        // 体内出现调用/解构等不可判形态时整批清空（保守旧口径）。
-        void Emitter::clearLoopCarriedFacts(int begin, int end) {
-            if (!pf || begin < 0 || end <= begin) { cellProv.clear(); cellLen.clear(); cellStrLen.clear(); unionFreshZero.clear(); return; }
+        // 循环写集扫描（性能纪律：写集必须指名到格；仅调用/解构/未知目标三类真实失控形态整批失效——
+        // 调用可写任意格、解构重绑任意格，不属保守、是正确性下界；其余一律精确到格，禁止无来源整批清空）
+        std::unordered_set<std::string> Emitter::loopWrittenPtrs(int begin, int end, bool& blanket) {
             std::unordered_set<std::string> written;
-            bool blanket = false;
+            blanket = false;
+            if (!pf || begin < 0 || end <= begin) { blanket = true; return written; }
             std::unordered_set<int> seen;
             std::vector<int> stack;
             for (int si = begin; si < end && si < (int)pf->stmts.size() && !blanket; ++si) {
@@ -239,6 +239,14 @@ namespace rp::cli {
                     for (int ai : e.args) stack.push_back(ai);
                 }
             }
+            return written;
+        }
+
+        // 循环体入口事实失效：只失效体内被写格（回边携带），写集外格的 cellLen/cellProv 跨轮保留；
+        // 体内出现调用/解构等不可判形态时整批清空（见 loopWrittenPtrs 的来源说明）。
+        void Emitter::clearLoopCarriedFacts(int begin, int end) {
+            bool blanket = false;
+            const std::unordered_set<std::string> written = loopWrittenPtrs(begin, end, blanket);
             if (blanket) { cellProv.clear(); cellLen.clear(); cellStrLen.clear(); unionFreshZero.clear(); return; }
             for (const auto& ptr : written) { cellProv.erase(ptr); cellLen.erase(ptr); cellStrLen.erase(ptr); unionFreshZero.erase(ptr); }
         }

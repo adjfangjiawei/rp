@@ -236,7 +236,12 @@ namespace rp::cli {
                         computeKinds();
                         const std::string skey = stripCopySuffix(ptr.substr(1));
                         if (constCellBySym.count(skey)) return v;  // 编译期常量格零存储：赋值不落格（RHS 已发射求值）
-                        if (ssaForwardKeys.count(skey)) { ssaForwardBySym[skey] = v; return v; }  // SSA 直传：赋值登记寄存器值、不落格
+                        if (ssaForwardKeys.count(skey)) {
+                            ssaForwardBySym[skey] = v;  // SSA 直传：赋值登记寄存器值
+                            // 环携带格必须同时落格：环头擦直传条目后条件重装载读格（落格是正确性下界，寄存器值仍供同轮后续读复用）
+                            if (fwdLoopWrittenKeys.count(skey)) storeTyped(ptr, v, infoForPtr(ptr), e.a);
+                            return v;
+                        }
                         if (regTagKeys.count(skey)) {
                             // 寄存器 tag 写：字面量选项码直入寄存器、零存储（池格由右值发射建）；
                             // 运行时 int-64 右值（kind3 选项）：tag 置 kind3 码、载荷寄存器 v 登记 regPayloadBySym，汇合处同点 phi
@@ -317,7 +322,7 @@ namespace rp::cli {
                                     cur = res;
                                 }
                                 TVal r = lt; r.v = cur;
-                                writebackT(s0, r);
+                                writebackT(s0, r);  // 直传登记在 writebackT 内统一处理
                                 return r;
                             }
                         }
@@ -347,7 +352,7 @@ namespace rp::cli {
                             const std::string res = fresh();
                             line(res + " = " + std::string(e.arrowRun == "\xE2\x86\x91" ? "add nsw" : "sub nsw") + " i64 " + lt.v + ", " + delta);
                             TVal r = lt; r.v = res;
-                            writebackT(e, r);
+                            writebackT(e, r);  // 直传登记在 writebackT 内统一处理（准入格登记、环携带格兼落格）
                             return r;
                         }
                     }
@@ -364,7 +369,7 @@ namespace rp::cli {
                         TVal lt = emitValueT(e.a);
                         TVal rt2 = emitValueT(e.b);
                         TVal r = concatStrT(lt, rt2, e.a, e.b);
-                        if (!r.isDyn()) { if (wb) writebackT(e, r); return r; }
+                        if (!r.isDyn()) { if (wb) writebackT(e, r); return r; }  // 直传登记在 writebackT 内统一处理
                     }
                 }
             }

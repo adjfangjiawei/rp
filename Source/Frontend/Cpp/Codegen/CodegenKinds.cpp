@@ -365,7 +365,36 @@ namespace rp::cli {
                             applyExpr(pf2, fid, e.b, definite);
                             if (e.a >= 0 && e.a < (int)pf2.exprs.size()) {
                                 const auto dk = resolveName(pf2.exprs[(size_t)e.a], fid);
-                                if (dk.first && !dk.second.empty()) { this->st.curVal.erase(dk.second); noteErase(dk.second); noteEraseF(dk.second); }
+                                if (dk.first && !dk.second.empty()) {
+                                    // 性能纪律：确定上下文的箭头写与确定赋值同等准入（noteWriteAny），禁止无条件污染（旧口径一律 noteEraseF，
+                                    // 使 ↑/↓ 计数格永久退出直传域——已删除）；顺序值可评定时同步 ±delta，不可评定时仅顺序值失效、准入保留。
+                                    // 非确定上下文（条件体）仍污染：汇合点无 phi，直传值会跨臂冒充。
+                                    // 准入限单类型整型 Name 目标：字符串箭头的重复视图/补丁路径按格缓冲发射（GEP 基址），
+                                    // 直传域零存储格无缓冲可指——该形态保留污染是构成性正确下界（指名来源），与整型计数格无关
+                                    const Expr& te = pf2.exprs[(size_t)e.a];
+                                    const bool intNameTarget = te.kind == ExprKind::Name && te.typeSet.size() == 1 &&
+                                        te.typeSet[0].rfind("int-", 0) == 0;
+                                    if (!definite || !intNameTarget) { this->st.curVal.erase(dk.second); noteErase(dk.second); noteEraseF(dk.second); }
+                                    else {
+                                        bool synced = false;
+                                        const auto cvIt = this->st.curVal.find(dk.second);
+                                        if (cvIt != this->st.curVal.end() && cvIt->second.bk == BasicKind::Int &&
+                                            (e.arrowRun == "\xE2\x86\x91" || e.arrowRun == "\xE2\x86\x93")) {
+                                            __int128 dv = 1, ov = 0;
+                                            bool dvOk = true;
+                                            if (e.b >= 0) { Rec rv; dvOk = evalExpr(pf2, fid, e.b, rv) && rv.bk == BasicKind::Int && toI128(rv, dv); }
+                                            if (dvOk && toI128(cvIt->second, ov)) {
+                                                Rec nr = cvIt->second;
+                                                nr.intText = strI128(e.arrowRun == "\xE2\x86\x91" ? ov + dv : ov - dv);
+                                                this->st.curVal[dk.second] = nr;
+                                                synced = true;
+                                            }
+                                        }
+                                        if (!synced) { this->st.curVal.erase(dk.second); noteErase(dk.second); }
+                                        noteWrite(dk.second);
+                                        noteWriteAny(dk.second, fid);
+                                    }
+                                }
                             }
                             return;
                         }
@@ -442,16 +471,30 @@ namespace rp::cli {
                             if (st.kind == StmtKind::IfStmt || st.kind == StmtKind::WhileStmt || st.kind == StmtKind::SwitchStmt) {
                                 applyExpr(pf2, fid, st.cond, false);
                                 const int send = stmtSpanEnd(pf2.stmts, si);
+                                const bool isWhile = st.kind == StmtKind::WhileStmt;
+                                // 性能纪律：While 体直属语句按确定写准入（正确性由发射侧环头/出口擦直传条目 + 环携带格写点强制落格保证），
+                                // 不再整段按条件写污染；内嵌 If/Switch 体内写仍污染（汇合无 phi）；嵌套 While 体同属直属层（其自身环头擦除兜底）。
+                                // 体内 VarDecl 声明格逐轮重初始化、常驻身份在直传域会跨轮冒充，该单点保留污染（指名来源的例外）。
+                                const long long seqBeforeLoop = this->st.seqCtr;
+                                int innerUntil = -1;
                                 for (int sj = si + 1; sj < send && sj < (int)pf2.stmts.size(); ++sj) {
                                     const Stmt& ss = pf2.stmts[(size_t)sj];
                                     if (ss.dead) { skipStmts.insert(sj); continue; }  // 死语句不抹除顺序值
+                                    if (ss.kind == StmtKind::IfStmt || ss.kind == StmtKind::SwitchStmt)
+                                        innerUntil = std::max(innerUntil, stmtSpanEnd(pf2.stmts, sj) - 1);
+                                    const bool defHere = isWhile && sj > innerUntil;
                                     if ((ss.kind == StmtKind::VarDeclStmt || ss.kind == StmtKind::UniqueStmt) &&
                                         ss.varIndex >= 0 && ss.varIndex < (int)pf2.variables.size()) {
                                         const auto dk = dstOfVar(pf2.variables[(size_t)ss.varIndex], fid);
                                         if (dk.first && !dk.second.empty()) { this->st.curVal.erase(dk.second); noteErase(dk.second); noteEraseF(dk.second); }
                                     }
-                                    if (ss.expr >= 0) applyExpr(pf2, fid, ss.expr, false);
+                                    if (ss.expr >= 0) applyExpr(pf2, fid, ss.expr, defHere);
                                     skipStmts.insert(sj);
+                                }
+                                if (isWhile) {
+                                    // 循环后顺序值不可知（趟数不定）：体内写过的格抹除顺序值，并登记环携带集供发射侧强制落格
+                                    for (const auto& kv3 : this->st.fwdLastWriteSeq)
+                                        if (kv3.second > seqBeforeLoop) { this->st.fwdLoopWritten.insert(kv3.first); this->st.curVal.erase(kv3.first); }
                                 }
                                 continue;
                             }
@@ -604,22 +647,30 @@ namespace rp::cli {
                     return dk.first ? dk.second : std::string();
                 };
                 const auto markBad = [&](const std::string& k) { if (!k.empty()) st.bad.insert(k); };
+                const auto markBadF = [&](const std::string& k) { if (!k.empty()) st.fwdBad.insert(k); };  // 直传专属排除（性能纪律：排除必须指名来源，顶层箭头写不算）
                 for (const Expr& e : pf2.exprs) {
                     if (e.dead) continue;  // 死表达式不污染常量格准入
-                    if (e.kind == ExprKind::Name && e.encFunc >= 0) markBad(keyOf(e, fid));
+                    if (e.kind == ExprKind::Name && e.encFunc >= 0) { markBad(keyOf(e, fid)); markBadF(keyOf(e, fid)); }
                     if (e.kind == ExprKind::Assign && e.a >= 0 && e.a < (int)pf2.exprs.size()) {
                         const Expr& tgt = pf2.exprs[(size_t)e.a];
                         // 简单名顶层赋值由阶段二顺序追踪按终值接管，不再整键排除；索引基与函数内赋值仍排除
-                        if (!(tgt.kind == ExprKind::Name && e.encFunc < 0))
-                            markBad(keyOf(tgt, fid));
+                        if (!(tgt.kind == ExprKind::Name && e.encFunc < 0)) {
+                            markBad(keyOf(tgt, fid)); markBadF(keyOf(tgt, fid));
+                        }
                         if ((tgt.kind == ExprKind::Index || tgt.kind == ExprKind::DotIndex) && tgt.a >= 0 &&
-                            tgt.a < (int)pf2.exprs.size())
-                            markBad(keyOf(pf2.exprs[(size_t)tgt.a], fid));
+                            tgt.a < (int)pf2.exprs.size()) {
+                            markBad(keyOf(pf2.exprs[(size_t)tgt.a], fid)); markBadF(keyOf(pf2.exprs[(size_t)tgt.a], fid));
+                        }
                     }
-                    if (e.kind == ExprKind::ArrowSeg && e.a >= 0 && e.a < (int)pf2.exprs.size())
+                    if (e.kind == ExprKind::ArrowSeg && e.a >= 0 && e.a < (int)pf2.exprs.size()) {
                         markBad(keyOf(pf2.exprs[(size_t)e.a], fid));
-                    if (e.kind == ExprKind::Index && e.a >= 0 && e.a < (int)pf2.exprs.size())
-                        markBad(keyOf(pf2.exprs[(size_t)e.a], fid));
+                        // 顶层 Name 箭头写不进直传排除集（性能纪律：↑/↓ 是直传域第一公民）；函数内/字段箭头写仍排除（域外/部分写）
+                        const Expr& atgt = pf2.exprs[(size_t)e.a];
+                        if (!(atgt.kind == ExprKind::Name && e.encFunc < 0)) markBadF(keyOf(atgt, fid));
+                    }
+                    if (e.kind == ExprKind::Index && e.a >= 0 && e.a < (int)pf2.exprs.size()) {
+                        markBad(keyOf(pf2.exprs[(size_t)e.a], fid)); markBadF(keyOf(pf2.exprs[(size_t)e.a], fid));
+                    }
                     if (e.kind == ExprKind::Call && e.callSite >= 0) {
                         const CallSite& cs = pf2.calls[(size_t)e.callSite];
                         if (cs.targetFunc >= 0 && cs.targetFile >= 0) {
@@ -627,14 +678,16 @@ namespace rp::cli {
                             for (size_t j = 0; j < e.args.size(); ++j) {
                                 const int pi = j < e.callArgParams.size() ? e.callArgParams[(size_t)j] : -1;
                                 if (pi >= 0 && pi < (int)fnT.params.size() && fnT.params[(size_t)pi].output &&
-                                    e.args[j] >= 0 && e.args[j] < (int)pf2.exprs.size())
-                                    markBad(keyOf(pf2.exprs[(size_t)e.args[j]], fid));
+                                    e.args[j] >= 0 && e.args[j] < (int)pf2.exprs.size()) {
+                                    markBad(keyOf(pf2.exprs[(size_t)e.args[j]], fid)); markBadF(keyOf(pf2.exprs[(size_t)e.args[j]], fid));
+                                }
                             }
                         }
                         const std::string last = e.parts.empty() ? std::string() : e.parts.back();
                         if ((last == "address" || last == "getaddress") && !e.args.empty() &&
-                            e.args[0] >= 0 && e.args[0] < (int)pf2.exprs.size())
-                            markBad(keyOf(pf2.exprs[(size_t)e.args[0]], fid));
+                            e.args[0] >= 0 && e.args[0] < (int)pf2.exprs.size()) {
+                            markBad(keyOf(pf2.exprs[(size_t)e.args[0]], fid)); markBadF(keyOf(pf2.exprs[(size_t)e.args[0]], fid));
+                        }
                     }
                 }
             }

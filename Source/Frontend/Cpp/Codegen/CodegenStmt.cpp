@@ -268,6 +268,8 @@ namespace rp::cli {
 
         bool Emitter::storeVarInitSsaForward(const VarStmt& st, int vi, const std::string& skey) {
                 if (ssaForwardKeys.count(skey)) {
+                    // 环携带格初值必须落格（环头擦直传后重装载读格）：走下方常规落格路径；正确性下界，非保守降级
+                    if (fwdLoopWrittenKeys.count(skey)) return false;
                     // SSA 直传：初值求值留寄存器并登记，读点直取代入（零格零存储）；准入域由 kindsConstCells 保证
                     TVal tv;
                     if (st.valueKind == VarValueKind::BasicLit) {

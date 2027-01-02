@@ -127,6 +127,16 @@ namespace rp::cli {
                 br(Lhead);
                 block(Lhead);
                 const LitLoopHead litHead = LiteralSourceEmitter(*this).loopHeadBegin(s.thenBegin, s.thenEnd, Lpre);
+                // SSA 直传环头失效（性能纪律的正确性对价）：体内写过的格在环头一律擦直传条目，条件与首读走格装载
+                // （写点已强制落格，回边值在格内）；同轮后续读由写点重新登记。出口同理擦除，防环内登记泄漏至环后。
+                bool fwdBlanket = false;
+                const std::unordered_set<std::string> fwdWritten = loopWrittenPtrs(s.thenBegin, s.thenEnd, fwdBlanket);
+                const auto eraseFwdWritten = [&]() {
+                    if (fwdBlanket) { ssaForwardBySym.clear(); return; }
+                    for (const std::string& wp : fwdWritten)
+                        if (wp.size() >= 2) ssaForwardBySym.erase(stripCopySuffix(wp.substr(1)));
+                };
+                eraseFwdWritten();
                 TVal cvT = emitValueT(s.cond);
                 const std::string c = truthyT(cvT, s.cond);
                 brIf(c, Lbody, Lexit);
@@ -139,6 +149,7 @@ namespace rp::cli {
                 LiteralSourceEmitter(*this).loopHeadFinish(litHead);  // 回边：头 phi 后边操作数改写为体内末条目
                 br(Lhead);
                 block(Lexit);
+                eraseFwdWritten();  // 环后直传条目不得冒充：环后读格（值已由写点落格）
                 restoreFacts(mergeFacts(snapPre, snapBody));
                 LiteralSourceEmitter(*this).restoreDropChanged(litPreW);
                 FlatPiecesEmitter(*this).mergeLoopTop(true);

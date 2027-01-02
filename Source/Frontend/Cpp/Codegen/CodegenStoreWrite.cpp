@@ -147,7 +147,8 @@ namespace rp::cli {
         }
 
         void Emitter::storeTo(const std::string& ptr, const std::string& val, bool needCopy, int valExpr, bool noStrRef) {
-            LiteralSourceEmitter(*this).erasePtr(ptr);  // 无类型写入一律失效来源登记（保守兜底）
+            // 性能纪律：无类型写入无法按形态登记来源——只失效被写的那一格条目（erasePtr 指名 ptr），禁整批污染。
+            // 这是构成性正确下界（来源=类型未知的写入点本身），不是可收窄的回避行为；有类型写路径（storeTyped 等）按格登记不走此路
             // 原生格（静态单类型）：动态值转换后按原生类型存储（值语义副本规则同动态格）
             {
                 CellInfo tinfo = infoForPtr(ptr);

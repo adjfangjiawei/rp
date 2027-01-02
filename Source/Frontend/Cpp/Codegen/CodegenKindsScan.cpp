@@ -7,8 +7,10 @@ namespace rp::cli {
 
         void Emitter::kindsScanAndStamp(std::map<std::string, Acc>& cells, std::map<std::string, Acc>& slots, std::map<std::string, Acc>& paramIn) {
             // ---- 语句顺序扫描（格形态精化）：none 是否被读观察到、并集是否在读取前被无条件覆盖坍缩 ----
-            // 只在槽/格被单一函数（顶层计一处）触碰且无 bind/delete 污点时生效，保守优先：
+            // 只在槽/格被单一函数（顶层计一处）触碰且无 bind/delete 污点时生效：
             // 漏判至多少用紧凑形态，错判会把并集值当单类型读——故汇合/循环/输出实参一律按“可能被读”处理。
+            // 性能纪律：这里的“可能被读”是形态定型的正确性下界（汇合点无单值可定型、被读观察即不可坍缩，指名来源），
+            // 不是扫描可以回避的保守——单函数直线段上必须精确到逐语句，不得把整函数一律标“可能被读”。
             // 逐语句走查的状态机 ScanState（CodegenKindsScanState.cpp）与格定型分段成员函数见下。
             ScanState st(sys);
             kindsScanRunAll(st);

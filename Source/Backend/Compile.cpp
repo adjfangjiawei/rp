@@ -207,6 +207,9 @@ namespace rp::backend {
         if (optLevel > 0) {
             const char* pipeline = optLevel == 1 ? "default<O1>" : optLevel == 2 ? "default<O2>" : "default<O3>";
             LLVMPassBuilderOptionsRef passOptions = LLVMCreatePassBuilderOptions();
+            // 性能纪律：关循环展开。RP 发射为格内存形态，展开在提升后制造大量并行活值+栈溢出（int_loop 实测展开版慢于不展开版，
+            // 与 GCC -O2 不展开的形态同级）；禁止以"标准管线默认"为由保留负收益优化——需要展开的形态由前端形态本身给出（如已展开的打印直打）
+            LLVMPassBuilderOptionsSetLoopUnrolling(passOptions, 0);
             LLVMErrorRef error = LLVMRunPasses(module.get(), pipeline, cache.machine.get(), passOptions);
             LLVMDisposePassBuilderOptions(passOptions);
             if (error)

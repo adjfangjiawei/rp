@@ -470,7 +470,16 @@ namespace rp::cli {
                     std::string tp;
                     const bool aliased = vs.addrAliased;  // 别名绑定与源同格、声明本身不写；死初值（addrDeadInit）仍是流概念上的首次字面写，须记账
                     if (!aliased) {
-                        if (vs.form == VarForm::ImportBind) unresolved = true;  // 导入绑定目标走源格，保守放弃整表
+                        // 性能纪律：导入绑定只写源格本身（cellName/cellScope 第二遍已回填）——按普通格路解析并记账，
+                        // 不得为一个导入绑定放弃整表资格；源格身份解析不出（binding 未定/cellName 空）是唯一放弃来源
+                        if (vs.form == VarForm::ImportBind) {
+                            if (vs.binding == VarBinding::Unresolved || vs.cellName.empty()) unresolved = true;
+                            else {
+                                const std::string nm = vs.cellName;
+                                tp = em.cellOf(vs.binding, vs.cellScope, vs.cellFile, vs.cellBlock, nm, vs.enclosingFunc);
+                                if (tp.empty()) unresolved = true;
+                            }
+                        }
                         else if (vs.form == VarForm::ExternDecl) { /* 不写 */ }
                         else if (isLocalish(vs.binding)) tp = em.ptrOfLocalish(vs.ownerFunc, vs.slot);
                         else if (vs.binding == VarBinding::PrivateGlobal || vs.binding == VarBinding::BlockGlobal ||
@@ -586,9 +595,25 @@ namespace rp::cli {
                             return;
                         }
                         case StmtKind::DeleteStmt:
-                        case StmtKind::BindStmt:
-                            unresolved = true;  // 名字形态目标解析成本不值：整文件放弃资格（保守）
+                        case StmtKind::BindStmt: {
+                            // 性能纪律：delete/bind 只写被指名的那一格——按目标名定位声明格记写形态；
+                            // 整文件放弃不是可用做法（定位不到＝目标名字段未回填，才是唯一放弃来源）
+                            const std::string& nm = st.kind == StmtKind::DeleteStmt ? st.deleteName : st.bindName;
+                            std::string tp;
+                            for (const VarStmt& vs : em.pf->variables) {
+                                if (vs.name != nm) continue;
+                                if (isLocalish(vs.binding)) tp = em.ptrOfLocalish(vs.ownerFunc, vs.slot);
+                                else if (vs.binding == VarBinding::PrivateGlobal || vs.binding == VarBinding::BlockGlobal ||
+                                         vs.binding == VarBinding::TrueGlobal || vs.binding == VarBinding::LiteralGlobal) {
+                                    const std::string cn = !vs.cellName.empty() ? vs.cellName : vs.name;
+                                    tp = em.cellOf(vs.binding, vs.cellScope, vs.cellFile, vs.cellBlock, cn, vs.enclosingFunc);
+                                }
+                                if (!tp.empty()) break;
+                            }
+                            if (tp.empty()) unresolved = true;
+                            else noteExpr(tp, func, 2, -1, depth);
                             return;
+                        }
                         default:
                             if (st.expr >= 0) walkExpr(st.expr, func, depth, 0, false);
                             if (st.cond >= 0) walkExpr(st.cond, func, depth, 0, false);
