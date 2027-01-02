@@ -1,18 +1,19 @@
 #include "CodegenEmitter.h"
+#include "KindsScanEmitter.h"
 #include "CodegenKindsScanState.h"
 #include "CodegenKindsInternal.h"
 
 namespace rp::cli {
     namespace detail {
 
-        void Emitter::kindsScanAndStamp(std::map<std::string, Acc>& cells, std::map<std::string, Acc>& slots, std::map<std::string, Acc>& paramIn) {
+        void KindsScanEmitter::kindsScanAndStamp(std::map<std::string, Acc>& cells, std::map<std::string, Acc>& slots, std::map<std::string, Acc>& paramIn) {
             // ---- 语句顺序扫描（格形态精化）：none 是否被读观察到、并集是否在读取前被无条件覆盖坍缩 ----
             // 只在槽/格被单一函数（顶层计一处）触碰且无 bind/delete 污点时生效：
             // 漏判至多少用紧凑形态，错判会把并集值当单类型读——故汇合/循环/输出实参一律按“可能被读”处理。
             // 性能纪律：这里的“可能被读”是形态定型的正确性下界（汇合点无单值可定型、被读观察即不可坍缩，指名来源），
             // 不是扫描可以回避的保守——单函数直线段上必须精确到逐语句，不得把整函数一律标“可能被读”。
             // 逐语句走查的状态机 ScanState（CodegenKindsScanState.cpp）与格定型分段成员函数见下。
-            ScanState st(sys);
+            ScanState st(em_.sys);
             kindsScanRunAll(st);
             kindsStampCells(st, cells, slots, paramIn);
             const std::set<std::string> writtenSlotKeys = kindsCollectWrittenSlots();
@@ -21,9 +22,9 @@ namespace rp::cli {
             kindsCaptureSets();
         }
 
-        void Emitter::kindsStampCells(ScanState& st, std::map<std::string, Acc>& cells, std::map<std::string, Acc>& slots, std::map<std::string, Acc>& paramIn) {
-            for (const auto& kv : cells) { cellInfoBySym[kv.first] = kindsAdjustInfo(st, kv.first, kv.second, promote(kv.second), false);
-                if (cellInfoBySym[kv.first].kind == CellKind::Dyn && kv.first.find("rpS$") != std::string::npos) {
+        void KindsScanEmitter::kindsStampCells(ScanState& st, std::map<std::string, Acc>& cells, std::map<std::string, Acc>& slots, std::map<std::string, Acc>& paramIn) {
+            for (const auto& kv : cells) { em_.cellInfoBySym[kv.first] = kindsAdjustInfo(st, kv.first, kv.second, promote(kv.second), false);
+                if (em_.cellInfoBySym[kv.first].kind == CellKind::Dyn && kv.first.find("rpS$") != std::string::npos) {
                     // 字面量池格：存储形态恒为定长字节内联，由 acc 类型集定型（死分支未查致 bad 时亦然）
                     bool onlyB = !kv.second.types.empty(), onlySB = !kv.second.types.empty();
                     for (const std::string& t : kv.second.types) {
@@ -32,17 +33,17 @@ namespace rp::cli {
                         if (nt != "string" && nt != "bytes") onlySB = false;
                     }
                     if (onlySB && !kv.second.strInlineBad) {
-                        CellInfo r = infoForType(onlyB ? "bytes" : "string");
+                        CellInfo r = em_.infoForType(onlyB ? "bytes" : "string");
                         r.inlineLen = std::max(kv.second.inlineLen, kv.second.bytesInlineLen);
                         if (!onlyB) r.inlineTerm = kv.second.needsTerminator;
-                        if (r.inlineTerm) termGone("termadd:scan35-pool-inlineTerm");
-                        if (r.inlineLen > 0) cellInfoBySym[kv.first] = r;
+                        if (r.inlineTerm) em_.termGone("termadd:scan35-pool-inlineTerm");
+                        if (r.inlineLen > 0) em_.cellInfoBySym[kv.first] = r;
                     }
                 }
             }
             // 输出参数槽预加宽：初值 "none" 恒占先行 4 字节（被调体内首次赋值前可读），槽宽取赋值最大长与 4 的较大者
-            for (int fid = 0; fid < filePathsSize(); ++fid) {
-                const ParsedFile& pf2 = sys->file(sys->filePaths()[(size_t)fid]).parsed;
+            for (int fid = 0; fid < em_.filePathsSize(); ++fid) {
+                const ParsedFile& pf2 = em_.sys->file(em_.sys->filePaths()[(size_t)fid]).parsed;
                 for (int fi = 0; fi < (int)pf2.functions.size(); ++fi) {
                     const FunctionDecl& fn2 = pf2.functions[(size_t)fi];
                     for (int pi = 0; pi < (int)fn2.params.size(); ++pi) {
@@ -59,12 +60,12 @@ namespace rp::cli {
             for (const auto& kv : slots) {
                 CellInfo ci = kindsAdjustInfo(st, kv.first, kv.second, promote(kv.second), kindsIsParamSlotKey(kv.first));
                 if (paramIn.count(kv.first)) ci.nulTerm = false;  // 输入参数借入调用方缓冲，不带终止符
-                slotInfoByKey[kv.first] = ci;
+                em_.slotInfoByKey[kv.first] = ci;
             }
             // 前端 PerfEval 决策：只读打印类字符串参数借调用方终止符格——槽定型为
             // 内联内容宽（全部调用点最大）+ \0 槽，beginFunc 以别名指针形参直指实参格。
-            for (int fid = 0; fid < filePathsSize(); ++fid) {
-                const ParsedFile& pf2 = sys->file(sys->filePaths()[(size_t)fid]).parsed;
+            for (int fid = 0; fid < em_.filePathsSize(); ++fid) {
+                const ParsedFile& pf2 = em_.sys->file(em_.sys->filePaths()[(size_t)fid]).parsed;
                 for (int fi = 0; fi < (int)pf2.functions.size(); ++fi) {
                     const FunctionDecl& fn2 = pf2.functions[(size_t)fi];
                     for (int pi = 0; pi < (int)fn2.params.size(); ++pi) {
@@ -83,15 +84,15 @@ namespace rp::cli {
                             ci.inlineTerm = false;
                         }
                         ci.nulTerm = false;
-                        slotInfoByKey[slotKeyOf(fid, fi, pi)] = ci;
+                        em_.slotInfoByKey[slotKeyOf(fid, fi, pi)] = ci;
                     }
                 }
             }
             // 前端 PerfEval 决策：物化参数（写参/存入等）自有格按实参最大宽直接构造——
             // 内联内容宽 + \0 槽，入口按当轮长度填入、余量补零；条件写参后读自然成立，
             // 写只落被调帧自有格、不改调用方格（副本语义）。
-            for (int fid = 0; fid < filePathsSize(); ++fid) {
-                const ParsedFile& pf2 = sys->file(sys->filePaths()[(size_t)fid]).parsed;
+            for (int fid = 0; fid < em_.filePathsSize(); ++fid) {
+                const ParsedFile& pf2 = em_.sys->file(em_.sys->filePaths()[(size_t)fid]).parsed;
                 for (int fi = 0; fi < (int)pf2.functions.size(); ++fi) {
                     const FunctionDecl& fn2 = pf2.functions[(size_t)fi];
                     for (int pi = 0; pi < (int)fn2.params.size(); ++pi) {
@@ -109,13 +110,13 @@ namespace rp::cli {
                             // 调用点内容未知：唯一长不可定的物化参数仍走尾槽桩（禁裸扫描读）
                             ci.inlineLen = pm.paramOwnMaxLen;
                             ci.inlineTerm = true;
-                            termGone("termadd:scan83-ownparam-slot");
+                            em_.termGone("termadd:scan83-ownparam-slot");
                         }
                         // 调用点内容全已知（长度可各异）：槽宽取最大已知长、不带尾槽，逻辑长由读点逐点事实给出
                         ci.inlineLen = std::max(pm.paramOwnMaxLen, pit->second.inlineLen);
                         ci.inlineTerm = false;
                         ci.nulTerm = false;
-                        slotInfoByKey[sk] = ci;
+                        em_.slotInfoByKey[sk] = ci;
                     }
                 }
             }
@@ -130,14 +131,14 @@ namespace rp::cli {
                     ci.inlineLen = -1;
                     return ci;
                 };
-                for (int fid = 0; fid < filePathsSize(); ++fid) {
-                    const ParsedFile& pf2 = sys->file(sys->filePaths()[(size_t)fid]).parsed;
+                for (int fid = 0; fid < em_.filePathsSize(); ++fid) {
+                    const ParsedFile& pf2 = em_.sys->file(em_.sys->filePaths()[(size_t)fid]).parsed;
                     for (int fi = 0; fi < (int)pf2.functions.size(); ++fi) {
                         const FunctionDecl& fn2 = pf2.functions[(size_t)fi];
                         for (int pi = 0; pi < (int)fn2.params.size(); ++pi) {
                             const FuncParam& pm = fn2.params[(size_t)pi];
                             if (!pm.paramTagged || pm.output || pm.paramTagAlts.size() < 2 || pm.paramFuncStored) continue;
-                            slotInfoByKey[slotKeyOf(fid, fi, pi)] = taggedInfo(pm.paramTagAlts);
+                            em_.slotInfoByKey[slotKeyOf(fid, fi, pi)] = taggedInfo(pm.paramTagAlts);
                         }
                     }
                     for (const VarStmt& vs : pf2.variables) {
@@ -145,36 +146,36 @@ namespace rp::cli {
                         const CellInfo ci = taggedInfo(vs.taggedAlts);
                         if (isLocalish(vs.binding) && vs.slot >= 0) {
                             const int ow = vs.ownerFunc >= 0 ? vs.ownerFunc : vs.enclosingFunc;
-                            slotInfoByKey[slotKeyOf(fid, ow, vs.slot)] = ci;  // ow=-1 即顶层帧
+                            em_.slotInfoByKey[slotKeyOf(fid, ow, vs.slot)] = ci;  // ow=-1 即顶层帧
                         } else {
-                            std::string sym = cellSymOf(vs.binding, vs.cellScope, vs.cellFile, vs.cellBlock,
+                            std::string sym = em_.cellSymOf(vs.binding, vs.cellScope, vs.cellFile, vs.cellBlock,
                                                         vs.cellName, vs.enclosingFunc);
                             if (!sym.empty() && sym[0] == '@') sym = sym.substr(1);
-                            if (!sym.empty()) cellInfoBySym[sym] = ci;
+                            if (!sym.empty()) em_.cellInfoBySym[sym] = ci;
                         }
                         // tagged 格按 tag 下标直读池文本精确长度，来源池不加 \0 槽：
                         // 尾槽只许 cellTerminator 标记格（最大长已知、唯一长未知、打印/传参类读点），见下方 inlineTerm 口径
                     }
                 }
-                // 注：tagged 来源池不进 termPoolSyms（读点按 tag 下标取精确长度，无扫描读）；
+                // 注：tagged 来源池不进 em_.termPoolSyms（读点按 tag 下标取精确长度，无扫描读）；
                 // \0 尾槽仅许 cellTerminator 标记格（最大长已知、唯一长未知、打印/传参类读点），由下方 inlineTerm 条目进池。
             }
-            for (const auto& kv : cellInfoBySym)
+            for (const auto& kv : em_.cellInfoBySym)
                 if (kv.second.kind == CellKind::Str && kv.second.inlineTerm &&
                     kv.first.find("rpS$") != std::string::npos)
-                    { termGone("termadd:scan-termPool-insert"); termPoolSyms.insert(kv.first); }  // litSymFor 发射带 \0 槽的池格常量
+                    { em_.termGone("termadd:scan-termPool-insert"); em_.termPoolSyms.insert(kv.first); }  // litSymFor 发射带 \0 槽的池格常量
             // 函数值存储槽（FuncAddrAnalyzer 多候选定案）：格/槽恒按 通用值盒 动态形存放
             // （tag 8 + 跳转地址字段 4），不得被类型扫描收窄为 none/tagged 等标量形——
             // 写入侧函数值构造与经槽位间接调用都按动态形读写。
-            for (int fid = 0; fid < filePathsSize(); ++fid) {
-                const ParsedFile& pf2 = sys->file(sys->filePaths()[(size_t)fid]).parsed;
+            for (int fid = 0; fid < em_.filePathsSize(); ++fid) {
+                const ParsedFile& pf2 = em_.sys->file(em_.sys->filePaths()[(size_t)fid]).parsed;
                 for (int fi = 0; fi < (int)pf2.functions.size(); ++fi) {
                     const FunctionDecl& fn2 = pf2.functions[(size_t)fi];
                     for (int pi = 0; pi < (int)fn2.params.size(); ++pi) {
                         // 存储形态参数槽，或存储目标函数的全部参数槽（统一 通用值盒 签名）
                         if (!fn2.params[(size_t)pi].paramFuncStored && !fn2.funcAddrStoredTarget) continue;
                         const std::string sk = slotKeyOf(fid, fi, pi);
-                        if (slotInfoByKey.count(sk)) slotInfoByKey[sk] = CellInfo{};
+                        if (em_.slotInfoByKey.count(sk)) em_.slotInfoByKey[sk] = CellInfo{};
                     }
                 }
                 for (const VarStmt& vs : pf2.variables) {
@@ -182,22 +183,22 @@ namespace rp::cli {
                     if (isLocalish(vs.binding) && vs.slot >= 0) {
                         const int ow = vs.ownerFunc >= 0 ? vs.ownerFunc : vs.enclosingFunc;
                         const std::string sk = slotKeyOf(fid, ow, vs.slot);
-                        if (slotInfoByKey.count(sk)) slotInfoByKey[sk] = CellInfo{};
+                        if (em_.slotInfoByKey.count(sk)) em_.slotInfoByKey[sk] = CellInfo{};
                     } else {
-                        std::string sym = cellSymOf(vs.binding, vs.cellScope, vs.cellFile, vs.cellBlock,
+                        std::string sym = em_.cellSymOf(vs.binding, vs.cellScope, vs.cellFile, vs.cellBlock,
                                                     vs.cellName, vs.enclosingFunc);
                         if (!sym.empty() && sym[0] == '@') sym = sym.substr(1);
                         if (!sym.empty()) {
-                            cellInfoBySym.erase(sym);
-                            cellInfoBySym.erase("@" + sym);
-                            cellInfoBySym[sym] = CellInfo{};
+                            em_.cellInfoBySym.erase(sym);
+                            em_.cellInfoBySym.erase("@" + sym);
+                            em_.cellInfoBySym[sym] = CellInfo{};
                         }
                     }
                 }
             }
         }
 
-        std::set<std::string> Emitter::kindsCollectWrittenSlots() {
+        std::set<std::string> KindsScanEmitter::kindsCollectWrittenSlots() {
             std::set<std::string> writtenSlotKeys;
             const auto rootIdxOf = [](const ParsedFile& p2, int idx) {
                 int guard = 0;
@@ -214,8 +215,8 @@ namespace rp::cli {
                 const auto dk = resolveName(p2.exprs[(size_t)r], fid);
                 if (!dk.first && !dk.second.empty()) writtenSlotKeys.insert(dk.second);
             };
-            for (int fid = 0; fid < filePathsSize(); ++fid) {
-                const ParsedFile& pf2 = sys->file(sys->filePaths()[(size_t)fid]).parsed;
+            for (int fid = 0; fid < em_.filePathsSize(); ++fid) {
+                const ParsedFile& pf2 = em_.sys->file(em_.sys->filePaths()[(size_t)fid]).parsed;
                 for (const VarStmt& vs : pf2.variables) {
                     if (isLocalish(vs.binding) && vs.slot >= 0) {
                         const int ow = vs.ownerFunc >= 0 ? vs.ownerFunc : vs.enclosingFunc;
@@ -228,8 +229,8 @@ namespace rp::cli {
                 }
                 for (const CallSite& cs : pf2.calls) {
                     if (cs.targetFunc < 0 || cs.targetFile < 0) continue;
-                    if (cs.targetFile >= filePathsSize()) continue;
-                    const ParsedFile& tf = sys->file(sys->filePaths()[(size_t)cs.targetFile]).parsed;
+                    if (cs.targetFile >= em_.filePathsSize()) continue;
+                    const ParsedFile& tf = em_.sys->file(em_.sys->filePaths()[(size_t)cs.targetFile]).parsed;
                     if (cs.targetFunc >= (int)tf.functions.size()) continue;
                     const FunctionDecl& fnT2 = tf.functions[(size_t)cs.targetFunc];
                     // 出参写：调用点实参解析（exprIndex 形态在 exprs 中另行覆盖）
@@ -253,9 +254,9 @@ namespace rp::cli {
         }
 
 
-        void Emitter::kindsScanRunAll(ScanState& st) {
-            for (int fid = 0; fid < filePathsSize(); ++fid) {
-                const ParsedFile& pf2 = sys->file(sys->filePaths()[(size_t)fid]).parsed;
+        void KindsScanEmitter::kindsScanRunAll(ScanState& st) {
+            for (int fid = 0; fid < em_.filePathsSize(); ++fid) {
+                const ParsedFile& pf2 = em_.sys->file(em_.sys->filePaths()[(size_t)fid]).parsed;
                 // 顶层执行序与发射一致：语句/未覆盖变量记录/裸调用按 (块优先级, 源码位置) 合并事件走
                 std::vector<char> coveredStmt(pf2.stmts.size(), 0);
                 const auto coverRange = [&](int b, int e) {
@@ -332,7 +333,7 @@ namespace rp::cli {
             }
         }
 
-        Emitter::CellInfo Emitter::kindsAdjustInfo(ScanState& st, const std::string& key, const Acc& a, CellInfo ci, bool isParamSlot) {
+        CellInfo KindsScanEmitter::kindsAdjustInfo(ScanState& st, const std::string& key, const Acc& a, CellInfo ci, bool isParamSlot) {
             // 箭头写回格：只被本函数触碰、结果类型为单一原生数值时按原生格定型；
             // 类型集为空但只有裸单箭头写回（隐式局部 s↑/s↓）时按检查期规则（none 裸箭头得 int-64）定型 8B。
             // 右操作数与左目标同格须逐步重读，不在此提升。
@@ -343,14 +344,14 @@ namespace rp::cli {
                     if (a.types.size() == 1 && !a.bad) {
                         const std::string tn0 = normalizeTypeName(*a.types.begin());
                         if (tn0 == "int-64" || tn0 == "float-64" || tn0 == "bool")
-                            return infoForType(tn0);
+                            return em_.infoForType(tn0);
                     } else if (a.types.empty() && a.arrowBareInt) {
-                        return infoForType("int-64");
+                        return em_.infoForType("int-64");
                     }
                 }
             }
             if (isParamSlot) {
-                if (ci.kind == CellKind::UnionCompact) { Emitter::dynGone<void>("slowpath-promote-union-reset-stamp"); ci = CellInfo{}; }  // 慢路径桩：形参槽并集紧凑形态重置为空形态
+                if (ci.kind == CellKind::UnionCompact) { em_.dynGone<void>("slowpath-promote-union-reset-stamp"); ci = CellInfo{}; }  // 慢路径桩：形参槽并集紧凑形态重置为空形态
                 return ci;
             }
             if (a.bad || !a.hasAssign) return ci;
@@ -360,28 +361,28 @@ namespace rp::cli {
             if (a.bytesLenVaries && ci.kind == CellKind::Bytes && st.lenUncertainRead.count(key) &&
                 key.find("rpS$") == std::string::npos) {  // 池格（rpS$）恒内联：字面量存储单元不回退描述符
                 // 变长 bytes 且有读点长度不定：内联格无长度元数据，回退描述符格带运行时长度
-                dynGone<void>("slowpath-bytes-descriptor");  // 慢路径桩：变长 bytes 回退描述符格，命中即崩溃
-                return infoForType("bytes");
+                em_.dynGone<void>("slowpath-bytes-descriptor");  // 慢路径桩：变长 bytes 回退描述符格，命中即崩溃
+                return em_.infoForType("bytes");
             }
             const auto colIt = st.collapsedType.find(key);
             if (colIt != st.collapsedType.end()) {
                 const std::string& ft = colIt->second;
                 if (ft == "string") {
                     if (!a.strInlineBad && a.inlineLen > 0) {
-                        CellInfo r = infoForType("string");
+                        CellInfo r = em_.infoForType("string");
                         r.inlineLen = a.inlineLen;
                         r.inlineTerm = a.needsTerminator;
-                        if (r.inlineTerm) termGone("termadd:scan565-collapsed-inlineTerm");
+                        if (r.inlineTerm) em_.termGone("termadd:scan565-collapsed-inlineTerm");
                         return r;
                     }
                     return ci;
                 }
                 if (ft == "bytes" && !a.strInlineBad && a.bytesInlineLen > 0) {
-                    CellInfo r = infoForType("bytes");
+                    CellInfo r = em_.infoForType("bytes");
                     r.inlineLen = a.bytesInlineLen;
                     return r;
                 }
-                if (isPlainNativeType(ft)) return infoForType(ft);
+                if (em_.isPlainNativeType(ft)) return em_.infoForType(ft);
                 return ci;
             }
             if (ci.kind != CellKind::Dyn) return ci;
@@ -399,10 +400,10 @@ namespace rp::cli {
                 }
                 if (onlySB && hasStrR && !a.strInlineBad && a.inlineLen > 0 &&
                     !st.noneObs[key]) {
-                    CellInfo r = infoForType("string");
+                    CellInfo r = em_.infoForType("string");
                     r.inlineLen = a.inlineLen;
                     r.inlineTerm = a.needsTerminator;
-                    if (r.inlineTerm) termGone("termadd:scan595-onlySB-inlineTerm");
+                    if (r.inlineTerm) em_.termGone("termadd:scan595-onlySB-inlineTerm");
                     return r;
                 }
             }
@@ -440,28 +441,28 @@ namespace rp::cli {
             return ci;
         }
 
-        bool Emitter::kindsIsParamSlotKey(const std::string& key) {
+        bool KindsScanEmitter::kindsIsParamSlotKey(const std::string& key) {
             int f1 = -1, e1 = -1, s1 = -1;
             if (std::sscanf(key.c_str(), "%d:%d:%d", &f1, &e1, &s1) != 3) return false;
-            if (f1 < 0 || f1 >= filePathsSize() || e1 < 0 || s1 < 0) return false;
-            const ParsedFile& pf2 = sys->file(sys->filePaths()[(size_t)f1]).parsed;
+            if (f1 < 0 || f1 >= em_.filePathsSize() || e1 < 0 || s1 < 0) return false;
+            const ParsedFile& pf2 = em_.sys->file(em_.sys->filePaths()[(size_t)f1]).parsed;
             if (e1 >= (int)pf2.functions.size()) return false;
             return s1 < (int)pf2.functions[(size_t)e1].params.size();
         }
 
-        std::string Emitter::kindsInfoKeyOf(bool isCell, const std::string& key) {
+        std::string KindsScanEmitter::kindsInfoKeyOf(bool isCell, const std::string& key) {
             if (key.empty()) return "?";
             if (isCell) {
-                const auto it = cellInfoBySym.find(key);
-                if (it == cellInfoBySym.end()) return "dyn";
-                return std::to_string((int)it->second.kind) + ":" + it->second.typeName + ":" + shapeSigOf(it->second.shape);
+                const auto it = em_.cellInfoBySym.find(key);
+                if (it == em_.cellInfoBySym.end()) return "dyn";
+                return std::to_string((int)it->second.kind) + ":" + it->second.typeName + ":" + em_.shapeSigOf(it->second.shape);
             }
-            const auto it = slotInfoByKey.find(key);
-            if (it == slotInfoByKey.end()) return "dyn";
-            return std::to_string((int)it->second.kind) + ":" + it->second.typeName + ":" + shapeSigOf(it->second.shape);
+            const auto it = em_.slotInfoByKey.find(key);
+            if (it == em_.slotInfoByKey.end()) return "dyn";
+            return std::to_string((int)it->second.kind) + ":" + it->second.typeName + ":" + em_.shapeSigOf(it->second.shape);
         }
 
-        Emitter::CellInfo Emitter::promote(const Acc& a) {
+        CellInfo KindsScanEmitter::promote(const Acc& a) {
                 CellInfo info;
                 if (a.bad || !a.hasAssign || a.types.size() != 1) return info;
                 const std::string tn = normalizeTypeName(*a.types.begin());
@@ -471,21 +472,21 @@ namespace rp::cli {
                     std::set<std::string> sigs;
                     TupleShape one;
                     for (const TupleShape& sh : a.shapes) {
-                        if (sigs.insert(shapeSigOf(sh)).second) one = sh;
+                        if (sigs.insert(em_.shapeSigOf(sh)).second) one = sh;
                     }
                     if (sigs.size() != 1) return info;
                     for (const std::string& et : one.elemTypes)
-                        if (!isPlainNativeType(et) || et == "tuple") return info;
-                    return tupleInfo(one);
+                        if (!em_.isPlainNativeType(et) || et == "tuple") return info;
+                    return em_.tupleInfo(one);
                 }
-                if (!isPlainNativeType(tn)) return info;
-                info = infoForType(tn);
+                if (!em_.isPlainNativeType(tn)) return info;
+                info = em_.infoForType(tn);
                 // 内容恒定已知字符串按字节数内联存放、末尾无 \0（08 篇：编译期已知字面量长度
                 // 非运行时元数据）；长度编译期不可决定者末尾必带 \0——包括末尾变量，
                 // 不得靠栈底/RSP 位置定长（后端优化与寄存器溢出会破坏位置假设）
-                if (tn == "string" && !a.strInlineBad && a.inlineLen > 0) { info.inlineLen = a.inlineLen; info.inlineTerm = a.needsTerminator; if (info.inlineTerm) termGone("termadd:scan676-acc-inlineTerm"); }
+                if (tn == "string" && !a.strInlineBad && a.inlineLen > 0) { info.inlineLen = a.inlineLen; info.inlineTerm = a.needsTerminator; if (info.inlineTerm) em_.termGone("termadd:scan676-acc-inlineTerm"); }
                 else if (tn == "bytes" && !a.strInlineBad && a.bytesInlineLen > 0) info.inlineLen = a.bytesInlineLen;
-                else if (tn == "string") { info.nulTerm = true; termGone("termadd:scan678-nulTerm-stamp"); }
+                else if (tn == "string") { info.nulTerm = true; em_.termGone("termadd:scan678-nulTerm-stamp"); }
                 return info;
             }
 

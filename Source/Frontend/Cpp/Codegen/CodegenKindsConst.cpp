@@ -10,6 +10,7 @@
 
 #include "CodegenKindsKnownState.h"
 #include "CodegenKindsInternal.h"
+#include "KindsScanEmitter.h"
 
 namespace rp::cli {
     namespace detail {
@@ -30,7 +31,7 @@ namespace rp::cli {
             const auto kT2 = kClk::now();
             kindsKnownContent(cells, slots, paramIn, nameKeys, indexBases, edges);
             const auto kT3 = kClk::now();
-            kindsScanAndStamp(cells, slots, paramIn);
+            KindsScanEmitter(*this).kindsScanAndStamp(cells, slots, paramIn);
             if (timingK) {
                 const auto ms = [](kClk::time_point a, kClk::time_point b) { return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(b - a).count(); };
                 std::cerr << "计时 kinds: constTable=" << ms(kT0, kT1) << "ms constCells=" << ms(kT1, kT2) << "ms knownContent=" << ms(kT2, kT3)

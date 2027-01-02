@@ -204,17 +204,6 @@ namespace rp::cli {
                                        std::set<std::pair<bool, std::string>>& indexBases,
                                        std::vector<Edge>& edges, const ParsedFile& pf2, int fid);
 
-            void kindsScanAndStamp(std::map<std::string, Acc>& cells, std::map<std::string, Acc>& slots, std::map<std::string, Acc>& paramIn);
-            void kindsStampCells(ScanState& st, std::map<std::string, Acc>& cells, std::map<std::string, Acc>& slots, std::map<std::string, Acc>& paramIn);
-            std::set<std::string> kindsCollectWrittenSlots();
-            void kindsBuildSignatures(std::map<std::string, Acc>& slots, std::map<std::string, Acc>& paramIn, const std::set<std::string>& writtenSlotKeys);
-            void kindsCompatRounds();
-            void kindsCaptureSets();
-            void kindsScanRunAll(ScanState& st);
-            CellInfo kindsAdjustInfo(ScanState& st, const std::string& key, const Acc& a, CellInfo ci, bool isParamSlot);
-            bool kindsIsParamSlotKey(const std::string& key);
-            std::string kindsInfoKeyOf(bool isCell, const std::string& key);
-            CellInfo promote(const Acc& a);
             // ---- 字面量常量文本 ----
             static const char* noneVal() { return "zeroinitializer"; }
             // 字符串/字节字面量全局（登记一次）；file 为归属文件号，tagLetter 'e' 表达式 / 'v' 变量

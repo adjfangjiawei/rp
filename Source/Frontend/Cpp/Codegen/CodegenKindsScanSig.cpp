@@ -1,16 +1,17 @@
 // Emitter 方法定义：kinds 签名构建三件（kindsBuildSignatures/kindsCompatRounds/
 // kindsCaptureSets；原在 CodegenKindsScan.cpp，扫描主干在该文件）。
 #include "CodegenEmitter.h"
+#include "KindsScanEmitter.h"
 #include "CodegenKindsScanState.h"
 #include "CodegenKindsInternal.h"
 
 namespace rp::cli {
     namespace detail {
 
-        void Emitter::kindsBuildSignatures(std::map<std::string, Acc>& slots, std::map<std::string, Acc>& paramIn, const std::set<std::string>& writtenSlotKeys) {
+        void KindsScanEmitter::kindsBuildSignatures(std::map<std::string, Acc>& slots, std::map<std::string, Acc>& paramIn, const std::set<std::string>& writtenSlotKeys) {
             // 函数签名：输入取实参并集，输出取体内赋值并集
-            for (int fid = 0; fid < filePathsSize(); ++fid) {
-                const ParsedFile& pf2 = sys->file(sys->filePaths()[(size_t)fid]).parsed;
+            for (int fid = 0; fid < em_.filePathsSize(); ++fid) {
+                const ParsedFile& pf2 = em_.sys->file(em_.sys->filePaths()[(size_t)fid]).parsed;
                 for (int fi = 0; fi < (int)pf2.functions.size(); ++fi) {
                     const FunctionDecl& fn = pf2.functions[(size_t)fi];
                     // 无嵌套子函数守卫：有嵌套定义才可能捕获本函数形参（捕获写路径不在 writtenSlotKeys 内）
@@ -52,7 +53,7 @@ namespace rp::cli {
                                 if (it2->second.strInlineBad || it2->second.inlineLen < 0) {
                                     sig.inInlineLens[(size_t)pi] = pm.paramOwnMaxLen;
                                     sig.inInlineTerms[(size_t)pi] = 1;
-                                    termGone("termadd:sig259-ownparam");
+                                    em_.termGone("termadd:sig259-ownparam");
                                 }
                                 // 调用点全已知（长度可各异）：签名宽取最大已知长、不带尾槽（逻辑长走读点事实），
                                 // 调用方临时格由 paramOwnMaxLen 独立强制构造，与尾槽标志无关
@@ -102,7 +103,7 @@ namespace rp::cli {
                         if (fn.params[(size_t)pi].output) {
                             const auto it = slots.find(slotKeyOf(fid, fi, pi));
                             CellInfo ci = it == slots.end() ? CellInfo{} : promote(it->second);
-                            if (ci.kind == CellKind::UnionCompact) { dynGone<void>("slowpath-promote-union-reset-out"); ci = CellInfo{}; }  // 慢路径桩：输出形参并集紧凑形态重置为空形态
+                            if (ci.kind == CellKind::UnionCompact) { em_.dynGone<void>("slowpath-promote-union-reset-out"); ci = CellInfo{}; }  // 慢路径桩：输出形参并集紧凑形态重置为空形态
                             sig.outKinds[(size_t)pi] = ci.kind;
                             sig.outTypes[(size_t)pi] = ci.typeName;
                             sig.outShapes[(size_t)pi] = ci.shape;
@@ -112,11 +113,11 @@ namespace rp::cli {
                             if (it != paramIn.end()) ci = promote(it->second);
                             else {
                                 // 无调用点事实（定义后从未被调用的函数形参）：退回槽位扫描定型，免 Dyn 签名崩溃整程序
-                                dynGone<void>("slowpath-uncalled-func-slotscan");  // 慢路径桩：无调用点事实退回槽位扫描定型，命中即崩溃
-                                const auto sit3 = slotInfoByKey.find(slotKeyOf(fid, fi, pi));
-                                if (sit3 != slotInfoByKey.end()) ci = sit3->second;
+                                em_.dynGone<void>("slowpath-uncalled-func-slotscan");  // 慢路径桩：无调用点事实退回槽位扫描定型，命中即崩溃
+                                const auto sit3 = em_.slotInfoByKey.find(slotKeyOf(fid, fi, pi));
+                                if (sit3 != em_.slotInfoByKey.end()) ci = sit3->second;
                             }
-                            if (ci.kind == CellKind::UnionCompact) { dynGone<void>("slowpath-promote-union-reset-in"); ci = CellInfo{}; }  // 慢路径桩：输入形参并集紧凑形态重置为空形态
+                            if (ci.kind == CellKind::UnionCompact) { em_.dynGone<void>("slowpath-promote-union-reset-in"); ci = CellInfo{}; }  // 慢路径桩：输入形参并集紧凑形态重置为空形态
                             sig.inKinds[(size_t)pi] = ci.kind;
                             sig.inTypes[(size_t)pi] = ci.typeName;
                             sig.inShapes[(size_t)pi] = ci.shape;
@@ -145,23 +146,23 @@ namespace rp::cli {
                         sig.inTagAlts.assign((size_t)np, {});
                     }
                     const long long key = ((long long)fid << 32) | (unsigned int)fi;
-                    fnSigByKey[key] = sig;
-                    fnSigBySym[functionSymbol(*sys, fid, fi)] = sig;
+                    em_.fnSigByKey[key] = sig;
+                    em_.fnSigBySym[functionSymbol(*em_.sys, fid, fi)] = sig;
                 }
             }
         }
 
-        void Emitter::kindsCompatRounds() {
+        void KindsScanEmitter::kindsCompatRounds() {
             for (int round = 0; round < 4; ++round) {
                 bool changed = false;
-                for (int fid = 0; fid < filePathsSize(); ++fid) {
-                    const ParsedFile& pf2 = sys->file(sys->filePaths()[(size_t)fid]).parsed;
+                for (int fid = 0; fid < em_.filePathsSize(); ++fid) {
+                    const ParsedFile& pf2 = em_.sys->file(em_.sys->filePaths()[(size_t)fid]).parsed;
                     for (const Expr& e : pf2.exprs) {
                         if (e.kind != ExprKind::Call || e.callSite < 0) continue;
                         const CallSite& cs = pf2.calls[(size_t)e.callSite];
                         if (cs.targetFunc < 0 || cs.targetFile < 0) continue;
-                        const FunctionDecl& fnT = functionAt(*sys, cs.targetFile, cs.targetFunc);
-                        FnSig& sig = fnSigByKey[((long long)cs.targetFile << 32) | (unsigned int)cs.targetFunc];
+                        const FunctionDecl& fnT = functionAt(*em_.sys, cs.targetFile, cs.targetFunc);
+                        FnSig& sig = em_.fnSigByKey[((long long)cs.targetFile << 32) | (unsigned int)cs.targetFunc];
                         for (size_t j = 0; j < e.args.size(); ++j) {
                             const int pi = j < e.callArgParams.size() ? e.callArgParams[(size_t)j] : -1;
                             if (pi < 0 || pi >= (int)fnT.params.size() || !fnT.params[(size_t)pi].output) continue;
@@ -175,10 +176,10 @@ namespace rp::cli {
                             outInfo.kind = sig.outKinds[(size_t)pi];
                             outInfo.typeName = sig.outTypes[(size_t)pi];
                             outInfo.shape = sig.outShapes[(size_t)pi];
-                            const std::string want = std::to_string((int)outInfo.kind) + ":" + outInfo.typeName + ":" + shapeSigOf(outInfo.shape);
+                            const std::string want = std::to_string((int)outInfo.kind) + ":" + outInfo.typeName + ":" + em_.shapeSigOf(outInfo.shape);
                             if (kindsInfoKeyOf(dk.first, dk.second) == want) continue;
                             if (outInfo.kind != CellKind::Dyn) {
-                                dynGone<void>("slowpath-outsig-dyn-degrade");  // 慢路径桩：输出签名不合降级 Dyn 并动态化实参格，命中即崩溃
+                                em_.dynGone<void>("slowpath-outsig-dyn-degrade");  // 慢路径桩：输出签名不合降级 Dyn 并动态化实参格，命中即崩溃
                                 sig.outKinds[(size_t)pi] = CellKind::Dyn;
                                 sig.outTypes[(size_t)pi] = "";
                                 sig.outShapes[(size_t)pi] = TupleShape{};
@@ -187,8 +188,8 @@ namespace rp::cli {
                             // 实参格与（降级后的）签名不合 → 实参格动态化
                             if (kindsInfoKeyOf(dk.first, dk.second) != want || outInfo.kind == CellKind::Dyn) {
                                 CellInfo dyn;
-                                if (dk.first) cellInfoBySym[dk.second] = dyn;
-                                else slotInfoByKey[dk.second] = dyn;
+                                if (dk.first) em_.cellInfoBySym[dk.second] = dyn;
+                                else em_.slotInfoByKey[dk.second] = dyn;
                                 changed = true;
                             }
                         }
@@ -198,11 +199,11 @@ namespace rp::cli {
             }
         }
 
-        void Emitter::kindsCaptureSets() {
+        void KindsScanEmitter::kindsCaptureSets() {
             std::map<long long, std::set<std::pair<int, int>>> capSets;
             const auto keyOf2 = [](int fid, int fi) { return ((long long)fid << 32) | (unsigned int)fi; };
-            for (int fid = 0; fid < filePathsSize(); ++fid) {
-                const ParsedFile& pf2 = sys->file(sys->filePaths()[(size_t)fid]).parsed;
+            for (int fid = 0; fid < em_.filePathsSize(); ++fid) {
+                const ParsedFile& pf2 = em_.sys->file(em_.sys->filePaths()[(size_t)fid]).parsed;
                 for (int fi = 0; fi < (int)pf2.functions.size(); ++fi) {
                     auto& set = capSets[keyOf2(fid, fi)];
                     for (const Expr& e : pf2.exprs) {
@@ -226,8 +227,8 @@ namespace rp::cli {
             bool grew = true;
             while (grew) {
                 grew = false;
-                for (int fid = 0; fid < filePathsSize(); ++fid) {
-                    const ParsedFile& pf2 = sys->file(sys->filePaths()[(size_t)fid]).parsed;
+                for (int fid = 0; fid < em_.filePathsSize(); ++fid) {
+                    const ParsedFile& pf2 = em_.sys->file(em_.sys->filePaths()[(size_t)fid]).parsed;
                     for (const CallSite& cs : pf2.calls) {
                         if (cs.targetFile != fid || cs.targetFunc < 0 || cs.enclosingFunc < 0) continue;
                         if (cs.targetFunc >= (int)pf2.functions.size() || cs.enclosingFunc >= (int)pf2.functions.size()) continue;
@@ -245,21 +246,21 @@ namespace rp::cli {
                     }
                 }
             }
-            for (int fid = 0; fid < filePathsSize(); ++fid) {
-                const ParsedFile& pf2 = sys->file(sys->filePaths()[(size_t)fid]).parsed;
+            for (int fid = 0; fid < em_.filePathsSize(); ++fid) {
+                const ParsedFile& pf2 = em_.sys->file(em_.sys->filePaths()[(size_t)fid]).parsed;
                 for (int fi = 0; fi < (int)pf2.functions.size(); ++fi) {
                     std::vector<CaptureInfo> v;
                     for (const auto& pr : capSets[keyOf2(fid, fi)]) {
                         CaptureInfo ci;
                         ci.owner = pr.first;
                         ci.slot = pr.second;
-                        const auto it = slotInfoByKey.find(slotKeyOf(fid, pr.first, pr.second));
-                        const CellInfo inf = it == slotInfoByKey.end() ? CellInfo{} : it->second;
+                        const auto it = em_.slotInfoByKey.find(slotKeyOf(fid, pr.first, pr.second));
+                        const CellInfo inf = it == em_.slotInfoByKey.end() ? CellInfo{} : it->second;
                         v.push_back(ci);
                     }
                     if (!v.empty()) {
-                        capturesByKey[keyOf2(fid, fi)] = v;
-                        capturesBySym[functionSymbol(*sys, fid, fi)] = v;
+                        em_.capturesByKey[keyOf2(fid, fi)] = v;
+                        em_.capturesBySym[functionSymbol(*em_.sys, fid, fi)] = v;
                     }
                 }
             }
