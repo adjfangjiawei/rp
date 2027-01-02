@@ -226,13 +226,25 @@ namespace rp::cli {
                 em_.line(gp + " = getelementptr inbounds [65536 x i8], ptr @.rp.outbuf, i64 0, i64 " + at);
                 return gp;
             };
-            const std::string tw = (storeTy == "i64") ? word : em_.fresh();
-            if (tw != word) em_.line(tw + " = trunc i64 " + word + " to " + storeTy);
-            em_.line("store " + storeTy + " " + tw + ", ptr " + gepAtS(base) + ", align 1");  // 运行期偏移：显式 align 1
-            if (withNewline) {
-                const std::string posN = em_.fresh();
-                em_.line(posN + " = add nsw i64 " + base + ", " + lenNum);
-                em_.line("store i8 10, ptr " + gepAtS(posN));
+            if (withNewline && storeTy == "i16" && bound <= 10) {
+                // 一位数档掩码融合换行（bound<=10 时 len 恒 1；word 高字节为重复个位数，掩码清零后置换行字节，i16 一次写两字节）。
+                // 容量：两条送货路守卫均含 lenTot+8B 过冲余量，i16 存储终点不超 base+lenTot+8。
+                const std::string masked = em_.fresh();
+                em_.line(masked + " = and i64 " + word + ", 255");
+                const std::string withNl = em_.fresh();
+                em_.line(withNl + " = or i64 " + masked + ", 2560");
+                const std::string tw16 = em_.fresh();
+                em_.line(tw16 + " = trunc i64 " + withNl + " to i16");
+                em_.line("store i16 " + tw16 + ", ptr " + gepAtS(base) + ", align 1");
+            } else {
+                const std::string tw = (storeTy == "i64") ? word : em_.fresh();
+                if (tw != word) em_.line(tw + " = trunc i64 " + word + " to " + storeTy);
+                em_.line("store " + storeTy + " " + tw + ", ptr " + gepAtS(base) + ", align 1");  // 运行期偏移：显式 align 1
+                if (withNewline) {
+                    const std::string posN = em_.fresh();
+                    em_.line(posN + " = add nsw i64 " + base + ", " + lenNum);
+                    em_.line("store i8 10, ptr " + gepAtS(posN));
+                }
             }
             const std::string newCur = em_.fresh();
             em_.line(newCur + " = add nsw i64 " + base + ", " + lenTot);
@@ -308,13 +320,45 @@ namespace rp::cli {
             em_.line("store i8 45, ptr " + gepAtS(base));
             const std::string dpos = em_.fresh();
             em_.line(dpos + " = add nsw i64 " + base + ", " + signVal);
-            const std::string tw = (storeTy == "i64") ? word : em_.fresh();
-            if (tw != word) em_.line(tw + " = trunc i64 " + word + " to " + storeTy);
-            em_.line("store " + storeTy + " " + tw + ", ptr " + gepAtS(dpos) + ", align 1");
-            if (withNewline) {
-                const std::string posN = em_.fresh();
-                em_.line(posN + " = add nsw i64 " + dpos + ", " + lenNum);
-                em_.line("store i8 10, ptr " + gepAtS(posN));
+            // 换行前向融合（同融合送货有符号项口径）：相对数字包起点左移 len*8 并入 word 一次定宽存储；
+            // i16 档仅一位数掩码融合、i32 四位数档扩宽 i64。容量由上方两条守卫路的 lenTot(+sign)+8B 余量覆盖
+            //（存储终点 base+sign+宽 <= base+lenTot+8：len>=1 且宽<=8），符号游标界 symWorstS 已含负号位。
+            const long long worstDigS = exactDigitsOfBound(absBound + 1);
+            const long long sW = (storeTy == "i64") ? 8
+                                 : (storeTy == "i32") ? (worstDigS == 4 ? 8 : 4)
+                                 : (storeTy == "i16" && worstDigS == 1) ? 2 : 0;
+            const bool fuseNlS = withNewline && sW > 0;
+            if (fuseNlS && sW == 2) {
+                const std::string masked = em_.fresh();
+                em_.line(masked + " = and i64 " + word + ", 255");
+                const std::string withNl = em_.fresh();
+                em_.line(withNl + " = or i64 " + masked + ", 2560");
+                const std::string tw16 = em_.fresh();
+                em_.line(tw16 + " = trunc i64 " + withNl + " to i16");
+                em_.line("store i16 " + tw16 + ", ptr " + gepAtS(dpos) + ", align 1");
+            } else if (fuseNlS) {
+                const std::string shS = em_.fresh();
+                em_.line(shS + " = shl i64 " + lenNum + ", 3");
+                const std::string nlS = em_.fresh();
+                em_.line(nlS + " = shl i64 10, " + shS);
+                const std::string withNl = em_.fresh();
+                em_.line(withNl + " = or i64 " + word + ", " + nlS);
+                if (sW == 8) {
+                    em_.line("store i64 " + withNl + ", ptr " + gepAtS(dpos) + ", align 1");
+                } else {
+                    const std::string tw32 = em_.fresh();
+                    em_.line(tw32 + " = trunc i64 " + withNl + " to i32");
+                    em_.line("store i32 " + tw32 + ", ptr " + gepAtS(dpos) + ", align 1");
+                }
+            } else {
+                const std::string tw = (storeTy == "i64") ? word : em_.fresh();
+                if (tw != word) em_.line(tw + " = trunc i64 " + word + " to " + storeTy);
+                em_.line("store " + storeTy + " " + tw + ", ptr " + gepAtS(dpos) + ", align 1");
+                if (withNewline) {
+                    const std::string posN = em_.fresh();
+                    em_.line(posN + " = add nsw i64 " + dpos + ", " + lenNum);
+                    em_.line("store i8 10, ptr " + gepAtS(posN));
+                }
             }
             const std::string newCur = em_.fresh();
             em_.line(newCur + " = add nsw i64 " + base + ", " + lenTot);
