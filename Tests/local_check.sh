@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 本地封板校验（取代 GitHub Actions 远端 CI——远端构建已关停，见 .github/workflows/test.yml 头注释）：
-# 直接用现成 rpc 编译六份封板例子：逐行比对生成 IR 与金标准，再完整链接运行并核对预期输出；
+# 直接用现成 rpc 编译七份封板例子：逐行比对生成 IR 与金标准，再完整链接运行并核对预期输出；
 # 不构建 rpc 本身。
 # 构建由开发者自行控制：先把 rpc 构建好再运行本脚本；每次推送前必须跑过——启用 .githooks/pre-push
 # 后 `git push` 会自动执行本脚本，校验失败拒绝推送。

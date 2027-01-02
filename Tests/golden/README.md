@@ -101,7 +101,7 @@
 
 远端 CI 已关停（Actions 额度有限，push 不再触发任何 workflow），每次推送前必须自动校验：
 
-- `Tests/local_check.sh`：直接用现成 rpc（`Build/bin/rpc`/`build/bin/rpc`，或 `RPC=` 指定）跑六份封板 `check.sh`：逐行比对生成 IR 与金标准，并把每份封板例子完整链接运行、核对预期输出；任一漂移/不符即非零退出（不构建 rpc 本身，不测 golden 之外的程序）。
+- `Tests/local_check.sh`：直接用现成 rpc（`Build/bin/rpc`/`build/bin/rpc`，或 `RPC=` 指定）跑七份封板 `check.sh`：逐行比对生成 IR 与金标准，并把每份封板例子完整链接运行、核对预期输出；任一漂移/不符即非零退出（不构建 rpc 本身，不测 golden 之外的程序）。
 - 启用推送钩子（每克隆一次）：`git config core.hooksPath .githooks`，之后每次 `git push` 自动执行上述校验，失败拒绝推送。
 - 构建由开发者自行控制：先把 rpc 构建好再校验，本地校验不负责编译编译器（默认构建曾导致头文件变动/中断残留近乎整体重编，去除）；找不到现成 rpc 时脚本以 exit 2 中止并提示先构建。
 

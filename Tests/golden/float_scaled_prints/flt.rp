@@ -1,0 +1,23 @@
+a = 3.14159
+
+b = 2.0 * a + 1.5
+
+c = float-64(random(100)) * 0.5
+
+print "pi="
+
+print a
+
+print ", calc="
+
+print b
+
+print ", half="
+
+print c
+
+print type(a)
+
+print type(b)
+
+print type(c)
