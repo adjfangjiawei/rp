@@ -109,7 +109,8 @@ namespace rp::backend {
         // nostdlib 准入：后端三元组 x86_64-linux + 全部目标文件零未定义符号 + 无
         // @llvm.global_ctors 定义（构造器表在无 crt 世界里无人执行，必须排除）。
         // 只认 ELF64 小端（后端自产目标即此形态）；任何解析异常一律不准入、回退常规链接。
-        bool nostdlibEligible(const std::vector<fs::path>& objects) {
+        bool nostdlibEligible(const std::vector<fs::path>& objects, bool& hasStart) {
+            hasStart = false;  // 前端已发裸 @_start 时为真（直连不叠 stub，见 linkExecutable）
             const std::string triple = defaultTargetTriple();
             if (triple.rfind("x86_64-", 0) != 0 || triple.find("-linux") == std::string::npos) return false;
             for (const fs::path& object : objects) {
@@ -155,6 +156,7 @@ namespace rp::backend {
                         const std::string name(base + nameOff, (size_t)((const char*)nul - (base + nameOff)));
                         if (shndx == 0 && !name.empty()) return false;              // 未定义符号：须 libc 世界
                         if (shndx != 0 && name == "llvm.global_ctors") return false;  // 构造器无人执行：排除
+                        if (shndx != 0 && name == "_start") hasStart = true;             // 前端裸入口已在对象内
                     }
                 }
             }
@@ -179,11 +181,15 @@ entry:
             TemporaryDirectory directory;
             // 极简 nostdlib 形态（机会性）：准入时走 _start+sys_exit 直连静态可执行（无 INTERP、
             // 无 libc 启动）；stub 编译或链接任何失败都回退下方常规动态链接，行为不变。
-            if (nostdlibEligible(objects)) {
+            bool hasStart = false;
+            if (nostdlibEligible(objects, hasStart)) {
                 try {
-                    const fs::path startObject = directory.path / "start.o";
-                    compile(kNostdlibStartIR, startObject, 0);
-                    std::vector<std::string> nostdlibOptions = {"-nostdlib", "-no-pie", "-z", "noexecstack", startObject.string()};
+                    std::vector<std::string> nostdlibOptions = {"-nostdlib", "-no-pie", "-z", "noexecstack"};
+                    if (!hasStart) {  // 前端未发裸 _start 才编 stub；已发则直连不叠加
+                        const fs::path startObject = directory.path / "start.o";
+                        compile(kNostdlibStartIR, startObject, 0);
+                        nostdlibOptions.push_back(startObject.string());
+                    }
                     for (const fs::path& object : objects) nostdlibOptions.push_back(object.string());
                     nostdlibOptions.insert(nostdlibOptions.end(), {"-o", output.string()});
                     runCommands(linkerCommands(nostdlibOptions), "没有找到链接器 ld，可以用环境变量 RP_LD 指定", directory.path / "log");

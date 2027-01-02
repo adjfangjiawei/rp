@@ -7,22 +7,35 @@
 ## literal_prints
 
 - `literal_prints/lit.rp`：六条编译期已知打印的最小例子（输出 22B）。
-- `literal_prints/lit.golden.ll`：金标准 IR。其形态即封板基准：
+- `literal_prints/lit.golden.ll`：金标准 IR。其形态即封板基准（全文仅 10 行）：
   已知文本编译期合并为单个池常量（`private unnamed_addr constant`，入 `.rodata`）；
-  可执行入口模块的顶层初始化直接内联进 `@main`（无独立 `rpInit`、无
-  `@llvm.global_ctors`）；未被引用的运行时声明面（外部 `declare`、`%rp.Str`/
-  `%rp.Bytes` 类型、`.rp.s.*` 内置常量）经按需收集裁剪后不进 IR——本例裁剪后
-  全模块仅剩池常量与 `@main` 函数体，输出为一条内联 syscall
-  （`={rax},0,{rdi},{rsi},{rdx},~{rcx},~{r11},~{memory}`）后 `ret i32 0`。
+  单模块程序零外部引用时，入口直接以裸函数 `define void @_start() naked` 出现
+  （无 `@main`、无 `rpInit`、无 `@llvm.global_ctors`）：体内先内联
+  `syscall` 写出 22 字节（`rax=1`，约束
+  `={rax},0,{rdi},{rsi},{rdx},~{rcx},~{r11},~{memory}`），随即内联
+  `sys_exit(60, 0)` 退出。未被引用的运行时声明面（外部 `declare`、`%rp.Str`/
+  `%rp.Bytes` 类型、`.rp.s.*` 内置常量）经按需收集裁剪后不进 IR。
+  链接层对零未定义符号且无构造器表的 x86_64-linux 程序直连 `-nostdlib`
+  静态可执行（无 INTERP、跳过 ld.so 与 libc 初始化）。
 - `literal_prints/check.sh`：校验脚本（CI 的 `test` workflow 在构建后调用）。
-  以**可执行模式** `-O0` 编译并 `--emit-ir`，归一化后逐行 diff。
+  以**可执行模式** `-O0` 编译并 `--emit-ir`，归一化后逐行 diff；链接结果
+  与校验无关（`--no-link-stdlib` 且容忍链接失败，只要 IR 已产出）。
   （`.o`/`.so` 模式 `forExecutable=false`：顶层初始化走 `rpInit`+`global_ctors`、
-  已知打印走旧缓冲路径，非封板形态，故必须可执行模式。）
+  已知打印走旧缓冲路径、且无裸入口形态，非封板形态，故必须可执行模式。）
+
+## 裸入口准入（窄门）
+
+前端仅在同时满足以下条件时把 `@main` 转为裸 `_start`：可执行入口模块、
+单模块（无依赖）、目标三元组为 x86_64-linux、创建本模块后零残留 `declare`
+（= 零外部引用）、函数体无非 asm 调用/`alloca`/`invoke` 且行数小、恰一条
+末尾 `ret i32 0`。不满足即保持 `@main` 形态，由后端在链接前做同样的
+零未定义符号 + 无构造器表自检，准入时以 stub `_start` 调用 `@main` 直连——
+两级门的运行时收益相同，裸形态仅少一次直调与一个 `@main` 符号。
 
 ## 归一化口径（仅一处，防御性保留）
 
 `@rpInit$lit$h<hex>` 的 `$h<hex>` 是源码路径哈希，checkout 路径不同必然不同，
-比对时统一替换为 `$h<PATHHASH>`。本例改为 main 内联后已无路径哈希符号，
+比对时统一替换为 `$h<PATHHASH>`。本例改为裸入口后已无路径哈希符号，
 归一化实际为恒等，但保留以防将来形态回引。其余符号（含池串内容哈希）
 不归一化——文本或形态变动应触发漂移告警。
 

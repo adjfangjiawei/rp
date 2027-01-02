@@ -570,6 +570,44 @@ namespace rp::cli {
             return out;
         }
 
+        // 裸入口形态（极简封板：单模块程序零外部引用时，入口直接以 naked @_start 出现，
+        // sys_write 后内联 sys_exit(60,0)，连 @main 与后端 _start stub 一并省去）。
+        // 准入须极窄：@main 函数体无非 asm 调用、无 alloca/invoke、行数小（裸函数无栈帧
+        // _setup，寄存器溢出即坏）、恰一条末尾 ret i32 0、全模块零 declare 残留（=零外部
+        // 引用）、@main 全文仅定义处一现。任一不合即原样返回，@main + 后端 stub 兜底。
+        void tryNakedStart(std::string& ir) {
+            const std::string header = "define i32 @main() {\n";
+            const size_t hp = ir.find(header);
+            if (hp == std::string::npos) return;
+            const size_t bodyStart = hp + header.size();
+            const size_t ep = ir.find("\n}\n", bodyStart);
+            if (ep == std::string::npos) return;
+            const std::string body = ir.substr(bodyStart, ep - bodyStart);
+            const auto countOf = [&](const char* needle) {
+                long long n = 0;
+                for (size_t p = body.find(needle); p != std::string::npos; p = body.find(needle, p + 1)) ++n;
+                return n;
+            };
+            if (countOf("ret i32") != 1) return;
+            const std::string tailRet = "  ret i32 0";
+            if (body.size() < tailRet.size() || body.compare(body.size() - tailRet.size(), tailRet.size(), tailRet) != 0) return;
+            if (body.find(" alloca") != std::string::npos || body.find(" invoke") != std::string::npos ||
+                body.find(" landingpad") != std::string::npos || body.find("%__exit60") != std::string::npos) return;
+            if (countOf("\n") > 40) return;
+            for (size_t p = body.find(" call "); p != std::string::npos; p = body.find(" call ", p + 1)) {
+                const size_t lp = body.find('(', p);
+                if (lp == std::string::npos) return;
+                if (body.substr(p, lp - p).find(" asm ") == std::string::npos) return;  // 非 asm 调用：裸函数栈对齐风险，排除
+            }
+            if (ir.find("\ndeclare ") != std::string::npos) return;  // 残留外部声明 = 程序仍依赖 libc 面
+            long long mainRefs = 0;
+            for (size_t p = ir.find("@main"); p != std::string::npos; p = ir.find("@main", p + 1)) ++mainRefs;
+            if (mainRefs != 1) return;  // 别处引用 @main（保守排除）
+            std::string newBody = body.substr(0, body.size() - tailRet.size());
+            newBody += "  %__exit60 = call i64 asm sideeffect \"syscall\", \"={rax},0,{rdi},~{rcx},~{r11}\"(i64 60, i64 0)\n  unreachable";
+            ir = ir.substr(0, hp) + "define void @_start() naked {\n" + newBody + ir.substr(ep);
+        }
+
     }  // namespace detail
     using namespace detail;
 
@@ -634,6 +672,7 @@ namespace rp::cli {
             ir += "define i32 @main() {\nentry:\n  ret i32 0\n}\n";
         }
         ir = pruneUnreferencedRtSyms(pruneUnreferencedRtSyms(ir));  // 按需裁剪：模块只带真正引用的运行时声明面
+        if (isEntry && forExecutable && pf.directDeps.empty() && em.outSyscallInline) tryNakedStart(ir);  // 单模块零引用极简形态转裸 _start（准入判定见 helper）
         dumpVerify(ir);
         return ir;
     }
