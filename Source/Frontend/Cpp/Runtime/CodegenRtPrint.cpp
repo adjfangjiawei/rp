@@ -77,11 +77,83 @@ done:
   ret void
 }
 )RPIR";
+// 通用动态 double 格式化（运行时函数：调用点旧内联 80 行整段收敛于此，出现次数恒 1）：
+// 契约——%dst 至少 32B 可写，本函数以 snprintf 定界 32 直写 %dst 并返回实际字节数（不含 NUL)。
+// 口径与编译期 formatDoubleDisplay 严格一致：%.15g 写出，strtod 往返与原值不等改 %.17g 重写
+//（inf/nan 往返必不等、同样复写 %.17g，结果不变）；串内无 '.'/'e'/'E'/'i'/'n'（整数形）时
+// 补 ".0"。返回长度上界 26：%.17g 最坏 24B（符号 + 17 位有效数字 + '.' + 指数 'e-308' 5B），
+// 补 ".0" 仅整数形（至多符号 + 17 位整数 + 2B）。调用方据此登记 max_len=26 预算（见融合 kind8）。
+// snprintf/strtod 声明与 %.15g/%.17g 格式串由基座片恒备（CodegenRtBase.cpp），本函数零新增声明。
+const char* kRtFmtF64 = R"RPIR(
+define internal i64 @rp.rt.fmt_f64(double %val, ptr %dst) {
+entry:
+  %lenSlot = alloca i64
+  %n15 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr %dst, i64 32, ptr @.rp.s.fmt.g15, double %val)
+  %len15 = sext i32 %n15 to i64
+  store i64 %len15, ptr %lenSlot
+  %back = call double @strtod(ptr %dst, ptr null)
+  %eq = fcmp oeq double %back, %val
+  br i1 %eq, label %use15, label %redo17
+redo17:
+  %n17 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr %dst, i64 32, ptr @.rp.s.fmt.g17, double %val)
+  %len17 = sext i32 %n17 to i64
+  store i64 %len17, ptr %lenSlot
+  br label %use15
+use15:
+  %len = load i64, ptr %lenSlot
+  %iSlot = alloca i64
+  %hasSlot = alloca i64
+  store i64 0, ptr %iSlot
+  store i64 0, ptr %hasSlot
+  br label %scanHead
+scanHead:
+  %iv = load i64, ptr %iSlot
+  %lend = icmp uge i64 %iv, %len
+  br i1 %lend, label %scanDone, label %scanBody
+scanBody:
+  %bp = getelementptr inbounds i8, ptr %dst, i64 %iv
+  %ch = load i8, ptr %bp, align 1
+  %cDot = icmp eq i8 %ch, 46
+  %cE1 = icmp eq i8 %ch, 101
+  %cE2 = icmp eq i8 %ch, 69
+  %cI = icmp eq i8 %ch, 105
+  %cN = icmp eq i8 %ch, 110
+  %o1 = or i1 %cDot, %cE1
+  %o2 = or i1 %o1, %cE2
+  %o3 = or i1 %o2, %cI
+  %sp = or i1 %o3, %cN
+  br i1 %sp, label %scanFound, label %scanNext
+scanFound:
+  store i64 1, ptr %hasSlot
+  br label %scanDone
+scanNext:
+  %iv2 = load i64, ptr %iSlot
+  %iv3 = add nsw i64 %iv2, 1
+  store i64 %iv3, ptr %iSlot
+  br label %scanHead
+scanDone:
+  %has = load i64, ptr %hasSlot
+  %nohas = icmp eq i64 %has, 0
+  br i1 %nohas, label %appendDot, label %finish
+appendDot:
+  %ap1 = getelementptr inbounds i8, ptr %dst, i64 %len
+  store i8 46, ptr %ap1, align 1
+  %len1 = add nsw i64 %len, 1
+  %ap2 = getelementptr inbounds i8, ptr %dst, i64 %len1
+  store i8 48, ptr %ap2, align 1
+  %len2 = add nsw i64 %len, 2
+  store i64 %len2, ptr %lenSlot
+  br label %finish
+finish:
+  %lenF = load i64, ptr %lenSlot
+  ret i64 %lenF
+}
+)RPIR";
 const char* kRtProf = R"RPIR(
 !9101 = !{!"branch_weights", i32 2000, i32 1}
 )RPIR";
 
-std::string runtimePrintText(bool keepBuf, bool keepRng, bool keepOutflush, bool keepFlushAppend, bool keepSlow, bool keepProf, bool keepCur) {
+std::string runtimePrintText(bool keepBuf, bool keepRng, bool keepOutflush, bool keepFlushAppend, bool keepSlow, bool keepProf, bool keepCur, bool keepFmtF64) {
     // 编译期可达性组装：判定依据见 CodegenRuntime.cpp 的 runtimeDeclsText；被裁剪部分不进 IR。
     // 全保留时与旧整片文本逐字一致（分块边界即旧文本的空行分隔处）。
     std::string out;
@@ -92,6 +164,7 @@ std::string runtimePrintText(bool keepBuf, bool keepRng, bool keepOutflush, bool
     if (keepOutflush) out += kRtOutflush;
     if (keepFlushAppend) out += kRtFlushAppend;
     if (keepSlow) out += kRtWriteSlow;
+    if (keepFmtF64) out += kRtFmtF64;
     if (keepProf) out += kRtProf;
     return out;
 }

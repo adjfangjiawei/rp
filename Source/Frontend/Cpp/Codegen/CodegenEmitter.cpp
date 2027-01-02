@@ -26,7 +26,7 @@ namespace rp::cli {
                 const bool escOutcur = s.find("@.rp.outcur") != std::string::npos;
                 if (!esc && s.find(" call ") != std::string::npos) {
                     static const char* benign[] = {"@memcpy", "@memmove", "@memset", "@bcmp", "@llvm.",
-                                                   "@snprintf", "@strtod", "@strtoll", "@rand", "@pow", "@log", "@free", "@malloc"};
+                                                   "@rp.rt.fmt_f64", "@snprintf", "@strtod", "@strtoll", "@rand", "@pow", "@log", "@free", "@malloc"};
                     bool okCall = false;
                     for (const char* b : benign) if (s.find(b) != std::string::npos) { okCall = true; break; }
                     if (!okCall) esc = true;
@@ -59,7 +59,7 @@ namespace rp::cli {
                     outPosStatic = false;
                 } else if (s.find(" call ") != std::string::npos) {
                     static const char* benign[] = {"@memcpy", "@memmove", "@memset", "@memcmp", "@bcmp", "@llvm.",
-                                                   "@snprintf", "@strtod", "@strtoll", "@rand", "@pow", "@log", "@free", "@malloc"};
+                                                   "@rp.rt.fmt_f64", "@snprintf", "@strtod", "@strtoll", "@rand", "@pow", "@log", "@free", "@malloc"};
                     bool okCall = false;
                     for (const char* b : benign) if (s.find(b) != std::string::npos) { okCall = true; break; }
                     if (!okCall) outPosStatic = false;

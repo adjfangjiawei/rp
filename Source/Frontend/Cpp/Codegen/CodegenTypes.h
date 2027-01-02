@@ -137,6 +137,8 @@ namespace rp::cli {
             std::string signVal;                    // 负号位移（送货期偏移）；worstDigits 为绝对值位数（不含负号）
             bool isScaledFloat = false;             // 缩放浮点项：word/lenNum 为整数部数字包，sufWord/sufLen 为小数后缀（含换行）select 包
             std::string sufWord, sufLen; long long sufMax = 0;  // 后缀最长字节数（容量核算；worstDigits 已含之）
+            bool isDynFloat = false;              // 通用动态 double 项：floatVal 为 SSA double 表达式，送货期调 @rp.rt.fmt_f64 直写目标位置（最坏 26B，worstDigits 登记之）
+            std::string floatVal;
         };
         struct FusionMirror { int kind = 3; std::string bytes; };  // 1=字符串文本 2=整数字面量文本（均含尾换行）
         using FusionMirrorMap = std::unordered_map<std::string, FusionMirror>;

@@ -32,8 +32,9 @@ std::string runtimeDeclsText(const std::string& userTextA, const std::string& us
     const bool keepCur = has("@.rp.outcur") || keepOutflush || refFlushAppend || refSlow;  // 游标全局独立裁剪（尾直写后可无引用）
     const bool keepRng = has("@.rp.rng");
     const bool keepProf = has("!9101");
+    const bool refFmtF64 = has("@rp.rt.fmt_f64(");  // 通用动态 double 打印调用点存在才发射函数体（被调 snprintf/strtod 与格式串在 Base 片恒备）
     return std::string(kRtPartBase) +
-           runtimePrintText(keepBuf, keepRng, keepOutflush, refFlushAppend, refSlow, keepProf, keepCur) +
+           runtimePrintText(keepBuf, keepRng, keepOutflush, refFlushAppend, refSlow, keepProf, keepCur, refFmtF64) +
            kRtPartValue + kRtPartConv;
 }
 

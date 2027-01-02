@@ -101,6 +101,8 @@ namespace rp::cli {
                         em_.line(one0 + " = add nsw i64 " + osum + ", 1");
                     } else if (it.isScaledFloat) {
                         em_.line(one0 + " = add nsw i64 " + it.lenNum + ", " + it.sufLen);  // 缩放浮点整行长 = 整数部位数 + 小数后缀长（含换行）
+                    } else if (it.isDynFloat) {
+                        em_.line(one0 + " = add nsw i64 0, " + std::to_string(it.worstDigits + 1));  // 通用动态浮点整行最坏长 = fmt_f64 登记 26B + 换行（容量判定按最坏计，实际长送货期取调用返回）
                     } else {
                         em_.line(one0 + " = add nsw i64 " + it.lenNum + ", 1");
                     }
@@ -261,6 +263,18 @@ namespace rp::cli {
                         if (sufPos.empty()) sufPos = addPos(pos, it.lenNum);
                         pos = addPos(sufPos, it.sufLen);
                     }
+                    worstSoFar += it.worstDigits + 1;
+                } else if (it.isDynFloat) {
+                    // 通用动态浮点送货: @rp.rt.fmt_f64 直接写入 buf+pos(目标位置, 零临时缓冲/零 memcpy)并返回
+                    // 实际长度, 换行紧随其后单字节落位。容量证明: 栈模式 pos 前缀最坏长 worstSoFar 与本项最坏
+                    // 27B 之和不超 worstLen<=cap(fmt 实写至多 24B<=登记 26B); 静态模式由准入最坏长 +
+                    // entryStaticVal<=65536 证明; 动态模式由全段总量链(本项按最坏 27B 计) +8B 守卫证明。
+                    // pos 自此运行期化, 后随文本以 SSA 偏移送货(同缩放项口径, slackAfter 按最坏前缀计仍安全)。
+                    const std::string lenF = em_.fresh();
+                    em_.line(lenF + " = call i64 @rp.rt.fmt_f64(double " + it.floatVal + ", ptr " + gepAtF(pos) + ")");
+                    const std::string nlPosF = addPos(pos, lenF);
+                    em_.line("store i8 10, ptr " + gepAtF(nlPosF));
+                    pos = addPos(nlPosF, "1");
                     worstSoFar += it.worstDigits + 1;
                 } else if (it.isSigned) {
                     // 有符号小整数送货：负号字节先落位、数字包按 isNeg 偏移直存覆盖之（正数时偏移 0 正好覆写负号位）。
